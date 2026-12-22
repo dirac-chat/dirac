@@ -7,14 +7,17 @@ use std::{
     time::Duration,
 };
 
-use dirac_protocol::rooms::{MarkRoomReadParams, MarkRoomsReadParams, SpaceChild, SpaceNode};
-use futures_util::{StreamExt, stream};
+use dirac_protocol::{
+    BackendError, ErrorCode,
+    rooms::{MarkRoomReadParams, MarkRoomsReadParams, SpaceChild, SpaceNode},
+};
+use futures_util::{StreamExt, future::join_all, join, stream};
 use matrix_sdk::{
     HttpError, Room, RoomState, SendOutsideWasm,
     deserialized_responses::RawAnySyncOrStrippedState,
     room::Receipts,
     ruma::{
-        OwnedEventId, OwnedRoomId,
+        EventId, OwnedEventId, OwnedRoomId,
         api::client::{config::set_room_account_data, read_marker::set_read_marker},
         events::{
             StateEventType,
@@ -30,7 +33,7 @@ use tokio::sync::broadcast::error::RecvError;
 
 use super::{
     Active,
-    ledger::{self, MarkHere, ReadHere, Scope},
+    ledger::{self, MarkHere, MarkToClear, ReadHere, Scope},
     unread,
 };
 use crate::{
@@ -181,9 +184,12 @@ impl Active {
         // on a busy device the count and the look for the room's own latest
         // event take long, and the user's own act does not wait for them.
         // The rest waits for the homeserver.
-        let mark = match params.keep_marked_unread {
-            true => None,
-            false => self.book.mark_here(&room, false),
+        let (clear, mark) = match params.keep_marked_unread {
+            true => (None, None),
+            false => (
+                self.book.mark_to_clear(&room),
+                self.book.mark_here(&room, false),
+            ),
         };
         // The threads with something unread that notifies, as the room's
         // count found them: v1.9.3 marked those too from a room's own menu.
@@ -193,40 +199,33 @@ impl Active {
         };
         tracing::debug!(target: "dirac_core::reads_trace", room_id = %params.room_id, "mark room read: counted");
         let threads = notifying.as_deref().map(Vec::as_slice);
-        // Up to what is held, where it holds the room's own timeline;
-        // further back otherwise. What stands for that timeline among the
-        // events held then (a reaction to a thread reply) is no place to read
-        // up to: a read there would read the reply, which is not held.
-        let (held, found_main) = held_read_target(&room, threads).await;
-        let target = match found_main {
-            true => held,
-            false => read_target(&room, threads).await,
-        };
+        let target = read_target(&room, threads).await;
         tracing::debug!(
             target: "dirac_core::reads_trace",
             room_id = %params.room_id,
             ?threads,
-            found_main,
             ?target,
             "mark room read: target"
         );
         let here = match &target {
-            Some(target) => Some(self.book.read_here(&room, Scope::All, target, None).await),
-            None => None,
+            Ok(Some(target)) => Some(self.book.read_here(&room, Scope::All, target, None).await),
+            _ => None,
         };
-        let room_id = params.room_id.clone();
-        let here = (here, mark);
-        let writes = ReadWrites::for_one_room();
-        self.write_room_read(&room_id, target, here, params, &writes)
+        let read = RoomRead {
+            room,
+            target,
+            here,
+            mark,
+            clear,
+        };
+        self.write_room_read(read, params.private, &ReadWrites::for_one_room())
             .await
     }
 
     pub(super) async fn mark_rooms_read(&self, params: MarkRoomsReadParams) -> Vec<String> {
-        let writes = ReadWrites::default();
-        let writes = &writes;
         let mut seen = HashSet::new();
-        // Clear the visible badges first. The remaining rooms still get the
-        // normal read request, including ones whose stored markers match.
+        // The visible badges first. The remaining rooms still get the normal
+        // read request, but for one the homeserver has already.
         let (unread, remaining): (Vec<_>, Vec<_>) = params
             .room_ids
             .into_iter()
@@ -241,6 +240,15 @@ impl Active {
                             .is_some_and(has_unread)
                 })
             });
+        let shown_unread = unread.len();
+        let mut failed = Vec::new();
+        let mut rooms = Vec::new();
+        for (at, room_id) in unread.into_iter().chain(remaining).enumerate() {
+            match self.room(&room_id) {
+                Ok(room) => rooms.push((room, at < shown_unread)),
+                Err(_) => failed.push(room_id),
+            }
+        }
 
         // Where each room is read up to, and whether it is marked unread,
         // is taken now, for all of them, before any is written: the writes
@@ -249,125 +257,190 @@ impl Active {
         // nor was a mark set meanwhile on another device. (A room marked
         // unread when asked has its mark cleared, whatever another device did
         // with it since: the homeserver cannot compare it before the write.)
-        let chosen = |rooms: Vec<String>| async move {
-            stream::iter(rooms)
-                .map(|room_id| async move {
-                    let (target, here, marked) = match self.room(&room_id) {
-                        Ok(room) => {
-                            let target = read_target(&room, None).await;
-                            let here = match &target {
-                                Some(target) => {
-                                    Some(self.book.read_here(&room, Scope::All, target, None).await)
-                                }
-                                None => None,
-                            };
-                            let marked = self.book.may_be_marked(&room);
-                            (target, (here, self.book.mark_here(&room, false)), marked)
-                        }
-                        Err(_) => (None, (None, None), false),
+        let chosen: Vec<_> = stream::iter(rooms)
+            .map(|(room, unread)| async move {
+                let (target, found_main) = held_read_target(&room, None).await;
+                let written = !unread
+                    && match &target {
+                        Some(target) => read_is_written(&room, target, params.private).await,
+                        None => false,
                     };
-                    (room_id, target, here, marked)
+                let here = match &target {
+                    Some(target) if found_main => {
+                        Some(self.book.read_here(&room, Scope::All, target, None).await)
+                    }
+                    _ => None,
+                };
+                let clear = self.book.mark_to_clear(&room);
+                let mark = self.book.mark_here(&room, false);
+                let read = RoomRead {
+                    room,
+                    target: Ok(target),
+                    here,
+                    mark,
+                    clear,
+                };
+                (read, found_main, written)
+            })
+            .buffered(8)
+            .collect()
+            .await;
+
+        // Each room on its own: one whose latest message is still looked
+        // for, or whose write the homeserver does not take, holds up none of
+        // the others.
+        let writes = &ReadWrites::default();
+        let lookups = &tokio::sync::Semaphore::new(LOOKUPS);
+        let written = chosen.into_iter().filter(|(.., written)| !written).map(
+            |(mut read, found_main, _)| async move {
+                let room_id = read.room.room_id().to_string();
+                if !found_main {
+                    let _slot = lookups.acquire().await;
+                    read.target = read_target(&read.room, None).await;
+                    if let Ok(Some(target)) = &read.target {
+                        let here = self.book.read_here(&read.room, Scope::All, target, None);
+                        read.here = Some(here.await);
+                    }
+                }
+                let result = self.write_room_read(read, params.private, writes).await;
+                result.err().map(|error| {
+                    tracing::warn!(%error, "marking a room as read failed");
+                    room_id
                 })
-                .buffered(8)
-                .collect::<Vec<_>>()
-                .await
-        };
-        let unread = chosen(unread).await;
-        let remaining = chosen(remaining).await;
-        let mut failed = Vec::new();
-        for rooms in [unread, remaining] {
-            let batch_failures: Vec<_> = stream::iter(rooms)
-                .map(|(room_id, target, here, marked)| async move {
-                    let result = self
-                        .write_room_read(
-                            &room_id,
-                            target,
-                            here,
-                            MarkRoomReadParams {
-                                room_id: room_id.clone(),
-                                private: params.private,
-                                main_only: true,
-                                // Marked unread since, on another device: the
-                                // newer wish stands.
-                                keep_marked_unread: !marked,
-                            },
-                            writes,
-                        )
-                        .await;
-                    result.err().map(|error| {
-                        tracing::warn!(%error, "marking a room as read failed");
-                        room_id
-                    })
-                })
-                .buffer_unordered(4)
-                .filter_map(std::future::ready)
-                .collect()
-                .await;
-            failed.extend(batch_failures);
-        }
+            },
+        );
+        failed.extend(join_all(written).await.into_iter().flatten());
         failed
     }
 
-    /// Writes a room's read up to `target`, chosen when the user asked and
-    /// read here since (`here`).
+    /// Writes a room's read up to where it was chosen when the user asked,
+    /// and read here since.
     async fn write_room_read(
         &self,
-        room_id: &str,
-        target: Option<OwnedEventId>,
-        (here, mark): (Option<ReadHere>, Option<MarkHere>),
-        params: MarkRoomReadParams,
+        read: RoomRead,
+        private: bool,
         writes: &ReadWrites,
     ) -> Result<()> {
-        let room = self.room(room_id)?;
-        if let Some(mut target) = target {
-            let mut turn = self.read_turn(room.room_id()).await;
-            if writes.one_room {
-                // The user waits: placing the receipts of other devices does
-                // not hold the read back.
-                target = matrix_sdk::timeout::timeout(
-                    self.keep_room_read_position(&room, target.clone()),
-                    KEEP_READ_WITHIN,
-                )
-                .await
-                .unwrap_or(target);
+        let RoomRead {
+            room,
+            target,
+            here,
+            mark,
+            clear,
+        } = read;
+        // Its manual mark goes also where nothing is found to read up to, and
+        // does not wait for the read to be placed.
+        let (written, cleared) = join!(
+            async {
+                match target? {
+                    Some(target) => {
+                        self.write_room_target(&room, target, here, private, writes)
+                            .await
+                    }
+                    None => Ok(()),
+                }
+            },
+            async {
+                match &clear {
+                    Some(clear) => clear_unread_mark(&room, writes, || clear.stands()).await,
+                    None => Ok(()),
+                }
             }
-            if !self.read_goes_back(&room, &turn, &target).await {
-                self.reading_here(room.room_id(), &target).await;
-                write_markers(&room, target.clone(), params.private, writes).await?;
-                *turn = Some(target);
-            }
-            if let Some(here) = here {
-                here.taken();
-            }
-        }
-        if !params.keep_marked_unread && self.book.may_be_marked(&room) {
-            clear_unread_mark(&room, writes).await?;
-        }
-        if let Some(mark) = mark {
+        );
+        if cleared.is_ok()
+            && let Some(mark) = mark
+        {
             mark.taken();
+        }
+        written.and(cleared)
+    }
+
+    async fn write_room_target(
+        &self,
+        room: &Room,
+        target: OwnedEventId,
+        here: Option<ReadHere>,
+        private: bool,
+        writes: &ReadWrites,
+    ) -> Result<()> {
+        let mut turn = self.read_turn(room.room_id()).await;
+        let mut placing = Box::pin(self.read_further_elsewhere(room, &target));
+        // The user waits: placing the receipts of other devices does not hold
+        // the read back.
+        let further = match writes.one_room {
+            true => matrix_sdk::timeout::timeout(&mut placing, KEEP_READ_WITHIN).await,
+            false => Ok(None),
+        };
+        let late = further.is_err();
+        let up_to = further.ok().flatten().unwrap_or_else(|| target.clone());
+        if !self.read_goes_back(room, &turn, &up_to).await {
+            self.reading_here(room.room_id(), &up_to).await;
+            write_markers(room, up_to.clone(), private, writes).await?;
+            *turn = Some(up_to);
+        }
+        if let Some(here) = here {
+            here.taken();
+        }
+        drop(turn);
+        // Another device had read further after all: a homeserver that let
+        // this read replace that one gets it back.
+        if late && let Some(further) = placing.await {
+            let mut turn = self.read_turn(room.room_id()).await;
+            if !self.read_goes_back(room, &turn, &further).await {
+                write_markers(room, further.clone(), private, writes).await?;
+                *turn = Some(further);
+            }
         }
         Ok(())
     }
 
-    async fn keep_room_read_position(&self, room: &Room, mut target: OwnedEventId) -> OwnedEventId {
-        // A receipt from another device can be ahead of the events the
-        // room currently shows, including on a reply in a hidden thread.
-        if let Some(marker) = ledger::fully_read(room).await
-            && self.read_precedes(room, &target, &marker).await
-        {
-            target = marker;
-        }
+    /// Where another device has read the room further than `target`: its
+    /// receipt can be ahead of the events the room currently shows, including
+    /// on a reply in a hidden thread. None too where the order is not known.
+    async fn read_further_elsewhere(&self, room: &Room, target: &EventId) -> Option<OwnedEventId> {
+        let mut stored = Vec::from_iter(ledger::fully_read(room).await);
         for kind in [ReceiptType::Read, ReceiptType::ReadPrivate] {
             if let Ok(Some((receipt, _))) = room
                 .load_user_receipt(kind, &ReceiptThread::Unthreaded, room.own_user_id())
                 .await
-                && self.read_precedes(room, &target, &receipt).await
             {
-                target = receipt;
+                stored.push(receipt);
             }
         }
-        target
+        let mut further: Option<OwnedEventId> = None;
+        for stored in stored {
+            let from = further.as_deref().unwrap_or(target);
+            if self.read_order_in_time(room, from, &stored).await == Some(true) {
+                further = Some(stored);
+            }
+        }
+        further
     }
+}
+
+/// A room being marked as read, as it was when the user asked.
+struct RoomRead {
+    room: Room,
+    /// Up to where; none in a room without any event, and an error where it
+    /// was not found.
+    target: Result<Option<OwnedEventId>>,
+    here: Option<ReadHere>,
+    mark: Option<MarkHere>,
+    clear: Option<MarkToClear>,
+}
+
+/// Whether the homeserver has this very read already: the marker and the
+/// room's receipt of the kind that would be written, both on `target`.
+async fn read_is_written(room: &Room, target: &EventId, private: bool) -> bool {
+    let kind = match private {
+        true => ReceiptType::ReadPrivate,
+        false => ReceiptType::Read,
+    };
+    let receipt = room
+        .load_user_receipt(kind, &ReceiptThread::Unthreaded, room.own_user_id())
+        .await;
+    matches!(receipt, Ok(Some((receipt, _))) if receipt == target)
+        && ledger::fully_read(room).await.as_deref() == Some(target)
 }
 
 fn has_unread(count: &ledger::Counting) -> bool {
@@ -379,6 +452,9 @@ fn has_unread(count: &ledger::Counting) -> bool {
         || count.server.notifications.unwrap_or_default() > 0
         || count.server.highlights.unwrap_or_default() > 0
 }
+
+/// How many rooms of a list have their latest message looked for at once.
+const LOOKUPS: usize = 4;
 
 /// How long finding out whether another device read further takes at most.
 const KEEP_READ_WITHIN: Duration = Duration::from_secs(2);
@@ -404,11 +480,11 @@ pub(crate) async fn mark_read(
     private: bool,
     threads: Option<&[OwnedEventId]>,
 ) -> Result<()> {
-    if let Some(target) = read_target(room, threads).await {
+    if let Some(target) = read_target(room, threads).await? {
         let writes = ReadWrites::for_one_room();
         write_markers(room, target, private, &writes).await?;
         if room.is_marked_unread() {
-            clear_unread_mark(room, &writes).await?;
+            clear_unread_mark(room, &writes, || true).await?;
         }
     }
     Ok(())
@@ -421,22 +497,48 @@ async fn held_read_target(
     threads: Option<&[OwnedEventId]>,
 ) -> (Option<OwnedEventId>, bool) {
     match crate::util::room_event_cache(room).await {
-        Some((cache, _handles)) => unread::read_target_in(room, &cache, threads).await,
+        Some((cache, _handles)) => unread::read_target_in(room, &cache, threads, None).await,
         None => (None, true),
     }
 }
 
-async fn read_target(room: &Room, threads: Option<&[OwnedEventId]>) -> Option<OwnedEventId> {
-    let (cache, _handles) = crate::util::room_event_cache(room).await?;
+const LOOKING: &str = "looking for the room's latest message";
+
+/// Where the room is read up to, its own latest event fetched if need be;
+/// none only in a room without any event. An error where that event was not
+/// found: the homeserver did not give it, or `MAIN_PAGES` more pages hold
+/// nothing but threads (the next try goes on from there).
+async fn read_target(
+    room: &Room,
+    threads: Option<&[OwnedEventId]>,
+) -> Result<Option<OwnedEventId>> {
+    let Some((cache, _handles)) = crate::util::room_event_cache(room).await else {
+        return Ok(None);
+    };
+    // What arrives while the history is fetched was not there to be read.
+    let newest = cache
+        .rfind_map_event_in_memory_by(|event| event.event_id().map(ToOwned::to_owned))
+        .await
+        .ok()
+        .flatten();
     // A room whose newest events held here are all of its threads, or
     // relations of events not held (a reaction to an older thread reply),
     // has its own latest event further back: fetched, a page at a time, as
     // v1.9.3 held more of a room than a sliding sync brings.
     let mut pages = 0;
     loop {
-        let (target, found_main) = unread::read_target_in(room, &cache, threads).await;
-        if found_main || pages == MAIN_PAGES {
-            return target;
+        let up_to = newest.as_deref().filter(|_| pages > 0);
+        let (target, found_main) = unread::read_target_in(room, &cache, threads, up_to).await;
+        if found_main {
+            return Ok(target);
+        }
+        if pages == MAIN_PAGES {
+            return target.map(Some).ok_or_else(|| {
+                BackendError::new(
+                    ErrorCode::Network,
+                    "the room's latest message is further back",
+                )
+            });
         }
         pages += 1;
         // A gap above the newest events held (a held room's sync skipped
@@ -448,19 +550,17 @@ async fn read_target(room: &Room, threads: Option<&[OwnedEventId]>) -> Option<Ow
             .ok()
             .and_then(|gaps| gaps.last().map(|gap| gap.token.clone()));
         if let Some(token) = newest_gap {
-            if cache
-                .pagination()
-                .fill_gap(&token, MAIN_PAGE)
-                .await
-                .is_err()
-            {
-                return target;
+            match cache.pagination().fill_gap(&token, MAIN_PAGE).await {
+                Ok(_) => continue,
+                Err(_) if target.is_some() => return Ok(target),
+                Err(error) => return Err(error).context(LOOKING),
             }
-            continue;
         }
         match cache.pagination().run_backwards_once(MAIN_PAGE).await {
             Ok(outcome) if !outcome.reached_start || !outcome.events.is_empty() => {}
-            _ => return target,
+            Ok(_) => return Ok(target),
+            Err(_) if target.is_some() => return Ok(target),
+            Err(error) => return Err(error).context(LOOKING),
         }
     }
 }
@@ -495,7 +595,13 @@ async fn write_markers(
     Ok(())
 }
 
-async fn clear_unread_mark(room: &Room, writes: &ReadWrites) -> Result<()> {
+/// Clears the room's manual unread mark, as long as it `stands`: one the
+/// user sets while the homeserver does not take this is not cleared.
+pub(super) async fn clear_unread_mark(
+    room: &Room,
+    writes: &ReadWrites,
+    stands: impl Fn() -> bool + SendOutsideWasm,
+) -> Result<()> {
     let client = room.client();
     let request = set_room_account_data::v3::Request::new(
         room.own_user_id().to_owned(),
@@ -504,7 +610,7 @@ async fn clear_unread_mark(room: &Room, writes: &ReadWrites) -> Result<()> {
     )
     .context("preparing unread account data")?;
     writes
-        .write("clearing the unread mark", || async {
+        .write_while(stands, "clearing the unread mark", || async {
             client
                 .send(request.clone())
                 .with_request_config(client.request_config().disable_retry())
@@ -542,13 +648,14 @@ impl ReadError for matrix_sdk_ui::timeline::Error {
 /// The waits between the tries of a write the homeserver did not take, when
 /// it does not say how long: 2, 4 and then 8 seconds, and 30 once it went on
 /// for more than a minute.
-fn next_try(attempt: u32) -> Duration {
-    Duration::from_secs(match attempt {
+pub(super) fn next_try(attempt: u32) -> Duration {
+    let seconds = match attempt {
         0 => 2,
         1 => 4,
         2..=9 => 8,
         _ => 30,
-    })
+    };
+    Duration::from_millis(seconds * if cfg!(test) { 50 } else { 1_000 })
 }
 
 /// The writes of a read. One that the homeserver limits, does not answer or
@@ -557,46 +664,80 @@ fn next_try(attempt: u32) -> Duration {
 /// refusal ends it. The reads of a room go in the order asked
 /// (`Active::read_turn`), and none goes back behind the last, so that the
 /// latest stands.
-#[derive(Default)]
 pub(super) struct ReadWrites {
-    /// When the homeserver takes the next write, for all rooms of a list.
+    /// When the homeserver takes the next write, for all rooms of a list, by
+    /// its own word: a write that fails otherwise waits alone.
     resume_at: Mutex<Option<Instant>>,
+    /// The writes under way; one that waits for its next try holds no slot.
+    slots: tokio::sync::Semaphore,
     /// One room, rather than a list of them.
     one_room: bool,
+}
+
+impl Default for ReadWrites {
+    fn default() -> Self {
+        Self {
+            resume_at: Mutex::default(),
+            slots: tokio::sync::Semaphore::new(4),
+            one_room: false,
+        }
+    }
 }
 
 impl ReadWrites {
     pub(super) fn for_one_room() -> Self {
         Self {
-            resume_at: Mutex::default(),
             one_room: true,
+            ..Self::default()
         }
     }
 
     pub(super) async fn write<T, E, F>(
         &self,
         what: &str,
+        send: impl FnMut() -> F + SendOutsideWasm,
+    ) -> Result<()>
+    where
+        E: ReadError,
+        F: std::future::Future<Output = std::result::Result<T, E>> + SendOutsideWasm,
+    {
+        self.write_while(|| true, what, send).await
+    }
+
+    /// `write`, given up once it is no longer `wanted`.
+    pub(super) async fn write_while<T, E, F>(
+        &self,
+        wanted: impl Fn() -> bool + SendOutsideWasm,
+        what: &str,
         mut send: impl FnMut() -> F + SendOutsideWasm,
-    ) -> Result<T>
+    ) -> Result<()>
     where
         E: ReadError,
         F: std::future::Future<Output = std::result::Result<T, E>> + SendOutsideWasm,
     {
         let mut attempt = 0;
         loop {
-            loop {
+            let slot = loop {
+                let slot = self.slots.acquire().await;
                 let resume_at = *self.resume_at.lock().unwrap();
                 match resume_at.and_then(|time| time.checked_duration_since(Instant::now())) {
-                    Some(delay) => sleep(delay).await,
-                    None => break,
+                    Some(delay) => {
+                        drop(slot);
+                        sleep(delay).await;
+                    }
+                    None => break slot,
                 }
+            };
+            if !wanted() {
+                return Ok(());
             }
             // The SDK's error is not held over the wait.
             let error = match send().await {
-                Ok(result) => return Ok(result),
+                Ok(_) => return Ok(()),
                 Err(error) if error.may_pass() => error.into_backend_error(),
                 Err(error) => return Err(error).context(what),
             };
+            drop(slot);
             let asked = error
                 .matrix
                 .as_ref()
@@ -605,8 +746,22 @@ impl ReadWrites {
             let delay = asked.unwrap_or_default().max(next_try(attempt));
             tracing::info!(%error, ?delay, "{what} did not go through, trying again");
             attempt += 1;
-            let mut resume_at = self.resume_at.lock().unwrap();
-            *resume_at = (*resume_at).max(Some(Instant::now() + delay));
+            if limited(&error) {
+                let mut resume_at = self.resume_at.lock().unwrap();
+                *resume_at = (*resume_at).max(Some(Instant::now() + delay));
+            }
+            sleep(delay).await;
         }
     }
 }
+
+/// Whether the homeserver refuses requests for a while, whatever they are.
+fn limited(error: &BackendError) -> bool {
+    error
+        .matrix
+        .as_ref()
+        .is_some_and(|info| info.retry_after_ms.is_some() || info.errcode == "M_LIMIT_EXCEEDED")
+}
+
+#[cfg(all(test, not(target_family = "wasm")))]
+mod tests;

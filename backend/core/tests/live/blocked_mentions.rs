@@ -1020,6 +1020,8 @@ async fn blocked_mentions_unloaded_gap_uses_notification_list_and_keeps_badge_on
         // Synapse & Tuwunel: /notifications?only=highlight attributes noisy's
         // unloaded mention and clears the mention badge while keeping dot=true.
         // Until it does, the homeserver's count shows: nothing waits for it.
+        // Synapse's sliding sync counts nothing, so no badge shows there.
+        let counted = u64::from(counts_unread(&homeserver).await);
         ui_fresh
             .wait(
                 rooms_f,
@@ -1028,7 +1030,7 @@ async fn blocked_mentions_unloaded_gap_uses_notification_list_and_keeps_badge_on
                     let u = &r.keyed.get(&room_id)?["unread"];
                     let server_hl = u["server"]["highlights"].as_u64().unwrap_or(0);
                     (u["provisional"] == false
-                        && server_hl >= 1
+                        && server_hl == counted
                         && u["mentions"] == 0
                         && u["dot"] == true)
                         .then_some(())

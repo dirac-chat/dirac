@@ -29,7 +29,7 @@
 //! two writing at once could each put back an older one.
 
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     hash::{DefaultHasher, Hash, Hasher},
     sync::{
         Arc, Mutex,
@@ -46,7 +46,7 @@ use matrix_sdk::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{ByThread, Counting, Parts, Through, samples::Slot};
+use super::{Counting, Slot, Through};
 use crate::account::unread::{Counted, Counts, RoomKind, Rules, Unknown};
 
 /// The form of a record and the meaning of the counts in it: a record of
@@ -84,14 +84,6 @@ pub(crate) struct Record {
     entries: Vec<Entry>,
     pending: bool,
     unknown: (u32, u32),
-    /// The threads' part of `unknown`.
-    #[serde(default)]
-    unknown_threads: (u32, u32),
-    /// The same, thread by thread (`Counting::unknown_by_thread`).
-    #[serde(default)]
-    unknown_by_thread: BTreeMap<OwnedEventId, (u32, u32)>,
-    /// The unknown counts of the last sample that counted, by scope.
-    parts: Option<((u32, u32), (u32, u32))>,
     server: ServerUnread,
     latest_unread: bool,
     notifying: Vec<OwnedEventId>,
@@ -113,25 +105,14 @@ pub(crate) struct Record {
     /// (`Counting::main_whole`).
     #[serde(default)]
     main_whole: bool,
-    /// `unknown` and `parts` were estimated since the last read, and so
-    /// hold the counts after a restart up as they did before it
-    /// (`Counting::estimated_at`).
+    /// `unknown` was estimated since the last read, and so holds the counts
+    /// after a restart up as it did before it (`Counting::estimated_at`).
     #[serde(default)]
     estimate_current: bool,
-    #[serde(default)]
-    parts_current: bool,
     /// The newest event of the account's own met in the room: one newer
     /// after a restart is a read.
     #[serde(default)]
     own_newest: Option<OwnedEventId>,
-    /// Of `unknown_by_thread`, the highlights the homeserver's list proved
-    /// a blocked person's, thread by thread: the threads show without them,
-    /// as they did (`unknown` and `unknown_threads` are already without
-    /// them). Written only where there are any, which someone who blocks
-    /// nobody never has: such a record is the same as alpha.9 wrote it, and
-    /// alpha.9 reads one with it as one without.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    blocked_by_thread: BTreeMap<OwnedEventId, u32>,
     /// How many highlights the list proved a blocked person's in all
     /// (`Counting::attributed_blocked`); written only when there are any.
     #[serde(default, skip_serializing_if = "is_zero")]
@@ -213,17 +194,12 @@ impl Entry {
 pub(crate) struct Restored {
     pub counting: Counting,
     pub membership: Seen,
-    pub parts: Option<Parts>,
-    /// The threads' part of the count as the homeserver counted it, before
-    /// what the list proved a blocked person's: for the next estimate.
-    pub by_thread: ByThread,
     pub server_read: HashSet<OwnedEventId>,
     /// The account's name in the room is not known yet, and the record was
     /// made with its own display name (`Record::restore`).
     pub name_unconfirmed: bool,
-    /// The record's estimates were made since the last read before it.
+    /// The record's estimate was made since the last read before it.
     pub estimate_current: bool,
-    pub parts_current: bool,
     pub own_newest: Option<OwnedEventId>,
 }
 
@@ -231,14 +207,9 @@ pub(crate) struct Restored {
 pub(crate) struct Stamp<'a> {
     pub membership: &'a Seen,
     pub policy: Policy,
-    pub parts: Option<Parts>,
-    /// The threads' part of the count as the homeserver counted it.
-    pub by_thread: &'a ByThread,
     pub server_read: &'a HashSet<OwnedEventId>,
     pub receipts: &'a BTreeSet<Slot>,
     pub marked_unread: bool,
-    /// `parts` were made since the last read.
-    pub parts_current: bool,
     pub own_newest: Option<&'a OwnedEventId>,
 }
 
@@ -273,7 +244,6 @@ pub(crate) struct Now<'a> {
 
 impl Record {
     pub fn new(counting: &Counting, stamp: Stamp<'_>) -> Self {
-        let pair = |unknown: Unknown| (unknown.total, unknown.highlight);
         let mut server_read: Vec<OwnedEventId> = stamp.server_read.iter().cloned().collect();
         server_read.sort();
         let mut through_threads: Vec<OwnedEventId> =
@@ -294,16 +264,7 @@ impl Record {
             encrypted: counting.kind.encrypted,
             entries: counting.entries.iter().map(Entry::of).collect(),
             pending: counting.pending,
-            unknown: pair(counting.unknown),
-            unknown_threads: pair(counting.unknown_threads),
-            unknown_by_thread: stamp
-                .by_thread
-                .iter()
-                .map(|(root, beyond)| (root.clone(), pair(*beyond)))
-                .collect(),
-            parts: stamp
-                .parts
-                .map(|parts| (pair(parts.main), pair(parts.threads))),
+            unknown: (counting.unknown.total, counting.unknown.highlight),
             server: counting.server,
             latest_unread: counting.latest_unread,
             notifying: counting.notifying.to_vec(),
@@ -318,20 +279,7 @@ impl Record {
                 .map(|floor| (floor.messages, floor.notifications, floor.mentions)),
             main_whole: counting.main_whole,
             estimate_current: counting.reads != 0 && counting.estimated_at == counting.reads,
-            parts_current: stamp.parts_current,
             own_newest: stamp.own_newest.cloned(),
-            blocked_by_thread: stamp
-                .by_thread
-                .iter()
-                .filter_map(|(root, counted)| {
-                    let shown = counting
-                        .unknown_by_thread
-                        .get(root)
-                        .map_or(0, |shown| shown.highlight);
-                    let blocked = counted.highlight.saturating_sub(shown);
-                    (blocked > 0).then(|| (root.clone(), blocked))
-                })
-                .collect(),
             attributed_blocked: counting.attributed_blocked,
         }
     }
@@ -386,46 +334,15 @@ impl Record {
         };
         let rules = now.rules;
         let membership = self.seen();
-        let unknown = |(total, highlight): (u32, u32)| Unknown { total, highlight };
+        let (total, highlight) = self.unknown;
         let receipts: Arc<BTreeSet<Slot>> = Arc::new(self.receipts.into_iter().collect());
-        let by_thread: ByThread = self
-            .unknown_by_thread
-            .into_iter()
-            .map(|(root, beyond)| (root, unknown(beyond)))
-            .collect();
-        // Shown as before the restart: without what the list proved a
-        // blocked person's. A record that does not say which thread that
-        // was (alpha.9's) shows no thread's highlight where the threads
-        // showed none together; elsewhere each as counted, as alpha.9 did.
-        let unknown_threads = unknown(self.unknown_threads);
-        let none_shown = rules.has_blocked_mentions() && unknown_threads.highlight == 0;
-        let shown_by_thread: ByThread = by_thread
-            .iter()
-            .map(|(root, counted)| {
-                let blocked = self.blocked_by_thread.get(root).copied().unwrap_or(0);
-                let highlight = if none_shown {
-                    0
-                } else {
-                    counted.highlight.saturating_sub(blocked)
-                };
-                (
-                    root.clone(),
-                    Unknown {
-                        total: counted.total,
-                        highlight,
-                    },
-                )
-            })
-            .collect();
         Some(Restored {
             counting: Counting {
                 counts: self.counts.into(),
                 kind,
                 entries: Arc::new(self.entries.into_iter().map(Entry::counted).collect()),
                 pending: self.pending,
-                unknown: unknown(self.unknown),
-                unknown_threads,
-                unknown_by_thread: Arc::new(shown_by_thread),
+                unknown: Unknown { total, highlight },
                 server: self.server,
                 latest_unread: self.latest_unread,
                 notifying: Arc::new(self.notifying),
@@ -456,15 +373,9 @@ impl Record {
                 attributed_blocked: self.attributed_blocked,
             },
             membership,
-            parts: self.parts.map(|(main, threads)| Parts {
-                main: unknown(main),
-                threads: unknown(threads),
-            }),
-            by_thread,
             server_read: self.server_read.into_iter().collect(),
             name_unconfirmed,
             estimate_current: self.estimate_current,
-            parts_current: self.parts_current,
             own_newest: self.own_newest,
         })
     }

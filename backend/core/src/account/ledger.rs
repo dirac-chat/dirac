@@ -28,18 +28,12 @@
 //!
 //! # What is not held
 //!
-//! For history the device does not hold, the homeserver's counts stand in,
-//! as v1.9.3 had them: per scope, what the homeserver counted beyond the
-//! pushes of the unread messages held in that scope, never below nothing,
-//! where the scope is not covered (its history may be missing) or something
-//! unread in it is still sealed (`Parts`). Those counts are the ones the
-//! account's own sync gave for the room, standing for the room's own
-//! timeline (Synapse's are placeholders that say nothing). No homeserver is
-//! sampled any more (`samples`); what is said of samples below holds in the
-//! tests alone.
-//! A sample counts for the room while its newest event is held and its
-//! receipts are the ones held here; meanwhile the last one's parts stand,
-//! where their scope is still uncovered, and the room is sampled again.
+//! For history the device does not hold, the homeserver's count stands in,
+//! as v1.9.3 had it: the pair of counts the account's own sync gave for the
+//! room, beyond the pushes of the unread messages held, never below nothing,
+//! where the room's own timeline is not covered (its history may be missing)
+//! or something unread in it is still sealed. Synapse's pair is always
+//! nothing: there only what is held counts.
 //!
 //! # One result
 //!
@@ -50,37 +44,29 @@
 //! taken while a sync is applied in part publishes nothing either: what was
 //! published stays, and the room is counted again as soon as the SDK has
 //! applied that sync whole, whether or not the next one brings it. Every
-//! room is counted once the room list has loaded, and again whenever something that may change it comes in; a room asked
-//! for before is counted then.
+//! room is counted once the room list has loaded, and again whenever
+//! something that may change it comes in; a room asked for before is counted
+//! then.
 //!
 //! # What was shown stays
 //!
 //! What is not held is an estimate, and it changes as the room is unloaded,
-//! paged back, filled or sampled again: a sample taken before a burst of
-//! messages, met again once they are held, takes them for part of what it
-//! counted. So a count is never shown below the one published before it
-//! unless something read the room since (a receipt or the fully-read marker
-//! not seen before, a message of the account's own not seen before, the
-//! homeserver's list of notifications, other rules or another name) or
-//! unread messages left it: each of those, read, redacted, or counting for
+//! paged back or filled. So a count is never shown below the one published
+//! before it unless something read the room since (a receipt or the
+//! fully-read marker not seen before, a message of the account's own not
+//! seen before, the homeserver's list of notifications, other rules or
+//! another name) or unread messages left it: each of those, read, redacted, or counting for
 //! less now, takes its own part off, and nothing else does (`Counting::floor`,
 //! made in `Book::count_into` by `floor_of`, and applied in `shown`).
 //!
 //! The floor only bridges the time until the room is counted whole again
-//! (`Counting::whole`), and such a count stands as it is, higher or lower:
-//! either the history is held back to where the room was read or to its
-//! start, and every unread message is counted one by one, or the homeserver
-//! counted the room since everything held came in, and gave the same count
-//! twice: one answer alone takes nothing back, since it can be wrong. As
-//! long as a floor holds a count up, the room is sampled again.
+//! (`Counting::whole`): its history held back to where it was read or to its
+//! start, every unread message is counted one by one, and such a count stands
+//! as it is, higher or lower.
 //! And a floor never covers what is known read: once the room's own
 //! timeline is held back to where it was read (a read of the newest message
 //! always is), nothing that was estimated of it is held up any more,
 //! whichever receipt reads it and however long that one has been known.
-//!
-//! A homeserver that gives one count for the room, with each sync, cannot be
-//! asked to count again: there the floor stands until a read, a removal or
-//! the history held back to where the room was read.
 //!
 //! Before a room is first counted, a list shows what the SDK counted from a
 //! settled sync, and the last of that stays while the next sync is taken in
@@ -93,10 +79,9 @@
 //! (`own`).
 
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     hash::{DefaultHasher, Hash, Hasher},
     sync::{Arc, Mutex},
-    time::Duration,
 };
 
 use dirac_protocol::rooms::{ServerUnread, Unread};
@@ -108,7 +93,6 @@ use matrix_sdk::{
     ruma::{
         EventId, OwnedEventId, OwnedRoomId, OwnedUserId, RoomId, UserId,
         events::receipt::{ReceiptThread, ReceiptType},
-        time::Instant,
     },
     sync::{JoinedRoomUpdate, RoomUpdates},
 };
@@ -133,14 +117,49 @@ use crate::util::{BoxStream, boxed, clamp_u32};
 mod checkpoint;
 mod highlights;
 mod own;
-// Only the tests sample (see its head).
-#[cfg_attr(not(test), allow(dead_code))]
-mod samples;
 use checkpoint::{Checkpoint, Membership, Now, Policy, Record, Seen, Stamp, Stored};
 use highlights::{AttributionContext, Highlights, proven_blocked};
-pub(super) use own::{MarkHere, ReadHere, Scope, ThreadView};
+pub(super) use own::{MarkHere, MarkToClear, ReadHere, Scope, ThreadView};
 use own::{OwnMarks, OwnReads, RoomReads};
-use samples::{Sample, Samples, Slot, own_slots, sliding_of};
+
+/// The account's own receipt in one slot: its kind (`m.read` or
+/// `m.read.private`), its thread (`""` for none, `"main"`, or a thread's
+/// root) and its event.
+pub(crate) type Slot = (String, String, OwnedEventId);
+
+/// The room's counts (notifications, highlights) as sliding sync last gave
+/// them.
+fn sliding_of(room: &Room) -> (u32, u32) {
+    let counts = room.unread_notification_counts();
+    (
+        clamp_u32(counts.notification_count),
+        clamp_u32(counts.highlight_count),
+    )
+}
+
+/// The account's own receipts in a receipt event.
+fn own_slots(json: &str, user: &str) -> Vec<Slot> {
+    let Ok(event) = serde_json::from_str::<serde_json::Value>(json) else {
+        return Vec::new();
+    };
+    if event["type"] != "m.receipt" {
+        return Vec::new();
+    }
+    let mut slots = Vec::new();
+    for (event_id, kinds) in event["content"].as_object().into_iter().flatten() {
+        let Ok(event_id) = OwnedEventId::try_from(event_id.as_str()) else {
+            continue;
+        };
+        for kind in ["m.read", "m.read.private"] {
+            let Some(receipt) = kinds.get(kind).and_then(|users| users.get(user)) else {
+                continue;
+            };
+            let thread = receipt["thread_id"].as_str().unwrap_or_default().to_owned();
+            slots.push((kind.to_owned(), thread, event_id.clone()));
+        }
+    }
+    slots
+}
 
 /// What a room's counts were made by. When any of it changes, what was
 /// worked out from the edits counts for nothing any more.
@@ -166,27 +185,6 @@ struct Candidate {
     revision: Option<TimelineEvent>,
 }
 
-/// The unknown counts of a room, by scope: the room's own timeline, and its
-/// threads together, as v1.9.3 added them up.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Parts {
-    main: Unknown,
-    threads: Unknown,
-}
-
-impl Parts {
-    fn total(self) -> Unknown {
-        Unknown {
-            total: self.main.total.saturating_add(self.threads.total),
-            highlight: self.main.highlight.saturating_add(self.threads.highlight),
-        }
-    }
-}
-
-/// What the homeserver counted in each thread that the events held do not
-/// account for, by the thread's root. A thread with nothing of it has no entry.
-pub(crate) type ByThread = BTreeMap<OwnedEventId, Unknown>;
-
 /// What is kept of a room between its counts.
 #[derive(Default)]
 pub(crate) struct Memory {
@@ -200,13 +198,6 @@ pub(crate) struct Memory {
     /// The redactions met when `edit_memo` was made: one more may take
     /// back a revision of the chain.
     memo_redacted: u64,
-    /// The unknown counts the last sample that counted for the room gave.
-    last: Option<Parts>,
-    /// The threads' part of `last`, thread by thread.
-    last_by_thread: ByThread,
-    /// The threads' part of the last count as the homeserver counted it,
-    /// before any proven deduction: what the record keeps.
-    counted_by_thread: ByThread,
     /// The account's membership the room is counted in
     /// (`Membership::follow`).
     membership: Option<Seen>,
@@ -218,14 +209,9 @@ pub(crate) struct Memory {
     /// decided yet: a count that keeps any of them uses the record, and is
     /// provisional.
     saved: HashSet<OwnedEventId>,
-    /// `last` is the record's, or made from it.
-    last_saved: bool,
-    /// The `reads` `last` was made under: an estimate from before a read
-    /// may count what the read read (`Counting::estimated_at`).
-    last_reads: u64,
-    /// The sample counted last, by its content, with the `reads` it was
-    /// first counted under: the same sample after a read is from before it.
-    sample_seen: Option<(u64, u64)>,
+    /// The pair of counts estimated from last, with the `reads` it was first
+    /// counted under: the same pair after a read is from before it.
+    estimated: Option<((u32, u32), u64)>,
     /// The receipts the record was counted against, while anything of it
     /// is used (`Counting::frontier`).
     frontier: Option<Arc<BTreeSet<Slot>>>,
@@ -256,9 +242,19 @@ pub(crate) struct Memory {
     /// What was unread before the reads still on their way to the
     /// homeserver: counted again if it refuses one.
     before_own: Option<BeforeOwn>,
-    /// The sliding sync's counts as the user last read the room here: until
-    /// they move, they are from before that read.
-    sliding_read: Option<(Option<u64>, Option<u64>)>,
+    /// What the homeserver's counts still take in of what the user read here.
+    uncounted: Option<Uncounted>,
+}
+
+/// What the homeserver's counts still take in after a read made here: until
+/// they move once the homeserver has it.
+#[derive(Clone, Copy)]
+struct Uncounted {
+    /// The counts as of the read.
+    sliding: (u32, u32),
+    /// Everything in them was read, or only these messages.
+    all: bool,
+    read: Counts,
 }
 
 /// What a read made on this device clears of a room's memory.
@@ -268,11 +264,7 @@ struct BeforeOwn {
     intros: HashMap<OwnedEventId, Counted>,
     placeholders: HashMap<OwnedEventId, Counted>,
     saved: HashSet<OwnedEventId>,
-    last: Option<Parts>,
-    last_by_thread: ByThread,
-    last_saved: bool,
-    last_reads: u64,
-    sliding_read: Option<(Option<u64>, Option<u64>)>,
+    uncounted: Option<Uncounted>,
     applied: u64,
 }
 
@@ -294,11 +286,7 @@ impl Memory {
                     self.placeholders.entry(id).or_insert(counted);
                 }
                 self.saved.extend(before.saved);
-                self.last = before.last;
-                self.last_by_thread = before.last_by_thread;
-                self.last_saved = before.last_saved;
-                self.last_reads = before.last_reads;
-                self.sliding_read = before.sliding_read;
+                self.uncounted = before.uncounted;
                 // The others made since are taken in anew.
                 self.own_applied = before.applied;
             }
@@ -311,11 +299,7 @@ impl Memory {
                 intros: self.intros.clone(),
                 placeholders: self.placeholders.clone(),
                 saved: self.saved.clone(),
-                last: self.last,
-                last_by_thread: self.last_by_thread.clone(),
-                last_saved: self.last_saved,
-                last_reads: self.last_reads,
-                sliding_read: self.sliding_read,
+                uncounted: self.uncounted,
                 applied: self.own_applied,
             });
         }
@@ -329,8 +313,8 @@ pub(crate) struct Counting {
     pub kind: RoomKind,
     /// The unread messages, oldest first.
     pub entries: Arc<Vec<Counted>>,
-    /// What the homeserver counted is not known for what the room holds
-    /// now: the unknown counts are the last ones known, or none.
+    /// The room is not counted yet: this is nothing, or what the SDK counts
+    /// (`Book::shown`).
     pub pending: bool,
     /// What the homeserver counted that the events do not account for,
     /// shown on top of `counts` after the room's rules (`as_unread`).
@@ -339,8 +323,8 @@ pub(crate) struct Counting {
     /// v1.9.3's `roomHaveUnread`: the newest message of the room's own
     /// timeline held is unread.
     pub latest_unread: bool,
-    /// The threads with something unread that notifies, as their pushes or
-    /// the homeserver's counts tell: the ones Mark as Read considers.
+    /// The threads with something unread that notifies, as their pushes
+    /// tell: the ones Mark as Read considers.
     pub notifying: Arc<Vec<OwnedEventId>>,
     /// What the receipts held read of what is not held.
     pub through: Through,
@@ -375,20 +359,13 @@ pub(crate) struct Counting {
     /// count of this run and any other (0: a record, or no count).
     pub reads: u64,
     /// The `reads` its estimate of what is not held (`unknown`) was made
-    /// under: the last sample's counts stand for a while after a read, and
-    /// may still count what it read. Only an estimate made under the
+    /// under: the homeserver's counts stand for a while after a read, and may
+    /// still count what it read. Only an estimate made under the
     /// count's own `reads` is a floor for the next one.
     pub estimated_at: u64,
-    /// The part of `unknown` that is the threads': the rest is the room's
-    /// own timeline's.
-    pub unknown_threads: Unknown,
-    /// The same, thread by thread, for the threads' own counts: together
-    /// never more than `unknown_threads`.
-    pub unknown_by_thread: Arc<ByThread>,
     /// The room is counted whole: nothing in it is estimated (the history is
     /// held back to where the room was read as a whole, or to its start, and
-    /// nothing unread is sealed), or the homeserver counted it since what is
-    /// held came in, and gave the same count twice (`Samples::same_twice`).
+    /// nothing unread is sealed).
     pub whole: bool,
     /// The same of the room's own timeline alone, counted one by one.
     pub main_whole: bool,
@@ -642,8 +619,7 @@ pub(super) enum Judged {
 /// holds none of them, the homeserver's order of the events after it does
 /// (`/context`, then page by page). Never by any time an event carries: the
 /// clocks of homeservers differ. `fresh` is the room as a fetch just synced
-/// it (the notification client's), whose receipts, marker and counts count
-/// too.
+/// it (the notification client's), whose receipts and marker count too.
 pub(super) async fn notification_judged(
     room: &Room,
     event: &TimelineEvent,
@@ -659,7 +635,7 @@ pub(super) async fn notification_judged(
     match read_in_cache(room, event_id, &by, 0).await {
         Some(true) => Judged::Read,
         Some(false) => Judged::Unread,
-        None => read_on_server(room, event_id, &by, fresh).await,
+        None => read_on_server(room, event_id, &by).await,
     }
 }
 
@@ -797,15 +773,9 @@ const PLACED_PATIENCE: std::time::Duration = std::time::Duration::from_secs(20);
 
 /// Whether the events the homeserver has after the event read it: the
 /// events after it, page by page, up to the room's newest. Where the pages
-/// run out first, the homeserver's count of the room, as the push's small
-/// sync brought it, decides: the event notified there (it was pushed), so
-/// a count of nothing says it was read. No answer in time: not known.
-async fn read_on_server(
-    room: &Room,
-    event_id: &EventId,
-    by: &ReadBy<'_>,
-    fresh: Option<&Room>,
-) -> Judged {
+/// run out first, its record of what it notified decides. No answer in
+/// time: not known.
+async fn read_on_server(room: &Room, event_id: &EventId, by: &ReadBy<'_>) -> Judged {
     let placing = async {
         // One look at the room's history at a time; none right after one the
         // homeserver did not answer.
@@ -852,31 +822,24 @@ async fn read_on_server(
                 }
             };
             walk.answered();
-            // The room's newest event passed: nothing after it read it.
-            if page.chunk.is_empty() {
-                walk.finish();
-                return Judged::Unread;
-            }
             if page.chunk.iter().any(|event| by.later(event)) {
                 walk.finish();
                 return Judged::Read;
+            }
+            // Leads back to itself: the newest event passed, or no way on.
+            if page.end.as_ref() == Some(&token) {
+                if page.chunk.is_empty() {
+                    walk.finish();
+                    return Judged::Unread;
+                }
+                break;
             }
             from = page.end;
         }
         walk.finish();
         // The homeserver's own record of what it notified says, event by
         // event, whether the account read past it.
-        if let Some(read) = read_in_record(room, event_id).await {
-            return if read { Judged::Read } else { Judged::Unread };
-        }
-        // Nothing counted in the room: read, as it notified there. A count
-        // may be another message's: not known.
-        match fresh {
-            Some(fresh) if fresh.unread_notification_counts().notification_count == 0 => {
-                Judged::Read
-            }
-            _ => Judged::Unknown,
-        }
+        read_in_record(room, event_id).await
     };
     matrix_sdk::timeout::timeout(placing, PLACED_PATIENCE)
         .await
@@ -888,15 +851,21 @@ async fn read_on_server(
 const RECORD_PAGES: usize = 10;
 
 /// Whether the homeserver's record of what it notified (`/notifications`)
-/// says the account read past the event; None where the record does not
-/// have it within `RECORD_PAGES` pages, or cannot be read.
-async fn read_in_record(room: &Room, event_id: &EventId) -> Option<bool> {
+/// says the account read past the event. One it does not have within
+/// `RECORD_PAGES` pages, or a homeserver without a record, leaves the event
+/// unread: nothing says it was read, asking again would find no more, and a
+/// message is told rather than lost. The room's count says nothing here: a
+/// homeserver that does not count for this sync gives zero for every room.
+async fn read_in_record(room: &Room, event_id: &EventId) -> Judged {
     use matrix_sdk::ruma::api::client::push::get_notifications;
-    let mut walk = walks::Walk::try_of_record(room.own_user_id()).await?;
+    let Some(mut walk) = walks::Walk::try_of_record(room.own_user_id()).await else {
+        return Judged::Unknown;
+    };
     let mut from: Option<String> = None;
     for _ in 0..RECORD_PAGES {
         let mut request = get_notifications::v3::Request::new();
-        request.from = from.take();
+        let asked = from.take();
+        request.from = asked.clone();
         request.limit = Some(100u32.into());
         let sent = room
             .client()
@@ -906,7 +875,14 @@ async fn read_in_record(room: &Room, event_id: &EventId) -> Option<bool> {
             Ok(response) => response,
             Err(error) => {
                 tracing::debug!(%error, "could not read the homeserver's record of notifications");
-                return None;
+                // Without a record (404) it never says more.
+                let none = error
+                    .as_client_api_error()
+                    .is_some_and(|error| error.status_code == 404);
+                if !none && error.may_pass() {
+                    return Judged::Unknown;
+                }
+                break;
             }
         };
         walk.answered();
@@ -920,15 +896,18 @@ async fn read_in_record(room: &Room, event_id: &EventId) -> Option<bool> {
                     == Some(event_id)
         }) {
             walk.finish();
-            return Some(found.read);
+            return match found.read {
+                true => Judged::Read,
+                false => Judged::Unread,
+            };
         }
-        from = response.next_token;
-        if from.is_none() {
+        if response.next_token.is_none() || response.next_token == asked {
             break;
         }
+        from = response.next_token;
     }
     walk.finish();
-    None
+    Judged::Unread
 }
 
 /// A pending edit belongs to its original message's timeline, even though
@@ -1164,13 +1143,6 @@ impl Walk {
     fn reaches_start(&self) -> bool {
         self.start && self.hole.is_none()
     }
-
-    /// The event is held, with everything after it.
-    fn holds_from(&self, id: &EventId) -> bool {
-        self.at
-            .get(id)
-            .is_some_and(|at| self.hole.as_ref().is_none_or(|hole| *at < hole.at))
-    }
 }
 
 /// Goes over the events held, newest first, placing each against the
@@ -1337,7 +1309,6 @@ pub(crate) struct Book {
     /// Rooms forgotten while a count held or waited for their memory: that
     /// memory stays the room's only one, and is emptied under its lock.
     forgotten: Mutex<HashSet<OwnedRoomId>>,
-    samples: Samples,
     /// Attributed highlight lookup for unexplained mentions in unloaded history.
     highlights: Highlights,
     /// The reads made on this device.
@@ -1345,7 +1316,7 @@ pub(crate) struct Book {
     /// The unread marks set and cleared on this device.
     marks: OwnMarks,
     /// The threads the account's own receipts of this run's syncs are for,
-    /// by room, on a homeserver that gives one count for the whole room: a
+    /// by room: the homeserver gives one count for the whole room, and a
     /// read of any thread takes that count back.
     threads_read: Mutex<HashMap<OwnedRoomId, HashSet<OwnedEventId>>>,
     /// The messages the homeserver's list of notifications says were read,
@@ -1353,9 +1324,6 @@ pub(crate) struct Book {
     server_read: Mutex<HashMap<OwnedRoomId, HashSet<OwnedEventId>>>,
     /// Rooms to count again, for the driver.
     again: broadcast::Sender<OwnedRoomId>,
-    /// Rooms whose indicators a count turned (`Indicators`) and nothing
-    /// published yet: what they turned to, and since when (`SETTLE`).
-    turning: Mutex<HashMap<OwnedRoomId, (Indicators, Instant)>>,
     /// Rooms whose count found a sync applied in part and published
     /// nothing: counted again once the SDK has applied it whole
     /// (`Book::take_unsettled`), whether or not a later sync brings them.
@@ -1461,14 +1429,12 @@ impl Default for Book {
             changed: broadcast::channel(1024).0,
             rules: Mutex::default(),
             forgotten: Mutex::default(),
-            samples: Samples::default(),
             highlights: Highlights::default(),
             own: OwnReads::default(),
             marks: OwnMarks::default(),
             threads_read: Mutex::default(),
             server_read: Mutex::default(),
             again: broadcast::channel(1024).0,
-            turning: Mutex::default(),
             unsettled: Mutex::default(),
             owed: Mutex::default(),
             checkpoint: Mutex::default(),
@@ -1568,8 +1534,6 @@ impl Book {
             told: 0,
             reads: 0,
             estimated_at: 0,
-            unknown_threads: Unknown::default(),
-            unknown_by_thread: Arc::default(),
             whole: false,
             main_whole: false,
             floor: None,
@@ -1677,8 +1641,6 @@ impl Book {
             counting.counts = Counts::default();
             counting.entries = Arc::default();
             counting.unknown = Unknown::default();
-            counting.unknown_threads = Unknown::default();
-            counting.unknown_by_thread = Arc::default();
             counting.latest_unread = false;
             counting.notifying = Arc::default();
             counting.floor = None;
@@ -1712,7 +1674,7 @@ impl Book {
                         _ => &entry.id,
                     })
             };
-            let main_unknown = to_start && counting.unknown != counting.unknown_threads;
+            let main_unknown = to_start && counting.unknown != Unknown::default();
             if !main_unknown && !counting.entries.iter().any(reads) {
                 return;
             }
@@ -1733,7 +1695,7 @@ impl Book {
             counting.latest_unread &= entries.iter().any(|entry| entry.root.is_none());
             counting.entries = Arc::new(entries);
             if to_start {
-                counting.unknown = counting.unknown_threads;
+                counting.unknown = Unknown::default();
             }
             // What was shown before the read is no floor for what is left:
             // the count that takes the read in has none either.
@@ -1787,9 +1749,6 @@ impl Book {
 
     /// Notes the threads the account's receipts in a sync are for.
     fn note_threads_read(&self, room_id: &RoomId, update: &JoinedRoomUpdate, user_id: &UserId) {
-        if self.samples.counts_apart() == Some(true) {
-            return;
-        }
         let threads: Vec<OwnedEventId> = update
             .ephemeral
             .iter()
@@ -1837,9 +1796,7 @@ impl Book {
                 }
             }
         }
-        self.samples.forget(&room_id.to_owned());
         self.highlights.forget(room_id);
-        self.turning.lock().unwrap().remove(room_id);
         self.own.forget(room_id);
         self.marks.forget(room_id);
         self.threads_read.lock().unwrap().remove(room_id);
@@ -2268,9 +2225,6 @@ impl Book {
                 name,
                 kind: restored.counting.kind,
             }),
-            last: restored.parts,
-            last_by_thread: restored.by_thread.clone(),
-            counted_by_thread: restored.by_thread,
             membership: Some(restored.membership),
             name_unconfirmed: restored.name_unconfirmed,
             saved: restored
@@ -2279,7 +2233,6 @@ impl Book {
                 .iter()
                 .map(|counted| counted.id.clone())
                 .collect(),
-            last_saved: restored.parts.is_some(),
             frontier: restored.counting.frontier.clone(),
             placeholders: restored
                 .counting
@@ -2288,7 +2241,6 @@ impl Book {
                 .map(|counted| (counted.id.clone(), counted.clone()))
                 .collect(),
             reads,
-            last_reads: if restored.parts_current { reads } else { 0 },
             receipts_seen: restored.counting.receipts.iter().cloned().collect(),
             own_seen: restored.own_newest.iter().cloned().collect(),
             own_newest: restored.own_newest.clone(),
@@ -2475,9 +2427,6 @@ impl Book {
             return Counting::pending(kind_now().await, rules);
         }
         let server_read = self.server_read(room_id);
-        // What the user did here, as of before the count: a count that takes
-        // in more of it is published at once.
-        let own_before = (memory.own_applied, memory.own_refused);
         let mut counted = self
             .count_into(room, rules, &mut memory, &server_read)
             .await;
@@ -2549,14 +2498,11 @@ impl Book {
                     Stamp {
                         membership,
                         policy: Policy::of(rules, room_id, name, own),
-                        parts: memory.last,
-                        by_thread: &memory.counted_by_thread,
                         server_read: &server_read,
                         receipts: &counting.receipts,
                         marked_unread: counting
                             .marked_unread
                             .unwrap_or_else(|| room.is_marked_unread()),
-                        parts_current: memory.reads != 0 && memory.last_reads == memory.reads,
                         own_newest: memory.own_newest.as_ref(),
                     },
                 ))
@@ -2592,50 +2538,6 @@ impl Book {
             // The marks as of now: one set since they were read above shows
             // already (`Book::show_mark`), and is not taken back here.
             counting.marked_unread = self.marks.of(room_id);
-            // A turn of the room's indicators waits until counts at least
-            // `SETTLE` apart give it, unless the user's own act here turned
-            // them; what was published stays meanwhile.
-            let own_act = (memory.own_applied, memory.own_refused) != own_before
-                || self.own.of(room_id).sending()
-                || self.marks.sending(room_id);
-            if let Some(before) = published.get(room_id)
-                && !SETTLE.is_zero()
-                && !own_act
-                && Arc::ptr_eq(&before.rules, &counting.rules)
-                && before.kind == counting.kind
-                && before.marked_unread == counting.marked_unread
-            {
-                let was = Indicators::of(&as_unread(rules, room, before));
-                let now = Indicators::of(&as_unread(rules, room, &counting));
-                let mut turning = self.turning.lock().unwrap();
-                if was == now {
-                    turning.remove(room_id);
-                } else {
-                    let since = match turning.get(room_id) {
-                        Some((to, since)) if *to == now => *since,
-                        _ => {
-                            let since = Instant::now();
-                            turning.insert(room_id.to_owned(), (now, since));
-                            // Counted again once it has settled, whatever
-                            // else comes.
-                            let again = self.again.clone();
-                            let room_id = room_id.to_owned();
-                            drop(matrix_sdk::executor::spawn(async move {
-                                matrix_sdk::sleep::sleep(SETTLE).await;
-                                let _ = again.send(room_id);
-                            }));
-                            since
-                        }
-                    };
-                    if since.elapsed() < SETTLE {
-                        tracing::debug!(target: "dirac::unread", %room_id, ?was, ?now, "turn held");
-                        return counting;
-                    }
-                    turning.remove(room_id);
-                }
-            } else {
-                self.turning.lock().unwrap().remove(room_id);
-            }
             #[cfg(test)]
             self.publications.lock().unwrap().push(counting.counts);
             let before = published.insert(room_id.to_owned(), counting.clone());
@@ -2718,15 +2620,9 @@ impl Book {
 
         let own = self.own.of(room_id);
         memory.follow_own(&own);
-        // A homeserver that does not count threads apart is never sampled:
-        // the pair its sync gave with what is held stands for the room's own
-        // timeline, as in v1.9.3 (`samples`).
-        let own_sync = self.samples.counts_apart() == Some(false);
-
         let scan = scan(&cache, user).await;
-        let sample = self.samples.get(&room_id.to_owned());
         let mut roots: HashSet<OwnedEventId> = scan.roots.clone();
-        if own_sync && let Some(threads) = self.threads_read.lock().unwrap().get(room_id) {
+        if let Some(threads) = self.threads_read.lock().unwrap().get(room_id) {
             roots.extend(threads.iter().cloned());
         }
         roots.extend(
@@ -2741,16 +2637,6 @@ impl Book {
                 .values()
                 .filter_map(|counted| counted.root.clone()),
         );
-        if let Some(sample) = &sample {
-            roots.extend(sample.threads.keys().cloned());
-            roots.extend(
-                sample
-                    .receipts
-                    .iter()
-                    .filter(|(_, thread, _)| !thread.is_empty() && thread != "main")
-                    .filter_map(|(_, thread, _)| OwnedEventId::try_from(thread.as_str()).ok()),
-            );
-        }
         let mut reads = Reads::load(room, &roots).await;
         // A read made here counts from the moment it is made, as a receipt
         // at its event. Not among the slots: those are what the homeserver
@@ -2781,9 +2667,7 @@ impl Book {
             read_since |= memory.receipts_seen.insert(slot.clone()) && !own.made(slot);
         }
         if reads.latest > memory.receipt_ts {
-            read_since |= own_sync
-                && memory.receipt_ts != 0
-                && !reads.slots.iter().any(|slot| own.made(slot));
+            read_since |= memory.receipt_ts != 0 && !reads.slots.iter().any(|slot| own.made(slot));
             memory.receipt_ts = reads.latest;
         }
         let made: Vec<_> = own
@@ -2800,70 +2684,55 @@ impl Book {
             memory.server_read_seen = server_read.len();
             read_since = true;
         }
+        let sliding = sliding_of(room);
+        if let Some(uncounted) = &mut memory.uncounted
+            && uncounted.sliding != sliding
+        {
+            match own.sending() {
+                true => uncounted.sliding = sliding,
+                false => {
+                    // The homeserver's count takes the reads made here in:
+                    // nothing estimated before it holds it up.
+                    memory.uncounted = None;
+                    read_since = true;
+                }
+            }
+        }
         if read_since {
             memory.reads = self
                 .reads_last
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
                 + 1;
         }
-        let sliding = sliding_of(room);
         for read in made {
             memory.own_applied = read.id;
             if !read.to_start {
                 continue;
             }
-            // What was estimated of what it read goes with it.
-            match &read.scope {
-                Scope::All => {
-                    memory.last = None;
-                    memory.last_by_thread.clear();
-                }
-                Scope::Main => {
-                    memory.last = memory
-                        .last
-                        .filter(|last| last.threads != Unknown::default())
-                        .map(|last| Parts {
-                            main: Unknown::default(),
-                            ..last
-                        });
-                }
-                Scope::Thread(root) => {
-                    memory.last_by_thread.remove(root);
-                    let given = sample.as_ref().and_then(|s| s.threads.get(root));
-                    if let (Some(last), Some((total, highlight))) = (&mut memory.last, given) {
-                        let known = memory
-                            .candidates
-                            .values()
-                            .filter(|candidate| candidate.root.as_ref() == Some(root))
-                            .filter_map(|c| Some(pushed(&c.event, &peek(&c.event)?)))
-                            .fold(Counts::default(), Counts::plus);
-                        let threads = &mut last.threads;
-                        threads.total = threads
-                            .total
-                            .saturating_sub(total.saturating_sub(known.notifications));
-                        threads.highlight = threads
-                            .highlight
-                            .saturating_sub(highlight.saturating_sub(known.mentions));
-                    }
-                    continue;
+            let uncounted = memory.uncounted.get_or_insert(Uncounted {
+                sliding,
+                all: false,
+                read: Counts::default(),
+            });
+            match read.scope {
+                Scope::All | Scope::Main => uncounted.all = true,
+                Scope::Thread(_) => {
+                    uncounted.read = read
+                        .read
+                        .iter()
+                        .filter_map(|id| memory.candidates.get(id))
+                        .filter_map(|c| Some(pushed(&c.event, &peek(&c.event)?)))
+                        .fold(uncounted.read, Counts::plus);
                 }
             }
-            memory.sliding_read = Some(sliding);
         }
-        // Until the homeserver's sync counts move once it has the read, they
-        // count what the user read here.
-        if memory.sliding_read != Some(sliding) {
-            memory.sliding_read = memory
-                .sliding_read
-                .filter(|_| own.sending())
-                .map(|_| sliding);
-        }
-        let given_by_sync = match memory.sliding_read {
-            Some(_) => (0, 0),
-            None => (
-                clamp_u32(sliding.0.unwrap_or(0)),
-                clamp_u32(sliding.1.unwrap_or(0)),
+        let given = match memory.uncounted {
+            Some(Uncounted { all: true, .. }) => (0, 0),
+            Some(Uncounted { read, .. }) => (
+                sliding.0.saturating_sub(read.notifications),
+                sliding.1.saturating_sub(read.mentions),
             ),
+            None => sliding,
         };
         let mut server_read = server_read.clone();
         server_read.extend(own.messages().cloned());
@@ -3175,289 +3044,50 @@ impl Book {
         let main_covered = through.main || walk.reaches_start();
         let complete = through.all || walk.reaches_start();
         let sealed_main = held.iter().any(|(_, h)| h.encrypted && h.root.is_none());
-        let sealed_threads: HashSet<&OwnedEventId> = held
-            .iter()
-            .filter(|(_, h)| h.encrypted)
-            .filter_map(|(_, h)| h.root.as_ref())
-            .collect();
-        let uncovered = |root: &OwnedEventId| {
-            sealed_threads.contains(root)
-                || !(complete || through.threads.contains(root) || walk.holds_from(root))
-        };
-        let sealed = sealed_main || !sealed_threads.is_empty();
-        let needs = !complete || sealed;
+        let needs = !complete || held.iter().any(|(_, h)| h.encrypted);
         let main_given = !walk.marker_newest;
         let main_applies = main_given && (!main_covered || sealed_main);
 
-        let sample = if own_sync {
-            Some(Sample {
-                head: walk.newest.clone(),
-                main: Some(given_by_sync),
-                threads: BTreeMap::new(),
-                receipts: BTreeSet::new(),
-                sliding,
-                asked: 0,
-                at: None,
-            })
-        } else {
-            sample
-        };
-        let wish = {
-            let mut hasher = DefaultHasher::new();
-            (&reads.slots, &walk.newest, sliding, own.sampled_from()).hash(&mut hasher);
-            hasher.finish()
-        };
-        // One asked for before the homeserver took a read made here counts
-        // what that read. One from before a hole counts nothing of what is
-        // missing there. Where the room's own timeline is counted from what
-        // is held, only the threads are taken from it: one that counted
-        // nothing in them stands while the user reads on there.
-        let threads_only = !main_applies && !sealed;
-        let agrees = own_sync
-            || sample.as_ref().is_some_and(|sample| {
-                let head = sample.head.as_ref();
-                let head_held = head.is_some_and(|head| walk.holds_from(head));
-                let counted_since = sample.asked >= own.sampled_from()
-                    && (head_held && sample.agrees(&reads.slots)
-                        || self.samples.settled(&room_id.to_owned(), wish));
-                let no_threads = threads_only
-                    && head_held
-                    && sample.no_threads_still(&reads.slots, own.threads_sampled_from());
-                !own.sending() && (counted_since || no_threads)
-            });
-        // Sampled again when it no longer agrees, soon; or, once it aged
-        // (something newer than its newest event is held, Synapse's sliding
-        // sync counts being placeholders that never move, or the running
-        // sync's counts moved), within a while, and only where it counted
-        // more than what is held, now or up to its newest event, or where a
-        // message held is not decrypted yet, which only the homeserver counts:
-        // otherwise what comes in is held and counted.
-        let stale = sample
-            .as_ref()
-            .is_some_and(|s| s.head != walk.newest || s.sliding != sliding);
-        let sampling = needs && !own_sync && !own.sending();
-        if sampling && !agrees {
-            self.samples.want(&room_id.to_owned(), wish, true);
-        }
-        // The homeserver counted the room since everything held came in, and
-        // gave its count again: Synapse was seen to say 0 once, of a room
-        // with more than a hundred messages that nothing read.
-        // One that leaves the count of the room's own timeline out counted
-        // nothing of it. The count of a homeserver that is never sampled
-        // cannot be asked for again: there only a read, a removal or every
-        // message counted one by one takes anything back.
-        let recounted = !own_sync
-            && self.samples.same_twice(&room_id.to_owned(), wish)
-            && (!main_applies || sample.as_ref().is_some_and(|s| s.main.is_some()));
-        let mut pending = false;
-        // The record's unknown counts were used.
-        let mut used_saved_last = false;
         let mut estimated_at = memory.reads;
-        // The homeserver counted fewer than what is held unread.
-        let mut short = false;
-        // It counted fewer than what is held unread up to its newest event.
-        let mut wrong = false;
-        // It counted messages missing here that the count does not show.
-        let mut hidden = false;
-        let mut parts = match &sample {
-            _ if !needs => {
-                // Nothing is estimated: what was estimated before a read is
-                // not taken up again when the events are unloaded.
-                if memory.last_reads != memory.reads {
-                    memory.last = None;
-                    memory.last_by_thread.clear();
-                    memory.last_saved = false;
+        let mut unknown = Unknown::default();
+        if needs {
+            estimated_at = match memory.estimated {
+                Some((same, at)) if same == given => at,
+                _ => {
+                    memory.estimated = Some((given, memory.reads));
+                    memory.reads
                 }
-                Parts::default()
-            }
-            Some(sample) if agrees => {
-                let seen = {
-                    let mut hasher = DefaultHasher::new();
-                    (
-                        // A count that comes with each sync is from after a
-                        // read once it moved, not once a message came.
-                        sample.head.as_ref().filter(|_| !own_sync),
-                        sample.main,
-                        &sample.threads,
-                        &sample.receipts,
-                        sample.sliding,
-                    )
-                        .hash(&mut hasher);
-                    hasher.finish()
-                };
-                estimated_at = match memory.sample_seen {
-                    Some((same, at)) if same == seen => at,
-                    _ => {
-                        memory.sample_seen = Some((seen, memory.reads));
-                        memory.reads
-                    }
-                };
-                // What the homeserver counted of the unread messages held:
-                // all of them with their content known, wherever they are
-                // against the sample's newest event, as v1.9.3 took its
-                // fallback. Synapse counts at the moment it answers, which
-                // can take in a message its timeline delivers only with the
-                // next sync; one that came after the sample shows once the
-                // room is sampled again (its newest event changed), so the
-                // count only climbs.
-                let counted = |h: &Held| !h.encrypted;
-                let split = self.samples.splits();
-                let mut known_main = Counts::default();
-                let mut known_threads = Counts::default();
-                let mut known_by_thread: HashMap<&OwnedEventId, Counts> = HashMap::new();
-                // The same up to the sample's newest event: what it counted
-                // for certain.
-                let head = sample.head.as_ref().and_then(|head| walk.at.get(head));
-                let mut up_to_head = Counts::default();
-                let mut up_to_head_by_thread: HashMap<&OwnedEventId, Counts> = HashMap::new();
-                for (entry, h) in held.iter().filter(|(_, h)| counted(h)) {
-                    let before_head = match (walk.at.get(&entry.id), head) {
-                        (Some(at), Some(head)) => at >= head,
-                        // Not among the events held: older than them.
-                        _ => true,
-                    };
-                    match &h.root {
-                        Some(root) if split => {
-                            if uncovered(root) {
-                                known_threads = known_threads.plus(h.pushed);
-                                let known = known_by_thread.entry(root).or_default();
-                                *known = known.plus(h.pushed);
-                                if before_head {
-                                    let known = up_to_head_by_thread.entry(root).or_default();
-                                    *known = known.plus(h.pushed);
-                                }
-                            }
-                        }
-                        // Counted with the room's own timeline by a
-                        // homeserver that does not count threads apart.
-                        _ => {
-                            known_main = known_main.plus(h.pushed);
-                            if before_head {
-                                up_to_head = up_to_head.plus(h.pushed);
-                            }
-                        }
-                    }
-                }
-                let beyond = |given: (u32, u32), known: Counts| Unknown {
-                    total: given.0.saturating_sub(known.notifications),
-                    highlight: given.1.saturating_sub(known.mentions),
-                };
-                let main = match sample.main {
-                    _ if !main_applies => Unknown::default(),
-                    Some(given) => {
-                        short = given.0 < known_main.notifications;
-                        wrong = given.0 < up_to_head.notifications;
-                        let main = beyond(given, known_main);
-                        // Messages that came after the sample take the place
-                        // of missing ones it counted.
-                        hidden = beyond(given, up_to_head).above(main);
-                        main
-                    }
-                    // Given no counts for it: the last ones stand.
-                    None => {
-                        used_saved_last = memory.last.is_some() && memory.last_saved;
-                        memory.last.map(|last| last.main).unwrap_or_default()
-                    }
-                };
-                let threads = if split {
-                    let given = sample
-                        .threads
-                        .iter()
-                        .filter(|(root, _)| uncovered(root))
-                        .fold((0u32, 0u32), |(n, h), (_, (tn, th))| {
-                            (n.saturating_add(*tn), h.saturating_add(*th))
-                        });
-                    beyond(given, known_threads)
-                } else {
-                    Unknown::default()
-                };
-                let parts = Parts { main, threads };
-                memory.last = Some(parts);
-                // A thread with more held than the homeserver counted takes
-                // from what all of them have beyond it: the others show no
-                // more than that.
-                let mut left = threads;
-                memory.last_by_thread = sample
-                    .threads
-                    .iter()
-                    .filter(|(root, _)| split && uncovered(root))
-                    .filter_map(|(root, given)| {
-                        let known = known_by_thread.get(root).copied().unwrap_or_default();
-                        let own = beyond(*given, known);
-                        let own = Unknown {
-                            total: own.total.min(left.total),
-                            highlight: own.highlight.min(left.highlight),
-                        };
-                        let known = up_to_head_by_thread.get(root).copied().unwrap_or_default();
-                        hidden |= beyond(*given, known).above(own);
-                        left.total -= own.total;
-                        left.highlight -= own.highlight;
-                        (own != Unknown::default()).then(|| (root.clone(), own))
-                    })
-                    .collect();
-                memory.last_saved = used_saved_last;
-                memory.last_reads = estimated_at;
-                parts
-            }
-            _ => {
-                pending = true;
-                match memory.last {
-                    Some(last) => {
-                        estimated_at = memory.last_reads;
-                        Parts {
-                            main: if main_applies {
-                                last.main
-                            } else {
-                                Unknown::default()
-                            },
-                            threads: if complete && sealed_threads.is_empty() {
-                                Unknown::default()
-                            } else {
-                                last.threads
-                            },
-                        }
-                    }
-                    // Nothing sampled yet: the room's counts as sliding sync
-                    // gave them, beyond what the messages held account for.
-                    None => {
-                        let known = held
-                            .iter()
-                            .filter(|(_, h)| !h.encrypted)
-                            .fold(Counts::default(), |sum, (_, h)| sum.plus(h.pushed));
-                        Parts {
-                            main: Unknown {
-                                total: given_by_sync.0.saturating_sub(known.notifications),
-                                highlight: given_by_sync.1.saturating_sub(known.mentions),
-                            },
-                            threads: Unknown::default(),
-                        }
-                    }
-                }
-            }
-        };
-
-        let by_thread: ByThread = if parts.threads == Unknown::default() {
-            ByThread::new()
-        } else {
-            memory
-                .last_by_thread
+            };
+            // At least the sealed messages held, as the push rules have them:
+            // Synapse's sync counts nothing.
+            let sealed = held
                 .iter()
-                .filter(|(root, _)| uncovered(root))
-                .map(|(root, unknown)| (root.clone(), *unknown))
-                .collect()
-        };
+                .filter(|(_, h)| h.encrypted)
+                .fold(Counts::default(), |sum, (_, h)| sum.plus(h.pushed));
+            unknown = Unknown {
+                total: sealed.notifications,
+                highlight: sealed.mentions,
+            };
+            if main_applies {
+                // What the homeserver counted of the unread messages held:
+                // all of them with their content known, threads too, as it
+                // gives one count for the room.
+                let known = held
+                    .iter()
+                    .filter(|(_, h)| !h.encrypted)
+                    .fold(Counts::default(), |sum, (_, h)| sum.plus(h.pushed));
+                unknown = Unknown {
+                    total: (given.0.saturating_sub(known.notifications)).max(unknown.total),
+                    highlight: (given.1.saturating_sub(known.mentions)).max(unknown.highlight),
+                };
+            }
+        }
 
-        let mut shown_by_thread = by_thread.clone();
         // Lowered only on proof: the homeserver's list, for the room as it is
         // now, accounting for every highlight nothing held explains. Nothing
         // waits for it.
         let mut attributed_blocked = 0u32;
-        if rules.has_blocked_mentions() && (parts.main.highlight > 0 || parts.threads.highlight > 0)
-        {
-            let sample_read: HashSet<&OwnedEventId> = sample
-                .iter()
-                .flat_map(|sample| sample.receipts.iter().map(|(_, _, id)| id))
-                .collect();
+        if rules.has_blocked_mentions() && unknown.highlight > 0 {
             // Where the run of events held since the last gap starts: new
             // with a gap, the room unloaded or the first event held, and
             // with none of the messages after it.
@@ -3467,45 +3097,19 @@ impl Book {
                 .filter(|(_, at)| walk.hole.as_ref().is_none_or(|hole| **at < hole.at))
                 .max_by_key(|(_, at)| **at)
                 .map(|(id, _)| id);
-            // The state an answer is for: what reads the room, here and in
-            // the sample counted, how many highlights nothing held explains
-            // in each scope, and the last gap. A message that is no
-            // highlight changes none of it.
-            // The room's own timeline counted alone: by a classic sample of a
-            // homeserver that counts threads apart. Its count from a sync,
-            // or one kept from before, may stand for the threads too.
-            let split = self.samples.splits();
-            let main_alone = split
-                && agrees
-                && !own_sync
-                && sample.as_ref().is_some_and(|sample| sample.main.is_some());
-            // The newest event the sample counted, where it is not held: a
-            // state the events held do not show.
-            let unheld_head = sample
-                .as_ref()
-                .and_then(|sample| sample.head.as_ref())
-                .filter(|head| !walk.holds_from(head));
+            // The state an answer is for: what reads the room, how many
+            // highlights nothing held explains, and the last gap. A message
+            // that is no highlight changes none of it.
             let key = {
                 let mut hasher = DefaultHasher::new();
                 let mut read_there: Vec<&OwnedEventId> = server_read.iter().collect();
                 read_there.sort();
-                let mut threads: Vec<(&OwnedEventId, u32)> = by_thread
-                    .iter()
-                    .filter(|(_, unknown)| unknown.highlight > 0)
-                    .map(|(root, unknown)| (root, unknown.highlight))
-                    .collect();
-                threads.sort();
                 (
                     &receipts,
                     memory.reads,
                     read_there,
-                    sample.as_ref().map(|sample| &sample.receipts),
                     run_start,
-                    unheld_head,
-                    (split, main_alone),
-                    parts.main.highlight,
-                    parts.threads.highlight,
-                    threads,
+                    unknown.highlight,
                 )
                     .hash(&mut hasher);
                 hasher.finish()
@@ -3526,67 +3130,23 @@ impl Book {
                     .iter()
                     .filter(|entry| {
                         server_read.contains(&entry.event_id)
-                            || sample_read.contains(&entry.event_id)
                             || reads.names(&entry.event_id, entry.root.as_deref())
                     })
                     .map(|entry| entry.event_id.clone())
                     .collect();
-                let context = |scope, split| AttributionContext {
+                let context = AttributionContext {
                     rules,
-                    scope,
-                    split,
                     read: &read,
                     held_all: &held_all,
                     held_sealed: &held_sealed,
                 };
-                let main = parts.main.highlight;
-                // A count that may stand for the threads too proves only
-                // where the room's rows and its own timeline's agree.
-                let main_blocked = if !split || main_alone {
-                    proven_blocked(&entries, main, &context(None, split))
-                } else {
-                    proven_blocked(&entries, main, &context(None, true))
-                        .filter(|_| proven_blocked(&entries, main, &context(None, false)).is_some())
-                };
-                if main > 0
-                    && let Some(blocked) = main_blocked
-                {
-                    parts.main.highlight -= blocked;
-                    attributed_blocked += blocked;
-                }
-                // Thread by thread, shown so; what is kept for the next
-                // estimate and the record is as the homeserver counted it.
-                if split {
-                    for (root, unknown) in &by_thread {
-                        if unknown.highlight == 0 {
-                            continue;
-                        }
-                        if let Some(blocked) =
-                            proven_blocked(&entries, unknown.highlight, &context(Some(root), true))
-                        {
-                            let blocked = blocked.min(parts.threads.highlight);
-                            parts.threads.highlight -= blocked;
-                            attributed_blocked += blocked;
-                            if let Some(shown) = shown_by_thread.get_mut(root) {
-                                shown.highlight -= blocked.min(shown.highlight);
-                            }
-                        }
-                    }
+                if let Some(blocked) = proven_blocked(&entries, unknown.highlight, &context) {
+                    unknown.highlight -= blocked;
+                    attributed_blocked = blocked;
                 }
             }
         } else {
             self.highlights.cancel(room_id);
-        }
-
-        if sampling
-            && agrees
-            && stale
-            && (sealed
-                || hidden
-                || parts.main != Unknown::default()
-                || parts.threads != Unknown::default())
-        {
-            self.samples.want(&room_id.to_owned(), wish, false);
         }
 
         let mut notifying: Vec<OwnedEventId> = Vec::new();
@@ -3598,14 +3158,6 @@ impl Book {
                 notifying.push(root.clone());
             }
         }
-        if let Some(sample) = &sample {
-            for root in sample.threads.keys() {
-                if !through.all && !through.threads.contains(root) && !notifying.contains(root) {
-                    notifying.push(root.clone());
-                }
-            }
-        }
-
         let mut entries: Vec<Counted> = held.into_iter().map(|(counted, _)| counted).collect();
         entries.extend(edited);
         let edited_ids: HashSet<OwnedEventId> =
@@ -3619,38 +3171,22 @@ impl Book {
         let counts = entries
             .iter()
             .fold(Counts::default(), |sum, entry| sum.plus(entry.counts));
-        let server = match &sample {
-            Some(sample) => {
-                let (n, h) = sample
-                    .threads
-                    .values()
-                    .chain(sample.main.as_ref())
-                    .fold((0u32, 0u32), |(n, h), (tn, th)| {
-                        (n.saturating_add(*tn), h.saturating_add(*th))
-                    });
-                ServerUnread {
-                    notifications: Some(n),
-                    highlights: Some(h),
-                }
-            }
-            None => ServerUnread::default(),
+        let server = ServerUnread {
+            notifications: Some(given.0),
+            highlights: Some(given.1),
         };
         // A count is this run's own only when it uses nothing of the record:
-        // no message of it that no event held decided, none of its unknown
-        // counts, and nothing that waits for the homeserver's counts.
-        let provisional = pending || used_saved_last || !memory.saved.is_empty();
+        // no message of it that no event held decided.
+        let provisional = !memory.saved.is_empty();
         if !provisional {
             memory.frontier = None;
         }
-        memory.counted_by_thread = by_thread;
         let mut counting = Counting {
             counts,
             kind,
             entries: Arc::new(entries),
-            pending,
-            unknown: parts.total(),
-            unknown_threads: parts.threads,
-            unknown_by_thread: Arc::new(shown_by_thread),
+            pending: false,
+            unknown,
             server,
             latest_unread: walk.latest_unread.unwrap_or(false),
             notifying: Arc::new(notifying),
@@ -3668,7 +3204,7 @@ impl Book {
             told,
             reads: memory.reads,
             estimated_at,
-            whole: !needs || recounted,
+            whole: !needs,
             main_whole: !main_applies,
             floor: None,
             attributed_blocked,
@@ -3681,25 +3217,13 @@ impl Book {
             &counting,
             room_id.as_str(),
         );
-        // Until the homeserver has counted the room again. Also when it
-        // counted fewer than the unread messages held up to its newest
-        // event, with history missing before them: that count is wrong or
-        // old, and nothing else would ask for another.
-        if sampling && (counting.floor.is_some() || wrong) {
-            self.samples.want_twice(&room_id.to_owned(), wish, short);
-        }
         tracing::debug!(
             target: "dirac::unread",
             %room_id,
             held = counting.entries.len(),
             needs,
-            agrees,
-            short,
-            wrong,
-            pending,
+            given = ?given,
             unknown = ?(counting.unknown.total, counting.unknown.highlight),
-            sample = ?sample.as_ref().map(|s| (s.main, s.threads.len(), s.asked)),
-            at_newest = sample.as_ref().map(|s| s.head == walk.newest),
             start = walk.start,
             main_read = walk.main_read,
             all_read = walk.all_read,
@@ -3732,8 +3256,6 @@ impl Counting {
             told: 0,
             reads: 0,
             estimated_at: 0,
-            unknown_threads: Unknown::default(),
-            unknown_by_thread: Arc::default(),
             whole: false,
             main_whole: false,
             floor: None,
@@ -3758,8 +3280,6 @@ impl Counting {
             && self.frontier == other.frontier
             && self.reads == other.reads
             && self.estimated_at == other.estimated_at
-            && self.unknown_threads == other.unknown_threads
-            && self.unknown_by_thread == other.unknown_by_thread
             && self.whole == other.whole
             && self.main_whole == other.main_whole
             && self.floor == other.floor
@@ -3804,37 +3324,6 @@ pub(super) async fn syncs_settled(client: &Client) {
 /// How many rooms are counted at once.
 const COUNTS_AT_ONCE: usize = 4;
 
-/// How long a room's indicators must stay turned, count after count, before
-/// the turn is published, where nothing the user did here turned them: one
-/// count alone is no decided answer. No homeserver's count backs what is
-/// held any more (`samples`), and the counts of one burst of syncs can each
-/// find the room a little differently (events coming in, receipts before
-/// their events, history loading); the samples' answer given twice was what
-/// held the room steady before.
-const SETTLE: Duration = if cfg!(test) {
-    Duration::ZERO
-} else {
-    Duration::from_millis(1200)
-};
-
-/// What a room's row shows at a glance: a mention badge, a count, a dot.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Indicators {
-    mention: bool,
-    notification: bool,
-    dot: bool,
-}
-
-impl Indicators {
-    fn of(unread: &Unread) -> Indicators {
-        Indicators {
-            mention: unread.mentions > 0,
-            notification: unread.notifications > 0,
-            dot: unread.dot,
-        }
-    }
-}
-
 /// Counts every room once the room list has loaded, and again whenever
 /// something that may change its unread state comes in, for as long as the
 /// account runs. `updates` is subscribed to before the sync starts, so that
@@ -3876,8 +3365,7 @@ pub(super) struct Driver {
 /// counted once `loaded` is done and every sync taken in so far is applied,
 /// and the rooms things happen in after that; before, a list shows what the
 /// SDK counts (`Book::shown`), a consumer that asks for a room counts it,
-/// and only rooms counted so are kept current. The homeserver's counts are
-/// sampled meanwhile, as counts ask for them.
+/// and only rooms counted so are kept current.
 pub(super) async fn drive(
     driver: Driver,
     updates: broadcast::Receiver<Arc<RoomUpdates>>,
@@ -3895,10 +3383,7 @@ pub(super) async fn drive(
     // sends it here, so a count started now sees it.
     let syncing = Arc::new((client.clone(), book.clone(), user_id.clone(), on_sync));
     let synced = stream::unfold(
-        (
-            updates,
-            HashMap::<OwnedRoomId, (Option<u64>, Option<u64>)>::new(),
-        ),
+        (updates, HashMap::<OwnedRoomId, (u32, u32)>::new()),
         move |(mut rx, mut sliding)| {
             let syncing = syncing.clone();
             async move {
@@ -3966,8 +3451,7 @@ pub(super) async fn drive(
             }
         },
     );
-    // A sample of the homeserver's counts came in, or a room is to be
-    // counted again.
+    // A room is to be counted again.
     let received = |rx: broadcast::Receiver<OwnedRoomId>| {
         stream::unfold(rx, |mut rx| async move {
             match rx.recv().await {
@@ -3996,7 +3480,6 @@ pub(super) async fn drive(
         },
     )
     .flatten();
-    let sampled = received(book.samples.arrived());
     let attributed = received(book.highlights.arrived());
     let again = received(book.again.subscribe());
     let mut changed_rx = rules_rx.clone();
@@ -4038,7 +3521,6 @@ pub(super) async fn drive(
         boxed(recovered),
         boxed(notable),
         boxed(events),
-        boxed(sampled),
         boxed(attributed),
         boxed(again),
         boxed(rules),
@@ -4103,7 +3585,6 @@ pub(super) async fn drive(
                 .await;
         }
     };
-    let sampling = book.samples.run(&client);
     let highlighting = book.highlights.run(&client);
     let checkpoint = book.checkpoint();
     let keeping = async move {
@@ -4112,13 +3593,10 @@ pub(super) async fn drive(
             None => std::future::pending().await,
         }
     };
-    futures_util::pin_mut!(counting, sampling, highlighting, keeping);
+    futures_util::pin_mut!(counting, highlighting, keeping);
     futures_util::future::select(
         counting,
-        futures_util::future::select(
-            sampling,
-            futures_util::future::select(highlighting, keeping),
-        ),
+        futures_util::future::select(highlighting, keeping),
     )
     .await;
 }
@@ -4210,11 +3688,10 @@ fn figures_of(
 /// This is what keeps a count from going back down when nothing was read:
 /// the part of it that is not held is the homeserver's count, or the last
 /// one, less what the messages held account for, and those change as the
-/// room is unloaded, paged back, filled or sampled again. A sample met
-/// again once newer messages are held takes them for part of what it
-/// counted; the floor keeps them counted until something reads the room.
-/// Only an estimate made since the last read holds anything up: the last
-/// sample's counts stand for a while after a read, and may count what it
+/// room is unloaded, paged back or filled; the floor keeps them counted
+/// until something reads the room.
+/// Only an estimate made since the last read holds anything up: the
+/// homeserver's counts stand for a while after a read, and may count what it
 /// read. And none of the room's own timeline does once that is counted one
 /// by one (`Counting::main_whole`), as it is as soon as the event a receipt
 /// names is held: a receipt can be known long before its event is.
@@ -4234,12 +3711,9 @@ fn floor_of(before: Option<&Counting>, counting: &Counting, room_id: &str) -> Op
         figures_of(rules, room_id, kind, counts, sealed, unknown)
     };
     // An estimate made before the last read may count what it read: it
-    // holds nothing up. The read's own count shows it until the room is
-    // sampled again.
-    let unknown = if before.estimated_at != before.reads {
+    // holds nothing up. Neither does one of a timeline now counted whole.
+    let unknown = if before.estimated_at != before.reads || counting.main_whole {
         Unknown::default()
-    } else if counting.main_whole {
-        before.unknown_threads
     } else {
         before.unknown
     };
@@ -4269,12 +3743,6 @@ fn floor_of(before: Option<&Counting>, counting: &Counting, room_id: &str) -> Op
     } else {
         0
     };
-    let unknown_kept = Unknown {
-        total: unknown.total,
-        highlight: unknown
-            .highlight
-            .saturating_sub(newly_blocked.saturating_add(replaced)),
-    };
     // A floor from before the room's own timeline was counted one by one may
     // hold up an estimate of it.
     let floor = before
@@ -4294,6 +3762,18 @@ fn floor_of(before: Option<&Counting>, counting: &Counting, room_id: &str) -> Op
     let left_counts = left
         .iter()
         .fold(Counts::default(), |sum, entry| sum.plus(entry.counts));
+    // A sealed message counted in what is unknown.
+    let left_sealed = left
+        .iter()
+        .filter(|entry| entry.encrypted)
+        .fold(Counts::default(), |sum, entry| sum.plus(entry.pushed));
+    let unknown_kept = Unknown {
+        total: unknown.total.saturating_sub(left_sealed.notifications),
+        highlight: unknown
+            .highlight
+            .saturating_sub(newly_blocked.saturating_add(replaced))
+            .saturating_sub(left_sealed.mentions),
+    };
     let kept = figures(
         Counts {
             messages: before.counts.messages.saturating_sub(left_counts.messages),

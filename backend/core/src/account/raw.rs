@@ -68,14 +68,18 @@ pub(crate) fn sync_route(url: &matrix_sdk::reqwest::Url) -> Option<SyncRoute> {
 }
 
 /// Whether a request is a classic sync (`GET` on [`SyncRoute::Classic`]),
-/// which `raw.request` never sends, and nothing else does (`classic_sync`).
+/// which `raw.request` never sends, and nothing else does
+/// (`scripts/check-classic-sync.mjs` fails on any call site).
 ///
 /// The SDK's sliding syncs read what the homeserver holds for this device:
 /// the encryption sync takes the room keys and verification requests sent
 /// to it. A classic sync without `since` hands the same to whoever asked,
 /// and Continuwuity deletes them from the device's inbox once it answered,
 /// so the room keys never reach the SDK and the messages they open stay
-/// unreadable for good. The sliding syncs are POSTs to another path.
+/// unreadable for good. It is an initial sync besides: the homeserver goes
+/// through every room of the account, whatever the filter leaves out, and
+/// goes on after the client gave up waiting. The sliding syncs are POSTs to
+/// another path.
 pub(crate) fn is_classic_sync(method: &Method, url: &matrix_sdk::reqwest::Url) -> bool {
     *method == Method::GET && sync_route(url) == Some(SyncRoute::Classic)
 }

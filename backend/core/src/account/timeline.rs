@@ -38,7 +38,6 @@ use matrix_sdk::{
         EventId, OwnedEventId, OwnedRoomId, OwnedTransactionId, OwnedUserId, RoomId, UserId,
         api::client::receipt::create_receipt::v3::ReceiptType,
         events::{
-            marked_unread::MarkedUnreadEventContent,
             poll::start::PollKind,
             relation::RelationType,
             room::message::{MessageType, RoomMessageEventContent},
@@ -67,7 +66,7 @@ use super::{
         fill_until_answered,
     },
     ledger::{Scope, ThreadView},
-    spaces::ReadWrites,
+    spaces::{ReadError, ReadWrites, clear_unread_mark, next_try},
     walks::{Walk, page_config},
 };
 use crate::{
@@ -82,6 +81,24 @@ use crate::{
 const READ_ORDER_CONTEXT: u32 = 20;
 const READ_ORDER_PAGES: usize = 5;
 const READ_ORDER_PAGE: u32 = 100;
+
+/// Why the order of two events of a room is not known.
+#[derive(Debug)]
+pub(super) enum Unplaced {
+    /// The homeserver cannot be asked now, or does not answer.
+    NotNow,
+    /// It does not say, or it is too far to read.
+    Unknown,
+}
+
+impl From<matrix_sdk::Error> for Unplaced {
+    fn from(error: matrix_sdk::Error) -> Self {
+        match error.may_pass() {
+            true => Unplaced::NotNow,
+            false => Unplaced::Unknown,
+        }
+    }
+}
 /// How many timelines stay built after their last stream closed. Reopening
 /// one of them is instant, with its items, their IDs and the history paged
 /// back as they were: a timeline built again shows every row anew.
@@ -3615,17 +3632,16 @@ impl Active {
 
     /// Whether `target` comes before `last` in the room, by the live
     /// timeline, the room's cache, or the homeserver's events after
-    /// `target`, including receipts on hidden thread replies. `None` where
-    /// none of them could tell (the homeserver not reachable, or more after
-    /// `target` than is read).
+    /// `target`, including receipts on hidden thread replies. An error where
+    /// none of them could tell.
     pub(super) async fn read_order(
         &self,
         room: &matrix_sdk::Room,
         target: &EventId,
         last: &EventId,
-    ) -> Option<bool> {
+    ) -> std::result::Result<bool, Unplaced> {
         if last == target {
-            return Some(false);
+            return Ok(false);
         }
         if let Some(timeline) = self
             .timelines
@@ -3641,7 +3657,7 @@ impl Active {
                     .or_else(|| (latest.as_deref() == Some(id)).then_some(shown.len()))
             };
             if let (Some(target), Some(last)) = (place(target), place(last)) {
-                return Some(target < last);
+                return Ok(target < last);
             }
         }
         if let Some((cache, _handles)) = crate::util::room_event_cache(room).await {
@@ -3659,7 +3675,7 @@ impl Active {
                 })
                 .await;
             if let Ok(Some(precedes)) = ordered {
-                return Some(precedes);
+                return Ok(precedes);
             }
         }
         // The homeserver's own order: `last` is after `target` exactly when
@@ -3670,7 +3686,9 @@ impl Active {
         // known.
         // One such look at the room's history at a time; none right after one
         // the homeserver did not answer.
-        let walk = Walk::try_of_order(&self.user_id, room.room_id()).await?;
+        let walk = Walk::try_of_order(&self.user_id, room.room_id())
+            .await
+            .ok_or(Unplaced::NotNow)?;
         let names_last = |event: &matrix_sdk::deserialized_responses::TimelineEvent| {
             event.event_id() == Some(last)
         };
@@ -3682,15 +3700,14 @@ impl Active {
                 READ_ORDER_CONTEXT.into(),
                 Some(page_config(&self.client)),
             )
-            .await
-            .ok()?;
+            .await?;
         if context.events_after.iter().any(names_last) {
             walk.finish();
-            return Some(true);
+            return Ok(true);
         }
         if context.events_before.iter().any(names_last) {
             walk.finish();
-            return Some(false);
+            return Ok(false);
         }
         // How many events after `target` the context holds is the
         // homeserver's choice (Synapse gives half of them before): the rest
@@ -3708,23 +3725,51 @@ impl Active {
             let mut options = matrix_sdk::room::MessagesOptions::forward().from(token.as_str());
             options.limit = READ_ORDER_PAGE.into();
             options.request_config = Some(page_config(&self.client));
-            let page = room.messages(options).await.ok()?;
+            let page = room.messages(options).await?;
             if page.chunk.iter().any(names_last) {
                 walk.finish();
-                return Some(true);
+                return Ok(true);
             }
-            end_reached = page.chunk.is_empty() || page.end.is_none();
+            // An empty page is the end only where nothing follows it, and a
+            // page that leads back to itself leads nowhere.
+            let again = page.end.as_ref() == Some(&token);
+            end_reached = page.end.is_none() || again && page.chunk.is_empty();
+            if again {
+                break;
+            }
             from = page.end;
         }
         walk.finish();
         // Not after `target`: before it, or not in the room at all.
-        end_reached.then_some(false)
+        end_reached.then_some(false).ok_or(Unplaced::Unknown)
+    }
+
+    /// `read_order`, asked again for as long as the homeserver cannot be
+    /// asked. None where the order cannot be found out.
+    pub(super) async fn read_order_in_time(
+        &self,
+        room: &matrix_sdk::Room,
+        target: &EventId,
+        last: &EventId,
+    ) -> Option<bool> {
+        let mut attempt = 0;
+        loop {
+            match self.read_order(room, target, last).await {
+                Ok(precedes) => return Some(precedes),
+                Err(Unplaced::Unknown) => return None,
+                Err(Unplaced::NotNow) => {
+                    matrix_sdk::sleep::sleep(next_try(attempt)).await;
+                    attempt += 1;
+                }
+            }
+        }
     }
 
     /// The account's read marker and receipts in the room as they are, each
     /// placed once against `target` (`ahead`: whether it is at or after it).
-    /// One that cannot be placed (the homeserver not reachable) is not
-    /// written over: the page tries again.
+    /// While the homeserver cannot be asked, this waits and asks again: the
+    /// read shows already, and giving it up would show the room unread until
+    /// the next try. One that cannot be placed at all is not written over.
     async fn place_stored_reads(
         &self,
         room: &matrix_sdk::Room,
@@ -3748,13 +3793,16 @@ impl Active {
             if ahead.contains_key(stored) {
                 continue;
             }
-            let at_or_after = stored.as_str() == target.as_str()
-                || self.read_order(room, target, stored).await.ok_or_else(|| {
-                    BackendError::new(
-                        ErrorCode::Network,
-                        "the account's read position could not be placed",
-                    )
-                })?;
+            let at_or_after = stored == target
+                || self
+                    .read_order_in_time(room, target, stored)
+                    .await
+                    .ok_or_else(|| {
+                        BackendError::new(
+                            ErrorCode::Network,
+                            "the account's read position could not be placed",
+                        )
+                    })?;
             ahead.insert(stored.clone(), at_or_after);
         }
         Ok((stored_marker, stored_receipts))
@@ -3844,6 +3892,7 @@ impl Active {
             Focus::Live if seen.is_none() => None,
             _ => self.book.mark_here(timeline.room(), false),
         };
+        let clear = self.book.mark_to_clear(timeline.room());
         match &params.focus {
             Focus::Live => {
                 let Some(seen) = &seen else {
@@ -3982,13 +4031,8 @@ impl Active {
                 }
             },
         }
-        let room = timeline.room();
-        if self.book.may_be_marked(room) {
-            writes
-                .write("clearing the unread mark", || {
-                    room.set_account_data(MarkedUnreadEventContent::new(false))
-                })
-                .await?;
+        if let Some(clear) = clear {
+            clear_unread_mark(timeline.room(), &writes, || clear.stands()).await?;
         }
         if let Some(mark) = mark {
             mark.taken();

@@ -64,24 +64,20 @@ pub(crate) struct HighlightEntry {
     pub root: Option<OwnedEventId>,
 }
 
-/// Inputs to `proven_blocked` for one scope of a room.
+/// Inputs to `proven_blocked`.
 pub(crate) struct AttributionContext<'a> {
     pub rules: &'a Rules,
-    /// The thread, or the main timeline (`None`).
-    pub scope: Option<&'a OwnedEventId>,
-    /// Whether the room's threads are counted apart from its main timeline.
-    pub split: bool,
     /// Rows read as far as this device knows: on the homeserver's list of
-    /// what was read, or named by a receipt here or of the sample counted.
+    /// what was read, or named by a receipt here.
     pub read: &'a HashSet<OwnedEventId>,
     /// Every event the counts take in, and those of them still sealed.
     pub held_all: &'a HashSet<OwnedEventId>,
     pub held_sealed: &'a HashSet<OwnedEventId>,
 }
 
-/// How many of a scope's `unexplained` highlights are a blocked person's,
-/// where the homeserver's list accounts for exactly them: its rows in the
-/// scope that are not held here (or held still sealed) and not read number
+/// How many of a room's `unexplained` highlights are a blocked person's,
+/// where the homeserver's list accounts for exactly them: its rows of the
+/// room that are not held here (or held still sealed) and not read number
 /// `unexplained`, neither fewer nor more. Anything else proves nothing.
 ///
 /// `entries` are the room's unread rows with a highlight action, redacted
@@ -95,12 +91,7 @@ pub(crate) fn proven_blocked(
     let mut rows = 0u32;
     let mut blocked = 0u32;
     for entry in entries {
-        let in_scope = if ctx.split {
-            entry.root.as_ref() == ctx.scope
-        } else {
-            ctx.scope.is_none()
-        };
-        if !in_scope || !seen.insert(&entry.event_id) || ctx.read.contains(&entry.event_id) {
+        if !seen.insert(&entry.event_id) || ctx.read.contains(&entry.event_id) {
             continue;
         }
         if ctx.held_all.contains(&entry.event_id) && !ctx.held_sealed.contains(&entry.event_id) {
@@ -235,7 +226,7 @@ impl Highlights {
             .collect()
     }
 
-    /// Background runner driven alongside `Samples::run` in `ledger::drive`.
+    /// Looks up what is asked for, for as long as the account runs.
     pub(crate) async fn run(&self, client: &Client) {
         self.look_up(client).await;
         // The homeserver has no list: nothing more to look up. Never ends,
@@ -587,16 +578,12 @@ mod tests {
 
     fn ctx<'a>(
         rules: &'a Rules,
-        scope: Option<&'a OwnedEventId>,
-        split: bool,
         read: &'a HashSet<OwnedEventId>,
         held_all: &'a HashSet<OwnedEventId>,
         held_sealed: &'a HashSet<OwnedEventId>,
     ) -> AttributionContext<'a> {
         AttributionContext {
             rules,
-            scope,
-            split,
             read,
             held_all,
             held_sealed,
@@ -609,7 +596,7 @@ mod tests {
     fn only_an_exact_account_proves_anything() {
         let rules = rules_blocking(&["@noisy:example.org"]);
         let empty = HashSet::new();
-        let plain = ctx(&rules, None, true, &empty, &empty, &empty);
+        let plain = ctx(&rules, &empty, &empty, &empty);
         let rows = vec![
             entry("$b", "@noisy:example.org", 300, None),
             entry("$a", "@friend:example.org", 200, None),
@@ -621,11 +608,7 @@ mod tests {
         assert_eq!(proven_blocked(&[], 1, &plain), None);
         let no_blocks = rules_blocking(&[]);
         assert_eq!(
-            proven_blocked(
-                &rows,
-                2,
-                &ctx(&no_blocks, None, true, &empty, &empty, &empty)
-            ),
+            proven_blocked(&rows, 2, &ctx(&no_blocks, &empty, &empty, &empty)),
             Some(0)
         );
 
@@ -633,42 +616,24 @@ mod tests {
         // of the unexplained; a held one still sealed is.
         let b: HashSet<OwnedEventId> = [owned_event_id!("$b")].into();
         assert_eq!(
-            proven_blocked(&rows, 1, &ctx(&rules, None, true, &empty, &b, &empty)),
+            proven_blocked(&rows, 1, &ctx(&rules, &empty, &b, &empty)),
             Some(0)
         );
         assert_eq!(
-            proven_blocked(&rows, 2, &ctx(&rules, None, true, &empty, &b, &b)),
+            proven_blocked(&rows, 2, &ctx(&rules, &empty, &b, &b)),
             Some(1)
         );
         assert_eq!(
-            proven_blocked(&rows, 1, &ctx(&rules, None, true, &b, &empty, &empty)),
+            proven_blocked(&rows, 1, &ctx(&rules, &b, &empty, &empty)),
             Some(0)
         );
         assert_eq!(
-            proven_blocked(&rows, 2, &ctx(&rules, None, true, &b, &empty, &empty)),
+            proven_blocked(&rows, 2, &ctx(&rules, &b, &empty, &empty)),
             None
         );
 
-        // Scopes: a thread's rows count for that thread where threads are
-        // counted apart, and for the room where they are not.
-        let root = owned_event_id!("$root");
+        // A thread's rows count for the room: the homeserver gives one count.
         let thread = vec![entry("$t", "@noisy:example.org", 250, Some("$root"))];
-        assert_eq!(proven_blocked(&thread, 1, &plain), None);
-        assert_eq!(
-            proven_blocked(
-                &thread,
-                1,
-                &ctx(&rules, Some(&root), true, &empty, &empty, &empty)
-            ),
-            Some(1)
-        );
-        assert_eq!(
-            proven_blocked(
-                &thread,
-                1,
-                &ctx(&rules, None, false, &empty, &empty, &empty)
-            ),
-            Some(1)
-        );
+        assert_eq!(proven_blocked(&thread, 1, &plain), Some(1));
     }
 }

@@ -492,7 +492,7 @@ struct Failed {
     times: u32,
     /// How long asking took, up to the failure.
     ran: Duration,
-    error: matrix_sdk::Error,
+    error: Box<matrix_sdk::Error>,
 }
 
 /// The shortest and the longest wait before what failed is asked again.
@@ -541,7 +541,7 @@ impl Again {
             times: failed.times,
             at: earliest.max(now + after.unwrap_or(doubled.min(longest))),
             earliest,
-            unreached: matches!(failed.error, matrix_sdk::Error::Http(_))
+            unreached: matches!(*failed.error, matrix_sdk::Error::Http(_))
                 && failed.error.as_client_api_error().is_none(),
             early: false,
         });
@@ -595,15 +595,13 @@ async fn fetch(
     gone: HashSet<OwnedEventId>,
     job: Job,
     times: u32,
-) -> std::result::Result<Fetched, Box<Failed>> {
+) -> std::result::Result<Fetched, Failed> {
     let started = Instant::now();
-    ask(&room, &gone, &job).await.map_err(|error| {
-        Box::new(Failed {
-            job,
-            times: times + 1,
-            ran: Instant::now().saturating_duration_since(started),
-            error,
-        })
+    ask(&room, &gone, &job).await.map_err(|error| Failed {
+        job,
+        times: times + 1,
+        ran: Instant::now().saturating_duration_since(started),
+        error: Box::new(error),
     })
 }
 
@@ -913,9 +911,8 @@ fn shown(
 }
 
 /// What is unread in each thread of a room: the unread messages of the
-/// room's own count that are replies in it, and what the homeserver counted
-/// in it beyond them (a sync skipped replies that are not loaded yet), grouped
-/// by thread, each group after the room's rules. So a thread never shows a message the room does
+/// room's own count that are replies in it, grouped by thread, each group
+/// after the room's rules. So a thread never shows a message the room does
 /// not count, and the threads together never show more than the room.
 async fn thread_unread(active: &Active, room: &Room) -> BTreeMap<OwnedEventId, ThreadUnread> {
     let rules = active.rules();
@@ -930,12 +927,6 @@ async fn thread_unread(active: &Active, room: &Room) -> BTreeMap<OwnedEventId, T
                 .saturating_add(entry.counts.notifications);
             counts.mentions = counts.mentions.saturating_add(entry.counts.mentions);
         }
-    }
-    for (root, beyond) in counting.unknown_by_thread.iter() {
-        let counts = by_thread.entry(root.clone()).or_default();
-        counts.messages = counts.messages.saturating_add(beyond.total);
-        counts.notifications = counts.notifications.saturating_add(beyond.total);
-        counts.mentions = counts.mentions.saturating_add(beyond.highlight);
     }
     by_thread
         .into_iter()
@@ -1154,7 +1145,7 @@ impl Active {
                                 !matches!(replies::failure(&failed.error), Outcome::Retry { .. });
                             if list && refused {
                                 let refused: Result<()> =
-                                    Err(failed.error).context("listing the room's threads");
+                                    Err(*failed.error).context("listing the room's threads");
                                 if let Err(error) = refused {
                                     listing.refused(&error);
                                 }
@@ -1938,7 +1929,7 @@ mod tests {
             job,
             times,
             ran: Duration::ZERO,
-            error: http_error(status, body),
+            error: Box::new(http_error(status, body)),
         };
         let wait = |again: &Again| again.0[0].at.saturating_duration_since(Instant::now());
         let root = EventId::parse("$root").unwrap();
@@ -1993,7 +1984,9 @@ mod tests {
             job: Job::List(first()),
             times: 10,
             ran: Duration::ZERO,
-            error: matrix_sdk::Error::Http(Box::new(matrix_sdk::HttpError::Reqwest(unreached))),
+            error: Box::new(matrix_sdk::Error::Http(Box::new(
+                matrix_sdk::HttpError::Reqwest(unreached),
+            ))),
         };
         assert!(again.take(&lost));
         assert!(wait(&again) > Duration::from_secs(30), "{:?}", wait(&again));
@@ -2011,7 +2004,9 @@ mod tests {
                 job,
                 times,
                 ran: Duration::ZERO,
-                error: matrix_sdk::Error::Http(Box::new(matrix_sdk::HttpError::Reqwest(error))),
+                error: Box::new(matrix_sdk::Error::Http(Box::new(
+                    matrix_sdk::HttpError::Reqwest(error),
+                ))),
             }
         };
         let mut again = Again::default();
