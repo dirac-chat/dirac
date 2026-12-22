@@ -144,7 +144,11 @@ try {
       await page.getByText('Space Settings', { exact: true }).last().click();
       await edit();
     },
-    'emoji board': async () => page.getByRole('button', { name: /emoji/i }).last().click(),
+    'emoji board': async () => {
+      await page.getByRole('button', { name: /emoji/i }).last().click();
+      // Loaded when it is first opened: only then does it take the keys.
+      await page.locator('#portalContainer').getByPlaceholder('Search').waitFor(PATIENCE);
+    },
   };
 
   await openRoom();
