@@ -28,7 +28,9 @@
 //! - **Little while nobody is there**: without input for [`IN_FRONT_FOR`],
 //!   as in a window behind another, no answer is asked for again for being
 //!   old, and nobody out of view for the first time; the next input goes on
-//!   with both.
+//!   with both. Back from such a time, or from one with no list shown, the
+//!   rows in view whose answers are older than [`MOST_SHOWN`] go ahead of
+//!   the other old answers once, held to [`RECHECK`] alone.
 //! - **Nothing while hidden**: the web client closes its presence streams
 //!   while its page is hidden, and with no stream open nothing is asked.
 //!
@@ -505,6 +507,11 @@ struct Schedule {
     recheck: Window,
     /// Those of them made for an old answer alone, also held to [`ROUTINE`].
     routine: Window,
+    /// Since when nobody is there to see an answer: no list is open, the
+    /// app is in the background, or the user is not in front of it.
+    absent_since: Option<Instant>,
+    /// When the last absence of at least [`IN_FRONT_FOR`] ended.
+    returned: Option<Instant>,
     /// Nobody is asked about before this: the homeserver limited us, or
     /// failed.
     paused_until: Option<Instant>,
@@ -556,6 +563,9 @@ enum Kind {
     Recheck,
     /// A row in view asked about again, its answer being old.
     Shown,
+    /// The same once after an absence, during which it grew older than
+    /// [`MOST_SHOWN`].
+    Returned,
     /// The person of a profile or direct message just opened, asked about
     /// again at once: a look the user asked for, counted with first looks.
     Opened,
@@ -588,7 +598,26 @@ impl Schedule {
         profiles.chain(shown).chain(roster)
     }
 
+    /// Notes when an absence begins and ends.
+    fn note_absence(&mut self, now: Instant, own: OwnView) {
+        if own.background || own.away || self.demands.is_empty() {
+            // Away begins only that long after the last input.
+            let passed = if own.away {
+                IN_FRONT_FOR
+            } else {
+                Duration::ZERO
+            };
+            let since = now.checked_sub(passed).unwrap_or(now);
+            self.absent_since.get_or_insert(since);
+        } else if let Some(since) = self.absent_since.take()
+            && now.saturating_duration_since(since) >= IN_FRONT_FOR
+        {
+            self.returned = Some(now);
+        }
+    }
+
     fn next(&mut self, now: Instant, own: OwnView) -> Next {
+        self.note_absence(now, own);
         if self.disabled || own.background || self.demands.is_empty() {
             return Next::Idle;
         }
@@ -625,7 +654,8 @@ impl Schedule {
         // Users never answered for are filled in, the nudged and the shown
         // first. Users answered for are asked about again, all of them at
         // one pace ([`RECHECK`]): the person of a profile or a direct
-        // message first, then those active lately, the rows in view, the
+        // message first, then the rows in view that grew old during an
+        // absence, those active lately, the other rows in view, the
         // other members there or lately active and last the silent ones;
         // within each, the most overdue for how often they are due first,
         // so that when more are due than the pace allows, everyone of a kind
@@ -636,6 +666,7 @@ impl Schedule {
         let mut opened: Option<&OwnedUserId> = None;
         let mut later: Option<Instant> = None;
         let mut seen = HashSet::new();
+        let returned = self.returned.filter(|at| now < *at + MOST_SHOWN);
         for (user, look) in self.wanted() {
             if !seen.insert(user) || self.in_flight.contains(user) {
                 continue;
@@ -653,13 +684,22 @@ impl Schedule {
             }
             let lately = self.active.get(user).is_some_and(|(until, _)| *until > now);
             let known = entry.is_some_and(|e| e.answered.is_some());
+            // Not asked about since the user is back: once each.
+            let grew_old = look == Look::Shown
+                && returned.is_some_and(|back| {
+                    entry.is_some_and(|e| {
+                        e.answered.is_some_and(|at| at + MOST_SHOWN <= back)
+                            && e.attempted.is_some_and(|at| at < back)
+                    })
+                });
             let mut offer = |overdue: u128, there: bool| {
                 let class = match look {
                     Look::Profile => 0,
-                    _ if nudged => 1,
-                    Look::Shown => 2,
-                    Look::Listed if there => 3,
-                    Look::Listed => 4,
+                    _ if grew_old => 1,
+                    _ if nudged => 2,
+                    Look::Shown => 3,
+                    Look::Listed if there => 4,
+                    Look::Listed => 5,
                 };
                 let rank = (class, std::cmp::Reverse(overdue));
                 if pick.is_none_or(|(best, _, _)| rank < best) {
@@ -736,8 +776,9 @@ impl Schedule {
             let kind = match class {
                 // Nothing is known of them yet: not an old answer.
                 _ if !known => Kind::Recheck,
-                0 | 1 => Kind::Recheck,
-                2 => Kind::Shown,
+                0 | 2 => Kind::Recheck,
+                1 => Kind::Returned,
+                3 => Kind::Shown,
                 _ => Kind::Listed,
             };
             (class == 0, user.clone(), kind)
@@ -779,7 +820,7 @@ impl Schedule {
         self.fill.record(now);
         match kind {
             Kind::Fill | Kind::Opened => {}
-            Kind::Recheck => self.recheck.record(now),
+            Kind::Recheck | Kind::Returned => self.recheck.record(now),
             Kind::Shown | Kind::Listed => {
                 self.recheck.record(now);
                 self.routine.record(now);
@@ -3933,6 +3974,121 @@ mod tests {
         let users: HashSet<_> = sent.iter().map(|s| s.1.clone()).collect();
         assert_eq!((sent.len(), users.len()), (50, 50), "{sent:?}");
         keeps_to_recheck(&sent);
+    }
+
+    /// Back after an absence, the rows in view with answers older than ten
+    /// minutes are asked about once each, before the other old answers, at
+    /// six a minute; and never more than that with everything else that is
+    /// asked about again.
+    #[test]
+    fn rows_that_grew_old_during_an_absence_catch_up_at_six_a_minute() {
+        let away = OwnView {
+            away: true,
+            ..Default::default()
+        };
+        let background = OwnView {
+            background: true,
+            ..Default::default()
+        };
+        // Away from the window, with the app in the background, and with the
+        // list closed, as on a hidden page.
+        for absence in [Some(away), Some(background), None] {
+            let mut schedule = Schedule::default();
+            let rows: Vec<_> = (0..20).map(user).collect();
+            let roster: Vec<_> = (0..60).map(user).collect();
+            let first = demand(&mut schedule, rows.clone(), roster.clone());
+            demand(&mut schedule, vec![user(100)], vec![]);
+            let answer = |_: &UserId| state(PresenceState::Online);
+            let start = Instant::now();
+            run(&mut schedule, start, Duration::from_secs(5 * 60), answer);
+
+            let gone = start + Duration::from_secs(5 * 60);
+            let back = gone + Duration::from_secs(60 * 60);
+            match absence {
+                Some(view) => {
+                    assert_eq!(schedule.next(gone, view), Next::Idle);
+                    assert_eq!(schedule.next(back, view), Next::Idle);
+                }
+                None => {
+                    let demands = std::mem::take(&mut schedule.demands);
+                    assert_eq!(schedule.next(gone, OwnView::default()), Next::Idle);
+                    schedule.demands = demands;
+                    assert!(schedule.demands.iter().any(|(id, _)| *id == first));
+                }
+            }
+            // Someone out of view writes as the user comes back.
+            assert!(!schedule.nudge([user(40)], back), "online already");
+            schedule
+                .entries
+                .get_mut(&user(40))
+                .unwrap()
+                .known
+                .as_mut()
+                .unwrap()
+                .presence = PresenceState::Offline;
+            assert!(schedule.nudge([user(40)], back));
+
+            let sent = run(&mut schedule, back, Duration::from_secs(30 * 60), answer);
+            keeps_to_recheck(&sent);
+            assert_eq!(most_rechecks(&sent, RECHECK.per), RECHECK.max);
+            let caught_up: Vec<_> = sent.iter().filter(|s| s.2 == Kind::Returned).collect();
+            let users: HashSet<_> = caught_up.iter().map(|s| s.1.clone()).collect();
+            assert_eq!(caught_up.len(), 20, "once each: {caught_up:?}");
+            assert_eq!(users, rows.iter().cloned().collect());
+            let last = caught_up.last().unwrap().0;
+            assert!(last <= Duration::from_secs(4 * 60), "{last:?}");
+            // Nobody else goes before them but the person of the direct
+            // message.
+            for (_, user, kind) in sent.iter().filter(|s| s.0 < last) {
+                assert!(
+                    *kind == Kind::Returned || number(user) == 100,
+                    "{user} {kind:?}"
+                );
+            }
+        }
+    }
+
+    /// Old answers alone are no absence, nor is a short one.
+    #[test]
+    fn only_an_absence_lets_old_rows_catch_up() {
+        let mut schedule = Schedule::default();
+        let rows: Vec<_> = (0..60).map(user).collect();
+        demand(&mut schedule, rows, vec![]);
+        let answer = |_: &UserId| state(PresenceState::Online);
+        let start = Instant::now();
+        let hour = Duration::from_secs(60 * 60);
+        // More rows than two a minute keep younger than ten minutes.
+        let sent = run(&mut schedule, start, hour, answer);
+        assert_eq!(most_in_any(&sent, Kind::Returned, hour), 0);
+        let demands = std::mem::take(&mut schedule.demands);
+        assert_eq!(schedule.next(start + hour, OwnView::default()), Next::Idle);
+        schedule.demands = demands;
+        let back = start + hour + IN_FRONT_FOR - Duration::from_secs(1);
+        let sent = run(&mut schedule, back, hour, answer);
+        assert_eq!(most_in_any(&sent, Kind::Returned, hour), 0);
+        keeps_to_recheck(&sent);
+    }
+
+    /// While the homeserver refuses requests, coming back asks nothing.
+    #[test]
+    fn a_limit_holds_the_rows_that_grew_old_too() {
+        let mut schedule = Schedule::default();
+        demand(&mut schedule, (0..20).map(user).collect(), vec![]);
+        let answer = |_: &UserId| state(PresenceState::Online);
+        let start = Instant::now();
+        run(&mut schedule, start, Duration::from_secs(60), answer);
+        let away = OwnView {
+            away: true,
+            ..Default::default()
+        };
+        let back = start + Duration::from_secs(60 * 60);
+        assert_eq!(schedule.next(back, away), Next::Idle);
+        let until = back + Duration::from_secs(60);
+        schedule.limited(until, back);
+        assert_eq!(schedule.next(back, OwnView::default()), Next::Until(until));
+        let (at, _, kind) = next_check(&mut schedule, back);
+        assert!(at >= until);
+        assert_eq!(kind, Kind::Returned);
     }
 
     #[test]

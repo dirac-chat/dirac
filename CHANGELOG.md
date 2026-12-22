@@ -8,6 +8,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - On Continuwuity homeservers, a Dirac you left on another device no longer shows you as away for minutes while you use this one. On such a homeserver you can turn idle up to five minutes later than before.
 - A status message you set in another app is no longer replaced by an older one when your homeserver limits or fails Dirac's requests at that moment.
 - Dirac asks your homeserver less about presence: about a quarter fewer requests for your own while you use it on a Synapse homeserver, and in a long member list nobody out of view for the first time while you are away. When such a request fails, Dirac waits longer each time before it asks again.
+- When you come back to Dirac after a while, a member list shows within a few minutes who in view is online now. Before, twenty people could take ten minutes, with old states shown until then.
 - Opening a chat no longer makes Dirac write to your homeserver every time. So that your other devices stay silent for the chat in front of you, Dirac tells them about it once you have stayed in it for two seconds, and only when you have another device signed in and the chat is not muted.
 - On Android, a notification is no longer held back for as long as a busy homeserver refuses requests when Dirac checks whether you are reading the message on another device.
 
