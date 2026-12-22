@@ -707,6 +707,17 @@ pub(super) mod tests {
             .unwrap();
         assert_eq!(partner().await.as_deref(), Some(BOB));
 
+        // Both are there, since the same moment: always the same one.
+        let back = ann("$back", "Ann", "join", 3);
+        sync(&active, &[back], &[], false).await;
+        matrix_sdk::timeout::timeout(changed.recv(), std::time::Duration::from_secs(5))
+            .await
+            .expect("told")
+            .unwrap();
+        for _ in 0..20 {
+            assert_eq!(partner().await.as_deref(), Some(ANN));
+        }
+
         account.shutdown().await;
         let _ = std::fs::remove_dir_all(dir);
     }
