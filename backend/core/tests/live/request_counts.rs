@@ -840,9 +840,9 @@ async fn short_messages_cost_little_but_themselves() {
     open.close().await;
 }
 
-/// An account whose keys are backed up asks about the backup a few times as
-/// it starts, and not again while nothing changes it, nor in a conversation
-/// in an encrypted room. The homeserver is a little way off, as most are.
+/// An account whose keys are backed up asks about the backup once as it
+/// starts, and not again while nothing changes it, nor in a conversation in
+/// an encrypted room. The homeserver is a little way off, as most are.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_start_and_a_conversation_ask_little_about_the_keys() {
     const VERSION: &str = "GET v3/room_keys/version";
@@ -973,11 +973,8 @@ async fn a_start_and_a_conversation_ask_little_about_the_keys() {
     let used = count(from, "emoji used");
     let written = of(&used, "chat.dirac.emoji_usage");
     assert!((1..=2).contains(&written), "{written} times: {used:#?}");
-    // The automatic restore asks once, what the settings show once, and again
-    // after an answer during which the state of the backup or of recovery
-    // changed: each is learned once at a start, mostly both in one answer.
-    let asked = of(&started, VERSION);
-    assert!((1..=4).contains(&asked), "{asked} times: {started:#?}");
+    // One answer serves the automatic restore and what the settings show.
+    assert_eq!(of(&started, VERSION), 1, "{started:#?}");
     let again: Vec<_> = proxy
         .lines("room_keys/version")
         .into_iter()

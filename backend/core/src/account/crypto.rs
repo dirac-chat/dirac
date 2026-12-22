@@ -610,7 +610,7 @@ pub(super) async fn identity_damage_task(active: Arc<Active>) {
                     break;
                 }
                 () = super::key_wakes::until(next) => break,
-                Some(()) = wakes.stream.next() => {
+                Some(_) = wakes.stream.next() => {
                     slow = ASK_AGAIN;
                     next = super::key_wakes::brought_forward(next, asked + ASK_AGAIN);
                 }

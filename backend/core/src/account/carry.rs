@@ -531,7 +531,10 @@ pub(crate) async fn restore_first(active: &super::Active, patience: std::time::D
         );
     }
     for _ in 0..3 {
-        match active.restore_new_backup().await {
+        match active
+            .restore_new_backup(matrix_sdk::ruma::time::Instant::now())
+            .await
+        {
             super::backup::AutoRestore::Idle => return,
             super::backup::AutoRestore::Again => {}
             super::backup::AutoRestore::Failed => {
