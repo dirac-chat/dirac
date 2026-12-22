@@ -17131,8 +17131,9 @@ async fn a_deleted_edit_stays_out_of_the_thread_list() {
 
     // Opened again, and after a restart, the list starts with no deletion
     // seen: neither edit may come back, also once the homeserver's list of
-    // threads answered.
-    let reopened = async |new: &mut Ui, when: &str| {
+    // threads answered, which is asked for after a restart only.
+    let reopened = async |new: &mut Ui, when: &str, asks: bool| {
+        let before = proxy.count("/threads");
         let threads = new
             .subscribe::<p::Threads>(
                 Some(&me_again),
@@ -17141,7 +17142,6 @@ async fn a_deleted_edit_stays_out_of_the_thread_list() {
                 },
             )
             .await;
-        let asked = proxy.count("/threads");
         let check = |r: &Replica| {
             for (root, edited) in [
                 (&late_root, "the answer, edited"),
@@ -17159,12 +17159,13 @@ async fn a_deleted_edit_stays_out_of_the_thread_list() {
             check(r);
             (latest_of(r, &late_root).as_deref() == Some("the answer as sent")
                 && latest_of(r, &early_root).as_deref() == Some("the other answer as sent")
-                && proxy.count("/threads") > asked)
+                && (!asks || proxy.count("/threads") > before))
                 .then_some(())
         })
         .await;
         tokio::time::sleep(std::time::Duration::from_secs(2)).await;
         check(new.replica(threads));
+        assert_eq!(proxy.count("/threads") > before, asks, "{when}");
         // The thread itself, and the summary under its root, also read as
         // the reply before its deleted edit.
         for (root, edited, as_sent) in [
@@ -17221,7 +17222,7 @@ async fn a_deleted_edit_stays_out_of_the_thread_list() {
         new.unsubscribe(live);
         threads
     };
-    let threads = reopened(&mut new, "reopened").await;
+    let threads = reopened(&mut new, "reopened", false).await;
     new.unsubscribe(threads);
     drop(new);
     new_backend.shutdown().await;
@@ -17236,7 +17237,7 @@ async fn a_deleted_edit_stays_out_of_the_thread_list() {
             .then_some(())
     })
     .await;
-    let threads = reopened(&mut new, "after a restart").await;
+    let threads = reopened(&mut new, "after a restart", true).await;
 
     // A deletion of the latest reply, edited, waiting to be sent: the
     // thread reads as its reply before, never as the deleted one or its

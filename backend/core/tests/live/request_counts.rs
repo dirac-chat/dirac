@@ -670,6 +670,133 @@ async fn a_room_opened_again_asks_for_nothing_it_has() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The homeserver lists the threads of a room once: a room opened again shows
+/// them, and one started meanwhile, from what the syncs brought.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_threads_of_a_room_are_listed_once() {
+    let _one = ONE.lock().await;
+    let Some(mut open) = opened("threads").await else {
+        return;
+    };
+    let room_id = matrix_sdk::ruma::RoomId::parse(&open.room_id).unwrap();
+    let written = open.writer.get_room(&room_id).expect("the writer's room");
+    let thread = async |name: &str| {
+        let content = json!({ "msgtype": "m.text", "body": name });
+        let root = written.send_raw("m.room.message", content).await;
+        let root = root.expect("the root").response.event_id;
+        let reply = json!({
+            "msgtype": "m.text", "body": format!("about {name}"),
+            "m.relates_to": { "rel_type": "m.thread", "event_id": root },
+        });
+        let reply = written.send_raw("m.room.message", reply).await;
+        reply.expect("the reply");
+        root.to_string()
+    };
+    let params = RoomParams {
+        room_id: open.room_id.clone(),
+    };
+    let shows = |ui: &Ui, stream: u32, root: &str| ui.replica(stream).keyed.contains_key(root);
+    let account = open.reader.clone();
+    let mut roots = vec![thread("the first").await];
+    let mut asked = Vec::new();
+    for visit in 0..3 {
+        let from = std::time::Instant::now();
+        let stream = open
+            .ui
+            .subscribe::<p::Threads>(Some(&account), params.clone())
+            .await;
+        for root in &roots {
+            open.ui
+                .until_within(Duration::from_secs(20), "the thread", |ui| {
+                    shows(ui, stream, root).then_some(())
+                })
+                .await;
+        }
+        open.ui.pump_for(Duration::from_secs(5)).await;
+        open.ui.unsubscribe(stream);
+        asked.push(of(&open.since(from, "a visit"), "/threads"));
+        if visit == 0 {
+            roots.push(thread("started while away").await);
+        }
+        open.ui.pump_for(Duration::from_secs(3)).await;
+    }
+    assert_eq!(asked, [1, 0, 0]);
+    open.close().await;
+}
+
+/// A reply this device knows only from the homeserver's list of threads, and
+/// that is deleted while nobody looks at the room, does not show again when
+/// the kept list does.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reply_deleted_behind_a_closed_room_does_not_show_again() {
+    let _one = ONE.lock().await;
+    let Some(mut open) = opened("deleted-reply").await else {
+        return;
+    };
+    let room_id = matrix_sdk::ruma::RoomId::parse(&open.room_id).unwrap();
+    let written = open.writer.get_room(&room_id).expect("the writer's room");
+    let send = async |body: &str, root: Option<&str>| {
+        let mut content = json!({ "msgtype": "m.text", "body": body });
+        if let Some(root) = root {
+            content["m.relates_to"] = json!({ "rel_type": "m.thread", "event_id": root });
+        }
+        let sent = written.send_raw("m.room.message", content).await;
+        sent.expect("sent").response.event_id
+    };
+    let account = open.reader.clone();
+    // Nothing but the end of what follows reaches this device by a sync, nor
+    // is the room's history read: it is away meanwhile.
+    open.ui.unsubscribe(open.timeline);
+    open.how.store(REFUSES, SeqCst);
+    open.ui.pump_for(Duration::from_secs(1)).await;
+    let root = send("a question", None).await.to_string();
+    send("the first answer", Some(&root)).await;
+    let last = send("the second answer", Some(&root)).await;
+    for n in 0..90 {
+        send(&format!("aside {n}"), None).await;
+    }
+    open.how.store(PASSES, SeqCst);
+    let params = RoomParams {
+        room_id: open.room_id.clone(),
+    };
+    let latest = |ui: &Ui, stream: u32| {
+        let thread = ui.replica(stream).keyed.get(&root)?;
+        Some(thread["latest"].to_string())
+    };
+    let stream = open
+        .ui
+        .subscribe::<p::Threads>(Some(&account), params.clone())
+        .await;
+    open.ui
+        .until_within(Duration::from_secs(60), "the thread", |ui| {
+            let latest = latest(ui, stream)?;
+            latest.contains("the second answer").then_some(())
+        })
+        .await;
+    open.ui.pump_for(Duration::from_secs(5)).await;
+    open.ui.unsubscribe(stream);
+    open.ui.pump_for(Duration::from_secs(1)).await;
+    let deleted = written.redact(&last, None, None).await;
+    deleted.expect("the reply is deleted");
+    open.ui.pump_for(Duration::from_secs(5)).await;
+
+    let stream = open
+        .ui
+        .subscribe::<p::Threads>(Some(&account), params)
+        .await;
+    let until = std::time::Instant::now() + Duration::from_secs(10);
+    let mut seen = None;
+    while std::time::Instant::now() < until {
+        open.ui.pump_for(Duration::from_millis(50)).await;
+        seen = latest(&open.ui, stream);
+        let shown = seen.as_deref().unwrap_or_default();
+        assert!(!shown.contains("the second answer"), "{shown}");
+    }
+    let seen = seen.expect("the thread is still listed");
+    assert!(seen.contains("the first answer"), "{seen}");
+    open.close().await;
+}
+
 /// Short messages sent in a row cost little but themselves: what is typed in
 /// a moment is told to nobody.
 #[tokio::test(flavor = "multi_thread")]
