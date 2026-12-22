@@ -16,6 +16,7 @@
 //! with the newest events only; such a room is paged back again.
 
 use std::{
+    cmp::Reverse,
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
@@ -25,7 +26,7 @@ use std::{
 
 use dirac_protocol::{rooms::WarmParams, timeline::Focus};
 use matrix_sdk::{
-    RoomState,
+    Client, RoomState,
     ruma::{OwnedRoomId, time::Instant},
     sleep::sleep,
 };
@@ -188,6 +189,21 @@ impl Active {
     }
 }
 
+/// The rooms with the latest activity, the newest first, by the homeserver's
+/// own order: a room's latest event is worked out only some time after the sync
+/// that brought it, and until then has the time of the one before. A room with
+/// no known activity comes last.
+fn recent_rooms(client: &Client) -> Vec<OwnedRoomId> {
+    let mut rooms = client.joined_rooms();
+    rooms.retain(|room| !room.is_space());
+    rooms.sort_by_key(|room| Reverse((room.recency_stamp(), room.latest_event_timestamp())));
+    rooms
+        .iter()
+        .take(RECENT_ROOMS)
+        .map(|room| room.room_id().to_owned())
+        .collect()
+}
+
 /// Readies the rooms with the latest activity, one after another, once the
 /// room list is there and the sync has settled, and keeps every built live
 /// timeline full after that. Readying sooner competes with the sync
@@ -208,24 +224,12 @@ pub(super) async fn warm_task(active: Arc<Active>) {
     let _ = matrix_sdk::timeout::timeout(whole_list, LIST_PATIENCE).await;
     super::ledger::syncs_settled(&active.client).await;
 
-    // Newest activity first; a room without any known comes last.
-    let mut rooms: Vec<_> = active
-        .client
-        .rooms()
-        .into_iter()
-        .filter(|room| room.state() == RoomState::Joined && !room.is_space())
-        .map(|room| (room.latest_event_timestamp(), room.room_id().to_owned()))
-        .collect();
-    rooms.sort_by_key(|room| std::cmp::Reverse(room.0));
     // The rooms that could not be readied, tried again by themselves: one of
     // them may miss messages that nothing else asks for.
     let mut failed: Vec<(OwnedRoomId, bool)> = Vec::new();
     let mut wait = RETRY_WAITS.0;
     let mut retry_at = None;
-    let rooms: Vec<_> = (rooms.into_iter())
-        .take(RECENT_ROOMS)
-        .map(|(_, room_id)| room_id)
-        .collect();
+    let rooms = recent_rooms(&active.client);
     {
         // All subscribed to in one go: each new subscription ends the sync
         // request under way.
@@ -316,7 +320,48 @@ pub(super) async fn warm_task(active: Arc<Active>) {
 
 #[cfg(test)]
 mod tests {
+    use matrix_sdk::ruma::{
+        RoomId, UInt, api::client::sync::sync_events::msc4186 as http, serde::Raw,
+    };
+    use serde_json::json;
+
     use super::*;
+
+    /// Right after a sync, before the rooms' latest events are known.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_rooms_readied_are_the_newest_of_the_sync_just_taken_in() {
+        let (account, active, dir, _log) = crate::account::auth::tests::signed_in(|_| None).await;
+        let id = |n: u32| RoomId::parse(format!("!room{n}:example.org")).unwrap();
+        let sync = async |rooms: &[(u32, u32)]| {
+            let mut response = http::Response::new("1".to_owned());
+            for (n, stamp) in rooms {
+                let mut room = http::response::Room::new();
+                room.bump_stamp = Some(UInt::from(*stamp));
+                let message = json!({
+                    "type": "m.room.message", "event_id": format!("$at{stamp}"),
+                    "sender": "@ann:example.org", "origin_server_ts": stamp,
+                    "content": { "msgtype": "m.text", "body": "hello" },
+                });
+                room.timeline = vec![Raw::new(&message).unwrap().cast_unchecked()];
+                response.rooms.insert(id(*n), room);
+            }
+            active
+                .client
+                .process_sliding_sync_test_helper(&response, &Default::default())
+                .await
+                .unwrap();
+        };
+        let many = u32::try_from(RECENT_ROOMS).unwrap() + 3;
+        sync(&(0..many).map(|n| (n, 100 + n)).collect::<Vec<_>>()).await;
+        // The three oldest get a message each.
+        sync(&[(0, 200), (2, 202), (1, 201)]).await;
+        let mut newest = vec![id(2), id(1), id(0)];
+        newest.extend((3..many).rev().map(id));
+        newest.truncate(RECENT_ROOMS);
+        assert_eq!(recent_rooms(&active.client), newest);
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn readying_waits_after_the_user_wrote_or_sent() {

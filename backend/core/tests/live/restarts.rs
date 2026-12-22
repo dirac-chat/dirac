@@ -331,13 +331,13 @@ async fn a_device_started_again_and_again_catches_up_every_time() {
             // Nothing but the messages held counts where the homeserver counts
             // none, and of a chat with that many newer rooms only the newest
             // is until it is opened.
-            let plain_there = match now[0] {
+            let there = |chat: Shown| match chat {
                 Some((n, notifications, mentions, false)) if !counts => {
                     (1..=AWAY).contains(&n) && (notifications, mentions) == (n, n)
                 }
-                now => now == full,
+                chat => chat == full,
             };
-            if plain_there && now[1] == full && now[2].is_some_and(|yard| yard.0 > 0 && yard.3) {
+            if there(now[0]) && there(now[1]) && now[2].is_some_and(|yard| yard.0 > 0 && yard.3) {
                 break;
             }
             if back.elapsed() > CAUGHT_UP {
@@ -376,7 +376,9 @@ async fn a_device_started_again_and_again_catches_up_every_time() {
         }
         eprintln!("[{round}] caught up after {:?}", back.elapsed());
         if !counts {
-            open_whole(&mut ui, &me, rooms, plain).await;
+            for chat in [plain, secret] {
+                open_whole(&mut ui, &me, rooms, chat).await;
+            }
         }
         clear(&mut ui, rooms).await;
     }
