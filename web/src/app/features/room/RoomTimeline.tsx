@@ -137,7 +137,7 @@ import { PollView } from './message/PollView';
 import { RoomIntro } from '../../components/room-intro';
 import { usePushNotice } from '../../hooks/useNotice';
 import { changePins } from '../../utils/changePins';
-import { retryQuietly, wasCancelled } from '../../utils/quietRetry';
+import { wasCancelled } from '../../utils/quietRetry';
 import { cacheMessage, getCachedMessage } from '../../plugins/message-cache';
 import { useTimelineImageViewer } from './timelineImageViewer';
 import { CompactedImageGroup } from './message/CompactedImageGroup';
@@ -2847,9 +2847,8 @@ export function RoomTimeline({
     const offer = unreadTargetRef.current;
     const acted = { line: visit.divider };
     const mark = () => {
-      const answer = retryQuietly(() =>
-        command('timeline.markRead', { ...params, private: hideActivity })
-      );
+      // Not asked again by itself (see `useMarkAsRead`).
+      const answer = command('timeline.markRead', { ...params, private: hideActivity });
       diagnostics.read('asked', roomId, newestKind(), () => unreadRef.current, answer);
       answer
         .then(() => {

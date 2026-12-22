@@ -81,7 +81,8 @@ export const REPEAT: { [M in keyof Commands]: Rule<M> } = {
   'timeline.retry': 'repeat',
   // A second time would say that nothing was taken back.
   'timeline.cancel': 'once',
-  'timeline.markRead': 'repeat',
+  // Without the event seen, it reads up to the latest there is by then.
+  'timeline.markRead': (params) => (params.upTo ? 'repeat' : 'once'),
   'event.raw': 'read',
   'event.decryptionInfo': 'read',
   'event.item': 'read',
@@ -108,8 +109,8 @@ export const REPEAT: { [M in keyof Commands]: Rule<M> } = {
   'room.prepareToEncrypt': 'repeat',
   'room.via': 'read',
   'room.eventAt': 'read',
-  'room.markRead': 'repeat',
-  'rooms.markRead': 'repeat',
+  'room.markRead': 'once',
+  'rooms.markRead': 'once',
   'notifications.list': 'read',
   'notifications.stillUnread': 'read',
   'notifications.canDeliver': 'read',
