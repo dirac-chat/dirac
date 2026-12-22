@@ -711,6 +711,7 @@ mod tests {
             received_ts: 0,
             joined_ts: 0,
             intent: intent.map(str::to_owned),
+            expires_ts: 0,
             transports: Vec::new(),
         }
     }

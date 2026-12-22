@@ -688,17 +688,6 @@ impl Active {
         room.are_members_synced()
     }
 
-    /// Makes sure that who is in the room is known, for a call's key to go
-    /// only to them: the list is asked for where a sync skipped part of the
-    /// room since it was all here.
-    pub(super) async fn know_members(&self, room: &Room) -> bool {
-        if self.members_told.sure(room) {
-            return true;
-        }
-        self.fetch_members(room, MembersFor::Key).await;
-        self.members_told.sure(room)
-    }
-
     /// Reads the member event of `user`, whom the room's stored members lack
     /// although they are in it. As rarely as a list is fetched by itself: what
     /// the homeserver answered once, it answers again.
@@ -833,7 +822,7 @@ impl Active {
                 changed = came.recv() => if of_another(changed) {
                     continue;
                 },
-                changed = told.recv() => if of_another(changed) {
+                changed = told.recv() => if of_another(changed.map(|changed| changed.room_id)) {
                     continue;
                 },
                 () = due => {}
