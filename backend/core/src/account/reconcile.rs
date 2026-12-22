@@ -571,6 +571,7 @@ impl Active {
                 }
                 if after == RoomState::Joined {
                     self.member_fetches.joined_anew(room_id);
+                    self.members_told.forget(room_id);
                     self.ensure_own_membership(room).await;
                     self.resend_after_restore(room).await;
                     // Made where no sync told of it, nor of what came then.
@@ -1107,24 +1108,14 @@ impl Active {
         joined_known(room, &self.user_id).await
     }
 
-    /// Fetches the member list of a room that does not know the account's
-    /// own membership.
+    /// Asks for the account's own member event in a room that does not know it.
     async fn ensure_own_membership(&self, room: &Room) {
-        self.ensure_joined_known(room, &self.user_id).await;
-    }
-
-    /// Fetches the member list of a room that does not know `user`, who is
-    /// in it, as joined.
-    pub(super) async fn ensure_joined_known(&self, room: &Room, user: &UserId) {
-        if joined_known(room, user).await {
-            return;
-        }
-        self.fetch_members_lacking(room, user).await;
+        self.load_member(room, &self.user_id).await;
     }
 }
 
 /// Whether the room's stored members have `user` as joined.
-async fn joined_known(room: &Room, user: &UserId) -> bool {
+pub(super) async fn joined_known(room: &Room, user: &UserId) -> bool {
     matches!(
         room.get_member_no_sync(user).await,
         Ok(Some(member)) if *member.membership() == matrix_sdk::ruma::events::room::member::MembershipState::Join
@@ -1136,7 +1127,7 @@ async fn joined_known(room: &Room, user: &UserId) -> bool {
 /// The SDK works out what to notify about from the push rules, and those
 /// read the account's display name in the room. A homeserver that does not
 /// send member state with the sync leaves it unknown, and such a room would
-/// never notify. Fetching the member list fills it in, once: it is stored.
+/// never notify. Asking for that one event fills it in, once: it is stored.
 pub(super) async fn own_membership_task(active: Arc<Active>) {
     let mut loading = active.room_list.loading_state();
     while !matches!(loading.get(), RoomListLoadingState::Loaded { .. }) {
@@ -1148,9 +1139,9 @@ pub(super) async fn own_membership_task(active: Arc<Active>) {
     let mut updates = active.client.subscribe_to_all_room_updates_shared();
     loop {
         // Every room first, and again after falling behind the updates; a
-        // whole member list each, so not while the user writes or sends.
+        // request each, so not while the user writes or sends.
         for room in active.client.joined_rooms() {
-            // Only a room that needs its member list waits for a pause.
+            // Only a room that lacks it waits for a pause.
             if active.own_membership_known(&room).await {
                 continue;
             }

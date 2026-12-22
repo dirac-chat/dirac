@@ -740,7 +740,7 @@ async fn room_facts(
     let Some(room) = active.client.get_room(room_id) else {
         return Ok(None);
     };
-    let in_call = call_members::devices_in(&room)
+    let in_call = call_members::devices_in(&room, &active.members_told)
         .await
         .map_err(|_| ())?
         .into_iter()
@@ -923,13 +923,15 @@ impl Active {
     /// Whether the caller's device is in the room's call now, with the
     /// generation `ring` names.
     async fn caller_in_call(&self, room: &matrix_sdk::Room, ring: &RingRef) -> bool {
-        call_members::devices_in(room).await.is_ok_and(|devices| {
-            devices.iter().any(|device| {
-                device.user_id == ring.caller
-                    && device.device_id == ring.caller_device
-                    && device.joined_ts == ring.generation
+        call_members::devices_in(room, &self.members_told)
+            .await
+            .is_ok_and(|devices| {
+                devices.iter().any(|device| {
+                    device.user_id == ring.caller
+                        && device.device_id == ring.caller_device
+                        && device.joined_ts == ring.generation
+                })
             })
-        })
     }
 }
 
@@ -1003,7 +1005,7 @@ fn take_in(active: &Arc<Active>, room: &matrix_sdk::Room, raw: &Raw<AnySyncTimel
             // chat never opened here nowhere else.
             let caller = async {
                 if let Some(room) = active.client.get_room(&room_id) {
-                    active.ensure_joined_known(&room, &sender).await;
+                    active.load_member(&room, &sender).await;
                 }
             };
             let members = matrix_sdk::timeout::timeout(caller, MEMBERS_PATIENCE);

@@ -3941,6 +3941,7 @@ impl Inner {
             deletion_look_done: watch::channel(false).0,
             opening: Default::default(),
             member_fetches: Default::default(),
+            members_told: Default::default(),
             tasks: Default::default(),
         });
 
@@ -3999,6 +4000,10 @@ impl Inner {
         // Rooms are counted from the first sync on, and what comes after it
         // is announced.
         active.keep(spawn(super::ledger::book_task(
+            active.clone(),
+            client.subscribe_to_all_room_updates_shared(),
+        )));
+        active.keep(spawn(super::members_told::members_told_task(
             active.clone(),
             client.subscribe_to_all_room_updates_shared(),
         )));

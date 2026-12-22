@@ -32,7 +32,7 @@ import { settingsAtom } from '../../../state/settings';
 import { useRoomMediaAutoLoad } from '../../../state/hooks/hiddenMedia';
 import { SenderLook, useSenderLook } from '../../../hooks/usePowerTags';
 import { useRoomDetails } from '../../../hooks/useRoomDetails';
-import { memberName, useMember, useMemberLookup } from '../../../hooks/useMembers';
+import { senderNameOf, useMember, useMemberLookup } from '../../../hooks/useMembers';
 import { useMediaUrl } from '../../../hooks/useMediaClient';
 import { useMessageParsing } from '../useMessageParsing';
 import { useNameColor } from '../../../hooks/useNameColor';
@@ -239,7 +239,7 @@ export function RoomEventSummaryCard({
 
   const { sender } = item;
   // The name and picture the message was sent under, as the timeline shows them.
-  const displayName = memberName(item.senderProfile ?? member, sender);
+  const displayName = senderNameOf(member, item.senderProfile, sender);
   const avatarMxc = item.senderProfile?.avatarUrl ?? member?.avatarUrl;
   const look = renderer.senderLook(sender);
 

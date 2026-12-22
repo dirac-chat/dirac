@@ -94,7 +94,7 @@ import { EventItem, Focus, UserRef } from '../../../../backend/protocol.gen';
 import { useAccount, useCommand, useSignIn } from '../../../../backend/hooks';
 import { droppedHereAtom, droppedText } from '../../../utils/droppedSends';
 import { usePushNotice } from '../../../hooks/useNotice';
-import { memberName, useMember } from '../../../hooks/useMembers';
+import { memberName, senderNameOf, useMember } from '../../../hooks/useMembers';
 import { useMediaClient, useMediaUrl } from '../../../hooks/useMediaClient';
 import { useQuickReactions } from '../../../hooks/useRecentEmoji';
 import { PackMedia } from '../../../components/PackMedia';
@@ -1085,7 +1085,7 @@ export const Message = as<'div', MessageProps>(
     );
 
     const member = useMember(roomId, senderId);
-    const senderDisplayName = memberName(item.senderProfile ?? member, senderId);
+    const senderDisplayName = senderNameOf(member, item.senderProfile, senderId);
     // The member's picture can update before the profile on a timeline event;
     // until the member list is there, the picture it had when it last was.
     const lastPortrait = useLastKnownPortrait(roomId, senderId, member, item.ts);

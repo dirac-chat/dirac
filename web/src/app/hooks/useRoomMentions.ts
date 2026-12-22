@@ -6,6 +6,7 @@ import {
   ScanStep,
   blockedStamp,
   blockedUnion,
+  coverRange,
   emptyScan,
   forgetFound,
   mergeCovered,
@@ -42,8 +43,6 @@ const NOBODY: string[] = [];
 // — halving, floored at HISTORY_BATCH_SIZE — after any batch slower than SCAN_SLOW_MS.
 const SCAN_MAX_BATCH = 1000;
 const SCAN_SLOW_MS = 4000;
-// The most events one press looks through; the next goes on from there.
-const SCAN_MOST = 10000;
 // The most of the loaded events looked through when the menu opens.
 const LOADED_LIMIT = 1000;
 
@@ -297,6 +296,8 @@ export function useRoomMentions(
   );
   // Set while "scan until a new mention is found" is running.
   const autoScanRef = useRef(false);
+  // Set when the user stopped it: the batch under way ends with its page.
+  const stoppedRef = useRef(false);
   const [autoScanning, setAutoScanning] = useState(false);
 
   // Cards read while the menu is open, by event; dropped to be read again.
@@ -446,7 +447,7 @@ export function useRoomMentions(
         {
           budget: count,
           extend,
-          active: ours,
+          active: () => ours() && !stoppedRef.current,
           progress: (progressed) => {
             if (!ours()) return;
             persist(progressed);
@@ -480,6 +481,7 @@ export function useRoomMentions(
       const run = (earlier?.step ?? Promise.resolve(noStep))
         .then(() => {
           if (sessionRef.current !== session) return noStep;
+          stoppedRef.current = false;
           useIndexRef.current ??= indexedRoomRef.current !== undefined;
           return useIndexRef.current ? indexPage(count, session) : livePage(count, extend, session);
         })
@@ -671,26 +673,13 @@ export function useRoomMentions(
       const scan = scanRef.current;
       if (!scan || scan.names === undefined) return noStep;
       const name = `${scanName}-again`;
-      const again = emptyScan();
       try {
-        let covered = false;
-        for (let round = 0; round < 20 && !covered; round += 1) {
-          // eslint-disable-next-line no-await-in-loop
-          const { hasMore, moved } = await runScan(
-            again,
-            (page) =>
-              command('room.mentions', { roomId, names: includeNames, scan: name, ...page }),
-            { budget: SCAN_MAX_BATCH, extend: true, active: current }
-          );
-          if (!current()) return noStep;
-          covered =
-            !hasMore ||
-            (scan.tailToken !== undefined &&
-              again.oldestScannedTs !== undefined &&
-              scan.oldestScannedTs !== undefined &&
-              again.oldestScannedTs <= scan.oldestScannedTs);
-          if (!moved) break;
-        }
+        const { again, covered } = await coverRange(
+          scan,
+          (page) => command('room.mentions', { roomId, names: includeNames, scan: name, ...page }),
+          { blocked: listStamp, budget: SCAN_MAX_BATCH, rounds: 20, active: current }
+        );
+        if (!current()) return noStep;
         const names = again.names ?? [];
         if (!sameNames(scan.names, names)) return noStep;
         const next: MentionScan = { ...scan };
@@ -796,6 +785,7 @@ export function useRoomMentions(
   }, [blockedKnown, blockedSet, keep, readSoftly, lookAgain]);
 
   const stopAutoScan = useCallback(() => {
+    stoppedRef.current = autoScanRef.current;
     autoScanRef.current = false;
     setAutoScanning(false);
   }, []);
@@ -805,18 +795,14 @@ export function useRoomMentions(
   // it starts with the result of that scan.
   const startAutoScan = useCallback(async () => {
     if (autoScanRef.current) return;
+    stoppedRef.current = false;
     autoScanRef.current = true;
     setAutoScanning(true);
     try {
       await scanUntilFound(
         (batch) => loadMore(batch),
         () => autoScanRef.current && activeRef.current,
-        {
-          smallest: HISTORY_BATCH_SIZE,
-          largest: SCAN_MAX_BATCH,
-          slowMs: SCAN_SLOW_MS,
-          most: SCAN_MOST,
-        }
+        { smallest: HISTORY_BATCH_SIZE, largest: SCAN_MAX_BATCH, slowMs: SCAN_SLOW_MS }
       );
     } finally {
       autoScanRef.current = false;

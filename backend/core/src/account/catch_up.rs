@@ -6,7 +6,7 @@
 
 use std::sync::Arc;
 
-use dirac_protocol::{BackendError, RawRequestParams};
+use dirac_protocol::{BackendError, ErrorCode, RawRequestParams};
 use matrix_sdk::ruma::{OwnedEventId, OwnedRoomId, time::Instant};
 
 use super::{Active, walks::Walk};
@@ -31,12 +31,49 @@ impl Active {
         rooms: &CatchUpRooms,
         deadline: Instant,
     ) -> PushOutcome {
-        let alerts = match self.catch_up_alerts(rooms).await {
-            Ok(alerts) => alerts,
-            Err(error) => return PushOutcome::Failed(error),
+        let rooms: Vec<OwnedRoomId> = match rooms {
+            CatchUpRooms::Named(named) => named
+                .iter()
+                .filter(|(_, count)| *count > 0)
+                .filter_map(|(room, _)| OwnedRoomId::try_from(room.as_str()).ok())
+                .collect(),
+            CatchUpRooms::Every => match self.rooms_with_unread().await {
+                Ok(rooms) => rooms,
+                Err(error) => return PushOutcome::Failed(error),
+            },
         };
         let mut shown = false;
-        for (room_id, event_id) in alerts {
+        // A room that cannot be read keeps back no other, unless nothing
+        // answers.
+        let mut failed = None;
+        for room_id in rooms {
+            match self.catch_up_room(tag, &room_id, deadline).await {
+                Ok(told) => shown |= told,
+                Err(error) => {
+                    let silent = matches!(error.code, ErrorCode::Network | ErrorCode::Timeout);
+                    failed = Some(error);
+                    if silent {
+                        break;
+                    }
+                }
+            }
+        }
+        match failed {
+            Some(error) => PushOutcome::Failed(error),
+            None if shown => PushOutcome::Notified,
+            None => PushOutcome::Nothing,
+        }
+    }
+
+    /// Announces what is still unread in the room. Whether anything was.
+    async fn catch_up_room(
+        self: &Arc<Self>,
+        tag: &str,
+        room_id: &OwnedRoomId,
+        deadline: Instant,
+    ) -> Result<bool, BackendError> {
+        let mut shown = false;
+        for event_id in self.catch_up_alerts(room_id).await? {
             // Older than anything the sync will bring: not waited for.
             self.told.lock().unwrap().silent.insert(event_id.clone());
             let push = Push {
@@ -47,121 +84,89 @@ impl Active {
                 high_priority: false,
             };
             match self.handle_push(&push, deadline).await {
-                PushOutcome::Failed(error) => return PushOutcome::Failed(error),
+                PushOutcome::Failed(error) => return Err(error),
                 PushOutcome::Notified => shown = true,
                 _ => {}
             }
         }
-        if shown {
-            PushOutcome::Notified
-        } else {
-            PushOutcome::Nothing
-        }
+        Ok(shown)
     }
 
-    /// The alerts to judge, oldest first: each room's newest messages from
-    /// others, as many as its conversation shows, for every room asked for
-    /// at all. How many alerts collapsed does not narrow it: which messages
-    /// notify is for this device's rules to say (a mentions-only room can
-    /// have newer messages that do not), and whether each is unread is for
-    /// the push path, as for a push of its own.
+    /// The room's alerts to judge, oldest first: its newest messages from
+    /// others, as many as its conversation shows. How many alerts collapsed
+    /// does not narrow it: which messages notify is for this device's rules to
+    /// say (a mentions-only room can have newer messages that do not), and
+    /// whether each is unread is for the push path, as for a push of its own.
     async fn catch_up_alerts(
         &self,
-        rooms: &CatchUpRooms,
-    ) -> Result<Vec<(OwnedRoomId, OwnedEventId)>, BackendError> {
-        let rooms: Vec<(OwnedRoomId, u32)> = match rooms {
-            CatchUpRooms::Named(named) => named
-                .iter()
-                .filter(|(_, count)| *count > 0)
-                .filter_map(|(room, _)| {
-                    Some((
-                        OwnedRoomId::try_from(room.as_str()).ok()?,
-                        CATCH_UP_PER_ROOM,
-                    ))
-                })
-                .collect(),
-            CatchUpRooms::Every => self
-                .rooms_with_unread()
-                .await?
-                .into_iter()
-                .map(|room| (room, CATCH_UP_PER_ROOM))
-                .collect(),
-        };
-        let own = self.client.user_id().map(ToOwned::to_owned);
-        let mut alerts = Vec::new();
-        for (room_id, count) in rooms {
-            if count == 0 {
-                continue;
+        room_id: &OwnedRoomId,
+    ) -> Result<Vec<OwnedEventId>, BackendError> {
+        let count = CATCH_UP_PER_ROOM as usize;
+        let own = self.user_id.as_str();
+        // Page back until `count` messages from others are found: what comes
+        // between them (reactions, deletions, state, the account's own
+        // messages) does not count, so it cannot hide one.
+        let mut found: Vec<OwnedEventId> = Vec::new();
+        let mut from: Option<String> = None;
+        let mut walk = Walk::of_history(&self.user_id, room_id).await;
+        for _ in 0..MESSAGE_PAGES {
+            let mut query = vec![
+                ("dir".to_owned(), "b".to_owned()),
+                ("limit".to_owned(), MESSAGE_PAGE.to_string()),
+            ];
+            if let Some(from) = &from {
+                query.push(("from".to_owned(), from.clone()));
             }
-            // Page back until `count` messages from others are found: what
-            // comes between them (reactions, deletions, state, the account's
-            // own messages) does not count, so it cannot hide one.
-            let mut found: Vec<OwnedEventId> = Vec::new();
-            let mut from: Option<String> = None;
-            let walk = Walk::of_history(&self.user_id, &room_id).await;
-            for _ in 0..MESSAGE_PAGES {
-                let mut query = vec![
-                    ("dir".to_owned(), "b".to_owned()),
-                    ("limit".to_owned(), MESSAGE_PAGE.to_string()),
-                ];
-                if let Some(from) = &from {
-                    query.push(("from".to_owned(), from.clone()));
-                }
-                let response = match self
-                    .raw_request(RawRequestParams {
-                        method: "GET".to_owned(),
-                        path: format!(
-                            "/_matrix/client/v3/rooms/{}/messages",
-                            encoded(room_id.as_str())
-                        ),
-                        query: Some(query),
-                        body: None,
-                    })
-                    .await
+            let response = match self
+                .raw_request(RawRequestParams {
+                    method: "GET".to_owned(),
+                    path: format!(
+                        "/_matrix/client/v3/rooms/{}/messages",
+                        encoded(room_id.as_str())
+                    ),
+                    query: Some(query),
+                    body: None,
+                })
+                .await
+            {
+                Ok(response) => response,
+                // Not a room of the account (any more): nothing of it is owed.
+                Err(error)
+                    if error
+                        .matrix
+                        .as_ref()
+                        .is_some_and(|m| matches!(m.status, 403 | 404)) =>
                 {
-                    Ok(response) => response,
-                    // Not a room of the account (any more): nothing of it
-                    // is owed.
-                    Err(error)
-                        if error
-                            .matrix
-                            .as_ref()
-                            .is_some_and(|m| matches!(m.status, 403 | 404)) =>
-                    {
-                        break;
-                    }
-                    Err(error) => return Err(error),
-                };
-                let chunk = response["chunk"].as_array().cloned().unwrap_or_default();
-                let wanted = count as usize - found.len();
-                found.extend(
-                    chunk
-                        .iter()
-                        .filter(|event| {
-                            let sender = event["sender"].as_str();
-                            event.get("state_key").is_none()
-                                && sender.is_some()
-                                && sender != own.as_ref().map(|own| own.as_str())
-                                && !matches!(
-                                    event["type"].as_str(),
-                                    Some("m.reaction" | "m.room.redaction") | None
-                                )
-                        })
-                        .filter_map(|event| {
-                            OwnedEventId::try_from(event["event_id"].as_str()?).ok()
-                        })
-                        .take(wanted),
-                );
-                from = response["end"].as_str().map(ToOwned::to_owned);
-                if found.len() >= count as usize || chunk.is_empty() || from.is_none() {
                     break;
                 }
+                Err(error) => return Err(error),
+            };
+            walk.answered();
+            let chunk = response["chunk"].as_array().cloned().unwrap_or_default();
+            found.extend(
+                chunk
+                    .iter()
+                    .filter(|event| {
+                        event.get("state_key").is_none()
+                            && event["sender"].as_str().is_some_and(|sender| sender != own)
+                            && !matches!(
+                                event["type"].as_str(),
+                                Some("m.reaction" | "m.room.redaction") | None
+                            )
+                    })
+                    .filter_map(|event| OwnedEventId::try_from(event["event_id"].as_str()?).ok()),
+            );
+            // An empty page with a further token is not the end of the room.
+            let next = response["end"].as_str().map(ToOwned::to_owned);
+            if found.len() >= count || next.is_none() || next == from {
+                break;
             }
-            walk.finish();
-            found.reverse();
-            alerts.extend(found.into_iter().map(|event| (room_id.clone(), event)));
+            from = next;
         }
-        Ok(alerts)
+        walk.finish();
+        found.truncate(count);
+        found.reverse();
+        Ok(found)
     }
 
     /// The rooms with something unread: those the homeserver's record of
@@ -220,4 +225,57 @@ fn encoded(value: &str) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use serde_json::json;
+
+    use super::*;
+
+    /// An empty page with a further token is read past, and a room the
+    /// homeserver fails on holds back no other.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_empty_page_or_a_failing_room_hides_no_message() {
+        const HALL: &str = "!hall:example.org";
+        const CELLAR: &str = "!cellar:example.org";
+        let (account, active, dir, log) = crate::account::auth::tests::signed_in(|received| {
+            if !received.path.ends_with("/messages") {
+                None
+            } else if received.path.contains("cellar") {
+                Some((500, json!({ "errcode": "M_UNKNOWN", "error": "no" })))
+            } else if received.target.contains("from=further") {
+                Some((
+                    200,
+                    json!({ "start": "further", "chunk": [{
+                        "type": "m.room.message", "event_id": "$one", "room_id": HALL,
+                        "sender": "@ann:example.org", "origin_server_ts": 1,
+                        "content": { "msgtype": "m.text", "body": "one" },
+                    }] }),
+                ))
+            } else {
+                Some((200, json!({ "start": "a", "end": "further", "chunk": [] })))
+            }
+        })
+        .await;
+
+        let hall = OwnedRoomId::try_from(HALL).unwrap();
+        assert_eq!(active.catch_up_alerts(&hall).await.unwrap(), ["$one"]);
+
+        let rooms = CatchUpRooms::Named(vec![(CELLAR.to_owned(), 1), (HALL.to_owned(), 1)]);
+        let asked = || {
+            let log = log.lock().unwrap();
+            log.iter().filter(|line| line.contains("hall")).count()
+        };
+        let before = asked();
+        let deadline = Instant::now() + Duration::from_secs(1);
+        let outcome = active.catch_up("", &rooms, deadline).await;
+        assert!(matches!(outcome, PushOutcome::Failed(_)), "{outcome:?}");
+        assert!(asked() > before, "the second room was not looked at");
+
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

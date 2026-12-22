@@ -1873,6 +1873,7 @@ impl Active {
     /// moment.
     pub(crate) async fn mention_shown(&self, room_id: &str) -> Option<String> {
         let mut looks = MENTION_SCAN_WAIT.as_millis() / MENTION_SCAN_PAUSE.as_millis();
+        let mut pause = MENTION_SCAN_PAUSE;
         loop {
             if self.ended.get() {
                 return None;
@@ -1887,10 +1888,14 @@ impl Active {
                 .applying
                 .load(std::sync::atomic::Ordering::SeqCst)
                 && self.is_joined(room_id);
-            if looks == 0 && !busy {
-                return None;
+            if looks == 0 {
+                if !busy {
+                    return None;
+                }
+                // Busy for long: opening a large index, say.
+                pause = MENTION_SCAN_PAUSE * 20;
             }
-            sleep(MENTION_SCAN_PAUSE).await;
+            sleep(pause).await;
         }
     }
 
@@ -2839,12 +2844,21 @@ async fn recover(active: Arc<Active>) {
         }
         *search.lost_rooms.lock().unwrap() = Some(rooms);
     }
+    let mut walked: HashMap<String, WholeWalk> = HashMap::new();
+    for page in &lost {
+        walked.entry(page.room_id.clone()).or_default();
+    }
     futures_util::future::join_all(
         lost.into_iter()
-            .map(|lost| Box::pin(recover_page(&active, lost))),
+            .map(|lost| Box::pin(recover_page(&active, &walked[&lost.room_id], lost))),
     )
     .await;
 }
+
+/// Held by the walk through a room's whole history that stands for a lost
+/// page of it: whether one that began in this run is through. That one read
+/// what every page lost before could say, so it stands for all of the room's.
+type WholeWalk = tokio::sync::Mutex<bool>;
 
 /// How many refusals in a row of a lost page asked for again end the
 /// asking: the room's history is walked from its newest event instead
@@ -2854,6 +2868,21 @@ const RECOVER_REFUSALS: u32 = 5;
 
 /// The longest pause between two tries of a lost page.
 const RECOVER_LONGEST_PAUSE: Duration = Duration::from_secs(60);
+
+/// The pause before a walk whose place the homeserver refused starts from the
+/// newest event a second time, which every further time doubles: the page it
+/// ends at may never come.
+const RECOVER_RESTART_PAUSE: Duration = Duration::from_secs(10 * 60);
+const RECOVER_LONGEST_RESTART_PAUSE: Duration = Duration::from_secs(6 * 60 * 60);
+
+/// How long the walk waits before it starts again for the `restarts`th time.
+fn restart_pause(restarts: u32) -> Duration {
+    match restarts {
+        0 | 1 => Duration::ZERO,
+        _ => (RECOVER_RESTART_PAUSE * 2u32.pow((restarts - 2).min(10)))
+            .min(RECOVER_LONGEST_RESTART_PAUSE),
+    }
+}
 
 /// How much a homeserver's clock may be off, for a walk that stands for a
 /// lost page (`targets::Rescan`).
@@ -2875,8 +2904,10 @@ enum Recovered {
 /// room's history for a page of the index's, through the fetch's own list
 /// for one of the SDK's. One that the homeserver refused
 /// [`RECOVER_REFUSALS`] times in a row, or whose request is not known, is
-/// found by a walk through the room's whole history from its newest event. The room stays held, and its index kept, until then.
-async fn recover_page(active: &Active, lost: targets::LostPage) {
+/// found by a walk through the room's whole history from its newest event,
+/// one for all of the room's (`walked`). The room stays held, and its index
+/// kept, until then.
+async fn recover_page(active: &Active, walked: &WholeWalk, lost: targets::LostPage) {
     let targets = &active.search.targets;
     let mut walk = match targets.rescan(lost.seq).await {
         Ok(Some(walk))
@@ -2925,8 +2956,16 @@ async fn recover_page(active: &Active, lost: targets::LostPage) {
         }
     }
     let mut pause = RETRY_PAUSE;
+    let mut restarts = 0;
+    let mut whole = None;
+    // Whether the walk began at the newest event in this run.
+    let mut anew = false;
     loop {
         if refusals >= RECOVER_REFUSALS {
+            if walk.is_some() {
+                restarts += 1;
+                sleep(restart_pause(restarts)).await;
+            }
             let started = start_walk(&lost, walk.take());
             if let Err(error) = targets.set_rescan(lost.seq, Some(&started)).await {
                 tracing::debug!(%error, "could not keep where finding a lost page got to");
@@ -2934,24 +2973,40 @@ async fn recover_page(active: &Active, lost: targets::LostPage) {
             walk = Some(started);
             (pause, refusals) = (RETRY_PAUSE, 0);
         }
-        // In turn with the history fetch, as it asks the same homeserver.
-        let server = active.client.homeserver().to_string();
-        if let Some(left) = held(&server, now_ms()) {
-            sleep(left).await;
+        if whole.is_none() && walk.as_ref().is_some_and(targets::Rescan::is_whole) {
+            whole = Some(walked.lock().await);
         }
-        let mut turn = pace::Turn::take(&server).await;
-        let step = match &mut walk {
-            None => replay_page(active, &lost, &mut turn)
-                .await
-                .map(Recovered::Done),
-            Some(walk) => walk_page(active, walk, &mut turn).await,
+        let step = if whole.as_ref().is_some_and(|through| **through) {
+            Ok(Recovered::Done(Vec::new()))
+        } else {
+            // In turn with the history fetch, as it asks the same homeserver.
+            let server = active.client.homeserver().to_string();
+            let mut turn = loop {
+                if let Some(left) = held(&server, now_ms()) {
+                    sleep(left).await;
+                }
+                let turn = pace::Turn::take(&server).await;
+                // The page before this one may have been limited.
+                if held(&server, now_ms()).is_none() {
+                    break turn;
+                }
+            };
+            let step = match &mut walk {
+                None => replay_page(active, &lost, &mut turn)
+                    .await
+                    .map(Recovered::Done),
+                Some(walk) => {
+                    anew |= walk.from.is_none();
+                    walk_page(active, walk, &mut turn).await
+                }
+            };
+            hold_after(
+                &server,
+                now_ms(),
+                step.as_ref().err().and_then(Option::as_ref),
+            );
+            step
         };
-        drop(turn);
-        hold_after(
-            &server,
-            now_ms(),
-            step.as_ref().err().and_then(Option::as_ref),
-        );
         match step {
             Ok(Recovered::Done(redacted)) => {
                 match targets
@@ -2959,6 +3014,9 @@ async fn recover_page(active: &Active, lost: targets::LostPage) {
                     .await
                 {
                     Ok(()) => {
+                        if let Some(through) = &mut whole {
+                            **through |= anew;
+                        }
                         if let Some(rooms) = active.search.lost_rooms.lock().unwrap().as_mut()
                             && let Some(count) = rooms.get_mut(&lost.room_id)
                         {
@@ -3263,6 +3321,16 @@ async fn get_listed(
                 ..FetchFailure::from("The homeserver did not answer in time.".to_owned())
             })
         })?;
+    // Something in front of the homeserver may answer in its place.
+    if answer
+        .as_ref()
+        .is_ok_and(|answer| !answers_request(path, answer))
+    {
+        return Err(Some(FetchFailure {
+            unanswered: true,
+            ..FetchFailure::from("The homeserver's answer cannot be read.".to_owned())
+        }));
+    }
     answer.map_err(|error| {
         let status = error.matrix.as_ref().map(|m| m.status);
         Some(FetchFailure {
@@ -3712,8 +3780,8 @@ fn not_there(room: Option<&Room>) -> Option<String> {
 /// account of that homeserver here (`HOLDS`),
 /// rather than the SDK waiting it out behind the scenes. A connection that
 /// drops before the answer is not the homeserver's answer: the page is
-/// asked for again at once, on a new connection, once (the first of
-/// `RESENDS`) before it counts as failed.
+/// asked for again, on a new connection, once (`resend_pause`) before it
+/// counts as failed.
 async fn page_of(
     client: &matrix_sdk::Client,
     room_id: &matrix_sdk::ruma::RoomId,
@@ -3725,9 +3793,10 @@ async fn page_of(
             get_message_events::v3::Request::new(room_id.to_owned(), Direction::Backward);
         request.from = token.clone();
         request.limit = PAGE_LIMIT.into();
+        let asked = Instant::now();
         let sent = client
             .send(request)
-            .with_request_config(super::auth::at_once().timeout(PAGE_DEADLINE))
+            .with_request_config(super::auth::at_once().timeout(PAGE_DEADLINE).costly())
             .into_future();
         let error = match matrix_sdk::timeout::timeout(sent, PAGE_DEADLINE).await {
             Err(_) => {
@@ -3743,7 +3812,8 @@ async fn page_of(
             && let Some(wait) = resends.next()
         {
             tracing::debug!(%room_id, "the connection dropped before a page of history came; asking again");
-            matrix_sdk::sleep::sleep(*wait).await;
+            let ran = Instant::now().saturating_duration_since(asked);
+            matrix_sdk::sleep::sleep(crate::error::resend_pause(*wait, ran)).await;
             continue;
         }
         let dropped = crate::error::dropped(&error);
@@ -3764,6 +3834,21 @@ async fn page_of(
             refused: error.matrix.as_ref().is_some_and(|m| m.status == 400),
             message: error.message,
         });
+    }
+}
+
+/// Whether `answer` is what the endpoint of `request` (its path, with its
+/// query) answers with, so that a deletion missing from it was not told.
+fn answers_request(request: &str, answer: &Value) -> bool {
+    let path = request.split('?').next().unwrap_or(request);
+    let rest = path.split_once("/rooms/").map_or("", |(_, rest)| rest);
+    match rest.split('/').nth(1) {
+        Some("messages" | "threads" | "members" | "relations") => {
+            answer.get("chunk").is_some_and(Value::is_array)
+        }
+        Some("context") => answer.get("event").is_some_and(Value::is_object),
+        Some("event") => answer.get("event_id").is_some_and(Value::is_string),
+        _ => answer.is_object() || answer.is_array(),
     }
 }
 
@@ -5311,11 +5396,12 @@ mod tests {
     }
 
     /// A homeserver on this device that closes the connection of each of
-    /// the first `drops` requests for history before answering, and
-    /// answers the rest with an empty page; the client signed in there, and
-    /// how many requests for history came.
+    /// the first `drops` requests for history `after` a while instead of
+    /// answering, and answers the rest with an empty page; the client signed
+    /// in there, and how many requests for history came.
     async fn dropping_homeserver(
         drops: usize,
+        after: Duration,
     ) -> (matrix_sdk::Client, Arc<std::sync::atomic::AtomicUsize>) {
         use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -5340,6 +5426,7 @@ mod tests {
                     let body = if request.contains("/messages") {
                         if counted.fetch_add(1, Ordering::SeqCst) < drops {
                             // Gone before a byte of the answer.
+                            tokio::time::sleep(after).await;
                             return;
                         }
                         r#"{"start":"t1","chunk":[]}"#
@@ -5382,7 +5469,7 @@ mod tests {
     async fn a_page_of_history_is_asked_again_when_the_connection_drops() {
         use std::sync::atomic::Ordering;
 
-        let (client, asked) = dropping_homeserver(1).await;
+        let (client, asked) = dropping_homeserver(1, Duration::ZERO).await;
         let page = tokio::time::timeout(
             Duration::from_secs(20),
             page_of(
@@ -5400,11 +5487,25 @@ mod tests {
         assert_eq!(asked.load(Ordering::SeqCst), 2);
     }
 
+    /// The homeserver may still be at work on a page whose connection dropped
+    /// after a while: it is given as long again before it is asked anew.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_page_lost_late_is_asked_again_as_much_later() {
+        let ran = Duration::from_millis(600);
+        let (client, asked) = dropping_homeserver(1, ran).await;
+        let started = Instant::now();
+        let hall = matrix_sdk::ruma::room_id!("!history:example.org");
+        assert!(page_of(&client, hall, None).await.is_ok());
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 2);
+        let took = started.elapsed();
+        assert!(took >= ran * 2, "asked again at once: {took:?}");
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_page_whose_connection_keeps_dropping_says_so_in_words() {
         use std::sync::atomic::Ordering;
 
-        let (client, asked) = dropping_homeserver(usize::MAX).await;
+        let (client, asked) = dropping_homeserver(usize::MAX, Duration::ZERO).await;
         let failure = tokio::time::timeout(
             Duration::from_secs(20),
             page_of(
@@ -5418,7 +5519,7 @@ mod tests {
         let Err(failure) = failure else {
             panic!("a page came");
         };
-        // Asked again once, at once, on a new connection.
+        // Asked again once, on a new connection.
         assert_eq!(asked.load(Ordering::SeqCst), 2);
         assert_eq!(failure.message, crate::error::CONNECTION_LOST);
         assert!(!failure.limited && !failure.refused);
@@ -5790,6 +5891,25 @@ mod tests {
         }
         assert!(dropped > 0, "no write was dropped halfway");
         active.mentions(params).await.expect("looked through");
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Recent Mentions is the user's act: it waits for no look at the room's
+    /// history the app makes by itself, nor for the pause after one that
+    /// failed.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_mention_scan_goes_before_the_apps_own_walks() {
+        use crate::account::walks::Walk;
+        let (account, active, dir, params) = in_a_quiet_hall().await;
+        let hall: matrix_sdk::ruma::OwnedRoomId = params.room_id.as_str().try_into().unwrap();
+        let own = Walk::of_history(&active.user_id, &hall).await;
+        let page = matrix_sdk::timeout::timeout(active.mentions(params), Duration::from_secs(5))
+            .await
+            .expect("waits for no walk of the app's own")
+            .expect("looked through");
+        assert_eq!(page.scanned, 1);
+        drop(own);
         account.shutdown().await;
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -6902,6 +7022,7 @@ mod tests {
         let release = Arc::new(AtomicBool::new(false));
         let (context_asked, event_asked) =
             (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let walks = Arc::new(AtomicUsize::new(0));
         let redaction = |id: &str, of: &str| {
             json!({
                 "type": "m.room.redaction", "event_id": id, "room_id": HALL,
@@ -6912,6 +7033,7 @@ mod tests {
         let (account, active, dir, _) = crate::account::auth::tests::signed_in({
             let (restarted, release) = (restarted.clone(), release.clone());
             let (context_asked, event_asked) = (context_asked.clone(), event_asked.clone());
+            let walks = walks.clone();
             move |received| {
                 let path = received.path.as_str();
                 if received.method == "POST" && path.contains("/join") {
@@ -6931,6 +7053,10 @@ mod tests {
                     }
                     while !release.load(Ordering::SeqCst) {
                         std::thread::sleep(Duration::from_millis(10));
+                    }
+                    // Not the homeserver's: nothing says what was deleted.
+                    if context_asked.load(Ordering::SeqCst) == 2 {
+                        return Some((200, json!({ "message": "one moment" })));
                     }
                     assert!(received.target.contains("limit=2"), "{}", received.target);
                     return Some((
@@ -6965,7 +7091,8 @@ mod tests {
                     return Some((404, json!({ "errcode": "M_NOT_FOUND", "error": "gone" })));
                 }
                 if path.ends_with("/messages") && again {
-                    // The room's history, for the event refused.
+                    walks.fetch_add(1, Ordering::SeqCst);
+                    // The room's history, for the events refused.
                     return Some((
                         200,
                         json!({ "chunk": [redaction("$r2", "$old2")], "start": "s0" }),
@@ -7018,7 +7145,7 @@ mod tests {
                 .await
                 .unwrap();
         }
-        // Both are on their way when the app stops.
+        // All are on their way when the app stops.
         let room = active.client.get_room(&hall).unwrap();
         let fetching = tokio::spawn({
             let room = room.clone();
@@ -7026,11 +7153,12 @@ mod tests {
                 let _ = futures_util::join!(
                     room.event_with_context(event_id!("$center"), false, uint!(2), None),
                     room.event(event_id!("$gone"), None),
+                    room.event(event_id!("$lost"), None),
                 );
             }
         });
         let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
-        while context_asked.load(Ordering::SeqCst) == 0 || event_asked.load(Ordering::SeqCst) == 0 {
+        while context_asked.load(Ordering::SeqCst) == 0 || event_asked.load(Ordering::SeqCst) < 2 {
             assert!(tokio::time::Instant::now() < deadline, "not asked for");
             sleep(Duration::from_millis(10)).await;
         }
@@ -7090,16 +7218,53 @@ mod tests {
         assert_eq!(count_of(&active.search, &[HALL], "zqxkept").await, 1);
         assert_eq!(
             context_asked.load(Ordering::SeqCst),
-            2,
-            "asked for again once"
+            3,
+            "asked for again until the homeserver answered"
         );
         assert_eq!(
             event_asked.load(Ordering::SeqCst),
-            1 + RECOVER_REFUSALS as usize,
+            2 * (1 + RECOVER_REFUSALS as usize),
             "refused, then given up"
         );
+        assert_eq!(walks.load(Ordering::SeqCst), 1, "one walk for both");
         account.shutdown().await;
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_walk_refused_again_and_again_starts_less_and_less_often() {
+        assert_eq!(restart_pause(1), Duration::ZERO);
+        assert_eq!(restart_pause(2), RECOVER_RESTART_PAUSE);
+        assert_eq!(restart_pause(3), RECOVER_RESTART_PAUSE * 2);
+        assert_eq!(restart_pause(u32::MAX), RECOVER_LONGEST_RESTART_PAUSE);
+    }
+
+    #[test]
+    fn only_what_the_endpoint_answers_with_says_nothing_was_deleted() {
+        use serde_json::json;
+        let room = "/_matrix/client/v3/rooms/!r:x";
+        let event = json!({ "event_id": "$e", "type": "m.room.message" });
+        for (path, answer) in [
+            ("messages?dir=b", json!({ "chunk": [] })),
+            ("context/$e?limit=2", json!({ "event": event })),
+            ("event/$e", event.clone()),
+            ("state", json!([])),
+            ("state/m.room.name", json!({ "name": "Hall" })),
+        ] {
+            let path = format!("{room}/{path}");
+            assert!(answers_request(&path, &answer), "{path}");
+            assert!(!answers_request(&path, &Value::Null), "{path}");
+        }
+        for path in ["messages", "members", "context/$e", "event/$e"] {
+            let path = format!("{room}/{path}");
+            assert!(
+                !answers_request(&path, &json!({ "message": "wait" })),
+                "{path}"
+            );
+        }
+        let relations = "/_matrix/client/v1/rooms/!r:x/relations/$root/m.thread?dir=b";
+        assert!(answers_request(relations, &json!({ "chunk": [] })));
+        assert!(!answers_request(relations, &json!({})));
     }
 
     #[test]

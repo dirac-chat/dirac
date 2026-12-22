@@ -2006,7 +2006,7 @@ impl Active {
 
         let members = match &room {
             // Asked for by the member list the user has open.
-            Some(room) => self.sync_roster(room, MembersFor::Opened).await,
+            Some(room) => self.sync_roster(room, MembersFor::Lacking).await,
             None => Vec::new(),
         };
         let mut wanted: HashSet<OwnedUserId> = shown.iter().chain(&members).cloned().collect();

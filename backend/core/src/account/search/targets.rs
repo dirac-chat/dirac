@@ -323,6 +323,13 @@ pub(crate) struct Rescan {
     pub(crate) seen: u32,
 }
 
+impl Rescan {
+    /// Whether it goes through the room's whole history.
+    pub(super) fn is_whole(&self) -> bool {
+        self.endpoint.is_none() && self.need == u32::MAX
+    }
+}
+
 /// Where the walk standing for a lost page is kept (`Rescan`).
 fn rescan_key(seq: u64) -> Vec<u8> {
     format!("dirac.search.rescan.{seq}").into_bytes()

@@ -219,7 +219,7 @@ async fn pause(mut wait: Duration) {
 
 /// The waits between the tries of what keeps failing: longer each time, over
 /// as soon as the homeserver is reached again, and never shorter than it asked
-/// for.
+/// for or than the last try ran.
 pub(super) struct Retry {
     /// `Active::reached`, and what it said last.
     reached: BoxStream<bool>,
@@ -241,17 +241,21 @@ impl Retry {
         self.next = RETRY_WAITS.0;
     }
 
-    /// Waits until what failed with `error` is to be tried again.
-    async fn wait(&mut self, error: &BackendError) {
-        let wait = self.next;
-        self.next = (wait * 2).min(RETRY_WAITS.1);
+    /// Waits until what failed with `error`, asked for at `asked`, is to be
+    /// tried again: at least as long as it ran, as the homeserver may still be
+    /// at work on it.
+    async fn wait(&mut self, error: &BackendError, asked: Instant) {
+        let ran = Instant::now().saturating_duration_since(asked);
+        let least = ran.min(RETRY_WAITS.1);
+        let wait = self.next.max(least);
+        self.next = (self.next * 2).min(RETRY_WAITS.1);
         let asked = error.matrix.as_ref().and_then(|m| m.retry_after_ms);
         if let Some(asked) = asked {
             return pause(wait.max(Duration::from_millis(asked.into()))).await;
         }
         tokio::select! {
             () = pause(wait) => {}
-            () = self.returned() => self.reset(),
+            ((), ()) = async { tokio::join!(self.returned(), pause(least)) } => self.reset(),
         }
     }
 
@@ -311,6 +315,7 @@ pub(super) async fn fill_until_answered(
     (shown, focus): (&Shown, &Focus),
 ) -> Result<bool> {
     loop {
+        let asked = Instant::now();
         let error = match gapped.fill_at(event_id, count).await {
             Ok(closed) => return Ok(closed),
             Err(error) if passes(&error) => error,
@@ -320,7 +325,7 @@ pub(super) async fn fill_until_answered(
             room = %gapped.room_id(), %error.message,
             "could not fill a gap; trying again"
         );
-        retry.wait(&error).await;
+        retry.wait(&error, asked).await;
         if !shown.is_shown(gapped.room_id(), focus) {
             return Ok(false);
         }
@@ -388,6 +393,7 @@ impl Filler {
         let asks = asking.clone();
         let mut retry = Retry::new(reached());
         let task = spawn(async move {
+            let mut asked = Instant::now();
             while let Err(error) =
                 fill_newest_gap(&gapped, usize::from(SCREENFUL), &gaps_changed).await
             {
@@ -396,8 +402,9 @@ impl Filler {
                     room = %gapped.room_id(), %error.message,
                     "could not fill the newest gap; trying again"
                 );
-                retry.wait(&error).await;
+                retry.wait(&error, asked).await;
                 asks.store(true, Ordering::SeqCst);
+                asked = Instant::now();
             }
             asks.store(false, Ordering::SeqCst);
         });
@@ -460,25 +467,28 @@ impl CatchUp {
             let Some(event_cache) = client.event_cache() else {
                 return;
             };
-            // What was deleted first: the homeserver's counts are without it.
-            let catch_up = async || {
-                let read = event_cache
-                    .read_skipped_deletions(&room_id)
-                    .await
-                    .context("reading what was deleted");
-                let counted = event_cache
-                    .refresh_thread_summaries(&room_id)
-                    .await
-                    .context("counting the threads' replies");
-                read.and(counted)
-            };
+            let mut reached = None;
             loop {
-                while let Err(error) = catch_up().await {
+                loop {
+                    let asked = Instant::now();
+                    // What was deleted first: the homeserver's counts are
+                    // without it.
+                    let read = event_cache
+                        .read_skipped_deletions(&room_id, &mut reached)
+                        .await
+                        .context("reading what was deleted");
+                    let counted = event_cache
+                        .refresh_thread_summaries(&room_id)
+                        .await
+                        .context("counting the threads' replies");
+                    let Err(error) = read.and(counted) else {
+                        break;
+                    };
                     tracing::debug!(
                         room = %room_id, %error.message,
                         "could not catch up with what a sync skipped; trying again"
                     );
-                    retry.wait(&error).await;
+                    retry.wait(&error, asked).await;
                 }
                 retry.reset();
                 woken.notified().await;
@@ -740,11 +750,13 @@ mod tests {
             Some((told.recv().await?, told))
         });
         let mut retry = Retry::new(crate::util::boxed(told));
-        let waited = async |retry: &mut Retry, error: &BackendError| {
+        let ran_for = async |retry: &mut Retry, error: &BackendError, seconds: u64| {
             let started = tokio::time::Instant::now();
-            retry.wait(error).await;
+            let asked = Instant::now() - Duration::from_secs(seconds);
+            retry.wait(error, asked).await;
             started.elapsed().as_secs()
         };
+        let waited = async |retry: &mut Retry, error: &BackendError| ran_for(retry, error, 0).await;
         tell.send(true).unwrap();
         for seconds in [1, 2, 4, 8, 16, 32, 60, 60] {
             assert_eq!(waited(&mut retry, &lost).await, seconds);
@@ -756,6 +768,12 @@ mod tests {
         tell.send(true).unwrap();
         assert_eq!(waited(&mut retry, &lost).await, 0);
         assert_eq!(waited(&mut retry, &lost).await, 1);
+
+        // Never while the homeserver may still be at work on the last one.
+        assert_eq!(ran_for(&mut retry, &lost, 30).await, 30);
+        tell.send(false).unwrap();
+        tell.send(true).unwrap();
+        assert_eq!(ran_for(&mut retry, &lost, 30).await, 30);
 
         // What the homeserver asked for holds, reached again or not.
         tell.send(false).unwrap();

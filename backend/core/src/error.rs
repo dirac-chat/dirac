@@ -192,7 +192,8 @@ pub(crate) async fn a_dropped_connection() -> matrix_sdk::reqwest::Error {
 
 /// When a request for something to read is sent again after its
 /// connection dropped ([`dropped`]): at once, on a new connection, then a
-/// second later; after that its failure stands.
+/// second later; after that its failure stands. One that costs the homeserver
+/// work waits longer ([`resend_pause`]).
 #[cfg(not(test))]
 pub(crate) const RESENDS: [std::time::Duration; 2] =
     [std::time::Duration::ZERO, std::time::Duration::from_secs(1)];
@@ -201,6 +202,16 @@ pub(crate) const RESENDS: [std::time::Duration; 2] = [
     std::time::Duration::ZERO,
     std::time::Duration::from_millis(20),
 ];
+
+/// How long to wait before a request that dropped after `ran` is sent again,
+/// where `pause` is the one of [`RESENDS`]: at least as long as it ran, as the
+/// homeserver may still be at work on it.
+pub(crate) fn resend_pause(
+    pause: std::time::Duration,
+    ran: std::time::Duration,
+) -> std::time::Duration {
+    pause.max(ran)
+}
 
 /// Whether what failed with `error` may work later with nothing changed but
 /// the time or the connection: no answer came, for whatever reason, or the

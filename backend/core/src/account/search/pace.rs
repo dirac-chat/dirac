@@ -145,7 +145,7 @@ mod tests {
             lane.after(now, Duration::from_secs(60), false);
         }
         assert_eq!(lane.next, Some(now + MOST_SILENT_PAUSE));
-        lane.after(now, Duration::from_millis(100), true);
+        lane.after(now, Duration::from_millis(1), true);
         assert_eq!(lane.next, Some(now + LEAST_PAUSE));
         assert!(lane.silent.is_zero());
     }

@@ -1024,12 +1024,10 @@ async fn unshielded(
     if !effect.notify {
         return None;
     }
-    let sender_name = room
-        .get_member_no_sync(&parsed.sender)
+    let sender_name = active
+        .member_now(room, &parsed.sender)
         .await
-        .ok()
-        .flatten()
-        .and_then(|member| member.display_name().map(str::to_owned));
+        .and_then(|member| member.display_name);
     let notification = Notification {
         room_id: room.room_id().to_string(),
         event_id: parsed.event_id,
@@ -1380,12 +1378,10 @@ pub(super) async fn notice_unreadable_by(
     if !effect.notify {
         return None;
     }
-    let sender_name = room
-        .get_member_no_sync(&parsed.sender)
+    let sender_name = active
+        .member_now(room, &parsed.sender)
         .await
-        .ok()
-        .flatten()
-        .and_then(|member| member.display_name().map(str::to_owned));
+        .and_then(|member| member.display_name);
     Some(Notification {
         room_id: room.room_id().to_string(),
         event_id: parsed.event_id,
@@ -1601,15 +1597,10 @@ impl Active {
                 };
                 if !senders.contains_key(&sender) {
                     let member = match OwnedUserId::try_from(sender.as_str()) {
-                        Ok(user) => room.get_member_no_sync(&user).await.ok().flatten(),
+                        Ok(user) => self.member_now(&room, &user).await,
                         Err(_) => None,
                     };
-                    let shown = member.map(|member| {
-                        (
-                            member.display_name().map(str::to_owned),
-                            member.avatar_url().map(|url| url.to_string()),
-                        )
-                    });
+                    let shown = member.map(|member| (member.display_name, member.avatar_url));
                     senders.insert(sender.clone(), shown.unwrap_or_default());
                 }
                 let (sender_name, sender_avatar_url) = senders[&sender].clone();
@@ -1996,9 +1987,12 @@ impl Active {
                 .as_str()
                 .and_then(|sender| OwnedUserId::try_from(sender).ok());
             let member = match &sender {
-                Some(sender) => room.get_member_no_sync(sender).await.ok().flatten(),
+                Some(sender) => self.member_now(&room, sender).await,
                 None => None,
             };
+            let (sender_name, sender_avatar_url) = member
+                .map(|member| (member.display_name, member.avatar_url))
+                .unwrap_or_default();
             // An edit is shown as the message it changed: the page asks
             // whether the edit itself is read, not the message, which can be
             // read while the edit that added a mention is not.
@@ -2012,12 +2006,8 @@ impl Active {
                 highlight: shows.mentions > 0,
                 notified_event_id,
                 event,
-                sender_name: member
-                    .as_ref()
-                    .and_then(|member| member.display_name().map(str::to_owned)),
-                sender_avatar_url: member
-                    .as_ref()
-                    .and_then(|member| member.avatar_url().map(|url| url.to_string())),
+                sender_name,
+                sender_avatar_url,
             });
         }
         Ok(NotificationsPage {

@@ -72,11 +72,8 @@ mod listing;
 /// reply the stream knows of was removed.
 const REFETCHED: u32 = 20;
 
-/// How many after the first page, and how many pages in all. A thread whose
-/// newest replies past that were all removed keeps its row, its latest reply
-/// shown as removed.
+/// How many after the first page.
 const REFETCHED_NEXT: u32 = 100;
-const REFETCHED_PAGES: usize = 5;
 
 /// How many of an event's newest edits are asked for where the homeserver
 /// bundled none.
@@ -484,8 +481,6 @@ enum Fetched {
     List(Vec<TimelineEvent>, Option<String>),
     Root(OwnedEventId, TimelineEvent),
     Replies(OwnedEventId, Vec<TimelineEvent>),
-    /// Every reply of the thread that was read is removed, and it has more.
-    NoReplyFound(OwnedEventId),
     /// The thread's root, and the edits found.
     Edits(OwnedEventId, Vec<Value>),
 }
@@ -627,14 +622,16 @@ async fn ask(room: &Room, gone: &HashSet<OwnedEventId>, job: &Job) -> matrix_sdk
         }
         Job::Replies(id) => {
             // Page by page, newest first, until a reply that is not removed
-            // turns up or the thread has no more.
-            let walk = Walk::of_replies(room.own_user_id(), room.room_id()).await;
-            let mut from = None;
-            for page in 0..REFETCHED_PAGES {
+            // turns up or the thread has no more; the thread keeps its row
+            // meanwhile. After each page a pause as long as it took.
+            let mut walk = Walk::of_replies(room.own_user_id(), room.room_id()).await;
+            let mut from: Option<String> = None;
+            loop {
+                let asked = Instant::now();
                 let options = RelationsOptions {
-                    from: from.take(),
+                    from: from.clone(),
                     dir: Direction::Backward,
-                    limit: Some(UInt::from(if page == 0 {
+                    limit: Some(UInt::from(if from.is_none() {
                         REFETCHED
                     } else {
                         REFETCHED_NEXT
@@ -645,6 +642,7 @@ async fn ask(room: &Room, gone: &HashSet<OwnedEventId>, job: &Job) -> matrix_sdk
                 let page = room
                     .relations_with_config(id.clone(), options, page_config(&room.client()))
                     .await?;
+                let took = Instant::now().saturating_duration_since(asked);
                 let alive: Vec<TimelineEvent> = page
                     .chunk
                     .into_iter()
@@ -655,14 +653,15 @@ async fn ask(room: &Room, gone: &HashSet<OwnedEventId>, job: &Job) -> matrix_sdk
                         })
                     })
                     .collect();
-                if !alive.is_empty() || page.next_batch_token.is_none() {
+                let next = page.next_batch_token;
+                if !alive.is_empty() || next.is_none() || next == from {
                     walk.finish();
                     return Ok(Fetched::Replies(id.clone(), alive));
                 }
-                from = page.next_batch_token;
+                from = next;
+                sleep(took).await;
+                walk.answered();
             }
-            walk.finish();
-            Ok(Fetched::NoReplyFound(id.clone()))
         }
         Job::Edits(root_id, id) => {
             let options = RelationsOptions {
@@ -1429,13 +1428,6 @@ fn take_fetched(
                 known.asking = false;
                 known.latest = replies.into_iter().max_by_key(at);
                 known.emptied = known.latest.is_none();
-                changes.dirty.insert(id);
-            }
-        }
-        Fetched::NoReplyFound(id) => {
-            if let Some(known) = threads.get_mut(&id) {
-                known.asking = false;
-                known.failed = true;
                 changes.dirty.insert(id);
             }
         }
