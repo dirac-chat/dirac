@@ -14,11 +14,11 @@
 //!   every ten seconds at the most (the pace decided on 2026-12-02: a
 //!   homeserver sees no more of Dirac than of a person). The six go first
 //!   to the person of an open profile or direct message (due every
-//!   [`DUE_PROFILE`]), then to someone active lately. At most [`ROUTINE`] of
-//!   them go to the rows in view (every [`DUE_SHOWN`] for someone there,
-//!   less often for someone offline or unknown), then to the other members
-//!   of an open list who are online, idle or active lately, and last to the
-//!   silent ones. Everyone whose answers stay the same is due ever less
+//!   [`DUE_PROFILE`], or [`DUE_GONE`] once they went), then to someone
+//!   active lately. At most [`ROUTINE`] of them go to the rows in view
+//!   (every [`DUE_SHOWN`] for someone there, less often for someone offline
+//!   or unknown), then to the other members of an open list who are online,
+//!   idle or active lately, and last to the silent ones. Everyone whose answers stay the same is due ever less
 //!   often, up to [`MOST_PROFILE`], [`MOST_SHOWN`] and [`MOST_LISTED`].
 //! - **Activity first**: a member who sends a message, a receipt or a typing
 //!   notice in an open list's room, unless they are online already, and a
@@ -204,6 +204,11 @@ const MOST_LISTED: Duration = Duration::from_secs(60 * 60);
 /// nothing is known of: someone Continuwuity never had presence of may come
 /// online at any moment.
 const DUE_PROFILE: Duration = Duration::from_secs(30);
+/// The same for one of them the homeserver had there and then took for gone:
+/// twice, and doubling from there. Nothing but another look tells that they
+/// are back, which most who dropped out for a moment soon are (their
+/// computer slept, their connection changed).
+const DUE_GONE: Duration = Duration::from_secs(20);
 /// The same for a row in view: online or idle, offline, unknown.
 const DUE_SHOWN: Duration = Duration::from_secs(3 * 60);
 const DUE_SHOWN_OFFLINE: Duration = Duration::from_secs(5 * 60);
@@ -446,6 +451,10 @@ impl Entry {
                 Some(PresenceState::Online | PresenceState::Unavailable)
             );
         let offline = state == Some(PresenceState::Offline);
+        if look == Look::Profile && offline && self.there_ts.is_some() {
+            let again = self.same.saturating_sub(1);
+            return Some(doubled(DUE_GONE, again, MOST_PROFILE));
+        }
         let first = match look {
             Look::Profile => DUE_PROFILE,
             Look::Shown if there => DUE_SHOWN,
@@ -4064,10 +4073,68 @@ mod tests {
             state(PresenceState::Offline)
         });
         assert!(gone[0].0 <= MOST_PROFILE, "{gone:?}");
-        assert!(
-            gone[1].0 - gone[0].0 <= DUE_PROFILE + RECHECK.gap,
-            "{gone:?}"
-        );
+        assert!(gone[1].0 - gone[0].0 <= DUE_GONE + RECHECK.gap, "{gone:?}");
+    }
+
+    /// Whoever drops out of a direct message for a moment (their computer
+    /// slept, their homeserver refused them) does nothing on their return
+    /// that anyone is told of: they are asked about closely until then, and
+    /// ever less only once they stay away.
+    #[test]
+    fn someone_gone_for_a_moment_is_found_back_soon() {
+        let second = Duration::from_secs(1);
+        let mut most = 0;
+        for left_after in (0..120).step_by(7) {
+            for gone_for in (10..=120).step_by(8) {
+                let mut schedule = Schedule::default();
+                demand(&mut schedule, vec![user(1)], vec![]);
+                let start = Instant::now();
+                let left = start + Duration::from_secs(600 + left_after);
+                let back = left + second * gone_for;
+                let mut now = start;
+                let mut shown_back = None;
+                while now < back + Duration::from_secs(300) {
+                    if let Next::Check(user, kind) = schedule.next(now, OwnView::default()) {
+                        schedule.sent(&user, kind, now);
+                        let there = now < left || now >= back;
+                        let answer = state(if there {
+                            PresenceState::Online
+                        } else {
+                            PresenceState::Offline
+                        });
+                        schedule.answered(&user, answer, now);
+                    }
+                    let shown = schedule.shown(&user(1), now).map(|s| s.presence);
+                    if now >= back && shown == Some(PresenceState::Online) {
+                        shown_back = Some(now - back);
+                        break;
+                    }
+                    now += second;
+                }
+                // Never under "Offline" for longer than they were away.
+                assert!(
+                    shown_back.is_some_and(|after| after <= DUE_GONE.max(second * gone_for)),
+                    "left after {left_after} s for {gone_for} s: {shown_back:?}"
+                );
+            }
+            // Who stays away costs five looks in the first ten minutes.
+            let mut schedule = Schedule::default();
+            demand(&mut schedule, vec![user(1)], vec![]);
+            let start = Instant::now();
+            let left = Duration::from_secs(600 + left_after);
+            run(&mut schedule, start, left, |_| state(PresenceState::Online));
+            let gone = run(
+                &mut schedule,
+                start + left,
+                Duration::from_secs(900),
+                |_| state(PresenceState::Offline),
+            );
+            let looks = gone
+                .iter()
+                .filter(|s| s.0 > gone[0].0 && s.0 <= gone[0].0 + Duration::from_secs(600));
+            most = looks.count().max(most);
+        }
+        assert_eq!(most, 5);
     }
 
     #[test]
