@@ -1638,41 +1638,47 @@ mod tests {
 
     /// Where the sync skipped part of the room, only the member list tells who
     /// left it meanwhile or came: it is fetched once, and the call goes by it.
+    /// `before`: Ann's member event as known; `after`: as the list has it.
+    async fn hears_of_a_gap(before: Option<Value>, after: Value, devices: usize) {
+        use crate::account::members_told::tests::{in_call, me, sync};
+        let members = json!({ "chunk": [me(), after] });
+        let (account, active, dir, log, room) = in_hall(move || (200, members.clone())).await;
+        let state: Vec<_> = before.into_iter().chain([in_call(3_600_000)]).collect();
+        sync(&active, &[], &state, false).await;
+        room.mark_members_synced();
+        let in_it = async || active.roster(&room).await.unwrap().devices().len();
+        assert_eq!(in_it().await, 1 - devices);
+
+        let mut watch = Watch::new(&active, &room);
+        let mut listed = async |within| {
+            let listed = async { while watch.next(false).await != News::Listed {} };
+            matrix_sdk::timeout::timeout(listed, std::time::Duration::from_secs(within))
+                .await
+                .is_ok()
+        };
+        assert!(!listed(1).await);
+        assert_eq!(lists(&log), 0, "the list was all here");
+        sync(&active, &[], &[], true).await;
+        assert!(listed(10).await, "the list was not fetched");
+        assert_eq!(in_it().await, devices);
+        assert!(!listed(1).await);
+        assert_eq!(lists(&log), 1);
+
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_running_call_hears_who_left_and_who_came_in_a_gap() {
-        use crate::account::members_told::tests::{ann, in_call, me, sync};
-        let whole = |events: &[Value]| (200, json!({ "chunk": events }));
-        let here = ann("$ann", "Ann", "join", 1);
-        for (before, after, devices) in [
-            (Some(here.clone()), ann("$left", "Ann", "leave", 2), 0),
-            (None, here, 1),
-        ] {
-            let members = whole(&[me(), after]);
-            let (account, active, dir, log, room) = in_hall(move || members.clone()).await;
-            let state: Vec<_> = before.into_iter().chain([in_call(3_600_000)]).collect();
-            sync(&active, &[], &state, false).await;
-            room.mark_members_synced();
-            let in_it = async || active.roster(&room).await.unwrap().devices().len();
-            assert_eq!(in_it().await, 1 - devices);
+    async fn a_running_call_hears_who_left_in_a_gap() {
+        use crate::account::members_told::tests::ann;
+        let before = ann("$ann", "Ann", "join", 1);
+        hears_of_a_gap(Some(before), ann("$left", "Ann", "leave", 2), 0).await;
+    }
 
-            let mut watch = Watch::new(&active, &room);
-            let mut listed = async |within| {
-                let listed = async { while watch.next(false).await != News::Listed {} };
-                matrix_sdk::timeout::timeout(listed, std::time::Duration::from_secs(within))
-                    .await
-                    .is_ok()
-            };
-            assert!(!listed(1).await);
-            assert_eq!(lists(&log), 0, "the list was all here");
-            sync(&active, &[], &[], true).await;
-            assert!(listed(10).await, "the list was not fetched");
-            assert_eq!(in_it().await, devices);
-            assert!(!listed(1).await);
-            assert_eq!(lists(&log), 1);
-
-            account.shutdown().await;
-            let _ = std::fs::remove_dir_all(dir);
-        }
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_running_call_hears_who_came_in_a_gap() {
+        use crate::account::members_told::tests::ann;
+        hears_of_a_gap(None, ann("$ann", "Ann", "join", 1), 1).await;
     }
 
     /// Twenty people in a call, chatter in its room, people who leave the call
