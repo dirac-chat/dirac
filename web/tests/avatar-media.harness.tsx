@@ -65,6 +65,7 @@ const backend = {
     staged.set(id, file);
     return { id };
   },
+  discard: () => undefined,
   request: async (command: string, params: any) => {
     if (command === 'media.cancelUpload') {
       canceledUploads.add(params.progress);
