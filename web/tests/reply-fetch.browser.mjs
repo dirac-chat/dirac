@@ -40,7 +40,9 @@ const only = (
   .filter(Boolean);
 const runs = (step) => only.length === 0 || only.includes(step);
 const LIMITED = 6;
-const FILLERS = 150;
+// Far more than a room opened loads by itself, so that the questions before them
+// have to be asked for.
+const FILLERS = 400;
 // How many of the newest pins the pinned timeline loads (the SDK's default).
 const PINNED_LOADED = 128;
 const FAILED = 'Failed to load message';
