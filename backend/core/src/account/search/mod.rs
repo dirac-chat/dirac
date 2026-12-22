@@ -60,15 +60,16 @@ use self::extract::{ENCRYPTED, change_of, sealed_of};
 pub(crate) use self::targets::{MemoryTargets, Pending, Revision, SdkTargets, TargetStore};
 use matrix_sdk_base::store::redaction_targets::targets_of_json;
 
-use self::targets::{Target, What};
+use self::{
+    pace::{LARGE_PAGE, PAGE},
+    targets::{Target, What},
+};
 use super::Active;
 use crate::{conn::Emitter, error::Result, host::Host, util::raw_value};
 
 /// The file of the index, among the account's stores.
 #[cfg(not(target_family = "wasm"))]
 pub(crate) const FILE: &str = "search.sqlite3";
-/// The most events a page of history asks the homeserver for.
-const PAGE_LIMIT: u32 = 100;
 /// How long a page of history may take: one try, then the job's own
 /// back-off, so that one room's trouble does not hold up the others. The
 /// pause between two pages is the homeserver's (`pace`), so that fetching
@@ -2934,7 +2935,7 @@ async fn recover_page(active: &Active, walked: &WholeWalk, lost: targets::LostPa
                     endpoint: None,
                     from: None,
                     before: lost.at,
-                    need: PAGE_LIMIT,
+                    need: LARGE_PAGE,
                     seen: 0,
                 });
             }
@@ -3101,7 +3102,7 @@ fn replay_kind(path: &str) -> ReplayKind {
     }
     let need = query("limit")
         .and_then(|limit| limit.parse::<u32>().ok())
-        .unwrap_or(PAGE_LIMIT)
+        .unwrap_or(PAGE)
         .clamp(1, 1000);
     ReplayKind::Newest { need }
 }
@@ -3151,7 +3152,8 @@ fn through_history(walk: targets::Rescan) -> targets::Rescan {
     walk
 }
 
-/// The lost page asked for again as it was: what it says was redacted, or
+/// The lost page asked for again as it was, or longer where it was a short
+/// one: what it says was redacted, or
 /// why it could not be asked for (`None` while the account is not in the
 /// room, which keeps it held).
 async fn replay_page(
@@ -3168,9 +3170,14 @@ async fn replay_page(
             .collect());
     }
     let response = asked(turn, async {
-        page_of(&active.client, room.room_id(), lost.token.clone())
-            .await
-            .map_err(Some)
+        page_of(
+            &active.client,
+            room.room_id(),
+            lost.token.clone(),
+            LARGE_PAGE,
+        )
+        .await
+        .map_err(Some)
     })
     .await?;
     let (_, found) = page_targets(active, &room, &response.chunk).await;
@@ -3204,7 +3211,7 @@ async fn walk_page(
         }
         None => {
             let response = asked(turn, async {
-                page_of(&active.client, room.room_id(), walk.from.clone())
+                page_of(&active.client, room.room_id(), walk.from.clone(), PAGE)
                     .await
                     .map_err(Some)
             })
@@ -3786,13 +3793,14 @@ async fn page_of(
     client: &matrix_sdk::Client,
     room_id: &matrix_sdk::ruma::RoomId,
     token: Option<String>,
+    limit: u32,
 ) -> std::result::Result<get_message_events::v3::Response, FetchFailure> {
     let mut resends = crate::error::RESENDS.iter().take(1);
     loop {
         let mut request =
             get_message_events::v3::Request::new(room_id.to_owned(), Direction::Backward);
         request.from = token.clone();
-        request.limit = PAGE_LIMIT.into();
+        request.limit = limit.into();
         let asked = Instant::now();
         let sent = client
             .send(request)
@@ -4223,7 +4231,12 @@ async fn fetch_in(
     #[cfg(test)]
     active.search.fetch_step("asked").await;
     turn.asking();
-    let response = page_of(&active.client, room.room_id(), token.clone()).await;
+    // What a sync skipped is mostly less than a page.
+    let limit = match job {
+        Job::Back { .. } => turn.page_size(),
+        Job::Gap { .. } => PAGE,
+    };
+    let response = page_of(&active.client, room.room_id(), token.clone(), limit).await;
     turn.came(
         response
             .as_ref()
@@ -5375,7 +5388,12 @@ mod tests {
             .unwrap();
         let failure = tokio::time::timeout(
             Duration::from_secs(10),
-            page_of(&client, room_id!("!r:example.org"), Some("t1".to_owned())),
+            page_of(
+                &client,
+                room_id!("!r:example.org"),
+                Some("t1".to_owned()),
+                PAGE,
+            ),
         )
         .await
         .expect("the limit was not waited out behind the scenes");
@@ -5476,6 +5494,7 @@ mod tests {
                 &client,
                 matrix_sdk::ruma::room_id!("!history:example.org"),
                 None,
+                PAGE,
             ),
         )
         .await
@@ -5495,7 +5514,7 @@ mod tests {
         let (client, asked) = dropping_homeserver(1, ran).await;
         let started = Instant::now();
         let hall = matrix_sdk::ruma::room_id!("!history:example.org");
-        assert!(page_of(&client, hall, None).await.is_ok());
+        assert!(page_of(&client, hall, None, PAGE).await.is_ok());
         assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 2);
         let took = started.elapsed();
         assert!(took >= ran * 2, "asked again at once: {took:?}");
@@ -5512,6 +5531,7 @@ mod tests {
                 &client,
                 matrix_sdk::ruma::room_id!("!history:example.org"),
                 None,
+                PAGE,
             ),
         )
         .await
@@ -5523,6 +5543,86 @@ mod tests {
         assert_eq!(asked.load(Ordering::SeqCst), 2);
         assert_eq!(failure.message, crate::error::CONNECTION_LOST);
         assert!(!failure.limited && !failure.refused);
+    }
+
+    /// The whole history of a room, from a homeserver that answers quickly,
+    /// takes few requests: larger pages after the first.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_quick_homeserver_is_asked_for_history_in_few_requests() {
+        use serde_json::json;
+
+        const HALL: &str = "!hall:example.org";
+        const SENT: usize = 1_000;
+        let (account, active, dir, log) = crate::account::auth::tests::signed_in(|received| {
+            let path = received.path.as_str();
+            if received.method == "POST" && path.contains("/join") {
+                return Some((200, json!({ "room_id": HALL })));
+            }
+            if received.method != "GET" || !path.ends_with("/messages") {
+                return None;
+            }
+            let asked = |name: &str| {
+                let mut parts = received.target.split(['?', '&']);
+                parts.find_map(|part| part.strip_prefix(name)?.parse::<usize>().ok())
+            };
+            let from = asked("from=").unwrap_or(0);
+            let until = SENT.min(from + asked("limit=").unwrap_or(10));
+            let chunk: Vec<_> = (from..until)
+                .map(|n| {
+                    let word = if n + 1 == SENT { "zqxoldest" } else { "word" };
+                    json!({
+                        "type": "m.room.message", "event_id": format!("$m{n}"),
+                        "room_id": HALL, "sender": "@other:example.org",
+                        "origin_server_ts": 1_000_000 - n,
+                        "content": { "msgtype": "m.text", "body": word },
+                    })
+                })
+                .collect();
+            let mut page = json!({ "start": from.to_string(), "chunk": chunk });
+            if until < SENT {
+                page["end"] = json!(until.to_string());
+            }
+            Some((200, page))
+        })
+        .await;
+        active
+            .client
+            .join_room_by_id(&matrix_sdk::ruma::RoomId::parse(HALL).unwrap())
+            .await
+            .expect("joined");
+        active.search.known_for_tests().await;
+        active
+            .search_set_indexing(SetIndexingParams {
+                enabled: true,
+                only_if_unset: false,
+            })
+            .await
+            .unwrap();
+        active
+            .search_pick_room(PickRoomParams {
+                room_id: HALL.to_owned(),
+                picked: true,
+            })
+            .await
+            .unwrap();
+        for _ in 0..1200 {
+            if count_of(&active.search, &[HALL], "zqxoldest").await == 1 {
+                break;
+            }
+            sleep(Duration::from_millis(25)).await;
+        }
+        assert_eq!(count_of(&active.search, &[HALL], "zqxoldest").await, 1);
+        let asked: Vec<String> = {
+            let log = log.lock().unwrap();
+            let asked = log.iter().filter(|line| line.contains("/messages"));
+            asked.cloned().collect()
+        };
+        // 100, then 250 at a time; ten of 100 before.
+        assert!((4..=6).contains(&asked.len()), "{asked:#?}");
+
+        drop(active);
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -7284,7 +7384,7 @@ mod tests {
             ),
             (
                 "/_matrix/client/v1/rooms/!r:x/relations/$root/m.thread?dir=b".to_owned(),
-                ReplayKind::Newest { need: PAGE_LIMIT },
+                ReplayKind::Newest { need: PAGE },
             ),
             (
                 "/_matrix/client/v1/rooms/!r:x/relations/$root?from=n&dir=b".to_owned(),

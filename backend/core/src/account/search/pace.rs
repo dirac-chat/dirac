@@ -22,6 +22,13 @@ const LEAST_PAUSE: Duration = Duration::from_millis(5);
 /// How many times as long as the homeserver took to answer a page the
 /// pause after it lasts, at least.
 const ANSWER_TIMES: u32 = 3;
+/// How many events a page asks for: of a homeserver that is not known to be
+/// quick, and of one that is ([`QUICK`]), which has less to do with one page
+/// than with several.
+pub(super) const PAGE: u32 = 100;
+pub(super) const LARGE_PAGE: u32 = 250;
+/// A homeserver that answered the last page within this is quick.
+const QUICK: Duration = Duration::from_secs(1);
 /// The longest pause after a page that was answered.
 const MOST_PAUSE: Duration = Duration::from_secs(60);
 /// The longest pause after pages that got no answer.
@@ -34,12 +41,15 @@ struct Lane {
     /// The pause after the last page when it got no answer, which the next
     /// that gets none doubles; nothing once one is answered.
     silent: Duration,
+    /// The last page was answered within [`QUICK`].
+    quick: bool,
 }
 
 impl Lane {
     /// Takes the outcome of a page that ran for `took` until `now`, and
     /// was `answered` or not.
     fn after(&mut self, now: Instant, took: Duration, answered: bool) {
+        self.quick = answered && took <= QUICK;
         let pause = if answered {
             self.silent = Duration::ZERO;
             (took * ANSWER_TIMES).clamp(LEAST_PAUSE, MOST_PAUSE)
@@ -94,6 +104,11 @@ impl Turn {
         }
     }
 
+    /// How many events the page of a room's whole history asks for.
+    pub(super) fn page_size(&self) -> u32 {
+        if self.lane.quick { LARGE_PAGE } else { PAGE }
+    }
+
     /// The page is asked for now.
     pub(super) fn asking(&mut self) {
         self.asked = Some(Instant::now());
@@ -126,6 +141,20 @@ impl Drop for Turn {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_quick_homeserver_is_asked_for_large_pages() {
+        let now = Instant::now();
+        let mut lane = Lane::default();
+        assert!(!lane.quick, "not known yet");
+        lane.after(now, Duration::from_millis(300), true);
+        assert!(lane.quick);
+        lane.after(now, Duration::from_secs(4), true);
+        assert!(!lane.quick, "slow");
+        lane.after(now, Duration::from_millis(300), true);
+        lane.after(now, Duration::from_millis(300), false);
+        assert!(!lane.quick, "not answered");
+    }
 
     #[test]
     fn a_slow_homeserver_is_asked_less_often_and_a_silent_one_less_and_less() {
