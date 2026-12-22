@@ -95,7 +95,9 @@ export const sendingText = (
   }
 ): string | undefined => {
   if (state.t === 'pending' && state.progress) return undefined;
-  if (late) return notSentYetText(state, zone);
+  // One in front of it already says that it failed: no try of Dirac's ends this.
+  const blocked = state.t === 'waiting' && state.reason.t === 'earlier' && !uploading;
+  if (late || blocked) return notSentYetText(state, zone);
   if (uploading) return undefined;
   return shown || state.t !== 'pending' ? 'Sending…' : undefined;
 };

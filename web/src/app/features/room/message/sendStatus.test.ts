@@ -22,13 +22,24 @@ const STATES: UnsentState[] = REASONS.flatMap((reason): UnsentState[] => [
   { t: 'retrying', since: SINCE, reason },
 ]);
 const PENDING: UnsentState = { t: 'pending', since: SINCE };
+const isBlocked = (state: UnsentState) => state.t === 'waiting' && state.reason.t === 'earlier';
 const options = { late: false, shown: false, uploading: false, zone: 'UTC' };
 
 test('a message Dirac sends by itself only says "Sending…" at first', () => {
-  STATES.forEach((state) => assert.equal(sendingText(state, options), 'Sending…'));
+  STATES.filter((state) => !isBlocked(state)).forEach((state) =>
+    assert.equal(sendingText(state, options), 'Sending…')
+  );
   assert.equal(sendingText(PENDING, options), undefined);
   // Said once, it stays between two tries.
   assert.equal(sendingText(PENDING, { ...options, shown: true }), 'Sending…');
+});
+
+test('behind a message that failed it says at once what it waits for', () => {
+  const blocked = STATES.filter(isBlocked);
+  assert.equal(blocked.length, 3);
+  blocked.forEach((state) =>
+    assert.match(sendingText(state, options) ?? '', /^Sending… Not sent yet: an earlier message/)
+  );
 });
 
 test('later it says why, always from the same words, and never as a failure', () => {
