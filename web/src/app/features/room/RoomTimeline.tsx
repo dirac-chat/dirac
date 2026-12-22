@@ -3063,13 +3063,13 @@ export function RoomTimeline({
   const handlePinToggle = useCallback(
     (targetId: string) => {
       const pin = !pinnedIds.includes(targetId);
-      changePins(command, roomId, targetId, pin, pinnedIds).catch((error) => {
+      changePins(command, account, roomId, targetId, pin, pinnedIds).catch((error) => {
         console.error('[RoomTimeline] Failed to change the pinned messages:', error);
         if (wasCancelled(error)) return;
         pushNotice(pin ? 'Could not pin the message.' : 'Could not unpin the message.', 'error');
       });
     },
-    [command, roomId, pinnedIds, pushNotice]
+    [command, account, roomId, pinnedIds, pushNotice]
   );
 
   // The message being edited comes into view, its rows mounted first if the

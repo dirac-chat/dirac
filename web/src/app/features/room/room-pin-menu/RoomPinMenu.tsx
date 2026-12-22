@@ -175,8 +175,8 @@ export const RoomPinMenu = forwardRef<HTMLDivElement, RoomPinMenuProps>(
     });
 
     const unpin = useCallback(
-      (eventId: string) => changePins(command, roomId, eventId, false, pinnedEventIds),
-      [command, roomId, pinnedEventIds]
+      (eventId: string) => changePins(command, account, roomId, eventId, false, pinnedEventIds),
+      [command, account, roomId, pinnedEventIds]
     );
 
     const handleOpen = (eventId: string, threadRootId?: string) => {
