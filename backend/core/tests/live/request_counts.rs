@@ -535,7 +535,9 @@ async fn a_start_and_a_conversation_ask_little_about_the_keys() {
         ui.pump_for(Duration::from_secs(8)).await;
     }
     let talked = count(from, "conversation");
-    assert!(of(&started, VERSION) > 0, "{started:#?}");
+    // One for the automatic restore, one for what the settings show.
+    let asked = of(&started, VERSION);
+    assert!((1..=3).contains(&asked), "{asked} times: {started:#?}");
     let again: Vec<_> = proxy
         .lines("room_keys/version")
         .into_iter()

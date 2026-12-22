@@ -13,7 +13,7 @@ use dirac_protocol::{
 use std::{sync::Arc, time::Duration};
 
 use eyeball::SharedObservable;
-use futures_util::{StreamExt, future, stream::select_all};
+use futures_util::{FutureExt, Stream, StreamExt, future, stream::select_all};
 use matrix_sdk::{
     encryption::{
         backups::{
@@ -475,6 +475,17 @@ pub(super) enum AutoRestore {
     Failed,
 }
 
+/// When the values of `states` change. The SDK tells its states again after
+/// every look at them, changed or not.
+fn changes_of<T: PartialEq>(states: impl Stream<Item = T>) -> impl Stream<Item = ()> {
+    let mut last = None;
+    states.filter_map(move |state| {
+        let changed = last.as_ref() != Some(&state);
+        last = Some(state);
+        future::ready(changed.then_some(()))
+    })
+}
+
 /// Restores each version of the key backup once, in the background, as soon
 /// as this device can use it: its key is known and opens the homeserver's
 /// current backup, which is trusted. Keys missing after that are fetched one
@@ -484,14 +495,26 @@ pub(super) async fn auto_restore_task(active: Arc<Active>) {
     let encryption = active.client.encryption();
     encryption.wait_for_e2ee_initialization_tasks().await;
     let backups = encryption.backups();
-    let mut changes = select_all([
-        boxed(backups.state_stream().map(|_| ())),
-        boxed(encryption.verification_state().map(|_| ())),
-    ]);
+    // A reset of the identity leaves this device as verified as before: the
+    // backup is then looked at for the new one.
+    let client = active.client.clone();
+    let verified_under = encryption.verification_state().then(move |state| {
+        let client = client.clone();
+        async move {
+            let identity = super::carry::verified_under_of(&client).await;
+            (state, identity.ok().flatten())
+        }
+    });
+    let mut verified_under = boxed(changes_of(verified_under));
+    // What it is now, which the first look sees.
+    verified_under.next().await;
+    let mut changes = select_all([boxed(backups.state_stream().map(|_| ())), verified_under]);
     let mut running = active.sync.state();
     let mut retry = RESTORE_RETRY_FIRST;
     active.load_restored().await;
     loop {
+        // What changed before the look, the look sees.
+        while let Some(Some(())) = changes.next().now_or_never() {}
         let wait = match Box::pin(active.restore_new_backup()).await {
             AutoRestore::Again => continue,
             AutoRestore::Idle => {
@@ -558,7 +581,7 @@ pub(super) async fn backup_status_task(active: Arc<Active>) {
             POLL_FIRST,
             Instant::now(),
             backups.state_stream(),
-            recovery.state_stream(),
+            boxed(changes_of(recovery.state_stream())),
             restoring.recovery_error.subscribe(),
             wakes.stream,
         ),
@@ -589,6 +612,10 @@ pub(super) async fn backup_status_task(active: Arc<Active>) {
                         wait = POLL_FIRST;
                     }
                 }
+                // The answer covers what changed before it is asked for.
+                while let Some(Some(_)) = states.next().now_or_never() {}
+                while let Some(Some(_)) = recovery_states.next().now_or_never() {}
+                while let Some(Some(_)) = errors.next().now_or_never() {}
                 let asked = Instant::now();
                 let available = match backups.deletion_plan().await {
                     Ok(Some(backup)) => BackupAvailability::Present(backup),
@@ -984,7 +1011,7 @@ impl Active {
         // holding both can. The backup is read once more here, never in a
         // loop: a homeserver whose reads disagree on the new signature gets
         // the look again later, after the wait of a failed restore.
-        if current.key_matches == Some(true) {
+        if current.key_matches == Some(true) && !current.signed_by_identity {
             match backups.sign_current_with_identity().await {
                 Ok(true) => match backups.current_backup().await {
                     Ok(Some(signed)) if signed.trusted => current = signed,
@@ -1362,6 +1389,14 @@ fn restore_status(
         (Err(error), _) => RestoreStatus::Failed(Some(error.to_string())),
         (_, Err(error)) => RestoreStatus::Failed(Some(error.message.clone())),
     }
+}
+
+#[cfg(test)]
+#[test]
+fn a_state_told_again_is_no_change() {
+    let told = futures_util::stream::iter([1, 1, 2, 2, 1]);
+    let changes = changes_of(told).collect::<Vec<_>>().now_or_never();
+    assert_eq!(changes.map(|changes| changes.len()), Some(3));
 }
 
 #[cfg(test)]
