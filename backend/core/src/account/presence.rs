@@ -299,9 +299,6 @@ const UNTOLD_AFTER: Duration = Duration::from_secs(2 * 60);
 /// A read older than this when its answer is in hand is not followed by a
 /// change: the change carries the status message the read found.
 const FRESH_READ: Duration = Duration::from_secs(1);
-/// How long a change waits after its read while the homeserver takes no
-/// requests: past that the status message it carries may be an old one.
-const CHANGE_WAITS: Duration = Duration::from_secs(3);
 /// Finding out the homeserver's [`Teller`] is asked again after this,
 /// doubling up to [`MOST_BACKOFF`], when it was not answered plainly.
 const LEARN_AGAIN: Duration = Duration::from_secs(30);
@@ -1460,17 +1457,41 @@ async fn client_request_as(
     body: Option<serde_json::Value>,
     timeout: Duration,
 ) -> Result<Vec<u8>, BackendError> {
+    let url = request_url(client, path)?;
+    within(timeout, async {
+        // The homeserver's rate limit gate, shared with every request of the
+        // SDK's.
+        let sent = client.http_client().admitted(method.as_str(), &url).await;
+        send_admitted(client, token, method, url, body, sent).await
+    })
+    .await
+}
+
+/// `/_matrix/client/v3/<path>` on the account's homeserver.
+fn request_url(client: &Client, path: &[&str]) -> Result<url::Url, BackendError> {
     let mut url = client.homeserver();
     url.path_segments_mut()
         .map_err(|()| BackendError::internal("the homeserver's URL takes no path"))?
         .pop_if_empty()
         .extend(["_matrix", "client", "v3"])
         .extend(path);
+    Ok(url)
+}
+
+/// Sends a request the homeserver's rate limit gate let through at `sent`,
+/// and tells the gate how it was answered.
+async fn send_admitted(
+    client: &Client,
+    token: &str,
+    method: matrix_sdk::reqwest::Method,
+    url: url::Url,
+    body: Option<serde_json::Value>,
+    sent: Instant,
+) -> Result<Vec<u8>, BackendError> {
     // A body goes over the client for bodies, which never sends it again
     // on its own (`transport::configure`).
     let http = client.http_client();
-    // For the homeserver's rate limit gate: where it goes, and how.
-    let (gated, verb) = (url.clone(), method.as_str().to_owned());
+    let (gated, reads) = (url.clone(), method == matrix_sdk::reqwest::Method::GET);
     let request = if body.is_some() {
         http.raw_for_bodies()
     } else {
@@ -1484,46 +1505,48 @@ async fn client_request_as(
         None => request,
     }
     .bearer_auth(token);
-    let send = async {
-        // The homeserver's rate limit gate, shared with every request of the
-        // SDK's.
-        let sent = http.admitted(&verb, &gated).await;
-        let response = crate::util::send_logged(request)
-            .await
-            .map_err(|e| crate::error::from_reqwest(&e))?;
-        let status = response.status().as_u16();
-        let retry_after = response
-            .headers()
-            .get("retry-after")
-            .map(|value| value.as_bytes().to_vec());
-        let bytes = response
-            .bytes()
-            .await
-            .map_err(|e| crate::error::from_reqwest(&e))?;
-        let answer = if (200..300).contains(&status) {
-            Ok(bytes.to_vec())
-        } else {
-            Err(error_answer(status, retry_after.as_deref(), &bytes))
-        };
-        // The homeserver's own limit on changes of presence is none on the
-        // reads of it, which the gate would hold with them. And a read that
-        // is refused holds nothing but presence, which waits by itself: not
-        // the user's messages, nor the read markers that hold the account
-        // online.
-        let of_presence = answer.as_ref().is_err_and(|error| {
-            let matrix = error.matrix.as_ref();
-            verb == "GET" && matches!(status, 429 | 503)
-                || status == 429 && matrix.is_some_and(|m| m.errcode == "M_LIMIT_EXCEEDED")
-        });
-        if !of_presence {
-            http.answered(&gated, sent, status, retry_after.as_deref(), &bytes);
-        }
-        answer
+    let response = crate::util::send_logged(request)
+        .await
+        .map_err(|e| crate::error::from_reqwest(&e))?;
+    let status = response.status().as_u16();
+    let retry_after = response
+        .headers()
+        .get("retry-after")
+        .map(|value| value.as_bytes().to_vec());
+    let bytes = response
+        .bytes()
+        .await
+        .map_err(|e| crate::error::from_reqwest(&e))?;
+    let answer = if (200..300).contains(&status) {
+        Ok(bytes.to_vec())
+    } else {
+        Err(error_answer(status, retry_after.as_deref(), &bytes))
     };
-    futures_util::pin_mut!(send);
+    // The homeserver's own limit on changes of presence is none on the
+    // reads of it, which the gate would hold with them. And a read that
+    // is refused holds nothing but presence, which waits by itself: not
+    // the user's messages, nor the read markers that hold the account
+    // online.
+    let of_presence = answer.as_ref().is_err_and(|error| {
+        let matrix = error.matrix.as_ref();
+        reads && matches!(status, 429 | 503)
+            || status == 429 && matrix.is_some_and(|m| m.errcode == "M_LIMIT_EXCEEDED")
+    });
+    if !of_presence {
+        http.answered(&gated, sent, status, retry_after.as_deref(), &bytes);
+    }
+    answer
+}
+
+/// `request`, given up after `timeout`.
+async fn within(
+    timeout: Duration,
+    request: impl Future<Output = Result<Vec<u8>, BackendError>>,
+) -> Result<Vec<u8>, BackendError> {
+    futures_util::pin_mut!(request);
     let timeout = sleep(timeout);
     futures_util::pin_mut!(timeout);
-    match futures_util::future::select(send, timeout).await {
+    match futures_util::future::select(request, timeout).await {
         Either::Left((result, _)) => result,
         Either::Right(_) => Err(BackendError::new(
             dirac_protocol::ErrorCode::Network,
@@ -3065,8 +3088,8 @@ async fn read_own(active: &Active) {
 /// Takes the account online or idle with a change carrying `status_msg`,
 /// the one a read found an instant ago, at once and outside the pace, so
 /// that the time between the two is as short as the homeserver allows. One
-/// the homeserver's rate limit gate holds for [`CHANGE_WAITS`] is dropped,
-/// and the next beat reads again.
+/// that cannot go at once ([`send_change`]) is dropped, and the next beat
+/// reads again.
 async fn change_state(
     active: &Active,
     state: PresenceState,
@@ -3077,30 +3100,13 @@ async fn change_state(
     if untold(active, state) {
         return;
     }
-    let mut body = serde_json::json!({ "presence": sdk_state(state).as_str() });
-    if let Some(status_msg) = &status_msg {
-        body["status_msg"] = status_msg.clone().into();
-    }
-    let path = ["presence", active.user_id.as_str(), "status"];
     let sent = Instant::now();
-    let mut url = active.client.homeserver();
-    url.set_path("/_matrix/client/v3/presence");
-    let open = active.client.http_client().admitted("PUT", &url);
-    let waited = sleep(CHANGE_WAITS);
-    futures_util::pin_mut!(open, waited);
-    if let Either::Right(_) = futures_util::future::select(open, waited).await {
-        tracing::debug!("the homeserver takes no requests: own presence not changed");
-        presence.own.lock().unwrap().untaken(Instant::now());
+    let Some(result) = send_change(active, state, status_msg).await else {
+        if still_wanted(active) == state {
+            presence.own.lock().unwrap().untaken(Instant::now());
+        }
         return;
-    }
-    let result = client_request(
-        &active.client,
-        matrix_sdk::reqwest::Method::PUT,
-        &path,
-        Some(body),
-        OWN_TIMEOUT,
-    )
-    .await;
+    };
     match result {
         Ok(_) => {
             let probe = {
@@ -3156,6 +3162,46 @@ async fn change_state(
             }
             own_failed(presence, error);
         }
+    }
+}
+
+/// Sends a change of the account's presence to `state`, with `status_msg`,
+/// the one a read found an instant ago. `None`: it did not go, or was not
+/// taken, and is not to be sent later either.
+///
+/// Nothing is waited for between what is sent and the request: another
+/// device may have set a status message meanwhile, which only a new read
+/// tells, or the user come back. So a change goes only while the
+/// homeserver's rate limit gate is open, and is not repeated once the access
+/// token ran out.
+async fn send_change(
+    active: &Active,
+    state: PresenceState,
+    status_msg: Option<String>,
+) -> Option<Result<Vec<u8>, BackendError>> {
+    let client = &active.client;
+    let path = ["presence", active.user_id.as_str(), "status"];
+    let url = match request_url(client, &path) {
+        Ok(url) => url,
+        Err(error) => return Some(Err(error)),
+    };
+    let token = client.access_token()?;
+    let Some(sent) = client.http_client().admitted("PUT", &url).now_or_never() else {
+        tracing::debug!("the homeserver takes no requests: own presence not changed");
+        return None;
+    };
+    if still_wanted(active) != state {
+        return None;
+    }
+    let mut body = serde_json::json!({ "presence": sdk_state(state).as_str() });
+    if let Some(status_msg) = status_msg {
+        body["status_msg"] = status_msg.into();
+    }
+    let method = matrix_sdk::reqwest::Method::PUT;
+    let change = send_admitted(client, &token, method, url, Some(body), sent);
+    match within(OWN_TIMEOUT, change).await {
+        Err(error) if super::auth::token_replaced(client, &token, &error).await => None,
+        answer => Some(answer),
     }
 }
 
@@ -3264,14 +3310,7 @@ async fn look_again(active: &Active) {
             && wanted != PresenceState::Offline
         {
             // It has nothing of the account, so no status message to keep.
-            let _ = client_request(
-                &active.client,
-                matrix_sdk::reqwest::Method::PUT,
-                &["presence", active.user_id.as_str(), "status"],
-                Some(serde_json::json!({ "presence": sdk_state(wanted).as_str() })),
-                OWN_TIMEOUT,
-            )
-            .await;
+            let _ = send_change(active, wanted, None).await;
             says().await == Some(true)
         } else {
             said == Some(true)
@@ -5755,89 +5794,215 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// A change held at the rate limit gate after its read does not put the
-    /// status message it read back over one set elsewhere meanwhile: it is
-    /// dropped, and the next beat reads again.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_change_held_at_the_gate_never_brings_an_old_status_back() {
-        use serde_json::json;
+    /// An account on a homeserver that takes changes of presence, nobody at
+    /// it, with no beats but those a test makes.
+    struct Beats {
+        account: crate::account::AccountBackend,
+        active: Arc<Active>,
+        dir: std::path::PathBuf,
+        log: crate::account::fake::Log,
+        at: Arc<Mutex<Homeserver>>,
+    }
 
-        let status = Arc::new(Mutex::new("Before"));
-        let told = Arc::new(Mutex::new(Vec::new()));
-        // Taken by the next read: the gate closes with its answer, and
-        // another device sets a status.
-        let closes: Arc<Mutex<Option<Client>>> = Default::default();
-        let (account, active, dir, log) = crate::account::auth::tests::signed_in({
-            let (status, told, closes) = (status.clone(), told.clone(), closes.clone());
-            move |request| {
-                if request.path.ends_with("/sync") {
-                    std::thread::sleep(Duration::from_millis(100));
-                    return Some((200, json!({ "pos": "1" })));
+    /// What the homeserver of [`Beats`] has and does.
+    #[derive(Default)]
+    struct Homeserver {
+        status: &'static str,
+        /// The presence and status message of each change taken.
+        told: Vec<String>,
+        /// For each read to come: for how many seconds the homeserver takes
+        /// no requests from its answer on, and the status message another
+        /// device sets then.
+        closes: std::collections::VecDeque<(&'static str, &'static str)>,
+        /// The next change finds the access token run out, with the same.
+        expires: Option<(&'static str, &'static str)>,
+        client: Option<Client>,
+    }
+
+    impl Homeserver {
+        fn close(&mut self, (seconds, status): (&'static str, &'static str)) {
+            self.status = status;
+            let client = self.client.as_ref().unwrap();
+            let after = Some(seconds.as_bytes());
+            let now = Instant::now();
+            let http = client.http_client();
+            http.answered(&client.homeserver(), now, 503, after, b"");
+        }
+
+        fn answer(&mut self, request: &crate::account::fake::Received) -> (u16, serde_json::Value) {
+            use serde_json::json;
+
+            if request.method == "PUT" {
+                if let Some(closes) = self.expires.take() {
+                    self.close(closes);
+                    return (
+                        401,
+                        json!({ "errcode": "M_UNKNOWN_TOKEN", "error": "expired", "soft_logout": true }),
+                    );
                 }
-                if request.path.contains("/join") {
-                    return Some((200, json!({ "room_id": "!hall:example.org" })));
-                }
-                if !request.path.contains("/presence/") {
-                    return None;
-                }
-                if request.method == "PUT" {
-                    told.lock()
-                        .unwrap()
-                        .push(request.body["status_msg"].clone());
-                    return Some((200, json!({})));
-                }
-                let read = *status.lock().unwrap();
-                if let Some(client) = closes.lock().unwrap().take() {
-                    *status.lock().unwrap() = "After";
-                    let http = client.http_client();
-                    http.answered(&client.homeserver(), Instant::now(), 503, Some(b"5"), b"");
-                }
-                Some((
-                    200,
-                    json!({
-                        "presence": "unavailable", "status_msg": read, "last_active_ago": 5000,
-                    }),
-                ))
+                let said = |key| request.body[key].as_str().unwrap_or_default();
+                self.told
+                    .push(format!("{}: {}", said("presence"), said("status_msg")));
+                return (200, json!({}));
             }
-        })
-        .await;
-        let presence = &active.presence;
-        {
-            // Only the beats made here.
-            let mut own = presence.own.lock().unwrap();
-            own.paused_until = Some(Instant::now() + Duration::from_secs(60 * 60));
-            own.teller = Some(Teller::Change);
-            own.probe = Probe::Done;
+            let read = self.status;
+            if let Some(closes) = self.closes.pop_front() {
+                self.close(closes);
+            }
+            (
+                200,
+                json!({ "presence": "unavailable", "status_msg": read, "last_active_ago": 5000 }),
+            )
         }
-        let hall = matrix_sdk::ruma::room_id!("!hall:example.org");
-        active.client.join_room_by_id(hall).await.unwrap();
-        let mut waited = 0;
-        while still_wanted(&active) != PresenceState::Unavailable {
-            waited += 1;
-            assert!(waited < 200, "the account syncs");
-            sleep(Duration::from_millis(50)).await;
+    }
+
+    impl Beats {
+        /// The account, told idle once, with the status message "Before".
+        async fn start() -> Self {
+            use serde_json::json;
+
+            let at = Arc::new(Mutex::new(Homeserver {
+                status: "Before",
+                ..Default::default()
+            }));
+            let homeserver = at.clone();
+            let (account, active, dir, log) = crate::account::auth::tests::signed_in_asking(
+                |request| {
+                    let token = |n: u8| {
+                        json!({
+                            "user_id": "@me:example.org", "device_id": "DEVICE",
+                            "access_token": format!("token-{n}"),
+                            "refresh_token": format!("refresh-{n}"),
+                        })
+                    };
+                    match (request.method.as_str(), request.path.as_str()) {
+                        ("POST", "/_matrix/client/v3/login") => Some((200, token(1))),
+                        ("POST", "/_matrix/client/v3/refresh") => Some((200, token(2))),
+                        _ => None,
+                    }
+                },
+                move |request| {
+                    if request.path.ends_with("/sync") {
+                        std::thread::sleep(Duration::from_millis(100));
+                        return Some((200, json!({ "pos": "1" })));
+                    }
+                    if request.path.contains("/join") {
+                        return Some((200, json!({ "room_id": "!hall:example.org" })));
+                    }
+                    request
+                        .path
+                        .contains("/presence/")
+                        .then(|| homeserver.lock().unwrap().answer(request))
+                },
+            )
+            .await;
+            {
+                let mut own = active.presence.own.lock().unwrap();
+                own.paused_until = Some(Instant::now() + Duration::from_secs(60 * 60));
+                own.teller = Some(Teller::Change);
+                own.probe = Probe::Done;
+            }
+            at.lock().unwrap().client = Some(active.client.clone());
+            let hall = matrix_sdk::ruma::room_id!("!hall:example.org");
+            active.client.join_room_by_id(hall).await.unwrap();
+            let mut waited = 0;
+            while still_wanted(&active) != PresenceState::Unavailable {
+                waited += 1;
+                assert!(waited < 200, "the account syncs");
+                sleep(Duration::from_millis(50)).await;
+            }
+            let this = Self {
+                account,
+                active,
+                dir,
+                log,
+                at,
+            };
+            let before = this.reads();
+            read_own(&this.active).await;
+            assert_eq!(this.told(), ["unavailable: Before"]);
+            assert_eq!(this.reads() - before, 1, "one read for a change");
+            this
         }
-        let reads = || {
-            let log = log.lock().unwrap();
+
+        fn reads(&self) -> usize {
+            let log = self.log.lock().unwrap();
             log.iter()
                 .filter(|line| line.starts_with("GET") && line.contains("/presence/"))
                 .count()
-        };
-        let before = reads();
-        read_own(&active).await;
-        assert_eq!(*told.lock().unwrap(), ["Before"]);
-        assert_eq!(reads() - before, 1, "one read for a change");
+        }
 
-        *closes.lock().unwrap() = Some(active.client.clone());
-        read_own(&active).await;
-        // Whatever still waits at the gate goes before the next read.
-        read_own(&active).await;
-        assert_eq!(*told.lock().unwrap(), ["Before", "After"]);
-        assert_eq!(reads() - before, 3);
+        fn told(&self) -> Vec<String> {
+            self.at.lock().unwrap().told.clone()
+        }
 
-        drop(active);
-        account.shutdown().await;
-        let _ = std::fs::remove_dir_all(&dir);
+        async fn end(self) {
+            // It holds the client.
+            self.at.lock().unwrap().client = None;
+            drop(self.active);
+            self.account.shutdown().await;
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    /// A change that finds the rate limit gate closed after its read, for
+    /// however short, does not put the status message it read back over one
+    /// another device set meanwhile: it is dropped, and the next beat reads
+    /// again. The same when the gate closes again after that read.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_change_held_at_the_gate_never_brings_an_old_status_back() {
+        let beats = Beats::start().await;
+        for (closes, last) in [
+            (vec![("1", "After")], "After"),
+            (vec![("5", "Later")], "Later"),
+            (vec![("1", "Again"), ("1", "At last")], "At last"),
+        ] {
+            let (told, reads, times) = (beats.told(), beats.reads(), closes.len());
+            beats.at.lock().unwrap().closes.extend(closes);
+            for _ in 0..=times {
+                read_own(&beats.active).await;
+            }
+            assert_eq!(beats.told()[told.len()..], [format!("unavailable: {last}")]);
+            assert_eq!(beats.reads() - reads, times + 1, "{last}");
+        }
+        beats.end().await;
+    }
+
+    /// A change refused because the access token ran out is not sent again
+    /// once there is a new one, by when the gate closed and another device
+    /// set a status message: the account is read again.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_change_is_not_repeated_with_a_new_token() {
+        let beats = Beats::start().await;
+        beats.at.lock().unwrap().expires = Some(("1", "After"));
+        read_own(&beats.active).await;
+        assert_eq!(
+            beats.active.client.access_token().as_deref(),
+            Some("token-2")
+        );
+        read_own(&beats.active).await;
+        assert_eq!(beats.told(), ["unavailable: Before", "unavailable: After"]);
+        beats.end().await;
+    }
+
+    /// The user comes back while the homeserver takes no requests: idle, as
+    /// it was to be told before, is not told once it takes them again.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn idle_held_at_the_gate_is_not_told_once_the_user_is_back() {
+        let beats = Beats::start().await;
+        beats.at.lock().unwrap().closes.push_back(("1", "Before"));
+        let active = beats.active.clone();
+        let beat = tokio::spawn(async move { read_own(&active).await });
+        while !beats.at.lock().unwrap().closes.is_empty() {
+            sleep(Duration::from_millis(20)).await;
+        }
+        // The answer is read, and the change under way.
+        sleep(Duration::from_millis(300)).await;
+        beats.active.presence.own.lock().unwrap().last_input = Some(Instant::now());
+        assert_eq!(still_wanted(&beats.active), PresenceState::Online);
+        beat.await.unwrap();
+        assert_eq!(beats.told(), ["unavailable: Before"]);
+        beats.end().await;
     }
 
     /// Synapse is known by its versions, and asked nothing more; another
