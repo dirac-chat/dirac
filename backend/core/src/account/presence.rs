@@ -282,6 +282,9 @@ const UNTOLD_AFTER: Duration = Duration::from_secs(2 * 60);
 /// A read older than this when its answer is in hand is not followed by a
 /// change: the change carries the status message the read found.
 const FRESH_READ: Duration = Duration::from_secs(1);
+/// How long a change waits after its read while the homeserver takes no
+/// requests: past that the status message it carries may be an old one.
+const CHANGE_WAITS: Duration = Duration::from_secs(3);
 /// Finding out the homeserver's [`Teller`] is asked again after this,
 /// doubling up to [`MOST_BACKOFF`], when it was not answered plainly.
 const LEARN_AGAIN: Duration = Duration::from_secs(30);
@@ -2950,7 +2953,9 @@ async fn read_own(active: &Active) {
 
 /// Takes the account online or idle with a change carrying `status_msg`,
 /// the one a read found an instant ago, at once and outside the pace, so
-/// that the time between the two is as short as the homeserver allows.
+/// that the time between the two is as short as the homeserver allows. One
+/// the homeserver's rate limit gate holds for [`CHANGE_WAITS`] is dropped,
+/// and the next beat reads again.
 async fn change_state(
     active: &Active,
     state: PresenceState,
@@ -2967,6 +2972,16 @@ async fn change_state(
     }
     let path = ["presence", active.user_id.as_str(), "status"];
     let sent = Instant::now();
+    let mut url = active.client.homeserver();
+    url.set_path("/_matrix/client/v3/presence");
+    let open = active.client.http_client().admitted("PUT", &url);
+    let waited = sleep(CHANGE_WAITS);
+    futures_util::pin_mut!(open, waited);
+    if let Either::Right(_) = futures_util::future::select(open, waited).await {
+        tracing::debug!("the homeserver takes no requests: own presence not changed");
+        presence.own.lock().unwrap().untaken(Instant::now());
+        return;
+    }
     let result = client_request(
         &active.client,
         matrix_sdk::reqwest::Method::PUT,
@@ -5468,6 +5483,91 @@ mod tests {
         look_again(&active).await;
         assert_eq!(told.lock().unwrap().len(), 1, "its status message stays");
         assert!(!off(), "presence begins again");
+
+        drop(active);
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A change held at the rate limit gate after its read does not put the
+    /// status message it read back over one set elsewhere meanwhile: it is
+    /// dropped, and the next beat reads again.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_change_held_at_the_gate_never_brings_an_old_status_back() {
+        use serde_json::json;
+
+        let status = Arc::new(Mutex::new("Before"));
+        let told = Arc::new(Mutex::new(Vec::new()));
+        // Taken by the next read: the gate closes with its answer, and
+        // another device sets a status.
+        let closes: Arc<Mutex<Option<Client>>> = Default::default();
+        let (account, active, dir, log) = crate::account::auth::tests::signed_in({
+            let (status, told, closes) = (status.clone(), told.clone(), closes.clone());
+            move |request| {
+                if request.path.ends_with("/sync") {
+                    std::thread::sleep(Duration::from_millis(100));
+                    return Some((200, json!({ "pos": "1" })));
+                }
+                if request.path.contains("/join") {
+                    return Some((200, json!({ "room_id": "!hall:example.org" })));
+                }
+                if !request.path.contains("/presence/") {
+                    return None;
+                }
+                if request.method == "PUT" {
+                    told.lock()
+                        .unwrap()
+                        .push(request.body["status_msg"].clone());
+                    return Some((200, json!({})));
+                }
+                let read = *status.lock().unwrap();
+                if let Some(client) = closes.lock().unwrap().take() {
+                    *status.lock().unwrap() = "After";
+                    let http = client.http_client();
+                    http.answered(&client.homeserver(), Instant::now(), 503, Some(b"5"), b"");
+                }
+                Some((
+                    200,
+                    json!({
+                        "presence": "unavailable", "status_msg": read, "last_active_ago": 5000,
+                    }),
+                ))
+            }
+        })
+        .await;
+        let presence = &active.presence;
+        {
+            // Only the beats made here.
+            let mut own = presence.own.lock().unwrap();
+            own.paused_until = Some(Instant::now() + Duration::from_secs(60 * 60));
+            own.teller = Some(Teller::Change);
+            own.probe = Probe::Done;
+        }
+        let hall = matrix_sdk::ruma::room_id!("!hall:example.org");
+        active.client.join_room_by_id(hall).await.unwrap();
+        let mut waited = 0;
+        while still_wanted(&active) != PresenceState::Unavailable {
+            waited += 1;
+            assert!(waited < 200, "the account syncs");
+            sleep(Duration::from_millis(50)).await;
+        }
+        let reads = || {
+            let log = log.lock().unwrap();
+            log.iter()
+                .filter(|line| line.starts_with("GET") && line.contains("/presence/"))
+                .count()
+        };
+        let before = reads();
+        read_own(&active).await;
+        assert_eq!(*told.lock().unwrap(), ["Before"]);
+        assert_eq!(reads() - before, 1, "one read for a change");
+
+        *closes.lock().unwrap() = Some(active.client.clone());
+        read_own(&active).await;
+        // Whatever still waits at the gate goes before the next read.
+        read_own(&active).await;
+        assert_eq!(*told.lock().unwrap(), ["Before", "After"]);
+        assert_eq!(reads() - before, 3);
 
         drop(active);
         account.shutdown().await;
