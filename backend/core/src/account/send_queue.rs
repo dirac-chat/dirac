@@ -41,7 +41,7 @@ use matrix_sdk::{
         EventId, MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedRoomId, OwnedTransactionId, RoomId,
         TransactionId, api::error::ErrorKind,
     },
-    send_queue::{LocalEcho, LocalEchoContent, RoomSendQueueUpdate},
+    send_queue::{GIVEN_UP, LocalEcho, LocalEchoContent, RoomSendQueueUpdate},
     sleep::sleep,
     store::DependentQueuedRequestKind,
 };
@@ -374,10 +374,9 @@ impl Gate {
     }
 
     /// Waits until the queue is released, for what goes out without the
-    /// queue: a file uploaded straight away must wait for the run's first
-    /// sync just as the queue does, or it could go up in plaintext to a room
-    /// that turned encryption on while this device was away. Fails once the
-    /// session is ending.
+    /// queue: a file uploaded straight away must wait just as the queue does
+    /// until what is known of the encrypted rooms is there, or it could go up
+    /// in plaintext to one of them. Fails once the session is ending.
     pub(crate) async fn released(&self) -> Result<()> {
         loop {
             let changed = self.changed.notified();
@@ -447,9 +446,6 @@ impl Gate {
 /// user to send or delete; what shows no message of its own is dropped, and
 /// also once it fails at that age.
 pub(super) const STALE_AFTER: Duration = Duration::from_secs(7 * 24 * 60 * 60);
-
-/// What the queue keeps as the reason of a message that became too old.
-const TOO_OLD: &str = "not sent within seven days";
 
 /// How long a room whose queue stopped on a recoverable failure waits before
 /// it tries again, by how many times in a row it failed.
@@ -763,10 +759,7 @@ pub(super) async fn prepare(client: &Client) -> Queued {
                     continue;
                 }
             } else if goes_by_itself(send_error) {
-                let reason = QueueWedgeError::GenericApiError {
-                    msg: TOO_OLD.to_owned(),
-                };
-                match handle.give_up(reason).await {
+                match handle.give_up().await {
                     Ok(true) => {
                         given_up += 1;
                         failed = true;
@@ -800,19 +793,29 @@ pub(super) async fn prepare(client: &Client) -> Queued {
                 .push((echo.transaction_id.to_string(), redacts.to_string()));
         }
     }
+    // A file whose upload had just ended names what was uploaded now.
+    if given_up > 0
+        && let Ok(echoes) = queue.local_echoes().await
+    {
+        for echo in echoes.values().flatten() {
+            let kept = (kept.events.iter_mut()).find(|(id, _)| *echo.transaction_id == **id);
+            if let (Some((_, kept)), Some(content)) = (kept, echo_content(echo)) {
+                *kept = content;
+            }
+        }
+    }
     if dropped + given_up > 0 {
         tracing::info!(dropped, given_up, "queued requests older than seven days");
     }
     kept
 }
 
-/// Lets the queue send once the run's first sync has been applied. Until
-/// then the SDK only knows the rooms' state as the last run left it, and
-/// would, for instance, send a file in plaintext to a room that turned
-/// encryption on meanwhile. Offline, the queue stays held, as it would be
-/// anyway.
+/// Lets the queue send. The SDK only knows the rooms' state as the last run
+/// left it until the first sync tells, but it takes no member list from then
+/// as complete: what goes in an encrypted room asks for the room's members
+/// first, so that nobody removed meanwhile gets a key.
 pub(super) async fn release(active: Arc<Active>) {
-    // No wait for the run's first sync: every message that would go in
+    // No wait for the run's first sync here: every message that would go in
     // plaintext asks the homeserver about its room first, and one to a room
     // the account left is refused by the homeserver. What older versions
     // kept of the rooms that must be encrypted is taken over first, and the
@@ -868,23 +871,33 @@ const SWEEP: Duration = Duration::from_secs(30);
 /// logged in.
 pub(super) async fn follow_sync(active: Arc<Active>) {
     let gate = &active.queue_gate;
+    let lost = || {
+        gate.fall_behind();
+        active.client.was_away();
+    };
     let mut states = active.sync.state();
     if matches!(states.get(), State::Offline | State::Error(_)) {
-        gate.fall_behind();
+        lost();
     }
     let mut response = Box::pin(active.client.next_sync_response());
     let mut reach = active.reach.subscribe();
+    // By the app, while it is in the background.
+    let mut stopped = false;
     loop {
         // The syncs go on asking through refusals without going offline.
         let troubled = reach.get() != Reach::Well;
         tokio::select! {
             Some(_) = reach.next() => {}
             () = sleep(SYNC_WAIT), if troubled && !gate.behind.load(Ordering::SeqCst) => {
-                gate.fall_behind();
+                lost();
+            }
+            () = sleep(SYNC_WAIT), if stopped => {
+                stopped = false;
+                active.client.was_away();
             }
             state = states.next() => match state {
-                Some(State::Offline | State::Error(_)) => gate.fall_behind(),
-                Some(_) => {}
+                Some(State::Offline | State::Error(_)) => lost(),
+                Some(state) => stopped = !matches!(state, State::Running),
                 None => return,
             },
             () = &mut response => {
@@ -957,7 +970,7 @@ fn failure(error: &matrix_sdk::Error, recoverable: bool) -> Option<SendFailure> 
     Some(match QueueWedgeError::from(error) {
         QueueWedgeError::ExpiredAccessToken => SendFailure::SignedOut,
         QueueWedgeError::MissingMediaContent => SendFailure::FileMissing,
-        QueueWedgeError::GenericApiError { msg } if msg == TOO_OLD => SendFailure::TooOld,
+        QueueWedgeError::GenericApiError { msg } if msg == GIVEN_UP => SendFailure::TooOld,
         _ if too_large(error) => SendFailure::TooLarge,
         _ => match error.as_client_api_error() {
             Some(answer) if answer.error_kind() == Some(&ErrorKind::Forbidden) => {
@@ -2218,6 +2231,152 @@ mod tests {
             sleep(Duration::from_millis(25)).await;
         }
         assert_eq!(sent(), echoes.len(), "the user's Retry sends them");
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Nothing that waits for a message or a file from long ago makes it go
+    /// by itself: neither an edit made while it was being sent, nor the end
+    /// of its upload.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn what_waits_for_an_old_message_does_not_send_it() {
+        use matrix_sdk::{
+            ruma::{RoomId, events::room::message::RoomMessageEventContent},
+            store::{ChildTransactionId, SentRequestKey, SerializableEventContent},
+        };
+        use serde_json::json;
+
+        const HALL: &str = "!hall:example.org";
+        let (account, active, dir, log) = crate::account::auth::tests::signed_in(|received| {
+            let path = received.path.as_str();
+            if received.method == "POST" && path.contains("/join") {
+                Some((200, json!({ "room_id": HALL })))
+            } else if path.contains("/state/m.room.encryption") {
+                Some((
+                    404,
+                    json!({ "errcode": "M_NOT_FOUND", "error": "not encrypted" }),
+                ))
+            } else if received.method == "PUT" && path.contains("/send/") {
+                let id = path.rsplit('/').next().unwrap();
+                Some((200, json!({ "event_id": format!("${id}") })))
+            } else if path.ends_with("/event/$message") {
+                let original = json!({
+                    "type": "m.room.message",
+                    "event_id": "$message",
+                    "room_id": HALL,
+                    "sender": "@me:example.org",
+                    "origin_server_ts": 1,
+                    "content": { "msgtype": "m.text", "body": "first" },
+                });
+                Some((200, original))
+            } else {
+                None
+            }
+        })
+        .await;
+        let hall = RoomId::parse(HALL).unwrap();
+        let room = active.client.join_room_by_id(&hall).await.expect("joined");
+        // The room's queue sleeps before anything is in it, so that this run
+        // sends none of it.
+        let _ = room.send_queue();
+        sleep(Duration::from_millis(200)).await;
+        let now = u64::from(MilliSecondsSinceUnixEpoch::now().0);
+        let old = at(now - 8 * 24 * 60 * 60 * 1000);
+        let store = active.client.state_store();
+        let text = |body: &str| {
+            SerializableEventContent::new(&RoomMessageEventContent::text_plain(body).into())
+                .unwrap()
+        };
+        let (message, upload): (OwnedTransactionId, OwnedTransactionId) =
+            ("message".into(), "upload".into());
+        store
+            .save_send_queue_request(&hall, message.clone(), old, text("first").into(), 0)
+            .await
+            .expect("queued");
+        store
+            .save_dependent_queued_request(
+                &hall,
+                &message,
+                ChildTransactionId::new(),
+                old,
+                DependentQueuedRequestKind::EditEvent {
+                    new_content: text("second"),
+                },
+            )
+            .await
+            .expect("queued");
+        // A file whose upload ended just before the app did.
+        let file = ChildTransactionId::from(OwnedTransactionId::from("file"));
+        let local = json!({
+            "msgtype": "m.file",
+            "body": "old.txt",
+            "url": "mxc://send-queue.localhost/upload",
+        });
+        store
+            .save_dependent_queued_request(
+                &hall,
+                &upload,
+                file,
+                old,
+                DependentQueuedRequestKind::FinishUpload {
+                    local_echo: serde_json::from_value(local).unwrap(),
+                    file_upload: upload.clone(),
+                    thumbnail_info: None,
+                    extra_content: None,
+                },
+            )
+            .await
+            .expect("queued");
+        let uploaded = json!({ "Media": {
+            "file": { "url": "mxc://example.org/uploaded" },
+            "thumbnail": null,
+        } });
+        let uploaded: SentRequestKey = serde_json::from_value(uploaded).unwrap();
+        store
+            .mark_dependent_queued_requests_as_ready(&hall, &upload, uploaded)
+            .await
+            .expect("marked");
+
+        drop((room, active));
+        let (account, active) = crate::account::auth::tests::restarted(account, &dir).await;
+        // What the timelines show of them from the start on.
+        let kept = |id: &str| active.timelines.sent_content(id).expect("kept");
+        assert_eq!(kept("message")["body"], "second");
+        assert_eq!(kept("file")["url"], "mxc://example.org/uploaded");
+        active.queue_gate.released().await.expect("released");
+        let room = active.client.get_room(&hall).expect("joined");
+        let sent = || {
+            let log = log.lock().unwrap();
+            log.iter()
+                .filter(|line| line.starts_with("PUT") && line.contains("/send/"))
+                .count()
+        };
+        sleep(Duration::from_secs(1)).await;
+        assert_eq!(sent(), 0, "sent without the user");
+        let (echoes, _) = room.send_queue().subscribe().await.expect("read");
+        assert_eq!(echoes.len(), 2);
+        let shown = |id: &str| {
+            let echo = (echoes.iter()).find(|echo| echo.transaction_id == *id);
+            echo_content(echo.expect("shown")).unwrap()
+        };
+        assert_eq!(shown("message")["body"], "second");
+        assert_eq!(shown("file")["url"], "mxc://example.org/uploaded");
+        for echo in &echoes {
+            send_handle(echo).unwedge().await.expect("tried again");
+        }
+        // The message, its edit and the file.
+        for _ in 0..400 {
+            if sent() == 3 {
+                break;
+            }
+            sleep(Duration::from_millis(25)).await;
+        }
+        assert_eq!(
+            sent(),
+            3,
+            "the user's Retry sends them: {:?}",
+            log.lock().unwrap()
+        );
         account.shutdown().await;
         let _ = std::fs::remove_dir_all(&dir);
     }

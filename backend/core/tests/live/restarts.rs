@@ -4,7 +4,13 @@
 //! `DIRAC_TEST_READER_VIA` gives the device another way to the homeserver,
 //! such as a proxy that holds its answers for a random while.
 
-use std::time::{Duration, Instant};
+use std::{
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering::SeqCst},
+    },
+    time::{Duration, Instant},
+};
 
 use dirac_protocol::{
     rooms::{MarkRoomReadParams, SetAccountDataParams},
@@ -12,9 +18,10 @@ use dirac_protocol::{
 };
 
 use super::{
-    CreateRoomParams, Empty, Focus, JoinParams, OtherClient, TestAccount, Ui, Value, data_dir,
-    json, live, live_timeline, login, p, start, tokio, unread_of,
+    CreateRoomParams, Empty, Focus, JoinParams, OtherClient, TestAccount, Ui, Value, Verdict,
+    data_dir, json, live, live_timeline, login, p, start, tokio, unread_of,
 };
+use crate::support::{Proxy, Seen, wait_closed};
 
 /// More than a sync brings back, and more than a recent room is paged back.
 const AWAY: u64 = 25;
@@ -336,5 +343,236 @@ async fn a_device_started_again_and_again_catches_up_every_time() {
     backend.shutdown().await;
     drop(there);
     friend_backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Removes someone from a room with a client of its own.
+async fn kick(homeserver: &str, by: &OtherClient, room_id: &str, user_id: &str) {
+    let answer = by
+        .http
+        .post(format!(
+            "{homeserver}/_matrix/client/v3/rooms/{room_id}/kick"
+        ))
+        .bearer_auth(&by.token)
+        .header("Content-Type", "application/json")
+        .body(json!({ "user_id": user_id }).to_string())
+        .send()
+        .await
+        .expect("the homeserver answers");
+    assert!(answer.status().is_success(), "{:?}", answer.status());
+}
+
+/// A message in an encrypted room that waited for the next start, or is sent
+/// as the app comes back from the background, goes by who is in the room then:
+/// someone removed meanwhile does not get its key. After a start that takes
+/// the room's member list, asked for once, and after the background the first
+/// sync's answer and no request. Prints how long each takes to be sent.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_waited_for_the_start_goes_by_who_is_there_then() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    let breaks = Arc::new(AtomicBool::new(false));
+    let slow_sync = Arc::new(AtomicBool::new(false));
+    // The room key each message went with, and whom keys were sent to.
+    let sessions = Arc::new(Mutex::new(Vec::<String>::new()));
+    let told = Arc::new(Mutex::new(String::new()));
+    let proxy = Proxy::start(&homeserver, {
+        let (breaks, slow_sync) = (breaks.clone(), slow_sync.clone());
+        let (sessions, told) = (sessions.clone(), told.clone());
+        move |seen: &Seen<'_>| {
+            if seen.path.contains("/send/m.room.encrypted/") {
+                let session = seen.body["session_id"].as_str().unwrap_or_default();
+                sessions.lock().unwrap().push(session.to_owned());
+                if breaks.load(SeqCst) {
+                    let error = json!({ "errcode": "M_UNKNOWN", "error": "broken" });
+                    return Verdict::Answer(500, error);
+                }
+            }
+            if seen.path.contains("/sendToDevice/m.room.encrypted/") {
+                told.lock().unwrap().push_str(&seen.body.to_string());
+            }
+            if seen.path.ends_with("/sync") && slow_sync.load(SeqCst) {
+                return Verdict::Hold(Duration::from_millis(1_000));
+            }
+            Verdict::Forward
+        }
+    })
+    .await;
+
+    let carl_backend = start(&data_dir("start-carl")).await;
+    let mut there = Ui::connect(&carl_backend);
+    let carl = login(&mut there, &homeserver, &accounts[1]).await;
+    let raw = OtherClient::login(&homeserver, &accounts[0]).await;
+    let dir = data_dir("start-sends");
+    let mut backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let me = login(&mut ui, &proxy.url, &accounts[0]).await;
+    let theirs = there.subscribe::<p::Rooms>(Some(&carl), Empty {}).await;
+    let rooms = ui.subscribe::<p::Rooms>(Some(&me), Empty {}).await;
+    // The one he leaves while the app is off, and while it is in the
+    // background.
+    let mut room_ids = Vec::new();
+    for name in ["Off", "Behind"] {
+        let request = json!({
+            "name": name, "invite": [carl], "preset": "private_chat",
+            "initial_state": [{
+                "type": "m.room.encryption", "state_key": "",
+                "content": { "algorithm": "m.megolm.v1.aes-sha2" },
+            }],
+        });
+        let room_id = ui
+            .request::<p::RoomCreate>(Some(&me), CreateRoomParams { request })
+            .await
+            .room_id;
+        there
+            .wait(theirs, "the invitation", |r| {
+                r.keyed.get(&room_id).map(|_| ())
+            })
+            .await;
+        let join = JoinParams {
+            id_or_alias: room_id.clone(),
+            via: Vec::new(),
+        };
+        there.request::<p::RoomJoin>(Some(&carl), join).await;
+        ui.wait(rooms, "Carl in the room", |r| {
+            (r.keyed.get(&room_id)?["joinedCount"].as_u64()? >= 2).then_some(())
+        })
+        .await;
+        room_ids.push(room_id);
+    }
+    let (off, behind) = (&room_ids[0], &room_ids[1]);
+    let mut wrong = Vec::new();
+
+    const ROUNDS: usize = 5;
+    let mut took = Vec::new();
+    // The key each message goes with after a start.
+    let mut keys = Vec::new();
+    for round in 0..=ROUNDS {
+        let last = round == ROUNDS;
+        // Written while the homeserver fails at messages, and left over.
+        breaks.store(true, SeqCst);
+        let before = sessions.lock().unwrap().len();
+        let body = format!("left over {round}");
+        super::send_text_with_txn(&mut ui, &me, off, &body, &body).await;
+        ui.until("the message to be tried", |_| {
+            (sessions.lock().unwrap().len() > before).then_some(())
+        })
+        .await;
+        drop(ui);
+        backend.shutdown().await;
+        drop(backend);
+        // Until then it tries on by itself.
+        wait_closed(&dir).await;
+        breaks.store(false, SeqCst);
+        if last {
+            assert!(
+                told.lock().unwrap().contains(&carl),
+                "Carl had the key before"
+            );
+            kick(&homeserver, &raw, off, &carl).await;
+            slow_sync.store(true, SeqCst);
+            told.lock().unwrap().clear();
+        }
+        let (tried, lists) = (sessions.lock().unwrap().len(), proxy.count("/members"));
+        let started = Instant::now();
+        backend = start(&dir).await;
+        ui = Ui::connect(&backend);
+        ui.until("the message to be sent", |_| {
+            (sessions.lock().unwrap().len() > tried).then_some(())
+        })
+        .await;
+        let sent = *proxy.times("/send/m.room.encrypted/").last().unwrap();
+        let sync = proxy.times("/sync").into_iter().find(|at| *at > started);
+        let lists = proxy.count("/members") - lists;
+        eprintln!(
+            "[{round}] sent {:?} after the start, the first sync asked after {:?}, member lists {lists}",
+            sent - started,
+            sync.map(|at| at - started),
+        );
+        keys.push(sessions.lock().unwrap()[tried].clone());
+        if last {
+            if keys[round] == keys[round - 1] {
+                wrong.push("after the start, the key Carl has is used");
+            }
+            if told.lock().unwrap().contains(&carl) {
+                wrong.push("after the start, Carl got the key");
+            }
+        } else {
+            took.push(sent - started);
+            if lists > 1 {
+                wrong.push("a start asks for a member list more than once");
+            }
+        }
+    }
+    took.sort();
+    eprintln!("from the start to a sent message: {took:?}");
+
+    slow_sync.store(false, SeqCst);
+    let session = ui.subscribe::<p::SessionStream>(Some(&me), Empty {}).await;
+    ui.wait(session, "the sync", |r| {
+        (r.value["sync"] == "running" && r.value["roomListLoaded"] == true).then_some(())
+    })
+    .await;
+    let send = async |ui: &mut Ui, body: &str| {
+        let before = sessions.lock().unwrap().len();
+        let begun = Instant::now();
+        super::send_text_with_txn(ui, &me, behind, body, body).await;
+        ui.until("the message to be sent", |_| {
+            (sessions.lock().unwrap().len() > before).then_some(())
+        })
+        .await;
+        (sessions.lock().unwrap()[before].clone(), begun.elapsed())
+    };
+    let (known, _) = send(&mut ui, "with Carl").await;
+    // Right after the app went away, the list is as good as before.
+    backend.set_background(true);
+    ui.wait(session, "the sync to stop", |r| {
+        (r.value["sync"] == "idle").then_some(())
+    })
+    .await;
+    let (_, away) = send(&mut ui, "on the way out").await;
+    eprintln!("sent {away:?} after it was written, just in the background");
+    if away > Duration::from_secs(2) {
+        wrong.push("a message waits for a sync that was just stopped");
+    }
+    // Back with nothing changed.
+    backend.set_background(false);
+    let lists = proxy.count("/members");
+    let (_, back) = send(&mut ui, "nothing changed").await;
+    let lists = proxy.count("/members") - lists;
+    eprintln!("sent {back:?} after it was written, back, member lists {lists}");
+    if lists > 0 {
+        wrong.push("a member list is asked for though the sync answers");
+    }
+    ui.wait(session, "the sync again", |r| {
+        (r.value["sync"] == "running").then_some(())
+    })
+    .await;
+    backend.set_background(true);
+    ui.wait(session, "the sync to stop", |r| {
+        (r.value["sync"] == "idle").then_some(())
+    })
+    .await;
+    kick(&homeserver, &raw, behind, &carl).await;
+    told.lock().unwrap().clear();
+    slow_sync.store(true, SeqCst);
+    backend.set_background(false);
+    // As a user does who comes back: not in the same instant.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let (key, back) = send(&mut ui, "without Carl").await;
+    eprintln!("sent {back:?} after it was written, back from the background");
+    if key == known {
+        wrong.push("back from the background, the key Carl has is used");
+    }
+    if told.lock().unwrap().contains(&carl) {
+        wrong.push("back from the background, Carl got the key");
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    drop(ui);
+    backend.shutdown().await;
+    drop(there);
+    carl_backend.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
 }

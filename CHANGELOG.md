@@ -13,6 +13,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - A message, an edit or a file that could not be sent for seven days is no longer deleted when Dirac starts. It stays in its chat as not sent, and goes out only when you choose Retry.
 - An edit your homeserver refused now says so under the message, with Retry and Cancel. Before, nothing showed it, and it held back what you sent after it in that chat.
 - An edit is tried again by itself for a while when your homeserver is busy or failing, instead of being given up at the first refusal. It waits as long as your homeserver asks, and you can cancel it meanwhile; when that would take more than two minutes, Dirac says at once that it was not saved and keeps your text.
+- An edit you make while its message is still being sent is no longer lost when the connection drops right after the message went out. It is sent once your homeserver answers again.
 - A file sent from a browser is no longer given up because your homeserver paused requests just before its upload began: Dirac goes on by itself.
 - A message waiting behind one that failed to send says at once what it waits for.
 - When your homeserver asks for a long pause while Dirac hands out a room's encryption key, that room no longer stands still until the pause is over.
@@ -63,6 +64,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Dirac sends your homeserver fewer requests. It asks for a room's member list once when you open the room instead of twice, gets the rooms you used last ready after a start with one request instead of one for each room, and lets each request for the accounts you are not looking at wait for news for up to half a minute instead of asking every few seconds. New messages arrive as fast as before.
 - The message a reply answers shows again when you come back to a room. Before, the quotes in a room you opened again after many others could stay gray bars. Dirac also asks your homeserver for such a message once, and again only when it may have missed an edit or a deletion. In an encrypted room, a quote also follows an edit whose key arrives late, while you look at it.
 - When someone leaves an encrypted room while your message is on its way and Dirac missed the moment, for example because the connection was gone, Dirac asks for the member list again before it sends, so that the message is not readable for them.
+- Right after Dirac comes back from the background, or after your device was offline or asleep, a message in an encrypted room waits a moment until Dirac knows who was removed from the room meanwhile, so that it is not readable for them.
 
 ## [v2.0.0-alpha.15] - 2026-12-21
 
