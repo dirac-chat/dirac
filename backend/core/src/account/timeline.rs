@@ -3343,14 +3343,18 @@ impl Active {
         // The last moment the edit can be canceled: past it, it is on its
         // way.
         cancel.check()?;
-        // Held for the room's encryption, or not sent again after a token
-        // refresh: decided and sent anew after a pause, as the queue would,
-        // until it goes or is canceled.
+        // Held for the room's encryption, not sent again after a token
+        // refresh, or answered by a homeserver that is busy or failing:
+        // decided and sent anew after a pause, as the queue would, until it
+        // goes, is canceled or the pauses run out. Always as the same
+        // request, so that it is one edit however often it arrives.
+        let txn_id = matrix_sdk::ruma::TransactionId::new();
         let mut pauses = EDIT_PAUSES.iter();
         loop {
             let sent = timeline
                 .room()
                 .send_raw(&event_type, to_raw(&replacement)?)
+                .with_transaction_id(&txn_id)
                 .with_request_config(
                     matrix_sdk::config::RequestConfig::default()
                         .retry_limit(3)
@@ -3369,6 +3373,7 @@ impl Active {
                 matrix_sdk::Error::EncryptionHeld(hold) => hold.is_recoverable(),
                 matrix_sdk::Error::Http(http) => {
                     matches!(**http, matrix_sdk::HttpError::RefreshedNotReplayed)
+                        || (http.as_client_api_error().is_some() && http.may_pass())
                 }
                 _ => false,
             };
