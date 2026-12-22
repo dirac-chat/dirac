@@ -1874,19 +1874,25 @@ mod tests {
             Next::By { until, .. } => Some(until),
             Next::Now => None,
         };
+        // Which wait it is: the next one can end at the same moment.
+        let ticket = || {
+            let current = active.queue_gate.waits.current.lock().unwrap();
+            current.1.get(&hall).copied()
+        };
         let changed_from = async |before: Option<u64>| {
             for _ in 0..400 {
-                if waits_until() != before {
+                if ticket() != before && waits_until().is_some() {
                     break;
                 }
                 sleep(Duration::from_millis(25)).await;
             }
-            waits_until().filter(|_| waits_until() != before)
+            waits_until().filter(|_| ticket() != before)
         };
         let heard = changed_from(None).await.expect("refused");
         // One that starts after the refusal finds the room stopped.
+        let first = ticket();
         let again = tokio::spawn(keep_going(active.clone()));
-        let found = changed_from(Some(heard)).await.expect("found stopped");
+        let found = changed_from(first).await.expect("found stopped");
         assert!(found.abs_diff(heard) < 15_000, "{heard} {found}");
         let now = u64::from(MilliSecondsSinceUnixEpoch::now().0);
         assert!(heard > now + 60_000, "{heard} {now}");
