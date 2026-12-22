@@ -14,11 +14,11 @@
 //!   every ten seconds at the most (the pace decided on 2026-12-02: a
 //!   homeserver sees no more of Dirac than of a person). The six go first
 //!   to the person of an open profile or direct message (due every
-//!   [`DUE_PROFILE`]), then to someone active lately. At most [`ROUTINE`] of
-//!   them go to the rows in view (every [`DUE_SHOWN`] for someone there,
-//!   less often for someone offline or unknown), then to the other members
-//!   of an open list who are online, idle or active lately, and last to the
-//!   silent ones. Everyone whose answers stay the same is due ever less
+//!   [`DUE_PROFILE`], or [`DUE_GONE`] once they went), then to someone
+//!   active lately. At most [`ROUTINE`] of them go to the rows in view
+//!   (every [`DUE_SHOWN`] for someone there, less often for someone offline
+//!   or unknown), then to the other members of an open list who are online,
+//!   idle or active lately, and last to the silent ones. Everyone whose answers stay the same is due ever less
 //!   often, up to [`MOST_PROFILE`], [`MOST_SHOWN`] and [`MOST_LISTED`].
 //! - **Activity first**: a member who sends a message, a receipt or a typing
 //!   notice in an open list's room, unless they are online already, and a
@@ -39,7 +39,8 @@
 //!
 //! A homeserver that limits the checks (429) pauses the schedule for as long
 //! as it says, and the account's own reads with it; failures back off, each
-//! of the two by itself. A request that fails never turns a known
+//! of the two by itself, but a check answered after one that failed ends the
+//! pause of the account's own. A request that fails never turns a known
 //! state into a guess: the last answer stays, marked `stale`.
 //!
 //! The account's own presence follows the user, as Discord's does: online
@@ -204,6 +205,11 @@ const MOST_LISTED: Duration = Duration::from_secs(60 * 60);
 /// nothing is known of: someone Continuwuity never had presence of may come
 /// online at any moment.
 const DUE_PROFILE: Duration = Duration::from_secs(30);
+/// The same for one of them the homeserver had there and then took for gone:
+/// twice, and doubling from there. Nothing but another look tells that they
+/// are back, which most who dropped out for a moment soon are (their
+/// computer slept, their connection changed).
+const DUE_GONE: Duration = Duration::from_secs(20);
 /// The same for a row in view: online or idle, offline, unknown.
 const DUE_SHOWN: Duration = Duration::from_secs(3 * 60);
 const DUE_SHOWN_OFFLINE: Duration = Duration::from_secs(5 * 60);
@@ -446,6 +452,10 @@ impl Entry {
                 Some(PresenceState::Online | PresenceState::Unavailable)
             );
         let offline = state == Some(PresenceState::Offline);
+        if look == Look::Profile && offline && self.there_ts.is_some() {
+            let again = self.same.saturating_sub(1);
+            return Some(doubled(DUE_GONE, again, MOST_PROFILE));
+        }
         let first = match look {
             Look::Profile => DUE_PROFILE,
             Look::Shown if there => DUE_SHOWN,
@@ -1827,11 +1837,22 @@ impl Own {
 
     /// A request of the account's own failed: the next waits, ever longer.
     /// Never longer than a beat: a pause past Synapse's half minute would
-    /// let the account go offline for as long.
+    /// let the account go offline for as long. A read and the marker sent in
+    /// its place that fail together are one failure.
     fn back_off(&mut self, now: Instant) {
-        self.failures = self.failures.saturating_add(1);
         self.untaken(now);
+        if self.paused_until.is_some_and(|until| until > now) {
+            return;
+        }
+        self.failures = self.failures.saturating_add(1);
         self.paused_until = Some(now + backoff(self.failures, FIRST_BACKOFF).min(OWN_BEAT));
+    }
+
+    /// The homeserver answers about presence again after it did not: the
+    /// next is not put off any longer. Whether there was something to put
+    /// forward.
+    fn answered_again(&mut self) -> bool {
+        self.paused_until.take().is_some()
     }
 
     /// Whether the homeserver answers nothing: neither the syncs for a
@@ -2107,12 +2128,16 @@ pub(crate) async fn check_task(active: Arc<Active>) {
                         other => other,
                     };
                     tracing::debug!(%user, ?kind, ?outcome, "presence checked");
-                    let changed = {
+                    let (changed, answers_again) = {
                         let mut schedule = presence.schedule.lock().unwrap();
+                        let failed = schedule.failures > 0;
                         let changed = schedule.answered(&user, outcome, Instant::now());
                         schedule.trim(Instant::now());
-                        changed
+                        (changed, failed && schedule.failures == 0)
                     };
+                    if answers_again && presence.own.lock().unwrap().answered_again() {
+                        presence.own_wake.notify_one();
+                    }
                     if let Some(changed) = changed {
                         let _ = presence.answers.send(changed);
                     }
@@ -4064,10 +4089,68 @@ mod tests {
             state(PresenceState::Offline)
         });
         assert!(gone[0].0 <= MOST_PROFILE, "{gone:?}");
-        assert!(
-            gone[1].0 - gone[0].0 <= DUE_PROFILE + RECHECK.gap,
-            "{gone:?}"
-        );
+        assert!(gone[1].0 - gone[0].0 <= DUE_GONE + RECHECK.gap, "{gone:?}");
+    }
+
+    /// Whoever drops out of a direct message for a moment (their computer
+    /// slept, their homeserver refused them) does nothing on their return
+    /// that anyone is told of: they are asked about closely until then, and
+    /// ever less only once they stay away.
+    #[test]
+    fn someone_gone_for_a_moment_is_found_back_soon() {
+        let second = Duration::from_secs(1);
+        let mut most = 0;
+        for left_after in (0..120).step_by(7) {
+            for gone_for in (10..=120).step_by(8) {
+                let mut schedule = Schedule::default();
+                demand(&mut schedule, vec![user(1)], vec![]);
+                let start = Instant::now();
+                let left = start + Duration::from_secs(600 + left_after);
+                let back = left + second * gone_for;
+                let mut now = start;
+                let mut shown_back = None;
+                while now < back + Duration::from_secs(300) {
+                    if let Next::Check(user, kind) = schedule.next(now, OwnView::default()) {
+                        schedule.sent(&user, kind, now);
+                        let there = now < left || now >= back;
+                        let answer = state(if there {
+                            PresenceState::Online
+                        } else {
+                            PresenceState::Offline
+                        });
+                        schedule.answered(&user, answer, now);
+                    }
+                    let shown = schedule.shown(&user(1), now).map(|s| s.presence);
+                    if now >= back && shown == Some(PresenceState::Online) {
+                        shown_back = Some(now - back);
+                        break;
+                    }
+                    now += second;
+                }
+                // Never under "Offline" for longer than they were away.
+                assert!(
+                    shown_back.is_some_and(|after| after <= DUE_GONE.max(second * gone_for)),
+                    "left after {left_after} s for {gone_for} s: {shown_back:?}"
+                );
+            }
+            // Who stays away costs five looks in the first ten minutes.
+            let mut schedule = Schedule::default();
+            demand(&mut schedule, vec![user(1)], vec![]);
+            let start = Instant::now();
+            let left = Duration::from_secs(600 + left_after);
+            run(&mut schedule, start, left, |_| state(PresenceState::Online));
+            let gone = run(
+                &mut schedule,
+                start + left,
+                Duration::from_secs(900),
+                |_| state(PresenceState::Offline),
+            );
+            let looks = gone
+                .iter()
+                .filter(|s| s.0 > gone[0].0 && s.0 <= gone[0].0 + Duration::from_secs(600));
+            most = looks.count().max(most);
+        }
+        assert_eq!(most, 5);
     }
 
     #[test]
@@ -5320,6 +5403,21 @@ mod tests {
         assert!((10..=30).contains(&reads), "{reads}");
     }
 
+    /// Synapse, a device it let go: the read fails, and so does the marker
+    /// sent in its place. The next try is as far off as after one failure.
+    #[test]
+    fn a_read_and_its_marker_that_fail_are_one_failure() {
+        let now = Instant::now();
+        let mut own = told_online(now);
+        own.back_off(now);
+        own.back_off(now + Duration::from_millis(50));
+        assert_eq!(own.failures, 1);
+        let again = own.paused_until.unwrap();
+        own.back_off(again);
+        assert_eq!(own.failures, 2);
+        assert!(own.paused_until.unwrap() > again);
+    }
+
     #[test]
     fn a_check_that_failed_holds_nothing_of_the_account_s_own() {
         let now = Instant::now();
@@ -6204,6 +6302,75 @@ mod tests {
         send_marker(&active).await;
         assert!(held());
 
+        drop(active);
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A homeserver that refused to tell of anyone, and then does again, is
+    /// told of the account at once, however long its own pause had become:
+    /// the account may stand under "Offline" for everyone meanwhile.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn presence_answered_again_ends_the_pause_of_the_own() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use serde_json::json;
+
+        let checks = Arc::new(AtomicUsize::new(0));
+        let own_reads = Arc::new(AtomicUsize::new(0));
+        let (account, active, dir, _) = crate::account::auth::tests::signed_in({
+            let (checks, own_reads) = (checks.clone(), own_reads.clone());
+            move |request| {
+                if request.path.ends_with("/sync") {
+                    std::thread::sleep(Duration::from_millis(100));
+                    return Some((200, json!({ "pos": "1" })));
+                }
+                if !request.path.contains("/presence/") {
+                    return None;
+                }
+                let there = json!({ "presence": "online", "last_active_ago": 5000 });
+                if request.path.contains("u7") {
+                    let first = checks.fetch_add(1, Ordering::SeqCst) == 0;
+                    return Some(if first {
+                        (503, json!({}))
+                    } else {
+                        (200, there)
+                    });
+                }
+                if request.method == "GET" {
+                    own_reads.fetch_add(1, Ordering::SeqCst);
+                }
+                Some((200, there))
+            }
+        })
+        .await;
+        let presence = &active.presence;
+        {
+            let mut own = presence.own.lock().unwrap();
+            own.probe = Probe::Done;
+            own.teller = Some(Teller::Change);
+            own.failures = 4;
+            own.paused_until = Some(Instant::now() + Duration::from_secs(60 * 60));
+        }
+        let open = presence.demand(vec![user(7)], vec![]);
+        let wait = async |what: &str, done: &dyn Fn() -> bool| {
+            let mut waited = 0;
+            while !done() {
+                waited += 1;
+                assert!(waited < 300, "{what}");
+                sleep(Duration::from_millis(50)).await;
+            }
+        };
+        wait("refused", &|| checks.load(Ordering::SeqCst) == 1).await;
+        sleep(Duration::from_secs(1)).await;
+        let before = own_reads.load(Ordering::SeqCst);
+        wait("answered", &|| checks.load(Ordering::SeqCst) == 2).await;
+        wait("the account is read", &|| {
+            own_reads.load(Ordering::SeqCst) > before
+        })
+        .await;
+
+        drop(open);
         drop(active);
         account.shutdown().await;
         let _ = std::fs::remove_dir_all(&dir);
