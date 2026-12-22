@@ -41,17 +41,13 @@ use crate::{conn::Emitter, error::Result, util::boxed};
 /// answer that ended it as an error. Otherwise by how well the homeserver is
 /// reached ([`super::stall`]) rather than by what the SDK's sync does: it
 /// stops for a moment and starts again on failures nobody is to hear of.
-fn sync_state(state: &State, ended: bool, reach: Reach) -> (SyncState, Option<String>) {
-    if ended {
-        return (SyncState::Idle, None);
-    }
+fn sync_state(state: &State, ended: bool, reach: Reach) -> SyncState {
     match state {
-        State::Idle | State::Terminated => (SyncState::Idle, None),
-        _ if reach == Reach::Lost => (SyncState::Offline, None),
-        State::Error(error) if reach == Reach::Busy => {
-            (SyncState::Error, Some(crate::error::sync_message(error)))
-        }
-        State::Running | State::Error(_) | State::Offline => (SyncState::Running, None),
+        _ if ended => SyncState::Idle,
+        State::Idle | State::Terminated => SyncState::Idle,
+        _ if reach == Reach::Lost => SyncState::Offline,
+        // One that stopped on an error is started again.
+        State::Running | State::Error(_) | State::Offline => SyncState::Running,
     }
 }
 
@@ -223,7 +219,7 @@ impl Active {
             error: verification_error,
         } = trust;
         let reach = self.reach.get();
-        let (sync, sync_error) = sync_state(&self.sync.state().get(), self.ended.get(), reach);
+        let sync = sync_state(&self.sync.state().get(), self.ended.get(), reach);
         let reset = self.reset.get();
         let (room_list_loaded, room_count) = match self.room_list.loading_state().get() {
             RoomListLoadingState::NotLoaded => (false, None),
@@ -248,8 +244,7 @@ impl Active {
                 .unwrap_or_default(),
             homeserver: self.client.homeserver().to_string(),
             sync,
-            sync_error,
-            unreachable: matches!(sync, SyncState::Offline | SyncState::Error)
+            unreachable: (sync == SyncState::Offline)
                 .then(|| self.unreachable.get())
                 .flatten(),
             refused: sync == SyncState::Running && reach == Reach::Busy,
@@ -900,7 +895,7 @@ pub(super) async fn summary_task(inner: Arc<Inner>, active: Arc<Active>) {
                     notifications: sum.notifications.saturating_add(share.notifications),
                     mentions: sum.mentions.saturating_add(share.mentions),
                 });
-            let (sync, _) = sync_state(&sync_states.get(), active.ended.get(), active.reach.get());
+            let sync = sync_state(&sync_states.get(), active.ended.get(), active.reach.get());
             inner.update_summary(|s| {
                 s.sync = sync;
                 s.unread = unread;
@@ -1309,10 +1304,9 @@ mod tests {
         // The SDK can leave its sync failed by the answer that ended the
         // session; the session shows it stopped.
         for reach in [Reach::Well, Reach::Busy, Reach::Lost] {
-            assert_eq!(sync_state(&failed, true, reach), (SyncState::Idle, None));
-            let running = sync_state(&State::Running, true, reach);
-            assert_eq!(running, (SyncState::Idle, None));
-            assert_eq!(sync_state(&State::Idle, false, reach).0, SyncState::Idle);
+            assert_eq!(sync_state(&failed, true, reach), SyncState::Idle);
+            assert_eq!(sync_state(&State::Running, true, reach), SyncState::Idle);
+            assert_eq!(sync_state(&State::Idle, false, reach), SyncState::Idle);
         }
     }
 
@@ -1320,16 +1314,11 @@ mod tests {
     fn only_a_lost_connection_shows_the_sync_offline() {
         let failed = State::Error(Arc::new(matrix_sdk_ui::sync_service::Error::Supervisor));
         for state in [&State::Running, &State::Offline, &failed] {
-            for reach in [Reach::Well, Reach::Troubled] {
-                assert_eq!(sync_state(state, false, reach), (SyncState::Running, None));
+            for reach in [Reach::Well, Reach::Troubled, Reach::Busy] {
+                assert_eq!(sync_state(state, false, reach), SyncState::Running);
             }
-            assert_eq!(sync_state(state, false, Reach::Lost).0, SyncState::Offline);
+            assert_eq!(sync_state(state, false, Reach::Lost), SyncState::Offline);
         }
-        assert_eq!(
-            sync_state(&State::Offline, false, Reach::Busy).0,
-            SyncState::Running
-        );
-        assert_eq!(sync_state(&failed, false, Reach::Busy).0, SyncState::Error);
     }
 
     #[test]

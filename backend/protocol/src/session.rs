@@ -13,14 +13,9 @@ pub struct Session {
     /// The homeserver's base URL.
     pub homeserver: String,
     pub sync: SyncState,
-    /// Set while `sync` is `error`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "ts", ts(optional))]
-    pub sync_error: Option<String>,
-    /// Why the homeserver cannot be reached, while `sync` is `offline` or
-    /// `error` and the reason is one the user can act on: its certificate
-    /// was refused (`certificate`), or it would be reached in cleartext
-    /// (`insecure`).
+    /// Why the homeserver cannot be reached, while `sync` is `offline` and
+    /// the reason is one the user can act on: its certificate was refused
+    /// (`certificate`), or it would be reached in cleartext (`insecure`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub unreachable: Option<crate::BackendError>,
@@ -140,8 +135,6 @@ pub enum SyncState {
     #[default]
     Idle,
     Running,
-    /// Stopped by an error; the backend retries.
-    Error,
     /// No connection to the server can be made; the backend polls until it
     /// is back. One that answers, a refusal too, or late, is reachable.
     Offline,

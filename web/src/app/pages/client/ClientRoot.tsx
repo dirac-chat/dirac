@@ -88,10 +88,7 @@ import { getHomePath, getLoginPath } from '../pathUtils';
 import { getLastActivePath } from '../lastActivePath';
 import { useSetting, useTimeZone } from '../../state/hooks/settings';
 import { settingsAtom } from '../../state/settings';
-import {
-  onShellNotificationClick,
-  setShellNotificationSettings,
-} from '../../utils/desktop';
+import { onShellNotificationClick, setShellNotificationSettings } from '../../utils/desktop';
 import { deleteAfterLoginRedirectPath } from '../afterLoginRedirectPath';
 import { clearSsoHistory } from '../auth/authHistory';
 import { isModalHistoryEntry } from '../../hooks/useModalHistoryClose';
@@ -687,26 +684,33 @@ function ClientSession({ children }: { children: ReactNode }) {
   if (!ran || !mediaClient) {
     return (
       <>
-        <ClientRootOptions />
-        <SplashLoading />
+        <SyncStatus />
+        <BelowTopBanner>
+          <ClientRootOptions />
+          <Box grow="Yes" direction="Column" style={{ minHeight: 0 }}>
+            <SplashLoading />
+          </Box>
+        </BelowTopBanner>
       </>
     );
   }
+  const covered = restarting || phase !== 'ready';
   return (
     <MediaClientProvider value={mediaClient}>
-      <SyncStatus />
+      {!covered && <SyncStatus />}
       <BelowTopBanner>
         <ReadFailureToasts key={signIn ?? account}>
           <DroppedSendNotice />
           {children}
         </ReadFailureToasts>
       </BelowTopBanner>
-      {(restarting || phase !== 'ready') && (
+      {covered && (
         <Box
           style={{ position: 'fixed', inset: 0, zIndex: 1000 }}
           direction="Column"
           data-testid="client-restarting"
         >
+          <SyncStatus />
           <SplashLoading />
         </Box>
       )}

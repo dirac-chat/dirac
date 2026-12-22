@@ -1,5 +1,6 @@
-// The banners across the top of the app ("Connection Lost!") where the
-// system's status bar lies over the window. The harness
+// The banners across the top of the app ("Connection Lost!", or that the
+// homeserver is not answering normally) where the system's status bar lies
+// over the window, and when they come and go. The harness
 // (`top-banner.harness.tsx`) plays the backend.
 //
 // Needs no homeserver. `TOP_BANNER_SHOTS` names a folder for screenshots.
@@ -28,14 +29,18 @@ const SCREENS = [
 const VARIANTS = {
   offline: {
     text: 'Connection Lost! Reconnecting...',
-    session: { sync: 'offline', refused: true },
+    session: { sync: 'offline' },
   },
-  error: { text: 'Connection Lost!', session: { sync: 'error', refused: true } },
+  // Said by a backend that has waited a minute.
+  busy: {
+    text: 'Your homeserver is not answering normally right now. Dirac keeps trying.',
+    session: { sync: 'running', refused: true },
+    atOnce: true,
+  },
   unreachable: {
     text: "Can't connect: this device does not trust the homeserver's certificate.",
     session: {
       sync: 'offline',
-      refused: true,
       unreachable: {
         code: 'certificate',
         message: "this device does not trust the homeserver's certificate",
@@ -102,9 +107,11 @@ try {
     for (const [name, variant] of variants) {
       const what = `${screen.name}, ${theme}, ${name}`;
       if (variant.session) await say(page, variant.session);
-      else {
-        await page.evaluate(() => window.topBanner.serverLost(true));
-        await page.clock.runFor(5_100);
+      else await page.evaluate(() => window.topBanner.serverLost(true));
+      if (!variant.atOnce) {
+        await page.clock.runFor(3_500);
+        assert.equal(await banner(page).count(), 0, `${what}: not shown for a short loss`);
+        await page.clock.runFor(1_600);
       }
       const text = page.getByText(variant.text, { exact: true });
       await text.waitFor(PATIENCE);
@@ -183,7 +190,7 @@ try {
   const phone = { userAgent: ANDROID_PHONE };
   {
     const page = await open(SCREENS[0], 'dark', phone);
-    await say(page, { sync: 'offline', refused: true });
+    await say(page, { sync: 'running', refused: true });
     await banner(page).waitFor(PATIENCE);
     await away(page, 10_000);
     await page.clock.runFor(300);
@@ -209,18 +216,43 @@ try {
     await say(page, {});
     await page.clock.runFor(2_100);
     await banner(page).waitFor({ ...PATIENCE, state: 'detached' });
-    await say(page, { sync: 'offline', refused: true });
+    await say(page, { sync: 'running', refused: true });
     await banner(page).waitFor({ timeout: 2_000 });
     await page.close();
   }
   {
     const page = await open(SCREENS[4]);
-    await say(page, { sync: 'offline', refused: true });
+    await say(page, { sync: 'running', refused: true });
     await banner(page).waitFor(PATIENCE);
     await away(page, 3_600_000);
     await page.clock.runFor(300);
     assert.equal(await banner(page).count(), 1, 'a computer goes on syncing out of sight');
     await page.close();
+  }
+  {
+    // Refusals that turn into a lost connection: one banner, whose words
+    // change, never a moment without one.
+    const page = await open(SCREENS[4]);
+    await say(page, VARIANTS.busy.session);
+    await page.getByText(VARIANTS.busy.text, { exact: true }).waitFor(PATIENCE);
+    await page.evaluate(() => {
+      let gaps = 0;
+      Reflect.set(window, 'bannerGaps', () => gaps);
+      new MutationObserver(() => {
+        if (!document.querySelector('[data-top-banner]')) gaps += 1;
+      }).observe(document.body, { subtree: true, childList: true });
+    });
+    await say(page, VARIANTS.offline.session);
+    await page.getByText(VARIANTS.offline.text, { exact: true }).waitFor(PATIENCE);
+    await say(page, VARIANTS.busy.session);
+    await page.getByText(VARIANTS.busy.text, { exact: true }).waitFor(PATIENCE);
+    assert.equal(
+      await page.evaluate(() => Reflect.get(window, 'bannerGaps')()),
+      0,
+      'never without a banner'
+    );
+    await page.close();
+    console.log('from refusals to a lost connection and back: one banner throughout');
   }
   console.log('back after a while: no banner for what was, one for what still is');
   assert.deepEqual(errors, []);

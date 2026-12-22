@@ -7,6 +7,9 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - After you signed in to a new account, "Set Up Recovery" could take up to a minute to appear. It appears at once again.
 - Dirac no longer asks your homeserver about your key backup again and again while you write or receive messages. With two views of your devices open, an answer to one no longer makes the other ask for the list again.
 - A room you were removed from while your homeserver was refusing requests is now noticed soon after it answers again, and going from room to room no longer puts off the check of the room you are looking at.
+- When your homeserver does not answer while Dirac opens an account, the loading screen now says so instead of only turning.
+- When messages stop coming although the homeserver still answers some of Dirac's requests, Dirac now says after a minute that the homeserver is not answering normally. Before, it said nothing.
+- The desktop and Android apps notice much sooner that the internet is gone, and that it is back: at once when the device loses its network, and after about 20 seconds when only the way beyond the router is cut.
 
 ## [v2.0.0-alpha.15] - 2026-12-21
 

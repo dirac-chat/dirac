@@ -270,6 +270,11 @@ const PING_ANSWER_WAIT: std::time::Duration = std::time::Duration::from_millis(3
 const TCP_PROBE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(7);
 const TCP_PROBES: u32 = 3;
 
+/// How long a connection may take to be made. One that takes longer never
+/// is, as with the internet gone behind a router that still answers: such a
+/// request fails for want of a connection, not of an answer.
+const CONNECT_WAIT: std::time::Duration = std::time::Duration::from_secs(15);
+
 /// How long the homeserver may have been silent before a push is fetched
 /// over new connections. A push mostly wakes a device that slept, and what
 /// its connections went through is found out only by [`PING_ANSWER_WAIT`]:
@@ -339,6 +344,7 @@ fn client_builder(
         .tcp_keepalive(TCP_PROBE_INTERVAL)
         .tcp_keepalive_interval(TCP_PROBE_INTERVAL)
         .tcp_keepalive_retries(TCP_PROBES)
+        .connect_timeout(CONNECT_WAIT)
         .timeout(std::time::Duration::from_secs(30))
         .redirect(redirect);
     if bodies {

@@ -34,7 +34,7 @@ export const syncStateConnected = (state: SyncState | null): boolean =>
 
 /**
  * Whether the account is connected enough for uploads to make sense. An
- * `error` or `offline` sync is not.
+ * `offline` sync is not.
  *
  * A `null` sync state — nothing heard from the backend yet — counts as
  * connected, so that nothing flashes during startup.

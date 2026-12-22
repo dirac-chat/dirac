@@ -9,13 +9,13 @@
 //! This decides what the user is told of it ([`Reach`]). A homeserver that
 //! answers can be reached, whatever it answers: one that is busy, refuses
 //! requests or takes its time is no lost connection, and nothing is said of
-//! it until no sync was answered for [`SHOWN_BUSY_AFTER`]. The account is
-//! disconnected only when no connection to the homeserver can be made. Either
-//! ends with the first answer that shows it is over.
+//! it until one of the syncs was not answered for [`SHOWN_BUSY_AFTER`]. The
+//! account is disconnected only when no connection to the homeserver can be
+//! made. Either ends with the first answer that shows it is over.
 //!
-//! It also asks at once when the device wakes up or changes networks, rather
-//! than wait for a dead connection to be found out, and keeps a note of each
-//! stall for a report of a fault.
+//! It also asks at once when the device wakes up, or its network changes,
+//! goes or comes back, rather than wait for a dead connection to be found
+//! out, and keeps a note of each stall for a report of a fault.
 
 use std::time::Duration;
 
@@ -32,8 +32,8 @@ pub(crate) enum Reach {
     /// The syncs bring what there is, as far as anyone can tell.
     #[default]
     Well,
-    /// A sync was refused, failed or is overdue, and none was answered
-    /// since. Nobody is told; what can wait does.
+    /// A sync was refused, failed or is overdue, and was not answered since.
+    /// Nobody is told; what can wait does.
     Troubled,
     /// The same for [`SHOWN_BUSY_AFTER`], while something answers.
     Busy,
@@ -47,9 +47,11 @@ const LOOK_EVERY: Duration = Duration::from_secs(1);
 /// How long an answer must have been overdue before it counts.
 const SHOWN_AFTER: Duration = Duration::from_secs(3);
 
-/// How long no sync must have been answered, from the first one that was
-/// refused, failed or overdue, before the account shows that the homeserver
-/// does not answer normally.
+/// How long a sync must not have been answered, from the first request that
+/// was refused or failed, or from the last answer if none came in time,
+/// before the account shows that the homeserver does not answer normally.
+/// Each sync by itself: messages do not come although the encryption sync is
+/// answered.
 const SHOWN_BUSY_AFTER: Duration = Duration::from_secs(60);
 
 /// How long the syncs must have been off before a note is kept of it.
@@ -107,8 +109,9 @@ struct Watch {
     off: Option<Going>,
     /// When the syncs were last seen off, until one is answered.
     unproven: Option<Instant>,
-    /// Since when no sync was answered although one was to be.
-    troubled: Option<Instant>,
+    /// Since when each sync was not answered although it was to be: the
+    /// room list's, the encryption's.
+    troubled: [Option<Instant>; 2],
     /// When the syncs were last looked at, and when they last went on after
     /// a time in which nothing here ran. An answer due in that time could
     /// not come: the homeserver was not silent.
@@ -210,7 +213,7 @@ impl Watch {
             // Nothing could come meanwhile. What was shown before stays until
             // an answer says otherwise.
             if self.reach != Reach::Busy {
-                self.troubled = self.troubled.map(|_| now);
+                self.troubled = self.troubled.map(|since| since.map(|_| now));
             }
         }
         let awake = self.woke.map(|woke| woke + ANSWERED_WITHIN);
@@ -236,10 +239,10 @@ impl Watch {
         };
         let rooms = overdue(&health.room_list);
         let encryption = overdue(&health.encryption);
-        // Told to be disconnected before the pause: still so, until an answer
-        // says otherwise.
-        let still = matches!(self.reach, Reach::Busy | Reach::Lost)
-            && (rooms.is_some() || encryption.is_some());
+        // Not answered before the pause: still so, until an answer says
+        // otherwise.
+        let before = awake.is_some() && self.reach != Reach::Well;
+        let still = [&rooms, &encryption].map(|stalled| before && stalled.is_some());
         let rooms = rooms.filter(|(since, _)| *since <= now);
         let encryption = encryption.filter(|(since, _)| *since <= now);
         let waited = |stalled: &Option<(Instant, SyncStallDoing)>, least: Duration| {
@@ -263,28 +266,33 @@ impl Watch {
             || waited(&encryption, STARTED_AGAIN_AFTER)
                 && !refused(&health.encryption)
                 && !at_it(&health.encryption);
-        let overdue = waited(&rooms, SHOWN_AFTER) || waited(&encryption, SHOWN_AFTER);
-        let failing = runs && (health.room_list.failed > 0 || health.encryption.failed > 0);
-        // Whichever sync is answered, the homeserver answers.
-        let answered = health.room_list.answered.max(health.encryption.answered);
-        if self
-            .troubled
-            .is_some_and(|since| answered.is_some_and(|at| at > since))
-        {
-            self.troubled = None;
+        let overdue = [&rooms, &encryption].map(|stalled| waited(stalled, SHOWN_AFTER));
+        let syncs = [&health.room_list, &health.encryption];
+        for (index, sync) in syncs.into_iter().enumerate() {
+            let since = &mut self.troubled[index];
+            let answered = since.is_some_and(|since| sync.answered.is_some_and(|at| at > since));
+            let trouble = overdue[index]
+                || runs && sync.failed > 0
+                || self.unproven.is_some()
+                || still[index];
+            if answered || !trouble {
+                *since = None;
+            }
+            if trouble {
+                // Nothing came since the last answer, if the next is overdue
+                // or was given up.
+                let silent = overdue[index] || sync.failure == Some(SyncFailure::NoAnswer);
+                let quiet = [sync.answered, self.woke].into_iter().flatten().max();
+                since.get_or_insert(quiet.filter(|_| silent).unwrap_or(now));
+            }
         }
-        let trouble = overdue || failing || self.unproven.is_some() || (still && awake.is_some());
-        let troubled = if trouble {
-            Some(*self.troubled.get_or_insert(now))
-        } else {
-            self.troubled = None;
-            None
-        };
-        look.reach = match troubled {
+        look.reach = match self.troubled.into_iter().flatten().min() {
             None => Reach::Well,
             // Off, or on again without an answer yet: a single connection cut
             // on the way is asked for again before that.
-            Some(_) if unreachable && (overdue || self.unproven.is_some()) => Reach::Lost,
+            Some(_) if unreachable && (overdue.contains(&true) || self.unproven.is_some()) => {
+                Reach::Lost
+            }
             Some(since) if now.saturating_duration_since(since) >= SHOWN_BUSY_AFTER => Reach::Busy,
             Some(_) => Reach::Troubled,
         };
@@ -476,13 +484,6 @@ fn own_address() -> Option<std::net::IpAddr> {
     None
 }
 
-/// Whether the network changed from the last address known to `now`: the
-/// first one found, and losing the network, are no change.
-fn changed_network(last: &mut Option<std::net::IpAddr>, now: Option<std::net::IpAddr>) -> bool {
-    let Some(now) = now else { return false };
-    last.replace(now).is_some_and(|last| last != now)
-}
-
 /// Told when an account's watch finds that this device was asleep, or that
 /// its network changed or is back, for what else the app then makes up for
 /// (the desktop app's look for an update). It keeps one such moment for a
@@ -502,7 +503,6 @@ pub(crate) async fn watch(active: Arc<super::Active>, host: Arc<dyn Host>, slot:
     let mut states = sync.state();
     let mut watch = Watch::default();
     let mut address = own_address();
-    let mut had_network = address.is_some();
     let mut started_again = Instant::now();
     let (mut looked, mut looked_ms) = (Instant::now(), now_ms());
     loop {
@@ -556,16 +556,17 @@ pub(crate) async fn watch(active: Arc<super::Active>, host: Arc<dyn Host>, slot:
             .elapsed()
             .max(Duration::from_millis(now_ms().saturating_sub(looked_ms)));
         let slept = late >= SLEPT;
-        let now_address = own_address();
-        let back = !had_network && now_address.is_some();
-        had_network = now_address.is_some();
-        let moved = changed_network(&mut address, now_address);
+        // Also when the network went, for the requests to fail at once
+        // rather than when their dead connections are found out, and when it
+        // came back as it was, for the syncs not to wait any longer.
+        let before = std::mem::replace(&mut address, own_address());
+        let moved = address != before;
         (looked, looked_ms) = (Instant::now(), now_ms());
         if slept || moved {
             tracing::info!(slept, moved, "leaving the connections to the homeserver");
             client.renew_sync();
         }
-        if slept || moved || back {
+        if slept || moved && address.is_some() {
             CAME_BACK.notify_one();
         }
     }
@@ -667,6 +668,79 @@ mod tests {
         assert_eq!(look.reach, Reach::Well);
         assert_eq!(look.notes.len(), 1);
         assert_eq!(look.notes[0].lasted, Some(8_000));
+    }
+
+    #[test]
+    fn no_answer_for_a_minute_is_told() {
+        let start = Instant::now();
+        let mut watch = Watch::default();
+        // A long poll and its margin.
+        let health = both(SyncHealth {
+            answered: Some(start),
+            ..waiting(start + SECOND * 40)
+        });
+        for (until, reach) in [(42, Reach::Well), (59, Reach::Troubled), (70, Reach::Busy)] {
+            let from = watch.looked.map_or(start, |at| at + SECOND);
+            let look = looks(&mut watch, &health, from, start + SECOND * until);
+            assert_eq!(look.reach, reach, "after {until} s");
+        }
+    }
+
+    #[test]
+    fn a_request_given_up_counts_from_the_last_answer() {
+        let start = Instant::now();
+        let mut watch = Watch::default();
+        let mut health = both(SyncHealth {
+            answered: Some(start),
+            ..waiting(start + SECOND * 40)
+        });
+        looks(&mut watch, &health, start, start + SECOND * 39);
+        // The sync gives its request up when the answer was due.
+        health.room_list.failed = 1;
+        health.room_list.failure = Some(SyncFailure::NoAnswer);
+        for (until, reach) in [(59, Reach::Troubled), (61, Reach::Busy)] {
+            let from = watch.looked.map_or(start, |at| at + SECOND);
+            let look = looks(&mut watch, &health, from, start + SECOND * until);
+            assert_eq!(look.reach, reach, "after {until} s");
+        }
+    }
+
+    #[test]
+    fn one_sync_answered_does_not_hide_that_the_other_is_not() {
+        let start = Instant::now();
+        let mut watch = Watch::default();
+        let refused = SyncHealth {
+            failed: 1,
+            failure: Some(SyncFailure::Status(503)),
+            ..waiting(start + SECOND)
+        };
+        for second in 0..70 {
+            let now = start + SECOND * second;
+            let answered = SyncHealth {
+                answered: Some(now),
+                ..waiting(now + SECOND * 30)
+            };
+            // The encryption sync is answered all along, the messages do not
+            // come.
+            let health = SyncServiceHealth {
+                room_list: refused,
+                encryption: answered,
+            };
+            let expected = if second < 60 {
+                Reach::Troubled
+            } else {
+                Reach::Busy
+            };
+            let look = watch.look(&State::Running, &health, false, now);
+            assert_eq!(look.reach, expected, "after {second} s");
+        }
+        let now = start + SECOND * 71;
+        let answered = both(SyncHealth {
+            answered: Some(now),
+            ..waiting(now + SECOND * 30)
+        });
+        let look = watch.look(&State::Running, &answered, false, now);
+        assert_eq!(look.reach, Reach::Well);
     }
 
     /// Looks at `health` every second from `from` to `to`.
@@ -795,18 +869,5 @@ mod tests {
         if let Some(address) = own_address() {
             assert_eq!(preferred(address), Some(true));
         }
-    }
-
-    #[test]
-    fn another_address_is_another_network() {
-        let address = |last: u8| Some(std::net::Ipv4Addr::new(198, 51, 100, last).into());
-        let mut last = None;
-        assert!(!changed_network(&mut last, None));
-        assert!(!changed_network(&mut last, address(1)));
-        assert!(!changed_network(&mut last, address(1)));
-        // Gone for a while, and back as it was.
-        assert!(!changed_network(&mut last, None));
-        assert!(!changed_network(&mut last, address(1)));
-        assert!(changed_network(&mut last, address(2)));
     }
 }

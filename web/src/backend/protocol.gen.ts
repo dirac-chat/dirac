@@ -3021,14 +3021,9 @@ export type Session = { userId: string, deviceId: string,
  */
 homeserver: string, sync: SyncState,
 /**
- * Set while `sync` is `error`.
- */
-syncError?: string,
-/**
- * Why the homeserver cannot be reached, while `sync` is `offline` or
- * `error` and the reason is one the user can act on: its certificate
- * was refused (`certificate`), or it would be reached in cleartext
- * (`insecure`).
+ * Why the homeserver cannot be reached, while `sync` is `offline` and
+ * the reason is one the user can act on: its certificate was refused
+ * (`certificate`), or it would be reached in cleartext (`insecure`).
  */
 unreachable?: BackendError,
 /**
@@ -3304,7 +3299,7 @@ export type SyncStallFailure = "noAnswer" | "connection" | "status" | "other";
  */
 export type SyncStallSync = "rooms" | "encryption" | "both";
 
-export type SyncState = "idle" | "running" | "error" | "offline";
+export type SyncState = "idle" | "running" | "offline";
 
 export type ThreadSummary = { count: number, latest: Embedded, };
 

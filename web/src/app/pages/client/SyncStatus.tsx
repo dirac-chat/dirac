@@ -3,7 +3,7 @@ import React, { useContext, useEffect, useRef, useState, useSyncExternalStore } 
 import { TopBanner } from '../../components/TopBanner';
 import { ReadFailuresContext } from '../../features/room/NoticeToasts';
 import { useAccount, useReplica, useStreamValue } from '../../../backend/hooks';
-import { DroppedSendKind, Session } from '../../../backend/protocol.gen';
+import { DroppedSendKind } from '../../../backend/protocol.gen';
 import { unreachableText } from './unreachable';
 import { useReturnsFromAway } from '../../hooks/useReturnsFromAway';
 import { useServerLost } from '../../state/serverConnection';
@@ -22,11 +22,8 @@ export const SHOW_AFTER_MS = 5_000;
 /** How long this page must reach its Dirac server again before the banner goes. */
 const HIDE_AFTER_MS = 2_000;
 
-const isDown = (session: Session | undefined): boolean =>
-  session?.sync === 'offline' || session?.sync === 'error';
-
 /**
- * Whether the banner shows: once the sync has been down for
+ * Whether the banner shows: once something has been `down` for
  * `SHOW_AFTER_MS`, or at once when the backend has waited already
  * (`waited`: the homeserver has not answered normally for a minute), until it
  * is up again, for `hideAfter` if that is given.
@@ -86,10 +83,10 @@ export function BridgeStatus() {
 export function SyncStatus() {
   const account = useAccount();
   const session = useStreamValue('session', {}, account);
-  const down = isDown(session);
-  const shown = useDownForAWhile(down, down && session?.refused === true);
-  const busy = !down && session?.refused === true;
-  const busyShown = useDownForAWhile(busy, busy);
+  const lost = session?.sync === 'offline';
+  const busy = !lost && session?.refused === true;
+  // One banner for both: it stays when the one turns into the other.
+  const shown = useDownForAWhile(lost || busy, busy);
   // What the account's stream last said is not current while the page
   // cannot reach the Dirac server that runs it.
   const serverLost = useDownForAWhile(useServerLost(), false, HIDE_AFTER_MS);
@@ -138,26 +135,20 @@ export function SyncStatus() {
     );
   }
 
-  // Connected, and nothing is held back in the app: only said.
-  if (busyShown && !down) {
+  if (shown && busy) {
+    // Connected, and nothing is held back in the app: only said.
     return (
       <TopBanner variant="Warning" data-testid="homeserver-busy">
         Your homeserver is not answering normally right now. Dirac keeps trying.
       </TopBanner>
     );
   }
-  if (!shown || !down) return silent.length > 0 ? notLoaded : null;
-  const said = session;
-  const sync = said?.sync;
-
-  if (said?.unreachable) {
-    return <TopBanner variant="Critical">{unreachableText(said.unreachable.message)}</TopBanner>;
-  }
-  if (sync === 'offline') {
-    return <TopBanner variant="Warning">Connection Lost! Reconnecting...</TopBanner>;
-  }
-  if (sync === 'error') {
-    return <TopBanner variant="Critical">Connection Lost!</TopBanner>;
+  if (shown && lost) {
+    return session.unreachable ? (
+      <TopBanner variant="Critical">{unreachableText(session.unreachable.message)}</TopBanner>
+    ) : (
+      <TopBanner variant="Warning">Connection Lost! Reconnecting...</TopBanner>
+    );
   }
   return silent.length > 0 ? notLoaded : null;
 }

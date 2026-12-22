@@ -124,10 +124,10 @@ fn unanswered(error: &matrix_sdk::reqwest::Error) -> String {
     // The browser does not say.
     #[cfg(target_family = "wasm")]
     let cannot_reach = false;
-    if error.is_timeout() {
-        NO_ANSWER_IN_TIME
-    } else if cannot_reach {
+    if cannot_reach {
         CANNOT_REACH
+    } else if error.is_timeout() {
+        NO_ANSWER_IN_TIME
     } else {
         CONNECTION_LOST
     }
@@ -405,14 +405,6 @@ fn sync_sdk_error(error: &matrix_sdk_ui::sync_service::Error) -> Option<&matrix_
     }
 }
 
-/// What the session says of a sync that stopped on `error` ([`sdk_message`]).
-pub(crate) fn sync_message(error: &matrix_sdk_ui::sync_service::Error) -> String {
-    match sync_sdk_error(error) {
-        Some(error) => sdk_message(error),
-        None => error.to_string(),
-    }
-}
-
 impl IntoBackendError for matrix_sdk_ui::sync_service::Error {
     fn into_backend_error(self) -> BackendError {
         match sync_sdk_error(&self) {
@@ -622,7 +614,6 @@ mod tests {
         let sync = sync_service::Error::RoomList(room_list_service::Error::SlidingSync(
             matrix_sdk::Error::Http(Box::new(HttpError::Reqwest(a_dropped_connection().await))),
         ));
-        assert_eq!(sync_message(&sync), CONNECTION_LOST);
         let said = sync.into_backend_error();
         assert_eq!(said.code, ErrorCode::Network);
         assert_eq!(said.message, CONNECTION_LOST);

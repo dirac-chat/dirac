@@ -1,6 +1,6 @@
 //! Messages keep coming while requests hang, are cut short or are refused
-//! on the way to the homeserver, and the session never shows itself
-//! connected while none can come.
+//! on the way to the homeserver, and the session says so when none can come:
+//! disconnected only while the homeserver cannot be reached.
 
 use std::{
     collections::HashMap,
@@ -25,10 +25,14 @@ pub(super) const STALL_ACCOUNTS: std::ops::Range<usize> = 51..53;
 /// The tests share them: one at a time.
 pub(super) static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-/// How long the page waits before it shows the banner, and before it takes
-/// it away (SyncStatus.tsx).
+/// How long the page waits before it shows a lost connection. It shows at
+/// once that the homeserver is `BUSY`, and takes either away at once
+/// (SyncStatus.tsx).
 const SHOW_AFTER: Duration = Duration::from_secs(5);
-const HIDE_AFTER: Duration = Duration::from_secs(2);
+
+/// What the report calls a session that is connected to a homeserver that
+/// does not answer normally.
+const BUSY: &str = "busy";
 
 /// Which of the sync's two connections a request belongs to.
 fn connection<'a>(request: &'a Seen<'_>) -> Option<&'a str> {
@@ -41,7 +45,7 @@ fn connection<'a>(request: &'a Seen<'_>) -> Option<&'a str> {
 struct Report {
     /// When each message was sent, and how long after it was shown.
     delays: Vec<(Duration, Option<Duration>)>,
-    /// When the session's sync state changed, and to what.
+    /// When the session's sync state changed, and to what (`BUSY` as well).
     states: Vec<(Duration, String)>,
     ended: Duration,
     /// What the reader's device noted.
@@ -61,21 +65,19 @@ impl Report {
     fn banner(&self) -> Vec<(Duration, Duration)> {
         let mut shown = Vec::new();
         let mut since: Option<Duration> = None;
-        let mut edges: Vec<(Duration, bool)> = self
+        let mut edges: Vec<(Duration, &str)> = self
             .states
             .iter()
-            .map(|(at, state)| (*at, state == "offline" || state == "error"))
+            .map(|(at, state)| (*at, state.as_str()))
             .collect();
-        edges.dedup_by_key(|(_, down)| *down);
-        for (index, (at, down)) in edges.iter().enumerate() {
-            let until = edges.get(index + 1).map_or(self.ended, |(next, _)| *next);
-            match (down, since) {
-                (true, None) if until - *at > SHOW_AFTER => since = Some(*at + SHOW_AFTER),
-                (false, Some(from)) if until - *at > HIDE_AFTER => {
-                    shown.push((from, *at + HIDE_AFTER));
-                    since = None;
-                }
-                _ => {}
+        edges.push((self.ended, "ended"));
+        for pair in edges.windows(2) {
+            let ((at, state), (until, _)) = (pair[0], pair[1]);
+            match state {
+                BUSY => _ = since.get_or_insert(at),
+                "offline" if until - at > SHOW_AFTER => _ = since.get_or_insert(at + SHOW_AFTER),
+                "offline" => {}
+                _ => shown.extend(since.take().map(|from| (from, at))),
             }
         }
         if let Some(from) = since {
@@ -340,10 +342,12 @@ async fn run(
                 .await;
         }
         ui.pump(Duration::from_millis(50)).await;
-        let state = ui.replica(session).value["sync"]
-            .as_str()
-            .unwrap_or_default()
-            .to_owned();
+        let value = &ui.replica(session).value;
+        let state = match value["sync"].as_str() {
+            Some("running") if value["refused"] == true => BUSY,
+            state => state.unwrap_or_default(),
+        }
+        .to_owned();
         if states.last().is_none_or(|(_, last)| *last != state) {
             states.push((start_at.elapsed(), state));
         }
@@ -616,11 +620,12 @@ async fn lost_answer(name: &str, in_use_at: Option<Duration>, most: Duration) {
     assert!(report.worst() < most, "late by {:?}", report.worst());
 }
 
-/// No sync is answered for a while, and everything else is: the session
-/// shows itself disconnected once an answer is overdue, until one comes, and
-/// the messages come soon after the sync is answered again.
+/// No sync is answered for a while, and everything else is: the homeserver
+/// can be reached, so the session never shows itself disconnected. It says
+/// that the homeserver does not answer normally once no sync was answered
+/// for a minute, until one is, and the messages come soon after that.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_sync_that_gets_no_answer_is_shown_disconnected() {
+async fn a_sync_that_gets_no_answer_is_told_and_is_no_lost_connection() {
     const ENDS: Duration = Duration::from_secs(100);
     let Some(report) = run(Run::plain("silence", SECOND * 110), move |at, request| {
         if at < ENDS && connection(request).is_some() {
@@ -636,8 +641,19 @@ async fn a_sync_that_gets_no_answer_is_shown_disconnected() {
     let [(from, to)] = banner[..] else {
         panic!("one banner: {banner:?}, states {:?}", report.states);
     };
-    // The poll, its margin, and the moments the page waits.
-    assert!(from < SECOND * 55, "shown only after {from:?}");
+    assert!(
+        report
+            .states
+            .iter()
+            .all(|(_, state)| state == "running" || state == BUSY),
+        "{:?}",
+        report.states
+    );
+    // From the last answer, which may be a little older than the silence.
+    assert!(
+        from > SECOND * 50 && from < SECOND * 66,
+        "shown after {from:?}"
+    );
     assert!(to > ENDS, "taken away at {to:?}, while nothing came");
     let late = report
         .delays
@@ -646,9 +662,14 @@ async fn a_sync_that_gets_no_answer_is_shown_disconnected() {
         .filter(|shown| *shown > ENDS)
         .min()
         .expect("messages sent during the silence");
-    // The longest wait for an answer once the homeserver is known to be
-    // fast, and the pauses between the tries.
-    assert!(late < ENDS + SECOND * 40, "back only at {late:?}");
+    // The request under way as the silence ends is given up after 30 s, and
+    // the next goes out 45 s later: the homeserver may still be at work on
+    // the one given up.
+    assert!(late < ENDS + SECOND * 75, "back only at {late:?}");
+    assert!(
+        to < late + SECOND * 2,
+        "still shown at {to:?}, messages at {late:?}"
+    );
     assert!(
         report
             .stalls
