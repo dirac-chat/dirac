@@ -48,8 +48,9 @@ const WORD: Duration = Duration::from_secs(75);
 
 /// How old the newest sign of the user in the room may be, of those the
 /// account's other devices have from this one, before a new one is written.
-/// With the window's half minute well within the ten that they count one.
-const SIGN_AFTER: Duration = Duration::from_secs(5 * 60);
+/// With the window's half minute, and a write made again, within the ten that
+/// they count one: each wakes every device of the account.
+const SIGN_AFTER: Duration = Duration::from_secs(8 * 60);
 
 /// How long a message has to be read in the window before the others are
 /// told of it apart: its receipt says it then.
@@ -338,6 +339,8 @@ impl Elsewhere {
     /// again and again by a device that does not sync, the last time at the
     /// deadline, whose answer counts. A word written just before the
     /// deadline is found however little of the wait was left when it began.
+    /// Never longer than one round past it, whatever the homeserver's rate
+    /// limit holds back.
     pub(in crate::account) async fn in_front_elsewhere_by(
         &self,
         client: &Client,
@@ -353,16 +356,18 @@ impl Elsewhere {
             let asked = Instant::now();
             // An answer to the ask at the deadline is waited for one round
             // more at most.
-            let patience = (deadline + AGAIN)
-                .saturating_duration_since(asked)
-                .min(WRITE_PATIENCE);
+            let patience = (deadline + AGAIN).saturating_duration_since(asked);
+            if patience.is_zero() {
+                return false;
+            }
             let request =
                 get_global_account_data::v3::Request::new(user_id.to_owned(), TYPE.into());
-            let answer = client
+            let request = client
                 .send(request)
-                .with_request_config(RequestConfig::new().timeout(patience).disable_retry())
-                .await;
-            if let Ok(answer) = answer
+                .with_request_config(RequestConfig::new().timeout(patience).disable_retry());
+            // The request's own time begins only once a rate limit lets it go.
+            let answer = matrix_sdk::timeout::timeout(request.into_future(), patience).await;
+            if let Ok(Ok(answer)) = answer
                 && self
                     .said_of(
                         &Content::of(&answer.account_data),
