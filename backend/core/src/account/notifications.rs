@@ -1597,7 +1597,7 @@ impl Active {
                 };
                 if !senders.contains_key(&sender) {
                     let member = match OwnedUserId::try_from(sender.as_str()) {
-                        Ok(user) => self.member_now(&room, &user).await,
+                        Ok(user) => self.member_now(room, &user).await,
                         Err(_) => None,
                     };
                     let shown = member.map(|member| (member.display_name, member.avatar_url));
