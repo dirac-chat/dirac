@@ -781,7 +781,9 @@ async fn a_long_direct_chat_read_by_other_clients_is_read_here() {
 
 /// What the user reads goes from the screen as they read it, with the
 /// homeserver still to answer, also where another client read further than
-/// this device holds; and comes back where the homeserver refuses the read.
+/// this device holds. Where the homeserver refuses the read, Mark as Read is
+/// taken back; the messages seen stay read, and only the unread mark, which
+/// the homeserver still has, comes back.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_read_clears_the_count_before_the_homeserver_answers() {
     /// How long the homeserver takes over a read.
@@ -1001,6 +1003,31 @@ async fn a_read_clears_the_count_before_the_homeserver_answers() {
                     "[{what}, refused: {refused}] clear {:?} after the read",
                     asked.elapsed()
                 );
+                if refused && read == "at its end" {
+                    ui.wait(rooms, "the refused mark to come back", |r| {
+                        (r.keyed.get(&room_id)?["unread"]["markedUnread"] == true).then_some(())
+                    })
+                    .await;
+                    let answered = Instant::now();
+                    while answered.elapsed() < Duration::from_secs(2) {
+                        assert_eq!(shown(&ui)["messages"], 0, "{what}: unread again");
+                        super::pump_for(&mut ui, Duration::from_millis(50)).await;
+                    }
+                    // Another one, for the read that is not refused.
+                    newest = say(&room_id, "hello again", format!("{index}-again")).await;
+                    ui.wait(timeline, "the message after the refusal", |r| {
+                        r.list
+                            .iter()
+                            .any(|item| item["eventId"] == newest)
+                            .then_some(())
+                    })
+                    .await;
+                    ui.wait(rooms, "only the new message to be unread", |r| {
+                        (r.keyed.get(&room_id)?["unread"]["messages"] == 1).then_some(())
+                    })
+                    .await;
+                    continue;
+                }
                 if refused {
                     ui.wait(rooms, "the refused read taken back", |r| {
                         let now = &r.keyed.get(&room_id)?["unread"];
