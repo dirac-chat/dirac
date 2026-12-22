@@ -149,7 +149,13 @@ try {
         frames.push({
           card: !!previews && !!previews.textContent?.includes('Harbor schedule'),
           picture: !!previews?.querySelector('img'),
-          height: scroll.scrollHeight,
+          // From the top of the link's message to the end: older messages may
+          // still come in above it.
+          height: Math.round(
+            scroll.scrollHeight -
+              scroll.scrollTop -
+              (row.getBoundingClientRect().top - scroll.getBoundingClientRect().top)
+          ),
           fromBottom: Math.round(scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight),
         });
       }
