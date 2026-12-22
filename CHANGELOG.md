@@ -4,6 +4,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+- This release closes security gaps in how Dirac verifies devices and people, in how it keeps a new encrypted chat encrypted, and in who can read earlier messages after a verification request, most of them found in the Matrix library Dirac is built on. They needed a dishonest homeserver or a dishonest contact. Please update on all your devices.
 - Copying several messages at once now gives a clean chat log: the sender and time above their messages and one line for each line of text, without the reaction buttons, reactions, and empty lines that came along before.
 - Pinning messages from two places at once, or in two accounts that share a room, no longer undoes one of the pins. A pin is also tried again when a server in front of your homeserver answers with an error page of its own.
 - "Mark as Read" never marks as read what arrived after you chose it, however long your homeserver takes.
