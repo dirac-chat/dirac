@@ -13,6 +13,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - A changed display name or picture shows at once on messages, replies, search results, notifications, Mutual Rooms and in calls, on every homeserver. Before, some places kept the old one until the member list was fetched again.
 - Someone who is removed from a room, banned or leaves it is out of its call at once and gets no further keys of the call. Where Dirac cannot be sure who is still in the room, it asks your homeserver before it hands out a key.
 - Recent Mentions, Jump to Date and Mark as Read no longer wait behind history that Dirac reads in the background, such as for the search index or a notification.
+- After a long time offline, Dirac finds the messages deleted meanwhile even in a very busy room, and goes on from where it was when your homeserver does not answer.
 - Dirac asks your homeserver for a room's whole member list less often: where it only lacks one person, it asks for that one. A search index that has to read a room again reads it once, not once for each missing part.
 
 ## [v2.0.0-alpha.15] - 2026-12-21
