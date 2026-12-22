@@ -346,8 +346,14 @@ try {
     await open(own);
     await painted(`${own.name} unread`);
     await readUpTo(own, own.unread, 'the open room is read');
+    // A read asked for again before a sync brought it back is not written
+    // again (`Active::just_written`): each message read up to counts once.
     const reads = async () =>
-      (await controls('reads')).filter(({ roomId }) => roomId === own.roomId).length;
+      new Set(
+        (await controls('reads'))
+          .filter(({ roomId }) => roomId === own.roomId)
+          .map(({ upTo }) => upTo)
+      ).size;
     const before = await reads();
     const say = async (text) => {
       await page.locator('[data-editable-name="RoomInput"]').click();
