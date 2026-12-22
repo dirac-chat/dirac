@@ -10,6 +10,7 @@ import {
 import { clearAvatarMediaStore } from './avatar-media-store';
 import { clearMediaCache } from './media-cache';
 import { clearPackMediaStore } from './pack-media-store';
+import { forgetPackMediaReads } from './pack-media-sweep';
 import { clearSanitizedHtmlCache } from './sanitizedHtmlCache';
 import { purgeJournal, purgeSignIn } from '../state/outbox/journal';
 import { forgetMentionScans } from '../hooks/useRoomMentions';
@@ -80,6 +81,7 @@ const clearSharedMedia = async (): Promise<boolean> => {
     () => false
   );
   broadcastAvatarCacheClear();
+  forgetPackMediaReads();
   const packs = await clearPackMediaStore().then(
     () => true,
     () => false

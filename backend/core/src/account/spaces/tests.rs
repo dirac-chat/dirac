@@ -585,3 +585,46 @@ async fn a_room_looked_up_late_is_read_up_to_what_was_there() {
     account.shutdown().await;
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// The page asks for the read of the same message again while no sync has
+/// brought the first one back yet: it is written once. Asked for much later,
+/// with the marker still elsewhere (another device moved it), it is written
+/// again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_read_just_written_is_not_written_again() {
+    const ROOM: &str = "!hall:example.org";
+    let (account, active, dir, log) = signed_in(move |received: &Received| {
+        if brings_rooms(received) {
+            return rooms(json!({ ROOM: room(vec![message("$one"), message("$two")]) }));
+        }
+        let read = received.path.ends_with("/read_markers") || received.path.contains("/receipt/");
+        read.then(|| (200, json!({})))
+    })
+    .await;
+    brought(&active, &[ROOM]).await;
+    let read = |up_to: &str| MarkReadParams {
+        room_id: ROOM.to_owned(),
+        focus: Focus::Live,
+        show_hidden: false,
+        private: false,
+        up_to: Some(up_to.to_owned()),
+    };
+    let written = || {
+        let log = log.lock().unwrap();
+        let read = |line: &&String| line.contains("/read_markers") || line.contains("/receipt/");
+        log.iter().filter(read).count()
+    };
+    active.mark_read(read("$one")).await.unwrap();
+    let once = written();
+    assert!(once > 0);
+    active.mark_read(read("$one")).await.unwrap();
+    assert_eq!(written(), once, "the same read again");
+    active.mark_read(read("$two")).await.unwrap();
+    let twice = written();
+    assert!(twice > once, "a newer message");
+    active.timelines.forget_when_read_was_written();
+    active.mark_read(read("$two")).await.unwrap();
+    assert!(written() > twice, "much later");
+    account.shutdown().await;
+    let _ = std::fs::remove_dir_all(dir);
+}

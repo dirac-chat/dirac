@@ -113,6 +113,9 @@ const PRESSURE_IDLE_MS: u64 = 30_000;
 const RECONNECT_MS: u64 = 10 * 60_000;
 /// How many sent events' JSON is remembered for their local echoes.
 const REMEMBERED: usize = 64;
+/// How long a read just written is not written again though no sync has
+/// brought it back.
+const READ_COMES_BACK: std::time::Duration = std::time::Duration::from_secs(30);
 /// How long an edit waits for the homeserver, and for the message it edits
 /// to be sent.
 const EDIT_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
@@ -236,6 +239,9 @@ pub(crate) struct Timelines {
     pub(super) replies: super::replies::Replies,
     /// Reads of each room, one at a time: see [`Active::read_turn`].
     reads: Mutex<HashMap<OwnedRoomId, Arc<tokio::sync::Mutex<Option<OwnedEventId>>>>>,
+    /// The read of what the user has seen that was last written in each room,
+    /// and when: see [`Active::just_written`].
+    seen_written: Mutex<HashMap<OwnedRoomId, (OwnedEventId, Instant)>>,
     /// The rooms whose gaps `fill_gap` changed, for their streams to mark them
     /// again.
     pub(super) gaps_changed: GapsChanged,
@@ -370,6 +376,12 @@ fn attachment_msgtype(mime_type: &mime::Mime) -> &'static str {
 }
 
 impl Timelines {
+    /// As if the last read of every room was written long ago.
+    #[cfg(test)]
+    pub(super) fn forget_when_read_was_written(&self) {
+        self.seen_written.lock().unwrap().clear();
+    }
+
     /// Whether a poll's end counts. Its creator's always do; anyone else's
     /// if they may remove others' messages (MSC3381), decided once, by the
     /// power levels when this account first shows the end, and kept while
@@ -3678,6 +3690,16 @@ impl Active {
         slot.lock_owned().await
     }
 
+    /// Whether this very read was written an instant ago. The page asks for
+    /// it again for as long as no sync has brought it back, which can take a
+    /// moment. Not for longer: another device can have moved the marker.
+    fn just_written(&self, room_id: &RoomId, target: &EventId) -> bool {
+        let written = self.timelines.seen_written.lock().unwrap();
+        written
+            .get(room_id)
+            .is_some_and(|(last, at)| last == target && at.elapsed() < READ_COMES_BACK)
+    }
+
     /// Whether writing `target` would move the marker this run wrote back.
     pub(super) async fn read_goes_back(
         &self,
@@ -4002,13 +4024,21 @@ impl Active {
                 let mut turn = self.read_turn(timeline.room().room_id()).await;
                 // Nothing to write where a read that covered more was written
                 // meanwhile.
-                if !self.read_goes_back(timeline.room(), &turn, &target).await {
+                if !self.just_written(timeline.room().room_id(), &target)
+                    && !self.read_goes_back(timeline.room(), &turn, &target).await
+                {
                     self.reading_here(timeline.room().room_id(), &target).await;
                     match self
                         .write_seen_read(timeline.room(), &target, &mut ahead, params.private)
                         .await
                     {
-                        Ok(()) => *turn = Some(target),
+                        Ok(()) => {
+                            self.timelines.seen_written.lock().unwrap().insert(
+                                timeline.room().room_id().to_owned(),
+                                (target.clone(), Instant::now()),
+                            );
+                            *turn = Some(target);
+                        }
                         Err(error) if refused_for_good(&error) => refused = Some(error),
                         Err(error) => return Err(error),
                     }

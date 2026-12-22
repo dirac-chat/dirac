@@ -7,6 +7,10 @@
 //! SDK's `Room::typing_notice`, which announces 4 seconds at a time and drops
 //! a stop once its notice is older than that.
 //!
+//! The first notice waits until the user has typed for [`TYPED_FOR`]: a word
+//! written and sent sooner is there itself about when the notice would be,
+//! and costs no notice, nor the stop after it.
+//!
 //! The user stops typing when the web client says so (a message sent, the
 //! composer emptied) or when no renewal came for 5 seconds. A room's notices
 //! go out one at a time, in the order they were asked for, and a stop is
@@ -39,6 +43,9 @@ use dirac_protocol::BackendError;
 
 use super::Tasks;
 use crate::error::{Context, Result};
+
+/// How long the user types before the room is told.
+const TYPED_FOR: Duration = Duration::from_millis(1500);
 
 /// How long after the last start the user is said to have stopped typing.
 /// v1.9.3 waited as long.
@@ -102,6 +109,7 @@ impl OwnTyping {
         });
         // One that waited out a pause the homeserver asked for says nothing
         // of now: a renewal does, if the user still types.
+        notices.typed().await;
         let from = Instant::now();
         let url = typing_url(room);
         room.client().http_client().admitted("PUT", &url).await;
@@ -215,6 +223,8 @@ struct Notices {
     last_start: AtomicU64,
     /// The number of the stop being tried, if any.
     ending: Mutex<Option<u64>>,
+    /// Since when the user types: the first start since they last stopped.
+    since: Mutex<Option<Instant>>,
     /// Held while a notice goes out.
     shown: tokio::sync::Mutex<Shown>,
 }
@@ -236,7 +246,18 @@ impl Notices {
         if typing {
             self.last_start.fetch_max(asked, Ordering::SeqCst);
         }
+        let mut since = self.since.lock().unwrap();
+        *since = typing.then(|| since.unwrap_or_else(Instant::now));
         asked
+    }
+
+    /// Waits until the user has typed for [`TYPED_FOR`], from the first start
+    /// on, or stopped.
+    async fn typed(&self) {
+        let since = *self.since.lock().unwrap();
+        if let Some(since) = since {
+            sleep(TYPED_FOR.saturating_sub(since.elapsed())).await;
+        }
     }
 
     fn latest(&self) -> u64 {
@@ -299,7 +320,11 @@ impl Notices {
         S: Future<Output = Result<()>>,
     {
         let mut shown = self.shown.lock().await;
-        if !shown.typing || self.last_start.load(Ordering::SeqCst) > since {
+        if self.last_start.load(Ordering::SeqCst) > since {
+            return Ok(());
+        }
+        *self.since.lock().unwrap() = None;
+        if !shown.typing {
             return Ok(());
         }
         shown.started = None;
@@ -342,6 +367,48 @@ mod tests {
             record.lock().unwrap().push(typing);
             std::future::ready(Ok(()))
         })
+    }
+
+    /// Words typed and sent within a moment cost no notice at all; one that
+    /// takes longer is told once, though renewals come meanwhile, and ended
+    /// once.
+    #[tokio::test]
+    async fn a_short_message_costs_no_notice() {
+        let notices = Arc::new(Notices::default());
+        let (sent, send) = sent();
+        let send = Arc::new(send);
+        let types = |notices: &Arc<Notices>| {
+            let (notices, send) = (notices.clone(), send.clone());
+            let asked = notices.ask(true);
+            tokio::spawn(async move {
+                notices.typed().await;
+                notices.start(asked, &*send).await.unwrap();
+            })
+        };
+        let mut starts = Vec::new();
+        for _ in 0..5 {
+            starts.push(types(&notices));
+            sleep(Duration::from_millis(50)).await;
+            let stop = notices.ask(false);
+            notices.stop(stop, &*send).await.unwrap();
+        }
+        for start in starts {
+            start.await.unwrap();
+        }
+        assert!(sent.lock().unwrap().is_empty(), "{sent:?}");
+
+        // Renewals sooner than that put nothing off.
+        let from = Instant::now();
+        let first = types(&notices);
+        sleep(TYPED_FOR / 2).await;
+        let renewal = types(&notices);
+        first.await.unwrap();
+        renewal.await.unwrap();
+        assert_eq!(*sent.lock().unwrap(), [true]);
+        assert!(from.elapsed() < TYPED_FOR + TYPED_FOR / 4);
+        let stop = notices.ask(false);
+        notices.stop(stop, &*send).await.unwrap();
+        assert_eq!(*sent.lock().unwrap(), [true, false]);
     }
 
     #[tokio::test]

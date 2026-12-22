@@ -15,8 +15,9 @@
 //!
 //! The first snapshot is partial: what this device holds, in the event
 //! cache's memory and its store, and what an earlier stream of the room
-//! learned in this run (`KeptThreads`). The UI adds it to what it shows and
-//! removes nothing. Changes follow. Once the stream has every thread of the
+//! learned in this run (`KeptThreads`), which also says whether the list has
+//! to be asked for again at all. The UI adds it to what it shows and removes
+//! nothing. Changes follow. Once the stream has every thread of the
 //! homeserver's list and nothing more is asked, a complete snapshot comes,
 //! which the UI takes as the list. What could not be asked for is asked
 //! again by itself, the list too (`Again`).
@@ -40,8 +41,8 @@ use matrix_sdk::{
     event_cache::{RoomEventCache, RoomEventCacheUpdate},
     room::{IncludeRelations, ListThreadsOptions, RelationsOptions},
     ruma::{
-        EventId, OwnedEventId, OwnedRoomId, OwnedTransactionId, RoomId, UInt, api::Direction,
-        events::relation::RelationType, time::Instant,
+        EventId, OwnedEventId, OwnedRoomId, OwnedTransactionId, OwnedUserId, RoomId, UInt,
+        api::Direction, events::relation::RelationType, time::Instant,
     },
     send_queue::{LocalEcho, LocalEchoContent, RoomSendQueueUpdate},
     sleep::sleep,
@@ -89,20 +90,61 @@ const KEPT_ROOMS: usize = 16;
 /// What the last streams of a few rooms knew of their threads, for the next
 /// stream of the same room in this run: it starts from there, and a thread
 /// it showed before does not wait for the homeserver's list to show again.
+/// The list is asked for again only where it may tell something new
+/// ([`Listed`]).
 #[derive(Default)]
-pub(crate) struct KeptThreads(Mutex<VecDeque<(OwnedRoomId, BTreeMap<OwnedEventId, Known>)>>);
+pub(crate) struct KeptThreads(Mutex<VecDeque<(OwnedRoomId, Kept)>>);
+
+#[derive(Default)]
+struct Kept {
+    threads: BTreeMap<OwnedEventId, Known>,
+    /// Where the stream was in the homeserver's list; none if it was still
+    /// waiting for a page of it.
+    listed: Option<(Listing, Listed)>,
+    /// The newest event of the room when the stream last looked: a stream
+    /// that finds what came after it on this device missed nothing.
+    newest: Option<OwnedEventId>,
+}
+
+impl Kept {
+    /// The events these threads show, or may show.
+    fn events(&self) -> HashSet<OwnedEventId> {
+        let of = |(root, known): (&OwnedEventId, &Known)| {
+            let copies = [&known.root, &known.latest, &known.seen];
+            let copies = copies.into_iter().flatten();
+            let mut ids: Vec<_> = copies.filter_map(|e| e.event_id()).collect();
+            ids.push(root);
+            let mut ids: Vec<_> = ids.into_iter().map(ToOwned::to_owned).collect();
+            ids.extend(known.edits_fetched.iter().filter_map(event_id_of));
+            ids
+        };
+        self.threads.iter().flat_map(of).collect()
+    }
+}
+
+/// What the homeserver's list of a room's threads was read under. While it
+/// is the same, the syncs told whatever happened in the room's threads since:
+/// a stream that runs does not ask again either.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Listed {
+    /// The last gap a sync left in the room.
+    gap: Option<String>,
+    /// The users the account ignores: a homeserver can leave out what they
+    /// wrote.
+    ignored: Vec<OwnedUserId>,
+}
 
 impl KeptThreads {
     /// What was kept of a room's threads, ready for a new stream: what was
     /// being asked when the last stream ended was dropped with it, so it is
     /// asked again.
-    fn take(&self, room_id: &OwnedRoomId) -> BTreeMap<OwnedEventId, Known> {
+    fn take(&self, room_id: &OwnedRoomId) -> Kept {
         let mut kept = self.0.lock().unwrap();
         let Some(at) = kept.iter().position(|(id, _)| id == room_id) else {
-            return BTreeMap::new();
+            return Kept::default();
         };
-        let (_, mut threads) = kept.remove(at).expect("found");
-        for known in threads.values_mut() {
+        let (_, mut room) = kept.remove(at).expect("found");
+        for known in room.threads.values_mut() {
             known.asking = false;
             known.failed = false;
             if known.root.is_none() {
@@ -110,13 +152,13 @@ impl KeptThreads {
             }
             known.edits_asked.clear();
         }
-        threads
+        room
     }
 
-    fn keep(&self, room_id: OwnedRoomId, threads: BTreeMap<OwnedEventId, Known>) {
+    fn keep(&self, room_id: OwnedRoomId, room: Kept) {
         let mut kept = self.0.lock().unwrap();
         kept.retain(|(id, _)| *id != room_id);
-        kept.push_back((room_id, threads));
+        kept.push_back((room_id, room));
         while kept.len() > KEPT_ROOMS {
             kept.pop_front();
         }
@@ -158,12 +200,21 @@ struct Keeping<'a> {
     kept: &'a KeptThreads,
     room_id: OwnedRoomId,
     threads: BTreeMap<OwnedEventId, Known>,
+    listing: Listing,
+    listed: Listed,
+    newest: Option<OwnedEventId>,
 }
 
 impl Drop for Keeping<'_> {
     fn drop(&mut self) {
-        self.kept
-            .keep(self.room_id.clone(), std::mem::take(&mut self.threads));
+        let listing = std::mem::take(&mut self.listing);
+        let listed = std::mem::take(&mut self.listed);
+        let room = Kept {
+            threads: std::mem::take(&mut self.threads),
+            listed: listing.rests().then_some((listing, listed)),
+            newest: self.newest.take(),
+        };
+        self.kept.keep(self.room_id.clone(), room);
     }
 }
 
@@ -848,12 +899,17 @@ async fn refresh(
 /// and roots the homeserver sent with a summary), each with replies found
 /// for it: those in memory, and with `stored_chunks`, as many chunks of its
 /// store before them, up to a gap.
+///
+/// Also tells whether `after` was among them: then all that came since is.
 async fn held_threads(
     cache: &RoomEventCache,
     stored_chunks: usize,
-) -> Vec<(OwnedEventId, Option<TimelineEvent>)> {
+    after: Option<&EventId>,
+) -> (Vec<(OwnedEventId, Option<TimelineEvent>)>, bool) {
     let mut found = Vec::new();
+    let mut reached = false;
     let collect = |event: &TimelineEvent| {
+        reached |= after.is_some() && event.event_id() == after;
         found.extend(replies_in(event));
         None::<()>
     };
@@ -864,7 +920,13 @@ async fn held_threads(
             .rfind_map_event_in_cache_by(stored_chunks, collect)
             .await
     };
-    found
+    (found, reached)
+}
+
+/// The newest event of the room that this device holds.
+async fn newest_held(cache: &RoomEventCache) -> Option<OwnedEventId> {
+    let id = |event: &TimelineEvent| event.event_id().map(ToOwned::to_owned);
+    cache.rfind_map_event_in_memory_by(id).await.ok().flatten()
 }
 
 /// The thread an event adds a reply to, if it is a reply, or a root the
@@ -1005,15 +1067,54 @@ impl Active {
 
         // Where an earlier stream of the room left off, kept again when
         // this one ends.
+        let mut ignore_changes = self.client.subscribe_to_ignore_user_list_changes();
+        // The last gap a sync left in the room when the list was asked for.
+        let last_gap = async || match self.client.event_cache() {
+            Some(event_cache) => event_cache.last_gap(room.room_id()).await.ok().flatten(),
+            None => None,
+        };
+        let now = Listed {
+            gap: last_gap().await,
+            ignored: ignore_changes.next_now(),
+        };
         let room_id = room.room_id().to_owned();
+        let kept = self.kept_threads.take(&room_id);
+        let newest = newest_held(&cache).await;
+        let (held, missed_nothing) =
+            held_threads(&cache, STORED_CHUNKS, kept.newest.as_deref()).await;
+        // Replies known to be removed, also where the copy at hand is older:
+        // those kept, of what was removed while no stream looked.
+        let mut gone: HashSet<OwnedEventId> = HashSet::new();
+        for id in kept.events() {
+            if cache.knows_deleted(&id).await.unwrap_or(true) {
+                gone.insert(id);
+            }
+        }
+        // The first page of the list, unless the stream before read it and
+        // nothing says that there is more to learn from it.
+        let (listing, first_page) = match kept.listed {
+            Some((listing, listed)) if listed == now && missed_nothing => (listing, None),
+            _ => {
+                let mut listing = Listing::new(!kept.threads.is_empty());
+                let first = listing.start();
+                (listing, Some(first))
+            }
+        };
         let mut keeping = Keeping {
             kept: &self.kept_threads,
-            threads: self.kept_threads.take(&room_id),
+            threads: kept.threads,
             room_id,
+            listing,
+            listed: now,
+            newest,
         };
-        let threads = &mut keeping.threads;
-        // Replies known to be removed, also where the copy at hand is older.
-        let mut gone: HashSet<OwnedEventId> = HashSet::new();
+        let Keeping {
+            threads,
+            listing,
+            listed,
+            newest,
+            ..
+        } = &mut keeping;
         // Deletions waiting in the send queue: what they delete reads as
         // removed until they are canceled.
         let (mut queued, mut queue_updates) = match room.send_queue().subscribe().await {
@@ -1028,25 +1129,15 @@ impl Active {
             hidden.extend(queued.values().cloned());
             hidden
         };
-        let mut ignore_changes = self.client.subscribe_to_ignore_user_list_changes();
         let mut queued_changed = self.timelines.queued_changed.subscribe();
         // What is asked of the homeserver, beside the stream: each in a task
         // of its own, since the stream waits for the event cache meanwhile.
         let mut asked = FuturesUnordered::new();
-        let mut listing = Listing::new(!threads.is_empty());
-        let mut jobs = vec![Job::List(listing.start())];
+        let mut jobs: Vec<Job> = first_page.into_iter().map(Job::List).collect();
         let mut more = self.thread_listings.listen(room.room_id().to_owned());
-        // The last gap a sync left in the room when the list was asked for.
-        let last_gap = async || match self.client.event_cache() {
-            Some(event_cache) => event_cache.last_gap(room.room_id()).await.ok().flatten(),
-            None => None,
-        };
-        let mut gap = last_gap().await;
         // What failed, to be asked again.
         let mut again = Again::default();
-        // Whether the complete snapshot went out.
-        let mut complete = false;
-        for (root, reply) in held_threads(&cache, STORED_CHUNKS).await {
+        for (root, reply) in held {
             learn(threads.entry(root).or_default(), reply);
         }
         let removed_now = hidden(&gone, &queued);
@@ -1069,7 +1160,14 @@ impl Active {
         let mut differ = KeyedDiffer::new();
         let first = shown(threads, &unread);
         differ.reset(first.clone());
-        emitter.snap_partial(&first.into_iter().map(|(_, t)| t).collect::<Vec<_>>());
+        let first: Vec<_> = first.into_iter().map(|(_, t)| t).collect();
+        // Whether the complete snapshot went out.
+        let mut complete = listing.has_all() && jobs.is_empty();
+        if complete {
+            emitter.snap(&first);
+        } else {
+            emitter.snap_partial(&first);
+        }
 
         loop {
             for job in jobs.drain(..) {
@@ -1176,7 +1274,8 @@ impl Active {
                 },
                 // A homeserver can leave out what ignored users wrote: a
                 // thread with nothing else had no reply to show until now.
-                Some(_) = ignore_changes.next() => {
+                Some(ignored) = ignore_changes.next() => {
+                    listed.ignored = ignored;
                     for known in threads.values_mut() {
                         known.emptied = false;
                     }
@@ -1227,10 +1326,13 @@ impl Active {
             // threads answered there.
             if changes.synced {
                 let now = last_gap().await;
-                if now != gap {
-                    gap = now;
+                if now != listed.gap {
+                    listed.gap = now;
                     jobs.extend(listing.start_again().map(Job::List));
                 }
+            }
+            if let Some(id) = newest_held(&cache).await {
+                *newest = Some(id);
             }
             // Who asked for more hears of it once the threads are out.
             let (roots, waiting, end) = listing.answer();
@@ -1248,7 +1350,7 @@ impl Active {
             gone.extend(removed);
             if all {
                 dirty.extend(threads.keys().cloned());
-                for (root, reply) in held_threads(&cache, 0).await {
+                for (root, reply) in held_threads(&cache, 0, None).await.0 {
                     learn(threads.entry(root.clone()).or_default(), reply);
                     dirty.insert(root);
                 }
