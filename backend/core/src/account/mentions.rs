@@ -170,7 +170,11 @@ pub(super) fn latest_edit(original: &Value, edits: &[Value]) -> Option<(String, 
 /// The edit the homeserver bundles with an event, decrypted when it is
 /// encrypted.
 pub(super) async fn bundled_edit_of(room: &Room, event: &Value) -> Option<Value> {
-    let edit = event.pointer("/unsigned/m.relations/m.replace")?;
+    readable_edit(room, event.pointer("/unsigned/m.relations/m.replace")?).await
+}
+
+/// An edit, decrypted when it is encrypted; `None` while it cannot be.
+pub(super) async fn readable_edit(room: &Room, edit: &Value) -> Option<Value> {
     if edit["type"] != ENCRYPTED {
         return Some(edit.clone());
     }

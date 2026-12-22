@@ -58,7 +58,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Mark as Read no longer moves your read position back when you had read further on another device.
 - A notification for a message in a very busy room is no longer left out because Dirac could not find out whether you had read it.
 - Dirac sends your homeserver fewer requests. It asks for a room's member list once when you open the room instead of twice, gets the rooms you used last ready after a start with one request instead of one for each room, and lets each request for the accounts you are not looking at wait for news for up to half a minute instead of asking every few seconds. New messages arrive as fast as before.
-- The message a reply answers shows again when you come back to a room. Before, the quotes in a room you opened again after many others could stay gray bars. Dirac also asks your homeserver for such a message once, and again only when it may have missed an edit or a deletion.
+- The message a reply answers shows again when you come back to a room. Before, the quotes in a room you opened again after many others could stay gray bars. Dirac also asks your homeserver for such a message once, and again only when it may have missed an edit or a deletion. In an encrypted room, a quote also follows an edit whose key arrives late, while you look at it.
 - When someone leaves an encrypted room while your message is on its way and Dirac missed the moment, for example because the connection was gone, Dirac asks for the member list again before it sends, so that the message is not readable for them.
 
 ## [v2.0.0-alpha.15] - 2026-12-21
