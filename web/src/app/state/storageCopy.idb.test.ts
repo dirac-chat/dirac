@@ -44,12 +44,36 @@ const held = (storage: Storage): Record<string, string> => {
 };
 const onDisk = (storage: Storage) => ({ ...storage } as Record<string, string>);
 
-const settled = () =>
-  new Promise((resolve) => {
-    setTimeout(resolve, 5);
+/** The count the copy has, once it holds something. */
+const copied = async () => {
+  const db = await new Promise<IDBDatabase>((resolve, reject) => {
+    const request = indexedDB.open('dirac-storage-copy');
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
   });
-const emptied = async () => {
-  await settled();
+  const count = await new Promise((resolve, reject) => {
+    const request = db.transaction('counts').objectStore('counts').get(COUNT);
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+  db.close();
+  return count;
+};
+/**
+ * Until every change of `storage` so far is in the copy. Changes go there one
+ * write after another, and a busy machine takes its time over each.
+ */
+const settled = async (storage: Storage) => {
+  // eslint-disable-next-line no-await-in-loop
+  while ((await copied()) !== Number(storage.getItem(COUNT))) {
+    // eslint-disable-next-line no-await-in-loop
+    await new Promise((resolve) => {
+      setTimeout(resolve, 1);
+    });
+  }
+};
+const emptied = async (storage: Storage) => {
+  await settled(storage);
   await new Promise((resolve, reject) => {
     const request = indexedDB.deleteDatabase('dirac-storage-copy');
     request.onsuccess = resolve;
@@ -62,12 +86,12 @@ test('a start puts back what the WebView had not written when the app ended', as
   const first = run({ settings: '{"a":1}', old: 'kept since before', gone: 'soon' });
   assert.equal(await copyStorage(first), false);
   first.setItem('settings', '{"a":2}');
-  await settled();
+  await settled(first);
   const disk = onDisk(first);
   first.setItem('settings', '{"a":3}');
   first.setItem('draft', 'half a sentence');
   first.removeItem('gone');
-  await settled();
+  await settled(first);
 
   const second = run(disk);
   assert.equal(await copyStorage(second), true);
@@ -80,11 +104,11 @@ test('a start puts back what the WebView had not written when the app ended', as
   assert.deepEqual(held(reloaded), expected);
   const before = onDisk(reloaded);
   reloaded.setItem('draft', 'a whole sentence');
-  await settled();
+  await settled(reloaded);
   const third = run(before);
   assert.equal(await copyStorage(third), true);
   assert.equal(third.getItem('draft'), 'a whole sentence');
-  await emptied();
+  await emptied(third);
 });
 
 test('what the WebView wrote and the copy missed stays', async () => {
@@ -92,19 +116,19 @@ test('what the WebView wrote and the copy missed stays', async () => {
   const first = run({});
   await copyStorage(first);
   first.setItem('settings', 'copied');
-  await settled();
+  await settled(first);
   const disk: Record<string, string> = { ...onDisk(first), settings: 'newer' };
   disk[COUNT] = String(Number(disk[COUNT]) + 1);
 
   const second = run(disk);
   assert.equal(await copyStorage(second), false);
   assert.equal(second.getItem('settings'), 'newer');
-  await settled();
+  await settled(second);
   // And the copy has it from then on.
   const third = run({});
   assert.equal(await copyStorage(third), true);
   assert.equal(third.getItem('settings'), 'newer');
-  await emptied();
+  await emptied(third);
 });
 
 test('changes made before the copy was read are kept, or give way to the copy', async () => {
@@ -113,7 +137,7 @@ test('changes made before the copy was read are kept, or give way to the copy', 
   const checked = copyStorage(first);
   first.setItem('b', '2');
   assert.equal(await checked, false);
-  await settled();
+  await settled(first);
 
   // Lost with everything else: what a start writes for want of it goes.
   const second = run({});
@@ -121,22 +145,22 @@ test('changes made before the copy was read are kept, or give way to the copy', 
   second.setItem('a', 'a default');
   assert.equal(await restored, true);
   assert.deepEqual(held(second), { a: '1', b: '2' });
-  await emptied();
+  await emptied(second);
 });
 
 test('clearing the storage clears the copy', async () => {
   const { copyStorage } = await import('./storageCopy');
   const first = run({ secret: 'a draft' });
   await copyStorage(first);
-  await settled();
+  await settled(first);
   const disk = onDisk(first);
   first.clear();
   first.setItem('ended', 'a sign-in');
-  await settled();
+  await settled(first);
   const second = run(disk);
   assert.equal(await copyStorage(second), true);
   assert.deepEqual(held(second), { ended: 'a sign-in' });
-  await emptied();
+  await emptied(second);
 });
 
 test('a change another frame made is copied', async () => {
@@ -144,15 +168,15 @@ test('a change another frame made is copied', async () => {
   listeners.clear();
   const first = run({});
   await copyStorage(first);
-  await settled();
+  await settled(first);
   const disk = onDisk(first);
   Object.assign(first, { call: 'the microphone' });
   listeners.forEach((listen) => listen({ storageArea: first, key: 'call' }));
-  await settled();
+  await settled(first);
   const second = run(disk);
   assert.equal(await copyStorage(second), true);
   assert.equal(second.getItem('call'), 'the microphone');
-  await emptied();
+  await emptied(second);
 });
 
 test('the app starts without the copy when it takes too long, and replaces it', async () => {
@@ -160,7 +184,7 @@ test('the app starts without the copy when it takes too long, and replaces it', 
   const first = run({ a: 'copied' });
   await copyStorage(first);
   first.setItem('a', 'copied later');
-  await settled();
+  await settled(first);
 
   // Something else holds the copy for a while.
   const db = await new Promise<IDBDatabase>((resolve) => {
@@ -178,12 +202,10 @@ test('the app starts without the copy when it takes too long, and replaces it', 
   const slow = run({ a: 'on disk' });
   assert.equal(await copyStorage(slow, 0), false);
   slow.setItem('b', 'while it runs');
-  await new Promise((resolve) => {
-    setTimeout(resolve, 25);
-  });
+  await settled(slow);
   assert.deepEqual(held(slow), { a: 'on disk', b: 'while it runs' });
   const next = run({});
   assert.equal(await copyStorage(next), true);
   assert.deepEqual(held(next), { a: 'on disk', b: 'while it runs' });
-  await emptied();
+  await emptied(next);
 });
