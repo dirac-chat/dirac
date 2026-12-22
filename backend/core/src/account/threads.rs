@@ -1281,6 +1281,7 @@ impl Active {
                 )));
             }
             let mut changes = Changes::default();
+            let mut first_page = false;
             // What the events change; a touch of the room (a sync, keys)
             // has the threads whose events this device could not read
             // looked at again, and what did not reach the homeserver asked
@@ -1342,6 +1343,7 @@ impl Active {
                 Some(fetched) = asked.next(), if !asked.is_empty() => {
                     match fetched {
                         Ok(Fetched::List(page, next)) => {
+                            first_page = !listing.started();
                             let active = threads
                                 .iter()
                                 .map(|(id, known)| (id.clone(), active_at(known)))
@@ -1457,7 +1459,7 @@ impl Active {
             // Who asked for more hears of it once the threads are out.
             let (roots, waiting, end) = listing.answer();
             take_roots(roots, threads, &mut changes);
-            let answers = Answers(waiting, end);
+            let mut answers = Answers(waiting, end);
             let Changes {
                 mut dirty,
                 all,
@@ -1529,6 +1531,11 @@ impl Active {
             let ops = differ.update(now);
             if !ops.is_empty() {
                 emitter.diff(&ops);
+            }
+            // Who asked for more until now had not seen the first page: it
+            // answers them, and the next one is for who asks after it.
+            while first_page && let Ok(wanted) = more.try_recv() {
+                answers.0.push(wanted);
             }
             drop(answers);
         }
@@ -2312,6 +2319,113 @@ mod tests {
             account.shutdown().await;
             let _ = std::fs::remove_dir_all(&dir);
         }
+    }
+
+    /// The empty list asks for more, since its end is on the screen, and the
+    /// first page answers it: also when both reach the stream at once, and
+    /// when it asked just before the threads of that page came to it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_first_page_answers_who_asked_before_it() {
+        use std::sync::Arc;
+
+        use dirac_protocol::rooms::RoomParams;
+        use tokio::time::{Duration, sleep};
+
+        // Which of the two the stream takes first is chance.
+        const ROOMS: usize = 4;
+        let (account, active, dir, log) = crate::account::auth::tests::signed_in(|request| {
+            let path = &request.path;
+            if path.ends_with("/sync") {
+                std::thread::sleep(Duration::from_millis(100));
+                return Some((200, json!({ "pos": "1" })));
+            }
+            if path.ends_with("/join") {
+                let room = path.split('/').find(|part| part.contains("hall"))?;
+                let room = room.replace("%21", "!").replace("%3A", ":");
+                return Some((200, json!({ "room_id": room })));
+            }
+            if path.contains("/threads") {
+                let thread = |id: &str, started, active| {
+                    let text = json!({ "msgtype": "m.text", "body": id });
+                    let mut root = message(id, started, text);
+                    let reply = message(
+                        &format!("{id}-reply"),
+                        active,
+                        json!({
+                            "msgtype": "m.text", "body": "an answer",
+                            "m.relates_to": { "rel_type": "m.thread", "event_id": id },
+                        }),
+                    );
+                    root["unsigned"]["m.relations"]["m.thread"] = json!({
+                        "latest_event": reply, "count": 1, "current_user_participated": true,
+                    });
+                    root
+                };
+                // By activity, as the one that started first tells: no list
+                // to read to its end.
+                let page = [thread("$old", 1, 10), thread("$new", 5, 6)];
+                return Some((200, json!({ "chunk": page, "next_batch": "next" })));
+            }
+            path.contains("/relations/")
+                .then(|| (200, json!({ "chunk": [] })))
+        })
+        .await;
+        let mut pages = Vec::new();
+        for at in 0..ROOMS {
+            let id = format!("!hall{at}x:example.org");
+            let room_id = matrix_sdk::ruma::OwnedRoomId::try_from(id.clone()).unwrap();
+            active.client.join_room_by_id(&room_id).await.unwrap();
+            let asked = || {
+                let log = log.lock().unwrap();
+                let of = |line: &&String| {
+                    line.contains(&format!("hall{at}x")) && line.contains("/threads")
+                };
+                log.iter().filter(of).count()
+            };
+            let params = RoomParams { room_id: id };
+            let (sender, mut messages) = tokio::sync::mpsc::unbounded_channel();
+            let late = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let connection = crate::conn::Connection::new(Arc::new({
+                let (active, late) = (active.clone(), late.clone());
+                let came = std::sync::Once::new();
+                move |message| {
+                    if matches!(message, dirac_protocol::Down::Diff { .. }) {
+                        came.call_once(|| {
+                            *late.lock().unwrap() = active.thread_listings.more(&room_id);
+                        });
+                    }
+                    let _ = sender.send(message);
+                }
+            }));
+            let emitter = crate::conn::Emitter::new(connection, 1);
+            let mut stream = std::pin::pin!(active.threads_stream(params.clone(), &emitter));
+            // Until it listed what it had, and asked for the first page.
+            tokio::select! {
+                _ = &mut stream => panic!("the stream ended"),
+                message = messages.recv() => assert!(message.is_some()),
+            }
+            // Held up, as on a busy device, while both come.
+            let more = {
+                let active = active.clone();
+                tokio::spawn(async move { active.more_threads(params).await })
+            };
+            sleep(Duration::from_millis(300)).await;
+            assert_eq!(asked(), 1);
+            let settled = async {
+                more.await.unwrap().expect("told");
+                let late = late.lock().unwrap().pop().expect("the threads came");
+                late.await.expect("answered").expect("listed");
+                sleep(Duration::from_millis(100)).await;
+            };
+            tokio::select! {
+                _ = &mut stream => panic!("the stream ended"),
+                () = settled => {}
+            }
+            pages.push(asked());
+        }
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(pages, [1; ROOMS], "pages asked for, room by room");
     }
 
     /// The SDK's state store below `dir`.

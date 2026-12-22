@@ -133,6 +133,11 @@ impl Listing {
         Some(self.start())
     }
 
+    /// Whether the first page was answered.
+    pub(super) fn started(&self) -> bool {
+        self.started
+    }
+
     /// The UI wants more. Gives the page to ask for, if one is needed.
     pub(super) fn more(&mut self, waiting: More) -> Option<PageOf> {
         if !self.started {
