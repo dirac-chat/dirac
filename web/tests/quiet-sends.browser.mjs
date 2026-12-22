@@ -358,7 +358,9 @@ try {
   const states = await recorded().catch(() => []);
   console.error(`RECORDED ${JSON.stringify(states, null, 1)}`);
   console.error(`PAGE ${(await page.innerText('body').catch(() => '')).slice(-1500)}`);
-  console.error(`SENDS ${JSON.stringify(proxy.log.filter((e) => /send/.test(e.path)).slice(-10))}`);
+  console.error(
+    `SENDS ${JSON.stringify(proxy.log.filter((e) => /send|redact/.test(e.path)).slice(-10))}`
+  );
   console.error(tail().slice(-1500));
   throw error;
 } finally {
