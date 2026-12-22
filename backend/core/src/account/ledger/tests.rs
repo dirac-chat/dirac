@@ -955,9 +955,9 @@ async fn r3_a_reply_far_back_in_what_is_held_is_counted() {
 
 // R4: the homeserver's counts by scope.
 
-/// The one count the homeserver gives for the room stands for the room's own timeline, as v1.9.3 had
-/// it, and adds nothing where that timeline is held back to where it was
-/// read.
+/// The one count the homeserver gives for the room stands for the room's own
+/// timeline, as v1.9.3 had it. Where that timeline is held back to where it
+/// was read, it adds no message, only the threads' mentions.
 #[tokio::test]
 async fn r4_a_count_for_the_whole_room_stands_for_its_own_timeline() {
     let mut lab = Lab::with_join(false).await;
@@ -965,7 +965,15 @@ async fn r4_a_count_for_the_whole_room_stands_for_its_own_timeline() {
     let receipt = lab.receipt("$main", Some("main"));
     lab.sync_with(vec![main], (1, 1), None, Some(receipt)).await;
     let counting = lab.count().await;
-    assert_eq!(counting.unknown, Unknown::default());
+    let mention = Unknown {
+        total: 1,
+        highlight: 1,
+    };
+    assert_eq!(counting.unknown, mention);
+    let two = lab.message("$two");
+    let receipt = lab.receipt("$two", Some("main"));
+    lab.sync_with(vec![two], (4, 1), None, Some(receipt)).await;
+    assert_eq!(lab.count().await.unknown, mention);
 
     // Not held back to where it was read: what it counted beyond the
     // messages held.
@@ -982,6 +990,116 @@ async fn r4_a_count_for_the_whole_room_stands_for_its_own_timeline() {
             highlight: 1 - known.mentions,
         }
     );
+}
+
+/// A mention the homeserver counts in a thread that is not held shows on the
+/// room, also with the room's own timeline read to its end by its marker
+/// too. Reading that timeline again leaves it; the read of the thread or of
+/// the whole room ends it, whatever the homeserver's count still says then.
+#[tokio::test]
+async fn r5_an_unseen_threads_mention_shows_until_it_is_read() {
+    for read in ["thread", "whole", "whole here"] {
+        let mut lab = Lab::with_join(false).await;
+        let main = lab.message("$main");
+        let receipt = lab.receipt("$main", Some("main"));
+        lab.apply(json!({
+            "timeline": { "events": [main], "limited": false },
+            "ephemeral": { "events": [receipt] },
+            "account_data": { "events": [
+                { "type": "m.fully_read", "content": { "event_id": "$main" } },
+            ] },
+            "unread_notifications": { "notification_count": 1, "highlight_count": 1 },
+        }))
+        .await;
+        assert_eq!(all_shown(&lab, &lab.count().await).2, 1, "{read}");
+        // The user reads the room's own timeline, to its end already.
+        let here = lab.read_here(Scope::Main, "$main").await;
+        let at_once = lab.book.published(&lab.room_id).unwrap();
+        assert_eq!(all_shown(&lab, &at_once).2, 1, "{read}: blanked");
+        assert_eq!(all_shown(&lab, &lab.count().await).2, 1, "{read}: blanked");
+        here.taken();
+        assert_eq!(all_shown(&lab, &lab.count().await).2, 1, "{read}: blanked");
+        match read {
+            // On another device, whose receipt this one cannot place.
+            "thread" => {
+                let receipt = lab.receipt("$reply", Some("$unseen"));
+                lab.sync_with(vec![], (0, 0), None, Some(receipt)).await;
+            }
+            "whole" => {
+                let receipt = lab.receipt("$main", None);
+                lab.sync_with(vec![], (1, 1), None, Some(receipt)).await;
+            }
+            _ => lab.read_here(Scope::All, "$main").await.taken(),
+        }
+        let counting = lab.count().await;
+        assert_eq!(
+            all_shown(&lab, &counting),
+            (0, 0, 0),
+            "{read}: {counting:?}"
+        );
+    }
+}
+
+/// The room's own timeline read here with older messages of it not held: the
+/// homeserver's count of from before says nothing of the threads. It does
+/// once the receipt is back, also where the count has not changed by it.
+#[tokio::test]
+async fn r5_an_unseen_threads_mention_shows_once_the_read_is_taken() {
+    let mut lab = Lab::with_join(false).await;
+    // Read before, up to an event not held.
+    let old = lab.receipt("$old", Some("main"));
+    lab.sync_with(vec![], (1, 1), None, Some(old)).await;
+    lab.count().await;
+    let me = lab.me();
+    let mine = lab.message_from(&me, "$mine", json!({ "msgtype": "m.text", "body": "hi" }));
+    lab.sync(vec![mine], (1, 1)).await;
+    let here = lab.read_here(Scope::Main, "$mine").await;
+    lab.count().await;
+    here.taken();
+    lab.count().await;
+    let receipt = lab.receipt("$mine", Some("main"));
+    lab.sync_with(vec![], (1, 1), None, Some(receipt)).await;
+    let counting = lab.count().await;
+    assert_eq!(all_shown(&lab, &counting).2, 1, "{counting:?}");
+}
+
+/// What the homeserver still counts of messages held that are read here is
+/// no thread's mention: one read only by the fully-read marker, one removed,
+/// and one read here while its receipt is on its way back.
+#[tokio::test]
+async fn r5_a_mention_that_is_read_or_gone_is_no_unseen_threads() {
+    for how in ["marker", "removed", "read here"] {
+        let mut lab = Lab::with_join(false).await;
+        let one = lab.message("$one");
+        let receipt = lab.receipt("$one", Some("main"));
+        lab.sync_with(vec![one], (0, 0), None, Some(receipt)).await;
+        let mention = match how {
+            "removed" => lab.reply_mention("$mention", "$one"),
+            _ => lab.mention("$mention"),
+        };
+        lab.sync(vec![mention], (1, 1)).await;
+        assert_eq!(all_shown(&lab, &lab.count().await).2, 1, "{how}");
+        match how {
+            "marker" => {
+                lab.apply(json!({ "account_data": { "events": [
+                    { "type": "m.fully_read", "content": { "event_id": "$mention" } },
+                ] } }))
+                .await;
+            }
+            "removed" => {
+                let redaction = lab.redaction("$gone", "$mention");
+                lab.sync(vec![redaction], (1, 1)).await;
+            }
+            _ => {
+                lab.read_here(Scope::Main, "$mention").await.taken();
+                assert_eq!(all_shown(&lab, &lab.count().await).2, 0, "{how}");
+                let receipt = lab.receipt("$mention", Some("main"));
+                lab.sync_with(vec![], (1, 1), None, Some(receipt)).await;
+            }
+        }
+        let counting = lab.count().await;
+        assert_eq!(all_shown(&lab, &counting).2, 0, "{how}: {counting:?}");
+    }
 }
 
 /// The homeserver's count takes off every unread message held, also one it

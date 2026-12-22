@@ -244,6 +244,9 @@ pub(crate) struct Memory {
     before_own: Option<BeforeOwn>,
     /// What the homeserver's counts still take in of what the user read here.
     uncounted: Option<Uncounted>,
+    /// How many highlights its last count said the threads have, where it
+    /// said so (`Walk::main_receipt`).
+    in_threads: u32,
 }
 
 /// What the homeserver's counts still take in after a read made here: until
@@ -252,8 +255,15 @@ pub(crate) struct Memory {
 struct Uncounted {
     /// The counts as of the read.
     sliding: (u32, u32),
-    /// Everything in them was read, or only these messages.
+    /// Everything in them was read.
     all: bool,
+    /// The room's own timeline was read: the highlights left, its threads'.
+    main: Option<u32>,
+    /// That read a message that notifies, so the homeserver's count has to
+    /// move. It need not otherwise: the receipt coming back says it took the
+    /// read in.
+    moves: bool,
+    /// These messages were read of the threads, since `main` if that was.
     read: Counts,
 }
 
@@ -1096,7 +1106,15 @@ struct Walk {
     /// What the receipts held read of what is older than everything held.
     all_read: bool,
     main_read: bool,
+    /// A receipt or a message of the account's own read the room's own
+    /// timeline, not only its marker: the homeserver counts nothing of it
+    /// from before that, and the rest of its highlights are the threads'.
+    main_receipt: bool,
     thread_read: HashSet<OwnedEventId>,
+    /// How many highlights the homeserver may count of messages held that
+    /// are not unread here: read by the marker or a thread's rule alone, or
+    /// removed.
+    not_ours: u32,
     /// The events held reach back to the room's start.
     start: bool,
     latest_unread: Option<bool>,
@@ -1120,6 +1138,7 @@ struct Hole {
     at: usize,
     all_read: bool,
     main_read: bool,
+    main_receipt: bool,
     thread_read: HashSet<OwnedEventId>,
 }
 
@@ -1130,8 +1149,18 @@ impl Walk {
             at,
             all_read: self.all_read,
             main_read: self.main_read,
+            main_receipt: self.main_receipt,
             thread_read: self.thread_read.clone(),
         });
+    }
+
+    /// Whether every highlight the homeserver counts beyond the messages
+    /// held is a thread's (`main_receipt`).
+    fn rest_in_threads(&self) -> bool {
+        match &self.hole {
+            Some(hole) => hole.main_receipt,
+            None => self.main_receipt,
+        }
     }
 
     /// What the receipts held read of what is not held: of what is in the
@@ -1211,6 +1240,7 @@ async fn walk(
                 if reads.unthreaded.contains(id) {
                     walk.all_read = true;
                 }
+                walk.main_receipt |= reads.main.contains(id);
                 if reads.main.contains(id) || reads.fully_read.as_deref() == Some(id) {
                     walk.main_read = true;
                 }
@@ -1235,6 +1265,7 @@ async fn walk(
                     walk.thread_read.insert(root.clone());
                 } else {
                     walk.main_read = true;
+                    walk.main_receipt = true;
                 }
             }
             if is_notice(&peek) && !met_notice {
@@ -1242,9 +1273,10 @@ async fn walk(
                 walk.latest_unread = Some(!(walk.all_read || walk.main_read));
             }
             let id = id?;
-            if peek.sender == me || peek.unsigned.redacted_because.is_some() {
+            if peek.sender == me {
                 return None;
             }
+            let removed = peek.unsigned.redacted_because.is_some();
             let read = walk.all_read
                 || match &root {
                     Some(root) => walk.thread_read.contains(root),
@@ -1254,7 +1286,14 @@ async fn walk(
                             || scan.own_replies.contains(id)
                     }
                 };
+            if removed {
+                walk.not_ours += u32::from(!read);
+                return None;
+            }
             if read {
+                if root.is_none() && !walk.all_read && !walk.main_receipt {
+                    walk.not_ours += pushed(event, &peek).mentions;
+                }
                 return None;
             }
             let replacement = is_replacement(&peek);
@@ -1684,7 +1723,10 @@ impl Book {
                         _ => &entry.id,
                     })
             };
-            let main_unknown = to_start && counting.unknown != Unknown::default();
+            // With the timeline counted one by one, what is estimated is the
+            // threads'.
+            let main_unknown =
+                to_start && !counting.main_whole && counting.unknown != Unknown::default();
             if !main_unknown && !counting.entries.iter().any(reads) {
                 return;
             }
@@ -1704,7 +1746,7 @@ impl Book {
                 .fold(Counts::default(), |sum, entry| sum.plus(entry.counts));
             counting.latest_unread &= entries.iter().any(|entry| entry.root.is_none());
             counting.entries = Arc::new(entries);
-            if to_start {
+            if main_unknown {
                 counting.unknown = Unknown::default();
             }
             // What was shown before the read is no floor for what is left:
@@ -2695,8 +2737,21 @@ impl Book {
             read_since = true;
         }
         let sliding = sliding_of(room);
+        // The last read of the room's own timeline came back as its receipt.
+        let came_back = own
+            .reads
+            .iter()
+            .rfind(|read| read.scope == Scope::Main)
+            .is_some_and(|read| reads.slots.iter().any(|(.., event)| *event == read.event));
+        let waits_to_move = |uncounted: &Uncounted| {
+            uncounted.main.is_none()
+                || uncounted.all
+                || uncounted.moves
+                || uncounted.read != Counts::default()
+                || !came_back
+        };
         if let Some(uncounted) = &mut memory.uncounted
-            && uncounted.sliding != sliding
+            && (uncounted.sliding != sliding || !waits_to_move(uncounted))
         {
             match own.sending() {
                 true => uncounted.sliding = sliding,
@@ -2722,22 +2777,36 @@ impl Book {
             let uncounted = memory.uncounted.get_or_insert(Uncounted {
                 sliding,
                 all: false,
+                main: None,
+                moves: false,
                 read: Counts::default(),
             });
+            let mut counted = read
+                .read
+                .iter()
+                .filter_map(|id| memory.candidates.get(id))
+                .filter_map(|c| Some(pushed(&c.event, &peek(&c.event)?)));
             match read.scope {
-                Scope::All | Scope::Main => uncounted.all = true,
+                Scope::All => uncounted.all = true,
+                Scope::Main => {
+                    if uncounted.main.is_none() {
+                        uncounted.main = Some(memory.in_threads);
+                        uncounted.read = Counts::default();
+                    }
+                    uncounted.moves |= counted.any(|counts| counts.notifications > 0);
+                }
                 Scope::Thread(_) => {
-                    uncounted.read = read
-                        .read
-                        .iter()
-                        .filter_map(|id| memory.candidates.get(id))
-                        .filter_map(|c| Some(pushed(&c.event, &peek(&c.event)?)))
-                        .fold(uncounted.read, Counts::plus);
+                    uncounted.read = counted.fold(uncounted.read, Counts::plus);
                 }
             }
         }
         let given = match memory.uncounted {
             Some(Uncounted { all: true, .. }) => (0, 0),
+            Some(Uncounted {
+                main: Some(threads),
+                read,
+                ..
+            }) => (0, threads.saturating_sub(read.mentions)),
             Some(Uncounted { read, .. }) => (
                 sliding.0.saturating_sub(read.notifications),
                 sliding.1.saturating_sub(read.mentions),
@@ -3060,6 +3129,7 @@ impl Book {
 
         let mut estimated_at = memory.reads;
         let mut unknown = Unknown::default();
+        memory.in_threads = 0;
         if needs {
             estimated_at = match memory.estimated {
                 Some((same, at)) if same == given => at,
@@ -3090,6 +3160,24 @@ impl Book {
                     total: (given.0.saturating_sub(known.notifications)).max(unknown.total),
                     highlight: (given.1.saturating_sub(known.mentions)).max(unknown.highlight),
                 };
+            }
+            if !complete && walk.rest_in_threads() {
+                let of = |main: bool| -> u32 {
+                    let held = held.iter().map(|(_, h)| h);
+                    held.filter(|h| !h.encrypted && h.root.is_none() == main)
+                        .map(|h| h.pushed.mentions)
+                        .sum()
+                };
+                memory.in_threads = match memory.uncounted {
+                    Some(Uncounted { main: Some(_), .. }) => given.1,
+                    _ => given.1.saturating_sub(of(true) + walk.not_ours),
+                };
+                if !main_applies {
+                    // Mentions in threads that are not held.
+                    let highlight = memory.in_threads.saturating_sub(of(false));
+                    unknown.highlight = unknown.highlight.max(highlight);
+                    unknown.total = unknown.total.max(unknown.highlight);
+                }
             }
         }
 
