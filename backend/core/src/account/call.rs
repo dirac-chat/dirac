@@ -250,6 +250,10 @@ const WELL_KNOWN_MAX_BYTES: usize = 64 * 1024;
 /// How long a call's start waits for the room's member list.
 const MEMBERS_PATIENCE: std::time::Duration = std::time::Duration::from_secs(5);
 
+/// How long after one ask for the member list the next, while someone in the
+/// call may be missing from it.
+const MEMBERS_AGAIN_MS: u64 = 15_000;
+
 /// The account's place in a room: the ID of its member event as stored,
 /// a new one at every join.
 async fn own_place(room: &matrix_sdk::Room) -> Option<String> {
@@ -596,14 +600,9 @@ impl Active {
             .await?;
         // Who is joined decides who is in the call: once the member list is
         // in, the widget's view of the call is decided again.
-        let (members_in, mut members_arrived) = mpsc::unbounded_channel::<()>();
+        let mut came = self.member_fetches.came();
         if !room.are_members_synced() {
-            let (active, fetching) = (self.clone(), room.clone());
-            let arrived = members_in.clone();
-            let fetch = spawn(async move {
-                active.fetch_members(&fetching, MembersFor::Key).await;
-                let _ = arrived.send(());
-            });
+            let fetch = self.fetch_members_for_call(&room);
             // A large room on a slow homeserver: the call starts without
             // waiting longer, and the list comes in meanwhile.
             let _ = matrix_sdk::timeout::timeout(fetch, MEMBERS_PATIENCE).await;
@@ -616,8 +615,9 @@ impl Active {
         let mut bridge = Bridge::new(&params.widget_id, room.room_id().as_str());
         let mut info = room.subscribe_info();
         let mut told = self.members_told.subscribe();
+        let mut asked_at = now_ms();
         loop {
-            let tick = bridge.wants_tick();
+            let look = bridge.next_look(now_ms());
             let out = tokio::select! {
                 message = handle.recv() => match message {
                     Some(message) => self.passes(&room, &scope, &mut bridge, message).await,
@@ -628,8 +628,10 @@ impl Active {
                     Some(message) => vec![Out::Widget(message)],
                     None => Vec::new(),
                 },
-                // Never ends: `members_in` is held here.
-                _ = members_arrived.recv() => bridge.step(self.roster(&room).await.as_ref(), now_ms()),
+                listed = came.recv() => match listed {
+                    Ok(listed) if listed != room.room_id() => continue,
+                    _ => bridge.list_came(self.roster(&room).await.as_ref(), now_ms()),
+                },
                 // Someone came or was removed, by the timeline alone.
                 changed = told.recv() => match changed {
                     Ok(changed) if changed.room_id != room.room_id() => continue,
@@ -638,13 +640,19 @@ impl Active {
                 // The account's place in the room changed: checked below.
                 _ = info.next() => Vec::new(),
                 _ = async {
-                    if tick {
-                        matrix_sdk::sleep::sleep(std::time::Duration::from_millis(call_bridge::TICK_MS))
-                            .await;
-                    } else {
-                        std::future::pending::<()>().await;
+                    match look {
+                        Some(look) => matrix_sdk::sleep::sleep(look).await,
+                        None => std::future::pending().await,
                     }
-                } => bridge.step(self.roster(&room).await.as_ref(), now_ms()),
+                } => {
+                    // Someone in the call may be missing from it for as long
+                    // as the list could not be had.
+                    if bridge.lacking() && now_ms().abs_diff(asked_at) >= MEMBERS_AGAIN_MS {
+                        asked_at = now_ms();
+                        self.fetch_members_for_call(&room);
+                    }
+                    bridge.step(self.roster(&room).await.as_ref(), now_ms())
+                },
             };
             // A call ends with the account's place in its room, and nothing
             // of it reaches the widget or the driver after that.
@@ -662,6 +670,14 @@ impl Active {
                 }
             }
         }
+    }
+
+    /// Fetches the room's member list, which `MemberFetches::came` tells of.
+    fn fetch_members_for_call(self: &Arc<Self>, room: &matrix_sdk::Room) -> JoinHandle<()> {
+        let (active, room) = (self.clone(), room.clone());
+        spawn(async move {
+            active.fetch_members(&room, MembersFor::Key).await;
+        })
     }
 
     /// `call.fromWidget`.
@@ -1207,7 +1223,9 @@ impl Active {
     /// be read.
     async fn roster(&self, room: &matrix_sdk::Room) -> Option<Roster> {
         let state = call_members::call_state(room, &self.members_told).await;
-        state.ok().map(Roster::new)
+        state
+            .ok()
+            .map(|state| Roster::new(state, room.are_members_synced()))
     }
 }
 

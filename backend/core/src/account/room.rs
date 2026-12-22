@@ -245,6 +245,11 @@ impl MemberFetches {
         self.last.lock().unwrap().entry(key).or_default().clone()
     }
 
+    /// Tells of each room whose list, or a member of it, just came.
+    pub(super) fn came(&self) -> tokio::sync::broadcast::Receiver<OwnedRoomId> {
+        self.came.subscribe()
+    }
+
     /// The account joined the room anew: its list may be fetched at once.
     pub(super) fn joined_anew(&self, room_id: &RoomId) {
         self.last
@@ -734,7 +739,7 @@ impl Active {
     pub(super) async fn members_stream(&self, params: RoomParams, emitter: &Emitter) -> Result<()> {
         let room = self.room(&params.room_id)?;
         let mut updates = room.subscribe_to_updates();
-        let mut came = self.member_fetches.came.subscribe();
+        let mut came = self.member_fetches.came();
         let mut told = self.members_told.subscribe();
         let mut differ = KeyedDiffer::new();
 
