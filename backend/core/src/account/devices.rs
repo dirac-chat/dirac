@@ -1,6 +1,10 @@
 //! The devices the account is logged in on.
 
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::Arc,
+    time::Duration,
+};
 
 use dirac_protocol::BackendError;
 use dirac_protocol::devices::{
@@ -108,20 +112,33 @@ impl Active {
         latest
     }
 
-    /// The rows, read under the latest answer about our keys; `read_under`
-    /// is given its ticket as soon as it is kept, before anything waits,
-    /// so that the list's own answer does not count as a newer one.
-    async fn devices(&self, read_under: &std::sync::atomic::AtomicU64) -> Result<Vec<Device>> {
+    /// The devices the homeserver lists now, and the latest word on their
+    /// keys, asked for as well: a row is verified only while that answer says
+    /// so, read against the keys this device holds, so that a device ID used
+    /// again after a reset, or keys the SDK has not taken in yet, never show
+    /// a badge of the past.
+    async fn ask_devices(&self) -> Result<(Vec<device::Device>, OwnKeysEvidence)> {
         let listed = self.listed_devices().await?;
-        // What the homeserver serves now, asked on every read: a row is
-        // verified only while that answer says so, read against the keys this
-        // device holds, so that a device ID used again after a reset, or keys
-        // the SDK has not taken in yet, never show a badge of the past.
-        let served = self.ask_own_keys().await;
-        read_under.store(
-            self.served_own_keys.lock().unwrap().ticket,
-            std::sync::atomic::Ordering::SeqCst,
-        );
+        // One that is gone is new when its ID is used again.
+        self.devices_with_keys
+            .lock()
+            .unwrap()
+            .retain(|id| listed.iter().any(|device| device.device_id == id.as_str()));
+        let answered = self.ask_own_keys().await.is_some();
+        let mut evidence = self.served_own_keys.lock().unwrap().clone();
+        if !answered {
+            evidence.answer = None;
+        }
+        Ok((listed, evidence))
+    }
+
+    /// The rows of the `listed` devices under the answer `served` about
+    /// their keys, read from the store without asking the homeserver.
+    async fn device_rows(
+        &self,
+        listed: Vec<device::Device>,
+        served: Option<Arc<ServedKeys>>,
+    ) -> Vec<Device> {
         // Read after the answer: what the SDK took in from it, or from an
         // earlier one, is compared with it. One read of the identity is the
         // anchor every row is checked against.
@@ -202,15 +219,12 @@ impl Active {
             }
         }
         drop(with_keys);
-        Ok(devices)
+        devices
     }
 
     pub(super) async fn devices_stream(&self, emitter: &Emitter) -> Result<()> {
         let encryption = self.client.encryption();
         let own = self.user_id.clone();
-        // The ticket of the answer about our keys the list was last read
-        // under, see `Active::ask_own_keys()`.
-        let read_under = Arc::new(std::sync::atomic::AtomicU64::new(0));
         let mut changes = select_all([
             boxed(
                 futures_util::stream::iter(encryption.devices_stream().await.ok())
@@ -228,19 +242,9 @@ impl Active {
             boxed(self.device_trust_changes().await.map(|_| true)),
             boxed(self.identity_missing.subscribe().map(|_| true)),
             boxed(changes(self.devices_changed.subscribe()).map(|_| false)),
-            // An answer about our keys that another part of the account kept
-            // after the one this list was read under (the account's own
-            // asks, a recovery): the list is read again under it.
-            boxed({
-                let read_under = read_under.clone();
-                self.served_own_keys_answers
-                    .subscribe()
-                    .filter_map(move |ticket| {
-                        let newer = ticket > read_under.load(std::sync::atomic::Ordering::SeqCst);
-                        async move { newer.then_some(false) }
-                    })
-            }),
         ]);
+        // Every answer about our keys, whoever asked for it.
+        let mut answers = self.served_own_keys_answers.subscribe();
 
         // The last list of this sign-in, trust included, marked `Checking`
         // until it is read again: a new subscription never blanks what the
@@ -254,21 +258,39 @@ impl Active {
         let mut ingest = false;
         // What the last answers left unresolved, and how often that was
         // looked at again.
-        let mut unresolved = Vec::new();
+        let mut unresolved = BTreeMap::new();
         let mut looks = 0;
+        // The list as last answered, while the rows can be read again
+        // without asking for it, and the number of the answer about its keys
+        // they were last read under (`Active::ask_own_keys()`).
+        let mut listed = None;
+        let mut read_under = 0;
         loop {
             let change = tokio::select! {
                 biased;
                 change = changes.next() => change,
                 result = async {
-                    // A retry asks the SDK to take the account's keys in first:
-                    // what lags behind the homeserver settles that way, and
-                    // only a conflict the SDK keeps stays unresolved.
-                    if std::mem::take(&mut ingest) {
-                        let _ = self.client.encryption().request_user_identity(&self.user_id).await;
-                    }
-                    self.devices(&read_under).await
+                    let (devices, served) = match listed.take() {
+                        Some(devices) => (devices, self.served_own_keys.lock().unwrap().clone()),
+                        None => {
+                            // A retry asks the SDK to take the account's keys in
+                            // first: what lags behind the homeserver settles that
+                            // way, and only a conflict the SDK keeps stays
+                            // unresolved.
+                            if std::mem::take(&mut ingest) {
+                                let _ = self.client.encryption().request_user_identity(&self.user_id).await;
+                            }
+                            self.ask_devices().await?
+                        }
+                    };
+                    let rows = self.device_rows(devices.clone(), served.answer).await;
+                    Ok((devices, served.ticket, rows))
                 } => {
+                    let result = result.map(|(devices, ticket, rows)| {
+                        listed = Some(devices);
+                        read_under = ticket;
+                        rows
+                    });
                     let refused = result.as_ref().is_err_and(refused_for_good);
                     self.publish_devices(emitter, &mut snapshot, result);
                     // Not answered: asked again less and less often, up to
@@ -303,6 +325,14 @@ impl Active {
                     }
                     tokio::select! {
                         change = changes.next() => change,
+                        // An answer that another part of the account asked
+                        // for (its own checks, a recovery, another view of
+                        // this list): the rows are read again under it. To
+                        // ask again here would make the other views ask in
+                        // turn.
+                        () = async {
+                            while answers.next().await.is_some_and(|answer| answer <= read_under) {}
+                        } => continue,
                         () = sleep(wait.unwrap_or_default()), if wait.is_some() => {
                             // Only for what an answer left unresolved.
                             ingest = !unanswered;
@@ -311,6 +341,7 @@ impl Active {
                     }
                 }
             };
+            listed = None;
             match change {
                 None => return Ok(()),
                 // A change that may move trust holds what acts on it until
@@ -575,8 +606,9 @@ fn refused_for_good(error: &BackendError) -> bool {
     })
 }
 
-/// The rows whose keys or trust are not known: which, and what of them.
-fn unresolved_rows(devices: &[Device]) -> Vec<(String, Option<bool>)> {
+/// The rows whose keys or trust are not known: which, and what of them,
+/// whatever order the homeserver listed them in.
+fn unresolved_rows(devices: &[Device]) -> BTreeMap<String, Option<bool>> {
     devices
         .iter()
         .filter(|device| {
@@ -601,7 +633,7 @@ pub(crate) struct ServedKeys {
 
 /// The latest complete answer about the account's own keys, and the number
 /// of the query it answered, see `Active::ask_own_keys()`.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct OwnKeysEvidence {
     pub(super) ticket: u64,
     pub(super) answer: Option<Arc<ServedKeys>>,
@@ -1244,7 +1276,12 @@ pub(super) async fn own_keys_task(active: Arc<Active>) {
         if std::mem::take(&mut ingest) {
             let _ = encryption.request_user_identity(&active.user_id).await;
         }
-        active.ask_own_keys().await;
+        // Until this ask, or a later one, is answered, what an earlier answer
+        // said is no word on what the change was.
+        let asked = active
+            .own_keys_tickets
+            .load(std::sync::atomic::Ordering::SeqCst);
+        let mut answered = active.ask_own_keys().await.is_some();
         // The SDK uploads a signature of this device that the homeserver
         // lost again, but only an answer to a query of its own tells it.
         if told_of_loss.is_none_or(|at| at.elapsed() >= LOSS_AGAIN)
@@ -1257,12 +1294,13 @@ pub(super) async fn own_keys_task(active: Arc<Active>) {
         // this device's keys, or the store cannot be read.
         let mut agree = active.own_keys_agree().await;
         loop {
-            let contradicted = matches!(agree, Ok(Some(false)));
-            if matches!(agree, Ok(Some(true))) {
+            let contradicted = answered && matches!(agree, Ok(Some(false)));
+            if answered && matches!(agree, Ok(Some(true))) {
                 backoff = RETRY;
                 looks = 0;
             }
             let unsettled = match agree {
+                _ if !answered => true,
                 Ok(Some(true)) => false,
                 Ok(Some(false)) => looks < LOOKS_AGAIN,
                 Ok(None) | Err(_) => true,
@@ -1292,9 +1330,10 @@ pub(super) async fn own_keys_task(active: Arc<Active>) {
                     break;
                 }
                 answer = kept.next() => {
-                    if answer.is_none() {
+                    let Some(answer) = answer else {
                         return;
-                    }
+                    };
+                    answered |= answer > asked;
                     agree = active.own_keys_agree().await;
                 }
             }
@@ -2078,6 +2117,206 @@ mod tests {
         assert_eq!(failed.status, DeviceListStatus::Error);
         assert_eq!(failed.devices, vec![known]);
         stream.abort();
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The snapshots of a new view of the account's devices.
+    #[cfg(not(target_family = "wasm"))]
+    fn view(
+        active: &std::sync::Arc<crate::account::Active>,
+    ) -> (
+        tokio::task::JoinHandle<crate::error::Result<()>>,
+        tokio::sync::watch::Receiver<dirac_protocol::devices::DeviceList>,
+    ) {
+        use crate::conn::{Connection, Emitter};
+
+        let (sender, snapshots) = tokio::sync::watch::channel(Default::default());
+        let connection = Connection::new(std::sync::Arc::new(move |message| {
+            if let dirac_protocol::Down::Snap { data, .. } = message {
+                let _ = sender.send(serde_json::from_value(data).expect("a device list"));
+            }
+        }));
+        let active = active.clone();
+        let stream = tokio::spawn(async move {
+            let emitter = Emitter::new(connection, 1);
+            active.devices_stream(&emitter).await
+        });
+        (stream, snapshots)
+    }
+
+    /// Two views of the devices, once each has its list, ask for nothing more
+    /// of their own. The answer one asked for is read by the other as well,
+    /// without asking.
+    #[cfg(not(target_family = "wasm"))]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn two_views_do_not_keep_each_other_asking() {
+        use std::{sync::Arc, time::Duration};
+
+        use dirac_protocol::devices::DeviceListStatus;
+
+        let keys = Arc::new(std::sync::Mutex::new(json!({ "device_keys": {} })));
+        let serving = keys.clone();
+        let (account, active, dir, log) =
+            crate::account::auth::tests::signed_in(move |received| match received.path.as_str() {
+                "/_matrix/client/v3/devices" => {
+                    Some((200, json!({ "devices": [{ "device_id": "PHONE" }] })))
+                }
+                "/_matrix/client/v3/keys/query" => Some((200, serving.lock().unwrap().clone())),
+                _ => None,
+            })
+            .await;
+        let lists = || {
+            log.lock()
+                .unwrap()
+                .iter()
+                .filter(|request| request.starts_with("GET /_matrix/client/v3/devices"))
+                .count()
+        };
+        let mut views = [view(&active), view(&active)];
+        for (_, snapshots) in &mut views {
+            tokio::time::timeout(
+                Duration::from_secs(10),
+                snapshots.wait_for(|list| list.status == DeviceListStatus::Ready),
+            )
+            .await
+            .expect("the list in time")
+            .unwrap();
+        }
+        // What the sign-in still changes has both read again.
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let asked = lists();
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!(lists(), asked, "the views keep each other asking");
+
+        // Another part of the account learns that the phone has keys now.
+        let mut phone = json!({
+            "user_id": ME,
+            "device_id": "PHONE",
+            "algorithms": ["m.olm.v1.curve25519-aes-sha2"],
+            "keys": {
+                "ed25519:PHONE": key_of(&Ed25519SecretKey::new()),
+                "curve25519:PHONE": key_of(&Ed25519SecretKey::new()),
+            },
+        });
+        phone["signatures"] = json!({});
+        *keys.lock().unwrap() = json!({ "device_keys": { ME: { "PHONE": phone } } });
+        active.ask_own_keys().await.expect("an answer");
+        for (_, snapshots) in &mut views {
+            tokio::time::timeout(
+                Duration::from_secs(3),
+                snapshots.wait_for(|list| list.devices[0].has_keys != Some(false)),
+            )
+            .await
+            .expect("the answer is read in time")
+            .unwrap();
+        }
+        assert_eq!(lists(), asked, "no list was asked for again");
+        for (stream, _) in views {
+            stream.abort();
+        }
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A change of this device's keys is asked about until the homeserver
+    /// answers, however well the answer before it agreed.
+    #[cfg(not(target_family = "wasm"))]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_failed_check_of_the_own_keys_is_tried_again() {
+        use std::{
+            sync::{
+                Arc,
+                atomic::{AtomicBool, Ordering::SeqCst},
+            },
+            time::Duration,
+        };
+
+        let down = Arc::new(AtomicBool::new(false));
+        let failing = down.clone();
+        let (account, active, dir, _) =
+            crate::account::auth::tests::signed_in(move |received| match received.path.as_str() {
+                "/_matrix/client/v3/keys/query" if failing.load(SeqCst) => Some((502, json!({}))),
+                "/_matrix/client/v3/keys/query" => Some((200, json!({ "device_keys": {} }))),
+                _ => None,
+            })
+            .await;
+        // The number of the last ask, once it is `at_least`.
+        let asked = async |at_least: u64| {
+            tokio::time::timeout(super::RETRY * 3, async {
+                while active.own_keys_tickets.load(SeqCst) < at_least {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .expect("the homeserver is asked in time");
+        };
+        asked(1).await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!(active.own_keys_agree().await.unwrap(), Some(true));
+        down.store(true, SeqCst);
+        let before = active.own_keys_tickets.load(SeqCst);
+        active
+            .client
+            .encryption()
+            .get_own_device()
+            .await
+            .unwrap()
+            .expect("this device")
+            .set_local_trust(matrix_sdk_base::crypto::LocalTrust::Verified)
+            .await
+            .unwrap();
+        asked(before + 1).await;
+        asked(before + 2).await;
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_order_of_the_list_changes_nothing_unresolved() {
+        let row = |id: &str| Device {
+            device_id: id.into(),
+            display_name: None,
+            last_seen_ts: None,
+            last_seen_ip: None,
+            current: false,
+            has_keys: None,
+            verified: None,
+            ed25519_key: None,
+            verification_error: false,
+            keys_changed: false,
+        };
+        let one = super::unresolved_rows(&[row("A"), row("B")]);
+        assert_eq!(one.len(), 2);
+        assert_eq!(one, super::unresolved_rows(&[row("B"), row("A")]));
+    }
+
+    /// A device that had keys, then left the list, is a new one when its ID
+    /// is listed again: without keys, not one whose keys went missing.
+    #[cfg(not(target_family = "wasm"))]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_device_that_left_is_new_when_its_id_is_used_again() {
+        let listed = std::sync::Arc::new(std::sync::Mutex::new(json!([])));
+        let serving = listed.clone();
+        let (account, active, dir, _) =
+            crate::account::auth::tests::signed_in(move |received| match received.path.as_str() {
+                "/_matrix/client/v3/devices" => {
+                    Some((200, json!({ "devices": *serving.lock().unwrap() })))
+                }
+                "/_matrix/client/v3/keys/query" => Some((200, json!({ "device_keys": {} }))),
+                _ => None,
+            })
+            .await;
+        active
+            .devices_with_keys
+            .lock()
+            .unwrap()
+            .insert("PHONE".into());
+        active.ask_devices().await.expect("the list without it");
+        *listed.lock().unwrap() = json!([{ "device_id": "PHONE" }]);
+        let (devices, served) = active.ask_devices().await.expect("the list with it");
+        let rows = active.device_rows(devices, served.answer).await;
+        assert_eq!(rows[0].has_keys, Some(false));
         account.shutdown().await;
         let _ = std::fs::remove_dir_all(dir);
     }
