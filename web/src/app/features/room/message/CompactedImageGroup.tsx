@@ -8,6 +8,7 @@ import {
   drawerAwareClickOutsideDeactivates,
 } from '../../../components/drawer/focusTrap';
 import { IImageContent } from '../../../../types/matrix/common';
+import { droppedPlace } from '../../../utils/droppedSends';
 import { stopPropagation } from '../../../utils/keyboard';
 import { UrlPreviewHolder } from '../../../components/url-preview';
 import { MImage, ImageContent, ImageThumbnailPreference } from '../../../components/message';
@@ -159,6 +160,7 @@ function CompactedImageTile({
       data-image-tile
       data-item-id={head ? undefined : item.id}
       data-message-id={head ? undefined : eventId}
+      {...droppedPlace(eventId)}
       onContextMenu={handleTileContextMenu}
       {...longPressHandlers}
     >

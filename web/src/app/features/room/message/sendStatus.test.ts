@@ -82,6 +82,7 @@ test('a message Dirac gave up on says that it failed, why, and what to do', () =
     { t: 'encryptionRefused' },
     { t: 'reattach' },
     { t: 'fileMissing' },
+    { t: 'tooOld' },
     { t: 'refused', code: 400 },
     { t: 'other' },
   ];
@@ -90,4 +91,11 @@ test('a message Dirac gave up on says that it failed, why, and what to do', () =
   assert.equal(new Set(texts).size, texts.length);
   // The end of a poll is taken back, not deleted.
   assert.doesNotMatch(failedText({ t: 'other' }, 'cancel'), /delete/);
+  // An edit of a message that was sent is, too.
+  const edits: SendFailure[] = [{ t: 'tooLarge' }, { t: 'forbidden' }, { t: 'tooOld' }];
+  edits.forEach((reason) => {
+    const text = failedText(reason, 'cancel', true);
+    assert.match(text, /^Failed to send your edit: .+/);
+    assert.doesNotMatch(text, /delete/i);
+  });
 });

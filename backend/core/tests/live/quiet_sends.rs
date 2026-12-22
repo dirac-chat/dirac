@@ -12,8 +12,9 @@ use std::{
 };
 
 use super::{
-    CreateRoomParams, EditParams, Focus, ItemParams, Ui, Value, Verdict, data_dir, joined_in_list,
-    json, live, live_timeline, login, messages, p, send_text_with_txn, start, tokio,
+    CancelEditParams, CreateRoomParams, EditParams, Focus, ItemParams, Ui, Value, Verdict,
+    data_dir, joined_in_list, json, live, live_timeline, login, messages, p, send_text_with_txn,
+    start, tokio,
 };
 use crate::support::{Proxy, Seen};
 
@@ -31,6 +32,13 @@ const SLOW_BY: Duration = Duration::from_secs(30);
 
 /// Every message is failed at.
 const BREAKS: u8 = 5;
+/// The first message is refused for [`ASKED`].
+const ASKS_TO_WAIT: u8 = 6;
+/// Every question whether the room is encrypted is refused for longer than an
+/// edit is tried for.
+const ASKS_FOR_LONG: u8 = 7;
+
+const ASKED: Duration = Duration::from_secs(25);
 
 struct Opened {
     ui: Ui,
@@ -67,9 +75,24 @@ async fn opened(name: &str) -> Option<Opened> {
                     json!({ "errcode": "M_LIMIT_EXCEEDED", "error": "Too many requests" }),
                 )
             };
+            let asks = |wait: Duration| {
+                Verdict::Answer(
+                    429,
+                    json!({
+                        "errcode": "M_LIMIT_EXCEEDED",
+                        "error": "Too many requests",
+                        "retry_after_ms": wait.as_millis() as u64,
+                    }),
+                )
+            };
             match how.load(SeqCst) {
                 REFUSES if send => refusal(),
                 REFUSES_CHECKS if check => refusal(),
+                ASKS_TO_WAIT if send => {
+                    how.store(PASSES, SeqCst);
+                    asks(ASKED)
+                }
+                ASKS_FOR_LONG if check => asks(Duration::from_secs(200)),
                 SLOW if send => Verdict::Hold(SLOW_BY),
                 BREAKS if send => Verdict::Answer(
                     500,
@@ -419,5 +442,151 @@ async fn an_edit_held_for_long_goes_out() {
     let edited = open.ui.answer::<p::TimelineEdit>(edit).await;
     assert!(edited.expect("edited").event_id.is_some());
     assert_eq!(open.tries.lock().unwrap().len(), 1);
+    open.close().await;
+}
+
+/// An edit the homeserver refuses for a while goes out when that is over, and
+/// can be canceled until then; one refused for longer than an edit is tried
+/// for fails at once.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_edit_waits_as_long_as_the_homeserver_asks() {
+    let Some(mut open) = opened("asked-edit").await else {
+        return;
+    };
+    open.send("before").await;
+    open.follow("before", |_| {}, |_| false).await;
+    let item_id = row(&open.ui.replica(open.timeline).list, "before").unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let edit = |body: &str| EditParams {
+        room_id: open.room_id.clone(),
+        focus: Focus::Live,
+        show_hidden: false,
+        item_id: item_id.clone(),
+        content: json!({ "msgtype": "m.text", "body": body }),
+        mentions: None,
+        edit_id: Some(body.to_owned()),
+    };
+    let (long, canceled, waited) = (edit("long"), edit("canceled"), edit("waited"));
+    let account = open.account.clone();
+    let tried = |open: &Opened| std::mem::take(&mut *open.tries.lock().unwrap()).len();
+    tried(&open);
+
+    open.how.store(ASKS_FOR_LONG, SeqCst);
+    let started = std::time::Instant::now();
+    let edit = open.ui.start::<p::TimelineEdit>(Some(&account), long);
+    let refused = open.ui.answer::<p::TimelineEdit>(edit).await;
+    assert!(refused.is_err(), "{refused:?}");
+    assert!(started.elapsed() < Duration::from_secs(10));
+    assert_eq!(tried(&open), 0);
+
+    open.how.store(ASKS_TO_WAIT, SeqCst);
+    let edit = open.ui.start::<p::TimelineEdit>(Some(&account), canceled);
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    let started = std::time::Instant::now();
+    let cancel = CancelEditParams {
+        edit_id: "canceled".to_owned(),
+    };
+    open.ui
+        .request::<p::TimelineCancelEdit>(Some(&account), cancel)
+        .await;
+    let refused = open.ui.answer::<p::TimelineEdit>(edit).await;
+    assert!(refused.is_err(), "{refused:?}");
+    assert!(started.elapsed() < Duration::from_secs(5));
+    assert_eq!(tried(&open), 1);
+
+    open.how.store(ASKS_TO_WAIT, SeqCst);
+    let started = std::time::Instant::now();
+    let edit = open.ui.start::<p::TimelineEdit>(Some(&account), waited);
+    let edited = open.ui.answer::<p::TimelineEdit>(edit).await;
+    assert!(edited.expect("edited").event_id.is_some());
+    assert!(started.elapsed() >= ASKED);
+    assert_eq!(tried(&open), 2, "asked again before the time was over");
+    open.close().await;
+}
+
+/// An edit made while its message was being sent, and refused for good, says
+/// so on the message, is tried again and taken back like a message, and then
+/// holds nothing back.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_edit_says_so_on_its_message() {
+    let Some(mut open) = opened("refused-edit").await else {
+        return;
+    };
+    let shown = |list: &[Value]| {
+        let (item, body) = messages(list).into_iter().next()?;
+        Some((item.clone(), body.to_owned()))
+    };
+    open.how.store(SLOW, SeqCst);
+    open.send("before").await;
+    let (timeline, wait) = (open.timeline, Duration::from_secs(120));
+    let item = open
+        .ui
+        .until_within(wait, "the message to be on its way", |ui| {
+            let (item, _) = shown(&ui.replica(timeline).list)?;
+            (!open.tries.lock().unwrap().is_empty()).then_some(item)
+        })
+        .await;
+    open.how.store(FORBIDS, SeqCst);
+    let account = open.account.clone();
+    let of = |item: &Value| ItemParams {
+        room_id: open.room_id.clone(),
+        focus: Focus::Live,
+        show_hidden: false,
+        item_id: item["id"].as_str().unwrap().to_owned(),
+    };
+    let edit = EditParams {
+        room_id: open.room_id.clone(),
+        focus: Focus::Live,
+        show_hidden: false,
+        item_id: of(&item).item_id,
+        content: json!({ "msgtype": "m.text", "body": "after" }),
+        mentions: None,
+        edit_id: None,
+    };
+    open.ui
+        .request::<p::TimelineEdit>(Some(&account), edit)
+        .await;
+    let failed = |list: &[Value]| {
+        let (item, body) = shown(list)?;
+        let state = &item["sendState"];
+        let failed = is(state, "failed") && state["reason"]["t"] == "forbidden";
+        (failed && body == "before" && item["eventId"].is_string()).then_some(item)
+    };
+    let item = open
+        .ui
+        .until_within(wait, "the edit to have failed", |ui| {
+            failed(&ui.replica(timeline).list)
+        })
+        .await;
+
+    let tried = open.tries.lock().unwrap().len();
+    open.ui
+        .request::<p::TimelineRetry>(Some(&account), of(&item))
+        .await;
+    while open.tries.lock().unwrap().len() == tried {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let item = open
+        .ui
+        .until_within(wait, "it to have failed again", |ui| {
+            failed(&ui.replica(timeline).list)
+        })
+        .await;
+    let taken = open
+        .ui
+        .request::<p::TimelineCancel>(Some(&account), of(&item))
+        .await;
+    assert!(taken.cancelled);
+    open.ui
+        .until_within(wait, "nothing to be said of it", |ui| {
+            let (item, body) = shown(&ui.replica(timeline).list)?;
+            (body == "before" && item["sendState"].is_null()).then_some(())
+        })
+        .await;
+    open.how.store(PASSES, SeqCst);
+    open.send("behind it").await;
+    open.follow("behind it", |_| {}, |_| false).await;
     open.close().await;
 }

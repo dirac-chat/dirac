@@ -17,7 +17,9 @@
 //   same, comes back as a sent message, and nothing on screen says otherwise;
 // - a reaction the homeserver keeps failing at holds no message back, and goes
 //   out once it can; one refused for good is gone, and the message says so
-//   until that is dismissed.
+//   until that is dismissed, once also for the first picture of a group;
+// - a refused deletion of a call, which has no place for that (with hidden
+//   events shown), is told in a notice.
 //
 // The same in every view of the client (`DIRAC_VIEW`, support/views.mjs). It
 // needs one account, and a build that takes any homeserver (`config.json`,
@@ -26,7 +28,7 @@
 
 import assert from 'node:assert/strict';
 import { faultProxy } from './support/faultProxy.mjs';
-import { device, eventually, goOnUnverified, say } from './support/homeserver.mjs';
+import { device, eventually, goOnUnverified, png, say } from './support/homeserver.mjs';
 import { missingFor, openView, viewOfRun } from './support/views.mjs';
 
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
@@ -260,11 +262,11 @@ try {
       await row(text).getByText(text, { exact: true }).hover();
       await row(text).getByRole('button', { name: 'Add reaction' }).click(PATIENCE);
       await page.locator('[data-group-id] [data-emoji-data]').first().click(PATIENCE);
-      await chip.waitFor(PATIENCE);
     };
     const from = proxy.log.length;
     proxy.faults = { brokenShare: 1, paths: '/send/m.reaction/' };
     await react();
+    await chip.waitFor(PATIENCE);
     await eventually(() => refusedSends(from, 'broken') >= 1, PATIENCE);
     for (const message of ['past the reaction', 'past it again']) {
       await say(page, message);
@@ -292,6 +294,62 @@ try {
     await note.waitFor({ state: 'detached', ...PATIENCE });
     proxy.faults = {};
     console.log(`${view}: a refused reaction is told where it was made`);
+  }
+
+  {
+    // Two pictures in one message: the first has the message's own row.
+    for (const [name, color] of [
+      ['dock.png', [40, 40, 200]],
+      ['pier.png', [200, 200, 40]],
+    ]) {
+      await me.sendEvent(room, 'm.room.message', {
+        msgtype: 'm.image',
+        body: name,
+        url: await me.upload(png(64, color)),
+        info: { w: 64, h: 64, mimetype: 'image/png', size: 200 },
+      });
+    }
+    const tiles = page.locator('[data-testid="timeline"] [data-image-tile]');
+    await tiles.nth(1).waitFor(PATIENCE);
+    proxy.faults = { forbiddenShare: 1, paths: '/send/m.reaction/' };
+    await tiles.first().getByRole('button', { name: 'Image options' }).click(PATIENCE);
+    await page.getByText('Add Reaction', { exact: true }).click(PATIENCE);
+    await page.locator('[data-group-id] [data-emoji-data]').first().click(PATIENCE);
+    const note = page.locator('[data-dropped-sends]');
+    await note.first().waitFor(PATIENCE);
+    assert.equal(await note.count(), 1, 'told twice');
+    assert.equal(await tiles.first().locator('[data-dropped-sends]').count(), 1);
+    await note.getByRole('button', { name: 'Dismiss' }).click();
+    console.log(`${view}: a refused reaction to the first picture of a group is told once`);
+  }
+
+  {
+    // An event with no place for a line under it, among the hidden ones.
+    await page.evaluate(() => {
+      const settings = JSON.parse(localStorage.getItem('settings') ?? '{}');
+      localStorage.setItem('settings', JSON.stringify({ ...settings, showHiddenEvents: true }));
+    });
+    await page.reload();
+    await row('past it again').waitFor(PATIENCE);
+    await me.sendEvent(room, 'm.call.invite', {
+      call_id: 'call',
+      party_id: 'party',
+      version: '1',
+      lifetime: 60_000,
+      offer: { type: 'offer', sdp: '' },
+    });
+    const invite = page.locator('[data-testid="timeline"] [data-item-id]').last();
+    await invite.getByText('started a call').first().waitFor(PATIENCE);
+    proxy.faults = { forbiddenShare: 1, paths: '/redact/' };
+    await invite.click({ button: 'right' });
+    await page.getByRole('button', { name: 'Delete', exact: true }).click(PATIENCE);
+    await page.locator('form').getByRole('button', { name: 'Delete', exact: true }).click(PATIENCE);
+    await page
+      .getByText('Something you deleted is still there: your homeserver refused it.')
+      .last()
+      .waitFor(PATIENCE);
+    proxy.faults = {};
+    console.log(`${view}: a refused deletion of a call is told in a notice`);
   }
   console.log(`quiet-sends: passed in ${view}`);
 } catch (error) {
