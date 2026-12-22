@@ -39,7 +39,8 @@
 //!
 //! A homeserver that limits the checks (429) pauses the schedule for as long
 //! as it says, and the account's own reads with it; failures back off, each
-//! of the two by itself. A request that fails never turns a known
+//! of the two by itself, but a check answered after one that failed ends the
+//! pause of the account's own. A request that fails never turns a known
 //! state into a guess: the last answer stays, marked `stale`.
 //!
 //! The account's own presence follows the user, as Discord's does: online
@@ -1836,11 +1837,22 @@ impl Own {
 
     /// A request of the account's own failed: the next waits, ever longer.
     /// Never longer than a beat: a pause past Synapse's half minute would
-    /// let the account go offline for as long.
+    /// let the account go offline for as long. A read and the marker sent in
+    /// its place that fail together are one failure.
     fn back_off(&mut self, now: Instant) {
-        self.failures = self.failures.saturating_add(1);
         self.untaken(now);
+        if self.paused_until.is_some_and(|until| until > now) {
+            return;
+        }
+        self.failures = self.failures.saturating_add(1);
         self.paused_until = Some(now + backoff(self.failures, FIRST_BACKOFF).min(OWN_BEAT));
+    }
+
+    /// The homeserver answers about presence again after it did not: the
+    /// next is not put off any longer. Whether there was something to put
+    /// forward.
+    fn answered_again(&mut self) -> bool {
+        self.paused_until.take().is_some()
     }
 
     /// Whether the homeserver answers nothing: neither the syncs for a
@@ -2116,12 +2128,16 @@ pub(crate) async fn check_task(active: Arc<Active>) {
                         other => other,
                     };
                     tracing::debug!(%user, ?kind, ?outcome, "presence checked");
-                    let changed = {
+                    let (changed, answers_again) = {
                         let mut schedule = presence.schedule.lock().unwrap();
+                        let failed = schedule.failures > 0;
                         let changed = schedule.answered(&user, outcome, Instant::now());
                         schedule.trim(Instant::now());
-                        changed
+                        (changed, failed && schedule.failures == 0)
                     };
+                    if answers_again && presence.own.lock().unwrap().answered_again() {
+                        presence.own_wake.notify_one();
+                    }
                     if let Some(changed) = changed {
                         let _ = presence.answers.send(changed);
                     }
@@ -5387,6 +5403,21 @@ mod tests {
         assert!((10..=30).contains(&reads), "{reads}");
     }
 
+    /// Synapse, a device it let go: the read fails, and so does the marker
+    /// sent in its place. The next try is as far off as after one failure.
+    #[test]
+    fn a_read_and_its_marker_that_fail_are_one_failure() {
+        let now = Instant::now();
+        let mut own = told_online(now);
+        own.back_off(now);
+        own.back_off(now + Duration::from_millis(50));
+        assert_eq!(own.failures, 1);
+        let again = own.paused_until.unwrap();
+        own.back_off(again);
+        assert_eq!(own.failures, 2);
+        assert!(own.paused_until.unwrap() > again);
+    }
+
     #[test]
     fn a_check_that_failed_holds_nothing_of_the_account_s_own() {
         let now = Instant::now();
@@ -6271,6 +6302,75 @@ mod tests {
         send_marker(&active).await;
         assert!(held());
 
+        drop(active);
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A homeserver that refused to tell of anyone, and then does again, is
+    /// told of the account at once, however long its own pause had become:
+    /// the account may stand under "Offline" for everyone meanwhile.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn presence_answered_again_ends_the_pause_of_the_own() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use serde_json::json;
+
+        let checks = Arc::new(AtomicUsize::new(0));
+        let own_reads = Arc::new(AtomicUsize::new(0));
+        let (account, active, dir, _) = crate::account::auth::tests::signed_in({
+            let (checks, own_reads) = (checks.clone(), own_reads.clone());
+            move |request| {
+                if request.path.ends_with("/sync") {
+                    std::thread::sleep(Duration::from_millis(100));
+                    return Some((200, json!({ "pos": "1" })));
+                }
+                if !request.path.contains("/presence/") {
+                    return None;
+                }
+                let there = json!({ "presence": "online", "last_active_ago": 5000 });
+                if request.path.contains("u7") {
+                    let first = checks.fetch_add(1, Ordering::SeqCst) == 0;
+                    return Some(if first {
+                        (503, json!({}))
+                    } else {
+                        (200, there)
+                    });
+                }
+                if request.method == "GET" {
+                    own_reads.fetch_add(1, Ordering::SeqCst);
+                }
+                Some((200, there))
+            }
+        })
+        .await;
+        let presence = &active.presence;
+        {
+            let mut own = presence.own.lock().unwrap();
+            own.probe = Probe::Done;
+            own.teller = Some(Teller::Change);
+            own.failures = 4;
+            own.paused_until = Some(Instant::now() + Duration::from_secs(60 * 60));
+        }
+        let open = presence.demand(vec![user(7)], vec![]);
+        let wait = async |what: &str, done: &dyn Fn() -> bool| {
+            let mut waited = 0;
+            while !done() {
+                waited += 1;
+                assert!(waited < 300, "{what}");
+                sleep(Duration::from_millis(50)).await;
+            }
+        };
+        wait("refused", &|| checks.load(Ordering::SeqCst) == 1).await;
+        sleep(Duration::from_secs(1)).await;
+        let before = own_reads.load(Ordering::SeqCst);
+        wait("answered", &|| checks.load(Ordering::SeqCst) == 2).await;
+        wait("the account is read", &|| {
+            own_reads.load(Ordering::SeqCst) > before
+        })
+        .await;
+
+        drop(open);
         drop(active);
         account.shutdown().await;
         let _ = std::fs::remove_dir_all(&dir);
