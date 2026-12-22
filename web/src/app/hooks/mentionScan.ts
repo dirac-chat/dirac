@@ -116,6 +116,7 @@ export const emptyScan = (): MentionScan => ({
   decryptionFailures: 0,
   oldestScannedTs: undefined,
   changes: 0,
+  way: undefined,
 });
 
 const sameNames = (a: string[] | undefined, b: string[]): boolean =>
