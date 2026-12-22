@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 
 import type { RunCommand } from '../../backend/hooks';
 import { BackendError } from '../../backend/client';
-import { changePins } from './changePins';
+import { changePins, pinsSynced } from './changePins';
 
 /** A room whose state is written only once `take` lets the write through. */
 const roomWith = (pinned: string[]) => {
@@ -82,6 +82,30 @@ describe('changePins', () => {
     } finally {
       mock.timers.reset();
     }
+  });
+
+  it('leaves alone what somebody undid once sync had shown it', async () => {
+    let state: object = { event_id: '$s1', content: { pinned: ['$1', '$2'] } };
+    const writes: string[][] = [];
+    const command = (async (method: string, params: { content: { pinned: string[] } }) => {
+      if (method === 'room.getState') return [state];
+      writes.push(params.content.pinned);
+      return { eventId: `$w${writes.length}` };
+    }) as unknown as RunCommand;
+    const [me, room] = ['@me:a.example', '!undone:a.example'];
+    await changePins(command, me, room, '$1', false, []);
+    pinsSynced(me, room, ['$2']);
+    state = { event_id: '$theirs', content: { pinned: ['$1', '$2', '$3'] } };
+    await changePins(command, me, room, '$3', false, []);
+    assert.deepEqual(writes, [['$2'], ['$1', '$2']]);
+    // Both came at once: the list never showed it, the event says it was there.
+    state = {
+      event_id: '$again',
+      content: { pinned: ['$1', '$2', '$3'] },
+      unsigned: { replaces_state: '$w2' },
+    };
+    await changePins(command, me, room, '$2', false, []);
+    assert.deepEqual(writes[2], ['$1', '$3']);
   });
 
   it('tells of a refusal, and the next change goes without it', async () => {

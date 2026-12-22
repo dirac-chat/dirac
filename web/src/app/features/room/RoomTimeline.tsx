@@ -136,7 +136,7 @@ import {
 import { PollView } from './message/PollView';
 import { RoomIntro } from '../../components/room-intro';
 import { usePushNotice } from '../../hooks/useNotice';
-import { changePins } from '../../utils/changePins';
+import { changePins, pinsSynced } from '../../utils/changePins';
 import { wasCancelled } from '../../utils/quietRetry';
 import { cacheMessage, getCachedMessage } from '../../plugins/message-cache';
 import { useTimelineImageViewer } from './timelineImageViewer';
@@ -3060,6 +3060,7 @@ export function RoomTimeline({
 
   const pinnedIds = details.pinnedEventIds;
   const pinned = useMemo(() => new Set(pinnedIds), [pinnedIds]);
+  useEffect(() => pinsSynced(account, roomId, pinnedIds), [account, roomId, pinnedIds]);
   const handlePinToggle = useCallback(
     (targetId: string) => {
       const pin = !pinnedIds.includes(targetId);

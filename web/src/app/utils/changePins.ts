@@ -31,6 +31,17 @@ const pinsOf = (account: string, roomId: string): RoomPins => {
 };
 
 /**
+ * Says what sync brought: a change the list shows is settled, so that whoever
+ * undoes it later is not overruled.
+ */
+export const pinsSynced = (account: string, roomId: string, list: readonly string[]): void => {
+  const wishes = changes.get(account)?.get(roomId)?.wishes;
+  wishes?.forEach((asked, id) => {
+    if (asked.sentAt !== undefined && list.includes(id) === asked.pinned) wishes.delete(id);
+  });
+};
+
+/**
  * Pins or unpins a message. Changes of a room go one at a time, each made to
  * the list as the room has it then, with the changes asked for that sync has
  * not brought back yet. One the homeserver refuses for a while is tried
@@ -53,13 +64,22 @@ export const changePins = (
   const write = async (): Promise<void> => {
     if (pins.wishes.get(eventId) !== wish) return;
     const [state] = await command('room.getState', { roomId, ...PINS });
-    const held = state as { event_id?: string; content?: { pinned?: unknown } } | undefined;
+    const held = state as
+      | {
+          event_id?: string;
+          content?: { pinned?: unknown };
+          unsigned?: { replaces_state?: string };
+        }
+      | undefined;
     const current = held?.content?.pinned;
-    // Nothing new since the last write, or that write itself: what was asked
-    // before is not in the list yet, or all of it is, whatever others did to
-    // it since. Another event leaves it to the list and the time.
+    // Nothing new since the last write, or that write itself or the one after
+    // it: what was asked before is not in the list yet, or all of it is,
+    // whatever others did to it since. Another event leaves it to the list
+    // and the time.
     const behind = held?.event_id === pins.from;
-    const caughtUp = pins.wrote !== undefined && held?.event_id === pins.wrote;
+    const caughtUp =
+      pins.wrote !== undefined &&
+      (held?.event_id === pins.wrote || held?.unsigned?.replaces_state === pins.wrote);
     const now = Date.now();
     let next: string[] = (Array.isArray(current) ? current : shown).filter(
       (id): id is string => typeof id === 'string'
