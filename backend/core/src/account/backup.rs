@@ -624,6 +624,9 @@ pub(super) async fn backup_status_task(active: Arc<Active>) {
             let backups = &backups;
             let recovery = &recovery;
             async move {
+                // The first question may be the restore's, asked since the
+                // start, unless something changed after it.
+                let mut since = started;
                 if last.is_some() {
                     let poll = restoring.recovery_error.get().is_some()
                         || (backups.state() != BackupState::Enabled
@@ -655,14 +658,32 @@ pub(super) async fn backup_status_task(active: Arc<Active>) {
                     // The state of the backup and of recovery is worked out
                     // at a start: asked before that, the homeserver would be
                     // asked again for the changes.
-                    encryption.wait_for_e2ee_initialization_tasks().await;
+                    let mut set_up =
+                        std::pin::pin!(encryption.wait_for_e2ee_initialization_tasks());
+                    loop {
+                        tokio::select! {
+                            biased;
+                            Some(wake) = wakes.next() => {
+                                if wake == KeyWake::Changed {
+                                    since = Instant::now();
+                                }
+                            }
+                            () = &mut set_up => break,
+                        }
+                    }
                 }
                 // The answer covers what changed before it is asked for.
                 while let Some(Some(_)) = states.next().now_or_never() {}
                 while let Some(Some(_)) = recovery_states.next().now_or_never() {}
                 while let Some(Some(_)) = errors.next().now_or_never() {}
-                while let Some(Some(_)) = wakes.next().now_or_never() {}
-                let since = last.as_ref().map_or(started, |_| Instant::now());
+                while let Some(Some(wake)) = wakes.next().now_or_never() {
+                    if wake == KeyWake::Changed {
+                        since = Instant::now();
+                    }
+                }
+                if last.is_some() {
+                    since = Instant::now();
+                }
                 let (asked, backup) = active.backup_as_of(since).await;
                 let available = BackupAvailability::of(&backup);
                 let same = last.as_ref() == Some(&available);
@@ -1778,43 +1799,49 @@ fn deletion_plan(backup: Option<SdkBackup>) -> BackupDeletionPlan {
     }
 }
 
-/// A start asks for the backup once, for the automatic restore and what is
-/// shown of it, and the account data the homeserver serves again has it not
-/// asked again; changed account data does.
 #[cfg(test)]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_start_asks_for_the_backup_once() {
+mod tests {
     use serde_json::{Value, json};
+
+    use super::*;
+    use crate::account::{AccountBackend, auth, fake};
 
     const VERSION: &str = "/_matrix/client/v3/room_keys/version";
     const ME: &str = "@me:example.org";
+    const WAIT: Duration = Duration::from_secs(30);
+
     /// What the homeserver holds.
     #[derive(Default)]
     struct Holds {
         backup: Option<Value>,
         identity: Option<Value>,
         device: Value,
-        default_key: u32,
+        /// The account data every sync serves.
+        told: Value,
+        /// Whether the encryption setup of a start waits for its answer.
+        set_up_held: bool,
     }
-    let holds = Arc::new(std::sync::Mutex::new(Holds::default()));
-    let held = holds.clone();
-    let (account, active, dir, log) = super::auth::tests::signed_in(move |received| {
+
+    type Held = Arc<std::sync::Mutex<Holds>>;
+
+    fn answer(held: &Held, received: &fake::Received) -> Option<(u16, Value)> {
         let missing = || (404, json!({ "errcode": "M_NOT_FOUND", "error": "none" }));
         let method = received.method.as_str();
         let path = received.path.trim_start_matches("/_matrix/client/");
         if path.ends_with("/org.matrix.simplified_msc3575/sync") {
             std::thread::sleep(Duration::from_millis(100));
-            let default_key = json!({
-                "type": "m.secret_storage.default_key",
-                "content": { "key": held.lock().unwrap().default_key.to_string() },
-            });
             return Some((
                 200,
                 json!({
                     "pos": "1", "lists": {}, "rooms": {},
-                    "extensions": { "account_data": { "global": [default_key] } },
+                    "extensions": { "account_data": { "global": [held.lock().unwrap().told] } },
                 }),
             ));
+        }
+        if path.ends_with("/account_data/m.secret_storage.default_key") {
+            while held.lock().unwrap().set_up_held {
+                std::thread::sleep(Duration::from_millis(5));
+            }
         }
         let mut held = held.lock().unwrap();
         Some(match (method, path) {
@@ -1863,46 +1890,117 @@ async fn a_start_asks_for_the_backup_once() {
             ("GET", path) if path.contains("/account_data/") => missing(),
             _ => return None,
         })
-    })
-    .await;
-    let requests = |line: &str| {
+    }
+
+    fn requests(log: &fake::Log, line: &str) -> usize {
         let log = log.lock().unwrap();
         log.iter()
             .filter(|request| request.starts_with(line))
             .count()
-    };
-    let asked = || requests(&format!("GET {VERSION}"));
-    let available = async |active: &Active| {
-        tokio::time::timeout(Duration::from_secs(30), async {
-            while active.restoring.availability.get().available() != Some(true)
-                || !active.restoring.nothing_due.get()
-                || requests(&format!("PUT {VERSION}")) == 0
-            {
+    }
+
+    fn asked(log: &fake::Log) -> usize {
+        requests(log, &format!("GET {VERSION}"))
+    }
+
+    async fn until(log: &fake::Log, what: &str, met: impl Fn() -> bool) {
+        tokio::time::timeout(WAIT, async {
+            while !met() {
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
         })
         .await
-        .unwrap_or_else(|_| panic!("the backup is known: {:#?}", log.lock().unwrap()));
-    };
-    available(&active).await;
-    // The account data is stored, and nothing is asked again any more.
-    tokio::time::sleep(POLL_FIRST * 2).await;
-    drop(active);
+        .unwrap_or_else(|_| panic!("{what}: {:#?}", log.lock().unwrap()));
+    }
 
-    let before = asked();
-    let (account, active) = super::auth::tests::restarted(account, &dir).await;
-    available(&active).await;
-    tokio::time::sleep(POLL_FIRST * 3).await;
-    assert_eq!(asked() - before, 1, "a start asks once");
+    async fn known(active: &Active, log: &fake::Log) {
+        until(log, "the backup is known", || {
+            active.restoring.availability.get().available() == Some(true)
+                && active.restoring.nothing_due.get()
+                && requests(log, &format!("PUT {VERSION}")) > 0
+        })
+        .await;
+    }
 
-    holds.lock().unwrap().default_key += 1;
-    tokio::time::timeout(Duration::from_secs(30), async {
-        while asked() - before < 2 {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    })
-    .await
-    .expect("asked again once something changed");
-    account.shutdown().await;
-    let _ = std::fs::remove_dir_all(&dir);
+    /// An account whose backup is made, signed and restored, with `told` as
+    /// its account data, for a start to follow.
+    async fn backed_up(told: Value) -> (AccountBackend, std::path::PathBuf, fake::Log, Held) {
+        let held = Held::default();
+        held.lock().unwrap().told = told;
+        let (account, active, dir, log) = auth::tests::signed_in({
+            let held = held.clone();
+            move |received| answer(&held, received)
+        })
+        .await;
+        known(&active, &log).await;
+        // The account data is stored, and nothing is asked again any more.
+        tokio::time::sleep(POLL_FIRST * 2).await;
+        (account, dir, log, held)
+    }
+
+    /// A start asks for the backup once, for the automatic restore and what
+    /// is shown of it, and the account data the homeserver serves again has
+    /// it not asked again; changed account data does.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_start_asks_for_the_backup_once() {
+        let default_key = |key: &str| {
+            json!({
+                "type": "m.secret_storage.default_key",
+                "content": { "key": key },
+            })
+        };
+        let (account, dir, log, held) = backed_up(default_key("a")).await;
+
+        let before = asked(&log);
+        let (account, active) = auth::tests::restarted(account, &dir).await;
+        known(&active, &log).await;
+        tokio::time::sleep(POLL_FIRST * 3).await;
+        assert_eq!(asked(&log) - before, 1, "a start asks once");
+
+        held.lock().unwrap().told = default_key("b");
+        until(&log, "asked again once something changed", || {
+            asked(&log) - before > 1
+        })
+        .await;
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What changes after the restore asked for the backup, and before the
+    /// first question for what is shown of it, has it asked for again: the
+    /// older answer does not tell of the change.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_change_after_the_first_question_of_a_start_is_asked_about() {
+        let key_backup =
+            |of: u32| json!({ "type": KEY_BACKUP, "content": { "enabled": true, "of": of } });
+        let (account, dir, log, held) = backed_up(key_backup(1)).await;
+
+        held.lock().unwrap().set_up_held = true;
+        let before = asked(&log);
+        let (account, active) = auth::tests::restarted(account, &dir).await;
+        // Nothing else listens before the setup is over.
+        until(&log, "the check listens", || {
+            active.key_looks.subscriber_count() == 1
+        })
+        .await;
+        // The restore's question.
+        let (_, backup) = active.backup_as_of(Instant::now()).await;
+        assert!(matches!(backup, Ok(Some(_))), "{backup:?}");
+        // Heard here after the check, which listened first.
+        let mut wakes = active.key_wakes().await;
+        held.lock().unwrap().told = key_backup(2);
+        let heard = async { while wakes.stream.next().await != Some(KeyWake::Changed) {} };
+        tokio::time::timeout(WAIT, heard)
+            .await
+            .expect("the change is heard");
+        assert_eq!(asked(&log) - before, 1, "the setup is not over");
+
+        held.lock().unwrap().set_up_held = false;
+        until(&log, "asked again after the change", || {
+            asked(&log) - before > 1
+        })
+        .await;
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

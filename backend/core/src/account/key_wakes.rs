@@ -113,6 +113,7 @@ impl Active {
     /// (`looked_at_keys`), and the syncs answered again after they were not.
     pub(super) async fn key_wakes(&self) -> KeyWakes {
         let heard = eyeball::SharedObservable::new(0u64);
+        let told = heard.subscribe();
         // A homeserver serves all account data again to a sync that starts
         // anew, as at every start of the app: what is stored already tells
         // nothing. One that cannot be read counts as a change once.
@@ -160,7 +161,7 @@ impl Active {
         });
         let stream =
             boxed(select_all([
-                boxed(heard.subscribe().map(|_| KeyWake::Changed)),
+                boxed(told.map(|_| KeyWake::Changed)),
                 boxed(self.key_looks.subscribe().map(|_| KeyWake::Looked)),
                 boxed(back),
                 boxed(
