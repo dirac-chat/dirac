@@ -43,18 +43,33 @@ const lastTold = (signIn: string): number => {
 /**
  * What of the sends dropped for a sign-in (`Session.dropped`) the user has not
  * been told yet: also what was dropped while another account was on the
- * screen. Asked, it counts as told, in this tab across reloads.
+ * screen.
  */
 export const untold = (signIn: string, dropped: DroppedSend[]): DroppedSend[] => {
   const told = lastTold(signIn);
-  const fresh = dropped.filter(({ id }) => id > told);
-  if (fresh.length === 0) return [];
-  const latest = fresh[fresh.length - 1].id;
+  return dropped.filter(({ id }) => id > told);
+};
+
+/** Notes that the user was told of these, for this tab across reloads. */
+export const markTold = (signIn: string, told: DroppedSend[]): void => {
+  if (told.length === 0) return;
+  const latest = Math.max(lastTold(signIn), ...told.map(({ id }) => id));
   toldHere.set(signIn, latest);
   try {
     sessionStorage.setItem(keyOf(signIn), String(latest));
   } catch {
     // As above.
   }
-  return fresh;
 };
+
+/** Marks what shows the line about what was dropped for an event under it. */
+export const droppedPlace = (eventId: string | undefined | null) => ({
+  'data-dropped-place': eventId ?? undefined,
+});
+
+/** Whether such a place for the event is on the screen. */
+export const hasDroppedPlace = (eventId: string): boolean =>
+  [...document.querySelectorAll(`[data-dropped-place="${CSS.escape(eventId)}"]`)].some((place) => {
+    const { top, bottom, height } = place.getBoundingClientRect();
+    return height > 0 && bottom > 0 && top < window.innerHeight;
+  });

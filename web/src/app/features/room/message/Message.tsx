@@ -92,7 +92,7 @@ import { replyDraftOf } from './replyDraft';
 import { canEditMessage } from './messageEdit';
 import { EventItem, Focus, UserRef } from '../../../../backend/protocol.gen';
 import { useAccount, useCommand, useSignIn } from '../../../../backend/hooks';
-import { droppedHereAtom, droppedText } from '../../../utils/droppedSends';
+import { droppedHereAtom, droppedPlace, droppedText } from '../../../utils/droppedSends';
 import { usePushNotice } from '../../../hooks/useNotice';
 import { memberName, senderNameOf, useMember } from '../../../hooks/useMembers';
 import { useMediaClient, useMediaUrl } from '../../../hooks/useMediaClient';
@@ -766,7 +766,10 @@ export function MessageSendStatus({ roomId, focus, showHidden, item }: EchoProps
   );
 }
 
-/** Says that what the user did to this message was not sent, until dismissed. */
+/**
+ * Says that what the user did to this message was not sent, until dismissed.
+ * What renders it is marked with `droppedPlace`.
+ */
 export function MessageDroppedSends({ item }: { item: EventItem }) {
   const account = useAccount();
   const own = useSignIn() ?? account;
@@ -950,7 +953,7 @@ export type MessageProps = {
   senderLook?: SenderLook;
   hour24Clock: boolean;
   dateFormatString: string;
-  /** What it holds shows how far its sending is (a group of pictures). */
+  /** What it holds shows how its sending goes, and what was not sent for it (a group of pictures). */
   hideSendState?: boolean;
 };
 export const Message = as<'div', MessageProps>(
@@ -1201,7 +1204,7 @@ export const Message = as<'div', MessageProps>(
             <MessageUploading roomId={roomId} focus={focus} showHidden={showHidden} item={item} />
           )}
           {reactions}
-          <MessageDroppedSends item={item} />
+          {!hideSendState && <MessageDroppedSends item={item} />}
           {threadSummary}
         </div>
       </Box>
@@ -1276,6 +1279,7 @@ export const Message = as<'div', MessageProps>(
         // matched the message against them.
         mention={!!item.matched?.kinds.length && !item.isOwn && !redacted}
         selected={!!menuAnchor || !!emojiBoardAnchor}
+        {...(hideSendState ? undefined : droppedPlace(item.eventId))}
         {...props}
         {...hoverProps}
         {...focusProps}
