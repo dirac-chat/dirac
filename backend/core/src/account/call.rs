@@ -828,7 +828,7 @@ impl Active {
         bases.push(homeserver.as_str().trim_end_matches('/').to_owned());
         for base in bases {
             let url = format!("{base}/.well-known/matrix/client");
-            let asked = self.client.http_client().raw().get(&url).send();
+            let asked = crate::util::send_logged(self.client.http_client().raw().get(&url));
             let Ok(Ok(response)) = matrix_sdk::timeout::timeout(asked, WELL_KNOWN_PATIENCE).await
             else {
                 continue;
@@ -946,10 +946,7 @@ impl Active {
             };
         let request = reqwest::Request::try_from(http.map(reqwest::Body::from))
             .map_err(|e| BackendError::internal(format!("making the request: {e}")))?;
-        self.client
-            .http_client()
-            .raw()
-            .execute(request)
+        crate::util::execute_logged(&self.client.http_client().raw(), request)
             .await
             .map_err(|e| crate::error::from_reqwest(&e))
     }
