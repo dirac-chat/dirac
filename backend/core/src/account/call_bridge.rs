@@ -51,8 +51,10 @@ pub(crate) const NOT_AFTER: &str = "chat.dirac.not_after";
 const KEY_WAIT_MS: u64 = 60_000;
 /// The most keys that wait for the widget: the oldest is given up first.
 const KEYS_WAITING: usize = 64;
-/// The waits between two attempts to send a key whose send failed.
-const RETRY_AFTER_MS: [u64; 3] = [2_000, 5_000, 15_000];
+/// The waits between two attempts to send a key whose send failed. The second
+/// ends once a member list that was refused may be asked for again
+/// (`MEMBERS_KEY_FAILED`): an attempt before that fails without asking.
+const RETRY_AFTER_MS: [u64; 3] = [2_000, 8_000, 15_000];
 /// How often the bridge looks again while something waits, or a roster
 /// could not be read.
 const TICK_MS: u64 = 2_000;
@@ -1008,6 +1010,7 @@ mod tests {
                 bridge.driver_said(answered(send, refused()), Some(&bob_in), t + at + 50);
             }
         }
+        assert_eq!(tried[..3], [2_000, 12_000, 28_000]);
         assert!(*tried.last().unwrap() > 580_000, "{tried:?}");
         assert!(tried.len() <= 2 + 600 / 15, "{tried:?}");
 
