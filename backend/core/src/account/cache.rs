@@ -342,15 +342,17 @@ mod tests {
         deserialized_responses::TimelineEvent,
         media::{MediaFormat, MediaRequestParameters, MediaThumbnailSettings},
         ruma::{
-            MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedMxcUri, RoomId, TransactionId, event_id,
-            events::room::MediaSource, serde::Raw, uint,
+            MilliSecondsSinceUnixEpoch, OwnedMxcUri, RoomId, TransactionId, event_id,
+            events::room::{MediaSource, message::RoomMessageEventContent},
+            serde::Raw,
+            uint,
         },
     };
     use matrix_sdk_base::{
         event_cache::store::EventCacheStoreLockState,
         linked_chunk::{ChunkIdentifier, LinkedChunkId, Position, Update},
         media::store::IgnoreMediaRetentionPolicy,
-        store::QueuedRequestKind,
+        store::{QueuedRequestKind, SerializableEventContent},
     };
     use serde_json::{Value, json};
 
@@ -395,17 +397,18 @@ mod tests {
         cache_in(client, &hall).await;
     }
 
+    /// A message: it stays queued also once the homeserver refuses it, as this
+    /// one does.
     async fn queue_in(client: &matrix_sdk::Client, room: &RoomId) {
+        let content = RoomMessageEventContent::text_plain("not sent yet").into();
+        let content = SerializableEventContent::new(&content).unwrap();
         client
             .state_store()
             .save_send_queue_request(
                 room,
                 TransactionId::new(),
                 MilliSecondsSinceUnixEpoch::now(),
-                QueuedRequestKind::Redaction {
-                    redacts: OwnedEventId::try_from("$gone").unwrap(),
-                    reason: None,
-                },
+                QueuedRequestKind::from(content),
                 0,
             )
             .await
