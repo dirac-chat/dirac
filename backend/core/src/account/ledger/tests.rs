@@ -4267,6 +4267,30 @@ async fn a_room_receipt_reads_what_is_not_held() {
     assert!(!super::room_receipt_reads_nothing_new(&lab.room(), &id("$main")).await);
 }
 
+/// A sync skipped a part of a room that is shown: a reply may be in what is
+/// missing, though the events held before it reach the account's join. A
+/// receipt for the room after it, or the thread's reads, do not change that;
+/// a receipt for the room as a whole does.
+#[tokio::test]
+async fn a_room_receipt_reads_what_a_hole_may_hide() {
+    let mut lab = Lab::new().await;
+    let old = lab.message("$old");
+    lab.sync(vec![old], (0, 0)).await;
+    let (cache, _handles) = crate::util::room_event_cache(&lab.room()).await.unwrap();
+    let _hold = cache.hold().await.unwrap();
+    let new = lab.message("$new");
+    lab.sync_with(vec![new], (0, 0), Some("hole"), None).await;
+    let reads_nothing_new = async |lab: &Lab, at: &str| {
+        super::room_receipt_reads_nothing_new(&lab.room(), &id(at)).await
+    };
+    assert!(!reads_nothing_new(&lab, "$new").await);
+    // Before the hole nothing is missing.
+    assert!(reads_nothing_new(&lab, "$old").await);
+    let receipt = lab.receipt("$new", None);
+    lab.sync_with(vec![], (0, 0), None, Some(receipt)).await;
+    assert!(reads_nothing_new(&lab, "$new").await);
+}
+
 /// A cache the stopped sync left behind holds the pushed event, but the
 /// receipt names a later event it does not hold: the homeserver places it,
 /// page by page past the first, up to the room's newest.

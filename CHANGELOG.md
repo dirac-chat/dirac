@@ -54,6 +54,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - A new message, mention or reply shows its badge at once again, instead of about a second later, and what you read on another device clears as fast.
 - An encrypted message that cannot be read yet now counts in its room's badge on every homeserver. On Synapse it only showed a dot.
 - A chat you mark as unread while an earlier Mark as Read is still waiting for a busy homeserver stays marked.
+- Seeing the newest message of a room no longer marks replies in its threads as read that Dirac has not loaded.
 - Marking a space or a list of chats as read no longer waits for one room that your homeserver is slow with, and sends nothing for rooms the homeserver already has as read. A room whose latest message Dirac could not find is now reported instead of silently staying unread on your other devices.
 - Mark as Read no longer moves your read position back when you had read further on another device.
 - A notification for a message in a very busy room is no longer left out because Dirac could not find out whether you had read it.

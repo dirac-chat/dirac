@@ -936,8 +936,8 @@ async fn notification_placement(links: &Links, cache: Option<&RoomEventCache>) -
 /// thread must be read by the thread's own receipt or by an answer of the
 /// account after it, down to a receipt of the account for the room as a
 /// whole (or the account's join), before which everything is read. Where
-/// the events held end before that, or `target` is not held, what such a
-/// receipt would read is not known: no.
+/// the events held end or miss some before that, or `target` is not held,
+/// what such a receipt would read is not known: no.
 pub(super) async fn room_receipt_reads_nothing_new(room: &Room, target: &EventId) -> bool {
     struct Step {
         id: OwnedEventId,
@@ -949,6 +949,14 @@ pub(super) async fn room_receipt_reads_nothing_new(room: &Room, target: &EventId
     let Some((cache, _handles)) = crate::util::room_event_cache(room).await else {
         return false;
     };
+    let Ok(gaps) = cache.inner_gaps().await else {
+        return false;
+    };
+    // The events a gap is right before.
+    let after_gap: HashSet<&OwnedEventId> = gaps
+        .iter()
+        .filter_map(|gap| gap.events_after.first())
+        .collect();
     let me = room.own_user_id().as_str();
     // Newest first; `from` is where `target` is.
     let mut steps: Vec<Step> = Vec::new();
@@ -983,17 +991,19 @@ pub(super) async fn room_receipt_reads_nothing_new(room: &Room, target: &EventId
             // is not newer than this.
             return true;
         }
-        let Some(root) = &step.root else {
-            continue;
-        };
-        if step.mine
-            || reads
-                .threads
-                .get(root)
-                .is_some_and(|t| t.contains(&step.id))
-        {
-            read.insert(root);
-        } else if at >= from && step.message && !read.contains(root) {
+        if let Some(root) = &step.root {
+            if step.mine
+                || reads
+                    .threads
+                    .get(root)
+                    .is_some_and(|t| t.contains(&step.id))
+            {
+                read.insert(root);
+            } else if at >= from && step.message && !read.contains(root) {
+                return false;
+            }
+        }
+        if at >= from && after_gap.contains(&step.id) {
             return false;
         }
     }
