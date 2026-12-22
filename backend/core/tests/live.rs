@@ -6748,6 +6748,12 @@ async fn a_new_device_is_verified_by_another() {
         .wait(second_devices, "the second to list three devices", three)
         .await;
     second.unsubscribe(second_devices);
+    refuse_a_code_an_unverified_device_cannot_confirm(
+        (&mut first, first_flow, devices),
+        (&mut third, third_flow),
+        &ivan,
+    )
+    .await;
     verify_by_qr_code(
         (&mut third, third_flow),
         (&mut first, first_flow),
@@ -7241,15 +7247,13 @@ fn scan(code: &serde_json::Value) -> Vec<u8> {
     data
 }
 
-/// The scanner asks, and scans the shower's code with its two keys swapped,
-/// as a device standing between the two would show it. Both offer to scan,
-/// so the scanner shows a code too, which must not bring the verification
-/// back once it stopped.
-async fn refuse_a_forged_qr_code(
+/// A verification between two devices of the account up to the code one shows
+/// and the other, which asks, can scan: its flow and the code.
+async fn code_to_scan(
     (shower, shower_flow): (&mut Ui, u32),
     (scanner, scanner_flow): (&mut Ui, u32),
     ivan: &str,
-) {
+) -> (String, serde_json::Value) {
     scanner
         .request::<p::VerificationRequest>(
             Some(ivan),
@@ -7292,6 +7296,84 @@ async fn refuse_a_forged_qr_code(
             (r.value["flowId"] == flow_id.as_str() && r.value["canScan"] == true).then_some(())
         })
         .await;
+    (flow_id, code)
+}
+
+/// The scanner is not verified yet, and scans the code of a device that does
+/// not hold the account's private master key, which asks the scanner to
+/// confirm that key: it is told why it cannot, and what to do, and the
+/// verification goes on. The shower holds the key, so its code is made into
+/// one of the other kind.
+async fn refuse_a_code_an_unverified_device_cannot_confirm(
+    (shower, shower_flow, devices): (&mut Ui, u32, u32),
+    (scanner, scanner_flow): (&mut Ui, u32),
+    ivan: &str,
+) {
+    use matrix_sdk::ruma::serde::{Base64, base64::Standard};
+
+    let (flow_id, code) = code_to_scan(
+        (&mut *shower, shower_flow),
+        (&mut *scanner, scanner_flow),
+        ivan,
+    )
+    .await;
+    let own_key = shower.replica(devices).value["devices"]
+        .as_array()
+        .and_then(|devices| devices.iter().find(|device| device["current"] == true))
+        .and_then(|device| device["ed25519Key"].as_str())
+        .expect("the shower's own key")
+        .to_owned();
+    let own_key = Base64::<Standard>::parse(own_key).unwrap();
+
+    // The mode follows "MATRIX" and the version. In this one, the shower's
+    // own key comes first, then the master key, which came first before.
+    let mut data = scan(&code);
+    assert_eq!(data[7], 0x01, "the code of a device with the master key");
+    data[7] = 0x02;
+    let keys = 10 + u16::from_be_bytes([data[8], data[9]]) as usize;
+    let master = data[keys..keys + 32].to_vec();
+    data[keys..keys + 32].copy_from_slice(own_key.as_bytes());
+    data[keys + 32..keys + 64].copy_from_slice(&master);
+    let refused = scanner
+        .try_request::<p::VerificationScan>(
+            Some(ivan),
+            ScanVerificationParams {
+                flow_id: flow_id.clone(),
+                data,
+            },
+        )
+        .await
+        .expect_err("an unverified device cannot confirm the code");
+    assert_eq!(refused.code, ErrorCode::Conflict, "{refused:?}");
+    assert!(refused.message.contains("not verified yet"), "{refused:?}");
+    assert_eq!(scanner.replica(scanner_flow).value["phase"], "ready");
+
+    scanner
+        .request::<p::VerificationCancel>(
+            Some(ivan),
+            CancelVerificationParams {
+                flow_id: flow_id.clone(),
+                mismatch: false,
+            },
+        )
+        .await;
+    shower
+        .wait(shower_flow, "the verification to be canceled", |r| {
+            (r.value["flowId"] == flow_id.as_str() && r.value["phase"] == "cancelled").then_some(())
+        })
+        .await;
+}
+
+/// The scanner asks, and scans the shower's code with its two keys swapped,
+/// as a device standing between the two would show it. Both offer to scan,
+/// so the scanner shows a code too, which must not bring the verification
+/// back once it stopped.
+async fn refuse_a_forged_qr_code(
+    (shower, shower_flow): (&mut Ui, u32),
+    (scanner, scanner_flow): (&mut Ui, u32),
+    ivan: &str,
+) {
+    let (flow_id, code) = code_to_scan((shower, shower_flow), (scanner, scanner_flow), ivan).await;
 
     // "MATRIX", the version, the mode, the flow's length and the flow come
     // before the two keys. Swapped, they are still keys, but not the ones

@@ -30,7 +30,7 @@ use std::{
 };
 
 use dirac_protocol::{
-    BackendError,
+    BackendError, ErrorCode,
     rooms::UserParams,
     timeline::Focus,
     verification::{
@@ -46,8 +46,8 @@ use matrix_sdk::{
     deserialized_responses::{EncryptionInfo, TimelineEvent},
     encryption::verification::{
         CancelInfo, ElsewhereAction, EndedElsewhere as SdkEndedElsewhere, QrVerification,
-        QrVerificationData, QrVerificationState, SasState, SasVerification, VerificationRequest,
-        VerificationRequestState,
+        QrVerificationData, QrVerificationState, SasState, SasVerification, ScanError,
+        VerificationRequest, VerificationRequestState,
     },
     executor::{JoinHandle, spawn},
     room::{IncludeRelations, MessagesOptions, RelationsOptions},
@@ -2276,6 +2276,19 @@ impl Active {
                 Ok(None) => {
                     return Err(BackendError::bad_request(
                         "the verification cannot scan a code now",
+                    ));
+                }
+                // The code asks this device to confirm the account's identity,
+                // which it does not trust itself.
+                Err(matrix_sdk::Error::QrCodeScanError(error))
+                    if request.is_self_verification()
+                        && matches!(*error, ScanError::MissingCrossSigningIdentity(_)) =>
+                {
+                    return Err(BackendError::new(
+                        ErrorCode::Conflict,
+                        "This device cannot use that code, because it is not verified yet \
+                         itself. Compare emoji instead. If this device is still not verified \
+                         after that, enter your Recovery Key on it.",
                     ));
                 }
                 Err(matrix_sdk::Error::QrCodeScanError(error)) => {
