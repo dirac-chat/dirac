@@ -76,11 +76,12 @@ impl MemberEvent {
         )
     }
 
-    /// Whether it says of the member what the stored event does, whatever its
-    /// ID.
+    /// Whether it says of the member what the stored event does, since when
+    /// included.
     fn says_the_same(&self, stored: &RoomMember) -> bool {
         let (name, picture) = self.profile(Some(stored));
         *stored.membership() == self.content.membership
+            && stored.event().origin_server_ts().map(|ts| u64::from(ts.0)) == self.origin_server_ts
             && stored.display_name() == name.as_deref()
             && stored.avatar_url().map(|url| url.as_str()) == picture.as_deref()
             && stored.event().sender() == &*self.sender
@@ -644,6 +645,30 @@ mod tests {
         shown("Three", Membership::Left).await;
         sync(&active, &[], &[ann("$four", "Four", "join", 5)], false).await;
         shown("Four", Membership::Joined).await;
+        // Another name and back: since when is told too.
+        for (n, name) in ["Other", "Four"].into_iter().enumerate() {
+            let at = 70 + n as u64;
+            let told = ann(&format!("$back{n}"), name, "join", at);
+            sync(&active, &[told], &[], false).await;
+            shown(name, Membership::Joined).await;
+            let deadline = Instant::now() + std::time::Duration::from_secs(5);
+            loop {
+                let list = active.members_now(&room).await.unwrap();
+                let since = list
+                    .iter()
+                    .find(|m| m.user_id == ANN)
+                    .unwrap()
+                    .membership_ts;
+                if since == Some(at) {
+                    break;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "{name} since {since:?}, not {at}"
+                );
+                matrix_sdk::sleep::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        }
         // Told with its state: the state counts.
         sync(
             &active,
