@@ -356,8 +356,10 @@ fn origin_ts(event: &Value) -> u64 {
 /// sync makes the backend ask again.
 const STATE_REFETCH_AFTER_MS: u64 = 30_000;
 /// How long what the homeserver said about a room's state is used without
-/// asking again.
-const STATE_CACHE_MS: u64 = 60_000;
+/// asking again, at most: changes of it that the sync brings are taken in
+/// ([`follow_states`]), and a room whose sync left something out is asked
+/// about again the next time its state is wanted.
+const STATE_CACHE_MS: u64 = 12 * 60 * 60 * 1000;
 /// How long a `roomState` stream waits before it asks the homeserver again
 /// for state it could not get, after each failure in a row.
 const STATE_RETRY_MS: &[u64] = &[2_000, 5_000, 15_000, 30_000, 60_000];
@@ -1103,6 +1105,7 @@ impl Active {
         ) {
             return Ok(events);
         }
+        let moved = self.states_moved(room.room_id());
         // A sync request of its own, for this room and this type alone: the
         // only request that returns the state of one type under every key.
         let room_id = room.room_id().to_string();
@@ -1143,14 +1146,22 @@ impl Active {
                     .collect()
             })
             .unwrap_or_default();
-        insert_state(
-            &mut self.state_cache.lock().unwrap(),
-            key,
-            now,
-            events.clone(),
-            answered.is_some(),
-        );
+        let mut cache = self.state_cache.lock().unwrap();
+        // The room changed meanwhile, after the answer was made or before:
+        // it is asked about again the next time.
+        let at = match self.states_moved(room.room_id()) == moved {
+            true => now,
+            false => 0,
+        };
+        insert_state(&mut cache, key, at, events.clone(), answered.is_some());
         Ok(events)
+    }
+
+    /// Changes each time a sync brought something that the state kept of the
+    /// room goes by ([`follow_states`]).
+    fn states_moved(&self, room_id: &RoomId) -> u64 {
+        let moved = self.states_moved.lock().unwrap();
+        moved.get(room_id).copied().unwrap_or_default()
     }
 
     pub(super) async fn typing_stream(&self, params: RoomParams, emitter: &Emitter) -> Result<()> {
@@ -2074,6 +2085,7 @@ impl Active {
             }
         }
         for batch in asked.chunks(STATE_BATCH) {
+            let moved: Vec<u64> = batch.iter().map(|id| self.states_moved(id)).collect();
             let subscriptions: serde_json::Map<String, Value> = batch
                 .iter()
                 .map(|id| {
@@ -2095,7 +2107,7 @@ impl Active {
                     })),
                 })
                 .await?;
-            for id in batch {
+            for (id, moved) in batch.iter().zip(moved) {
                 let room_id = id.to_string();
                 let Some(answered) = response.pointer(&format!(
                     "/rooms/{}",
@@ -2116,13 +2128,19 @@ impl Active {
                             .collect()
                     })
                     .unwrap_or_default();
+                let mut cache = self.state_cache.lock().unwrap();
+                let at = match self.states_moved(id) == moved {
+                    true => now,
+                    false => 0,
+                };
                 insert_state(
-                    &mut self.state_cache.lock().unwrap(),
+                    &mut cache,
                     (id.clone(), event_type.clone()),
-                    now,
+                    at,
                     events.clone(),
                     true,
                 );
+                drop(cache);
                 found.push(RoomStates { room_id, events });
             }
         }
@@ -2711,9 +2729,86 @@ impl Drop for Preparing<'_> {
 /// Puts what a stream knows of a room's state into its cache entry. A
 /// stream may have started from an answer that left the room out, so the
 /// entry no longer counts as complete.
+///
+/// A complete entry stays as it is: it is kept up to date by itself
+/// ([`follow_states`]).
 fn remember(entry: &mut (u64, Vec<Value>, bool), events: &[Value]) {
-    entry.1 = events.to_vec();
-    entry.2 = false;
+    if !entry.2 {
+        entry.1 = events.to_vec();
+    }
+}
+
+/// Takes what a sync brought for a room into the states kept of it; what it
+/// left out may have been a change of them, and they count as old then.
+/// Returns whether anything of that may matter to an answer under way.
+fn follow_states(
+    cache: &mut super::StateCache,
+    room_id: &RoomId,
+    updates: &matrix_sdk::sync::JoinedRoomUpdate,
+) -> bool {
+    let state = match &updates.state {
+        matrix_sdk::sync::State::Before(events) | matrix_sdk::sync::State::After(events) => events,
+    };
+    let changes: Vec<Value> = state
+        .iter()
+        .filter_map(raw_value)
+        .chain(
+            updates
+                .timeline
+                .events
+                .iter()
+                .filter_map(|event| raw_value(event.raw())),
+        )
+        .filter(|event| state_key_of(event).is_some() || event["type"] == "m.room.redaction")
+        .collect();
+    let limited = updates.timeline.limited;
+    if changes.is_empty() && !limited {
+        return false;
+    }
+    for ((_, event_type), entry) in cache.iter_mut().filter(|((id, _), _)| id == room_id) {
+        for event in &changes {
+            if event["type"] == event_type.as_str() {
+                upsert_state(&mut entry.1, event.clone());
+            } else if event["type"] == "m.room.redaction" {
+                redact_state(&mut entry.1, event);
+            }
+        }
+        if limited {
+            entry.0 = 0;
+        }
+    }
+    true
+}
+
+/// Keeps the states asked of the homeserver up to date with the syncs, for
+/// as long as the account is active.
+pub(crate) async fn states_task(active: std::sync::Arc<Active>) {
+    let mut updates = active.client.subscribe_to_all_room_updates_shared();
+    loop {
+        match updates.recv().await {
+            Ok(updates) => {
+                let mut cache = active.state_cache.lock().unwrap();
+                let mut moved = active.states_moved.lock().unwrap();
+                for (room_id, update) in &updates.joined {
+                    if follow_states(&mut cache, room_id, update) {
+                        *moved.entry(room_id.clone()).or_default() += 1;
+                    }
+                }
+                for room_id in updates.left.keys() {
+                    cache.retain(|(id, _), _| id != room_id);
+                    *moved.entry(room_id.clone()).or_default() += 1;
+                }
+            }
+            // Any of them may have changed.
+            Err(RecvError::Lagged(_)) => {
+                let mut cache = active.state_cache.lock().unwrap();
+                cache.values_mut().for_each(|entry| entry.0 = 0);
+                let mut moved = active.states_moved.lock().unwrap();
+                moved.values_mut().for_each(|count| *count += 1);
+            }
+            Err(RecvError::Closed) => return,
+        }
+    }
 }
 
 /// What the cache holds of a room's state, if it was fetched less than
@@ -3197,14 +3292,21 @@ mod tests {
             None
         );
         assert_eq!(super::fresh_state(None, 2_000, 60_000, false), None);
-        // A stream's own list replaces a complete answer: it may lack what
-        // the stream never got.
+        // A stream's own list may lack what the stream never got: a complete
+        // answer, which the syncs keep up to date, stays instead of it.
         let mut entry = answered.clone();
         super::remember(&mut entry, &[]);
+        assert_eq!(
+            super::fresh_state(Some(&entry), 2_000, 60_000, true),
+            Some(answered.1.clone())
+        );
+        // It takes the place of one that is not, and makes it no complete one.
+        let mut entry = left_out.clone();
+        super::remember(&mut entry, &answered.1);
         assert_eq!(super::fresh_state(Some(&entry), 2_000, 60_000, true), None);
         assert_eq!(
             super::fresh_state(Some(&entry), 2_000, 60_000, false),
-            Some(Vec::new())
+            Some(answered.1)
         );
     }
 
@@ -3470,6 +3572,90 @@ mod member_list_tests {
             .process_sliding_sync_test_helper(&response, &Default::default())
             .await
             .unwrap();
+    }
+
+    /// The emoji packs of a room, asked for again and again as it is opened:
+    /// one request, for as long as the sync tells what changes of them. A
+    /// change it brings is taken in, a deletion too, and once it left
+    /// something out they are asked for again.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_packs_of_a_room_are_asked_for_once() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        const PACK: &str = "im.ponies.room_emotes";
+        let pack = |key: &str, id: &str, name: &str| {
+            json!({
+                "type": PACK, "event_id": id, "room_id": HALL, "sender": ANN,
+                "state_key": key, "origin_server_ts": 1,
+                "content": { "pack": { "display_name": name } },
+            })
+        };
+        let requests = Arc::new(AtomicUsize::new(0));
+        let counted = requests.clone();
+        let (account, active, dir, _) = crate::account::auth::tests::signed_in(move |received| {
+            if received.method == "POST" && received.path.contains("/join") {
+                Some((200, json!({ "room_id": HALL })))
+            } else if received.body["conn_id"] == STATE_CONNECTION
+                || received.body["conn_id"] == STATES_CONNECTION
+            {
+                counted.fetch_add(1, Ordering::SeqCst);
+                Some((
+                    200,
+                    json!({ "pos": "1", "rooms": {
+                        HALL: { "required_state": [pack("cats", "$cats", "Cats")] },
+                    } }),
+                ))
+            } else {
+                None
+            }
+        })
+        .await;
+        let room = active
+            .client
+            .join_room_by_id(&RoomId::parse(HALL).unwrap())
+            .await
+            .expect("joined");
+        let asked = || requests.load(Ordering::SeqCst);
+        let names = async || -> Vec<String> {
+            let events = active.fetch_state(&room, PACK).await;
+            let mut names: Vec<String> = events
+                .iter()
+                .filter_map(|event| event["content"]["pack"]["display_name"].as_str())
+                .map(str::to_owned)
+                .collect();
+            names.sort();
+            names
+        };
+        let until = async |wanted: &[&str]| {
+            for _ in 0..200 {
+                if names().await == wanted {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            panic!("{:?} are not {wanted:?}", names().await);
+        };
+        let before = asked();
+        until(&["Cats"]).await;
+        let first = asked();
+        assert_eq!(first, before + 1);
+
+        sync(&active, vec![pack("dogs", "$dogs", "Dogs")], false, 1).await;
+        until(&["Cats", "Dogs"]).await;
+        sync(&active, vec![pack("cats", "$cats2", "Big cats")], false, 1).await;
+        until(&["Big cats", "Dogs"]).await;
+        // Hours later, still nothing left out.
+        for entry in active.state_cache.lock().unwrap().values_mut() {
+            entry.0 -= 6 * 60 * 60 * 1000;
+        }
+        assert_eq!(names().await, ["Big cats", "Dogs"]);
+        assert_eq!(asked(), first, "the packs were asked for again");
+
+        sync(&active, Vec::new(), true, 1).await;
+        until(&["Cats"]).await;
+        assert_eq!(asked(), first + 1);
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// The room's member list, opened, and what it says.

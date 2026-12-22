@@ -808,6 +808,13 @@ streams! {
     "accounts" => Accounts(Empty) -> Shape::Keyed { key: "account" }, AccountSummary, App;
 
     "session" => SessionStream(Empty) -> Shape::Value, Session, Account;
+
+    /// Open for as long as a window of the app can be seen, whichever account
+    /// it shows and whether anyone uses it or not, and closed as soon as it is
+    /// hidden. While one is open, a homeserver that is away is asked more
+    /// often whether it is back, and at once when the first opens. Tells
+    /// nothing itself.
+    "inView" => InViewStream(Empty) -> Shape::Value, bool, Account;
     /// This device's part in the account's backup of room keys.
     "keyBackup" => KeyBackupStream(Empty) -> Shape::Value, KeyBackup, Account;
     /// Every room the account has not left.

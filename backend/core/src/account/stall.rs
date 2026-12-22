@@ -496,6 +496,40 @@ pub async fn came_back() {
     CAME_BACK.notified().await;
 }
 
+/// A window that can be seen, until it is dropped.
+struct InView<'a>(&'a super::Active);
+
+impl<'a> InView<'a> {
+    fn new(active: &'a super::Active) -> Self {
+        let mut windows = active.in_view.lock().unwrap();
+        *windows += 1;
+        active.client.set_sync_in_view(true);
+        Self(active)
+    }
+}
+
+impl Drop for InView<'_> {
+    fn drop(&mut self) {
+        let mut windows = self.0.in_view.lock().unwrap();
+        *windows -= 1;
+        self.0.client.set_sync_in_view(*windows > 0);
+    }
+}
+
+impl super::Active {
+    /// The syncs know that the app can be seen for as long as a window keeps
+    /// this open: how often a homeserver that is away is asked whether it is
+    /// back goes by it.
+    pub(super) async fn in_view_stream(
+        &self,
+        emitter: &crate::conn::Emitter,
+    ) -> crate::error::Result<()> {
+        let _in_view = InView::new(self);
+        emitter.snap(&true);
+        std::future::pending().await
+    }
+}
+
 /// Watches the syncs for as long as the account runs, and sets its `reach`.
 pub(crate) async fn watch(active: Arc<super::Active>, host: Arc<dyn Host>, slot: String) {
     let (client, sync) = (active.client.clone(), active.sync.clone());
@@ -863,6 +897,48 @@ mod tests {
         let json = serde_json::to_string(&notes).unwrap();
         assert_eq!(stored_notes(Some(&json)), notes);
         assert!(stored_notes(Some("not json")).is_empty());
+    }
+
+    /// The syncs know that the app can be seen for as long as any window of
+    /// it can, and at once.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_syncs_know_whether_a_window_can_be_seen() {
+        let (account, active, dir, _) = crate::account::auth::tests::signed_in(|_| None).await;
+        let (sender, _received) = tokio::sync::mpsc::unbounded_channel();
+        let conn = crate::conn::Connection::new(Arc::new(move |message| {
+            let _ = sender.send(message);
+        }));
+        let window = |id: u32| {
+            let subscribe =
+                dirac_protocol::Subscribe::parse("inView", serde_json::json!({})).unwrap();
+            account.subscribe(&conn, id, subscribe, None);
+        };
+        let becomes = async |in_view: bool| {
+            for _ in 0..100 {
+                if active.client.sync_in_view() == in_view {
+                    return true;
+                }
+                sleep(Duration::from_millis(10)).await;
+            }
+            false
+        };
+        assert!(!active.client.sync_in_view());
+        window(1);
+        assert!(becomes(true).await, "one window");
+        window(2);
+        while *active.in_view.lock().unwrap() < 2 {
+            sleep(Duration::from_millis(10)).await;
+        }
+        conn.remove_sub(1);
+        while *active.in_view.lock().unwrap() > 1 {
+            sleep(Duration::from_millis(10)).await;
+        }
+        assert!(active.client.sync_in_view(), "the other is still seen");
+        conn.remove_sub(2);
+        assert!(becomes(false).await, "none is seen");
+        drop(active);
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[cfg(windows)]

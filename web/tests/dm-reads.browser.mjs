@@ -47,8 +47,10 @@ let faulty = [];
 let lost = 0;
 /** How long every read is held on its way, as a slow homeserver does. */
 let slowness = 0;
-const proxy = await matrixProxy(homeserver, async (method, url) => {
+const proxy = await matrixProxy(homeserver, async (method, url, headers) => {
   if (method !== 'POST' || !/\/(read_markers|receipt\/.*)$/.test(url.pathname)) return undefined;
+  // An empty marker only keeps the account online: it is no read.
+  if (headers['content-length'] === '2') return undefined;
   if (!decodeURIComponent(url.pathname).includes(roomId)) return undefined;
   if (refuse) {
     return { status: 403, body: { errcode: 'M_FORBIDDEN', error: 'Test refusal' } };

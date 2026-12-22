@@ -260,6 +260,16 @@ impl Listing {
         }
     }
 
+    /// Whether nothing is asked of the homeserver's list, nor waited for: a
+    /// stream that starts later can go on from here.
+    pub(super) fn rests(&self) -> bool {
+        self.started
+            && !self.asking
+            && !self.restart
+            && self.waiting.is_empty()
+            && self.early.is_empty()
+    }
+
     /// Whether every thread of the homeserver's list was given out.
     pub(super) fn has_all(&self) -> bool {
         self.started && self.whole && !self.asking && self.later.is_empty()
