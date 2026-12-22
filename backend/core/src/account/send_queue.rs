@@ -1031,6 +1031,21 @@ fn past_refusal(active: &Active, pause: Duration) -> Duration {
     pause.max(refused)
 }
 
+/// The longest a message waits because its refusal asked for it.
+const LONGEST_ASKED: Duration = Duration::from_secs(10 * 60);
+
+/// How long the homeserver asked to wait when it refused a message with
+/// `error`; no time at all when it did not say.
+fn asked_by(error: &matrix_sdk::Error) -> Duration {
+    let matrix_sdk::Error::Http(error) = error else {
+        return Duration::ZERO;
+    };
+    let asked = crate::error::from_http(error)
+        .matrix
+        .and_then(|matrix| matrix.retry_after_ms);
+    Duration::from_millis(asked.unwrap_or_default().into()).min(LONGEST_ASKED)
+}
+
 /// Waits out a stopped queue's pause, then until sync has had a response if
 /// it lost the homeserver meanwhile, for `limit` at most: whether a room
 /// turned encryption on while this device was offline comes with that
@@ -1344,8 +1359,9 @@ pub(super) async fn keep_going(active: Arc<Active>) {
                         let encryption = matches!(*error, matrix_sdk::Error::EncryptionHeld(_));
                         let delay = if encryption { encryption_pause(*count) } else { pause(*count) };
                         // Never before the homeserver's refusal is over: the
-                        // send would only wait at its gate.
-                        let delay = past_refusal(&active, delay);
+                        // send would only wait at its gate, or be refused
+                        // again when the limit is this account's.
+                        let delay = past_refusal(&active, delay).max(asked_by(&error));
                         let limit = if encryption { Duration::ZERO } else { SYNC_WAIT };
                         *count = count.saturating_add(1);
                         // One that failed by itself lets the messages behind
@@ -2343,5 +2359,35 @@ mod tests {
         assert_eq!(pause(1), Duration::from_secs(10));
         assert_eq!(pause(3), Duration::from_secs(60));
         assert_eq!(pause(u32::MAX), Duration::from_secs(60));
+    }
+
+    /// A message refused by the homeserver's own limit is not sent again
+    /// before the time it asked for.
+    #[test]
+    fn a_limited_message_waits_as_long_as_the_homeserver_asked() {
+        use matrix_sdk::ruma::{
+            api::{EndpointError as _, client::uiaa::UiaaResponse, error::FromHttpResponseError},
+            exports::http,
+        };
+
+        let refused = |status, body: serde_json::Value| {
+            let body = serde_json::to_vec(&body).unwrap();
+            let answer = http::Response::builder()
+                .status(status)
+                .body(body.as_slice())
+                .unwrap();
+            let error = UiaaResponse::from_http_response(answer);
+            asked_by(&matrix_sdk::HttpError::from(FromHttpResponseError::Server(error)).into())
+        };
+        let limited = |asked: u64| {
+            let body = serde_json::json!({
+                "errcode": "M_LIMIT_EXCEEDED", "error": "Slow down", "retry_after_ms": asked,
+            });
+            refused(429, body)
+        };
+        assert_eq!(limited(90_000), Duration::from_secs(90));
+        assert_eq!(limited(7_200_000), LONGEST_ASKED);
+        let failed = serde_json::json!({ "errcode": "M_UNKNOWN", "error": "Internal" });
+        assert_eq!(refused(500, failed), Duration::ZERO);
     }
 }
