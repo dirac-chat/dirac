@@ -189,13 +189,17 @@ pub(super) enum MembersFor {
     Key(u64),
     /// Someone in the call is not known to be in the room.
     Caller,
+    /// The same, and the homeserver does not give their member event alone.
+    Withheld,
 }
 
 impl MembersFor {
     /// Whether the room's list as it is will do.
     fn has(self, room: &Room) -> bool {
         match self {
-            Self::Lacking | Self::ItsOwn | Self::Caller => room.are_members_synced(),
+            Self::Lacking | Self::ItsOwn | Self::Caller | Self::Withheld => {
+                room.are_members_synced()
+            }
             Self::Call => room.members_usable_since(0),
             Self::Key(since) => room.members_known_since(since),
         }
@@ -209,7 +213,8 @@ struct MembersFetched {
     /// How long it ran.
     ran: Duration,
     failed: bool,
-    /// Whether a call fetched it for what the sync skipped.
+    /// Whether a call fetched it for what the sync skipped, or for someone
+    /// whose member event is withheld.
     skipped: bool,
 }
 
@@ -243,9 +248,12 @@ impl MembersFetched {
                     self.ran.max(MEMBERS_KEY_FAILED)
                 }
                 _ if self.failed => self.ran.max(MEMBERS_FAILED),
-                MembersFor::Call if self.skipped => self.ran.max(MEMBERS_SKIPPED),
-                // The last one was before what the sync skipped.
-                MembersFor::Key(_) | MembersFor::Call => Duration::ZERO,
+                MembersFor::Call | MembersFor::Withheld if self.skipped => {
+                    self.ran.max(MEMBERS_SKIPPED)
+                }
+                // The last one was before what the sync skipped, or before
+                // they came.
+                MembersFor::Key(_) | MembersFor::Call | MembersFor::Withheld => Duration::ZERO,
                 MembersFor::Lacking | MembersFor::Caller => {
                     (self.ran * MEMBERS_RAN_TIMES).clamp(MEMBERS_LACKING, MEMBERS_BY_ITSELF)
                 }
@@ -723,7 +731,7 @@ impl Active {
         // A key whose list came behind once more waits as after a failure.
         let behind = matches!(why, MembersFor::Key(_)) && !why.has(room);
         *last = Some(MembersFetched {
-            skipped: why == MembersFor::Call,
+            skipped: matches!(why, MembersFor::Call | MembersFor::Withheld),
             ..MembersFetched::since(asked, fetched.is_err() || behind)
         });
         match fetched {
@@ -753,6 +761,8 @@ impl Active {
         {
             return;
         }
+        // Someone the list does not have either is not looked for as soon again.
+        let sought = last.is_some_and(|last| !last.failed);
         *last = Some(MembersFetched::given_up(started));
         let loaded = room.load_member(user).await;
         // A homeserver may not give the event whole, or not on its own.
@@ -766,10 +776,16 @@ impl Active {
         if withheld {
             room.mark_members_missing();
             let why = match why {
-                MembersFor::Caller => MembersFor::Lacking,
+                MembersFor::Caller if sought => MembersFor::Lacking,
+                MembersFor::Caller => MembersFor::Withheld,
                 why => why,
             };
-            self.fetch_members(room, why).await;
+            let listed = self.fetch_members(room, why).await;
+            if super::reconcile::joined_known(room, user).await {
+                *last = None;
+            } else if why == MembersFor::Withheld && !listed {
+                *last = Some(MembersFetched::since(started, true));
+            }
         } else if let Err(error) = loaded {
             tracing::debug!(room = %room.room_id(), %error, "could not read a member's event");
         } else {
@@ -3913,6 +3929,87 @@ mod member_list_tests {
             account.shutdown().await;
             let _ = std::fs::remove_dir_all(dir);
         }
+    }
+
+    /// Where a homeserver does not give the member event of someone who came to
+    /// a call, the list is fetched for them however short ago the last one was,
+    /// but not for each at once, and not again and again for one it lacks too.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_caller_whose_event_is_withheld_is_in_the_list() {
+        const ME: &str = "@me:example.org";
+        let here = Arc::new(Mutex::new(vec![member_event(ME, "Me", "join", 1)]));
+        let list = here.clone();
+        let (account, active, dir, log) = crate::account::auth::tests::signed_in(move |received| {
+            if received.method == "POST" && received.path.contains("/join") {
+                Some((200, json!({ "room_id": HALL })))
+            } else if received.path.ends_with("/members") {
+                Some((200, json!({ "chunk": *list.lock().unwrap() })))
+            } else {
+                None
+            }
+        })
+        .await;
+        let hall = RoomId::parse(HALL).unwrap();
+        let room = active.client.join_room_by_id(&hall).await.expect("joined");
+        assert!(active.fetch_members(&room, MembersFor::Lacking).await);
+        let lists = || {
+            let log = log.lock().unwrap();
+            log.iter().filter(|line| line.contains("/members")).count()
+        };
+        assert_eq!(lists(), 1);
+        let seek = async |user: &str| {
+            let user = UserId::parse(user).unwrap();
+            active.load_member(&room, &user, MembersFor::Caller).await;
+            crate::account::reconcile::joined_known(&room, &user).await
+        };
+        let ago = |seconds: u64| {
+            Some(MembersFetched {
+                at: Instant::now() - Duration::from_secs(seconds),
+                ran: Duration::ZERO,
+                failed: false,
+                skipped: true,
+            })
+        };
+        let last = |user: Option<&str>| {
+            let user = user.map(|user| UserId::parse(user).unwrap());
+            active.member_fetches.last(&room, user.as_deref())
+        };
+
+        here.lock()
+            .unwrap()
+            .push(member_event(ANN, "Ann", "join", 1));
+        assert!(seek(ANN).await);
+        assert_eq!(lists(), 2);
+
+        // Another right after waits for the next list, and is not forgotten.
+        const BOB: &str = "@bob:example.org";
+        here.lock()
+            .unwrap()
+            .push(member_event(BOB, "Bob", "join", 1));
+        assert!(!seek(BOB).await);
+        assert_eq!(lists(), 2);
+        *last(None).lock().await = ago(61);
+        let next = last(Some(BOB)).lock().await.unwrap();
+        assert_eq!(next.next(MembersFor::Caller) - next.at, MEMBERS_KEY_FAILED);
+        *last(Some(BOB)).lock().await = Some(MembersFetched {
+            at: Instant::now() - MEMBERS_KEY_FAILED,
+            ..next
+        });
+        assert!(seek(BOB).await);
+        assert_eq!(lists(), 3);
+
+        // One who is not in the room at all.
+        const GONE: &str = "@gone:example.org";
+        *last(None).lock().await = ago(61);
+        assert!(!seek(GONE).await);
+        assert_eq!(lists(), 4);
+        *last(None).lock().await = ago(61);
+        *last(Some(GONE)).lock().await = ago(301);
+        assert!(!seek(GONE).await);
+        assert_eq!(lists(), 4);
+
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// The rooms shared with someone: what the homeserver said once does not
