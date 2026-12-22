@@ -16,6 +16,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - A file sent from a browser is no longer given up because your homeserver paused requests just before its upload began: Dirac goes on by itself.
 - A message waiting behind one that failed to send says at once what it waits for.
 - When your homeserver asks for a long pause while Dirac hands out a room's encryption key, that room no longer stands still until the pause is over.
+- Dirac asks for encryption keys again no sooner than your homeserver allows, and many short pauses no longer add up to a long one for a whole room.
 - A large file that Dirac said it could not send is no longer sent later all the same.
 - Others see you typing for as long as you type when your homeserver is slow, and no longer after you have stopped.
 - Downloads wait as long as your homeserver asks when it limits requests, and are tried again after more kinds of brief failures.
