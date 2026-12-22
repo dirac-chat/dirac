@@ -833,6 +833,18 @@ async fn a_start_and_a_conversation_ask_little_about_the_keys() {
         ui.pump_for(Duration::from_secs(8)).await;
     }
     let talked = count(from, "conversation");
+
+    // Emoji used in what is sent are written for the other devices together.
+    let from = std::time::Instant::now();
+    for index in 0..6 {
+        let content = json!({ "msgtype": "m.text", "body": format!("yes {index} \u{1f389}") });
+        super::send_text(&mut ui, &reader, timeline, &room_id, content, None).await;
+        ui.pump_for(Duration::from_secs(2)).await;
+    }
+    ui.pump_for(Duration::from_secs(25)).await;
+    let used = count(from, "emoji used");
+    let written = of(&used, "chat.dirac.emoji_usage");
+    assert!((1..=2).contains(&written), "{written} times: {used:#?}");
     // The automatic restore asks once, what the settings show once, and again
     // after an answer during which the state of the backup or of recovery
     // changed: each is learned once at a start, mostly both in one answer.

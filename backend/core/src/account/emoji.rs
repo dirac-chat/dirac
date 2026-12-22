@@ -118,6 +118,11 @@ const LISTED: usize = 50;
 /// How long after a change the journal is written, so that a burst of
 /// changes makes one write.
 const WRITE_DELAY_MS: u64 = 2_000;
+/// The same for what the user used: other devices show it that much later.
+/// The journal is kept here meanwhile, and written at the next start when the
+/// app ends before. A write each few seconds of a conversation would wake
+/// the syncs of all the account's devices each time.
+const USED_DELAY_MS: u64 = 20_000;
 /// How long after a failed write it is tried again, at first and at most.
 const RETRY_DELAY_MS: u64 = 30_000;
 const RETRY_MAX_MS: u64 = 15 * 60_000;
@@ -2279,7 +2284,7 @@ pub(super) async fn run(
                 if changed {
                     active.emoji.publish();
                     active.store_journal().await;
-                    write_at.get_or_insert(now_ms() + WRITE_DELAY_MS);
+                    write_at.get_or_insert(now_ms() + USED_DELAY_MS);
                 }
             }
             () = active.emoji.changed.notified() => {
@@ -2392,7 +2397,7 @@ pub(super) async fn run(
                 // Changed while it was written, or nothing more to do.
                 write_at = match retry {
                     Some(at) => Some(at),
-                    None => active.should_write().await.then(|| now_ms() + WRITE_DELAY_MS),
+                    None => active.should_write().await.then(|| now_ms() + USED_DELAY_MS),
                 };
             }
         }
