@@ -4,6 +4,8 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+- Dirac sends your homeserver fewer requests. It asks for a room's member list once when you open the room instead of twice, gets the rooms you used last ready after a start with one request instead of one for each room, and lets each request for the accounts you are not looking at wait for news for up to half a minute instead of asking every few seconds. New messages arrive as fast as before.
+
 ## [v2.0.0-alpha.15] - 2026-12-21
 
 - Dirac no longer says "Connection Lost!" when your homeserver is only slow, or refuses requests for a while. The banner is for a connection that is really gone. When the homeserver has answered nothing normally for a whole minute, a line says so and that Dirac keeps trying, and it goes away with the first answer. Nothing in the app is held back meanwhile.
