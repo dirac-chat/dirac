@@ -482,9 +482,9 @@ async fn writing_adds_little_but_the_messages() {
 }
 
 /// A homeserver that takes long over each answer gets no more requests than
-/// one that answers at once, and one that refuses everything gets few, and
-/// fewer the longer it does; what was written meanwhile shows once it answers
-/// again.
+/// one that answers at once, and one that refuses everything is asked by one
+/// sync for both; what was written meanwhile shows within seconds once it
+/// answers again.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_homeserver_in_trouble_gets_fewer_requests() {
     let _one = ONE.lock().await;
@@ -504,18 +504,23 @@ async fn a_homeserver_in_trouble_gets_fewer_requests() {
     open.how.store(REFUSES, SeqCst);
     let from = std::time::Instant::now();
     let refused = open.count("refusing").await;
-    // Not by the count of a quiet account that is answered, which asks twice
-    // in half a minute: the pauses grow until it is asked as rarely.
     assert!(total(&refused) <= 24, "{refused:#?}");
+    // The sync that brings the messages asks about every 8 seconds, for both:
+    // the other leaves it to it, but for once in half a minute.
+    const SYNC: &str = "_msc3575/sync";
+    assert!(of(&refused, SYNC) <= 19, "{refused:#?}");
     let late = open
         .proxy
-        .times("")
+        .times(SYNC)
         .into_iter()
         .filter(|at| at.duration_since(from) > COUNTED / 2)
         .count();
-    assert!(late * 2 <= total(&refused), "{late} of {refused:#?}");
+    assert!(
+        late <= 10,
+        "{late} syncs in the second half of {refused:#?}"
+    );
     open.how.store(PASSES, SeqCst);
-    open.hears("written after the refusals", Duration::from_secs(90))
+    open.hears("written after the refusals", Duration::from_secs(20))
         .await;
     open.close().await;
 }
