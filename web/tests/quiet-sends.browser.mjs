@@ -241,6 +241,8 @@ try {
   {
     const text = 'taken back too late';
     proxy.faults = { lostAnswerShare: 1, paths: '/send/|/sync' };
+    // The sync that waits since before would still bring the message.
+    proxy.drop();
     await say(page, text);
     await eventually(async () => (await reached(text)) === 1, PATIENCE);
     await status(text).waitFor(PATIENCE);
