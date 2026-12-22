@@ -79,7 +79,8 @@ impl OwnTyping {
         // One that waited out a pause the homeserver asked for says nothing
         // of now: a renewal does, if the user still types.
         let from = Instant::now();
-        matrix_sdk::wait_for_homeserver("PUT", &typing_url(room)).await;
+        let url = typing_url(room);
+        room.client().http_client().admitted("PUT", &url).await;
         if Instant::now().saturating_duration_since(from) >= STOP_AFTER {
             return Ok(());
         }

@@ -19,6 +19,7 @@ use aes::{
 use dirac_protocol::{BackendError, ErrorCode, MatrixErrorInfo};
 use matrix_sdk::media::store::IgnoreMediaRetentionPolicy;
 use matrix_sdk::{
+    HttpClient,
     encryption::MediaEncryptionInfo,
     media::{MediaFormat, MediaRequestParameters, MediaThumbnailSettings},
     reqwest::{self, Response, StatusCode},
@@ -35,6 +36,7 @@ use matrix_sdk::{
         events::room::{
             EncryptedFileHash, EncryptedFileHashAlgorithm, EncryptedFileInfo, MediaSource,
         },
+        time::Instant,
     },
 };
 use sha2::{Digest, Sha256};
@@ -457,20 +459,23 @@ async fn next_chunk(
 /// goes for them too.
 /// A request whose connection drops before the answer starts is sent again
 /// on a new connection ([`crate::error::RESENDS`]), within the same `wait`.
+/// `http` is the account's, `client` what carries the request; the time it
+/// was sent comes with the answer, for [`refusal`].
 async fn send(
+    http: &HttpClient,
     client: &reqwest::Client,
     mut request: reqwest::Request,
     wait: Duration,
-) -> Result<Response> {
+) -> Result<(Response, Instant)> {
     *request.timeout_mut() = Some(Duration::MAX);
     let url = request.url().clone();
-    let pause = matrix_sdk::wait_for_homeserver("GET", &url);
-    if tokio::time::timeout(REFUSED_PATIENCE, pause).await.is_err() {
+    let pause = http.admitted("GET", &url);
+    let Ok(sent) = tokio::time::timeout(REFUSED_PATIENCE, pause).await else {
         return Err(BackendError::new(
             ErrorCode::Network,
             "The homeserver is limiting requests. Try again later.",
         ));
-    }
+    };
     let sending = async {
         let mut resends = crate::error::RESENDS.iter();
         loop {
@@ -489,7 +494,7 @@ async fn send(
         }
     };
     match tokio::time::timeout(wait, sending).await {
-        Ok(answer) => answer,
+        Ok(answer) => answer.map(|response| (response, sent)),
         Err(_) => Err(BackendError::new(
             ErrorCode::Network,
             crate::error::NO_ANSWER_IN_TIME.to_owned(),
@@ -895,7 +900,8 @@ impl Active {
     /// `url` at day timestamp `ts`, as the account. Only 200 OK is taken; an
     /// expired token is refreshed once and 429 `Retry-After` is parsed.
     pub(super) async fn preview_url_response(&self, url: &str, ts: u64) -> Result<Response> {
-        let client = self.client.http_client().raw();
+        let http = self.client.http_client();
+        let client = http.raw();
         let mut refreshed = false;
         loop {
             let token = self
@@ -914,7 +920,7 @@ impl Active {
                 .build()
                 .map_err(|e| BackendError::internal(format!("making the request: {e}")))?;
             let asked = request.url().clone();
-            let response = send(&client, request, ANSWER_WAIT).await?;
+            let (response, sent) = send(http, &client, request, ANSWER_WAIT).await?;
             let status = response.status();
             if status == StatusCode::OK {
                 return Ok(response);
@@ -932,7 +938,7 @@ impl Active {
                 refreshed = true;
                 continue;
             }
-            return Err(refusal(&asked, status, response).await);
+            return Err(refusal(http, &asked, sent, response).await);
         }
     }
 
@@ -943,6 +949,7 @@ impl Active {
         thumbnail: Option<&MediaThumbnailSettings>,
         authenticated_only: bool,
     ) -> Result<Response> {
+        let http = self.client.http_client();
         let mut refreshed = false;
         loop {
             let request = self
@@ -953,7 +960,7 @@ impl Active {
                 .contains_key(reqwest::header::AUTHORIZATION);
             let sent_with = self.client.access_token();
             let asked = request.url().clone();
-            let response = send(client, request, ANSWER_WAIT).await?;
+            let (response, sent) = send(http, client, request, ANSWER_WAIT).await?;
             let status = response.status();
             if status == StatusCode::OK {
                 return Ok(response);
@@ -979,7 +986,7 @@ impl Active {
                     continue;
                 }
             }
-            return Err(refusal(&asked, status, response).await);
+            return Err(refusal(http, &asked, sent, response).await);
         }
     }
 }
@@ -1013,16 +1020,25 @@ async fn error_body(response: &mut Response) -> Vec<u8> {
     bytes
 }
 
-/// The error of a homeserver that refused a download from `asked`, from at
-/// most [`ERROR_BODY`] bytes of its answer. A rate limit goes for the other
+/// The error of a homeserver that refused a download from `asked`, sent at
+/// `sent`, from at most [`ERROR_BODY`] bytes of its answer. A rate limit goes for the other
 /// requests to the homeserver too, unless it is the word of another host the
 /// homeserver sent the download to.
-async fn refusal(asked: &url::Url, status: StatusCode, mut response: Response) -> BackendError {
+async fn refusal(
+    http: &HttpClient,
+    asked: &url::Url,
+    sent: Instant,
+    mut response: Response,
+) -> BackendError {
+    let status = response.status();
     // The wait a 429 asks for in its header (the spec's since v1.10), for
     // a body that does not say it.
-    let stated = response
+    let header = response
         .headers()
         .get(reqwest::header::RETRY_AFTER)
+        .cloned();
+    let stated = header
+        .as_ref()
         .and_then(|value| value.to_str().ok())
         .and_then(|value| crate::prefetch::gate::retry_after(value, std::time::SystemTime::now()))
         .map(|wait| u64::try_from(wait.as_millis()).unwrap_or(u64::MAX));
@@ -1033,12 +1049,8 @@ async fn refusal(asked: &url::Url, status: StatusCode, mut response: Response) -
         .and_then(|v| v.as_u64())
         .or(stated);
     if matches!(status.as_u16(), 429 | 503) && response.url().authority() == asked.authority() {
-        matrix_sdk::homeserver_answered(
-            asked,
-            status.as_u16(),
-            &bytes,
-            retry_after.map(Duration::from_millis),
-        );
+        let header = header.as_ref().map(|value| value.as_bytes());
+        http.answered(asked, sent, status.as_u16(), header, &bytes);
     }
     let text = |key: &str| body.get(key).and_then(|v| v.as_str()).map(str::to_owned);
     BackendError {
@@ -1208,13 +1220,15 @@ mod tests {
             }
         });
         let client = crate::transport::client(None).unwrap();
+        let account = account_client(&format!("http://{address}")).await;
         let request = client
             .get(format!(
                 "http://{address}/_matrix/client/v1/media/download/a.b/c"
             ))
             .build()
             .unwrap();
-        let response = send(&client, request, Duration::from_secs(10))
+        let wait = Duration::from_secs(10);
+        let (response, _) = send(account.http_client(), &client, request, wait)
             .await
             .unwrap();
         assert_eq!(response.bytes().await.unwrap().as_ref(), b"file");
@@ -1276,10 +1290,20 @@ mod tests {
         reqwest::Client::builder().timeout(timeout).build().unwrap()
     }
 
+    /// The SDK's client of an account of `url`'s homeserver.
+    async fn account_client(url: &str) -> matrix_sdk::Client {
+        matrix_sdk::Client::builder()
+            .homeserver_url(url)
+            .build()
+            .await
+            .unwrap()
+    }
+
     async fn read_all_with(url: &str, idle: Duration, client_timeout: Duration) -> Result<u64> {
         let client = sdk_like_client(client_timeout);
         let request = client.get(url).build().unwrap();
-        let mut response = send(&client, request, ANSWER_WAIT).await?;
+        let account = account_client(url).await;
+        let (mut response, _) = send(account.http_client(), &client, request, ANSWER_WAIT).await?;
         let mut received = 0;
         while let Some(chunk) = next_chunk(&mut response, idle).await? {
             received += chunk.len() as u64;
@@ -1297,7 +1321,10 @@ mod tests {
     async fn a_download_keeps_to_the_homeservers_pause() {
         let url = trickle(1, 16, Duration::ZERO).await;
         let asked = url::Url::parse(&url).unwrap();
-        matrix_sdk::homeserver_answered(&asked, 503, b"", Some(Duration::from_secs(1)));
+        let account = account_client(&url).await;
+        account
+            .http_client()
+            .answered(&asked, Instant::now(), 503, Some(b"1"), b"");
         let started = std::time::Instant::now();
         assert_eq!(read_all(&url, IDLE_WAIT).await.unwrap(), 16);
         assert!(started.elapsed() >= Duration::from_secs(1));
@@ -1305,8 +1332,9 @@ mod tests {
         let busy = crate::account::fake::homeserver(|_| (503, serde_json::json!({}))).await;
         let asked = url::Url::parse(&busy).unwrap();
         let answer = answer(&busy).await;
+        let account = account_client(&busy).await;
         assert!(matrix_sdk::homeserver_refused_until(&asked).is_none());
-        refusal(&asked, answer.status(), answer).await;
+        refusal(account.http_client(), &asked, Instant::now(), answer).await;
         assert!(matrix_sdk::homeserver_refused_until(&asked).is_some());
     }
 
@@ -1328,7 +1356,7 @@ mod tests {
     async fn answer(url: &str) -> Response {
         let client = sdk_like_client(Duration::from_secs(30));
         let request = client.get(url).build().unwrap();
-        send(&client, request, ANSWER_WAIT).await.unwrap()
+        client.execute(request).await.unwrap()
     }
 
     #[tokio::test]
