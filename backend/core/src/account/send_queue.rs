@@ -1870,32 +1870,30 @@ mod tests {
             .send(RoomMessageEventContent::text_plain("too fast").into())
             .await
             .expect("queued");
-        let waits_until = || match active.queue_gate.waits.of(&hall).stopped?.next {
-            Next::By { until, .. } => Some(until),
-            Next::Now => None,
-        };
-        // Which wait it is: the next one can end at the same moment.
-        let ticket = || {
-            let current = active.queue_gate.waits.current.lock().unwrap();
-            current.1.get(&hall).copied()
-        };
-        let changed_from = async |before: Option<u64>| {
+        let waits = &active.queue_gate.waits;
+        // The end of the room's next wait after the one with this ticket.
+        let next_after = async |before: Option<u64>| {
             for _ in 0..400 {
-                if ticket() != before && waits_until().is_some() {
-                    break;
+                let ticket = waits.current.lock().unwrap().1.get(&hall).copied();
+                if ticket != before
+                    && let Some(Stopped {
+                        next: Next::By { until, .. },
+                        ..
+                    }) = waits.of(&hall).stopped
+                {
+                    return (ticket, until);
                 }
                 sleep(Duration::from_millis(25)).await;
             }
-            waits_until().filter(|_| ticket() != before)
+            panic!("no wait");
         };
-        let heard = changed_from(None).await.expect("refused");
-        // One that starts after the refusal finds the room stopped.
-        let first = ticket();
-        let again = tokio::spawn(keep_going(active.clone()));
-        let found = changed_from(first).await.expect("found stopped");
-        assert!(found.abs_diff(heard) < 15_000, "{heard} {found}");
+        let (ticket, heard) = next_after(None).await;
         let now = u64::from(MilliSecondsSinceUnixEpoch::now().0);
         assert!(heard > now + 60_000, "{heard} {now}");
+        // One that starts after the refusal finds the room stopped.
+        let again = tokio::spawn(keep_going(active.clone()));
+        let (_, found) = next_after(ticket).await;
+        assert!(found.abs_diff(heard) < 5_000, "{heard} {found}");
         again.abort();
         account.shutdown().await;
         let _ = std::fs::remove_dir_all(&dir);
