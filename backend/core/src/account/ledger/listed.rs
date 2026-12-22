@@ -169,7 +169,7 @@ impl Page {
         reaches
     }
 
-    /// A mention only listed stays, a reply in `root` or none, of this time:
+    /// A message only listed stays, a reply in `root` or none, of this time:
     /// the messages of the receipts that may have read it are asked for.
     pub fn stays(&mut self, root: Option<&EventId>, ts: u64) {
         let Self {
@@ -178,7 +178,7 @@ impl Page {
             to_ask,
             ..
         } = self;
-        // A receipt made before the mention did not read it.
+        // A receipt made before the message did not read it.
         let may = |read: &mut Unknown| read.made >= ts && in_scope(&read.scope, root);
         for Unknown { event, .. } in unknown.extract_if(.., may) {
             if asked.insert(event.clone(), None).is_none() {
@@ -508,9 +508,8 @@ impl Listed {
         }
     }
 
-    /// Asks for the messages of receipts that may have read a mention only
-    /// listed, one after the other, each once: when it was sent says whether
-    /// it did.
+    /// Asks for the messages of receipts that may have read one only listed,
+    /// one after the other, each once: when it was sent says whether it did.
     pub async fn follow_receipts(&self, client: &Client) {
         loop {
             self.asks.notified().await;
@@ -530,7 +529,7 @@ impl Listed {
                         continue;
                     };
                     let mut state = self.state.lock().unwrap();
-                    // Not where the mentions went meanwhile.
+                    // Not where the messages listed went meanwhile.
                     if state.waiting.contains_key(&room_id) {
                         let times = state.times.entry(room_id.clone()).or_default();
                         times.insert(event, time);
