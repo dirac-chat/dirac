@@ -432,8 +432,9 @@ fn unchanged(
 }
 
 /// Of the devices listed, those in the room's call now (`call_members`),
-/// while the call `id` runs there. Where the room's member list is behind,
-/// someone may have been removed: it is asked for first, and without it no key
+/// while the call `id` runs there. Where the room's member list is behind, or
+/// may be after an absence (`Client::was_away`), someone may have been
+/// removed: it is asked for first, and without it no key
 /// goes out (the bridge tries a key that could not go again). What it
 /// finds holds as long as [`unchanged`] says and none of the call memberships
 /// expires.
@@ -449,6 +450,11 @@ fn in_call_now(
         let active = active.clone();
         Box::pin(async move {
             let active = active.upgrade().ok_or("the account is closed")?;
+            // Whoever was removed while this device was away is still on the
+            // list until the sync tells, or else the list asked for now.
+            if !room.told_after_absence().await {
+                room.mark_members_missing();
+            }
             let since = room.members_moment();
             if !active.fetch_members(&room, MembersFor::Key(since)).await {
                 return Err("the room's members could not be read".to_owned());
@@ -1515,6 +1521,20 @@ mod tests {
         crate::account::fake::Log,
         matrix_sdk::Room,
     ) {
+        in_hall_told(members, || json!({})).await
+    }
+
+    /// The same, where [`hear`] is told `rooms`.
+    async fn in_hall_told(
+        members: impl Fn() -> (u16, Value) + Send + Sync + 'static,
+        rooms: impl Fn() -> Value + Send + Sync + 'static,
+    ) -> (
+        crate::account::AccountBackend,
+        Arc<Active>,
+        std::path::PathBuf,
+        crate::account::fake::Log,
+        matrix_sdk::Room,
+    ) {
         use crate::account::members_told::tests::{HALL, me};
         let (account, active, dir, log) = crate::account::auth::tests::signed_in(move |received| {
             if received.method == "POST" && received.path.contains("/join") {
@@ -1523,6 +1543,9 @@ mod tests {
                 Some((200, me()))
             } else if received.path.ends_with("/members") {
                 Some(members())
+            } else if received.body["conn_id"] == "told" {
+                let lists = json!({ "all": { "count": 1 } });
+                Some((200, json!({ "pos": "1", "lists": lists, "rooms": rooms() })))
             } else {
                 None
             }
@@ -1530,7 +1553,22 @@ mod tests {
         .await;
         let hall = matrix_sdk::ruma::RoomId::parse(HALL).unwrap();
         let room = active.client.join_room_by_id(&hall).await.expect("joined");
+        // The account's own sync gets no answer here: that is an absence.
+        active.sync.stop().await;
+        matrix_sdk::sleep::sleep(std::time::Duration::from_millis(100)).await;
+        hear(&active).await;
         (account, active, dir, log, room)
+    }
+
+    /// One sync that is answered, for all rooms.
+    async fn hear(active: &Active) {
+        use matrix_sdk::{SlidingSyncList, SlidingSyncMode};
+        let list = SlidingSyncList::builder("all")
+            .sync_mode(SlidingSyncMode::new_selective().range(0..=19));
+        let sync = active.client.sliding_sync("told").unwrap().add_list(list);
+        let sync = sync.build().await.unwrap();
+        let answer = Box::pin(sync.sync()).next().await;
+        answer.expect("an answer").expect("no error");
     }
 
     /// How often the whole member list was asked for.
@@ -1634,6 +1672,57 @@ mod tests {
 
         account.shutdown().await;
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// After an absence a key waits for the sync to tell who was removed
+    /// meanwhile, and asks for the list only where it does not; without an
+    /// absence it waits for nothing.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_key_after_an_absence_goes_to_no_one_removed_meanwhile() {
+        use crate::account::members_told::tests::{ANN, HALL, ann, in_call, me, sync};
+        use std::time::{Duration, Instant};
+        let phone = || {
+            let ann = OwnedUserId::try_from(ANN).unwrap();
+            vec![(ann, OwnedDeviceId::from("PHONE"))]
+        };
+        for synced in [true, false] {
+            let left = ann("$left", "Ann", "leave", 2);
+            let members = json!({ "chunk": [me(), left] });
+            let news = Arc::new(Mutex::new(json!({})));
+            let rooms = news.clone();
+            let (account, active, dir, log, room) = in_hall_told(
+                move || (200, members.clone()),
+                move || rooms.lock().unwrap().clone(),
+            )
+            .await;
+            let here = ann("$ann", "Ann", "join", 1);
+            sync(&active, &[], &[me(), here, in_call(3_600_000)], false).await;
+            room.mark_members_synced();
+            let check = key_check(&active, &room).await;
+            let began = Instant::now();
+            assert_eq!(check(phone()).await.unwrap().devices, phone());
+            assert!(began.elapsed() < Duration::from_secs(1));
+            assert_eq!(lists(&log), 0);
+
+            active.client.was_away();
+            *news.lock().unwrap() = json!({ HALL: { "required_state": [left] } });
+            let hearing = async {
+                if synced {
+                    matrix_sdk::sleep::sleep(Duration::from_millis(500)).await;
+                    hear(&active).await;
+                }
+            };
+            let (checked, ()) = futures_util::join!(check(phone()), hearing);
+            assert!(checked.unwrap().devices.is_empty(), "synced: {synced}");
+            assert_eq!(lists(&log), usize::from(!synced));
+            let began = Instant::now();
+            assert!(check(phone()).await.unwrap().devices.is_empty());
+            assert!(began.elapsed() < Duration::from_secs(1));
+            assert_eq!(lists(&log), usize::from(!synced));
+
+            account.shutdown().await;
+            let _ = std::fs::remove_dir_all(dir);
+        }
     }
 
     /// Where the sync skipped part of the room, only the member list tells who
