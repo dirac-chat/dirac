@@ -1738,6 +1738,13 @@ impl Book {
         }
     }
 
+    /// The account has another name in the room: the rules read it anew, and
+    /// the room is counted again by it.
+    pub fn renamed_in(&self, room_id: &RoomId) {
+        self.matcher.forget_name(room_id);
+        let _ = self.again.send(room_id.to_owned());
+    }
+
     fn server_read(&self, room_id: &RoomId) -> HashSet<OwnedEventId> {
         self.server_read
             .lock()

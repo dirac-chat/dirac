@@ -3835,6 +3835,7 @@ impl Inner {
         let blocked_mentions = Arc::new(super::blocked_mentions::BlockedMentionsStore::new(
             stored_blocked.users.clone(),
         ));
+        let book = Arc::new(super::ledger::Book::default());
         let active = Arc::new(Active {
             client: client.clone(),
             sync: sync.clone(),
@@ -3865,7 +3866,8 @@ impl Inner {
             .0,
             rules_lock: std::sync::Mutex::new(0),
             blocked_mentions,
-            book: Default::default(),
+            members_told: book.matcher.members_told.clone(),
+            book,
             resetting: Default::default(),
             reset_unfinished: eyeball::SharedObservable::new(false),
             reset: eyeball::SharedObservable::new(None),
@@ -3941,7 +3943,6 @@ impl Inner {
             deletion_look_done: watch::channel(false).0,
             opening: Default::default(),
             member_fetches: Default::default(),
-            members_told: Default::default(),
             tasks: Default::default(),
         });
 

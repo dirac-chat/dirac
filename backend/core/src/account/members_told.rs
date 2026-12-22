@@ -216,6 +216,56 @@ impl MembersTold {
         (told.over.as_deref().map(|id| id.as_str()) == stored).then(|| told.clone())
     }
 
+    /// The name the user's member event has now, where the room's `stored`
+    /// one is this one.
+    pub(super) fn name(
+        &self,
+        room_id: &RoomId,
+        user_id: &UserId,
+        stored: Option<&str>,
+    ) -> Option<Option<String>> {
+        let told = self.of(room_id, user_id, stored)?;
+        Some(told.event.content.displayname.clone())
+    }
+
+    /// Of the room's `stored` members and those told of: the membership each
+    /// has now, and since when.
+    pub(super) fn memberships(
+        &self,
+        room_id: &RoomId,
+        stored: &[RoomMember],
+    ) -> HashMap<OwnedUserId, (MembershipState, Option<u64>)> {
+        let mut told = self.in_room(room_id);
+        let mut now = HashMap::new();
+        for member in stored {
+            let told = told
+                .remove(member.user_id())
+                .filter(|told| told.over.as_deref() == member.event().event_id());
+            let membership = match told {
+                Some(told) => (
+                    told.event.content.membership.clone(),
+                    told.event.origin_server_ts,
+                ),
+                None => (
+                    member.membership().clone(),
+                    member.event().timestamp().map(u64::from),
+                ),
+            };
+            now.insert(member.user_id().to_owned(), membership);
+        }
+        for (user_id, told) in told {
+            if told.over.is_none() {
+                let MemberEvent {
+                    content,
+                    origin_server_ts,
+                    ..
+                } = &told.event;
+                now.insert(user_id, (content.membership.clone(), *origin_server_ts));
+            }
+        }
+        now
+    }
+
     /// The room's member events as they are now, of the `stored` ones and what
     /// was told since; of `user` alone, if given.
     pub(super) fn events(
@@ -327,7 +377,11 @@ pub(super) async fn members_told_task(
                     let Some(room) = active.client.get_room(room_id) else {
                         continue;
                     };
-                    active.members_told.take_in(&room, update).await;
+                    let changed = active.members_told.take_in(&room, update).await;
+                    if changed.contains(&active.user_id) {
+                        // Read, and counted by, before this was taken in.
+                        active.book.renamed_in(room_id);
+                    }
                 }
             }
             // The SDK marked the lists missing that lack what was missed.
@@ -577,6 +631,78 @@ pub(super) mod tests {
                 .unwrap();
             assert_eq!(devices().await, left, "{membership}");
         }
+
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The account's own new name in a room counts for the rules where the
+    /// timeline alone told it, also when the old one was read just before.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_rules_read_the_name_the_timeline_told() {
+        let (account, active, dir, _) = crate::account::auth::tests::signed_in(|received| {
+            (received.method == "POST" && received.path.contains("/join"))
+                .then(|| (200, json!({ "room_id": HALL })))
+        })
+        .await;
+        let hall = RoomId::parse(HALL).unwrap();
+        let room = active.client.join_room_by_id(&hall).await.expect("joined");
+        let named = |id: &str, name: &str| {
+            let mut event = me();
+            event["event_id"] = id.into();
+            event["content"]["displayname"] = name.into();
+            event
+        };
+        let matcher = &active.book.matcher;
+        sync(&active, &[], &[named("$first", "Hugo")], false).await;
+        let deadline = Instant::now() + std::time::Duration::from_secs(5);
+        let reads = async |name: &str| {
+            loop {
+                let now = matcher.name_in_room(&room).await;
+                if now.as_deref() == Some(name) {
+                    break;
+                }
+                assert!(Instant::now() < deadline, "{now:?}, not {name}");
+                matrix_sdk::sleep::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        };
+        reads("Hugo").await;
+        sync(&active, &[named("$second", "Ines")], &[], false).await;
+        reads("Ines").await;
+
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The other person of a direct chat is the one in it now, also where the
+    /// timeline alone told who left and who came.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_partner_of_a_direct_chat_is_the_one_there_now() {
+        const BOB: &str = "@bob:example.org";
+        let (account, active, dir, _) = crate::account::auth::tests::signed_in(|received| {
+            (received.method == "POST" && received.path.contains("/join"))
+                .then(|| (200, json!({ "room_id": HALL })))
+        })
+        .await;
+        let hall = RoomId::parse(HALL).unwrap();
+        let room = active.client.join_room_by_id(&hall).await.expect("joined");
+        let partner = async || crate::account::rooms::dm_partner(&room, &active.members_told).await;
+        sync(&active, &[], &[me(), ann("$ann", "Ann", "join", 1)], false).await;
+        assert_eq!(partner().await.as_deref(), Some(ANN));
+
+        let mut changed = active.members_told.subscribe();
+        let bob = json!({
+            "type": "m.room.member", "event_id": "$bob", "room_id": HALL,
+            "sender": BOB, "state_key": BOB, "origin_server_ts": 3,
+            "content": { "membership": "join" },
+        });
+        let left = ann("$left", "Ann", "leave", 2);
+        sync(&active, &[left, bob], &[], false).await;
+        matrix_sdk::timeout::timeout(changed.recv(), std::time::Duration::from_secs(5))
+            .await
+            .expect("told")
+            .unwrap();
+        assert_eq!(partner().await.as_deref(), Some(BOB));
 
         account.shutdown().await;
         let _ = std::fs::remove_dir_all(dir);
