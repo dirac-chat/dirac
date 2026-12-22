@@ -1282,7 +1282,7 @@ export const Message = as<'div', MessageProps>(
         // matched the message against them.
         mention={!!item.matched?.kinds.length && !item.isOwn && !redacted}
         selected={!!menuAnchor || !!emojiBoardAnchor}
-        {...(hideSendState ? undefined : droppedPlace(item.eventId))}
+        {...(hideSendState ? undefined : droppedPlace(item.eventId, redacted))}
         {...props}
         {...hoverProps}
         {...focusProps}

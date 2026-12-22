@@ -62,14 +62,53 @@ export const markTold = (signIn: string, told: DroppedSend[]): void => {
   }
 };
 
-/** Marks what shows the line about what was dropped for an event under it. */
-export const droppedPlace = (eventId: string | undefined | null) => ({
+/**
+ * Marks what shows the line about what was dropped for an event under it.
+ * `deleted`: it reads as deleted, as an event does while its deletion waits.
+ */
+export const droppedPlace = (eventId: string | undefined | null, deleted = false) => ({
   'data-dropped-place': eventId ?? undefined,
+  'data-dropped-place-deleted': (eventId && deleted) || undefined,
 });
 
-/** Whether such a place for the event is on the screen. */
-export const hasDroppedPlace = (eventId: string): boolean =>
-  [...document.querySelectorAll(`[data-dropped-place="${CSS.escape(eventId)}"]`)].some((place) => {
+/** What the screen has for an event: a place for that line, or one that still reads as deleted. */
+export type DroppedPlace = 'none' | 'deleted' | 'ready';
+
+export const droppedPlaceOf = (eventId: string): DroppedPlace => {
+  const places = [
+    ...document.querySelectorAll(`[data-dropped-place="${CSS.escape(eventId)}"]`),
+  ].filter((place) => {
     const { top, bottom, height } = place.getBoundingClientRect();
     return height > 0 && bottom > 0 && top < window.innerHeight;
   });
+  if (places.length === 0) return 'none';
+  return places.some((place) => !place.hasAttribute('data-dropped-place-deleted'))
+    ? 'ready'
+    : 'deleted';
+};
+
+/** How long a refused deletion waits for its event's row to come back. */
+export const ROW_BACK_WITHIN_MS = 3_000;
+
+/**
+ * Which of these are told under the message, and which in a notice; nothing
+ * while that is not known yet. The timeline brings an event back after its
+ * refused deletion, before or after the session tells of the refusal, and the
+ * row that comes back may have no place for the line (a call's): a row that
+ * still reads as deleted is waited for, and not used once the wait is `over`.
+ */
+export const whereToTell = (
+  fresh: DroppedSend[],
+  placeOf: (eventId: string) => DroppedPlace,
+  over: boolean
+): { here: DroppedSend[]; elsewhere: DroppedSend[] } | undefined => {
+  const placed = fresh.map((send) => {
+    const place = send.eventId ? placeOf(send.eventId) : 'none';
+    const waits = send.what === 'deletion' && place === 'deleted';
+    return { send, waits, under: place !== 'none' && !waits };
+  });
+  if (!over && placed.some(({ waits }) => waits)) return undefined;
+  const told = (where: boolean) =>
+    placed.filter(({ under }) => under === where).map(({ send }) => send);
+  return { here: told(true), elsewhere: told(false) };
+};

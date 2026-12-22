@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import type { DroppedSend } from '../../backend/protocol.gen';
-import { droppedText, markTold, untold } from './droppedSends';
+import { DroppedPlace, droppedText, markTold, untold, whereToTell } from './droppedSends';
 
 test('each dropped send is told once, also those that came together or in the background', () => {
   const roomId = '!room:example.org';
@@ -29,4 +29,37 @@ test('it says what was not done and whether it was refused or given up', () => {
     'Your reaction was not sent: your homeserver refused it.'
   );
   assert.match(droppedText({ what: 'deletion', gaveUp: true }, false), /seven days.*gave up\.$/);
+});
+
+test('a refused deletion is told where the row that comes back can show it', () => {
+  const send: DroppedSend = {
+    id: 20,
+    what: 'deletion',
+    roomId: '!room:example.org',
+    eventId: '$a',
+  };
+  const here = { here: [send], elsewhere: [] };
+  const elsewhere = { here: [], elsewhere: [send] };
+  /** What is told, and with which of the rows on the screen, one after another. */
+  const told = (rows: DroppedPlace[]) => {
+    const at = rows.findIndex((row) => whereToTell([send], () => row, false));
+    return [at, whereToTell([send], () => rows[at], false)];
+  };
+  // The session tells first: the row still reads as deleted.
+  assert.deepEqual(told(['deleted', 'none']), [1, elsewhere]);
+  assert.deepEqual(told(['deleted', 'ready']), [1, here]);
+  // The timeline brings the row back first.
+  assert.deepEqual(told(['none']), [0, elsewhere]);
+  assert.deepEqual(told(['ready']), [0, here]);
+  // It does not come back.
+  assert.deepEqual(
+    whereToTell([send], () => 'deleted', true),
+    elsewhere
+  );
+  // What was not a deletion is told under a deleted message as well.
+  const vote: DroppedSend = { ...send, what: 'vote' };
+  assert.deepEqual(
+    whereToTell([vote], () => 'deleted', false),
+    { here: [vote], elsewhere: [] }
+  );
 });
