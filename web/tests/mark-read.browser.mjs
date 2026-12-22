@@ -1,6 +1,6 @@
 // The space menu closes while the homeserver is still waiting for its writes.
-// The batch writes unread rooms first, shares its retry-after, and retries just a
-// refused room from the notice after navigation.
+// The batch writes the unread rooms alone, shares its retry-after, and retries
+// just a refused room from the notice after navigation.
 import assert from 'node:assert/strict';
 import { chromium, firefox, webkit } from 'playwright-core';
 import { device, eventually } from './support/homeserver.mjs';
@@ -137,8 +137,11 @@ try {
   assert.equal(await page.getByRole('status').filter({ hasText: message }).count(), 1);
   // The refused one alone is unread again.
   await eventually(async () => (await badge.getAttribute('data-count')) === '1', patience);
-  assert.deepEqual(writes.at(-1)?.room, rooms[0].room, 'the read room still gets a marker');
-  assert.deepEqual(new Set(writes.map(({ room }) => room)), new Set(rooms.map(({ room }) => room)));
+  // The homeserver has the read room as read already: it is asked nothing.
+  assert.deepEqual(
+    new Set(writes.map(({ room }) => room)),
+    new Set(rooms.slice(1).map(({ room }) => room))
+  );
   assert.equal(writes.filter(({ room }) => room === limited).length, 2);
 
   const firstRetry = writes.length;
@@ -156,7 +159,9 @@ try {
     await Promise.all(rooms.map(({ room }) => marker(room))),
     rooms.map(({ latest }) => latest)
   );
-  console.log('PASS menu close, unread rooms first, a marker for every room, shared retry-after, and refusal Retry');
+  console.log(
+    'PASS menu close, unread rooms first, a marker for each of them alone, shared retry-after, and refusal Retry'
+  );
 } finally {
   gates.forEach((gate) => gate.release('forward'));
   proxy.close();
