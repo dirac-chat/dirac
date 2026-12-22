@@ -107,7 +107,7 @@ try {
 
   // The whole list, top to bottom: at each step the middle of the list's
   // window holds a row or a section's header, never an empty gap.
-  const gaps = await list.evaluate(async (content) => {
+  const gaps = await list.evaluate(async (content, SPACING) => {
     const scroll = /** @type {HTMLElement} */ (content.parentElement);
     const frames = (n) =>
       new Promise((resolve) => {
@@ -121,17 +121,23 @@ try {
       // eslint-disable-next-line no-await-in-loop
       await frames(6);
       const box = scroll.getBoundingClientRect();
-      [0.3, 0.5, 0.7].forEach((at) => {
-        const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height * at);
-        const filled = hit?.closest('[data-room-id], header, a, button, [data-category-id]');
-        if (!filled && scroll.scrollTop + box.height * at < content.scrollHeight - 200) {
-          found.push(Math.round(scroll.scrollTop + box.height * at));
+      const filled = (at) =>
+        document
+          .elementFromPoint(box.left + box.width / 2, box.top + at)
+          ?.closest('[data-room-id], header, a, button, [data-category-id]');
+      [0.3, 0.5, 0.7].forEach((share) => {
+        const at = box.height * share;
+        // The space between two sections is meant to be there: less than half
+        // a row, so that a missing row still counts.
+        const between = filled(at - SPACING) && filled(at + SPACING);
+        if (!filled(at) && !between && scroll.scrollTop + at < content.scrollHeight - 200) {
+          found.push(Math.round(scroll.scrollTop + at));
         }
       });
     }
     scroll.scrollTop = 0;
     return found;
-  });
+  }, 16);
   assert.deepEqual(gaps, [], `empty places in the list, from its top in px: ${gaps}`);
 
   // The Invites entry is there with no invites.
