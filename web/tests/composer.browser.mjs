@@ -1557,9 +1557,12 @@ const run = async (page) => {
     .locator(`[data-room-id="${vault}"]`)
     .getByText('Vault', { exact: true })
     .click(PATIENCE);
+  // Until the room is open the composer is still the last room's.
+  await page.getByTestId('room-title').getByText('Vault', { exact: true }).waitFor(PATIENCE);
   await composer.click();
   const sendsBefore = await page.evaluate(() => window.sendMethods.length);
   await page.keyboard.type('the code is');
+  await composer.getByText('the code is').waitFor(PATIENCE);
   const roomKey = await toDeviceUntil(
     friendPhone,
     (event) => event.type === 'm.room.encrypted' && event.sender === me.userId,
