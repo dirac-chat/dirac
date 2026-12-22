@@ -39,6 +39,7 @@ mod ledger;
 mod loopback;
 mod matching;
 mod media;
+mod members_told;
 mod membership;
 mod mentions;
 mod notifications;
@@ -454,6 +455,8 @@ pub(crate) struct Active {
     pub opening: Mutex<HashMap<OwnedRoomId, tokio::sync::watch::Receiver<bool>>>,
     /// The fetches of rooms' whole member lists, see `Active::fetch_members`.
     pub member_fetches: room::MemberFetches,
+    /// What the timelines told of members the stored lists lack.
+    pub members_told: Arc<members_told::MembersTold>,
     /// When the user last wrote or sent, in milliseconds since the epoch,
     /// see `Active::note_foreground`.
     pub foreground: Mutex<u64>,

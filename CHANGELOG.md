@@ -9,6 +9,9 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Signing in or out waits a few seconds at most while your homeserver refuses requests.
 - When something in front of your homeserver blocks a message for good, Dirac says that it failed. Before, it tried for days and held back every later message in that room.
 - Dirac no longer asks a slow homeserver again for a room's history or members while it may still be working on them, only because the connection was quiet for a while.
+- The member list no longer shows only a loading sign for up to an hour, or misses people who joined, after someone joined or left or after Dirac was offline. Joins, leaves and name changes show at once on every homeserver. When Dirac missed part of a room, it fetches the list again by itself within minutes, less often where that takes the homeserver long.
+- A changed display name or picture shows at once on messages, replies, search results, notifications, Mutual Rooms and in calls, on every homeserver. Before, some places kept the old one until the member list was fetched again.
+- Someone who is removed from a room, banned or leaves it is out of its call at once and gets no further keys of the call. Where Dirac cannot be sure who is still in the room, it asks your homeserver before it hands out a key.
 
 ## [v2.0.0-alpha.15] - 2026-12-21
 

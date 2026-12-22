@@ -14,6 +14,7 @@ use super::{
     Active,
     call_members::CallDevice,
     ledger::{self, Book},
+    members_told::MembersTold,
     unread::{Rules, Touch},
 };
 use crate::{
@@ -202,7 +203,12 @@ async fn dm_partner(room: &Room) -> Option<String> {
         .and_then(oldest)
 }
 
-pub(crate) async fn summarize(room: &Room, rules: &Arc<Rules>, book: &Book) -> RoomSummary {
+pub(crate) async fn summarize(
+    room: &Room,
+    rules: &Arc<Rules>,
+    book: &Book,
+    told: &MembersTold,
+) -> RoomSummary {
     let info = room.clone_info();
     // Only ever the name the SDK computed. Computing one here would race
     // with the sync that is filling the room in, and could leave a name made
@@ -238,7 +244,7 @@ pub(crate) async fn summarize(room: &Room, rules: &Arc<Rules>, book: &Book) -> R
         });
     let is_direct = room.is_direct().await.unwrap_or(false);
     // Both from the devices the call admits, as the call itself reads them.
-    let call = room_call(room).await;
+    let call = room_call(room, told).await;
     let encryption = room.encryption_state();
     let encrypted = encryption.is_encrypted();
     let mut direct_targets: Vec<String> = room
@@ -296,8 +302,8 @@ pub(crate) async fn summarize(room: &Room, rules: &Arc<Rules>, book: &Book) -> R
 
 /// Who is in the room's call, if it has one running, as
 /// [`call_members`](super::call_members) decides.
-pub(crate) async fn room_call(room: &Room) -> Option<RoomCall> {
-    let devices = super::call_members::devices_in(room).await.ok()?;
+pub(crate) async fn room_call(room: &Room, told: &MembersTold) -> Option<RoomCall> {
+    let devices = super::call_members::devices_in(room, told).await.ok()?;
     if devices.is_empty() {
         return None;
     }
@@ -380,7 +386,7 @@ impl Active {
         let mut summaries = Vec::new();
         for room in self.client.rooms() {
             if listed(&room) {
-                let summary = summarize(&room, &rules, &self.book).await;
+                let summary = summarize(&room, &rules, &self.book, &self.members_told).await;
                 sent.insert(room.room_id().to_owned(), summary.clone());
                 summaries.push(summary);
             }
@@ -465,7 +471,8 @@ impl Active {
             for room_id in touched {
                 match self.client.get_room(&room_id).filter(listed) {
                     Some(room) => {
-                        let summary = summarize(&room, &rules, &self.book).await;
+                        let summary =
+                            summarize(&room, &rules, &self.book, &self.members_told).await;
                         if sent.get(&room_id) != Some(&summary) {
                             sent.insert(room_id, summary.clone());
                             ops.push(KeyedOp::Upsert { value: summary });

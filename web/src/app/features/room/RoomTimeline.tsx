@@ -95,6 +95,7 @@ import {
   RoomSummary,
   ThreadSummary,
   TimelineItem,
+  UserRef,
 } from '../../../backend/protocol.gen';
 import {
   useAccount,
@@ -109,7 +110,7 @@ import { LoadFailure, loadFailure, loadWaiting, MOST_TIMER_MS } from './timeline
 import { OwnPermissions } from '../../hooks/useRoomDetails';
 import { EncUrlPreviewPrompt } from './EncUrlPreviewPrompt';
 import { useLinkPreviews } from '../../state/hooks/encUrlPreview';
-import { memberName, useMemberLookup } from '../../hooks/useMembers';
+import { senderNameOf, useMemberLookup } from '../../hooks/useMembers';
 import { useRooms } from '../../hooks/useRooms';
 import { useMessageParsing } from './useMessageParsing';
 import { useIgnoredUsers } from '../../hooks/useIgnoredUsers';
@@ -232,7 +233,7 @@ const JUMP_HIGHLIGHT_MS = 2000;
 type ThreadSummaryChipProps = {
   eventId: string;
   summary: ThreadSummary;
-  nameOf: (userId: string) => string;
+  nameOf: (userId: string, profile?: UserRef) => string;
   onOpen: (eventId: string) => void;
 };
 /**
@@ -315,7 +316,7 @@ function ThreadSummaryChip({ eventId, summary, nameOf, onOpen }: ThreadSummaryCh
       </Text>
       {latest && preview && (
         <Text size="T200" priority="300" truncate>
-          {`${latest.senderProfile?.displayName || nameOf(latest.sender)}: ${preview}`}
+          {`${nameOf(latest.sender, latest.senderProfile)}: ${preview}`}
         </Text>
       )}
     </Chip>
@@ -348,7 +349,7 @@ type TimelineRowContext = {
   senderLook: (userId: string) => SenderLook;
   hour24Clock: boolean;
   dateFormatString: string;
-  nameOf: (userId: string) => string;
+  nameOf: (userId: string, profile?: UserRef) => string;
   parseState: (event: StateEventLike) => ReturnType<ReturnType<typeof makeStateEventParser>>;
   onUserClick: MouseEventHandler<HTMLButtonElement>;
   onUsernameClick: MouseEventHandler<HTMLButtonElement>;
@@ -699,7 +700,7 @@ function TimelineRowInner({
   hiddenContentVisible,
   ctx,
 }: TimelineRowProps) {
-  const senderName = item.senderProfile?.displayName || ctx.nameOf(item.sender);
+  const senderName = ctx.nameOf(item.sender, item.senderProfile);
   const canDelete = ctx.canRedact || (ctx.canDeleteOwn && item.isOwn);
 
   if (images) {
@@ -1402,7 +1403,10 @@ export function RoomTimeline({
 
   // ---- names and links inside messages
 
-  const nameOf = useCallback((userId: string) => memberName(memberOf(userId), userId), [memberOf]);
+  const nameOf = useCallback(
+    (userId: string, profile?: UserRef) => senderNameOf(memberOf(userId), profile, userId),
+    [memberOf]
+  );
   const { linkifyOpts, htmlReactParserOptions } = useMessageParsing(roomId, memberOf);
 
   // ---- scrolling

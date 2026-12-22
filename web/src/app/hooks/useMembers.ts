@@ -16,6 +16,17 @@ export const userIdName = (userId: string): string => getMxIdLocalPart(userId) ?
 export const memberName = (member: Member | UserRef | undefined, userId: string): string =>
   member?.displayName || userIdName(userId);
 
+/**
+ * The name to show for who sent an event. A member's own name can change
+ * before the event's sender profile does; of someone who is not in the room
+ * any more the profile still has the name.
+ */
+export const senderNameOf = (
+  member: Member | undefined,
+  profile: UserRef | undefined,
+  userId: string
+): string => memberName(member?.membership === 'joined' ? member : profile ?? member, userId);
+
 /** One member of a room, re-rendering when they change. */
 export const useMember = (roomId: string, userId: string): Member | undefined =>
   useStreamItem('members', { roomId }, useAccount(), userId);
