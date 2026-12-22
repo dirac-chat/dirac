@@ -437,3 +437,37 @@ test('a scan that is stopped ends with the page under way', async () => {
   assert.equal(room.calls.length, 2);
   assert.equal(scan.scanned, 200);
 });
+
+[
+  { lead: 0, circle: 2 },
+  { lead: 5, circle: 3 },
+  { lead: 40, circle: 7 },
+].forEach(({ lead, circle }) => {
+  test(`a circle of ${circle} places after ${lead} ends the look with a failure`, async () => {
+    let asked = 0;
+    const fetch: FetchMentions = async ({ from }) => {
+      asked += 1;
+      assert.ok(asked < 500, 'asked for ever');
+      const at = from === undefined ? 0 : Number(from);
+      return {
+        found: [],
+        scanned: 0,
+        undecryptable: 0,
+        reached: false,
+        end: `${at < lead + circle ? at + 1 : lead + 1}`,
+        changed: [],
+        names: [],
+      };
+    };
+    const scan = emptyScan();
+    const step = async (budget: number): Promise<ScanStep> => ({
+      found: false,
+      ...(await run(scan, fetch, budget)),
+    });
+    await assert.rejects(
+      scanUntilFound(step, () => true, { smallest: 10, largest: 100, slowMs: 1000 }),
+      /same place in the history again/
+    );
+    assert.ok(scan.tailToken !== undefined, 'not taken for the end');
+  });
+});

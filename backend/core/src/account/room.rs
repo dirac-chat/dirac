@@ -688,17 +688,6 @@ impl Active {
         room.are_members_synced()
     }
 
-    /// Makes sure that who is in the room is known, for a call's key to go
-    /// only to them: the list is asked for where a sync skipped part of the
-    /// room since it was all here.
-    pub(super) async fn know_members(&self, room: &Room) -> bool {
-        if self.members_told.sure(room) {
-            return true;
-        }
-        self.fetch_members(room, MembersFor::Key).await;
-        self.members_told.sure(room)
-    }
-
     /// Reads the member event of `user`, whom the room's stored members lack
     /// although they are in it. As rarely as a list is fetched by itself: what
     /// the homeserver answered once, it answers again.
@@ -833,7 +822,7 @@ impl Active {
                 changed = came.recv() => if of_another(changed) {
                     continue;
                 },
-                changed = told.recv() => if of_another(changed) {
+                changed = told.recv() => if of_another(changed.map(|changed| changed.room_id)) {
                     continue;
                 },
                 () = due => {}
@@ -2158,39 +2147,44 @@ impl Active {
         // The stored member lists are incomplete for rooms that were never
         // opened. A homeserver that can tell fills the rest in.
         match self.server_mutual_rooms(&user_id).await {
-            MutualRooms::Answered(room_ids) => self.add_server_rooms(&mut rooms, &room_ids),
+            MutualRooms::Answered(room_ids) => self.add_server_rooms(&mut rooms.met, &room_ids),
             MutualRooms::NotOffered => {}
             // What the device holds is all there is. Rooms it knows of
             // answer; knowing of none is no answer, the homeserver's would
             // have been.
             MutualRooms::Failed(error) => {
-                if rooms.shared.is_empty() && rooms.banned_in.is_empty() {
+                if rooms.met.shared.is_empty() && rooms.met.banned_in.is_empty() {
                     return Err(error);
                 }
             }
         }
-        Ok(rooms)
+        Ok(rooms.met)
     }
 
     /// Where the account has met a user by what the device knows: the
     /// joined rooms where the user's known membership is a join or a ban.
     /// Never fetches a member list.
-    async fn stored_user_rooms(&self, user_id: &UserId) -> UserRooms {
+    async fn stored_user_rooms(&self, user_id: &UserId) -> KnownRooms {
         let mut rooms = UserRooms {
             shared: Vec::new(),
             banned_in: Vec::new(),
         };
+        let mut out = HashSet::new();
         for room in self.client.joined_rooms() {
             let Some(member) = self.member_now(&room, user_id).await else {
                 continue;
             };
-            match member.membership {
-                MembershipState::Join => rooms.shared.push(room.room_id().to_string()),
-                MembershipState::Ban => rooms.banned_in.push(room.room_id().to_string()),
-                _ => {}
+            let room_id = room.room_id().to_string();
+            if member.membership == MembershipState::Join {
+                rooms.shared.push(room_id);
+                continue;
             }
+            if member.membership == MembershipState::Ban {
+                rooms.banned_in.push(room_id.clone());
+            }
+            out.insert(room_id);
         }
-        rooms
+        KnownRooms { met: rooms, out }
     }
 
     /// Adds the rooms a homeserver named that the account is joined to.
@@ -2211,9 +2205,10 @@ impl Active {
     /// account left, or a room's stored members changing by another way (a
     /// member list loaded, which is how a homeserver that sends members
     /// lazily may first tell of the user). The homeserver's lookup is asked once and its answer
-    /// kept while the stream runs; one that failed is asked again after a
-    /// while (10 s, doubling up to 5 min), and meanwhile the stream says
-    /// what the device stores. Nothing is fetched on a change.
+    /// kept while the stream runs, but for the rooms where the device learns
+    /// better since; one that failed is asked again after a while (10 s,
+    /// doubling up to 5 min), whatever changes before that, and meanwhile the
+    /// stream says what the device stores. Nothing is fetched on a change.
     pub(super) async fn user_rooms_stream(
         &self,
         params: UserParams,
@@ -2231,16 +2226,19 @@ impl Active {
         // The homeserver's answer, once it gave one, or nothing to add when
         // it offers no lookup.
         let mut server: Option<Vec<String>> = None;
+        // The rooms the user was not in by what the device knew before.
+        let mut out_before = HashSet::new();
         let mut retry = FIRST_RETRY;
+        let mut due = Instant::now();
         let mut last: Option<(Vec<String>, Vec<String>, bool)> = None;
         loop {
-            let mut wait = None;
-            if server.is_none() {
+            if server.is_none() && due <= Instant::now() {
+                out_before = self.stored_user_rooms(&user_id).await.out;
                 match self.server_mutual_rooms(&user_id).await {
                     MutualRooms::Answered(room_ids) => server = Some(room_ids),
                     MutualRooms::NotOffered => server = Some(Vec::new()),
                     MutualRooms::Failed(_) => {
-                        wait = Some(retry);
+                        due = Instant::now() + retry;
                         retry = (retry * 2).min(LAST_RETRY);
                     }
                 }
@@ -2252,8 +2250,16 @@ impl Active {
                 .iter()
                 .map(|room| room.room_member_updates_sender.subscribe())
                 .collect();
-            let mut rooms = self.stored_user_rooms(&user_id).await;
-            if let Some(room_ids) = &server {
+            let KnownRooms {
+                met: mut rooms,
+                out,
+            } = self.stored_user_rooms(&user_id).await;
+            if let Some(room_ids) = &mut server {
+                // Once the device sees them come or leave, it knows better.
+                room_ids.retain(|room_id| {
+                    !rooms.shared.contains(room_id)
+                        && (!out.contains(room_id) || out_before.contains(room_id))
+                });
                 self.add_server_rooms(&mut rooms, room_ids);
             }
             // Without the homeserver's answer, what the device stores is
@@ -2292,7 +2298,15 @@ impl Active {
                             Err(RecvError::Closed) => return false,
                         },
                         told = told.recv() => match told {
-                            Ok(_) | Err(RecvError::Lagged(_)) => return true,
+                            Ok(changed) => {
+                                let theirs = |user: &OwnedUserId| {
+                                    *user == user_id || own.as_ref() == Some(user)
+                                };
+                                if changed.users.iter().any(theirs) {
+                                    return true;
+                                }
+                            }
+                            Err(RecvError::Lagged(_)) => return true,
                             Err(RecvError::Closed) => return false,
                         },
                         touched = members_touched(&mut member_updates, &user_id, own.as_deref()) => {
@@ -2303,18 +2317,14 @@ impl Active {
                     }
                 }
             };
-            match wait {
-                Some(wait) => {
-                    tokio::select! {
-                        open = changed => if !open { return Ok(()) },
-                        () = matrix_sdk::sleep::sleep(wait) => {}
-                    }
+            if server.is_none() {
+                let wait = due.saturating_duration_since(Instant::now());
+                tokio::select! {
+                    open = changed => if !open { return Ok(()) },
+                    () = matrix_sdk::sleep::sleep(wait) => {}
                 }
-                None => {
-                    if !changed.await {
-                        return Ok(());
-                    }
-                }
+            } else if !changed.await {
+                return Ok(());
             }
         }
     }
@@ -3317,6 +3327,13 @@ fn touches_membership(
     })
 }
 
+/// Where the account and a user meet by what the device knows.
+struct KnownRooms {
+    met: UserRooms,
+    /// The joined rooms where the user is known and not in them.
+    out: HashSet<String>,
+}
+
 /// What a homeserver's lookup of the rooms shared with a user said.
 enum MutualRooms {
     /// It offers no lookup.
@@ -3626,6 +3643,110 @@ mod member_list_tests {
                 .count();
             assert_eq!(asked_for_ann, 1);
             assert_eq!(asked("/members"), usize::from(!gives));
+            account.shutdown().await;
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    /// The rooms shared with someone: what the homeserver said once does not
+    /// hold where the device sees them leave since, and one that does not
+    /// answer is not asked again for what others do, before its pause is over.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn rooms_shared_follow_what_the_device_sees() {
+        const BOB: &str = "@bob:example.org";
+        for (answers, joins) in [(true, true), (true, false), (false, true)] {
+            let (account, active, dir, log) = crate::account::auth::tests::signed_in_asking(
+                |received| {
+                    (received.path == "/_matrix/client/versions").then(|| {
+                        (
+                            200,
+                            json!({
+                                "versions": ["v1.11"],
+                                "unstable_features": {
+                                    "org.matrix.simplified_msc3575": true,
+                                    "uk.half-shot.msc2666.query_mutual_rooms.stable": true,
+                                },
+                            }),
+                        )
+                    })
+                },
+                move |received| {
+                    if received.method == "POST" && received.path.contains("/join") {
+                        Some((200, json!({ "room_id": HALL })))
+                    } else if received.path.contains("/mutual_rooms") && answers {
+                        Some((200, json!({ "joined": [HALL] })))
+                    } else {
+                        None
+                    }
+                },
+            )
+            .await;
+            active
+                .client
+                .join_room_by_id(&RoomId::parse(HALL).unwrap())
+                .await
+                .expect("joined");
+            let lookups = || {
+                let log = log.lock().unwrap();
+                log.iter()
+                    .filter(|line| line.contains("/mutual_rooms"))
+                    .count()
+            };
+            let (sender, mut messages) = unbounded_channel();
+            let connection = crate::conn::Connection::new(Arc::new(move |message| {
+                let _ = sender.send(message);
+            }));
+            let stream = tokio::spawn({
+                let active = active.clone();
+                async move {
+                    let emitter = Emitter::new(connection, 1);
+                    let params = UserParams {
+                        user_id: ANN.to_owned(),
+                    };
+                    active.user_rooms_stream(params, &emitter).await
+                }
+            });
+            let mut shared = async |rooms: &[&str]| {
+                matrix_sdk::timeout::timeout(
+                    async {
+                        while let Some(message) = messages.recv().await {
+                            if let Down::Snap { data, .. } = message
+                                && data["shared"] == json!(rooms)
+                            {
+                                return;
+                            }
+                        }
+                        panic!("the stream ended");
+                    },
+                    Duration::from_secs(5),
+                )
+                .await
+                .unwrap_or_else(|_| panic!("not {rooms:?}"));
+            };
+            shared(if answers { &[HALL] } else { &[] }).await;
+            let asked = lookups();
+            assert!(asked > 0);
+            for n in 1..5 {
+                let bob = member_event(BOB, &format!("Bob {n}"), "join", n);
+                sync(&active, vec![bob], false, 3).await;
+            }
+            if joins {
+                sync(&active, vec![member_event(ANN, "Ann", "join", 5)], false, 3).await;
+            }
+            if !answers {
+                shared(&[HALL]).await;
+            }
+            sync(
+                &active,
+                vec![member_event(ANN, "Ann", "leave", 6)],
+                false,
+                2,
+            )
+            .await;
+            shared(&[]).await;
+            assert_eq!(lookups(), asked, "asked again, {answers} {joins}");
+
+            stream.abort();
             account.shutdown().await;
             let _ = std::fs::remove_dir_all(dir);
         }

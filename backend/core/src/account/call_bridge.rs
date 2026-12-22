@@ -106,6 +106,8 @@ struct Outgoing {
     /// Not tried before then.
     not_before: u64,
     attempts: usize,
+    /// When it was last sent.
+    sent_at: u64,
     /// The ID of the send of it under way.
     sending: Option<String>,
 }
@@ -414,6 +416,7 @@ impl Bridge {
                 .to_string(),
             ));
             key.sending = Some(id);
+            key.sent_at = now;
         }
         out
     }
@@ -444,6 +447,10 @@ impl Bridge {
                     key.not_before =
                         now + RETRY_AFTER_MS[key.attempts.min(RETRY_AFTER_MS.len() - 1)];
                     key.attempts += 1;
+                } else {
+                    // The check knows better than the roster here: not at
+                    // once again.
+                    key.not_before = key.sent_at + RETRY_AFTER_MS[0];
                 }
                 self.outgoing.push_back(key);
             }
@@ -507,6 +514,7 @@ impl Bridge {
                     deadline: now + KEY_WAIT_MS,
                     not_before: if failed { now + RETRY_AFTER_MS[0] } else { now },
                     attempts: usize::from(failed),
+                    sent_at: now,
                     sending: None,
                 });
             }
@@ -865,6 +873,26 @@ mod tests {
         // Past the deadline: given up.
         assert!(driver(&bridge.step(Some(&bob_in), t + KEY_WAIT_MS + 1)).is_empty());
         assert!(!bridge.wants_tick());
+    }
+
+    /// The driver's check may leave out a device the roster has, for as long
+    /// as the two differ: the key is not sent again and again meanwhile.
+    #[test]
+    fn a_key_left_out_at_once_waits_before_it_goes_again() {
+        let t = now();
+        let mut bridge = Bridge::new(WIDGET, ROOM);
+        let bob_in = roster(
+            vec![membership("$a", BOB, &bob_key(), BOB_DEVICE, t)],
+            &[BOB],
+        );
+        let left_out = || json!({ "omitted": { BOB: [BOB_DEVICE] } });
+        let first = answered(key_send("frame-1", &[(BOB, BOB_DEVICE)]), left_out());
+        let sends = driver(&bridge.driver_said(first, Some(&bob_in), t));
+        let again = answered(sends[0].clone(), left_out());
+        assert!(driver(&bridge.driver_said(again, Some(&bob_in), t + 10)).is_empty());
+        assert!(bridge.wants_tick());
+        let sends = driver(&bridge.step(Some(&bob_in), t + RETRY_AFTER_MS[0]));
+        assert_eq!(sends.len(), 1);
     }
 
     /// A send that failed as a whole leaves a key for each device it named.

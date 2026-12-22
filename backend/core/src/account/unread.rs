@@ -1855,7 +1855,7 @@ impl Active {
         // A member the timeline told of: who is in the room's call.
         let told = stream::unfold(self.members_told.subscribe(), |mut rx| async move {
             match rx.recv().await {
-                Ok(room_id) => Some((Touch::Room(room_id), rx)),
+                Ok(changed) => Some((Touch::Room(changed.room_id), rx)),
                 Err(RecvError::Lagged(_)) => Some((Touch::All, rx)),
                 Err(RecvError::Closed) => None,
             }

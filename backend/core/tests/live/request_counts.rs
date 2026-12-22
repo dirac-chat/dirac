@@ -544,23 +544,27 @@ async fn opens(ui: &mut Ui, proxy: &Proxy, account: &str, room_id: &str, what: &
             },
         )
         .await;
-    ui.request::<p::TimelinePaginate>(
-        Some(account),
-        PaginateParams {
+    // Back to the room's start: what a later opening asks for is held.
+    loop {
+        let page = PaginateParams {
             room_id: room_id.to_owned(),
             focus: Focus::Live,
             show_hidden: false,
             dir: Direction::Back,
             count: 80,
-        },
-    )
-    .await;
+        };
+        let paged = ui.request::<p::TimelinePaginate>(Some(account), page).await;
+        if paged.reached_end {
+            break;
+        }
+    }
     ui.wait(details, "the whole member list", |r| {
         (r.value["membersLoaded"] == true).then_some(())
     })
     .await;
     ui.pump_for(Duration::from_secs(12)).await;
-    assert!(messages(&ui.replica(timeline).list).len() >= 80, "{what}");
+    let shown = messages(&ui.replica(timeline).list).len();
+    assert!(shown >= WRITTEN, "{what}: {shown}");
     for stream in [details, timeline, members, presence] {
         ui.unsubscribe(stream);
     }
@@ -578,6 +582,9 @@ async fn opens(ui: &mut Ui, proxy: &Proxy, account: &str, room_id: &str, what: &
 }
 
 type Asked = BTreeMap<String, usize>;
+
+/// The messages of the room opened again.
+const WRITTEN: usize = 60;
 
 /// What a room's opening asks for is kept: its history and its member list
 /// are not asked for again when it is opened again, and its history not
@@ -619,7 +626,7 @@ async fn a_room_opened_again_asks_for_nothing_it_has() {
     backend.shutdown().await;
     drop(backend);
     let written = writer.get_room(&room).expect("the writer's room");
-    for n in 0..200 {
+    for n in 0..WRITTEN {
         written
             .send(
                 matrix_sdk::ruma::events::room::message::RoomMessageEventContent::text_plain(

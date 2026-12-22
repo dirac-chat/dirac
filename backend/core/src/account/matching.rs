@@ -37,7 +37,10 @@ use matrix_sdk::ruma::{
 use serde_json::Value;
 use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 
-use super::unread::{RoomKind, Rules, level_of};
+use super::{
+    members_told::MembersTold,
+    unread::{RoomKind, Rules, level_of},
+};
 
 /// The user, as the text of a message can name them.
 #[derive(Clone, Debug)]
@@ -672,6 +675,9 @@ const TRAITS_KEPT: usize = 20_000;
 pub(crate) struct Matcher {
     /// The account's display name in each room, where it has one of its own.
     names: Mutex<HashMap<OwnedRoomId, Option<String>>>,
+    /// What the timelines told of the rooms' members, the account included,
+    /// and the stored ones lack.
+    pub members_told: Arc<MembersTold>,
     /// The account's own display name, which rooms without one of their own
     /// go by.
     global: Mutex<Option<String>>,
@@ -717,6 +723,7 @@ impl Default for Matcher {
     fn default() -> Self {
         Self {
             names: Mutex::default(),
+            members_told: Arc::default(),
             powers: Mutex::default(),
             global: Mutex::default(),
             renamed: tokio::sync::watch::channel(0).0,
@@ -748,6 +755,7 @@ impl Matcher {
 
     /// The account's name in the room, where it has one of its own there.
     pub async fn name_in_room(&self, room: &matrix_sdk::Room) -> Option<String> {
+        let forgotten = *self.refreshed.borrow();
         let known = self.names.lock().unwrap().get(room.room_id()).cloned();
         match known {
             Some(name) => name,
@@ -762,22 +770,27 @@ impl Matcher {
                     .ok()
                     .flatten()
                     .and_then(|raw| raw.deserialize().ok());
-                let name = chosen_name(
-                    member.as_ref().and_then(|m| m.displayname_value()),
-                    user_id,
-                    &None,
-                );
-                self.names
-                    .lock()
-                    .unwrap()
-                    .insert(room.room_id().to_owned(), name.clone());
+                let stored = member.as_ref().and_then(|m| m.event_id());
+                let stored = stored.map(|id| id.as_str());
+                let told = self.members_told.name(room.room_id(), user_id, stored);
+                let name = match &told {
+                    Some(name) => name.as_deref(),
+                    None => member.as_ref().and_then(|m| m.displayname_value()),
+                };
+                let name = chosen_name(name, user_id, &None);
+                let mut names = self.names.lock().unwrap();
+                // Not one read before a new one came.
+                if *self.refreshed.borrow() == forgotten {
+                    names.insert(room.room_id().to_owned(), name.clone());
+                }
                 name
             }
         }
     }
 
     pub fn forget_name(&self, room_id: &RoomId) {
-        self.names.lock().unwrap().remove(room_id);
+        let mut names = self.names.lock().unwrap();
+        names.remove(room_id);
         self.refreshed.send_modify(|n| *n += 1);
     }
 
