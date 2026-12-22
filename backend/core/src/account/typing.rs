@@ -12,7 +12,9 @@
 //! go out one at a time, in the order they were asked for, and a stop is
 //! dropped when a start was asked for after it (or, for the stop that follows
 //! a start, after that start). A stop that fails is tried again a few times,
-//! so a short outage does not leave the user shown as typing.
+//! so a short outage does not leave the user shown as typing; whoever asks
+//! for a stop meanwhile leaves it to those tries. A start the homeserver
+//! refused is none: nothing is stopped for it.
 
 use std::{
     collections::HashMap,
@@ -32,6 +34,8 @@ use matrix_sdk::{
     },
     sleep::sleep,
 };
+
+use dirac_protocol::BackendError;
 
 use super::Tasks;
 use crate::error::{Context, Result};
@@ -68,14 +72,34 @@ impl OwnTyping {
         let notices = self.of(room.room_id());
         let asked = notices.ask(typing);
         if !typing {
+            let Some(ending) = notices.ending(asked) else {
+                return Ok(());
+            };
             let stopped = notices
                 .stop(asked, |typing| send(room.clone(), typing))
                 .await;
             if stopped.is_err() {
-                tasks.spawn_tracked(retry_stop_of(room.clone(), notices, asked));
+                tasks.spawn_tracked(retry_stop_of(room.clone(), notices, ending));
             }
             return stopped;
         }
+        // Whatever becomes of this start: an earlier one may still be shown,
+        // whose own stop this one replaces.
+        tasks.spawn_tracked({
+            let (room, notices) = (room.clone(), notices.clone());
+            async move {
+                sleep(STOP_AFTER).await;
+                let Some(ending) = notices.ending(asked) else {
+                    return;
+                };
+                let stopped = notices
+                    .stop(asked, |typing| send(room.clone(), typing))
+                    .await;
+                if stopped.is_err() {
+                    retry_stop_of(room, notices, ending).await;
+                }
+            }
+        });
         // One that waited out a pause the homeserver asked for says nothing
         // of now: a renewal does, if the user still types.
         let from = Instant::now();
@@ -84,21 +108,9 @@ impl OwnTyping {
         if Instant::now().saturating_duration_since(from) >= STOP_AFTER {
             return Ok(());
         }
-        let started = notices
+        notices
             .start(asked, |typing| send(room.clone(), typing))
-            .await;
-        // Also after a start that failed: an earlier one may still be shown.
-        let room = room.clone();
-        tasks.spawn_tracked(async move {
-            sleep(STOP_AFTER).await;
-            let stopped = notices
-                .stop(asked, |typing| send(room.clone(), typing))
-                .await;
-            if stopped.is_err() {
-                retry_stop_of(room, notices, asked).await;
-            }
-        });
-        started
+            .await
     }
 
     fn of(&self, room_id: &RoomId) -> Arc<Notices> {
@@ -142,8 +154,8 @@ async fn send(room: Room, typing: bool) -> Result<()> {
 }
 
 /// Tries a stop of the room's notice that failed again ([`retry_stop`]).
-async fn retry_stop_of(room: Room, notices: Arc<Notices>, since: u64) {
-    let retried = retry_stop(&notices, since, &RETRY_STOP_AFTER, |typing| {
+async fn retry_stop_of(room: Room, notices: Arc<Notices>, ending: Ending) {
+    let retried = retry_stop(&notices, ending.since, &RETRY_STOP_AFTER, |typing| {
         send(room.clone(), typing)
     })
     .await;
@@ -170,6 +182,30 @@ where
     result
 }
 
+/// Whether the homeserver answered that it does not take the notice, rather
+/// than not at all or with an error of a server in front of it.
+fn refused(error: &BackendError) -> bool {
+    error
+        .matrix
+        .as_ref()
+        .is_some_and(|matrix| matches!(matrix.status, 400..=499) && matrix.status != 408)
+}
+
+/// The tries of one stop, from the first to the last ([`Notices::ending`]).
+struct Ending {
+    notices: Arc<Notices>,
+    since: u64,
+}
+
+impl Drop for Ending {
+    fn drop(&mut self) {
+        let mut ending = self.notices.ending.lock().unwrap();
+        if *ending == Some(self.since) {
+            *ending = None;
+        }
+    }
+}
+
 /// One room's typing notices.
 #[derive(Default)]
 struct Notices {
@@ -177,6 +213,8 @@ struct Notices {
     asked: AtomicU64,
     /// The number of the latest start asked for.
     last_start: AtomicU64,
+    /// The number of the stop being tried, if any.
+    ending: Mutex<Option<u64>>,
     /// Held while a notice goes out.
     shown: tokio::sync::Mutex<Shown>,
 }
@@ -205,6 +243,20 @@ impl Notices {
         self.asked.load(Ordering::SeqCst)
     }
 
+    /// Begins the tries of the stop `since` (see [`Self::stop`]), unless
+    /// others that end the same start are under way.
+    fn ending(self: &Arc<Self>, since: u64) -> Option<Ending> {
+        let mut ending = self.ending.lock().unwrap();
+        if ending.is_some_and(|other| other >= self.last_start.load(Ordering::SeqCst)) {
+            return None;
+        }
+        *ending = Some(since);
+        Some(Ending {
+            notices: self.clone(),
+            since,
+        })
+    }
+
     /// Sends the start numbered `asked`, unless something was asked for
     /// since (a newer start does its work, and a newer stop would end it), or
     /// the last one is still young.
@@ -225,9 +277,16 @@ impl Notices {
             return Ok(());
         }
         // It may arrive though its answer does not: a stop follows it then.
-        shown.typing = true;
-        send(true).await?;
-        shown.started = Some(now);
+        let before = std::mem::replace(&mut shown.typing, true);
+        match send(true).await {
+            Ok(()) => shown.started = Some(now),
+            Err(error) => {
+                if refused(&error) {
+                    shown.typing = before;
+                }
+                return Err(error);
+            }
+        }
         Ok(())
     }
 
@@ -385,6 +444,52 @@ mod tests {
         assert_eq!(*sent.lock().unwrap(), [true, false]);
     }
 
+    /// Unless an earlier one is still shown.
+    #[tokio::test]
+    async fn a_refused_start_is_not_ended() {
+        let refuse = |_| {
+            let mut error = BackendError::new(ErrorCode::Matrix, "not in the room");
+            error.matrix = Some(dirac_protocol::MatrixErrorInfo {
+                errcode: "M_FORBIDDEN".to_owned(),
+                status: 403,
+                retry_after_ms: None,
+            });
+            std::future::ready(Err(error))
+        };
+        let notices = Notices::default();
+        let (sent, send) = sent();
+        let start = notices.ask(true);
+        assert!(notices.start(start, refuse).await.is_err());
+        notices.stop(start, &send).await.unwrap();
+        assert!(sent.lock().unwrap().is_empty());
+
+        let start = notices.ask(true);
+        notices.start(start, &send).await.unwrap();
+        notices.shown.lock().await.started = Instant::now().checked_sub(RENEW_AFTER);
+        let renewal = notices.ask(true);
+        assert!(notices.start(renewal, refuse).await.is_err());
+        notices.stop(renewal, &send).await.unwrap();
+        assert_eq!(*sent.lock().unwrap(), [true, false]);
+    }
+
+    #[test]
+    fn one_stop_is_tried_at_a_time() {
+        let notices = Arc::new(Notices::default());
+        let start = notices.ask(true);
+        let stop = notices.ask(false);
+        let ending = notices.ending(stop).expect("the first");
+        // The stop that follows the start comes due, and another is asked for.
+        assert!(notices.ending(start).is_none());
+        assert!(notices.ending(notices.ask(false)).is_none());
+        // One for an earlier start is no reason to leave out a newer one's.
+        let start = notices.ask(true);
+        let newer = notices.ending(start).expect("ends the newer start");
+        drop(ending);
+        assert!(notices.ending(notices.ask(false)).is_none());
+        drop(newer);
+        assert!(notices.ending(start).is_some());
+    }
+
     #[tokio::test]
     async fn a_failed_stop_leaves_the_pending_one_to_end_the_notice() {
         let notices = Notices::default();
@@ -439,35 +544,15 @@ mod tests {
     /// too: nothing else would end the notice.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn the_stop_after_the_last_start_is_tried_again() {
-        use matrix_sdk::ruma::RoomId;
-        use serde_json::json;
-
-        const HALL: &str = "!hall:example.org";
-        let told = Arc::new(Mutex::new(Vec::new()));
-        let heard = told.clone();
-        let (account, active, dir, _) = crate::account::auth::tests::signed_in(move |received| {
-            if received.method == "POST" && received.path.contains("/join") {
-                return Some((200, json!({ "room_id": HALL })));
-            }
-            if !received.path.contains("/typing/") {
-                return None;
-            }
-            let typing = received.body["typing"] == true;
-            let mut told = heard.lock().unwrap();
-            let first_stop = !typing && !told.contains(&false);
-            told.push(typing);
-            Some(match first_stop {
-                // The SDK does not try this one again itself.
-                true => (400, json!({ "errcode": "M_UNKNOWN", "error": "busy" })),
-                false => (200, json!({})),
-            })
+        let (told, room, account, active, dir) = in_a_room(|before| match before {
+            // The SDK does not try this one again itself.
+            1 => (
+                400,
+                serde_json::json!({ "errcode": "M_UNKNOWN", "error": "busy" }),
+            ),
+            _ => (200, serde_json::json!({})),
         })
         .await;
-        let room = active
-            .client
-            .join_room_by_id(&RoomId::parse(HALL).unwrap())
-            .await
-            .expect("joined");
         let typing = OwnTyping::default();
         typing.set(&room, true, &active.tasks).await.unwrap();
         for _ in 0..100 {
@@ -477,6 +562,87 @@ mod tests {
             sleep(Duration::from_millis(100)).await;
         }
         assert_eq!(*told.lock().unwrap(), [true, false, false]);
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The room, an account in it, and what the homeserver was told of its
+    /// typing. `answer`: to a notice, by how many came before it.
+    async fn in_a_room(
+        answer: impl Fn(usize) -> (u16, serde_json::Value) + Send + Sync + 'static,
+    ) -> (
+        Told,
+        Room,
+        crate::account::AccountBackend,
+        Arc<crate::account::Active>,
+        std::path::PathBuf,
+    ) {
+        use matrix_sdk::ruma::RoomId;
+        use serde_json::json;
+
+        const HALL: &str = "!hall:example.org";
+        let told = Told::default();
+        let heard = told.clone();
+        let (account, active, dir, _) = crate::account::auth::tests::signed_in(move |received| {
+            if received.method == "POST" && received.path.contains("/join") {
+                return Some((200, json!({ "room_id": HALL })));
+            }
+            if !received.path.contains("/typing/") {
+                return None;
+            }
+            let mut told = heard.lock().unwrap();
+            told.push(received.body["typing"] == true);
+            Some(answer(told.len() - 1))
+        })
+        .await;
+        let room = active
+            .client
+            .join_room_by_id(&RoomId::parse(HALL).unwrap())
+            .await
+            .expect("joined");
+        (told, room, account, active, dir)
+    }
+
+    /// The stop asked for and the one that follows the start both find a
+    /// homeserver that refuses them: it hears of one, four times.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_stop_refused_again_and_again_is_one_series() {
+        let (told, room, account, active, dir) = in_a_room(|before| match before {
+            0 => (200, serde_json::json!({})),
+            _ => (
+                400,
+                serde_json::json!({ "errcode": "M_UNKNOWN", "error": "busy" }),
+            ),
+        })
+        .await;
+        let typing = OwnTyping::default();
+        typing.set(&room, true, &active.tasks).await.unwrap();
+        assert!(typing.set(&room, false, &active.tasks).await.is_err());
+        // The tries end after 7 seconds; those of a second stop would go on.
+        sleep(STOP_AFTER + Duration::from_secs(4)).await;
+        assert_eq!(*told.lock().unwrap(), [true, false, false, false, false]);
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A renewal the homeserver's pause held back until it said nothing of
+    /// now replaced the earlier start's stop: its own ends the notice.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_renewal_held_back_does_not_leave_the_notice_standing() {
+        let (told, room, account, active, dir) = in_a_room(|_| (200, serde_json::json!({}))).await;
+        let typing = OwnTyping::default();
+        typing.set(&room, true, &active.tasks).await.unwrap();
+        let http = room.client();
+        let http = http.http_client();
+        http.answered(&typing_url(&room), Instant::now(), 503, Some(b"6"), b"");
+        typing.set(&room, true, &active.tasks).await.unwrap();
+        for _ in 0..80 {
+            if told.lock().unwrap().len() > 1 {
+                break;
+            }
+            sleep(Duration::from_millis(100)).await;
+        }
+        assert_eq!(*told.lock().unwrap(), [true, false]);
         account.shutdown().await;
         let _ = std::fs::remove_dir_all(&dir);
     }
