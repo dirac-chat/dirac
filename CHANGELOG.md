@@ -40,6 +40,12 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Dirac asks your homeserver less about presence: about a quarter fewer requests for your own while you use it on a Synapse homeserver, and in a long member list nobody out of view for the first time while you are away. When such a request fails, Dirac waits longer each time before it asks again.
 - Opening a chat no longer makes Dirac write to your homeserver every time. So that your other devices stay silent for the chat in front of you, Dirac tells them about it once you have stayed in it for two seconds, and only when you have another device signed in and the chat is not muted.
 - On Android, a notification is no longer held back for as long as a busy homeserver refuses requests when Dirac checks whether you are reading the message on another device.
+- After you signed in to a new account, "Set Up Recovery" could take up to a minute to appear. It appears at once again.
+- Dirac no longer asks your homeserver about your key backup again and again while you write or receive messages, and only two or three times instead of about a dozen when it starts. With two views of your devices open, an answer to one no longer makes the other ask for the list again.
+- A room you were removed from while your homeserver was refusing requests is now noticed soon after it answers again, and going from room to room no longer puts off the check of the room you are looking at.
+- When your homeserver does not answer while Dirac opens an account, the loading screen now says so instead of only turning.
+- When messages stop coming although the homeserver still answers some of Dirac's requests, Dirac now says after a minute that the homeserver is not answering normally. Before, it said nothing.
+- The desktop and Android apps notice much sooner that the internet is gone, and that it is back: at once when the device loses its network, and after about 20 seconds when only the way beyond the router is cut.
 
 ## [v2.0.0-alpha.15] - 2026-12-21
 

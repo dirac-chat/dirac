@@ -1363,8 +1363,7 @@ async fn client_request_as(
         // The homeserver's rate limit gate, shared with every request of the
         // SDK's.
         let sent = http.admitted(&verb, &gated).await;
-        let response = request
-            .send()
+        let response = crate::util::send_logged(request)
             .await
             .map_err(|e| crate::error::from_reqwest(&e))?;
         let status = response.status().as_u16();
@@ -2554,14 +2553,8 @@ async fn offers_as_synapse(active: &Active) -> bool {
     let mut url = active.client.homeserver();
     url.set_path("/_matrix/client/versions");
     let ask = async {
-        let response = active
-            .client
-            .http_client()
-            .raw()
-            .get(url)
-            .send()
-            .await
-            .ok()?;
+        let request = active.client.http_client().raw().get(url);
+        let response = crate::util::send_logged(request).await.ok()?;
         let bytes = response.bytes().await.ok()?;
         crate::util::from_json_slice::<serde_json::Value>(&bytes).ok()
     };
@@ -2664,7 +2657,8 @@ async fn server_named(active: &Active, path: &str, name: &str) -> Named {
     let mut url = active.client.homeserver();
     url.set_path(path);
     let ask = async {
-        let Ok(response) = active.client.http_client().raw().get(url).send().await else {
+        let request = active.client.http_client().raw().get(url);
+        let Ok(response) = crate::util::send_logged(request).await else {
             return Named::Unsure;
         };
         let status = response.status().as_u16();

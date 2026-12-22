@@ -69,7 +69,7 @@ use matrix_sdk_ui::{room_list_service::RoomListLoadingState, sync_service::State
 use serde_json::Value;
 use tokio::sync::broadcast::error::RecvError;
 
-use super::Active;
+use super::{Active, stall::Reach};
 use crate::error::{Context, Result};
 
 /// How long after the room list loads the first comparison runs. Leaves that
@@ -78,9 +78,9 @@ const SETTLE: Duration = Duration::from_secs(20);
 /// How often every room is compared after that. The room on screen, a room
 /// where the homeserver refuses what the account does, and a room in doubt
 /// are asked about on their own and at once, and every room is compared
-/// `SETTLE` after the sync comes back from losing the homeserver (when a
-/// leave is most likely to have been missed); this slow pass catches the
-/// rest.
+/// `SETTLE` after the sync comes back from losing the homeserver, or from
+/// its refusals for a minute or more (when a leave is most likely to have
+/// been missed); this slow pass catches the rest.
 const INTERVAL: Duration = Duration::from_secs(20 * 60);
 /// How long after the room list's count of rooms says that rooms are missing
 /// a pass starts, so that changes that come together are compared together.
@@ -894,6 +894,20 @@ fn back_online(offline: &mut bool, state: &SyncState) -> bool {
     }
 }
 
+/// Whether the homeserver answers the syncs again after it did not for so
+/// long that the user was told. Refusals never take the sync offline, and
+/// what happened meanwhile may be missing just the same.
+fn answered_again(unanswered: &mut bool, reach: Reach) -> bool {
+    match reach {
+        Reach::Busy | Reach::Lost => {
+            *unanswered = true;
+            false
+        }
+        Reach::Well => std::mem::take(unanswered),
+        Reach::Troubled => false,
+    }
+}
+
 /// Whether the room list's count of rooms says that the homeserver no longer
 /// has the account in a room this device has it in: the count fell, or is
 /// below the rooms this device has as joined, invited or knocking. The
@@ -963,13 +977,16 @@ fn after_pass(pass: &Result<Pass>, was_urgent: bool, limited_for: Duration) -> (
 
 /// Compares this device's rooms with the homeserver's list of joined rooms
 /// (`Active::reconcile_joined_rooms`): `SETTLE` after the room list loads,
-/// then every `INTERVAL`, `SETTLE` after the sync comes back online, and
+/// then every `INTERVAL`, `SETTLE` after the sync comes back online or is
+/// answered again after a long trouble, and
 /// `NUDGE` after the room list's count of rooms says that rooms are missing
 /// (`rooms_missing`), then asking about each room that differs even if it
 /// was asked about a moment ago.
 pub(super) async fn reconcile_task(active: Arc<Active>) {
     let mut states = active.sync.state();
     let mut offline = matches!(states.get(), SyncState::Offline);
+    let mut reaches = active.reach.subscribe();
+    let mut unanswered = false;
     let mut loading = active.room_list.loading_state();
     let mut count = loop {
         if let RoomListLoadingState::Loaded {
@@ -1035,6 +1052,15 @@ pub(super) async fn reconcile_task(active: Arc<Active>) {
                     return;
                 };
                 if back_online(&mut offline, &state) {
+                    let limited_for = active.checks().limited_for();
+                    next = next.min(Instant::now() + SETTLE.max(limited_for));
+                }
+            }
+            reach = reaches.next() => {
+                let Some(reach) = reach else {
+                    return;
+                };
+                if answered_again(&mut unanswered, reach) {
                     let limited_for = active.checks().limited_for();
                     next = next.min(Instant::now() + SETTLE.max(limited_for));
                 }
@@ -1755,6 +1781,31 @@ mod tests {
         f.active.check_room(&hall()).await.unwrap_err();
         assert_eq!(f.room(HALL).state(), RoomState::Joined);
         f.end().await;
+    }
+
+    /// The rooms are compared once after a long trouble, and not after the
+    /// short ones between.
+    #[test]
+    fn a_long_trouble_that_ends_calls_for_one_comparison() {
+        let mut unanswered = false;
+        for (reach, compare) in [
+            (Reach::Troubled, false),
+            (Reach::Well, false),
+            (Reach::Troubled, false),
+            (Reach::Busy, false),
+            (Reach::Troubled, false),
+            (Reach::Well, true),
+            (Reach::Troubled, false),
+            (Reach::Well, false),
+            (Reach::Lost, false),
+            (Reach::Well, true),
+        ] {
+            assert_eq!(
+                answered_again(&mut unanswered, reach),
+                compare,
+                "at {reach:?}"
+            );
+        }
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

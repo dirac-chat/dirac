@@ -14,7 +14,10 @@ use matrix_sdk::{
     sleep::sleep,
 };
 
-use super::Active;
+use super::{
+    Active,
+    crypto::{BACKUP_DISABLED, KEY_BACKUP},
+};
 use crate::util::{BoxStream, boxed};
 
 /// How long the slow checks wait at most while the answer stays the same.
@@ -23,13 +26,19 @@ pub(super) const LONGEST_WAIT: std::time::Duration = std::time::Duration::from_s
 #[cfg(test)]
 pub(super) const LONGEST_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
 
-/// Waits until `first` has passed since `asked`: a wake asks at once, but
-/// never sooner after the last ask than the check's first wait, however
-/// many wakes come (a message to this device comes with every room key).
-pub(super) async fn not_before(asked: Option<Instant>, first: std::time::Duration) {
-    if let Some(asked) = asked {
-        sleep((asked + first).saturating_duration_since(Instant::now())).await;
+/// Waits until `at`, for good without one.
+pub(super) async fn until(at: Option<Instant>) {
+    match at {
+        Some(at) => sleep(at.saturating_duration_since(Instant::now())).await,
+        None => std::future::pending().await,
     }
+}
+
+/// When a check due at `next` is due once a wake came: at `soonest`, which
+/// is the check's first wait after it asked last, however many wakes come,
+/// but never later than it was due already.
+pub(super) fn brought_forward(next: Option<Instant>, soonest: Instant) -> Option<Instant> {
+    Some(next.map_or(soonest, |next| next.min(soonest)))
 }
 
 /// The next wait of a slow check: doubled while its answer stays the same,
@@ -52,32 +61,55 @@ pub(super) struct KeyWakes {
     _handlers: [EventHandlerDropGuard; 2],
 }
 
+fn event_type<T>(event: &Raw<T>) -> Option<String> {
+    event.get_field("type").ok().flatten()
+}
+
+/// Whether account data of this type may tell of the backup, recovery or
+/// the identity.
+fn about_keys(event_type: &str) -> bool {
+    event_type.starts_with("m.secret_storage.")
+        || event_type.starts_with("m.cross_signing.")
+        || event_type.starts_with("m.megolm_backup.")
+        || matches!(event_type, KEY_BACKUP | BACKUP_DISABLED)
+}
+
+/// Whether a message to this device of this type may: a secret, or a
+/// verification. Most others are room keys, which come with every message.
+fn tells_of_keys(event_type: &str) -> bool {
+    event_type.starts_with("m.secret.") || event_type.starts_with("m.key.verification.")
+}
+
 impl Active {
     /// The user opened what shows the account's security, or acted there.
     pub(super) fn looked_at_keys(&self) {
         self.key_looks.update(|looks| *looks += 1);
     }
 
-    /// Wakes for what may change the homeserver's answer: account data a
-    /// sync brought (the backup's and recovery's, also those another device
-    /// wrote), a message to this device, a change of the account's own
-    /// devices or identity, the user looking or acting (`looked_at_keys`),
-    /// and the syncs answered again after they were not.
+    /// Wakes for what may change the homeserver's answer: account data of
+    /// the backup, recovery or the identity, also what another device wrote,
+    /// a secret or a verification sent to this device, a change of the
+    /// account's own devices or identity, the user looking or acting
+    /// (`looked_at_keys`), and the syncs answered again after they were not.
     pub(super) async fn key_wakes(&self) -> KeyWakes {
         let heard = eyeball::SharedObservable::new(0u64);
         let account_data = {
             let heard = heard.clone();
             self.client
-                .add_event_handler(move |_: Raw<AnyGlobalAccountDataEvent>| {
-                    heard.update(|count| *count += 1);
+                .add_event_handler(move |event: Raw<AnyGlobalAccountDataEvent>| {
+                    if event_type(&event).is_some_and(|event_type| about_keys(&event_type)) {
+                        heard.update(|count| *count += 1);
+                    }
                     async {}
                 })
         };
         let to_device = {
             let heard = heard.clone();
             self.client
-                .add_event_handler(move |_: Raw<AnyToDeviceEvent>| {
-                    heard.update(|count| *count += 1);
+                .add_event_handler(move |event: Raw<AnyToDeviceEvent>| {
+                    if event_type(&event).is_some_and(|event_type| tells_of_keys(&event_type)) {
+                        heard.update(|count| *count += 1);
+                    }
                     async {}
                 })
         };
@@ -122,6 +154,33 @@ impl Active {
                 self.client.event_handler_drop_guard(account_data),
                 self.client.event_handler_drop_guard(to_device),
             ],
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_what_is_about_the_keys_wakes() {
+        for told in [
+            "m.megolm_backup.v1",
+            "m.secret_storage.default_key",
+            "m.secret_storage.key.abc",
+            "m.cross_signing.master",
+            "m.key_backup",
+            "m.org.matrix.custom.backup_disabled",
+        ] {
+            assert!(about_keys(told), "{told}");
+        }
+        for other in ["m.direct", "m.push_rules", "chat.dirac.read_position"] {
+            assert!(!about_keys(other), "{other}");
+        }
+        assert!(tells_of_keys("m.secret.send"));
+        assert!(tells_of_keys("m.key.verification.done"));
+        for other in ["m.room_key", "m.room.encrypted", "m.forwarded_room_key"] {
+            assert!(!tells_of_keys(other), "{other}");
         }
     }
 }

@@ -480,7 +480,7 @@ async fn send(
         let mut resends = crate::error::RESENDS.iter();
         loop {
             let again = request.try_clone();
-            match client.execute(request).await {
+            match crate::util::execute_logged(client, request).await {
                 Ok(response) => return Ok(response),
                 Err(e) if crate::error::dropped_reqwest(&e) => match (again, resends.next()) {
                     (Some(again), Some(pause)) => {

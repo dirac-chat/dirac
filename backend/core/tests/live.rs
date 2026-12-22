@@ -9141,15 +9141,18 @@ async fn a_stopped_queue_goes_on_without_sync() {
     };
     let sends_fail = Arc::new(AtomicBool::new(false));
     let syncs_fail = Arc::new(AtomicBool::new(false));
+    let sync_refused = Arc::new(AtomicBool::new(false));
     let proxy = {
         let (sends_fail, syncs_fail) = (sends_fail.clone(), syncs_fail.clone());
+        let sync_refused = sync_refused.clone();
         Proxy::start(&homeserver, move |seen| {
             let down = json!({ "errcode": "M_UNKNOWN", "error": "down for the test" });
-            let sync = seen.path.ends_with("/sync");
+            let sync = seen.path.ends_with("/sync") && syncs_fail.load(Ordering::SeqCst);
             let send = seen.method == "PUT" && seen.path.contains("/send/");
-            if (sync && syncs_fail.load(Ordering::SeqCst))
-                || (send && sends_fail.load(Ordering::SeqCst))
-            {
+            if sync {
+                sync_refused.store(true, Ordering::SeqCst);
+            }
+            if sync || (send && sends_fail.load(Ordering::SeqCst)) {
                 Verdict::Answer(503, down)
             } else {
                 Verdict::Forward
@@ -9215,8 +9218,8 @@ async fn a_stopped_queue_goes_on_without_sync() {
     // The homeserver stops answering sync and taking messages.
     syncs_fail.store(true, Ordering::SeqCst);
     sends_fail.store(true, Ordering::SeqCst);
-    ui.wait(session, "sync to lose the homeserver", |r| {
-        matches!(r.value["sync"].as_str(), Some("error" | "offline")).then_some(())
+    ui.until("a sync to be refused", |_| {
+        sync_refused.load(Ordering::SeqCst).then_some(())
     })
     .await;
     ui.request::<p::TimelineSend>(Some(&me), send("first"))
@@ -11503,10 +11506,7 @@ async fn the_homeserver_settles_a_membership_the_sync_contradicts() {
         let (answered, rule) = (answered.clone(), rule.clone());
         Proxy::start(&homeserver, move |seen| {
             if rule.down.load(SeqCst) {
-                return Verdict::Answer(
-                    502,
-                    json!({ "errcode": "M_UNKNOWN", "error": "down for the test" }),
-                );
+                return Verdict::Drop;
             }
             // The question about one room's membership: the read of Grace's
             // own member event, then, unless that read decides it, the
@@ -23254,10 +23254,7 @@ async fn a_reconnect_announces_nothing_of_what_came_while_down() {
         let down = down.clone();
         move |_| {
             if down.load(std::sync::atomic::Ordering::SeqCst) {
-                Verdict::Answer(
-                    502,
-                    json!({ "errcode": "M_UNKNOWN", "error": "unreachable" }),
-                )
+                Verdict::Drop
             } else {
                 Verdict::Forward
             }
@@ -23344,15 +23341,18 @@ async fn a_reconnect_announces_nothing_of_what_came_while_down() {
     down.store(true, std::sync::atomic::Ordering::SeqCst);
     let session = ui.subscribe::<p::SessionStream>(Some(&me), Empty {}).await;
     ui.wait(session, "the sync to lose the homeserver", |r| {
-        matches!(r.value["sync"].as_str(), Some("error" | "offline")).then_some(())
+        (r.value["sync"] == "offline").then_some(())
     })
     .await;
     for index in 0..AWAY {
         say(&mut there, format!("during the outage {index}")).await;
     }
     down.store(false, std::sync::atomic::Ordering::SeqCst);
+    // How many are counted depends on how many of them the sync brings.
+    let last = format!("during the outage {}", AWAY - 1);
     ui.wait(rooms, "what came meanwhile to be counted", |r| {
-        (unread_of(r, &room_id)?.0 > AWAY as u64).then_some(())
+        let latest = &r.keyed.get(&room_id)?["latest"]["body"]["content"]["body"];
+        (*latest == last.as_str() && unread_of(r, &room_id)?.0 > 1).then_some(())
     })
     .await;
     let after = say(&mut there, "after the outage".to_owned()).await;
@@ -27237,7 +27237,7 @@ async fn a_homeserver_refusing_sync_for_a_moment_is_not_a_lost_connection() {
         .values
         .iter()
         .filter_map(|value| value["sync"].as_str())
-        .filter(|sync| matches!(*sync, "offline" | "error"))
+        .filter(|sync| *sync == "offline")
         .collect();
     assert!(
         lost.is_empty(),
@@ -27251,15 +27251,15 @@ async fn a_homeserver_refusing_sync_for_a_moment_is_not_a_lost_connection() {
 }
 
 /// A homeserver whose front turns every sync away for minutes (overloaded,
-/// or down behind a proxy that answers for it): the sync goes on asking,
-/// and the session shows it offline once the refusals have lasted about ten
-/// seconds, without a break while they last (also when a round of the sync
-/// ends and the next one starts), until a sync is answered.
+/// or down behind a proxy that answers for it): it can be reached, so the
+/// session never shows the connection lost. It says that the homeserver does
+/// not answer normally once the refusals have lasted a minute, without a
+/// break while they last, until a sync is answered.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_homeserver_refusing_sync_for_long_shows_the_connection_lost_until_it_answers() {
+async fn a_homeserver_refusing_sync_for_a_minute_is_told_and_is_no_lost_connection() {
     use std::sync::{
         Mutex,
-        atomic::{AtomicBool, Ordering::SeqCst},
+        atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst},
     };
     use std::time::Duration;
     use tokio::time::Instant;
@@ -27270,9 +27270,14 @@ async fn a_homeserver_refusing_sync_for_long_shows_the_connection_lost_until_it_
     };
     let refusing = Arc::new(AtomicBool::new(false));
     let first_refused: Arc<Mutex<Option<Instant>>> = Arc::new(Mutex::new(None));
+    let compared = Arc::new(AtomicUsize::new(0));
     let proxy = Proxy::start(&homeserver, {
         let (refusing, first_refused) = (refusing.clone(), first_refused.clone());
+        let compared = compared.clone();
         move |request| {
+            if request.path.ends_with("/joined_rooms") {
+                compared.fetch_add(1, SeqCst);
+            }
             if refusing.load(SeqCst) && request.method == "POST" && request.path.ends_with("/sync")
             {
                 first_refused
@@ -27301,8 +27306,6 @@ async fn a_homeserver_refusing_sync_for_long_shows_the_connection_lost_until_it_
     .await;
 
     refusing.store(true, SeqCst);
-    let lost =
-        |value: &serde_json::Value| matches!(value["sync"].as_str(), Some("offline" | "error"));
     // The sync request under way when the refusals start is answered; the
     // refusals count from the first one.
     let t0 = tokio::time::timeout(PATIENCE, async {
@@ -27316,55 +27319,57 @@ async fn a_homeserver_refusing_sync_for_long_shows_the_connection_lost_until_it_
     .await
     .expect("the homeserver to refuse a sync");
     let from = ui.replica(session).values.len();
-    // Shown at about ten seconds, not before: at the first refusal ten
-    // seconds after the first one, the sync asking again every few seconds.
-    let shown_at = tokio::time::timeout(Duration::from_secs(20), async {
+    let told = |value: &serde_json::Value| value["refused"] == true;
+    let told_at = tokio::time::timeout(Duration::from_secs(80), async {
         loop {
-            if lost(&ui.replica(session).value) {
+            if told(&ui.replica(session).value) {
                 return Instant::now();
             }
             ui.pump(Duration::from_millis(100)).await;
         }
     })
     .await
-    .expect("the connection to be shown lost within twenty seconds of the refusals");
-    let after = shown_at - t0;
+    .expect("the refusals to be told within eighty seconds");
+    let after = told_at - t0;
     assert!(
-        after >= Duration::from_secs(10) && after <= Duration::from_secs(16),
-        "the connection was shown lost {after:?} after the refusals began"
+        after >= Duration::from_secs(59) && after <= Duration::from_secs(66),
+        "told {after:?} after the refusals began"
     );
-    assert!(
-        ui.replica(session).values[from..]
-            .iter()
-            .take_while(|value| !lost(value))
-            .all(|value| value["sync"] == "running"),
-        "the sync showed itself running until then"
-    );
-    assert_eq!(ui.replica(session).value["refused"], true);
-    // And for as long as the refusals last, past the end of a round of
-    // the sync (thirty seconds of patience) and the start of the next.
-    let shown_from = ui.replica(session).values.len() - 1;
-    let until = t0 + Duration::from_secs(50);
+    // And for as long as the refusals last.
+    let told_from = ui.replica(session).values.len() - 1;
+    let until = told_at + Duration::from_secs(40);
     while Instant::now() < until {
         ui.pump(Duration::from_millis(100)).await;
     }
-    refusing.store(false, SeqCst);
-    let during: Vec<_> = ui.replica(session).values[shown_from..]
-        .iter()
-        .map(|value| value["sync"].as_str().unwrap_or_default().to_owned())
-        .collect();
     assert!(
-        during
-            .iter()
-            .all(|sync| sync == "offline" || sync == "error"),
-        "the connection was shown lost throughout the refusals: {during:?}"
+        ui.replica(session).values[told_from..].iter().all(told),
+        "told throughout the refusals"
     );
 
-    // Once the homeserver takes the sync again, it runs.
-    ui.wait(session, "the sync to run again", |r| {
-        (r.value["sync"] == "running" && r.value["refused"] == false).then_some(())
+    // Taken back once the homeserver takes the sync again, which is asked
+    // every few seconds, every half a minute at the most.
+    let compared_before = compared.load(SeqCst);
+    refusing.store(false, SeqCst);
+    ui.until_within(Duration::from_secs(40), "the sync to be answered", |ui| {
+        (!told(&ui.replica(session).value)).then_some(())
     })
     .await;
+    assert!(
+        ui.replica(session).values[from..]
+            .iter()
+            .all(|value| value["sync"] == "running"),
+        "the connection was never shown lost"
+    );
+    // What the homeserver could not tell meanwhile is looked for once.
+    ui.until_within(Duration::from_secs(30), "the rooms to be compared", |_| {
+        (compared.load(SeqCst) > compared_before).then_some(())
+    })
+    .await;
+    let quiet = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < quiet {
+        ui.pump(Duration::from_millis(100)).await;
+    }
+    assert_eq!(compared.load(SeqCst), compared_before + 1);
 
     drop(ui);
     backend.shutdown().await;

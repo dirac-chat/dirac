@@ -13,12 +13,14 @@
 //   is opened right then: the image shows once the session is renewed,
 //   without a press of Retry, and no banner shows;
 // - the homeserver cannot be reached for 40 seconds, its connections cut, a
-//   while after a single refused request: the banner shows, stays shown without a gap until the homeserver is back, and
-//   is gone within 10 seconds of that;
+//   while after a single refused request: "Connection Lost!" shows, stays
+//   without a gap until the homeserver is back, and is gone within 10 seconds
+//   of that;
 // - every request answered 429 "Server is unavailable", or 503 as by a proxy
-//   whose homeserver is down, for 50 seconds: the banner shows 10 to 15
-//   seconds after the first refusal, stays shown without a gap, and is gone
-//   within 10 seconds of the homeserver answering again.
+//   whose homeserver is down, for 90 seconds: nothing shows for the first
+//   minute, then the line that the homeserver is not answering normally,
+//   which stays without a gap and goes once a request is answered.
+//   "Connection Lost!" never shows.
 //
 // It needs what the `app` suite needs, and two accounts. `CONNECTION_FLAP_ONLY`
 // names the steps to run (refused, renewal, outage, refusing).
@@ -44,6 +46,8 @@ const browser = await launchBackendBrowser(browserName);
 const PATIENCE = { timeout: 60_000 };
 /** How long the page is watched for a banner after a single fault. */
 const QUIET_MS = 12_000;
+/** What the app says of a homeserver that answers, but only refusals. */
+const BUSY = /^Your homeserver is not answering normally/;
 /** The sliding sync endpoint. */
 const SYNC = '/org\\.matrix\\.simplified_msc3575/sync$';
 
@@ -110,13 +114,15 @@ const run = async (page) => {
     const log = { closed: [], current: undefined };
     Reflect.set(window, 'bannerLog', log);
     const look = () => {
-      const match = /Connection Lost![^\n]*/.exec(document.body?.innerText ?? '');
+      const text = /(Connection Lost!|Your homeserver is not answering normally)[^\n]*/.exec(
+        document.body?.innerText ?? ''
+      )?.[0];
       const now = Date.now();
-      if (match && !log.current) log.current = { text: match[0], at: now };
-      if (!match && log.current) {
+      if (log.current && log.current.text !== text) {
         log.closed.push({ ...log.current, ms: now - log.current.at });
         log.current = undefined;
       }
+      if (text && !log.current) log.current = { text, at: now };
     };
     new MutationObserver(look).observe(document, {
       subtree: true,
@@ -232,12 +238,9 @@ const run = async (page) => {
     const back = Date.now();
     await page.getByText(/^Connection Lost!/).waitFor({ state: 'detached', timeout: 60_000 });
     const goneAfter = Date.now() - back;
-    // Only the banner still shown when the homeserver came back may be open.
-    assert.deepEqual(
-      during.filter((banner) => !banner.open).map((banner) => banner.ms),
-      [],
-      'the banner went away while the homeserver could not be reached'
-    );
+    assert.equal(during.length, 1, `one banner without a gap: ${JSON.stringify(during)}`);
+    assert.match(during[0].text, /^Connection Lost!/);
+    assert.ok(shownAfter < 20_000, `the banner showed ${shownAfter} ms after the cut`);
     assert.ok(
       goneAfter < 10_000,
       `the banner stayed ${goneAfter} ms after the homeserver was back`
@@ -270,29 +273,31 @@ const run = async (page) => {
         PATIENCE
       );
       const first = Date.now();
-      await page.getByText(/^Connection Lost!/).waitFor({ timeout: 30_000 });
+      await page.getByText(BUSY).waitFor({ timeout: 80_000 });
       const shownAfter = Date.now() - first;
-      await sleep(Math.max(0, 50_000 - (Date.now() - first)));
+      await sleep(Math.max(0, 90_000 - (Date.now() - first)));
       const during = await banners(page);
       proxy.faults = {};
       const back = Date.now();
-      await page.getByText(/^Connection Lost!/).waitFor({ state: 'detached', timeout: 60_000 });
+      await page.getByText(BUSY).waitFor({ state: 'detached', timeout: 60_000 });
       const goneAfter = Date.now() - back;
       assert.ok(
-        shownAfter >= 9_000 && shownAfter <= 18_000,
-        `the banner for ${kind.name} refusals showed ${shownAfter} ms after the first one`
+        shownAfter >= 58_000 && shownAfter <= 66_000,
+        `the line for ${kind.name} refusals showed ${shownAfter} ms after the first one`
       );
-      assert.deepEqual(
-        during.filter((banner) => !banner.open).map((banner) => banner.ms),
-        [],
-        `the banner went away while every request was refused (${kind.name})`
+      assert.equal(
+        during.length,
+        1,
+        `one line without a gap (${kind.name}): ${JSON.stringify(during)}`
       );
-      assert.ok(goneAfter < 10_000, `the banner stayed ${goneAfter} ms after the refusals ended`);
+      assert.match(during[0].text, BUSY);
+      // A refused sync is asked for again every half a minute at the most.
+      assert.ok(goneAfter < 33_000, `the line stayed ${goneAfter} ms after the refusals ended`);
       const text = `after the ${kind.name} refusals`;
       await friend.send(room, text);
       await page.getByText(text).waitFor(PATIENCE);
       console.log(
-        `refusing ${kind.name}: banner after ${shownAfter} ms, gone ${goneAfter} ms after the return`
+        `refusing ${kind.name}: line after ${shownAfter} ms, gone ${goneAfter} ms after the return`
       );
     }
   }

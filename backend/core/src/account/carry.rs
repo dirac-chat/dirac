@@ -153,7 +153,7 @@ impl Source for DynCryptoStore {
 }
 
 /// What `NewDevice::verified_under` says for the device of `client`.
-async fn verified_under_of(client: &Client) -> Result<Option<String>> {
+pub(super) async fn verified_under_of(client: &Client) -> Result<Option<String>> {
     let encryption = client.encryption();
     let Some(user_id) = client.user_id() else {
         return Ok(None);

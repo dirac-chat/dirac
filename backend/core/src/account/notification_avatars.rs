@@ -104,7 +104,7 @@ impl Active {
             key,
         ]);
         let token = self.client.access_token()?;
-        let ask = |token: &str| http.get(url.clone()).bearer_auth(token).send();
+        let ask = |token: &str| crate::util::send_logged(http.get(url.clone()).bearer_auth(token));
         let mut response = ask(&token).await.ok()?;
         if response.status() == reqwest::StatusCode::UNAUTHORIZED
             && super::auth::renew_token(&self.client, &token).await

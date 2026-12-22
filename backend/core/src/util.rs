@@ -156,6 +156,34 @@ pub async fn room_event_cache(
     room.client().event_cache()?.room(room.room_id()).await.ok()
 }
 
+/// Sends a request that does not go through the SDK, see [`execute_logged`].
+pub(crate) async fn send_logged(
+    request: matrix_sdk::reqwest::RequestBuilder,
+) -> matrix_sdk::reqwest::Result<matrix_sdk::reqwest::Response> {
+    let (client, request) = request.build_split();
+    execute_logged(&client, request?).await
+}
+
+/// Sends a request to the homeserver that does not go through the SDK, with
+/// a line in the log as the SDK writes one for each of its own.
+pub(crate) async fn execute_logged(
+    client: &matrix_sdk::reqwest::Client,
+    request: matrix_sdk::reqwest::Request,
+) -> matrix_sdk::reqwest::Result<matrix_sdk::reqwest::Response> {
+    let method = request.method().clone();
+    let path = request.url().path().to_owned();
+    let sent = matrix_sdk::ruma::time::Instant::now();
+    let answer = client.execute(request).await;
+    tracing::debug!(
+        %method,
+        path,
+        status = answer.as_ref().ok().map(|answer| answer.status().as_u16()),
+        request_duration = ?sent.elapsed(),
+        "request outside the SDK"
+    );
+    answer
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

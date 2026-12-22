@@ -409,8 +409,7 @@ impl Active {
         // The homeserver's rate limit gate, shared with every request of the
         // SDK's.
         let sent = http.admitted(&verb, &homeserver).await;
-        let response = request
-            .send()
+        let response = crate::util::send_logged(request)
             .await
             .map_err(|e| crate::error::from_reqwest(&e))?;
         let status = response.status();
