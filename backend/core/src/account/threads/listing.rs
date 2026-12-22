@@ -122,8 +122,10 @@ impl Listing {
     }
 
     /// A sync skipped part of the room, and what happened in its threads: the
-    /// list is read again from its start. What is listed stays.
+    /// list is read again from its start. What is listed stays; what was read
+    /// ahead goes, being from before, and is asked for again when wanted.
     pub(super) fn start_again(&mut self) -> Option<PageOf> {
+        self.later.clear();
         if self.asking {
             self.restart = true;
             return None;
@@ -134,6 +136,12 @@ impl Listing {
         self.again = self.started;
         self.restart = false;
         Some(self.start())
+    }
+
+    /// Whether the page being asked for is from before the list is read again,
+    /// and may not tell what a sync skipped.
+    pub(super) fn outdated(&self) -> bool {
+        self.restart
     }
 
     /// Whether the first page was answered.
@@ -486,6 +494,28 @@ mod tests {
         let first = scene.listing.start_again();
         scene.run(first);
         assert_eq!(scene.asked.len(), 1);
+    }
+
+    #[test]
+    fn what_was_read_ahead_of_a_gap_is_asked_for_again() {
+        let mut threads: Vec<(u64, u64)> = (1..=300).map(|n| (n * 10, n * 10 + 1)).collect();
+        threads.push((5, 2205));
+        let mut scene = Scene::new(newest_first(threads.clone(), |t| t.1));
+        assert_eq!((scene.asked.len(), scene.listed.len()), (2, 30));
+        scene.asked.clear();
+
+        // A sync skips part of the room. It brings the reply that puts an old
+        // thread first: now the first page shows the order, and no news.
+        threads.retain(|t| t.0 != 2800);
+        threads.push((2800, 5000));
+        scene.list(vec![thread(2800, 5000)]);
+        scene.threads = newest_first(threads, |t| t.1);
+        let first = scene.listing.start_again();
+        scene.run(first);
+        assert_eq!(scene.asked.len(), 1, "{:?}", scene.asked);
+        assert!(!scene.more());
+        assert_eq!(scene.asked.len(), 2, "not from what was read before");
+        assert_eq!(scene.listed.len(), 60);
     }
 
     #[test]
