@@ -4,10 +4,10 @@
 //! before its receipt comes back with a sync, and whatever the homeserver
 //! counted so far. The counts take it as a receipt at its event from the
 //! moment the user makes it (`Book::read_here`): the messages counted up to
-//! there are read, and nothing estimated of what is before them stays. An
-//! answer of the homeserver counts for the room again only when it was asked
-//! for after the homeserver had taken the read. A read the homeserver
-//! refuses, or that is given up, is taken back with everything it cleared.
+//! there are read, and nothing estimated of what is before them stays. The
+//! homeserver's count stands for the room again once it moved after the
+//! homeserver had taken the read. A read the homeserver refuses, or that is
+//! given up, is taken back with everything it cleared.
 
 use std::{
     collections::{HashMap, HashSet, VecDeque},
@@ -68,9 +68,8 @@ pub(super) struct OwnRead {
     /// Everything older in its scope is read: nothing that is estimated of
     /// what is not held is left.
     pub to_start: bool,
-    /// Once the homeserver took it: the first request for a sample made
-    /// after that (`Samples::next_request`).
-    taken: Option<u64>,
+    /// The homeserver took it.
+    taken: bool,
 }
 
 /// A room's reads made here.
@@ -84,23 +83,7 @@ pub(super) struct RoomReads {
 impl RoomReads {
     /// Whether one is on its way to the homeserver.
     pub fn sending(&self) -> bool {
-        self.reads.iter().any(|read| read.taken.is_none())
-    }
-
-    /// The first request for a sample that was made after the homeserver
-    /// had taken them all, as far as they are taken.
-    pub fn sampled_from(&self) -> u64 {
-        let taken = self.reads.iter().filter_map(|read| read.taken);
-        taken.max().unwrap_or_default()
-    }
-
-    /// The same for the reads that read anything in a thread.
-    pub fn threads_sampled_from(&self) -> u64 {
-        let reads = self.reads.iter().filter(|read| read.scope != Scope::Main);
-        reads
-            .filter_map(|read| read.taken)
-            .max()
-            .unwrap_or_default()
+        self.reads.iter().any(|read| !read.taken)
     }
 
     /// Whether this receipt is one of them coming back.
@@ -171,7 +154,6 @@ impl ReadHere {
 
 impl Drop for ReadHere {
     fn drop(&mut self) {
-        let next = self.book.samples.next_request();
         {
             let mut rooms = self.book.own.rooms.lock().unwrap();
             let Some(room) = rooms.get_mut(&self.room_id) else {
@@ -179,16 +161,10 @@ impl Drop for ReadHere {
             };
             if self.taken {
                 if let Some(read) = room.reads.iter_mut().find(|read| read.id == self.id) {
-                    read.taken = Some(next);
+                    read.taken = true;
                 }
-                while room
-                    .reads
-                    .iter()
-                    .filter(|read| read.taken.is_some())
-                    .count()
-                    > KEPT
-                {
-                    let oldest = room.reads.iter().position(|read| read.taken.is_some());
+                while room.reads.iter().filter(|read| read.taken).count() > KEPT {
+                    let oldest = room.reads.iter().position(|read| read.taken);
                     room.reads.remove(oldest.expect("one is taken"));
                 }
             } else {
@@ -305,7 +281,7 @@ impl Book {
                 event: event.to_owned(),
                 read,
                 to_start,
-                taken: None,
+                taken: false,
             });
             id
         };
@@ -349,6 +325,8 @@ pub(super) struct OwnMarks {
     last: std::sync::atomic::AtomicU64,
     /// In the order they were made: the last one shows.
     rooms: Mutex<HashMap<OwnedRoomId, Vec<OwnMark>>>,
+    /// The last time each room was marked unread here.
+    unread: Mutex<HashMap<OwnedRoomId, u64>>,
 }
 
 impl OwnMarks {
@@ -368,6 +346,7 @@ impl OwnMarks {
 
     pub fn forget(&self, room_id: &RoomId) {
         self.rooms.lock().unwrap().remove(room_id);
+        self.unread.lock().unwrap().remove(room_id);
     }
 
     /// A sync brought the room's mark; whether that changes what shows.
@@ -409,6 +388,22 @@ impl OwnMarks {
             rooms.remove(room_id);
         }
         changed
+    }
+}
+
+/// The unread mark a room had when the user read it. Clearing it can wait
+/// for the homeserver for long, and one set here meanwhile is not cleared.
+pub(crate) struct MarkToClear {
+    book: Arc<Book>,
+    room_id: OwnedRoomId,
+    asked: u64,
+}
+
+impl MarkToClear {
+    /// Whether the user has not marked the room unread again since.
+    pub fn stands(&self) -> bool {
+        let marked = self.book.marks.unread.lock().unwrap();
+        marked.get(&self.room_id).is_none_or(|id| *id <= self.asked)
     }
 }
 
@@ -474,6 +469,15 @@ impl Book {
             || marks.is_some_and(|marks| marks.iter().any(|mark| mark.unread || mark.undid))
     }
 
+    /// The mark a read made now is to clear; None where the room has none.
+    pub(crate) fn mark_to_clear(self: &Arc<Self>, room: &Room) -> Option<MarkToClear> {
+        self.may_be_marked(room).then(|| MarkToClear {
+            book: self.clone(),
+            room_id: room.room_id().to_owned(),
+            asked: self.marks.last.load(std::sync::atomic::Ordering::SeqCst),
+        })
+    }
+
     /// Sets or clears the room's unread mark here now, as the user does.
     /// `None` when it shows so already.
     pub(crate) fn mark_here(self: &Arc<Self>, room: &Room, unread: bool) -> Option<MarkHere> {
@@ -497,6 +501,10 @@ impl Book {
                 came: false,
                 undid: false,
             });
+            if unread {
+                let mut marked = self.marks.unread.lock().unwrap();
+                marked.insert(room_id.to_owned(), id);
+            }
             id
         };
         self.show_mark(room_id);

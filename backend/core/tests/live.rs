@@ -9279,9 +9279,7 @@ async fn a_stopped_queue_goes_on_without_sync() {
 /// before its encryption sync read anything. A classic sync without `since`
 /// hands the device's waiting room keys to whoever asked, and Continuwuity
 /// deletes them once it answered, so that the message stayed unreadable for
-/// good. So no classic sync reaches Continuwuity at all, and the others get
-/// only the unread counts' samples (`classic_sync`); the membership question
-/// is none on any of them.
+/// good. So no classic sync goes to any homeserver.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_room_key_sent_while_away_is_read_on_return() {
     use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
@@ -9342,10 +9340,6 @@ async fn a_room_key_sent_while_away_is_read_on_return() {
     let backend = start(&dir).await;
     let mut ui = Ui::connect(&backend);
     let bob = login(&mut ui, &proxy.url, &accounts[15]).await;
-    let continuwuity =
-        matrix_sdk::reqwest::get(format!("{homeserver}/_continuwuity/server_version"))
-            .await
-            .is_ok_and(|a| a.status().is_success());
     let whoami = ui
         .request::<p::RawRequest>(
             Some(&bob),
@@ -9540,11 +9534,6 @@ async fn a_room_key_sent_while_away_is_read_on_return() {
                 .unwrap_or_default();
             path.starts_with("/_matrix/client/") && path.trim_end_matches('/').ends_with("/sync")
         })
-        // The unread counts' samples (`ledger::samples`) go only to a
-        // homeserver that keeps the device's to-device messages for its own
-        // sync (Synapse, Tuwunel; `classic_sync`); never to Continuwuity,
-        // where none at all may go.
-        .filter(|line| continuwuity || !line.contains("chat.dirac.sample."))
         .collect();
     assert_eq!(classics, Vec::<String>::new(), "classic sync requests");
 
@@ -12531,20 +12520,8 @@ async fn the_homeserver_settles_a_membership_the_sync_contradicts() {
         "no held answer carried the account's own membership"
     );
     // Every question went without a classic sync, which on Continuwuity
-    // takes what is queued for the device. (On Synapse and Tuwunel the
-    // unread counts sample rooms with one, which they answer without taking
-    // anything; see `ledger/samples.rs`.)
-    let about_rooms: usize = [
-        &porch, &hall, &gate, &stoop, &shed, &loft, &yard, &attic, &porch2, &cellar,
-    ]
-    .iter()
-    .map(|room_id| proxy.count_all(&["GET /_matrix/client/v3/sync?", localpart(room_id)]))
-    .sum();
-    if continuwuity {
-        assert_eq!(about_rooms, 0, "classic syncs about the test's rooms");
-    }
-    eprintln!("classic syncs about the test's rooms: {about_rooms}");
-    eprintln!("classic syncs about no room: {}", classic_syncs());
+    // takes what is queued for the device.
+    assert_eq!(classic_syncs(), 0, "classic syncs");
 
     for room_id in [&hall, &yard, &gate, &shed, &porch2, &cellar] {
         let leaving = ui.start::<p::RoomLeave>(
@@ -22085,11 +22062,42 @@ async fn unread_counts_follow_the_rules() {
     .await;
     let back = std::time::Instant::now();
     let rooms = ui.subscribe::<p::Rooms>(Some(&me), Empty {}).await;
+    if !counts_unread(&homeserver).await {
+        // Nothing but the messages held counts there: the chats are unread at
+        // once, and their counts climb as the user pages them back.
+        for room_id in [&plain, &secret] {
+            ui.wait(rooms, "the chat unread", |r| {
+                (unread_of(r, room_id)?.0 > 0).then_some(())
+            })
+            .await;
+            ui.subscribe::<p::Timeline>(Some(&me), live_timeline(room_id))
+                .await;
+            let mut count = 0;
+            for _ in 0..5 {
+                let now = unread_of(ui.replica(rooms), room_id).unwrap().0;
+                assert!(now >= count, "the count went back from {count} to {now}");
+                count = now;
+                if count >= AWAY {
+                    break;
+                }
+                ui.request::<p::TimelinePaginate>(
+                    Some(&me),
+                    PaginateParams {
+                        room_id: room_id.clone(),
+                        focus: Focus::Live,
+                        show_hidden: false,
+                        dir: Direction::Back,
+                        count: 50,
+                    },
+                )
+                .await;
+                pump_for(&mut ui, std::time::Duration::from_millis(300)).await;
+            }
+        }
+    }
     // The direct chats count every message written while away, and while
     // the history comes in their counts only climb: what the badge shows
-    // never goes back down. Synapse gives no counts with the sync, so there
-    // the count climbs page by page; Tuwunel and Continuwuity give theirs
-    // at once.
+    // never goes back down.
     let full = Some((AWAY, AWAY, AWAY, false));
     let mut seen: [Vec<(u64, u64, u64)>; 2] = [Vec::new(), Vec::new()];
     let mut last_seen = None;
@@ -27947,6 +27955,15 @@ async fn is_tuwunel(homeserver: &str) -> bool {
     }
 }
 
+/// Whether the homeserver's sliding sync counts what is unread. Synapse's
+/// says 0 for every room: there only the messages the device holds count.
+async fn counts_unread(homeserver: &str) -> bool {
+    is_tuwunel(homeserver).await
+        || matrix_sdk::reqwest::get(format!("{homeserver}/_continuwuity/server_version"))
+            .await
+            .is_ok_and(|answer| answer.status().is_success())
+}
+
 /// A proxy's answer for a homeserver that is not Tuwunel.
 /// Whether a request asks a homeserver to name itself, as Dirac asks
 /// Tuwunel and Continuwuity, which take the account's presence each in a
@@ -33279,31 +33296,35 @@ async fn rooms_marked_read_together_stop_at_what_was_there() {
 
 /// A read marker another device put on a message this device does not hold
 /// yet, and cannot place against the message seen here (the homeserver not
-/// reachable for it), is not written over: the read is refused, to be tried
-/// again, and the marker stays where the other device put it.
+/// reachable for it), is not written over, and stays where the other device
+/// put it: the read is refused where the homeserver will not say, and waits,
+/// with the room shown read, where it cannot be asked for a while.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_read_never_writes_over_a_marker_it_cannot_place() {
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicU16, Ordering};
 
     let Some((homeserver, accounts)) = live() else {
         eprintln!("skipped: no test homeserver configured");
         return;
     };
     assert!(accounts.len() >= 8, "this test needs eight accounts");
-    // This device's syncs leave out the message read elsewhere; once `cut`,
-    // the homeserver does not answer it about single events or their
-    // context.
-    let cut = Arc::new(AtomicBool::new(false));
+    // This device's syncs leave out the message read elsewhere; with a status
+    // in `cut`, the homeserver answers questions about single events or
+    // their context with that.
+    let cut = Arc::new(AtomicU16::new(0));
     let proxy = {
         let cut = cut.clone();
         Proxy::start(&homeserver, move |request| {
-            if cut.load(Ordering::SeqCst)
-                && (request.path.contains("/context/") || request.path.contains("/event/"))
+            let cut = cut.load(Ordering::SeqCst);
+            if cut != 0 && (request.path.contains("/context/") || request.path.contains("/event/"))
             {
-                // Refused outright, so that nothing waits on retries.
+                let errcode = match cut {
+                    429 => "M_LIMIT_EXCEEDED",
+                    _ => "M_FORBIDDEN",
+                };
                 return Verdict::Answer(
-                    403,
-                    json!({ "errcode": "M_FORBIDDEN", "error": "test refusal" }),
+                    cut,
+                    json!({ "errcode": errcode, "error": "test refusal" }),
                 );
             }
             if request.path.ends_with("/sync") {
@@ -33423,37 +33444,74 @@ async fn a_read_never_writes_over_a_marker_it_cannot_place() {
 
     // The homeserver cannot be asked about the newer message: the read of
     // the message seen is refused, and the marker stays.
-    cut.store(true, Ordering::SeqCst);
+    cut.store(403, Ordering::SeqCst);
+    let read = MarkReadParams {
+        room_id: room_id.clone(),
+        focus: Focus::Live,
+        show_hidden: false,
+        private: false,
+        up_to: Some(seen.clone()),
+    };
     let refused = ui
-        .try_request::<p::TimelineMarkRead>(
-            Some(&me),
-            MarkReadParams {
-                room_id: room_id.clone(),
-                focus: Focus::Live,
-                show_hidden: false,
-                private: false,
-                up_to: Some(seen.clone()),
-            },
-        )
+        .try_request::<p::TimelineMarkRead>(Some(&me), read.clone())
         .await;
-    let marker: Value = other
-        .request::<p::RawRequest>(
-            Some(&other_me),
-            RawRequestParams {
-                method: "GET".to_owned(),
-                path: format!(
-                    "/_matrix/client/v3/user/{other_me}/rooms/{room_id}/account_data/m.fully_read"
-                ),
-                query: None,
-                body: None,
-            },
-        )
-        .await;
-    assert_eq!(marker["event_id"], newer.as_str(), "the marker went back");
+    let marker = async |other: &mut Ui| -> Value {
+        other
+            .request::<p::RawRequest>(
+                Some(&other_me),
+                RawRequestParams {
+                    method: "GET".to_owned(),
+                    path: format!(
+                        "/_matrix/client/v3/user/{other_me}/rooms/{room_id}/account_data/m.fully_read"
+                    ),
+                    query: None,
+                    body: None,
+                },
+            )
+            .await
+    };
+    assert_eq!(
+        marker(&mut other).await["event_id"],
+        newer.as_str(),
+        "the marker went back"
+    );
     assert!(
         refused.is_err(),
         "a read over an unplaced marker went through"
     );
+    ui.wait(rooms, "the message unread again", |r| {
+        (unread_of(r, &room_id)?.0 == 1).then_some(())
+    })
+    .await;
+
+    // A homeserver that refuses requests for a while: the room is read here
+    // at once, stays so, and the read ends once the homeserver answers.
+    cut.store(429, Ordering::SeqCst);
+    let reading = ui.start::<p::TimelineMarkRead>(Some(&me), read);
+    ui.wait(rooms, "the room read", |r| {
+        (unread_of(r, &room_id)?.0 == 0).then_some(())
+    })
+    .await;
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while std::time::Instant::now() < end {
+        ui.pump(std::time::Duration::from_millis(100)).await;
+        assert_eq!(
+            unread_of(ui.replica(rooms), &room_id).map(|u| u.0),
+            Some(0),
+            "the room turned unread again while the homeserver refused"
+        );
+        assert!(!ui.answered(reading), "the read was given up");
+    }
+    cut.store(0, Ordering::SeqCst);
+    ui.answer::<p::TimelineMarkRead>(reading)
+        .await
+        .expect("the read went through");
+    assert_eq!(
+        marker(&mut other).await["event_id"],
+        newer.as_str(),
+        "the marker went back"
+    );
+    assert_eq!(unread_of(ui.replica(rooms), &room_id).map(|u| u.0), Some(0));
 }
 
 /// Another device's read marker on a message this device does not hold, far

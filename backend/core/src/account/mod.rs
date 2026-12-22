@@ -15,7 +15,6 @@ mod call_scope;
 mod carry;
 #[cfg(not(target_family = "wasm"))]
 mod catch_up;
-mod classic_sync;
 mod crypto;
 mod deactivate;
 mod devices;

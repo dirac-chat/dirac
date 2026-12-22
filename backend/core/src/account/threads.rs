@@ -912,9 +912,8 @@ fn shown(
 }
 
 /// What is unread in each thread of a room: the unread messages of the
-/// room's own count that are replies in it, and what the homeserver counted
-/// in it beyond them (a sync skipped replies that are not loaded yet), grouped
-/// by thread, each group after the room's rules. So a thread never shows a message the room does
+/// room's own count that are replies in it, grouped by thread, each group
+/// after the room's rules. So a thread never shows a message the room does
 /// not count, and the threads together never show more than the room.
 async fn thread_unread(active: &Active, room: &Room) -> BTreeMap<OwnedEventId, ThreadUnread> {
     let rules = active.rules();
@@ -929,12 +928,6 @@ async fn thread_unread(active: &Active, room: &Room) -> BTreeMap<OwnedEventId, T
                 .saturating_add(entry.counts.notifications);
             counts.mentions = counts.mentions.saturating_add(entry.counts.mentions);
         }
-    }
-    for (root, beyond) in counting.unknown_by_thread.iter() {
-        let counts = by_thread.entry(root.clone()).or_default();
-        counts.messages = counts.messages.saturating_add(beyond.total);
-        counts.notifications = counts.notifications.saturating_add(beyond.total);
-        counts.mentions = counts.mentions.saturating_add(beyond.highlight);
     }
     by_thread
         .into_iter()

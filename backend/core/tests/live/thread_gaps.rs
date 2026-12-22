@@ -174,21 +174,6 @@ async fn join(ui: &mut Ui, reader: &str, rooms: u32, room_id: &str) {
     .await;
 }
 
-/// Whether the homeserver counts what is unread in each thread apart. On one
-/// that does not, a thread counts the replies the room has loaded.
-async fn counts_threads(homeserver: &str) -> bool {
-    let versions: Value = serde_json::from_str(
-        &matrix_sdk::reqwest::get(format!("{homeserver}/_matrix/client/versions"))
-            .await
-            .expect("the homeserver's versions")
-            .text()
-            .await
-            .expect("the homeserver's versions"),
-    )
-    .expect("the homeserver's versions");
-    versions["unstable_features"]["org.matrix.msc3771"] == true
-}
-
 /// Loads the room's own timeline until a thread's root shows: what a sync
 /// skipped, as the client does where the gap comes into view, and then what is
 /// before everything loaded.
@@ -238,6 +223,38 @@ async fn page_to_root(ui: &mut Ui, reader: &str, room_id: &str, open: &Open) {
         ui.pump_for(Duration::from_millis(200)).await;
     }
     panic!("the thread's root does not show in the room");
+}
+
+/// Loads what the syncs skipped of the room, as the client does where the gaps
+/// come into view: every reply of the thread is unread then, by its list.
+async fn all_unread(ui: &mut Ui, reader: &str, room_id: &str, open: &Open, replies: usize) {
+    for _ in 0..20 {
+        let gap = ui
+            .replica(open.timeline)
+            .list
+            .iter()
+            .find(|item| item["gapBefore"] == true)
+            .and_then(|item| item["eventId"].as_str().map(str::to_owned));
+        let Some(event_id) = gap else { break };
+        ui.request::<p::TimelineFillGap>(
+            Some(reader),
+            FillGapParams {
+                room_id: room_id.to_owned(),
+                focus: Focus::Live,
+                show_hidden: false,
+                event_id,
+                after: false,
+                count: 50,
+            },
+        )
+        .await;
+        ui.pump_for(Duration::from_millis(200)).await;
+    }
+    let replies = u64::try_from(replies).unwrap();
+    ui.wait(open.threads, "every reply unread", |r| {
+        (listed(r, &open.root)?.1 == replies).then_some(())
+    })
+    .await;
 }
 
 /// Loads an open thread back to its root.
@@ -293,11 +310,10 @@ struct Open {
     panel: Option<u32>,
     timeline: u32,
     threads: u32,
-    /// What is unread in the thread is known in full (`counts_threads`).
-    counted: bool,
 }
 
 /// Follows the streams until everything the thread has shows everywhere, and
+/// some of its replies as unread (`all_unread`: those the room has loaded), and
 /// gives what was seen on the way, with the times: for the report, and for a
 /// failure's message.
 async fn settle(ui: &mut Ui, open: &Open, expected: &[String], within: Duration) -> Vec<String> {
@@ -330,9 +346,9 @@ async fn settle(ui: &mut Ui, open: &Open, expected: &[String], within: Duration)
         if panel.as_ref().is_none_or(|panel| panel == expected)
             && marks == 0
             && chip.as_ref() == Some(&(replies, newest.clone()))
-            && listed.as_ref().is_some_and(|(latest, unread)| {
-                latest == newest && (!open.counted || *unread == replies)
-            })
+            && listed
+                .as_ref()
+                .is_some_and(|(latest, unread)| latest == newest && (1..=replies).contains(unread))
         {
             return log;
         }
@@ -413,9 +429,9 @@ impl Scene {
             panel: Some(panel),
             timeline,
             threads,
-            counted: counts_threads(homeserver).await,
         };
         settle(&mut ui, &open, &said, Duration::from_secs(30)).await;
+        all_unread(&mut ui, &reader, &room_id, &open, said.len() - 1).await;
         Self {
             backend,
             ui,
@@ -491,6 +507,14 @@ async fn an_open_thread_gets_the_replies_a_sync_skipped() {
         cleared,
         "the thread was cleared"
     );
+    all_unread(
+        &mut scene.ui,
+        &scene.reader,
+        &scene.room_id,
+        &scene.open,
+        scene.said.len() - 1,
+    )
+    .await;
     scene.end(&dir).await;
 }
 
@@ -528,6 +552,14 @@ async fn an_open_thread_gets_the_replies_skipped_before_its_newest() {
         cleared,
         "the thread was cleared"
     );
+    all_unread(
+        &mut scene.ui,
+        &scene.reader,
+        &scene.room_id,
+        &scene.open,
+        scene.said.len() - 1,
+    )
+    .await;
     scene.end(&dir).await;
 }
 
@@ -637,6 +669,14 @@ async fn a_thread_opened_after_a_gap_has_every_reply() {
         )
         .await;
         eprintln!("opened after, restart {restart}:\n{}", log.join("\n"));
+        all_unread(
+            &mut scene.ui,
+            &scene.reader,
+            &scene.room_id,
+            &scene.open,
+            scene.said.len() - 1,
+        )
+        .await;
     }
     scene.end(&dir).await;
 }
@@ -740,6 +780,14 @@ async fn an_open_thread_says_so_while_skipped_replies_cannot_be_loaded() {
         cleared,
         "the thread was cleared"
     );
+    all_unread(
+        &mut scene.ui,
+        &scene.reader,
+        &scene.room_id,
+        &scene.open,
+        scene.said.len() - 1,
+    )
+    .await;
     scene.end(&dir).await;
 }
 
@@ -849,6 +897,14 @@ async fn a_thread_that_started_while_away_shows_whole() {
         page_to_start(&mut scene.ui, &scene.reader, &scene.room_id, &open.root).await;
         let log = settle(&mut scene.ui, &open, &expected, Duration::from_secs(40)).await;
         eprintln!("{}:\n{}", expected[0], log.join("\n"));
+        all_unread(
+            &mut scene.ui,
+            &scene.reader,
+            &scene.room_id,
+            &open,
+            expected.len() - 1,
+        )
+        .await;
     }
     drop(scene.ui);
     scene.backend.shutdown().await;
@@ -976,7 +1032,6 @@ async fn an_open_encrypted_thread_gets_the_replies_a_sync_skipped() {
         panel: Some(panel),
         timeline,
         threads,
-        counted: counts_threads(&homeserver).await,
     };
     settle(&mut ui, &open, &said, Duration::from_secs(40)).await;
     let before = shown(&ui.replica(panel).list);
@@ -1002,6 +1057,7 @@ async fn an_open_encrypted_thread_gets_the_replies_a_sync_skipped() {
         "the rows shown before stay"
     );
     assert_eq!(ui.replica(panel).cleared, cleared, "the thread was cleared");
+    all_unread(&mut ui, &reader, &room_id, &open, said.len() - 1).await;
 
     drop(ui);
     drop(there);
