@@ -12000,10 +12000,13 @@ async fn the_homeserver_settles_a_membership_the_sync_contradicts() {
         );
         ui.pump(std::time::Duration::from_millis(100)).await;
     }
-    assert_eq!(
-        ui.replica(grace_rooms).keyed[&stoop]["membership"],
-        "invited"
-    );
+    // The list is told a moment after the answer is taken in.
+    ui.wait(
+        grace_rooms,
+        "the stoop's invitation again",
+        shown_as(&stoop, "invited"),
+    )
+    .await;
     asks.arm();
     leaves.release();
     ui.answer::<p::RoomLeave>(declining)

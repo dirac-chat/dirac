@@ -1138,6 +1138,16 @@ impl Active {
     async fn ensure_own_membership(&self, room: &Room) {
         self.load_member(room, &self.user_id).await;
     }
+
+    /// [`Self::ensure_own_membership`], unless the room is in doubt or being
+    /// asked about: that question reads the same event, and keeps it.
+    async fn complete_own_membership(&self, room: &Room) {
+        let in_question =
+            room.membership_doubt().is_some() || self.checks().running.contains(room.room_id());
+        if !in_question {
+            self.ensure_own_membership(room).await;
+        }
+    }
 }
 
 /// Whether the room's stored members have `user` as joined.
@@ -1172,14 +1182,14 @@ pub(super) async fn own_membership_task(active: Arc<Active>) {
                 continue;
             }
             active.after_foreground().await;
-            active.ensure_own_membership(&room).await;
+            active.complete_own_membership(&room).await;
         }
         loop {
             match updates.recv().await {
                 Ok(updates) => {
                     for room_id in updates.joined.keys() {
                         if let Some(room) = active.client.get_room(room_id) {
-                            active.ensure_own_membership(&room).await;
+                            active.complete_own_membership(&room).await;
                         }
                     }
                 }
@@ -3229,6 +3239,42 @@ mod tests {
         until("four questions", || f.asked().len() >= 4).await;
         sleep(Duration::from_millis(500)).await;
         assert_eq!(f.asked(), ["ask hall"; 4]);
+        f.end().await;
+    }
+
+    /// The question about a room in doubt reads the account's own member
+    /// event, which is then not read a second time for the room to know it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_room_in_doubt_has_the_accounts_own_event_read_once() {
+        let gate = Arc::new(Gate::default());
+        let held = gate.clone();
+        let f = account_in(
+            &[HALL],
+            move |_| {
+                held.hold();
+                joined(HALL, "$j")
+            },
+            |_| listing(&[HALL]),
+        )
+        .await;
+        f.sync(HALL, invitation()).await;
+        let room = f.room(HALL);
+        assert!(!f.active.own_membership_known(&room).await);
+        // As a sync's word of the room has it done, while the question is on
+        // its way.
+        gate.reached().await;
+        let (active, asked_about) = (f.active.clone(), room.clone());
+        let completing =
+            tokio::spawn(async move { active.complete_own_membership(&asked_about).await });
+        sleep(Duration::from_millis(300)).await;
+        gate.open();
+        completing.await.unwrap();
+        until("the doubt to be settled", || {
+            room.membership_doubt().is_none()
+        })
+        .await;
+        assert!(f.active.own_membership_known(&room).await);
+        assert_eq!(f.asked(), ["ask hall"]);
         f.end().await;
     }
 
