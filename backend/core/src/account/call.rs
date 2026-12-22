@@ -323,15 +323,98 @@ fn runs_in(calls: &Mutex<Option<Running>>, id: &str, room: &matrix_sdk::Room) ->
     this_call && room.state() == matrix_sdk::RoomState::Joined
 }
 
+/// What a running call hears of its room.
+#[derive(Debug, PartialEq)]
+enum News {
+    /// Its member list came: who is in it may have changed in any way.
+    Listed,
+    /// Someone came or left, or was told of.
+    Member,
+    /// Anything else of it changed.
+    Room,
+}
+
+/// Watches the room of a running call. Where a sync skipped part of the room,
+/// nothing says who left meanwhile, and the call's keys would go on for them:
+/// the member list is fetched again, as soon as an open list would.
+struct Watch {
+    active: Arc<Active>,
+    room: matrix_sdk::Room,
+    members: tokio::sync::broadcast::Receiver<matrix_sdk_base::RoomMembersUpdate>,
+    told: tokio::sync::broadcast::Receiver<super::members_told::Changed>,
+    info: eyeball::Subscriber<matrix_sdk::RoomInfo>,
+    /// The fetch of the member list under way.
+    fetch: Option<JoinHandle<()>>,
+}
+
+impl Watch {
+    fn new(active: &Arc<Active>, room: &matrix_sdk::Room) -> Self {
+        Self {
+            members: room.room_member_updates_sender.subscribe(),
+            told: active.members_told.subscribe(),
+            info: room.subscribe_info(),
+            active: active.clone(),
+            room: room.clone(),
+            fetch: None,
+        }
+    }
+
+    /// Fetches the room's member list, which [`next`](Self::next) tells of.
+    fn fetch(&self, why: MembersFor) -> JoinHandle<()> {
+        let (active, room) = (self.active.clone(), self.room.clone());
+        spawn(async move {
+            active.fetch_members(&room, why).await;
+        })
+    }
+
+    /// The next news of the room. `lacking`: someone in the call is not known
+    /// to be in the room. May be given up while it waits.
+    async fn next(&mut self, lacking: bool) -> News {
+        use matrix_sdk_base::RoomMembersUpdate;
+        use tokio::sync::broadcast::error::RecvError;
+        let why = if lacking {
+            MembersFor::Lacking
+        } else {
+            MembersFor::Call
+        };
+        loop {
+            let (active, room, fetch) = (&self.active, &self.room, &mut self.fetch);
+            let wanted = async {
+                if let Some(under_way) = fetch {
+                    let _ = under_way.await;
+                    *fetch = None;
+                }
+                active.members_wanted(room, why).await;
+            };
+            tokio::select! {
+                updated = self.members.recv() => return match updated {
+                    Ok(RoomMembersUpdate::Partial(_)) => News::Member,
+                    Ok(RoomMembersUpdate::FullReload) | Err(RecvError::Lagged(_)) => News::Listed,
+                    // The room holds the sender.
+                    Err(RecvError::Closed) => std::future::pending().await,
+                },
+                // By the timeline alone.
+                changed = self.told.recv() => match changed {
+                    Ok(changed) if changed.room_id != self.room.room_id() => {}
+                    _ => return News::Member,
+                },
+                _ = self.info.next() => return News::Room,
+                () = wanted => self.fetch = Some(self.fetch(why)),
+            }
+        }
+    }
+}
+
 /// Says, asked later and at once, whether the call `id` still runs in `room`,
-/// the room's member list is all here by the SDK's own word, and no sync
-/// brought anything of the room since now: that may be that somebody left it,
-/// or the call. The SDK marks a list that lacks something before it tells of
-/// the sync, or saves it.
+/// the room's member list will do for a check that began at `since` (as for a
+/// message, `Room::members_usable_since`), and no sync brought anything of the
+/// room since now: that may be that somebody left it, or the call. The SDK
+/// notes what a sync skipped before it tells of the sync, or saves it.
 fn unchanged(
     calls: Arc<Mutex<Option<Running>>>,
     id: String,
     room: matrix_sdk::Room,
+    since: u64,
     members_told: &MembersTold,
 ) -> impl Fn() -> bool + use<> {
     let news = room.client().subscribe_to_room_updates(room.room_id());
@@ -340,7 +423,7 @@ fn unchanged(
     let gap = room.members_gap_at();
     move || {
         runs_in(&calls, &id, &room)
-            && room.are_members_synced()
+            && room.members_usable_since(since)
             && room.members_gap_at() == gap
             && room.state_epoch() == epoch
             && news.is_empty()
@@ -349,9 +432,10 @@ fn unchanged(
 }
 
 /// Of the devices listed, those in the room's call now (`call_members`),
-/// while the call `id` runs there. Where the room's member list is not all
-/// here, someone may have been removed: it is asked for first, and without it
-/// no key goes out (the bridge tries a key that could not go again). What it
+/// while the call `id` runs there. Where the room's member list is behind, or
+/// may be after an absence (`Client::was_away`), someone may have been
+/// removed: it is asked for first, and without it no key
+/// goes out (the bridge tries a key that could not go again). What it
 /// finds holds as long as [`unchanged`] says and none of the call memberships
 /// expires.
 fn in_call_now(
@@ -366,7 +450,13 @@ fn in_call_now(
         let active = active.clone();
         Box::pin(async move {
             let active = active.upgrade().ok_or("the account is closed")?;
-            if !active.fetch_members(&room, MembersFor::Key).await {
+            // Whoever was removed while this device was away is still on the
+            // list until the sync tells, or else the list asked for now.
+            if !room.told_after_absence().await {
+                room.mark_members_missing();
+            }
+            let since = room.members_moment();
+            if !active.fetch_members(&room, MembersFor::Key(since)).await {
                 return Err("the room's members could not be read".to_owned());
             }
             // From before the devices are read: what changes meanwhile counts.
@@ -374,6 +464,7 @@ fn in_call_now(
                 calls.clone(),
                 id.clone(),
                 room.clone(),
+                since,
                 &active.members_told,
             );
             // A store that cannot be read fails the send: nothing goes out,
@@ -596,14 +687,9 @@ impl Active {
             .await?;
         // Who is joined decides who is in the call: once the member list is
         // in, the widget's view of the call is decided again.
-        let (members_in, mut members_arrived) = mpsc::unbounded_channel::<()>();
+        let mut watch = Watch::new(self, &room);
         if !room.are_members_synced() {
-            let (active, fetching) = (self.clone(), room.clone());
-            let arrived = members_in.clone();
-            let fetch = spawn(async move {
-                active.fetch_members(&fetching, MembersFor::Key).await;
-                let _ = arrived.send(());
-            });
+            let fetch = watch.fetch(MembersFor::Key(room.members_moment()));
             // A large room on a slow homeserver: the call starts without
             // waiting longer, and the list comes in meanwhile.
             let _ = matrix_sdk::timeout::timeout(fetch, MEMBERS_PATIENCE).await;
@@ -614,10 +700,8 @@ impl Active {
         });
 
         let mut bridge = Bridge::new(&params.widget_id, room.room_id().as_str());
-        let mut info = room.subscribe_info();
-        let mut told = self.members_told.subscribe();
         loop {
-            let tick = bridge.wants_tick();
+            let look = bridge.next_look(now_ms());
             let out = tokio::select! {
                 message = handle.recv() => match message {
                     Some(message) => self.passes(&room, &scope, &mut bridge, message).await,
@@ -628,21 +712,16 @@ impl Active {
                     Some(message) => vec![Out::Widget(message)],
                     None => Vec::new(),
                 },
-                // Never ends: `members_in` is held here.
-                _ = members_arrived.recv() => bridge.step(self.roster(&room).await.as_ref(), now_ms()),
-                // Someone came or was removed, by the timeline alone.
-                changed = told.recv() => match changed {
-                    Ok(changed) if changed.room_id != room.room_id() => continue,
-                    _ => bridge.step(self.roster(&room).await.as_ref(), now_ms()),
+                news = watch.next(bridge.lacking()) => match news {
+                    News::Listed => bridge.list_came(self.roster(&room).await.as_ref(), now_ms()),
+                    News::Member => bridge.step(self.roster(&room).await.as_ref(), now_ms()),
+                    // The account's place in it is checked below.
+                    News::Room => Vec::new(),
                 },
-                // The account's place in the room changed: checked below.
-                _ = info.next() => Vec::new(),
                 _ = async {
-                    if tick {
-                        matrix_sdk::sleep::sleep(std::time::Duration::from_millis(call_bridge::TICK_MS))
-                            .await;
-                    } else {
-                        std::future::pending::<()>().await;
+                    match look {
+                        Some(look) => matrix_sdk::sleep::sleep(look).await,
+                        None => std::future::pending().await,
                     }
                 } => bridge.step(self.roster(&room).await.as_ref(), now_ms()),
             };
@@ -1207,7 +1286,9 @@ impl Active {
     /// be read.
     async fn roster(&self, room: &matrix_sdk::Room) -> Option<Roster> {
         let state = call_members::call_state(room, &self.members_told).await;
-        state.ok().map(Roster::new)
+        state
+            .ok()
+            .map(|state| Roster::new(state, room.are_members_synced()))
     }
 }
 
@@ -1382,7 +1463,10 @@ mod tests {
         })));
         room.mark_members_synced();
         let told = MembersTold::default();
-        let since_now = || unchanged(calls.clone(), "call".to_owned(), room.clone(), &told);
+        let since_now = || {
+            let since = room.members_moment();
+            unchanged(calls.clone(), "call".to_owned(), room.clone(), since, &told)
+        };
 
         let still = since_now();
         assert!(still());
@@ -1426,44 +1510,84 @@ mod tests {
         assert!(!still());
     }
 
-    /// A key goes only to those the room's complete member list has: where the
-    /// SDK says that something is missing, the list is asked for once before
-    /// it, and without it no key goes out. And only while their membership in
-    /// the call lasts.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_key_waits_for_the_whole_list_and_goes_to_no_one_who_is_out() {
-        use crate::account::members_told::tests::{ANN, HALL, ann, in_call, me, sync};
-        let answer = Arc::new(Mutex::new((
-            200,
-            json!({ "chunk": [me(), ann("$ann", "Ann", "join", 1)] }),
-        )));
-        let (account, active, dir, log) = crate::account::auth::tests::signed_in({
-            let answer = answer.clone();
-            move |received| {
-                if received.method == "POST" && received.path.contains("/join") {
-                    Some((200, json!({ "room_id": HALL })))
-                } else if received.path.contains("/state/m.room.member/") {
-                    Some((200, me()))
-                } else if received.path.ends_with("/members") {
-                    Some(answer.lock().unwrap().clone())
-                } else {
-                    None
-                }
+    /// A signed-in account in Ann's room whose homeserver gives `members` as
+    /// the room's member list.
+    async fn in_hall(
+        members: impl Fn() -> (u16, Value) + Send + Sync + 'static,
+    ) -> (
+        crate::account::AccountBackend,
+        Arc<Active>,
+        std::path::PathBuf,
+        crate::account::fake::Log,
+        matrix_sdk::Room,
+    ) {
+        in_hall_told(members, || json!({})).await
+    }
+
+    /// The same, where [`hear`] is told `rooms`.
+    async fn in_hall_told(
+        members: impl Fn() -> (u16, Value) + Send + Sync + 'static,
+        rooms: impl Fn() -> Value + Send + Sync + 'static,
+    ) -> (
+        crate::account::AccountBackend,
+        Arc<Active>,
+        std::path::PathBuf,
+        crate::account::fake::Log,
+        matrix_sdk::Room,
+    ) {
+        use crate::account::members_told::tests::{HALL, me};
+        let (account, active, dir, log) = crate::account::auth::tests::signed_in(move |received| {
+            if received.method == "POST" && received.path.contains("/join") {
+                Some((200, json!({ "room_id": HALL })))
+            } else if received.path.contains("/state/m.room.member/") {
+                Some((200, me()))
+            } else if received.path.ends_with("/members") {
+                Some(members())
+            } else if received.body["conn_id"] == "told" {
+                let lists = json!({ "all": { "count": 1 } });
+                Some((200, json!({ "pos": "1", "lists": lists, "rooms": rooms() })))
+            } else {
+                None
             }
         })
         .await;
         let hall = matrix_sdk::ruma::RoomId::parse(HALL).unwrap();
         let room = active.client.join_room_by_id(&hall).await.expect("joined");
-        let lists = || {
-            let log = log.lock().unwrap();
-            log.iter().filter(|line| line.contains("/members")).count()
-        };
+        // The account's own sync gets no answer here: that is an absence.
+        active.sync.stop().await;
+        matrix_sdk::sleep::sleep(std::time::Duration::from_millis(100)).await;
+        hear(&active).await;
+        (account, active, dir, log, room)
+    }
+
+    /// One sync that is answered, for all rooms.
+    async fn hear(active: &Active) {
+        use matrix_sdk::{SlidingSyncList, SlidingSyncMode};
+        let list = SlidingSyncList::builder("all")
+            .sync_mode(SlidingSyncMode::new_selective().range(0..=19));
+        let sync = active.client.sliding_sync("told").unwrap().add_list(list);
+        let sync = sync.build().await.unwrap();
+        let answer = Box::pin(sync.sync()).next().await;
+        answer.expect("an answer").expect("no error");
+    }
+
+    /// How often the whole member list was asked for.
+    fn lists(log: &crate::account::fake::Log) -> usize {
+        let log = log.lock().unwrap();
+        log.iter().filter(|line| line.contains("/members")).count()
+    }
+
+    /// The check of who may get a key, for a call running in `room`.
+    async fn key_check(
+        active: &Arc<Active>,
+        room: &matrix_sdk::Room,
+    ) -> matrix_sdk::widget::RecipientCheck {
         let (_driver, handle) = WidgetDriver::new(
             WidgetSettings::new("w".to_owned(), true, "https://call.example.org").unwrap(),
         );
         let calls = Arc::new(Mutex::new(Some(Running {
             id: "call".to_owned(),
-            room_id: hall.clone(),
+            room_id: room.room_id().to_owned(),
             widget_id: "w".to_owned(),
             conn: Weak::new(),
             driver: Arc::new(handle),
@@ -1472,14 +1596,34 @@ mod tests {
             work: Work::new(),
             task: spawn(async {}),
         })));
-        assert!(active.fetch_members(&room, MembersFor::Key).await);
-        let check = in_call_now(
-            Arc::downgrade(&active),
+        in_call_now(
+            Arc::downgrade(active),
             room.clone(),
             calls,
             "call".to_owned(),
-            Place::new(own_place(&room).await),
-        );
+            Place::new(own_place(room).await),
+        )
+    }
+
+    /// A key goes only to those the room's complete member list has: where the
+    /// SDK says that something is missing, the list is asked for once before
+    /// it, and without it no key goes out. And only while their membership in
+    /// the call lasts.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_key_waits_for_the_whole_list_and_goes_to_no_one_who_is_out() {
+        use crate::account::members_told::tests::{ANN, ann, in_call, me, sync};
+        let answer = Arc::new(Mutex::new((
+            200,
+            json!({ "chunk": [me(), ann("$ann", "Ann", "join", 1)] }),
+        )));
+        let (account, active, dir, log, room) = in_hall({
+            let answer = answer.clone();
+            move || answer.lock().unwrap().clone()
+        })
+        .await;
+        let lists = || lists(&log);
+        assert!(active.fetch_members(&room, MembersFor::Lacking).await);
+        let check = key_check(&active, &room).await;
         let phone = || {
             vec![(
                 OwnedUserId::try_from(ANN).unwrap(),
@@ -1525,6 +1669,236 @@ mod tests {
         sync(&active, &[], &[], true).await;
         assert!(check(phone()).await.is_err());
         assert_eq!(lists(), fetched + 1);
+
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// After an absence a key waits for the sync to tell who was removed
+    /// meanwhile, and asks for the list only where it does not; without an
+    /// absence it waits for nothing.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_key_after_an_absence_goes_to_no_one_removed_meanwhile() {
+        use crate::account::members_told::tests::{ANN, HALL, ann, in_call, me, sync};
+        use std::time::{Duration, Instant};
+        let phone = || {
+            let ann = OwnedUserId::try_from(ANN).unwrap();
+            vec![(ann, OwnedDeviceId::from("PHONE"))]
+        };
+        for synced in [true, false] {
+            let left = ann("$left", "Ann", "leave", 2);
+            let members = json!({ "chunk": [me(), left] });
+            let news = Arc::new(Mutex::new(json!({})));
+            let rooms = news.clone();
+            let (account, active, dir, log, room) = in_hall_told(
+                move || (200, members.clone()),
+                move || rooms.lock().unwrap().clone(),
+            )
+            .await;
+            let here = ann("$ann", "Ann", "join", 1);
+            sync(&active, &[], &[me(), here, in_call(3_600_000)], false).await;
+            room.mark_members_synced();
+            let check = key_check(&active, &room).await;
+            let began = Instant::now();
+            assert_eq!(check(phone()).await.unwrap().devices, phone());
+            assert!(began.elapsed() < Duration::from_secs(1));
+            assert_eq!(lists(&log), 0);
+
+            active.client.was_away();
+            *news.lock().unwrap() = json!({ HALL: { "required_state": [left] } });
+            let hearing = async {
+                if synced {
+                    matrix_sdk::sleep::sleep(Duration::from_millis(500)).await;
+                    hear(&active).await;
+                }
+            };
+            let (checked, ()) = futures_util::join!(check(phone()), hearing);
+            assert!(checked.unwrap().devices.is_empty(), "synced: {synced}");
+            assert_eq!(lists(&log), usize::from(!synced));
+            let began = Instant::now();
+            assert!(check(phone()).await.unwrap().devices.is_empty());
+            assert!(began.elapsed() < Duration::from_secs(1));
+            assert_eq!(lists(&log), usize::from(!synced));
+
+            account.shutdown().await;
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    /// Where the sync skipped part of the room, only the member list tells who
+    /// left it meanwhile or came: it is fetched once, and the call goes by it.
+    /// `before`: Ann's member event as known; `after`: as the list has it.
+    async fn hears_of_a_gap(before: Option<Value>, after: Value, devices: usize) {
+        use crate::account::members_told::tests::{in_call, me, sync};
+        let members = json!({ "chunk": [me(), after] });
+        let (account, active, dir, log, room) = in_hall(move || (200, members.clone())).await;
+        let state: Vec<_> = before.into_iter().chain([in_call(3_600_000)]).collect();
+        sync(&active, &[], &state, false).await;
+        room.mark_members_synced();
+        let in_it = async || active.roster(&room).await.unwrap().devices().len();
+        assert_eq!(in_it().await, 1 - devices);
+
+        let mut watch = Watch::new(&active, &room);
+        let mut listed = async |within| {
+            let listed = async { while watch.next(false).await != News::Listed {} };
+            matrix_sdk::timeout::timeout(listed, std::time::Duration::from_secs(within))
+                .await
+                .is_ok()
+        };
+        assert!(!listed(1).await);
+        assert_eq!(lists(&log), 0, "the list was all here");
+        sync(&active, &[], &[], true).await;
+        assert!(listed(10).await, "the list was not fetched");
+        assert_eq!(in_it().await, devices);
+        assert!(!listed(1).await);
+        assert_eq!(lists(&log), 1);
+
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_running_call_hears_who_left_in_a_gap() {
+        use crate::account::members_told::tests::ann;
+        let before = ann("$ann", "Ann", "join", 1);
+        hears_of_a_gap(Some(before), ann("$left", "Ann", "leave", 2), 0).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_running_call_hears_who_came_in_a_gap() {
+        use crate::account::members_told::tests::ann;
+        hears_of_a_gap(None, ann("$ann", "Ann", "join", 1), 1).await;
+    }
+
+    /// Twenty people in a call, chatter in its room, people who leave the call
+    /// and come back, each with new keys for the others: nothing of it asks
+    /// for the member list. One who comes to the room asks for it once, with
+    /// the next key.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_call_with_ordinary_chatter_asks_for_no_list() {
+        use crate::account::members_told::tests::{ann, in_call, me, sync};
+        let named = |event: Value, n: usize| -> Value {
+            let event = event.to_string();
+            let id = format!("\"event_id\":\"$n{n}-");
+            let event = event.replace("@ann:", &format!("@p{n}:"));
+            serde_json::from_str(&event.replace("\"event_id\":\"$", &id)).unwrap()
+        };
+        let joined = move |n| named(ann("$ann", "Ann", "join", 1), n);
+        let everyone: Vec<_> = (0..20).map(joined).chain([me()]).collect();
+        let all = everyone
+            .iter()
+            .cloned()
+            .chain([joined(20)])
+            .collect::<Vec<_>>();
+        let (account, active, dir, log, room) =
+            in_hall(move || (200, json!({ "chunk": all }))).await;
+        let calling: Vec<_> = (0..20).map(|n| named(in_call(3_600_000), n)).collect();
+        let state: Vec<_> = everyone.iter().chain(&calling).cloned().collect();
+        sync(&active, &[], &state, false).await;
+        room.mark_members_synced();
+        assert_eq!(active.roster(&room).await.unwrap().devices().len(), 20);
+        let mut watch = Watch::new(&active, &room);
+        let watching = spawn(async move {
+            loop {
+                watch.next(false).await;
+            }
+        });
+
+        let check = key_check(&active, &room).await;
+        let others = |without: Option<usize>| -> Vec<_> {
+            (0..20)
+                .filter(|n| Some(*n) != without)
+                .map(|n| {
+                    let user = OwnedUserId::try_from(format!("@p{n}:example.org")).unwrap();
+                    (user, OwnedDeviceId::from("PHONE"))
+                })
+                .collect()
+        };
+        for (minute, call) in calling.iter().enumerate().take(10) {
+            for second in 0..10 {
+                let said = json!({
+                    "type": "m.room.message", "event_id": format!("$said{minute}-{second}"),
+                    "sender": format!("@p{second}:example.org"), "origin_server_ts": 5,
+                    "content": { "msgtype": "m.text", "body": "x" },
+                });
+                sync(&active, &[said], &[joined(second)], false).await;
+            }
+            let mut left = call.clone();
+            left["event_id"] = format!("$over{minute}").into();
+            left["content"] = json!({});
+            sync(&active, &[left.clone()], &[left], false).await;
+            let checked = check(others(None)).await.unwrap();
+            assert_eq!(checked.devices, others(Some(minute)));
+            let mut back = call.clone();
+            back["event_id"] = format!("$back{minute}").into();
+            sync(&active, &[back.clone()], &[back], false).await;
+            assert_eq!(check(others(None)).await.unwrap().devices, others(None));
+        }
+        assert_eq!(lists(&log), 0);
+
+        // By the timeline alone, as a homeserver may tell it.
+        sync(&active, &[joined(20)], &[], false).await;
+        for _ in 0..3 {
+            assert_eq!(check(others(None)).await.unwrap().devices, others(None));
+        }
+        assert_eq!(lists(&log), 1);
+
+        watching.abort();
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// In a busy room the list is marked missing again while it is on its way:
+    /// it will do for a key whose check began before, unless the sync skipped
+    /// something since it was asked for.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_key_goes_by_a_list_no_older_than_its_check_and_the_last_gap() {
+        use crate::account::members_told::tests::{ANN, ann, in_call, me, sync};
+        // What happens while each list is on its way: a gap, or less.
+        let meanwhile = Arc::new(Mutex::new(std::collections::VecDeque::<bool>::new()));
+        let hall = Arc::new(std::sync::OnceLock::<(Weak<Active>, matrix_sdk::Room)>::new());
+        let (account, active, dir, log, room) = in_hall({
+            let (meanwhile, hall) = (meanwhile.clone(), hall.clone());
+            move || {
+                let (active, room) = hall.get().unwrap();
+                match meanwhile.lock().unwrap().pop_front() {
+                    Some(true) => tokio::runtime::Handle::current().block_on(sync(
+                        &active.upgrade().unwrap(),
+                        &[],
+                        &[],
+                        true,
+                    )),
+                    Some(false) => room.mark_members_missing(),
+                    None => {}
+                }
+                let members = [me(), ann("$ann", "Ann", "join", 1)];
+                (200, json!({ "chunk": members }))
+            }
+        })
+        .await;
+        let _ = hall.set((Arc::downgrade(&active), room.clone()));
+        let check = key_check(&active, &room).await;
+        let phone = vec![(
+            OwnedUserId::try_from(ANN).unwrap(),
+            OwnedDeviceId::from("PHONE"),
+        )];
+        sync(&active, &[], &[in_call(3_600_000)], false).await;
+        for (happens, goes) in [
+            (&[false][..], true),
+            (&[true, false], true),
+            (&[true, true], false),
+        ] {
+            room.mark_members_missing();
+            let fetched = lists(&log);
+            meanwhile.lock().unwrap().extend(happens);
+            let checked = check(phone.clone()).await;
+            assert_eq!(checked.is_ok(), goes, "{happens:?}");
+            if let Ok(checked) = checked {
+                assert_eq!(checked.devices, phone);
+                assert!((checked.still)());
+            }
+            assert_eq!(lists(&log), fetched + happens.len(), "{happens:?}");
+        }
 
         account.shutdown().await;
         let _ = std::fs::remove_dir_all(dir);

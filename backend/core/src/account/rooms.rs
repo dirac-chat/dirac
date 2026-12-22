@@ -183,17 +183,18 @@ fn local_latest(
 
 /// The other person of a direct chat: of the members stored or told of by the
 /// timeline, the one other than the account who has been joined longest, else
-/// the one who has been a member longest. The account's direct list can name
-/// someone who left, or several people.
+/// the one who has been a member longest; of several, the first by their ID.
+/// The account's direct list can name someone who left, or several people.
 pub(super) async fn dm_partner(room: &Room, told: &MembersTold) -> Option<String> {
     let stored = room.members_no_sync(RoomMemberships::all()).await.ok()?;
     told.memberships(room.room_id(), &stored)
         .into_iter()
         .filter(|(user_id, _)| user_id != room.own_user_id())
-        .min_by_key(|(_, (membership, since))| {
+        .min_by_key(|(user_id, (membership, since))| {
             (
                 *membership != MembershipState::Join,
                 since.unwrap_or(u64::MAX),
+                user_id.clone(),
             )
         })
         .map(|(user_id, _)| user_id.to_string())

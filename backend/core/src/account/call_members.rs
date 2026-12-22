@@ -314,12 +314,20 @@ pub(crate) struct CallState {
     pub joined: BTreeSet<String>,
     /// The member event of each joined sender, as the homeserver sent it.
     pub members: HashMap<String, Value>,
+    /// The senders of whom nothing says whether they are in the room.
+    pub unknown: BTreeSet<String>,
 }
 
 impl CallState {
     /// The devices in the call.
     pub(crate) fn devices(&self) -> Vec<CallDevice> {
         call_devices(&self.events, |user| self.joined.contains(user))
+    }
+
+    /// Whether a device may be in the call that is not listed, because its
+    /// user is not known to be in the room.
+    pub(crate) fn lacking(&self) -> bool {
+        !call_devices(&self.events, |user| self.unknown.contains(user)).is_empty()
     }
 
     /// The event that holds each state key now ([`current_ids`]).
@@ -329,19 +337,20 @@ impl CallState {
 }
 
 /// Of the senders of `events`, the member event of each joined to the room
-/// as stored, or as the timeline told since (`told`), if that counts. `Err`
-/// when the store cannot be read.
+/// as stored, or as the timeline told since (`told`), if that counts, and
+/// those without one. `Err` when the store cannot be read.
 async fn joined(
     room: &Room,
     told: Option<&MembersTold>,
     events: &[Value],
-) -> Result<HashMap<String, Value>, String> {
+) -> Result<(HashMap<String, Value>, BTreeSet<String>), String> {
     let senders: BTreeSet<String> = events
         .iter()
         .filter_map(|event| event.get("sender").and_then(Value::as_str))
         .map(str::to_owned)
         .collect();
     let mut joined = HashMap::new();
+    let mut unknown = BTreeSet::new();
     for sender in senders {
         let found = room
             .get_state_event(StateEventType::RoomMember, &sender)
@@ -360,6 +369,7 @@ async fn joined(
             None => stored,
         };
         let Some(member) = member else {
+            unknown.insert(sender);
             continue;
         };
         if member
@@ -370,7 +380,7 @@ async fn joined(
             joined.insert(sender, member);
         }
     }
-    Ok(joined)
+    Ok((joined, unknown))
 }
 
 /// The room's call memberships as stored; `Err` when the store cannot be
@@ -390,11 +400,12 @@ async fn read_call(room: &Room, told: Option<&MembersTold>) -> Result<CallState,
             RawAnySyncOrStrippedState::Stripped(_) => None,
         })
         .collect();
-    let members = joined(room, told, &events).await?;
+    let (members, unknown) = joined(room, told, &events).await?;
     Ok(CallState {
         events,
         joined: members.keys().cloned().collect(),
         members,
+        unknown,
     })
 }
 

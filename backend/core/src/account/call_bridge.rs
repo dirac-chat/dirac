@@ -18,16 +18,20 @@
 //!   roster publishes nothing and changes nothing, so the next step publishes
 //!   it. A timeline event or a read of history is never state to the widget,
 //!   and never counts as given.
-//! - **The keys.** A key that waits has one recipient, one deadline and one
-//!   owner, this bridge: a key a send of the widget left out or could not
-//!   deliver waits for its device to be in the call and goes to it alone,
-//!   through the driver's checked send, which leaves it out past the
-//!   deadline ([`NOT_AFTER`]); a key that came from a device not in the call
-//!   yet waits for that device and goes to the widget. Request IDs made here
-//!   are random: an answer is matched to what it answers by its ID, and
-//!   nothing else is read from it.
+//! - **The keys.** A key that waits has one recipient and one owner, this
+//!   bridge: a key a send of the widget left out or could not deliver goes to
+//!   its device through the driver's checked send. The widget takes it for
+//!   sent and uses it, so it is tried for as long as the device is in the
+//!   call and the widget made no newer one for it. A key that came from a
+//!   device not in the call yet waits for that device and goes to the widget.
+//!   Only a key whose device is not in the call is given up, after
+//!   [`KEY_WAIT_MS`]. Request IDs made here are random: an answer is matched
+//!   to what it answers by its ID, and nothing else is read from it.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::{
+    collections::{HashMap, HashSet, VecDeque},
+    time::Duration,
+};
 
 use serde_json::{Value, json};
 
@@ -39,18 +43,21 @@ use super::{
 
 /// The member event type.
 const MEMBER: &str = "m.room.member";
-/// The field of a to-device send that carries its deadline to the driver.
+/// The field of a to-device send that carries to the driver how long an
+/// attempt may take: a later one decides anew who is in the call.
 pub(crate) const NOT_AFTER: &str = "chat.dirac.not_after";
-/// How long a key waits for its device, from the send that left it out or
-/// from when it came.
-pub(crate) const KEY_WAIT_MS: u64 = 60_000;
-/// The most keys that wait, each way: the oldest is given up first.
+/// How long a key waits for a device to come into the call, not counting the
+/// time in which someone may be in it who is not listed.
+const KEY_WAIT_MS: u64 = 60_000;
+/// The most keys that wait for the widget: the oldest is given up first.
 const KEYS_WAITING: usize = 64;
-/// The waits between two attempts to send a key whose send failed.
-const RETRY_AFTER_MS: [u64; 3] = [2_000, 5_000, 15_000];
+/// The waits between two attempts to send a key whose send failed. The second
+/// ends once a member list that was refused may be asked for again
+/// (`MEMBERS_KEY_FAILED`): an attempt before that fails without asking.
+const RETRY_AFTER_MS: [u64; 3] = [2_000, 8_000, 15_000];
 /// How often the bridge looks again while something waits, or a roster
 /// could not be read.
-pub(crate) const TICK_MS: u64 = 2_000;
+const TICK_MS: u64 = 2_000;
 
 /// The room's call as one read of its store found it.
 pub(crate) struct Roster {
@@ -58,17 +65,21 @@ pub(crate) struct Roster {
     members: HashMap<String, Value>,
     devices: Vec<CallDevice>,
     current: HashMap<String, String>,
+    lacking: bool,
 }
 
 impl Roster {
-    pub(crate) fn new(state: CallState) -> Self {
+    /// `listed`: whether the room's member list is all here.
+    pub(crate) fn new(state: CallState, listed: bool) -> Self {
         let devices = state.devices();
         let current = state.current();
+        let lacking = !listed && state.lacking();
         Self {
             events: state.events,
             members: state.members,
             devices,
             current,
+            lacking,
         }
     }
 
@@ -102,7 +113,8 @@ struct Outgoing {
     recipient: (String, String),
     kind: String,
     content: Value,
-    deadline: u64,
+    /// Given up after then: until its device was in the call once.
+    until: Option<u64>,
     /// Not tried before then.
     not_before: u64,
     attempts: usize,
@@ -122,6 +134,9 @@ struct Early {
 pub(crate) struct Bridge {
     widget_id: String,
     room_id: String,
+    /// The driver gave the widget its first state update. Before that, the
+    /// widget may not have loaded, and what it is told is lost.
+    begun: bool,
     /// The call memberships the widget last got in a state update, by key,
     /// as it got them.
     given: HashMap<String, Value>,
@@ -129,9 +144,17 @@ pub(crate) struct Bridge {
     /// that says they joined.
     joined: HashSet<String>,
     outgoing: VecDeque<Outgoing>,
+    /// The sends made here that are not answered yet.
+    asked: HashSet<String>,
     early: VecDeque<Early>,
     /// A step had no roster: the next tick publishes what it could not.
     behind: bool,
+    /// Someone may be in the call who is not listed.
+    lacking: bool,
+    /// When the room's member list last came.
+    listed_at: Option<u64>,
+    /// When the bridge looks again.
+    look_at: Option<u64>,
 }
 
 /// The actions of the driver's notifications to the widget: nothing waits
@@ -179,17 +202,51 @@ impl Bridge {
         Self {
             widget_id: widget_id.to_owned(),
             room_id: room_id.to_owned(),
+            begun: false,
             given: HashMap::new(),
             joined: HashSet::new(),
             outgoing: VecDeque::new(),
+            asked: HashSet::new(),
             early: VecDeque::new(),
             behind: false,
+            lacking: false,
+            listed_at: None,
+            look_at: None,
         }
     }
 
-    /// When the bridge wants to look again, if anything waits.
-    pub(crate) fn wants_tick(&self) -> bool {
-        self.behind || !self.outgoing.is_empty() || !self.early.is_empty()
+    /// Whether the bridge wants to look again: something waits.
+    fn wants_tick(&self) -> bool {
+        self.behind || self.lacking || !self.outgoing.is_empty() || !self.early.is_empty()
+    }
+
+    /// How long until the bridge wants to look again, if anything waits. The
+    /// time runs on whatever else happens, until a [`step`](Self::step).
+    pub(crate) fn next_look(&mut self, now: u64) -> Option<Duration> {
+        if !self.wants_tick() {
+            self.look_at = None;
+            return None;
+        }
+        // The clock may be set back.
+        let at = self.look_at.unwrap_or(u64::MAX).min(now + TICK_MS);
+        self.look_at = Some(at);
+        Some(Duration::from_millis(at.saturating_sub(now)))
+    }
+
+    /// Whether someone may be in the call who is not listed: only the room's
+    /// member list tells.
+    pub(crate) fn lacking(&self) -> bool {
+        self.lacking
+    }
+
+    /// The room's member list came: a step, in which the keys whose send
+    /// failed are due.
+    pub(crate) fn list_came(&mut self, roster: Option<&Roster>, now: u64) -> Vec<Out> {
+        self.listed_at = Some(now);
+        for key in &mut self.outgoing {
+            key.not_before = now;
+        }
+        self.step(roster, now)
     }
 
     /// Takes in a message of the driver, with the roster as read for it
@@ -230,6 +287,7 @@ impl Bridge {
                 for event in &kept {
                     self.note_member(event);
                 }
+                self.begun = true;
                 let (members, memberships) = self.differences(roster);
                 kept.extend(members);
                 kept.extend(memberships);
@@ -288,6 +346,7 @@ impl Bridge {
     /// tick. Publishes what differs, as a state update of its own, and sends
     /// the keys that are due.
     pub(crate) fn step(&mut self, roster: Option<&Roster>, now: u64) -> Vec<Out> {
+        self.look_at = None;
         let (members, memberships) = self.differences(roster);
         let mut out = Vec::new();
         if !memberships.is_empty() {
@@ -326,13 +385,17 @@ impl Bridge {
     /// What the widget is to be given in a state update now: the member
     /// events of senders it does not know joined, then the call memberships
     /// that differ from what it was given, each naming the room. Counted as
-    /// given. Nothing without a roster.
+    /// given. Nothing without a roster, or before the widget is there.
     fn differences(&mut self, roster: Option<&Roster>) -> (Vec<Value>, Vec<Value>) {
         let Some(roster) = roster else {
             self.behind = true;
             return Default::default();
         };
         self.behind = false;
+        self.lacking = roster.lacking;
+        if !self.begun {
+            return Default::default();
+        }
         let mut members = Vec::new();
         let mut memberships = Vec::new();
         for event in &roster.events {
@@ -371,10 +434,29 @@ impl Bridge {
     }
 
     /// The keys due now, with a roster: those that waited for a device now in
-    /// the call, to the widget or to the device. Those past their deadline
-    /// are given up, roster or not.
+    /// the call, to the widget or to the devices. A key whose device left the
+    /// call is dropped, and one that waited too long for its device.
     fn keys(&mut self, roster: Option<&Roster>, now: u64) -> Vec<Out> {
-        self.outgoing.retain(|key| key.deadline >= now);
+        let lacking = roster.is_some_and(|roster| roster.lacking);
+        self.outgoing.retain_mut(|key| {
+            if roster.is_some_and(|roster| roster.has(&key.recipient)) {
+                key.until = None;
+                return true;
+            }
+            match key.until {
+                None => roster.is_none(),
+                Some(_) if lacking => {
+                    key.until = Some(now + KEY_WAIT_MS);
+                    true
+                }
+                Some(until) => until >= now,
+            }
+        });
+        if lacking {
+            for key in &mut self.early {
+                key.deadline = now + KEY_WAIT_MS;
+            }
+        }
         self.early.retain(|key| key.deadline >= now);
         let Some(roster) = roster else {
             self.behind = true;
@@ -394,12 +476,33 @@ impl Bridge {
                 Incoming::Drop => false,
             }
         });
+        // The same key goes to all its devices at once.
+        let mut sends: Vec<(String, String, Value, serde_json::Map<String, Value>)> = Vec::new();
         for key in &mut self.outgoing {
             if key.sending.is_some() || key.not_before > now || !roster.has(&key.recipient) {
                 continue;
             }
-            let id = crate::util::random_id();
+            let same = |(_, kind, content, _): &(_, String, Value, _)| {
+                *kind == key.kind && *content == key.content
+            };
+            let index = sends.iter().position(same).unwrap_or_else(|| {
+                let id = crate::util::random_id();
+                sends.push((
+                    id,
+                    key.kind.clone(),
+                    key.content.clone(),
+                    Default::default(),
+                ));
+                sends.len() - 1
+            });
+            let (id, _, _, messages) = &mut sends[index];
             let (user, device) = &key.recipient;
+            let devices = messages.entry(user.clone()).or_insert_with(|| json!({}));
+            devices[device] = key.content.clone();
+            key.sending = Some(id.clone());
+            key.sent_at = now;
+        }
+        for (id, kind, _, messages) in sends {
             out.push(Out::Driver(
                 json!({
                     "api": "fromWidget",
@@ -407,16 +510,15 @@ impl Bridge {
                     "requestId": id,
                     "action": "send_to_device",
                     "data": {
-                        "type": key.kind,
+                        "type": kind,
                         "encrypted": true,
-                        NOT_AFTER: key.deadline,
-                        "messages": { user: { device: key.content } },
+                        NOT_AFTER: now + KEY_WAIT_MS,
+                        "messages": messages,
                     },
                 })
                 .to_string(),
             ));
-            key.sending = Some(id);
-            key.sent_at = now;
+            self.asked.insert(id);
         }
         out
     }
@@ -425,35 +527,29 @@ impl Bridge {
     /// send of a key made here.
     fn answered(&mut self, answer: Value, roster: Option<&Roster>, now: u64) -> Vec<Out> {
         let id = text(&answer, "/requestId").unwrap_or_default().to_owned();
-        if let Some(index) = self
-            .outgoing
-            .iter()
-            .position(|key| key.sending.as_deref() == Some(id.as_str()))
-        {
-            let mut key = self.outgoing.remove(index).expect("found");
-            key.sending = None;
-            let (user, device) = &key.recipient;
-            let named = |field: &str| {
-                answer
-                    .pointer(&format!("/response/{field}"))
-                    .and_then(|named| named.get(user))
-                    .and_then(Value::as_array)
-                    .is_some_and(|devices| devices.iter().any(|d| d.as_str() == Some(device)))
-            };
-            let left_out = named("omitted");
-            let failed = answer.pointer("/response/error").is_some() || named("failures");
-            if failed || left_out {
-                if failed {
-                    key.not_before =
-                        now + RETRY_AFTER_MS[key.attempts.min(RETRY_AFTER_MS.len() - 1)];
-                    key.attempts += 1;
-                } else {
-                    // The check knows better than the roster here: not at
-                    // once again.
-                    key.not_before = key.sent_at + RETRY_AFTER_MS[0];
+        if self.asked.remove(&id) {
+            let failed = answer.pointer("/response/error").is_some();
+            let listed_at = self.listed_at;
+            self.outgoing.retain_mut(|key| {
+                if key.sending.as_deref() != Some(id.as_str()) {
+                    return true;
                 }
-                self.outgoing.push_back(key);
-            }
+                key.sending = None;
+                let (user, device) = &key.recipient;
+                if failed || names(&answer, "failures", user, device) {
+                    key.not_before = if listed_at.is_some_and(|at| at >= key.sent_at) {
+                        now
+                    } else {
+                        now + RETRY_AFTER_MS[key.attempts.min(RETRY_AFTER_MS.len() - 1)]
+                    };
+                    key.attempts += 1;
+                    return true;
+                }
+                // The check knows better than the roster here: not at once
+                // again.
+                key.not_before = key.sent_at + RETRY_AFTER_MS[0];
+                names(&answer, "omitted", user, device)
+            });
             return self.keys(roster, now);
         }
         let mut answer = answer;
@@ -484,34 +580,40 @@ impl Bridge {
     }
 
     /// Keeps a key for each device the widget's send `answer` left out or
-    /// could not reach, every named device when it failed as a whole.
+    /// could not reach, every named device when it failed as a whole, in
+    /// place of an earlier key for that device.
     fn wait_for_devices(&mut self, answer: &Value, now: u64) {
         let Some(messages) = answer.pointer("/data/messages").and_then(Value::as_object) else {
             return;
         };
         let kind = text(answer, "/data/type").unwrap_or_default().to_owned();
         let whole = answer.pointer("/response/error").is_some();
-        let named = |field: &str, user: &str, device: &str| {
-            answer
-                .pointer(&format!("/response/{field}"))
-                .and_then(|named| named.get(user))
-                .and_then(Value::as_array)
-                .is_some_and(|devices| devices.iter().any(|d| d.as_str() == Some(device)))
-        };
         for (user, devices) in messages {
             let Some(devices) = devices.as_object() else {
                 continue;
             };
             for (device, content) in devices {
-                let failed = whole || named("failures", user, device);
-                if !failed && !named("omitted", user, device) {
+                let of_device = |key: &Outgoing| {
+                    key.kind == kind && key.recipient.0 == *user && key.recipient.1 == *device
+                };
+                // An answer may come after that to a later send.
+                if self
+                    .outgoing
+                    .iter()
+                    .any(|key| of_device(key) && earlier(content, &key.content))
+                {
+                    continue;
+                }
+                self.outgoing.retain(|key| !of_device(key));
+                let failed = whole || names(answer, "failures", user, device);
+                if !failed && !names(answer, "omitted", user, device) {
                     continue;
                 }
                 self.outgoing.push_back(Outgoing {
                     recipient: (user.clone(), device.clone()),
                     kind: kind.clone(),
                     content: content.clone(),
-                    deadline: now + KEY_WAIT_MS,
+                    until: Some(now + KEY_WAIT_MS),
                     not_before: if failed { now + RETRY_AFTER_MS[0] } else { now },
                     attempts: usize::from(failed),
                     sent_at: now,
@@ -519,9 +621,29 @@ impl Bridge {
                 });
             }
         }
-        while self.outgoing.len() > KEYS_WAITING {
-            self.outgoing.pop_front();
-        }
+    }
+}
+
+/// Whether the answer to a send lists the device under `field`.
+fn names(answer: &Value, field: &str, user: &str, device: &str) -> bool {
+    answer
+        .pointer(&format!("/response/{field}"))
+        .and_then(|named| named.get(user))
+        .and_then(Value::as_array)
+        .is_some_and(|devices| devices.iter().any(|d| d.as_str() == Some(device)))
+}
+
+/// Whether the media key in `content` was made before the one in `than`, by
+/// their indexes, which start anew after 255.
+fn earlier(content: &Value, than: &Value) -> bool {
+    let index = |content: &Value| {
+        ["/media_key/index", "/keys/index"]
+            .iter()
+            .find_map(|field| content.pointer(field)?.as_u64())
+    };
+    match (index(content), index(than)) {
+        (Some(index), Some(than)) => (1..128).contains(&(than.wrapping_sub(index) % 256)),
+        _ => false,
     }
 }
 
@@ -570,16 +692,28 @@ mod tests {
         })
     }
 
-    fn roster(events: Vec<Value>, joined: &[&str]) -> Roster {
+    fn state(events: Vec<Value>, joined: &[&str]) -> CallState {
         let members: HashMap<String, Value> = joined
             .iter()
             .map(|user| ((*user).to_owned(), member(user, "join")))
             .collect();
-        Roster::new(CallState {
+        CallState {
             events,
             joined: members.keys().cloned().collect::<BTreeSet<_>>(),
             members,
-        })
+            unknown: BTreeSet::new(),
+        }
+    }
+
+    fn roster(events: Vec<Value>, joined: &[&str]) -> Roster {
+        Roster::new(state(events, joined), true)
+    }
+
+    fn bob_in(t: u64) -> Roster {
+        roster(
+            vec![membership("$a", BOB, &bob_key(), BOB_DEVICE, t)],
+            &[BOB],
+        )
     }
 
     fn bob_key() -> String {
@@ -644,11 +778,9 @@ mod tests {
 
         // Bob counts as joined, but his member event could not be read:
         // the membership waits for it, and is not counted as given.
-        let unread = Roster::new(CallState {
-            events: vec![joined.clone()],
-            joined: [BOB.to_owned()].into_iter().collect(),
-            members: HashMap::new(),
-        });
+        let mut unread = state(vec![joined.clone()], &[BOB]);
+        unread.members.clear();
+        let unread = Roster::new(unread, true);
         assert!(widget(&bridge.step(Some(&unread), t)).is_empty());
 
         let warm = roster(vec![joined.clone()], &[BOB]);
@@ -667,6 +799,22 @@ mod tests {
         // Given once: nothing more.
         assert!(bridge.step(Some(&warm), t).is_empty());
         assert!(!bridge.wants_tick());
+    }
+
+    /// The member list may come before the widget has loaded: who is in the
+    /// call then is still to be given.
+    #[test]
+    fn nothing_is_given_before_the_widget_is_there() {
+        let t = now();
+        let bob_in = bob_in(t);
+        let mut bridge = Bridge::new(WIDGET, ROOM);
+        assert!(bridge.list_came(Some(&bob_in), t).is_empty());
+        assert!(bridge.step(Some(&bob_in), t).is_empty());
+        let out = bridge.driver_said(update(vec![]), Some(&bob_in), t);
+        let given = widget(&out);
+        let state = state_of(&given[0]);
+        assert_eq!(state.len(), 2);
+        assert_eq!(state[1]["content"]["device_id"], BOB_DEVICE);
     }
 
     /// A device with a membership under two keys counts once, by the newer:
@@ -734,7 +882,7 @@ mod tests {
         });
         let out = other.driver_said(read, Some(&full), t);
         assert_eq!(widget(&out)[0]["response"]["events"][0]["event_id"], "$a");
-        let out = other.step(Some(&full), t);
+        let out = other.driver_said(update(vec![]), Some(&full), t);
         assert_eq!(state_of(&widget(&out)[0]).last().unwrap()["event_id"], "$a");
     }
 
@@ -765,7 +913,7 @@ mod tests {
 
     /// The driver's answer naming Bob's device as left out, before Bob's
     /// membership is in the roster: the key goes to that device alone once it
-    /// is, once, with the deadline of the first send.
+    /// is, once.
     #[test]
     fn a_key_left_out_goes_once_to_its_device_once_it_is_in_the_call() {
         let t = now();
@@ -791,7 +939,7 @@ mod tests {
             1
         );
         assert!(sends[0]["data"]["messages"][BOB][BOB_DEVICE].is_object());
-        assert_eq!(sends[0]["data"][NOT_AFTER], t + KEY_WAIT_MS);
+        assert_eq!(sends[0]["data"][NOT_AFTER], t + 5_000 + KEY_WAIT_MS);
         assert_ne!(sends[0]["requestId"], "frame-1");
 
         // While it is sent, and after it went, nothing more.
@@ -828,51 +976,151 @@ mod tests {
         assert!(sends[0]["data"]["messages"][BOB][BOB_DEVICE].is_object());
     }
 
-    /// A key left out again keeps its first deadline, and past it nothing is
-    /// sent; a failed send is tried again after a pause, until then.
+    fn key(index: u64) -> Value {
+        let mut send = key_send("frame", &[(BOB, BOB_DEVICE)]);
+        send["data"]["messages"][BOB][BOB_DEVICE]["keys"] = json!({ "index": index, "key": "k" });
+        send
+    }
+
+    fn refused() -> Value {
+        json!({ "error": { "message": "the room's members could not be read" } })
+    }
+
+    /// The indexes of the keys sent.
+    fn sent(out: &[Out]) -> Vec<Value> {
+        driver(out)
+            .iter()
+            .map(|send| send["data"]["messages"][BOB][BOB_DEVICE]["keys"]["index"].clone())
+            .collect()
+    }
+
+    /// The homeserver refuses the member list for ten minutes: the key is
+    /// tried all that time, no more often than every 15 seconds after the
+    /// first tries, and goes the moment the list comes.
     #[test]
-    fn a_waiting_key_keeps_one_deadline() {
+    fn a_key_is_tried_until_its_device_has_it() {
         let t = now();
         let mut bridge = Bridge::new(WIDGET, ROOM);
-        let bob_in = roster(
-            vec![membership("$a", BOB, &bob_key(), BOB_DEVICE, t)],
-            &[BOB],
-        );
-        let answer = answered(
-            key_send("frame-1", &[(BOB, BOB_DEVICE)]),
-            json!({ "omitted": { BOB: [BOB_DEVICE] } }),
-        );
-        let sends = driver(&bridge.driver_said(answer, Some(&bob_in), t));
-        // Left out again (Bob left meanwhile, for the driver's check).
-        let again = answered(
-            sends[0].clone(),
-            json!({ "omitted": { BOB: [BOB_DEVICE] } }),
-        );
-        let sends = driver(&bridge.driver_said(again, Some(&bob_in), t + 30_000));
-        assert_eq!(sends.len(), 1, "Bob is in the roster");
-        assert_eq!(
-            sends[0]["data"][NOT_AFTER],
-            t + KEY_WAIT_MS,
-            "the first deadline"
-        );
+        let bob_in = bob_in(t);
+        bridge.driver_said(answered(key(0), refused()), Some(&bob_in), t);
+        let mut tried = Vec::new();
+        for at in (0..600_000).step_by(TICK_MS as usize) {
+            for send in driver(&bridge.step(Some(&bob_in), t + at)) {
+                tried.push(at);
+                bridge.driver_said(answered(send, refused()), Some(&bob_in), t + at + 50);
+            }
+        }
+        assert_eq!(tried[..3], [2_000, 12_000, 28_000]);
+        assert!(*tried.last().unwrap() > 580_000, "{tried:?}");
+        assert!(tried.len() <= 2 + 600 / 15, "{tried:?}");
 
-        // It fails: tried again after a pause.
-        let failed = answered(
-            sends[0].clone(),
-            json!({ "error": { "message": "unreachable" } }),
-        );
-        assert!(driver(&bridge.driver_said(failed, Some(&bob_in), t + 31_000)).is_empty());
-        let sends = driver(&bridge.step(Some(&bob_in), t + 33_500));
+        let at = t + *tried.last().unwrap() + 1_000;
+        let sends = driver(&bridge.list_came(Some(&bob_in), at));
         assert_eq!(sends.len(), 1);
-        let failed = answered(
-            sends[0].clone(),
-            json!({ "error": { "message": "unreachable" } }),
+        // A send that failed before the list came goes again at once.
+        let again = answered(sends[0].clone(), refused());
+        let sends = driver(&bridge.driver_said(again, Some(&bob_in), at + 50));
+        assert_eq!(sends.len(), 1);
+        let reply = answered(sends[0].clone(), json!({}));
+        assert!(
+            bridge
+                .driver_said(reply, Some(&bob_in), at + 100)
+                .is_empty()
         );
-        bridge.driver_said(failed, Some(&bob_in), t + 34_000);
-
-        // Past the deadline: given up.
-        assert!(driver(&bridge.step(Some(&bob_in), t + KEY_WAIT_MS + 1)).is_empty());
         assert!(!bridge.wants_tick());
+    }
+
+    #[test]
+    fn a_key_of_a_device_that_left_is_dropped() {
+        let t = now();
+        let mut bridge = Bridge::new(WIDGET, ROOM);
+        let bob_in = bob_in(t);
+        bridge.driver_said(answered(key(0), refused()), Some(&bob_in), t);
+        let sends = driver(&bridge.step(Some(&bob_in), t + 2_000));
+        bridge.step(Some(&roster(vec![], &[])), t + 3_000);
+        assert!(!bridge.wants_tick());
+        // The answer to its last send is nobody's.
+        let late = answered(sends[0].clone(), refused());
+        assert!(
+            bridge
+                .driver_said(late, Some(&bob_in), t + 4_000)
+                .is_empty()
+        );
+        assert!(!bridge.wants_tick());
+    }
+
+    #[test]
+    fn a_newer_key_takes_the_place_of_one_that_waits() {
+        let t = now();
+        let mut bridge = Bridge::new(WIDGET, ROOM);
+        let bob_in = bob_in(t);
+        let said = |bridge: &mut Bridge, index, response| {
+            bridge.driver_said(answered(key(index), response), Some(&bob_in), t);
+        };
+        said(&mut bridge, 254, refused());
+        said(&mut bridge, 255, refused());
+        said(&mut bridge, 0, refused());
+        // Answered later than the one after it.
+        said(&mut bridge, 255, refused());
+        assert_eq!(sent(&bridge.step(Some(&bob_in), t + 2_000)), [0]);
+        said(&mut bridge, 1, json!({}));
+        assert!(!bridge.wants_tick());
+    }
+
+    /// Who is not in the call within a minute gets no key, unless nothing
+    /// says whether they are in the room.
+    #[test]
+    fn a_key_waits_a_minute_for_a_device_to_come() {
+        let t = now();
+        let empty = roster(vec![], &[]);
+        let unsure = || {
+            let events = vec![membership("$a", BOB, &bob_key(), BOB_DEVICE, t)];
+            let mut state = state(events, &[]);
+            state.unknown.insert(BOB.to_owned());
+            state
+        };
+        for (waits, roster) in [
+            (false, &empty),
+            (true, &Roster::new(unsure(), false)),
+            // The list has nothing of them either.
+            (false, &Roster::new(unsure(), true)),
+        ] {
+            let mut bridge = Bridge::new(WIDGET, ROOM);
+            bridge.driver_said(answered(key(0), refused()), Some(roster), t);
+            bridge.driver_said(key_from(BOB, BOB_DEVICE), Some(roster), t);
+            // The keys that go to the devices, and to the widget.
+            let keys = |out: &[Out]| {
+                let given = widget(out);
+                let given = given.iter().filter(|m| m["action"] == "send_to_device");
+                (sent(out).len(), given.count())
+            };
+            let out = bridge.step(Some(roster), t + KEY_WAIT_MS);
+            assert_eq!(keys(&out), (0, 0));
+            assert!(bridge.wants_tick());
+            bridge.step(Some(roster), t + KEY_WAIT_MS + 1);
+            assert_eq!(bridge.wants_tick(), waits);
+            assert_eq!(bridge.lacking(), waits);
+            let out = bridge.list_came(Some(&bob_in(t)), t + 2 * KEY_WAIT_MS);
+            assert_eq!(keys(&out), (usize::from(waits), usize::from(waits)));
+        }
+    }
+
+    /// What else happens does not put the next look off.
+    #[test]
+    fn the_next_look_comes_whatever_else_happens() {
+        let t = now();
+        let look = |ms| Some(Duration::from_millis(ms));
+        let mut bridge = Bridge::new(WIDGET, ROOM);
+        assert_eq!(bridge.next_look(t), None);
+        let bob_in = bob_in(t);
+        bridge.driver_said(answered(key(0), refused()), Some(&bob_in), t);
+        assert_eq!(bridge.next_look(t), look(2_000));
+        assert_eq!(bridge.next_look(t + 1_500), look(500));
+        assert_eq!(bridge.next_look(t + 2_500), look(0));
+        bridge.step(None, t + 2_500);
+        assert_eq!(bridge.next_look(t + 2_500), look(2_000));
+        // The clock is set back.
+        assert_eq!(bridge.next_look(t - 900_000), look(2_000));
     }
 
     /// The driver's check may leave out a device the roster has, for as long
@@ -895,7 +1143,8 @@ mod tests {
         assert_eq!(sends.len(), 1);
     }
 
-    /// A send that failed as a whole leaves a key for each device it named.
+    /// A send that failed as a whole leaves a key for each device it named,
+    /// which go together.
     #[test]
     fn a_failed_send_waits_for_each_device_it_named() {
         let t = now();
@@ -917,15 +1166,21 @@ mod tests {
             "after a pause"
         );
         let sends = driver(&bridge.step(Some(&both), t + RETRY_AFTER_MS[0]));
-        assert_eq!(sends.len(), 2, "one to each device, alone");
-        for send in &sends {
-            let messages = send["data"]["messages"].as_object().unwrap();
-            assert_eq!(messages.len(), 1);
-            assert_eq!(
-                messages.values().next().unwrap().as_object().unwrap().len(),
-                1
-            );
-        }
+        assert_eq!(sends.len(), 1, "to both at once");
+        let messages = &sends[0]["data"]["messages"];
+        assert!(messages[BOB][BOB_DEVICE].is_object());
+        assert!(messages[carol.0][carol.1].is_object());
+
+        // One of them could not be reached: it alone is tried again.
+        let one = answered(
+            sends[0].clone(),
+            json!({ "failures": { BOB: [BOB_DEVICE] } }),
+        );
+        assert!(driver(&bridge.driver_said(one, Some(&both), t + 3_000)).is_empty());
+        let sends = driver(&bridge.step(Some(&both), t + 30_000));
+        assert_eq!(sends.len(), 1);
+        let messages = sends[0]["data"]["messages"].as_object().unwrap();
+        assert_eq!(messages.keys().collect::<Vec<_>>(), [BOB]);
     }
 
     fn key_from(sender: &str, device: &str) -> Value {

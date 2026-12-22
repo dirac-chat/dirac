@@ -16,7 +16,10 @@ import http from 'node:http';
  * sync requests open without forwarding them. The Android suite observes
  * their cancellation via `heldSyncCount()` and restart via `syncCount()`;
  * `heldSyncTimes()` says when a held request last came and last ended, and
- * lists each one's times.
+ * lists each one's times. `limitMembers(ms, retryAfterMs)` answers every
+ * request for a room's member list with 429 for `ms`, and `delayMembers(ms)`
+ * passes each on only after `ms`; `membersRequests` lists those requests, as `{ at, limited }`, and `toDevice` the to-device messages
+ * sent, as `{ at, users }` (who they went to).
  */
 export const startRtcProxy = ({ homeserver, focus, port, frontJwt = false }) =>
   new Promise((resolve, reject) => {
@@ -37,6 +40,10 @@ export const startRtcProxy = ({ homeserver, focus, port, frontJwt = false }) =>
     let heldSyncCame = 0;
     let heldSyncEnded = 0;
     const heldSyncLog = [];
+    let membersLimit = { until: 0, retryAfterMs: 0 };
+    let membersDelay = 0;
+    const membersRequests = [];
+    const toDevice = [];
     const server = http.createServer(async (request, response) => {
       const path = request.url ?? '/';
       const cors = {
@@ -136,6 +143,36 @@ export const startRtcProxy = ({ homeserver, focus, port, frontJwt = false }) =>
           return;
         }
       }
+      if (request.method === 'GET' && /\/rooms\/[^/]+\/members(\?|$)/.test(path)) {
+        const at = Date.now();
+        const limited = at < membersLimit.until;
+        membersRequests.push({ at, limited });
+        if (limited) {
+          response.writeHead(429, { ...cors, 'Content-Type': 'application/json' });
+          response.end(
+            JSON.stringify({
+              errcode: 'M_LIMIT_EXCEEDED',
+              error: 'refused by the test',
+              retry_after_ms: membersLimit.retryAfterMs,
+            })
+          );
+          return;
+        }
+        if (membersDelay > 0) {
+          await new Promise((done) => {
+            setTimeout(done, membersDelay);
+          });
+        }
+      }
+      if (request.method === 'PUT' && path.includes('/sendToDevice/')) {
+        const at = Date.now();
+        const chunks = [];
+        request.on('data', (chunk) => chunks.push(chunk));
+        request.on('end', () => {
+          const { messages = {} } = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+          toDevice.push({ at, users: Object.keys(messages) });
+        });
+      }
       const forward = http.request(
         {
           host: upstream.hostname,
@@ -171,6 +208,9 @@ export const startRtcProxy = ({ homeserver, focus, port, frontJwt = false }) =>
     const refuseTokens = (count) => {
       refusals = count;
     };
+    const limitMembers = (ms, retryAfterMs) => {
+      membersLimit = { until: Date.now() + ms, retryAfterMs };
+    };
     /** How many of the refusals asked for are still to come. */
     const refusalsLeft = () => refusals;
     server.listen(port, '127.0.0.1', () => {
@@ -187,6 +227,12 @@ export const startRtcProxy = ({ homeserver, focus, port, frontJwt = false }) =>
         refuseTokens,
         refusalsLeft,
         jwtRequests,
+        limitMembers,
+        delayMembers: (ms) => {
+          membersDelay = ms;
+        },
+        membersRequests,
+        toDevice,
         holdSync: (hold) => {
           holdSync = hold;
         },

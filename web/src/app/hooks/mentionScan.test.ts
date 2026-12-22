@@ -290,6 +290,27 @@ test('a name that changes while the history is paged starts the scan over', asyn
   assert.deepEqual(ids(scan), ['$e5']);
 });
 
+test('the places passed before a rename are no circle after it', async () => {
+  let renamed = false;
+  const fetch: FetchMentions = async ({ from }) => {
+    const at = Number(from ?? 0);
+    renamed ||= at === 3;
+    return {
+      found: [],
+      scanned: 1,
+      undecryptable: 0,
+      reached: false,
+      end: at < 5 ? `${at + 1}` : undefined,
+      changed: [],
+      names: renamed ? ['Sam'] : ['Samantha'],
+    };
+  };
+  const scan = emptyScan();
+  const { hasMore } = await run(scan, fetch, 100);
+  assert.equal(hasMore, false);
+  assert.equal(scan.scanned, 6);
+});
+
 const autoScan = { smallest: 100, largest: 1500, slowMs: 4000 };
 
 test('scanning until a mention is found, turned on while a scan runs, waits for it', async () => {

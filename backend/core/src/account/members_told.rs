@@ -393,6 +393,7 @@ pub(super) async fn members_told_task(
 
 /// One member of a room, as it is now.
 pub(super) struct MemberNow {
+    pub(super) event_id: Option<OwnedEventId>,
     pub(super) membership: MembershipState,
     pub(super) display_name: Option<String>,
     pub(super) avatar_url: Option<String>,
@@ -469,12 +470,14 @@ impl Active {
         {
             let (display_name, avatar_url) = told.event.profile(stored.as_ref());
             return Some(MemberNow {
+                event_id: told.raw.get_field("event_id").ok().flatten(),
                 membership: told.event.content.membership.clone(),
                 display_name,
                 avatar_url,
             });
         }
         stored.map(|stored| MemberNow {
+            event_id: stored.event().event_id().map(ToOwned::to_owned),
             membership: stored.membership().clone(),
             display_name: stored.display_name().map(str::to_owned),
             avatar_url: stored.avatar_url().map(|url| url.to_string()),
@@ -703,6 +706,17 @@ pub(super) mod tests {
             .expect("told")
             .unwrap();
         assert_eq!(partner().await.as_deref(), Some(BOB));
+
+        // Both are there, since the same moment: always the same one.
+        let back = ann("$back", "Ann", "join", 3);
+        sync(&active, &[back], &[], false).await;
+        matrix_sdk::timeout::timeout(changed.recv(), std::time::Duration::from_secs(5))
+            .await
+            .expect("told")
+            .unwrap();
+        for _ in 0..20 {
+            assert_eq!(partner().await.as_deref(), Some(ANN));
+        }
 
         account.shutdown().await;
         let _ = std::fs::remove_dir_all(dir);

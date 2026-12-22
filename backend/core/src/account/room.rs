@@ -4,7 +4,7 @@
 
 use std::{
     collections::{HashMap, HashSet},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, atomic::AtomicU32},
     time::Duration,
 };
 
@@ -165,6 +165,11 @@ const MEMBERS_RAN_TIMES: u32 = 60;
 /// How long at least after a fetch that failed.
 const MEMBERS_FAILED: Duration = Duration::from_secs(60);
 const MEMBERS_KEY_FAILED: Duration = Duration::from_secs(10);
+/// How many lists one fetch for a key asks for at most, where what the sync
+/// skipped meanwhile makes the last one too old.
+const MEMBERS_KEY_LISTS: u32 = 2;
+/// How long they wait to be sent, in all: a message may wait for them too.
+const MEMBERS_KEY_WAITS: Duration = Duration::from_secs(10);
 
 /// Why a room's whole member list is fetched.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -175,8 +180,21 @@ pub(super) enum MembersFor {
     /// The list is not known to be all here, but what is known of its changes
     /// is shown.
     ItsOwn,
-    /// A call's key waits for it.
-    Key,
+    /// A call goes by it: it has every change up to the last the sync skipped.
+    Call,
+    /// A call's key, whose check began then (`Room::members_moment`).
+    Key(u64),
+}
+
+impl MembersFor {
+    /// Whether the room's list as it is will do.
+    fn has(self, room: &Room) -> bool {
+        match self {
+            Self::Lacking | Self::ItsOwn => room.are_members_synced(),
+            Self::Call => room.members_usable_since(0),
+            Self::Key(since) => room.members_usable_since(since),
+        }
+    }
 }
 
 /// The last fetch of a room's whole member list, or of one member.
@@ -212,10 +230,10 @@ impl MembersFetched {
     fn next(&self, why: MembersFor) -> Instant {
         self.at
             + match why {
-                MembersFor::Key if self.failed => self.ran.max(MEMBERS_KEY_FAILED),
+                MembersFor::Key(_) if self.failed => self.ran.max(MEMBERS_KEY_FAILED),
                 _ if self.failed => self.ran.max(MEMBERS_FAILED),
-                MembersFor::Key => Duration::ZERO,
-                MembersFor::Lacking => {
+                MembersFor::Key(_) => Duration::ZERO,
+                MembersFor::Lacking | MembersFor::Call => {
                     (self.ran * MEMBERS_RAN_TIMES).clamp(MEMBERS_LACKING, MEMBERS_BY_ITSELF)
                 }
                 MembersFor::ItsOwn => MEMBERS_BY_ITSELF,
@@ -649,22 +667,31 @@ impl Active {
     /// What sends an encrypted message still loads the list on its own where
     /// it needs it to share the message's key (the SDK's part).
     pub(super) async fn fetch_members(&self, room: &Room, why: MembersFor) -> bool {
-        if room.are_members_synced() {
+        if why.has(room) {
             return true;
         }
         let last = self.member_fetches.last(room, None);
         // One under way is waited for, and is this one's too.
         let mut last = last.lock().await;
         let started = Instant::now();
-        if room.are_members_synced() || last.is_some_and(|last| last.next(why) > started) {
-            return room.are_members_synced();
+        if why.has(room) || last.is_some_and(|last| last.next(why) > started) {
+            return why.has(room);
         }
         *last = Some(MembersFetched::given_up(started));
         // A connection that dropped is not the homeserver's answer.
         let mut resends = crate::error::RESENDS.iter();
+        let moment = room.members_moment();
+        let lists = AtomicU32::new(MEMBERS_KEY_LISTS);
         let (asked, fetched) = loop {
             let asked = Instant::now();
-            match room.sync_members().await {
+            let fetched = match why {
+                MembersFor::Key(since) => {
+                    let until = started + MEMBERS_KEY_WAITS;
+                    room.load_members_for_check(since, &lists, until).await
+                }
+                _ => room.sync_members().await,
+            };
+            match fetched {
                 Err(error) if crate::error::dropped_sdk(&error) => match resends.next() {
                     Some(pause) => {
                         let ran = Instant::now().saturating_duration_since(asked);
@@ -675,10 +702,12 @@ impl Active {
                 fetched => break (asked, fetched),
             }
         };
-        *last = Some(MembersFetched::since(asked, fetched.is_err()));
+        // A key whose list came behind once more waits as after a failure.
+        let behind = matches!(why, MembersFor::Key(_)) && !why.has(room);
+        *last = Some(MembersFetched::since(asked, fetched.is_err() || behind));
         match fetched {
             Ok(_) => {
-                if room.are_members_synced() {
+                if room.members_usable_since(moment) {
                     self.members_told.listed(room.room_id(), asked);
                 }
                 let _ = self.member_fetches.came.send(room.room_id().to_owned());
@@ -687,7 +716,7 @@ impl Active {
                 tracing::warn!(room = %room.room_id(), %error, "could not fetch the member list");
             }
         }
-        room.are_members_synced()
+        why.has(room)
     }
 
     /// Reads the member event of `user`, whom the room's stored members lack
@@ -720,6 +749,19 @@ impl Active {
             tracing::debug!(room = %room.room_id(), %error, "could not read a member's event");
         } else {
             let _ = self.member_fetches.came.send(room.room_id().to_owned());
+        }
+    }
+
+    /// Waits until the room's member list is to be fetched for `why`: for ever
+    /// while the one there will do.
+    pub(super) async fn members_wanted(&self, room: &Room, why: MembersFor) {
+        if why.has(room) {
+            std::future::pending::<()>().await;
+        }
+        match self.members_due(room, why) {
+            Some(due) => sleep(due.saturating_duration_since(Instant::now())).await,
+            // Fetched now, which `came` tells.
+            None => sleep(MEMBERS_FAILED).await,
         }
     }
 
@@ -799,16 +841,6 @@ impl Active {
             } else {
                 MembersFor::ItsOwn
             };
-            let due = async {
-                if room.are_members_synced() {
-                    std::future::pending::<()>().await;
-                }
-                match self.members_due(&room, why) {
-                    Some(due) => sleep(due.saturating_duration_since(Instant::now())).await,
-                    // Fetched now, which `came` tells.
-                    None => sleep(MEMBERS_FAILED).await,
-                }
-            };
             let of_another = |changed: std::result::Result<OwnedRoomId, RecvError>| {
                 changed.is_ok_and(|changed| changed != room.room_id())
             };
@@ -827,7 +859,7 @@ impl Active {
                 changed = told.recv() => if of_another(changed.map(|changed| changed.room_id)) {
                     continue;
                 },
-                () = due => {}
+                () = self.members_wanted(&room, why) => {}
             }
             let why = if skipped {
                 MembersFor::Lacking
@@ -2187,7 +2219,7 @@ impl Active {
             shared: Vec::new(),
             banned_in: Vec::new(),
         };
-        let mut out = HashSet::new();
+        let mut out = HashMap::new();
         for room in self.client.joined_rooms() {
             let Some(member) = self.member_now(&room, user_id).await else {
                 continue;
@@ -2200,7 +2232,7 @@ impl Active {
             if member.membership == MembershipState::Ban {
                 rooms.banned_in.push(room_id.clone());
             }
-            out.insert(room_id);
+            out.insert(room_id, member.event_id);
         }
         KnownRooms { met: rooms, out }
     }
@@ -2245,7 +2277,7 @@ impl Active {
         // it offers no lookup.
         let mut server: Option<Vec<String>> = None;
         // The rooms the user was not in by what the device knew before.
-        let mut out_before = HashSet::new();
+        let mut out_before = HashMap::new();
         let mut retry = FIRST_RETRY;
         let mut due = Instant::now();
         let mut last: Option<(Vec<String>, Vec<String>, bool)> = None;
@@ -2276,7 +2308,9 @@ impl Active {
                 // Once the device sees them come or leave, it knows better.
                 room_ids.retain(|room_id| {
                     !rooms.shared.contains(room_id)
-                        && (!out.contains(room_id) || out_before.contains(room_id))
+                        && out
+                            .get(room_id)
+                            .is_none_or(|left| out_before.get(room_id) == Some(left))
                 });
                 self.add_server_rooms(&mut rooms, room_ids);
             }
@@ -3432,8 +3466,9 @@ fn touches_membership(
 /// Where the account and a user meet by what the device knows.
 struct KnownRooms {
     met: UserRooms,
-    /// The joined rooms where the user is known and not in them.
-    out: HashSet<String>,
+    /// The joined rooms where the user is known and not in them, with the
+    /// member event that says so.
+    out: HashMap<String, Option<OwnedEventId>>,
 }
 
 /// What a homeserver's lookup of the rooms shared with a user said.
@@ -3840,7 +3875,14 @@ mod member_list_tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn rooms_shared_follow_what_the_device_sees() {
         const BOB: &str = "@bob:example.org";
-        for (answers, joins) in [(true, true), (true, false), (false, true)] {
+        // Whether the homeserver answers, whether they are seen to join, and
+        // whether an earlier leave of theirs is known.
+        for (answers, joins, left) in [
+            (true, true, false),
+            (true, false, false),
+            (true, false, true),
+            (false, true, false),
+        ] {
             let (account, active, dir, log) = crate::account::auth::tests::signed_in_asking(
                 |received| {
                     (received.path == "/_matrix/client/versions").then(|| {
@@ -3872,6 +3914,20 @@ mod member_list_tests {
                 .join_room_by_id(&RoomId::parse(HALL).unwrap())
                 .await
                 .expect("joined");
+            if left {
+                let mut told = active.members_told.subscribe();
+                sync(
+                    &active,
+                    vec![member_event(ANN, "Ann", "leave", 0)],
+                    false,
+                    2,
+                )
+                .await;
+                matrix_sdk::timeout::timeout(told.recv(), Duration::from_secs(5))
+                    .await
+                    .expect("in time")
+                    .expect("told");
+            }
             let lookups = || {
                 let log = log.lock().unwrap();
                 log.iter()
@@ -3930,7 +3986,7 @@ mod member_list_tests {
             )
             .await;
             shared(&[]).await;
-            assert_eq!(lookups(), asked, "asked again, {answers} {joins}");
+            assert_eq!(lookups(), asked, "asked again, {answers} {joins} {left}");
 
             stream.abort();
             account.shutdown().await;
