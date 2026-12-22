@@ -29,6 +29,7 @@ use matrix_sdk::{
             error::ErrorKind,
         },
         events::{AnyGlobalAccountDataEvent, GlobalAccountDataEventType},
+        time::Instant,
     },
     sleep::sleep,
 };
@@ -555,7 +556,7 @@ pub(super) async fn backup_status_task(active: Arc<Active>) {
         (
             None::<BackupAvailability>,
             POLL_FIRST,
-            None::<matrix_sdk::ruma::time::Instant>,
+            Instant::now(),
             backups.state_stream(),
             recovery.state_stream(),
             restoring.recovery_error.subscribe(),
@@ -569,22 +570,26 @@ pub(super) async fn backup_status_task(active: Arc<Active>) {
                     let poll = restoring.recovery_error.get().is_some()
                         || (backups.state() != BackupState::Enabled
                             && recovery.state() == RecoveryState::Incomplete);
-                    let (polled, woke) = tokio::select! {
-                        _ = states.next() => (false, false),
-                        _ = recovery_states.next() => (false, false),
-                        _ = errors.next() => (false, false),
-                        _ = wakes.next() => (false, true),
-                        () = availability_changed.notified() => (false, false),
-                        () = sleep(wait), if poll => (true, false),
+                    let mut woken = false;
+                    let mut next = poll.then(|| Instant::now() + wait);
+                    let polled = loop {
+                        tokio::select! {
+                            _ = states.next() => break false,
+                            _ = recovery_states.next() => break false,
+                            _ = errors.next() => break false,
+                            () = availability_changed.notified() => break false,
+                            () = super::key_wakes::until(next) => break !woken,
+                            Some(()) = wakes.next() => {
+                                woken = true;
+                                next = super::key_wakes::brought_forward(next, asked + POLL_FIRST);
+                            }
+                        }
                     };
                     if !polled {
                         wait = POLL_FIRST;
                     }
-                    if woke {
-                        super::key_wakes::not_before(asked, POLL_FIRST).await;
-                    }
                 }
-                let asked = Some(matrix_sdk::ruma::time::Instant::now());
+                let asked = Instant::now();
                 let available = match backups.deletion_plan().await {
                     Ok(Some(backup)) => BackupAvailability::Present(backup),
                     Ok(None) => BackupAvailability::Absent,

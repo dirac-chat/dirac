@@ -4,6 +4,8 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+- After you signed in to a new account, "Set Up Recovery" could take up to a minute to appear. It appears at once again.
+
 ## [v2.0.0-alpha.15] - 2026-12-21
 
 - Dirac no longer says "Connection Lost!" when your homeserver is only slow, or refuses requests for a while. The banner is for a connection that is really gone. When the homeserver has answered nothing normally for a whole minute, a line says so and that Dirac keeps trying, and it goes away with the first answer. Nothing in the app is held back meanwhile.

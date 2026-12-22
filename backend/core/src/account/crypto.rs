@@ -515,12 +515,12 @@ const CONFIRM_AFTER: Duration = Duration::from_millis(300);
 #[cfg(not(test))]
 const ASK_AGAIN: Duration = Duration::from_secs(60);
 #[cfg(test)]
-const ASK_AGAIN: Duration = Duration::from_millis(150);
+const ASK_AGAIN: Duration = Duration::from_millis(900);
 /// How soon after an answer that could not say, or none.
 #[cfg(not(test))]
 const ASK_AGAIN_UNKNOWN: Duration = Duration::from_secs(60);
 #[cfg(test)]
-const ASK_AGAIN_UNKNOWN: Duration = Duration::from_millis(150);
+const ASK_AGAIN_UNKNOWN: Duration = Duration::from_millis(900);
 
 /// Keeps `Active::identity_damaged` up to date, see
 /// `Session::identity_damaged`: set only once two answers, at least
@@ -600,22 +600,20 @@ pub(super) async fn identity_damage_task(active: Arc<Active>) {
         }
         last = Some(served);
         let wait = wait.map(|wait| if confirming { wait } else { wait.max(slow) });
-        let again = async {
-            match wait {
-                Some(wait) => sleep(wait).await,
-                None => future::pending::<()>().await,
-            }
-        };
-        tokio::select! {
-            update = identities.next() => {
-                if update.is_none() {
-                    identities = boxed(stream::pending());
+        let mut next = wait.map(|wait| matrix_sdk::ruma::time::Instant::now() + wait);
+        loop {
+            tokio::select! {
+                update = identities.next() => {
+                    if update.is_none() {
+                        identities = boxed(stream::pending());
+                    }
+                    break;
                 }
-            }
-            () = again => {}
-            _ = wakes.stream.next() => {
-                slow = ASK_AGAIN;
-                super::key_wakes::not_before(Some(asked), ASK_AGAIN).await;
+                () = super::key_wakes::until(next) => break,
+                Some(()) = wakes.stream.next() => {
+                    slow = ASK_AGAIN;
+                    next = super::key_wakes::brought_forward(next, asked + ASK_AGAIN);
+                }
             }
         }
     }
@@ -2241,6 +2239,123 @@ mod tests {
                 .any(|request| request.contains("/keys/device_signing/upload")),
             "the identity was replaced: {:?}",
             log.lock().unwrap()
+        );
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The identity of a new account is noticed as soon as it is set up,
+    /// whatever woke the check of what the homeserver serves just before.
+    /// Until then the first device does not count as verified.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_identity_set_up_right_after_a_wake_is_noticed_at_once() {
+        use std::{
+            sync::{
+                Arc,
+                atomic::{AtomicBool, Ordering::SeqCst},
+            },
+            time::Duration,
+        };
+
+        const SIGNING: &str = "/_matrix/client/v3/keys/device_signing/upload";
+        // The login's own setup is refused, for the check to find nothing
+        // before the identity is there.
+        let refused = Arc::new(AtomicBool::new(false));
+        let accepting = Arc::new(AtomicBool::new(false));
+        let (account, active, dir, _) = crate::account::auth::tests::signed_in({
+            let (refused, accepting) = (refused.clone(), accepting.clone());
+            move |received| match (received.method.as_str(), received.path.as_str()) {
+                ("POST", "/_matrix/client/v3/keys/upload") => {
+                    Some((200, serde_json::json!({ "one_time_key_counts": {} })))
+                }
+                ("POST", "/_matrix/client/v3/keys/query") => {
+                    Some((200, serde_json::json!({ "device_keys": {} })))
+                }
+                ("POST", SIGNING) if accepting.load(SeqCst) => Some((200, serde_json::json!({}))),
+                ("POST", SIGNING) => {
+                    refused.store(true, SeqCst);
+                    Some((
+                        403,
+                        serde_json::json!({ "errcode": "M_FORBIDDEN", "error": "no" }),
+                    ))
+                }
+                ("POST", "/_matrix/client/v3/keys/signatures/upload") => {
+                    Some((200, serde_json::json!({ "failures": {} })))
+                }
+                _ => None,
+            }
+        })
+        .await;
+        let wait = async |limit, what: &str, met: &dyn Fn() -> bool| {
+            tokio::time::timeout(limit, async {
+                while !met() {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .expect(what);
+        };
+        wait(IDENTITY_TEST_TIMEOUT, "no identity is served yet", &|| {
+            refused.load(SeqCst) && active.identity_missing.get()
+        })
+        .await;
+        active.looked_at_keys();
+        // For the check to take the wake up before the identity changes.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        accepting.store(true, SeqCst);
+        {
+            let _resetting = active.resetting.lock().await;
+            active
+                .client
+                .encryption()
+                .bootstrap_cross_signing(None)
+                .await
+                .expect("the identity is set up");
+        }
+        wait(
+            super::ASK_AGAIN / 3,
+            "the identity is noticed at once",
+            &|| !active.identity_missing.get(),
+        )
+        .await;
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Whatever wakes the check while it confirms a damaged identity, the
+    /// second answer is asked for in its own time.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_wake_does_not_put_off_confirming_a_damaged_identity() {
+        let (answered, mut replies) = tokio::sync::watch::channel(None);
+        let (account, active, dir, _) = crate::account::auth::tests::signed_in(move |received| {
+            (received.method == "POST" && received.path == "/_matrix/client/v3/keys/query").then(
+                || {
+                    answered.send_if_modified(|first| {
+                        first.get_or_insert_with(std::time::Instant::now);
+                        true
+                    });
+                    (200, answer_json(&identity(true), &ALL, &[]))
+                },
+            )
+        })
+        .await;
+        replies.changed().await.expect("the homeserver is running");
+        let first = replies.borrow().expect("the homeserver answered");
+        let waking = tokio::spawn({
+            let active = active.clone();
+            async move {
+                loop {
+                    active.looked_at_keys();
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                }
+            }
+        });
+        wait_for_damage(&active, true, "the identity was not said to be damaged").await;
+        let took = first.elapsed();
+        waking.abort();
+        assert!(
+            (super::CONFIRM_AFTER..super::ASK_AGAIN).contains(&took),
+            "said after {took:?}"
         );
         account.shutdown().await;
         let _ = std::fs::remove_dir_all(&dir);
