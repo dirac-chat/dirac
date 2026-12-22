@@ -456,7 +456,8 @@ mod tests {
             let first_stop = !typing && !told.contains(&false);
             told.push(typing);
             Some(match first_stop {
-                true => (503, json!({ "errcode": "M_UNKNOWN", "error": "busy" })),
+                // The SDK does not try this one again itself.
+                true => (400, json!({ "errcode": "M_UNKNOWN", "error": "busy" })),
                 false => (200, json!({})),
             })
         })
