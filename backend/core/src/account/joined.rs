@@ -64,6 +64,7 @@ use super::{
     Active,
     notifications::{Newest, announce_read},
     rings::RING_TYPES,
+    walks::asked_again,
 };
 
 /// How many events from before the join are read at most.
@@ -221,10 +222,12 @@ impl Active {
         // join there, whatever earlier join the device still holds), and
         // what came before it, read further back when the page holds too
         // little of it.
-        let mut options = MessagesOptions::backward();
-        options.limit = ((2 * LOOK_BACK) as u16).into();
-        let page = room
-            .messages(options)
+        let latest = || {
+            let mut options = MessagesOptions::backward();
+            options.limit = ((2 * LOOK_BACK) as u16).into();
+            room.messages(options)
+        };
+        let page = asked_again(latest)
             .await
             .context("reading the room's latest events")?;
         let Some(at) = page
@@ -258,10 +261,12 @@ impl Active {
         let mut pages = 1;
         while before.len() < LOOK_BACK && pages < PAGES {
             let Some(token) = from.take() else { break };
-            let mut options = MessagesOptions::backward().from(Some(token.as_str()));
-            options.limit = ((LOOK_BACK - before.len()) as u16).into();
-            let older = room
-                .messages(options)
+            let earlier = || {
+                let mut options = MessagesOptions::backward().from(Some(token.as_str()));
+                options.limit = ((LOOK_BACK - before.len()) as u16).into();
+                room.messages(options)
+            };
+            let older = asked_again(earlier)
                 .await
                 .context("reading the room's earlier events")?;
             before.extend(older.chunk.into_iter().take(LOOK_BACK - before.len()));

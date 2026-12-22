@@ -167,6 +167,15 @@ pub(crate) fn dropped_sdk(error: &matrix_sdk::Error) -> bool {
     matches!(error, matrix_sdk::Error::Http(http) if dropped(http))
 }
 
+/// Whether `error` may be gone when the same is asked a moment later: the
+/// connection dropped, or the homeserver, or what stands before it, failed.
+pub(crate) fn passing_sdk(error: &matrix_sdk::Error) -> bool {
+    dropped_sdk(error)
+        || error
+            .as_client_api_error()
+            .is_some_and(|error| error.status_code.is_server_error())
+}
+
 /// A request to a homeserver on this device that closes each connection
 /// before answering: the error the HTTP client gives for it.
 #[cfg(all(test, not(target_family = "wasm")))]

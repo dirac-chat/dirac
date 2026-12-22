@@ -19,6 +19,8 @@ use matrix_sdk::{
     sleep::sleep,
 };
 
+use crate::error::{passing_sdk, resend_pause};
+
 /// How long a page waits out a homeserver that refuses requests for a while.
 const REFUSAL_PATIENCE: Duration = Duration::from_secs(20);
 
@@ -137,6 +139,34 @@ pub(super) fn page_config(client: &Client) -> RequestConfig {
         .disable_retry()
         .patient_with_refusals(REFUSAL_PATIENCE)
         .costly()
+}
+
+/// The waits before a page something waits for is asked for again after an
+/// error that may pass; each is at least as long as the page ran.
+#[cfg(not(test))]
+const PASSING: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(5)];
+#[cfg(test)]
+const PASSING: [Duration; 2] = [Duration::from_millis(1), Duration::from_millis(20)];
+
+/// What `ask` reads of the homeserver, asked for a few times where it fails
+/// for the moment ([`passing_sdk`]): the SDK sends such a request once.
+pub(super) async fn asked_again<T, F>(ask: impl Fn() -> F) -> matrix_sdk::Result<T>
+where
+    F: Future<Output = matrix_sdk::Result<T>>,
+{
+    let mut pauses = PASSING.iter();
+    loop {
+        let asked = Instant::now();
+        let error = match ask().await {
+            Err(error) if passing_sdk(&error) => error,
+            answer => return answer,
+        };
+        let Some(pause) = pauses.next() else {
+            return Err(error);
+        };
+        let ran = Instant::now().saturating_duration_since(asked);
+        sleep(resend_pause(*pause, ran)).await;
+    }
 }
 
 #[cfg(test)]
