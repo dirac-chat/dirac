@@ -54,6 +54,7 @@ use super::{
     members_told::MembersTold,
     rooms::summarize,
     unread::{self, Rules, Touch},
+    walks::asked_again,
 };
 use crate::{
     conn::Emitter,
@@ -1954,10 +1955,10 @@ impl Active {
                 }
             })
         };
-        let context = room
-            .event_with_context(&found, true, UInt::from(PAGE * 2), None)
-            .await
-            .map_err(IntoBackendError::into_backend_error)?;
+        let context =
+            asked_again(|| room.event_with_context(&found, true, UInt::from(PAGE * 2), None))
+                .await
+                .map_err(IntoBackendError::into_backend_error)?;
         let seen: Vec<Value> = context
             .events_before
             .iter()
@@ -1976,12 +1977,13 @@ impl Active {
             let Some(from) = token.take() else {
                 break;
             };
-            let mut options = MessagesOptions::forward().from(Some(from.as_str()));
-            options.limit = UInt::from(PAGE);
-            let page = room
-                .messages(options)
-                .await
-                .map_err(IntoBackendError::into_backend_error)?;
+            let page = asked_again(|| {
+                let mut options = MessagesOptions::forward().from(Some(from.as_str()));
+                options.limit = UInt::from(PAGE);
+                room.messages(options)
+            })
+            .await
+            .map_err(IntoBackendError::into_backend_error)?;
             let seen: Vec<Value> = page
                 .chunk
                 .iter()
@@ -2805,6 +2807,91 @@ mod tests {
         Echoes, RowRule, members_touched, redact_state, route_unknown, row_shown,
         shown_in_timeline, turns_encryption_on,
     };
+
+    /// A date is found past an answer of the homeserver that failed in
+    /// passing, for what is around the event it names and for each page after.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_date_is_found_past_a_passing_error() {
+        use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+
+        use dirac_protocol::rooms::EventAtParams;
+        use matrix_sdk::ruma::room_id;
+
+        use crate::account::{auth::tests::signed_in, fake::Received};
+
+        const HALL: &str = "!hall:example.org";
+        let event = |id: &str, kind: &str, content: Value| {
+            json!({
+                "type": kind,
+                "event_id": id,
+                "room_id": HALL,
+                "sender": "@someone:example.org",
+                "origin_server_ts": 1_000,
+                "content": content,
+            })
+        };
+        let reaction = event(
+            "$reaction",
+            "m.reaction",
+            json!({ "m.relates_to": {
+                "rel_type": "m.annotation", "event_id": "$old", "key": "+",
+            } }),
+        );
+        let message = event(
+            "$message",
+            "m.room.message",
+            json!({ "msgtype": "m.text", "body": "hello" }),
+        );
+        let failed = [AtomicBool::new(false), AtomicBool::new(false)];
+        let once = move |at: usize, answer: Value| {
+            if failed[at].swap(true, SeqCst) {
+                (200, answer)
+            } else {
+                (500, json!({ "errcode": "M_UNKNOWN", "error": "no" }))
+            }
+        };
+        let (account, active, dir, _) = signed_in(move |received: &Received| {
+            let path = &received.path;
+            Some(if received.method == "POST" && path.contains("/join") {
+                (200, json!({ "room_id": HALL }))
+            } else if path.contains("/timestamp_to_event") {
+                (
+                    200,
+                    json!({ "event_id": "$reaction", "origin_server_ts": 1_000 }),
+                )
+            } else if path.contains("/event/") {
+                (200, reaction.clone())
+            } else if path.contains("/context/") {
+                let around = json!({
+                    "event": reaction, "events_before": [], "events_after": [],
+                    "state": [], "start": "back", "end": "on",
+                });
+                once(0, around)
+            } else if path.ends_with("/messages") && received.target.contains("from=on") {
+                once(1, json!({ "chunk": [message], "start": "on" }))
+            } else {
+                return None;
+            })
+        })
+        .await;
+        active
+            .client
+            .join_room_by_id(room_id!("!hall:example.org"))
+            .await
+            .unwrap();
+        let found = active
+            .event_at(EventAtParams {
+                room_id: HALL.to_owned(),
+                ts: 900,
+                rows: None,
+            })
+            .await
+            .expect("found past the errors");
+        assert_eq!(found.event_id, "$message");
+        drop(active);
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// `user.rooms` follows a room's stored members also where no sync names
     /// them (a member list loaded): a reload, or an update naming the user or

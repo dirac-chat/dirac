@@ -68,15 +68,16 @@ use matrix_sdk::{
                 message::{MessageType, OriginalSyncRoomMessageEvent},
             },
         },
+        time::Instant,
     },
     sleep::sleep,
 };
 use tokio::sync::watch;
 
-use super::Active;
+use super::{Active, walks::asked_again};
 use crate::{
     conn::Emitter,
-    error::{Context, Result},
+    error::{Context, Result, resend_pause},
     util::boxed,
 };
 
@@ -99,6 +100,13 @@ const LOOK_BACK: u16 = 20;
 /// at most, see `look_at_answers`. A request has a handful.
 const ANSWERS_PAGE: u16 = 50;
 const ANSWERS_PAGES: usize = 4;
+
+/// How long at least until the answers to a request that could not be read
+/// are asked for again, doubled each time.
+#[cfg(not(test))]
+const ANSWERS_AGAIN: Duration = Duration::from_secs(30);
+#[cfg(test)]
+const ANSWERS_AGAIN: Duration = Duration::from_millis(20);
 /// How long a request found that way waits at most for the next sync.
 const SETTLE: Duration = Duration::from_secs(3);
 /// How long a request the SDK announces waits before it is followed, by
@@ -286,11 +294,14 @@ fn message_like(
 /// The answers to the request with the given event ID in the room, from the
 /// homeserver's relations of its event, wherever in the room's history they
 /// are, oldest first, in `ANSWERS_PAGES` pages at most. A page that cannot be
-/// read ends the reading; the pages read before it are kept.
+/// read ends the reading; the pages read before it are kept, with its error.
 async fn answers(
     room: &Room,
     request: &EventId,
-) -> Vec<(AnySyncMessageLikeEvent, Option<Arc<EncryptionInfo>>)> {
+) -> (
+    Vec<(AnySyncMessageLikeEvent, Option<Arc<EncryptionInfo>>)>,
+    Option<matrix_sdk::Error>,
+) {
     let mut options = RelationsOptions {
         dir: Direction::Forward,
         limit: Some(ANSWERS_PAGE.into()),
@@ -299,20 +310,21 @@ async fn answers(
     };
     let mut answers = Vec::new();
     for _ in 0..ANSWERS_PAGES {
-        let relations = match room.relations(request.to_owned(), options.clone()).await {
-            Ok(relations) => relations,
-            Err(error) => {
-                tracing::debug!(%error, "could not read all the answers to a request");
-                break;
-            }
-        };
+        let relations =
+            match asked_again(|| room.relations(request.to_owned(), options.clone())).await {
+                Ok(relations) => relations,
+                Err(error) => {
+                    tracing::debug!(%error, "could not read all the answers to a request");
+                    return (answers, Some(error));
+                }
+            };
         answers.extend(relations.chunk.iter().filter_map(message_like));
         let Some(next) = relations.next_batch_token else {
             break;
         };
         options.from = Some(next);
     }
-    answers
+    (answers, None)
 }
 
 /// Whether the event is a request to verify the account, sent by another
@@ -726,9 +738,16 @@ impl Verifications {
     /// account ends the request here, unless this device answered first, and
     /// the SDK decides which in the room's order. The SDK takes the answers in
     /// the account's name, and a cancel or done from the user who asked.
-    async fn look_at_answers(&self, client: &Client, room: &Room, request: &EventId) {
+    /// Returns the error that kept some of them from being read.
+    async fn look_at_answers(
+        &self,
+        client: &Client,
+        room: &Room,
+        request: &EventId,
+    ) -> Option<matrix_sdk::Error> {
         let encryption = client.encryption();
-        for (event, info) in answers(room, request).await {
+        let (answers, error) = answers(room, request).await;
+        for (event, info) in answers {
             let taken = encryption
                 .receive_room_verification_event(room.room_id(), &event, info.as_deref())
                 .await;
@@ -736,12 +755,15 @@ impl Verifications {
                 tracing::debug!(%error, "could not take in an answer to a request");
             }
         }
+        error
     }
 
     /// Reads the answers to an in-room request from another user once, when
     /// it is taken in, shown or not: another device of the account may have
     /// answered it before this device knew of it, for instance while the keys
     /// of the device that asked were not known yet, see `look_at_answers`.
+    /// A homeserver that does not give them is asked again, ever less often,
+    /// for as long as the request can be answered.
     fn read_answers_once(self: &Arc<Self>, request: &VerificationRequest) {
         let Some(room_id) = request.room_id() else {
             return;
@@ -766,9 +788,41 @@ impl Verifications {
         }
         let this = self.clone();
         let client = active.client.clone();
+        let request = request.clone();
         self.keep(spawn(async move {
-            this.look_at_answers(&client, &room, &event_id).await
+            let over = || request.is_done() || request.is_cancelled() || now() >= until;
+            this.read_answers(&client, &room, &event_id, over).await;
         }));
+    }
+
+    /// `look_at_answers`, again until all of them were read, the homeserver
+    /// refuses them, or the request is `over`.
+    async fn read_answers(
+        &self,
+        client: &Client,
+        room: &Room,
+        request: &EventId,
+        over: impl Fn() -> bool,
+    ) {
+        let mut pause = ANSWERS_AGAIN;
+        loop {
+            let asked = Instant::now();
+            let Some(error) = self.look_at_answers(client, room, request).await else {
+                return;
+            };
+            let refused = error.as_client_api_error().is_some_and(|error| {
+                error.status_code.is_client_error() && error.status_code.as_u16() != 429
+            });
+            if refused {
+                return;
+            }
+            let ran = Instant::now().saturating_duration_since(asked);
+            sleep(resend_pause(pause, ran)).await;
+            if over() {
+                return;
+            }
+            pause *= 2;
+        }
     }
 
     /// Takes in the requests the account's other devices and other users
@@ -953,12 +1007,19 @@ impl Verifications {
         if room.active_members_count() > 2 {
             return;
         }
-        let mut options = MessagesOptions::backward();
-        options.limit = LOOK_BACK.into();
-        let messages = match room.messages(options).await {
+        let latest = asked_again(|| {
+            let mut options = MessagesOptions::backward();
+            options.limit = LOOK_BACK.into();
+            room.messages(options)
+        });
+        let messages = match latest.await {
             Ok(messages) => messages,
             Err(error) => {
                 tracing::debug!(%error, "could not read the latest events of a joined room");
+                self.look_again
+                    .lock()
+                    .unwrap()
+                    .insert(room.room_id().to_owned(), now() + REQUEST_LIFETIME);
                 return;
             }
         };
@@ -2805,12 +2866,79 @@ mod tests {
         relations().match_from("next").error500().mount().await;
 
         let room = client.get_room(dm).unwrap();
-        let read = answers(&room, event_id!("$request")).await;
+        let (read, error) = answers(&room, event_id!("$request")).await;
+        assert!(error.is_some(), "not all were read");
         let read: Vec<_> = read
             .iter()
             .map(|(event, _)| event.event_id().to_owned())
             .collect();
         assert_eq!(read, vec![event_id!("$first").to_owned()]);
+    }
+
+    /// An error in passing leaves no answer to a request unread: the page is
+    /// asked for again, and the whole again later where that fails too, until
+    /// the request is over. What the homeserver refuses is not asked again.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn answers_that_could_not_be_read_are_asked_for_again() {
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+
+        use crate::account::{auth::tests::signed_in, fake::Received};
+
+        const DM: &str = "!dm:example.org";
+        let asked = Arc::new(AtomicUsize::new(0));
+        let failing = Arc::new(Mutex::new((0, 500)));
+        let (count, fails) = (asked.clone(), failing.clone());
+        let (account, active, dir, _) = signed_in(move |received: &Received| {
+            if received.method == "POST" && received.path.contains("/join") {
+                return Some((200, json!({ "room_id": DM })));
+            }
+            received.path.contains("/relations/").then(|| {
+                let (times, status) = *fails.lock().unwrap();
+                if count.fetch_add(1, SeqCst) < times {
+                    (status, json!({ "errcode": "M_UNKNOWN", "error": "no" }))
+                } else {
+                    (200, json!({ "chunk": [] }))
+                }
+            })
+        })
+        .await;
+        let client = active.client.clone();
+        let room = client
+            .join_room_by_id(room_id!("!dm:example.org"))
+            .await
+            .unwrap();
+        let request = event_id!("$request");
+        let fail = |times, status| {
+            asked.store(0, SeqCst);
+            *failing.lock().unwrap() = (times, status);
+        };
+
+        fail(1, 500);
+        assert!(answers(&room, request).await.1.is_none(), "a lone error");
+        assert_eq!(asked.load(SeqCst), 2);
+
+        let verifications = &active.verifications;
+        fail(4, 500);
+        verifications
+            .read_answers(&client, &room, request, || false)
+            .await;
+        assert_eq!(asked.load(SeqCst), 5, "asked until they were read");
+
+        fail(100, 500);
+        verifications
+            .read_answers(&client, &room, request, || true)
+            .await;
+        assert_eq!(asked.load(SeqCst), 3, "the request is over");
+
+        fail(100, 403);
+        verifications
+            .read_answers(&client, &room, request, || false)
+            .await;
+        assert_eq!(asked.load(SeqCst), 1, "refused");
+
+        drop((room, client, active));
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A flow ID names one verification for the whole session, however many
