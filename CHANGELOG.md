@@ -4,89 +4,71 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+### Security
+
 - This release closes security gaps in how Dirac verifies devices and people, in how it keeps a new encrypted chat encrypted, and in who can read earlier messages after a verification request, most of them found in the Matrix library Dirac is built on. They needed a dishonest homeserver or a dishonest contact. Please update on all your devices. Most people need to do nothing more. If you have a reason to doubt your homeserver, look through Settings > Devices, sign out any device you do not know, and verify your own again: with your Recovery Key at hand, sign out and back in on each.
-- When a scanned code cannot verify a device because the one scanning it is not verified itself, Dirac says so and what to do instead. Before, it said that the code was the wrong one.
-- Copying several messages at once now gives a clean chat log: the sender and time above their messages and one line for each line of text, without the reaction buttons, reactions, and empty lines that came along before.
-- Pinning messages from two places at once, or in two accounts that share a room, no longer undoes one of the pins. A pin is also tried again when a server in front of your homeserver answers with an error page of its own.
-- "Mark as Read" never marks as read what arrived after you chose it, however long your homeserver takes.
-- When your homeserver refuses a reaction, a deletion or a vote for good, Dirac tells you once about each, also when several are refused together, and what you send afterward is never held back by it.
-- A reaction, a deletion or a vote that your homeserver keeps failing at no longer holds back the messages you send after it. Dirac goes on trying it for seven days, and tells you if it gives up.
-- That a reaction, a deletion or a vote was not sent is now said under the message it was for, when that is on the screen.
-- A message, an edit or a file that could not be sent for seven days is no longer deleted when Dirac starts. It stays in its chat as not sent, and goes out only when you choose Retry.
-- An edit your homeserver refused now says so under the message, with Retry and Cancel. Before, nothing showed it, and it held back what you sent after it in that chat.
-- An edit is tried again by itself for a while when your homeserver is busy or failing, instead of being given up at the first refusal. It waits as long as your homeserver asks, and you can cancel it meanwhile; when that would take more than two minutes, Dirac says at once that it was not saved and keeps your text.
-- An edit you make while its message is still being sent is no longer lost when the connection drops right after the message went out. It is sent once your homeserver answers again.
-- A file sent from a browser is no longer given up because your homeserver paused requests just before its upload began: Dirac goes on by itself.
-- A message waiting behind one that failed to send says at once what it waits for.
-- When your homeserver asks for a long pause while Dirac hands out a room's encryption key, that room no longer stands still until the pause is over.
-- Dirac asks for encryption keys again no sooner than your homeserver allows, and many short pauses no longer add up to a long one for a whole room.
-- A large file that Dirac said it could not send is no longer sent later all the same.
-- Others see you typing for as long as you type when your homeserver is slow, and no longer after you have stopped.
-- Downloads wait as long as your homeserver asks when it limits requests, and are tried again after more kinds of brief failures.
-- When Dirac does not know why a message failed, it says so instead of naming a wrong reason.
-- Dirac is back sooner when your homeserver, your network or you are. A first sync that failed is tried again after at most two minutes (before, up to ten), after 15 seconds at most when your device changed networks, and at once when you come back to Dirac or your network returns, except where your homeserver asked for a longer wait.
-- A server in front of your homeserver that asks for a very long pause, an hour for example, no longer stops Dirac for more than about a minute at a time; only what it refused waits as long as it asked, ten minutes at most. A media server that is down pauses only pictures and files, and a limit on one of your accounts no longer holds back another on the same homeserver.
-- A message or file you send just as your device wakes up or changes networks no longer goes out unencrypted when encryption was turned on in the room meanwhile: Dirac asks your homeserver again first.
-- Signing in or out waits a few seconds at most while your homeserver refuses requests.
-- When something in front of your homeserver blocks a message for good, Dirac says that it failed. Before, it tried for days and held back every later message in that room.
-- Dirac no longer asks a slow homeserver again for a room's history or members while it may still be working on them, only because the connection was quiet for a while.
-- The member list no longer shows only a loading sign for up to an hour, or misses people who joined, after someone joined or left or after Dirac was offline. Joins, leaves and name changes show at once on every homeserver. When Dirac missed part of a room, it fetches the list again by itself within minutes, less often where that takes the homeserver long.
-- A changed display name or picture shows at once on messages, replies, search results, notifications, Mutual Rooms and in calls, on every homeserver. Before, some places kept the old one until the member list was fetched again.
-- Someone who is removed from a room, banned or leaves it is out of its call at once and gets no further keys of the call. Where Dirac cannot be sure who is still in the room, it asks your homeserver before it hands out a key.
-- When you join a call in a room Dirac has not loaded the member list of yet, you hear and see those who are already in it. Before, they stayed silent and black.
-- When Dirac missed part of a room during a call, it asks your homeserver at once who is still in the room, so someone removed meanwhile gets no further keys of the call, and someone who came meanwhile is heard and seen.
-- In a call, people no longer stay silent or black for the rest of it because your homeserver refused requests for a minute or longer, or took longer than a few seconds for the room's member list: Dirac keeps trying to hand them the key of the call, in busy rooms and with a busy account as well. And those who already hear each other go on doing so meanwhile, whoever comes or leaves.
-- When you change your name in a single room, Recent Mentions and mention badges go by the new one at once, on every homeserver. An invite from someone who has left the last room you shared moves out of "Known", and search for a direct chat looks for the person who is in it now.
-- Recent Mentions, Jump to Date and Mark as Read no longer wait behind history that Dirac reads in the background, such as for the search index or a notification.
-- Jump to Date no longer fails, and a verification request from another user is no longer missed, because your homeserver failed to answer once.
-- "Scan until a new mention is found" in Recent Mentions scans until one is found again; it no longer stops after 10,000 messages. "Stop" takes effect as soon as the page being read is there, and a scan that was stopped or failed goes on from where it was.
-- After a long time offline, Dirac finds the messages deleted meanwhile even in a very busy room, and goes on from where it was when your homeserver does not answer.
-- Replies in a long thread are found however far back they are; looking for them no longer ends after a few pages.
-- When a phone was offline and several notifications were combined into one, a room that your homeserver cannot answer for no longer holds back the notifications of the others.
-- Dirac asks your homeserver for a room's whole member list less often: where it only lacks one person, it asks for that one, and someone who comes to a room or leaves it during a call no longer costs everyone in the call the whole list. A search index that has to read a room again reads it once, not once for each missing part.
-- A message or file that has to wait before it goes, because your homeserver refuses requests or your device slept, is prepared again at the moment it is sent. Someone who left the room meanwhile cannot read it, and it does not go unencrypted to a room where encryption was turned on in the meantime.
-- When your homeserver forgets where one of Dirac's two syncs was, Dirac starts only that one over. Before, it started both over, which took a busy homeserver twice the work.
-- A message that somebody pins again shortly after you unpinned it stays pinned when you unpin another.
-- On Synapse homeservers, you show as online the moment you come back to Dirac, also while Dirac is open and unused on another device. Before, that other device could hold it back, so that others saw you as away for up to half a minute while you were there.
-- On Synapse homeservers, you no longer show as offline to others for up to a minute after you create or join your first room.
-- On Continuwuity homeservers, a Dirac you left on another device no longer shows you as away for minutes while you use this one. On such a homeserver you can turn idle up to five minutes later than before if you are signed in on more than one device.
-- A status message you set in another app is no longer replaced by an older one when your homeserver limits or fails Dirac's requests at that moment.
-- In an open direct message, someone who loses their connection for a moment no longer stands under "Offline" long after they are back: usually for less than half a minute, where it could be two minutes. Your own account also comes back online sooner once your homeserver answers about presence again.
-- Dirac asks your homeserver less about presence: about a quarter fewer requests for your own while you use it on a Synapse homeserver, and in a long member list nobody out of view for the first time while you are away. When such a request fails, Dirac waits longer each time before it asks again.
-- When you come back to Dirac after a while, a member list shows within a few minutes who in view is online now. Before, twenty people could take ten minutes, with old states shown until then.
-- Opening a chat no longer makes Dirac write to your homeserver every time. So that your other devices stay silent for the chat in front of you, Dirac tells them about it once you have stayed in it for two seconds, and only when you have another device signed in and the chat is not muted.
-- On Android, a notification is no longer held back for as long as a busy homeserver refuses requests when Dirac checks whether you are reading the message on another device.
-- After you signed in to a new account, "Set Up Recovery" could take up to a minute to appear. It appears at once again.
-- Dirac no longer asks your homeserver about your key backup again and again while you write or receive messages, and once instead of about a dozen times when it starts. With two views of your devices open, an answer to one no longer makes the other ask for the list again.
-- On homeservers that answer Dirac's first request for encryption news only after half a minute, as Continuwuity does, every start was noted as a time without an answer from the homeserver, and what waits for the homeserver to be well waited with it. It no longer is.
-- A room you were removed from while your homeserver was refusing requests is now noticed soon after it answers again, and going from room to room no longer puts off the check of the room you are looking at.
-- When your homeserver does not answer while Dirac opens an account, the loading screen now says so instead of only turning.
-- When messages stop coming although the homeserver still answers some of Dirac's requests, Dirac now says after a minute that the homeserver is not answering normally. Before, it said nothing.
-- The desktop and Android apps notice much sooner that the internet is gone, and that it is back: at once when the device loses its network, and after about 20 seconds when only the way beyond the router is cut.
-- A room you have read no longer flickers between read and unread while your homeserver is slow or refuses requests: it stays read, and Dirac tells the homeserver as soon as it can.
-- A new message, mention or reply shows its badge at once again, instead of about a second later, and what you read on another device clears as fast.
-- An encrypted message that cannot be read yet now counts in its room's badge on every homeserver. On Synapse it only showed a dot.
-- A chat you mark as unread while an earlier read of it is still waiting for a busy homeserver stays marked, whether that was Mark as Read or your seeing its newest message.
-- Seeing the newest message of a room no longer marks replies in its threads as read that Dirac has not loaded.
-- On Tuwunel homeservers, a mention in a thread that Dirac has not loaded shows on its room until you read the thread or mark the room as read, also when you have read the rest of the room.
-- When your homeserver refuses to mark a room as read, its badge no longer comes and goes while you look at the room, and Dirac tries again only when a new message comes or you open the room again.
-- A message you saw just before leaving a room is marked as read, also when your homeserver did not answer the read before it.
-- A chat you mark as unread on another device stays marked, also when this device is still trying to tell your homeserver that you read the chat before that.
-- On Synapse homeservers, unread counts and mentions are right after Dirac was closed or offline, without opening the rooms: also in threads and encrypted rooms, and for all but the oldest when more than a hundred messages came in. Dirac asks your homeserver once for the list of what is unread, after a start and after an absence. Since 2.0.0-alpha.14 the count of a room with many new messages could stay too low until you opened it.
-- Marking a space or a list of chats as read no longer waits for one room that your homeserver is slow with, and sends nothing for rooms the homeserver already has as read. A room whose latest message Dirac could not find is now reported instead of silently staying unread on your other devices.
-- Mark as Read no longer moves your read position back when you had read further on another device.
-- A notification for a message in a very busy room is no longer left out because Dirac could not find out whether you had read it.
-- Dirac sends your homeserver fewer requests. It asks for a room's member list once when you open the room instead of twice, gets the rooms you used last ready after a start with one request instead of one for each room, and lets each request for the accounts you are not looking at wait for news for up to half a minute instead of asking every few seconds. New messages arrive as fast as before.
-- The message a reply answers shows again when you come back to a room. Before, the quotes in a room you opened again after many others could stay gray bars. Dirac also asks your homeserver for such a message once, and again only when it may have missed an edit or a deletion. In an encrypted room, a quote also follows an edit whose key arrives late, while you look at it.
-- When someone leaves an encrypted room while your message is on its way and Dirac missed the moment, for example because the connection was gone, Dirac asks for the member list again before it sends, so that the message is not readable for them.
-- After your homeserver failed to answer a request for someone's encryption keys, the next message you send in an encrypted room with them no longer waits ten seconds before it goes out.
-- When you open Dirac after a while, the rooms with the newest messages are the ones it gets ready first, so that they open at once. Before, it could take rooms with older messages in their place.
-- Dirac sends your homeserver and your battery less to do. It asks once for a room's emoji and threads instead of each time you come back to it. It reads the history of your encrypted rooms for the search in larger steps where your homeserver answers quickly, so old messages can also be found sooner. It asks about other people's presence only once you have stayed in a room for a moment, and not at all while your homeserver refuses requests. While your homeserver cannot be reached for long, Dirac looks less often whether it is back, and least often while no window of it can be seen, but still at once when you return to Dirac, send something, or your network comes back. In long member lists, it can take a few minutes longer until you see that someone who does nothing in your rooms came or went.
-- Opening a room with many threads no longer sends your homeserver dozens of requests at once, each time, to look for edits of the threads' messages. Dirac asks only where your homeserver's own list of threads does not tell, a few at a time and once. On Synapse homeservers that is hardly ever.
-- Others see that you are typing once you have typed for a second and a half, so that a short reply no longer costs two requests more. Emoji you used show up among your recent ones on your other devices after about 20 seconds.
-- Your own messages no longer each cost a second request that marks them as read.
-- Right after Dirac comes back from the background, or after your device was offline or asleep, a message in an encrypted room waits a moment until Dirac knows who was removed from the room meanwhile, so that it is not readable for them.
-- Escape closes the emoji picker also in the moment it takes to load the first time you open it.
+
+### Fewer requests to your homeserver
+
+- Dirac sends your homeserver far fewer requests, which helps small homeservers and your battery. Starting Dirac, opening rooms, writing messages, reading and leaving Dirac open in the background all take fewer than before. New messages arrive as fast as they did.
+- Opening a room with many threads no longer sends dozens of requests at once to look for edits of the threads' messages.
+- Dirac asks for a room's member list, threads and emoji once instead of each time you come back to the room, and about your key backup once at a start instead of about a dozen times.
+- While your homeserver refuses requests or cannot be reached, Dirac waits as long as it asks and tries less often, but at once when you come back to Dirac, send something, or your network returns.
+- To save requests, others see that you are typing only once you have typed for a second and a half, emoji you used show up on your other devices after about 20 seconds, and in long member lists it can take a few minutes longer until you see that someone came or went.
+
+### When your homeserver is slow or refuses requests
+
+- Dirac is back sooner: a first sync that failed is tried again after at most two minutes instead of ten, and at once when your network returns. A long pause asked for by a server in front of your homeserver no longer stops all of Dirac, and a limit on one of your accounts no longer holds back another.
+- Dirac says when your homeserver does not answer while an account is opened, and when messages stop coming although it still answers some requests. The desktop and Android apps notice much sooner that the internet is gone or back.
+- On Continuwuity homeservers, a start is no longer taken for half a minute of trouble with the homeserver.
+- Downloads, uploads, Jump to Date, Recent Mentions and verification requests no longer fail because your homeserver refused or failed once.
+
+### Sending
+
+- A message, edit or file that could not be sent for seven days is no longer deleted when Dirac starts. It stays in its chat as not sent, with Retry.
+- An edit is tried again by itself while your homeserver is busy, says under the message when it was refused, and is no longer lost when the connection drops right after its message went out.
+- A reaction, deletion or vote that keeps failing no longer holds back the messages after it. Dirac tries it for seven days and tells you, under its message where it can, when it was not sent.
+- A message that waits behind another says what it waits for, one that was blocked for good says that it failed, and a file Dirac said it could not send is no longer sent later all the same.
+- Others see you typing for as long as you type, also when your homeserver is slow, and no longer after you have stopped.
+
+### Encryption
+
+- A message or file sent just after Dirac comes back from the background, a sleep or a lost connection cannot be read by someone who was removed from the room meanwhile, and does not go unencrypted when encryption was turned on in the meantime. It may wait a moment for that.
+- A failed or refused request for encryption keys no longer holds up a room for a long time, neither for the messages you send nor for those you read.
+- "Set Up Recovery" appears at once again after you signed in to a new account.
+- When a scanned code cannot verify a device because the one scanning it is not verified itself, Dirac says so and what to do instead.
+
+### Calls
+
+- Whoever joins a room and then its call is heard and seen within seconds. Before, they could stay silent and black for the whole call, as could everyone when Dirac had not loaded the room's member list yet.
+- People in a call go on hearing each other while your homeserver refuses requests, and Dirac keeps trying to connect those who are new to it.
+- Someone who leaves a room, or is removed or banned, is out of its call at once and gets no further keys of the call, also when Dirac missed the moment.
+
+### Unread counts and reading
+
+- On Synapse homeservers, unread counts and mentions are right after Dirac was closed or offline, without opening the rooms: also in threads and encrypted rooms, and for all but the oldest when more than a hundred messages came in.
+- New messages, mentions and replies show their badge at once again, what you read on another device clears as fast, and a room you have read no longer flickers between read and unread while your homeserver is slow.
+- A chat you mark as unread stays marked, also when you do it on another device while this one is still telling your homeserver about an earlier read.
+- "Mark as Read" never marks what arrived after you chose it, never moves your read position back, and reports a room it could not mark. Seeing a room's newest message no longer marks replies in threads as read that Dirac has not loaded.
+- An encrypted message that cannot be read yet counts in its room's badge on every homeserver, and on Tuwunel a mention in a thread that Dirac has not loaded stays shown until you read it.
+
+### Members, names and presence
+
+- Joins, leaves and changed names and pictures show at once everywhere on every homeserver, and the member list no longer misses people or shows only a loading sign after Dirac was offline.
+- You show as online the moment you come back, also while Dirac is open and unused on another device, and no longer as offline after you create or join your first room. On Continuwuity, you can turn idle up to five minutes later than before if you are signed in on more than one device.
+- Someone who loses their connection for a moment no longer stands under "Offline" long after they are back, and after an absence a member list shows within a few minutes who is online now.
+- A status message you set in another app is no longer replaced by an older one.
+
+### Everything else
+
+- Copying several messages at once gives a clean chat log: the sender and time above their messages and one line for each line of text, without reactions, buttons and empty lines.
+- The message a reply answers shows again when you come back to a room, instead of a gray bar. Replies in a long thread are found however far back they are.
+- Recent Mentions scans until a mention is found or you stop it, and goes on from where it was. It goes by the name you use in each room.
+- Messages deleted while Dirac was offline are found also in very busy rooms, and old encrypted messages can be found by the search sooner.
+- Pinning messages from two places at once no longer undoes one of the pins.
+- On Android, notifications are no longer held back or left out because your homeserver is busy or one room cannot be read.
+- An invite from someone who left the last room you shared moves out of "Known", and a room you were removed from while your homeserver was refusing requests is noticed soon after.
+- Escape closes the emoji picker also while it loads.
 
 ## [v2.0.0-alpha.15] - 2026-12-21
 
