@@ -13,6 +13,8 @@ type RoomPins = {
   /** The state event the last list written was made from, and the one it became. */
   from?: string;
   wrote?: string;
+  /** The room's pins as sync last brought them. */
+  shown?: readonly string[];
 };
 
 /**
@@ -30,15 +32,18 @@ const pinsOf = (account: string, roomId: string): RoomPins => {
   return pins;
 };
 
-/**
- * Says what sync brought: a change the list shows is settled, so that whoever
- * undoes it later is not overruled.
- */
-export const pinsSynced = (account: string, roomId: string, list: readonly string[]): void => {
-  const wishes = changes.get(account)?.get(roomId)?.wishes;
-  wishes?.forEach((asked, id) => {
-    if (asked.sentAt !== undefined && list.includes(id) === asked.pinned) wishes.delete(id);
+/** Forgets the changes that sync has brought: what others do to them later stands. */
+const forgetSynced = ({ wishes, shown }: RoomPins) => {
+  wishes.forEach((asked, id) => {
+    if (asked.sentAt !== undefined && shown?.includes(id) === asked.pinned) wishes.delete(id);
   });
+};
+
+/** Tells what a room has pinned now, each time sync changes it. */
+export const pinsShown = (account: string, roomId: string, shown: readonly string[]) => {
+  const pins = pinsOf(account, roomId);
+  pins.shown = shown;
+  forgetSynced(pins);
 };
 
 /**
@@ -64,22 +69,13 @@ export const changePins = (
   const write = async (): Promise<void> => {
     if (pins.wishes.get(eventId) !== wish) return;
     const [state] = await command('room.getState', { roomId, ...PINS });
-    const held = state as
-      | {
-          event_id?: string;
-          content?: { pinned?: unknown };
-          unsigned?: { replaces_state?: string };
-        }
-      | undefined;
+    const held = state as { event_id?: string; content?: { pinned?: unknown } } | undefined;
     const current = held?.content?.pinned;
-    // Nothing new since the last write, or that write itself or the one after
-    // it: what was asked before is not in the list yet, or all of it is,
-    // whatever others did to it since. Another event leaves it to the list
-    // and the time.
+    // Nothing new since the last write, or that write itself: what was asked
+    // before is not in the list yet, or all of it is, whatever others did to
+    // it since. Another event leaves it to the list and the time.
     const behind = held?.event_id === pins.from;
-    const caughtUp =
-      pins.wrote !== undefined &&
-      (held?.event_id === pins.wrote || held?.unsigned?.replaces_state === pins.wrote);
+    const caughtUp = pins.wrote !== undefined && held?.event_id === pins.wrote;
     const now = Date.now();
     let next: string[] = (Array.isArray(current) ? current : shown).filter(
       (id): id is string => typeof id === 'string'
@@ -102,6 +98,7 @@ export const changePins = (
     wish.sentAt = Date.now();
     pins.from = held?.event_id;
     pins.wrote = written.eventId;
+    forgetSynced(pins);
   };
 
   const run = () =>

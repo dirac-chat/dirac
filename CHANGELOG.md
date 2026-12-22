@@ -33,6 +33,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Dirac asks your homeserver for a room's whole member list less often: where it only lacks one person, it asks for that one. A search index that has to read a room again reads it once, not once for each missing part.
 - A message or file that has to wait before it goes, because your homeserver refuses requests or your device slept, is prepared again at the moment it is sent. Someone who left the room meanwhile cannot read it, and it does not go unencrypted to a room where encryption was turned on in the meantime.
 - When your homeserver forgets where one of Dirac's two syncs was, Dirac starts only that one over. Before, it started both over, which took a busy homeserver twice the work.
+- A message that somebody pins again shortly after you unpinned it stays pinned when you unpin another.
 
 ## [v2.0.0-alpha.15] - 2026-12-21
 

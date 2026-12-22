@@ -595,13 +595,15 @@ async fn fetch(
     gone: HashSet<OwnedEventId>,
     job: Job,
     times: u32,
-) -> std::result::Result<Fetched, Failed> {
+) -> std::result::Result<Fetched, Box<Failed>> {
     let started = Instant::now();
-    ask(&room, &gone, &job).await.map_err(|error| Failed {
-        job,
-        times: times + 1,
-        ran: Instant::now().saturating_duration_since(started),
-        error,
+    ask(&room, &gone, &job).await.map_err(|error| {
+        Box::new(Failed {
+            job,
+            times: times + 1,
+            ran: Instant::now().saturating_duration_since(started),
+            error,
+        })
     })
 }
 

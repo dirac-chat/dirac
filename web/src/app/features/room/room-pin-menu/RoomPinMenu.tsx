@@ -40,7 +40,7 @@ import {
   RoomEventSummaryCard,
   useRoomEventSummaryRenderer,
 } from '../room-event-summary/RoomEventSummary';
-import { changePins } from '../../../utils/changePins';
+import { changePins, pinsShown } from '../../../utils/changePins';
 import { PinnedReader, pinnedReader } from './pinnedReads';
 
 const PINNED: Focus = { t: 'pinned' };
@@ -174,6 +174,7 @@ export const RoomPinMenu = forwardRef<HTMLDivElement, RoomPinMenuProps>(
       overscan: 4,
     });
 
+    useEffect(() => pinsShown(account, roomId, pinnedEventIds), [account, roomId, pinnedEventIds]);
     const unpin = useCallback(
       (eventId: string) => changePins(command, account, roomId, eventId, false, pinnedEventIds),
       [command, account, roomId, pinnedEventIds]
