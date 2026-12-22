@@ -188,7 +188,9 @@ struct Known {
     emptied: bool,
     /// The homeserver is being asked for the thread's replies.
     asking: bool,
-    /// Asking for the thread's replies failed; they are asked for again.
+    /// Asking for the thread's replies failed, and they are asked for again;
+    /// or the homeserver never came to an end of them, and they are asked for
+    /// again when a reply comes.
     failed: bool,
     /// The edits of the root and of the latest reply the list read, so that
     /// removing one has the thread looked at again.
@@ -480,7 +482,9 @@ enum Fetched {
     /// The threads, and the token of the next page.
     List(Vec<TimelineEvent>, Option<String>),
     Root(OwnedEventId, TimelineEvent),
-    Replies(OwnedEventId, Vec<TimelineEvent>),
+    /// The replies found, and whether the homeserver came to an end: not
+    /// where its pages lead in a circle.
+    Replies(OwnedEventId, Vec<TimelineEvent>, bool),
     /// The thread's root, and the edits found.
     Edits(OwnedEventId, Vec<Value>),
 }
@@ -626,6 +630,7 @@ async fn ask(room: &Room, gone: &HashSet<OwnedEventId>, job: &Job) -> matrix_sdk
             // meanwhile. After each page a pause as long as it took.
             let mut walk = Walk::of_replies(room.own_user_id(), room.room_id()).await;
             let mut from: Option<String> = None;
+            let mut asked_from: HashSet<String> = HashSet::new();
             loop {
                 let asked = Instant::now();
                 let options = RelationsOptions {
@@ -654,9 +659,12 @@ async fn ask(room: &Room, gone: &HashSet<OwnedEventId>, job: &Job) -> matrix_sdk
                     })
                     .collect();
                 let next = page.next_batch_token;
-                if !alive.is_empty() || next.is_none() || next == from {
+                let circle = next
+                    .as_ref()
+                    .is_some_and(|next| !asked_from.insert(next.clone()));
+                if !alive.is_empty() || next.is_none() || circle {
                     walk.finish();
-                    return Ok(Fetched::Replies(id.clone(), alive));
+                    return Ok(Fetched::Replies(id.clone(), alive, !circle));
                 }
                 from = next;
                 sleep(took).await;
@@ -1416,11 +1424,12 @@ fn take_fetched(
                 changes.dirty.insert(id);
             }
         }
-        Fetched::Replies(id, replies) => {
+        Fetched::Replies(id, replies, whole) => {
             if let Some(known) = threads.get_mut(&id) {
                 known.asking = false;
                 known.latest = replies.into_iter().max_by_key(at);
-                known.emptied = known.latest.is_none();
+                known.emptied = known.latest.is_none() && whole;
+                known.failed = known.latest.is_none() && !whole;
                 changes.dirty.insert(id);
             }
         }
@@ -1909,6 +1918,53 @@ mod tests {
                 |job| matches!(job, super::Job::Edits(root, event) if *root == root_id && *event == id),
             );
             assert_eq!(edits_asked, asked, "{id}: the edits asked for");
+        }
+    }
+
+    /// A homeserver whose pages of a thread's replies lead back to one it gave
+    /// before: they are asked for once each, and the thread is not told as
+    /// having no reply.
+    #[tokio::test]
+    async fn pages_of_replies_that_lead_in_a_circle_end() {
+        use std::collections::BTreeMap;
+
+        use matrix_sdk::test_utils::wiremock::{
+            Mock, Request, ResponseTemplate,
+            matchers::{method, path_regex},
+        };
+
+        for (circle, pages) in [(&["a", "b"][..], 3), (&["a"][..], 2)] {
+            let server = MatrixMockServer::new().await;
+            let client = server.client_builder().build().await;
+            let room_id = room_id!("!room:example.org");
+            let room = crate::account::fake::sync_joined_room(&server, &client, room_id).await;
+            Mock::given(method("GET"))
+                .and(path_regex("/relations/"))
+                .respond_with(move |request: &Request| {
+                    let from = request.url.query_pairs().find(|(key, _)| key == "from");
+                    let at = from.and_then(|(_, from)| circle.iter().position(|t| *t == from));
+                    let next = circle[at.map_or(0, |at| (at + 1) % circle.len())];
+                    ResponseTemplate::new(200)
+                        .set_body_json(json!({ "chunk": [], "next_batch": next }))
+                })
+                .mount(server.server())
+                .await;
+            let root = EventId::parse("$root").unwrap();
+            let job = super::Job::Replies(root.clone());
+            let nothing = HashSet::new();
+            let asked = super::ask(&room, &nothing, &job);
+            let answer = tokio::time::timeout(std::time::Duration::from_secs(5), asked)
+                .await
+                .expect("the pages end")
+                .unwrap();
+            let requests = server.server().received_requests().await.unwrap();
+            let requests = requests
+                .iter()
+                .filter(|r| r.url.path().contains("/relations/"));
+            assert_eq!(requests.count(), pages);
+            let mut threads = BTreeMap::from([(root.clone(), Known::default())]);
+            super::take_fetched(answer, &mut threads, &mut super::Changes::default());
+            assert!(!threads[&root].emptied, "told as having no reply");
         }
     }
 
