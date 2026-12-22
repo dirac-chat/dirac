@@ -132,6 +132,9 @@ struct Early {
 pub(crate) struct Bridge {
     widget_id: String,
     room_id: String,
+    /// The driver gave the widget its first state update. Before that, the
+    /// widget may not have loaded, and what it is told is lost.
+    begun: bool,
     /// The call memberships the widget last got in a state update, by key,
     /// as it got them.
     given: HashMap<String, Value>,
@@ -197,6 +200,7 @@ impl Bridge {
         Self {
             widget_id: widget_id.to_owned(),
             room_id: room_id.to_owned(),
+            begun: false,
             given: HashMap::new(),
             joined: HashSet::new(),
             outgoing: VecDeque::new(),
@@ -281,6 +285,7 @@ impl Bridge {
                 for event in &kept {
                     self.note_member(event);
                 }
+                self.begun = true;
                 let (members, memberships) = self.differences(roster);
                 kept.extend(members);
                 kept.extend(memberships);
@@ -378,7 +383,7 @@ impl Bridge {
     /// What the widget is to be given in a state update now: the member
     /// events of senders it does not know joined, then the call memberships
     /// that differ from what it was given, each naming the room. Counted as
-    /// given. Nothing without a roster.
+    /// given. Nothing without a roster, or before the widget is there.
     fn differences(&mut self, roster: Option<&Roster>) -> (Vec<Value>, Vec<Value>) {
         let Some(roster) = roster else {
             self.behind = true;
@@ -386,6 +391,9 @@ impl Bridge {
         };
         self.behind = false;
         self.lacking = roster.lacking;
+        if !self.begun {
+            return Default::default();
+        }
         let mut members = Vec::new();
         let mut memberships = Vec::new();
         for event in &roster.events {
@@ -791,6 +799,22 @@ mod tests {
         assert!(!bridge.wants_tick());
     }
 
+    /// The member list may come before the widget has loaded: who is in the
+    /// call then is still to be given.
+    #[test]
+    fn nothing_is_given_before_the_widget_is_there() {
+        let t = now();
+        let bob_in = bob_in(t);
+        let mut bridge = Bridge::new(WIDGET, ROOM);
+        assert!(bridge.list_came(Some(&bob_in), t).is_empty());
+        assert!(bridge.step(Some(&bob_in), t).is_empty());
+        let out = bridge.driver_said(update(vec![]), Some(&bob_in), t);
+        let given = widget(&out);
+        let state = state_of(&given[0]);
+        assert_eq!(state.len(), 2);
+        assert_eq!(state[1]["content"]["device_id"], BOB_DEVICE);
+    }
+
     /// A device with a membership under two keys counts once, by the newer:
     /// when a newer one under the other key comes, the widget is given both
     /// changes in one update.
@@ -856,7 +880,7 @@ mod tests {
         });
         let out = other.driver_said(read, Some(&full), t);
         assert_eq!(widget(&out)[0]["response"]["events"][0]["event_id"], "$a");
-        let out = other.step(Some(&full), t);
+        let out = other.driver_said(update(vec![]), Some(&full), t);
         assert_eq!(state_of(&widget(&out)[0]).last().unwrap()["event_id"], "$a");
     }
 
