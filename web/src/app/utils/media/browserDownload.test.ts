@@ -30,6 +30,8 @@ test('a download refused for a moment is asked for again', async () => {
   const told = site([new Response('', { status: 429, headers: { 'Retry-After': '20' } })]);
   await fetchThroughRefusal('https://a.example/x', {}, told.options);
   assert.deepEqual(told.waits, [20_000]);
+  const slow = site([408, 522, 524]);
+  assert.equal((await fetchThroughRefusal('https://a.example/x', {}, slow.options)).status, 200);
 });
 
 test('a download refused for good, or for too long, answers the refusal', async () => {

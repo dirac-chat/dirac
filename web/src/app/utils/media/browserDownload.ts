@@ -9,10 +9,14 @@ const UNREAD_PATIENCE_MS = 15_000;
 
 /**
  * Whether a refusal is about the moment and not about the file: a rate
- * limit, or a proxy whose homeserver is overloaded, restarting or slow.
+ * limit, or a proxy whose homeserver is overloaded, restarting or slow
+ * (`refused_for_now` in the backend).
  */
 const refusedForNow = (status: number): boolean =>
-  status === 429 || (status >= 502 && status <= 504);
+  status === 408 ||
+  status === 429 ||
+  (status >= 502 && status <= 504) ||
+  (status >= 520 && status <= 524);
 
 const pauseFor = (ms: number, signal?: AbortSignal | null): Promise<void> =>
   new Promise((resolve) => {

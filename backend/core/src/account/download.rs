@@ -452,7 +452,9 @@ async fn next_chunk(
 /// Sends `request` with no limit on how long the whole answer takes: the
 /// SDK's client gives every request 30 s in all, which a large file on a
 /// slow link outlasts. The answer has to start within `wait` instead, and
-/// [`next_chunk`] bounds each pause in the body.
+/// [`next_chunk`] bounds each pause in the body. It waits for the pause the
+/// homeserver asked of other requests first, and one it refuses this with
+/// goes for them too.
 /// A request whose connection drops before the answer starts is sent again
 /// on a new connection ([`crate::error::RESENDS`]), within the same `wait`.
 async fn send(
@@ -461,6 +463,14 @@ async fn send(
     wait: Duration,
 ) -> Result<Response> {
     *request.timeout_mut() = Some(Duration::MAX);
+    let url = request.url().clone();
+    let pause = matrix_sdk::wait_for_homeserver("GET", &url);
+    if tokio::time::timeout(REFUSED_PATIENCE, pause).await.is_err() {
+        return Err(BackendError::new(
+            ErrorCode::Network,
+            "The homeserver is limiting requests. Try again later.",
+        ));
+    }
     let sending = async {
         let mut resends = crate::error::RESENDS.iter();
         loop {
@@ -507,7 +517,7 @@ fn refused_for_now(error: &BackendError) -> bool {
     error
         .matrix
         .as_ref()
-        .is_some_and(|m| matches!(m.status, 429 | 502..=504))
+        .is_some_and(|m| matches!(m.status, 408 | 429 | 502..=504 | 520..=524))
 }
 
 /// Starts a download the user asked for with `start`, again after a pause
@@ -903,6 +913,7 @@ impl Active {
                 .bearer_auth(&token)
                 .build()
                 .map_err(|e| BackendError::internal(format!("making the request: {e}")))?;
+            let asked = request.url().clone();
             let response = send(&client, request, ANSWER_WAIT).await?;
             let status = response.status();
             if status == StatusCode::OK {
@@ -921,7 +932,7 @@ impl Active {
                 refreshed = true;
                 continue;
             }
-            return Err(refusal(status, response).await);
+            return Err(refusal(&asked, status, response).await);
         }
     }
 
@@ -941,6 +952,7 @@ impl Active {
                 .headers()
                 .contains_key(reqwest::header::AUTHORIZATION);
             let sent_with = self.client.access_token();
+            let asked = request.url().clone();
             let response = send(client, request, ANSWER_WAIT).await?;
             let status = response.status();
             if status == StatusCode::OK {
@@ -967,7 +979,7 @@ impl Active {
                     continue;
                 }
             }
-            return Err(refusal(status, response).await);
+            return Err(refusal(&asked, status, response).await);
         }
     }
 }
@@ -1001,9 +1013,11 @@ async fn error_body(response: &mut Response) -> Vec<u8> {
     bytes
 }
 
-/// The error of a homeserver that refused a download, from at most
-/// [`ERROR_BODY`] bytes of its answer.
-async fn refusal(status: StatusCode, mut response: Response) -> BackendError {
+/// The error of a homeserver that refused a download from `asked`, from at
+/// most [`ERROR_BODY`] bytes of its answer. A rate limit goes for the other
+/// requests to the homeserver too, unless it is the word of another host the
+/// homeserver sent the download to.
+async fn refusal(asked: &url::Url, status: StatusCode, mut response: Response) -> BackendError {
     // The wait a 429 asks for in its header (the spec's since v1.10), for
     // a body that does not say it.
     let stated = response
@@ -1014,6 +1028,18 @@ async fn refusal(status: StatusCode, mut response: Response) -> BackendError {
         .map(|wait| u64::try_from(wait.as_millis()).unwrap_or(u64::MAX));
     let bytes = error_body(&mut response).await;
     let body: serde_json::Value = crate::util::from_json_slice(&bytes).unwrap_or_default();
+    let retry_after = body
+        .get("retry_after_ms")
+        .and_then(|v| v.as_u64())
+        .or(stated);
+    if matches!(status.as_u16(), 429 | 503) && response.url().authority() == asked.authority() {
+        matrix_sdk::homeserver_answered(
+            asked,
+            status.as_u16(),
+            &bytes,
+            retry_after.map(Duration::from_millis),
+        );
+    }
     let text = |key: &str| body.get(key).and_then(|v| v.as_str()).map(str::to_owned);
     BackendError {
         code: ErrorCode::Matrix,
@@ -1021,11 +1047,7 @@ async fn refusal(status: StatusCode, mut response: Response) -> BackendError {
         matrix: Some(MatrixErrorInfo {
             errcode: text("errcode").unwrap_or_else(|| "M_UNKNOWN".to_owned()),
             status: status.as_u16(),
-            retry_after_ms: body
-                .get("retry_after_ms")
-                .and_then(|v| v.as_u64())
-                .or(stated)
-                .map(|ms| ms.min(u32::MAX as u64) as u32),
+            retry_after_ms: retry_after.map(|ms| ms.min(u32::MAX as u64) as u32),
         }),
     }
 }
@@ -1070,7 +1092,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_download_refused_for_a_moment_is_asked_for_again() {
-        for status in [429, 502, 503, 504] {
+        for status in [408, 429, 502, 503, 504, 520, 522, 524] {
             let (answer, asked, took) = refused_with(vec![refusal_of(status, None); 3]).await;
             assert!(answer.is_ok(), "{status}");
             assert_eq!((asked, took.as_secs()), (4, 7), "{status}");
@@ -1267,6 +1289,25 @@ mod tests {
 
     async fn read_all(url: &str, idle: Duration) -> Result<u64> {
         read_all_with(url, idle, Duration::from_secs(30)).await
+    }
+
+    /// A download waits for the pause the homeserver asked another request
+    /// for, and one it refuses makes the others wait.
+    #[tokio::test]
+    async fn a_download_keeps_to_the_homeservers_pause() {
+        let url = trickle(1, 16, Duration::ZERO).await;
+        let asked = url::Url::parse(&url).unwrap();
+        matrix_sdk::homeserver_answered(&asked, 503, b"", Some(Duration::from_secs(1)));
+        let started = std::time::Instant::now();
+        assert_eq!(read_all(&url, IDLE_WAIT).await.unwrap(), 16);
+        assert!(started.elapsed() >= Duration::from_secs(1));
+
+        let busy = crate::account::fake::homeserver(|_| (503, serde_json::json!({}))).await;
+        let asked = url::Url::parse(&busy).unwrap();
+        let answer = answer(&busy).await;
+        assert!(matrix_sdk::homeserver_refused_until(&asked).is_none());
+        refusal(&asked, answer.status(), answer).await;
+        assert!(matrix_sdk::homeserver_refused_until(&asked).is_some());
     }
 
     #[tokio::test]
