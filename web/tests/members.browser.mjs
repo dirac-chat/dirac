@@ -289,9 +289,8 @@ const run = async (page) => {
   // online for as long as the app syncs, longer than a homeserver keeps a
   // device it does not hear from, as Dirac 1.9 stayed online while it ran.
   // Nothing is changed meanwhile, so a status message stays as it is:
-  // Tuwunel takes the state from the sync, Continuwuity an empty read
-  // marker every few minutes, and Synapse from a classic sync that asks for
-  // nothing every 27 seconds.
+  // Tuwunel takes the state from the sync, Continuwuity from an empty read
+  // marker every few minutes, and Synapse from one every 27 seconds.
   const setHidden = (hidden) =>
     page.evaluate((value) => {
       Object.defineProperty(document, 'visibilityState', {
@@ -347,8 +346,8 @@ const run = async (page) => {
     )}`
   );
   assert.equal(othersSince(hiddenFrom), 0, 'presence checks while hidden');
-  // At most the one change Synapse needs, once a session (it may come late:
-  // the homeserver is found out first); none on Tuwunel and Continuwuity.
+  // The one change that takes the account online on Synapse, once a session,
+  // and read markers from there; none on Tuwunel and Continuwuity.
   const continuwuity = await fetch(`${homeserver}/_continuwuity/server_version`)
     .then((answer) => answer.ok)
     .catch(() => false);
@@ -356,17 +355,13 @@ const run = async (page) => {
     requestsSince(0, 'PUT', me.userId) <= (tuwunel || continuwuity ? 0 : 1),
     `presence changed: ${requestsSince(0, 'PUT', me.userId)}`
   );
-  // Hidden, the account's own presence costs about what Dirac 1.9's did:
-  // nothing more on Tuwunel, a read every two to five minutes elsewhere
-  // (every half minute on Synapse while this device is not known to be
-  // online, when another device of the account keeps it so).
+  // Hidden, the account's own presence is read no more on Tuwunel, every few
+  // minutes on Continuwuity, and with every second marker on Synapse.
   const ownReads = requestsSince(hiddenFrom, 'GET', me.userId);
   if (tuwunel) {
     assert.equal(ownReads, 0, 'own presence read on Tuwunel');
   } else {
-    // Two a minute at most, and the read back of Synapse's one change if
-    // it falls in this time.
-    assert.ok(ownReads <= 4, `own presence read while hidden: ${ownReads}`);
+    assert.ok(ownReads <= 1, `own presence read while hidden: ${ownReads}`);
   }
   await setHidden(false);
 

@@ -733,6 +733,33 @@ mod tests {
                 .await
         );
         assert!(started.elapsed() < Duration::from_millis(150 + 300 + 200));
+
+        // Nor while the homeserver limits the rate of such reads.
+        let count = async || server.server().received_requests().await.unwrap().len();
+        let before = count().await;
+        let mut limited = client.homeserver();
+        limited.set_path(
+            "/_matrix/client/v3/user/@example:localhost/account_data/chat.dirac.in_front",
+        );
+        let refusal = br#"{"errcode":"M_LIMIT_EXCEEDED","error":"Slow down"}"#;
+        let long = Duration::from_secs(5);
+        matrix_sdk::homeserver_answered(&limited, 429, refusal, Some(long));
+        let started = Instant::now();
+        let deadline = started + Duration::from_millis(150);
+        assert!(
+            !elsewhere
+                .in_front_elsewhere_by(&client, room, event, deadline)
+                .await
+        );
+        assert!(started.elapsed() < Duration::from_millis(150 + 300 + 200));
+        // Nothing is asked once its time is over.
+        let past = started - Duration::from_secs(1);
+        assert!(
+            !elsewhere
+                .in_front_elsewhere_by(&client, room, event, past)
+                .await
+        );
+        assert_eq!(count().await, before);
         let _ = std::fs::remove_dir_all(dir);
     }
 }

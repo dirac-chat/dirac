@@ -34,6 +34,12 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - A message or file that has to wait before it goes, because your homeserver refuses requests or your device slept, is prepared again at the moment it is sent. Someone who left the room meanwhile cannot read it, and it does not go unencrypted to a room where encryption was turned on in the meantime.
 - When your homeserver forgets where one of Dirac's two syncs was, Dirac starts only that one over. Before, it started both over, which took a busy homeserver twice the work.
 - A message that somebody pins again shortly after you unpinned it stays pinned when you unpin another.
+- On Synapse homeservers, you show as online the moment you come back to Dirac, also while Dirac is open and unused on another device. Before, that other device could hold it back, so that others saw you as away for up to half a minute while you were there.
+- On Continuwuity homeservers, a Dirac you left on another device no longer shows you as away for minutes while you use this one. On such a homeserver you can turn idle up to five minutes later than before.
+- A status message you set in another app is no longer replaced by an older one when your homeserver limits or fails Dirac's requests at that moment.
+- Dirac asks your homeserver less about presence: about a quarter fewer requests for your own while you use it on a Synapse homeserver, and in a long member list nobody out of view for the first time while you are away. When such a request fails, Dirac waits longer each time before it asks again.
+- Opening a chat no longer makes Dirac write to your homeserver every time. So that your other devices stay silent for the chat in front of you, Dirac tells them about it once you have stayed in it for two seconds, and only when you have another device signed in and the chat is not muted.
+- On Android, a notification is no longer held back for as long as a busy homeserver refuses requests when Dirac checks whether you are reading the message on another device.
 
 ## [v2.0.0-alpha.15] - 2026-12-21
 

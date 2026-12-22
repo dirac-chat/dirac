@@ -25,7 +25,7 @@ use matrix_sdk::{
     config::RequestConfig,
     deserialized_responses::TimelineEvent,
     event_handler::RawEvent,
-    executor::spawn,
+    notification_settings::RoomNotificationMode,
     ruma::{
         EventId, OwnedEventId, OwnedRoomId, RoomId, api::client::config::set_global_account_data,
         events::AnyGlobalAccountDataEvent, serde::Raw, time::Instant,
@@ -46,10 +46,16 @@ const TYPE: &str = "chat.dirac.in_front";
 /// How long a window's word counts: it repeats it every half minute.
 const WORD: Duration = Duration::from_secs(75);
 
+/// How long a room is in front of the user before the others are told: rooms
+/// passed by on the way to another are not, and one with something to read is
+/// told of by its receipt.
+const STAYED: Duration = Duration::from_secs(2);
+
 /// How old the newest sign of the user in the room may be, of those the
 /// account's other devices have from this one, before a new one is written.
-/// With the window's half minute well within the ten that they count one.
-const SIGN_AFTER: Duration = Duration::from_secs(5 * 60);
+/// With the window's half minute, and a write made again, within the ten that
+/// they count one: each wakes every device of the account.
+const SIGN_AFTER: Duration = Duration::from_secs(8 * 60);
 
 /// How long a message has to be read in the window before the others are
 /// told of it apart: its receipt says it then.
@@ -87,7 +93,9 @@ struct Entry {
 /// What a window says it shows.
 struct Window {
     room_id: OwnedRoomId,
+    /// When it last said so, and since when it has without a break.
     at: u64,
+    since: u64,
 }
 
 #[derive(Default)]
@@ -135,6 +143,44 @@ impl InFront {
         self.windows.values().any(|window| {
             window.room_id == room_id && now.saturating_sub(window.at) < WORD.as_millis() as u64
         })
+    }
+
+    /// A window says what it shows, or that it shows nothing.
+    fn show(&mut self, window: String, room_id: Option<&RoomId>, now: u64) {
+        self.windows
+            .retain(|_, window| now.saturating_sub(window.at) < WORD.as_millis() as u64);
+        let before = self.windows.remove(&window);
+        if let Some(room_id) = room_id {
+            let since = before
+                .filter(|before| before.room_id == room_id)
+                .map_or(now, |before| before.since);
+            let shown = Window {
+                room_id: room_id.to_owned(),
+                at: now,
+                since,
+            };
+            self.windows.insert(window, shown);
+        }
+    }
+
+    /// How long until the others are to be told of the room, if it stays in
+    /// front of the user: `None` where a window no longer shows it, or this
+    /// device gave them a sign lately.
+    fn due(&self, room_id: &RoomId, now: u64) -> Option<Duration> {
+        let signed = self
+            .signed
+            .get(room_id)
+            .is_some_and(|at| now.abs_diff(*at) < SIGN_AFTER.as_millis() as u64);
+        if signed || !self.shows(room_id, now) {
+            return None;
+        }
+        let since = self
+            .windows
+            .values()
+            .filter(|window| window.room_id == room_id)
+            .map(|window| window.since)
+            .min()?;
+        Some(STAYED.saturating_sub(Duration::from_millis(now.saturating_sub(since))))
     }
 
     /// Takes the message up to tell, unless it was already.
@@ -338,6 +384,8 @@ impl Elsewhere {
     /// again and again by a device that does not sync, the last time at the
     /// deadline, whose answer counts. A word written just before the
     /// deadline is found however little of the wait was left when it began.
+    /// Never longer than one round past it, whatever the homeserver's rate
+    /// limit holds back.
     pub(in crate::account) async fn in_front_elsewhere_by(
         &self,
         client: &Client,
@@ -353,16 +401,18 @@ impl Elsewhere {
             let asked = Instant::now();
             // An answer to the ask at the deadline is waited for one round
             // more at most.
-            let patience = (deadline + AGAIN)
-                .saturating_duration_since(asked)
-                .min(WRITE_PATIENCE);
+            let patience = (deadline + AGAIN).saturating_duration_since(asked);
+            if patience.is_zero() {
+                return false;
+            }
             let request =
                 get_global_account_data::v3::Request::new(user_id.to_owned(), TYPE.into());
-            let answer = client
+            let request = client
                 .send(request)
-                .with_request_config(RequestConfig::new().timeout(patience).disable_retry())
-                .await;
-            if let Ok(answer) = answer
+                .with_request_config(RequestConfig::new().timeout(patience).disable_retry());
+            // The request's own time begins only once a rate limit lets it go.
+            let answer = matrix_sdk::timeout::timeout(request.into_future(), patience).await;
+            if let Ok(Ok(answer)) = answer
                 && self
                     .said_of(
                         &Content::of(&answer.account_data),
@@ -432,8 +482,8 @@ impl Elsewhere {
 
 impl Active {
     /// A window says which room the user has in front of them in it, or that
-    /// there is none. The account's other devices are told when nothing else
-    /// told them lately.
+    /// there is none. The account's other devices, if there are any, are told
+    /// once it stayed there ([`STAYED`]) and nothing else told them lately.
     pub(in crate::account) async fn in_front(
         self: &Arc<Self>,
         params: InFrontParams,
@@ -442,40 +492,64 @@ impl Active {
             Some(room_id) => Some(Self::room_id(room_id)?),
             None => None,
         };
-        let now = now_ms();
-        {
+        let due = {
             let mut state = self.elsewhere.state.lock().unwrap();
-            let front = &mut state.in_front;
-            front
-                .windows
-                .retain(|_, window| now.saturating_sub(window.at) < WORD.as_millis() as u64);
-            let Some(room_id) = room_id else {
-                front.windows.remove(&params.window);
-                return Ok(());
-            };
-            front.windows.insert(
-                params.window,
-                Window {
-                    room_id: room_id.clone(),
-                    at: now,
-                },
-            );
-            let joined = self
-                .client
-                .get_room(&room_id)
-                .is_some_and(|room| room.state() == RoomState::Joined);
-            let signed = front
-                .signed
-                .get(&room_id)
-                .is_some_and(|at| now.abs_diff(*at) < SIGN_AFTER.as_millis() as u64);
-            if !joined || signed {
-                return Ok(());
-            }
-            front.say(&room_id, None, now);
+            let now = now_ms();
+            state.in_front.show(params.window, room_id.as_deref(), now);
+            room_id.and_then(|room_id| Some((state.in_front.due(&room_id, now)?, room_id)))
+        };
+        let Some((mut wait, room_id)) = due else {
+            return Ok(());
+        };
+        // In a muted room no device alerts for anything it would wait with.
+        let alerts = self.client.get_room(&room_id).is_some_and(|room| {
+            room.state() == RoomState::Joined
+                && room.cached_user_defined_notification_mode() != Some(RoomNotificationMode::Mute)
+        });
+        if !alerts {
+            return Ok(());
         }
         let active = self.clone();
-        spawn(async move { active.elsewhere.write(&active.client).await });
+        self.tasks.spawn_tracked(async move {
+            // Until it stayed long enough, or the user turned away.
+            while !wait.is_zero() {
+                matrix_sdk::sleep::sleep(wait).await;
+                let state = active.elsewhere.state.lock().unwrap();
+                match state.in_front.due(&room_id, now_ms()) {
+                    Some(left) => wait = left,
+                    None => return,
+                }
+            }
+            if !active.has_other_devices().await {
+                return;
+            }
+            {
+                let mut state = active.elsewhere.state.lock().unwrap();
+                let now = now_ms();
+                if state.in_front.due(&room_id, now).is_none() {
+                    return;
+                }
+                state.in_front.say(&room_id, None, now);
+            }
+            active.elsewhere.write(&active.client).await;
+        });
         Ok(())
+    }
+
+    /// Whether the account has another device that could alert. One without
+    /// keys is not known here, and does not read what this one says.
+    async fn has_other_devices(&self) -> bool {
+        let encryption = self.client.encryption();
+        let Ok(devices) = encryption.get_user_devices(&self.user_id).await else {
+            return true;
+        };
+        let this = self.client.device_id();
+        let mut others = devices
+            .devices()
+            .filter(|device| !device.is_deleted() && !device.is_dehydrated());
+        // Without this device in it, the list is not here yet.
+        !devices.keys().any(|id| Some(id) == this)
+            || others.any(|device| Some(device.device_id()) != this)
     }
 
     /// Whether a window here has the room in front of the user.
@@ -506,6 +580,9 @@ impl Active {
         self.tasks.spawn_tracked(async move {
             let deadline = Instant::now() + READ_PATIENCE;
             if active.until_read(&room, &event, deadline, &|| false).await {
+                return;
+            }
+            if !active.has_other_devices().await {
                 return;
             }
             {
@@ -540,11 +617,7 @@ mod tests {
     }
 
     fn show(front: &mut InFront, window: &str, room_id: &RoomId, at: u64) {
-        let window_ = Window {
-            room_id: room_id.to_owned(),
-            at,
-        };
-        front.windows.insert(window.to_owned(), window_);
+        front.show(window.to_owned(), Some(room_id), at);
     }
 
     /// A window's word holds for a little longer than it takes to repeat it.
@@ -561,6 +634,48 @@ mod tests {
         assert!(!front.shows(hall, NOW + 2 * MINUTE), "it went");
         show(&mut front, "2", hall, NOW + 2 * MINUTE);
         assert!(front.shows(hall, NOW + 2 * MINUTE), "another window");
+    }
+
+    /// The others are told of a room the user stayed in, once in a while, and
+    /// of none they passed by or that a receipt told of.
+    #[test]
+    fn only_a_room_stayed_in_is_told_of() {
+        let (hall, attic) = (
+            room_id!("!hall:example.org"),
+            room_id!("!attic:example.org"),
+        );
+        let stayed = STAYED.as_millis() as u64;
+        let mut front = front("HERE");
+        show(&mut front, "1", hall, NOW);
+        assert_eq!(front.due(hall, NOW), Some(STAYED));
+        show(&mut front, "1", attic, NOW + 500);
+        assert_eq!(front.due(hall, NOW + stayed), None, "passed by");
+        // Gone and back: from the start.
+        front.show("1".to_owned(), None, NOW + 1000);
+        assert_eq!(front.due(attic, NOW + 1000), None);
+        show(&mut front, "1", attic, NOW + 1500);
+        assert_eq!(front.due(attic, NOW + 1500), Some(STAYED));
+        // Said again meanwhile: from when it came in front.
+        show(&mut front, "1", attic, NOW + 1500 + stayed);
+        assert_eq!(
+            front.due(attic, NOW + 1500 + stayed),
+            Some(Duration::ZERO),
+            "it stayed"
+        );
+        let told = NOW + 1500 + stayed;
+        front.say(attic, None, told);
+        let again = told + SIGN_AFTER.as_millis() as u64;
+        for at in (told..again).step_by(30_000) {
+            show(&mut front, "1", attic, at);
+            assert_eq!(front.due(attic, at), None, "told lately");
+        }
+        show(&mut front, "1", attic, again);
+        assert_eq!(front.due(attic, again), Some(Duration::ZERO));
+        assert!(
+            Duration::from_millis(again - told) + Duration::from_secs(30) + WRITE_PATIENCE
+                < super::super::RECENT,
+            "while the others still count the last"
+        );
     }
 
     /// What one device says, another hears: of that room and that message.
