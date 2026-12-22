@@ -29324,15 +29324,9 @@ async fn own_presence_is_idle_while_dirac_runs_unused_and_online_in_use() {
 
     // No input for the idle time: idle again, with no window too.
     ui.unsubscribe(window);
-    // Continuwuity, which keeps one state for all of an account's devices,
-    // is not told over an online one: it turns idle by itself five minutes
-    // after the last read marker.
-    let within = if continuwuity {
-        20 + 5 * 60 + 40
-    } else {
-        20 + 40
-    };
-    let now = until("idle again", "unavailable", within).await;
+    // This is the only device of the account with keys, so Continuwuity,
+    // which keeps one state for all of them, is told as soon as the others.
+    let now = until("idle again", "unavailable", 20 + 40).await;
     assert!(back.elapsed() >= idle_after, "idle too soon: {now}");
     assert_eq!(now["status_msg"], "Back at five", "{now}");
 

@@ -258,9 +258,9 @@ const OWN_READ_KEPT: Duration = Duration::from_secs(50);
 const MARKER_BEAT: Duration = Duration::from_secs(270);
 /// How soon an account Continuwuity still has online is read again while
 /// nobody is at this Dirac. It keeps one state for all of an account's
-/// devices, so idle is never told over an online one, which may be another
-/// device's in use; this Dirac's own ends five minutes after its last read
-/// marker.
+/// devices, so where the account has others, idle is never told over an
+/// online one, which may be another device's in use; this Dirac's own ends
+/// five minutes after its last read marker.
 const ONLINE_LOOK_AGAIN: Duration = Duration::from_secs(5 * 60 + 15);
 /// How often idle is told again on Continuwuity, which keeps a change for
 /// half an hour.
@@ -2879,6 +2879,11 @@ async fn read_own(active: &Active) {
     let now = Instant::now();
     tracing::info!(state = ?response.presence, ?read_took, "own presence read");
     let online = response.presence == SdkPresence::Online;
+    // Online by another device, as far as is known here.
+    let online_elsewhere = online
+        && wanted == PresenceState::Unavailable
+        && presence.own.lock().unwrap().teller == Some(Teller::Marker)
+        && active.has_other_devices().await;
     let (teller, deferring, change) = {
         let mut own = presence.own.lock().unwrap();
         own.read_at = Some(began);
@@ -2900,13 +2905,13 @@ async fn read_own(active: &Active) {
         let change = !own.deferring
             && own.teller == Some(Teller::Marker)
             && wanted == PresenceState::Unavailable
-            && !online
+            && !online_elsewhere
             && read_took <= FRESH_READ
             || !own.deferring
                 && own.teller == Some(Teller::Change)
                 && !(wanted == PresenceState::Online && own.held(now))
                 && own.changes_after.is_none_or(|until| until <= now);
-        if own.teller == Some(Teller::Marker) && wanted == PresenceState::Unavailable && online {
+        if online_elsewhere {
             own.idle_again = Some(now + ONLINE_LOOK_AGAIN);
             own.untaken_since = None;
         }
@@ -5676,6 +5681,65 @@ mod tests {
         refuse_markers.store(true, Ordering::SeqCst);
         send_marker(&active).await;
         assert!(held());
+
+        drop(active);
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Where the homeserver keeps one state for all of an account's devices,
+    /// the only device of an account tells idle as soon as nobody is at it,
+    /// though the account is online: by itself.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_only_device_of_an_account_tells_idle_at_once() {
+        use serde_json::json;
+
+        let told = Arc::new(Mutex::new(Vec::new()));
+        let (account, active, dir, _) = crate::account::auth::tests::signed_in({
+            let told = told.clone();
+            move |request| {
+                if request.path.ends_with("/sync") {
+                    std::thread::sleep(Duration::from_millis(100));
+                    return Some((200, json!({ "pos": "1" })));
+                }
+                if request.path.contains("/join") {
+                    return Some((200, json!({ "room_id": "!hall:example.org" })));
+                }
+                if !request.path.contains("/presence/") {
+                    return None;
+                }
+                if request.method == "PUT" {
+                    told.lock().unwrap().push(request.body.clone());
+                    return Some((200, json!({})));
+                }
+                Some((
+                    200,
+                    json!({
+                        "presence": "online", "status_msg": "Reading", "last_active_ago": 5000,
+                    }),
+                ))
+            }
+        })
+        .await;
+        {
+            let mut own = active.presence.own.lock().unwrap();
+            own.paused_until = Some(Instant::now() + Duration::from_secs(60 * 60));
+            own.teller = Some(Teller::Marker);
+            own.probe = Probe::Done;
+        }
+        let hall = matrix_sdk::ruma::room_id!("!hall:example.org");
+        active.client.join_room_by_id(hall).await.unwrap();
+        let mut waited = 0;
+        while still_wanted(&active) != PresenceState::Unavailable {
+            waited += 1;
+            assert!(waited < 200, "the account syncs");
+            sleep(Duration::from_millis(50)).await;
+        }
+        read_own(&active).await;
+        assert_eq!(
+            *told.lock().unwrap(),
+            [json!({ "presence": "unavailable", "status_msg": "Reading" })]
+        );
 
         drop(active);
         account.shutdown().await;

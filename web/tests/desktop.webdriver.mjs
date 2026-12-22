@@ -1603,6 +1603,8 @@ const run = async () => {
   if (idleAfter) {
     // Nobody at the window in view for the idle time, and back within the
     // minute in which a window in use says nothing anew.
+    // The same on every homeserver: the app is the account's only device
+    // with keys, so Continuwuity too is told idle at once.
     await eventually(async () => (await myPresence()) === 'unavailable', {
       timeout: idleAfter + 30_000,
       what: 'the account idle with its window in view',
