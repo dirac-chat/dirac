@@ -320,6 +320,8 @@ pub(crate) struct Active {
         tokio::sync::broadcast::Sender<(Option<OwnedRoomId>, String, serde_json::Value)>,
     /// State the sync does not carry, as the homeserver last said, with when.
     pub state_cache: Mutex<StateCache>,
+    /// How often each room's sync changed or skipped something of that.
+    pub states_moved: Mutex<HashMap<OwnedRoomId, u64>>,
     pub verifications: Arc<verification::Verifications>,
     /// The sign-in of another device with a QR code.
     qr: Arc<qr::QrLogins>,

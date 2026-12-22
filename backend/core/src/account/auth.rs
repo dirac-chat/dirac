@@ -3853,6 +3853,7 @@ impl Inner {
             state_sent: tokio::sync::broadcast::channel(16).0,
             account_data_written: tokio::sync::broadcast::channel(16).0,
             state_cache: Default::default(),
+            states_moved: Default::default(),
             verifications,
             qr: Default::default(),
             unread_rules: watch::channel(Arc::new(
@@ -4306,6 +4307,7 @@ impl Inner {
         active.keep(spawn(super::send_queue::propagate_requirements(
             active.clone(),
         )));
+        active.keep(spawn(super::room::states_task(active.clone())));
         active.keep(spawn(super::presence::check_task(active.clone())));
         active.keep(spawn(super::presence::activity_task(active.clone())));
         active.keep(spawn(super::presence::own_task(
