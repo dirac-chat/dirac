@@ -1615,6 +1615,17 @@ mod tests {
 
     use super::*;
 
+    /// Holds the queue of an account that has just started, so that a test can
+    /// write what an earlier run left: the start releases the queue by itself,
+    /// and would send it. To be called before the room is known.
+    async fn hold_queue(active: &Active) {
+        let gate = &active.queue_gate;
+        gate.released().await.expect("released");
+        // The release holds this until the queue is on.
+        drop(gate.queueing.write().await);
+        active.client.send_queue().set_enabled(false).await;
+    }
+
     /// A send queue whose redactions cannot be read at the start is read
     /// again: until it is, search is opening and names no room; then the
     /// redaction found waiting withholds its room.
@@ -1882,6 +1893,7 @@ mod tests {
         })
         .await;
         let hall = RoomId::parse(HALL).unwrap();
+        hold_queue(&active).await;
         let room = active.client.join_room_by_id(&hall).await.expect("joined");
         let sent = || {
             let log = log.lock().unwrap();
@@ -1910,6 +1922,7 @@ mod tests {
             .update_send_queue_request_status(&hall, &refused, Some(why))
             .await
             .expect("refused");
+        active.client.send_queue().set_enabled(true).await;
         room.send_queue().set_enabled(true);
         room.send_queue()
             .send(RoomMessageEventContent::text_plain("behind it").into())
@@ -2123,7 +2136,10 @@ mod tests {
         })
         .await;
         let hall = RoomId::parse(HALL).unwrap();
+        hold_queue(&active).await;
         let room = active.client.join_room_by_id(&hall).await.expect("joined");
+        // What the account runs beside the queue drops an old deletion too.
+        account.shutdown().await;
         let now = u64::from(MilliSecondsSinceUnixEpoch::now().0);
         let days_ago = |days: u64| at(now - days * 24 * 60 * 60 * 1000);
         let store = active.client.state_store();
@@ -2231,7 +2247,6 @@ mod tests {
             sleep(Duration::from_millis(25)).await;
         }
         assert_eq!(sent(), echoes.len(), "the user's Retry sends them");
-        account.shutdown().await;
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2275,11 +2290,8 @@ mod tests {
         })
         .await;
         let hall = RoomId::parse(HALL).unwrap();
+        hold_queue(&active).await;
         let room = active.client.join_room_by_id(&hall).await.expect("joined");
-        // The room's queue sleeps before anything is in it, so that this run
-        // sends none of it.
-        let _ = room.send_queue();
-        sleep(Duration::from_millis(200)).await;
         let now = u64::from(MilliSecondsSinceUnixEpoch::now().0);
         let old = at(now - 8 * 24 * 60 * 60 * 1000);
         let store = active.client.state_store();
