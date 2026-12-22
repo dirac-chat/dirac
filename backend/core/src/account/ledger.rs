@@ -2789,7 +2789,7 @@ impl Book {
         if let Some(rows) = rows {
             memory.page.renew(rows, &reads.slots);
         }
-        memory.page.answered(self.listed.take_times(room_id));
+        memory.page.answered(self.listed.take_answers(room_id));
         let reaches = match memory.candidates.values().any(|c| c.listed) {
             true => memory.page.reaches(&reads, &walk, &cache).await,
             false => Vec::new(),

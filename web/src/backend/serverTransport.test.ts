@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { ServerTransport } from './serverTransport';
 import { BackendClient } from './client';
 import type { Down } from './protocol.gen';
+import { withRead } from '../app/features/room/timelineRead';
 
 /** Stands in for the browser's socket, keeping what it is sent. */
 class FakeSocket {
@@ -161,6 +162,28 @@ test('a lost socket fails what was on its way, opens again, and the client reope
   ] as Down[]);
   assert.equal(snapshots.length, 2);
   await later;
+  t.close();
+});
+
+test('a read that waits for the socket says how long ago its message was seen as it goes out', (ctx) => {
+  ctx.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'] });
+  FakeSocket.made = [];
+  const t = transport();
+  const client = new BackendClient(t);
+  const read = { eventId: '$seen', offered: false, at: Date.now() };
+  const params = {
+    roomId: '!room',
+    focus: { t: 'live' as const },
+    showHidden: false,
+    private: false,
+  };
+  ctx.mock.timers.tick(1_000);
+  client.request('timeline.markRead', withRead(params, read)).catch(() => undefined);
+  ctx.mock.timers.tick(9_000);
+  const [socket] = FakeSocket.made;
+  socket.open();
+  const sent = socket.sentUps().find((up) => up.method === 'timeline.markRead');
+  assert.deepEqual(sent.params, { ...params, upTo: '$seen', seenAgo: 10_000 });
   t.close();
 });
 

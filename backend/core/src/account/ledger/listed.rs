@@ -79,13 +79,31 @@ pub(super) struct Page {
     /// it has as unread.
     spent: BTreeSet<Slot>,
     /// The messages of receipts that nobody here knows and that were asked
-    /// for, each once, and when they were sent, once that is known.
-    asked: HashMap<OwnedEventId, Option<u64>>,
+    /// for, and what came of it.
+    asked: HashMap<OwnedEventId, Asked>,
     /// Those not asked for: they read nothing as long as nothing is known of
     /// them.
     unknown: Vec<Unknown>,
     /// Those to be asked for now.
     to_ask: Vec<OwnedEventId>,
+}
+
+/// What asking for the message of a receipt came to.
+#[derive(Clone, Copy)]
+pub(super) enum Asked {
+    /// Nothing yet, or an answer that tells nothing: not asked again.
+    Once,
+    /// The message was sent then.
+    Sent(u64),
+    /// It failed then, for a reason that may pass.
+    Failed(u64),
+}
+
+impl Asked {
+    /// Whether the message may be asked for, a while after it failed.
+    fn again(self) -> bool {
+        matches!(self, Self::Failed(at) if now_ms().checked_sub(at).is_none_or(|ago| ago >= APART))
+    }
 }
 
 struct Unknown {
@@ -100,13 +118,16 @@ struct Unknown {
 pub(super) struct Reach {
     /// Its thread, as in a `Slot`.
     scope: String,
+    /// The message it is on.
+    event: OwnedEventId,
     upto: Upto,
 }
 
 enum Upto {
     /// The messages from this place of the list on.
     Place(usize),
-    /// The messages up to this time.
+    /// The messages sent before this time: which of two sent at the same
+    /// time came first, nobody says.
     Time(u64),
 }
 
@@ -151,9 +172,9 @@ impl Page {
                 Upto::Time(time)
             } else {
                 match self.asked.get(event) {
-                    Some(Some(time)) => Upto::Time(*time),
-                    Some(None) => continue,
-                    None => {
+                    Some(Asked::Sent(time)) => Upto::Time(*time),
+                    Some(asked) if !asked.again() => continue,
+                    _ => {
                         self.unknown.push(Unknown {
                             event: event.clone(),
                             scope: scope.clone(),
@@ -163,8 +184,11 @@ impl Page {
                     }
                 }
             };
-            let scope = scope.clone();
-            reaches.push(Reach { scope, upto });
+            reaches.push(Reach {
+                scope: scope.clone(),
+                event: event.clone(),
+                upto,
+            });
         }
         reaches
     }
@@ -181,22 +205,21 @@ impl Page {
         // A receipt made before the message did not read it.
         let may = |read: &mut Unknown| read.made >= ts && in_scope(&read.scope, root);
         for Unknown { event, .. } in unknown.extract_if(.., may) {
-            if asked.insert(event.clone(), None).is_none() {
+            // Two receipts may be on the one message.
+            if !matches!(asked.insert(event.clone(), Asked::Once), Some(Asked::Once)) {
                 to_ask.push(event);
             }
         }
     }
 
-    /// The messages to be asked for, once.
+    /// The messages to be asked for now.
     pub fn take_to_ask(&mut self) -> Vec<OwnedEventId> {
         std::mem::take(&mut self.to_ask)
     }
 
-    /// Takes in when messages asked for were sent.
-    pub fn answered(&mut self, times: HashMap<OwnedEventId, u64>) {
-        for (event, time) in times {
-            self.asked.insert(event, Some(time));
-        }
+    /// Takes in what came of asking for messages.
+    pub fn answered(&mut self, answers: HashMap<OwnedEventId, Asked>) {
+        self.asked.extend(answers);
     }
 
     /// Whether one of these reads a message only listed, a reply in `root`
@@ -208,7 +231,7 @@ impl Page {
             in_scope(&reach.scope, root)
                 && match reach.upto {
                     Upto::Place(read) => place >= read,
-                    Upto::Time(time) => ts <= time,
+                    Upto::Time(time) => ts < time || reach.event == id,
                 }
         })
     }
@@ -231,19 +254,29 @@ async fn time_of(cache: &RoomEventCache, id: &EventId) -> Option<u64> {
 }
 
 /// When a message was sent, by the homeserver where it is still not held.
-async fn sent_at(client: &Client, room_id: &RoomId, id: &EventId) -> Option<u64> {
-    let room = client.get_room(room_id)?;
-    let (cache, _handles) = crate::util::room_event_cache(&room).await?;
-    if let Some(time) = time_of(&cache, id).await {
-        return Some(time);
+async fn sent_at(client: &Client, room_id: &RoomId, id: &EventId) -> Asked {
+    let Some(room) = client.get_room(room_id) else {
+        return Asked::Once;
+    };
+    if let Some((cache, _handles)) = crate::util::room_event_cache(&room).await
+        && let Some(time) = time_of(&cache, id).await
+    {
+        return Asked::Sent(time);
     }
     let request = get_room_event::v3::Request::new(room_id.to_owned(), id.to_owned());
     let config = walks::page_config(client);
     match client.send(request).with_request_config(config).await {
-        Ok(answer) => answer.event.get_field("origin_server_ts").ok()?,
+        Ok(answer) => {
+            let time = answer.event.get_field("origin_server_ts").ok().flatten();
+            time.map_or(Asked::Once, Asked::Sent)
+        }
         Err(error) => {
             tracing::debug!(%error, "could not read the message of a receipt");
-            None
+            let status = error.as_client_api_error().map(|e| e.status_code.as_u16());
+            match status {
+                Some(403 | 404) => Asked::Once,
+                _ => Asked::Failed(now_ms()),
+            }
         }
     }
 }
@@ -271,8 +304,8 @@ struct State {
     opened: HashMap<OwnedRoomId, Vec<TimelineEvent>>,
     /// The messages of receipts to be asked for (`Page::to_ask`).
     unknown: HashMap<OwnedRoomId, Vec<OwnedEventId>>,
-    /// When those the homeserver told of were sent, not counted so yet.
-    times: HashMap<OwnedRoomId, HashMap<OwnedEventId, u64>>,
+    /// What came of asking, not counted so yet.
+    answers: HashMap<OwnedRoomId, HashMap<OwnedEventId, Asked>>,
     /// When the last sync was answered, by the same clock.
     synced_at: Option<u64>,
     /// When the first after an absence was.
@@ -347,10 +380,10 @@ impl Listed {
         opened.unwrap_or_default()
     }
 
-    /// When the messages asked for of the room's receipts were sent, once.
-    pub fn take_times(&self, room_id: &RoomId) -> HashMap<OwnedEventId, u64> {
-        let times = self.state.lock().unwrap().times.remove(room_id);
-        times.unwrap_or_default()
+    /// What came of asking for the messages of the room's receipts, once.
+    pub fn take_answers(&self, room_id: &RoomId) -> HashMap<OwnedEventId, Asked> {
+        let answers = self.state.lock().unwrap().answers.remove(room_id);
+        answers.unwrap_or_default()
     }
 
     /// Forgets a room that is gone.
@@ -361,7 +394,7 @@ impl Listed {
         state.look.remove(room_id);
         state.opened.remove(room_id);
         state.unknown.remove(room_id);
-        state.times.remove(room_id);
+        state.answers.remove(room_id);
     }
 
     /// Takes in a sync answered at `now`: the first after an absence, or one
@@ -412,7 +445,7 @@ impl Listed {
     pub fn kept(&self) -> usize {
         let state = self.state.lock().unwrap();
         let during = state.during.as_ref().map_or(0, HashMap::len);
-        let asking = state.unknown.len() + state.times.len();
+        let asking = state.unknown.len() + state.answers.len();
         let sealed = state.waiting.len() + state.look.len() + state.opened.len();
         during + state.rooms.len() + sealed + asking
     }
@@ -509,7 +542,7 @@ impl Listed {
     }
 
     /// Asks for the messages of receipts that may have read one only listed,
-    /// one after the other, each once: when it was sent says whether it did.
+    /// one after the other: when it was sent says whether it did.
     pub async fn follow_receipts(&self, client: &Client) {
         loop {
             self.asks.notified().await;
@@ -525,15 +558,15 @@ impl Listed {
                     break;
                 };
                 for event in events {
-                    let Some(time) = sent_at(client, &room_id, &event).await else {
-                        continue;
-                    };
+                    let answer = sent_at(client, &room_id, &event).await;
                     let mut state = self.state.lock().unwrap();
                     // Not where the messages listed went meanwhile.
                     if state.waiting.contains_key(&room_id) {
-                        let times = state.times.entry(room_id.clone()).or_default();
-                        times.insert(event, time);
-                        let _ = self.arrived.send(room_id.clone());
+                        let answers = state.answers.entry(room_id.clone()).or_default();
+                        answers.insert(event, answer);
+                        if matches!(answer, Asked::Sent(_)) {
+                            let _ = self.arrived.send(room_id.clone());
+                        }
                     }
                 }
             }
