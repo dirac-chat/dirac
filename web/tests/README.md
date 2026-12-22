@@ -5,7 +5,7 @@ Harness suites mount real components against mocks and local `fixtures/` in a Ch
 Live browser suites open the real app and its WebAssembly backend against a homeserver.
 `account-ownership`, `account-switch`, `add-account`, `add-account-reload`, `app`, `back-button`,
 `backend`, `backup-restore`, `backup-restore-large`, `backup-restore-resume`, `backup-upload-retry`,
-`block-mentions`, `call`, `call-latency`, `call-legacy`, `composer`, `connection-flap`, `crypto`, `delete-account`, `devtools`,
+`block-mentions`, `call`, `call-latency`, `call-legacy`, `call-members`, `composer`, `connection-flap`, `crypto`, `delete-account`, `devtools`,
 `dialog-escape`, `dm-from-v193`, `dm-reads`, `downloads`, `edit-echo`, `encrypted-first-message`, `home-addresses`,
 `home-list`, `home-phone`, `ignored-quotes`, `inbox`, `join`, `long-timeline`, `mark-read`,
 `media-filter`, `media-outage`, `member-sections`, `members`, `message-details`,
@@ -81,6 +81,8 @@ The `prefetch` suite starts a Dirac server with a store key the same way (`DIRAC
 
 The `call-legacy` suite needs a JWT service (`DIRAC_TEST_RTC_FOCUS`) and the LiveKit it gives tokens for, with that LiveKit's API key and secret, for the older call service it plays itself. `CALL_TEST_NO_SCRIPT=1` runs it as the negative control, with Element Call's frame left as Element Call ships it.
 
+The `call-members` suite needs a JWT service (`DIRAC_TEST_RTC_FOCUS`) and four accounts, each behind a proxy of its own. It measures who hears and sees whom by what the decoders give out, so it says how many seconds each took: `CALL_MEMBERS_DELAY_MS` makes the homeserver slow with a room's member list, and `CALL_MEMBERS_LIMIT_MS` sets how long it turns the list down while a call starts.
+
 With `DIRAC_SERVER_BIN` and `DIRAC_SERVER_WEB` as for the `server` suite, both call suites run each account on a Dirac server of its own, which they start on `CALL_TEST_SERVER_PORT` (by default 8098) and the port after it, instead of on the backend in the browser: Element Call runs in the tab as always, and its widget driver and the call's keys are the server's.
 
 | Suite | Command | Port | Address variable | Other variables |
@@ -122,6 +124,7 @@ With `DIRAC_SERVER_BIN` and `DIRAC_SERVER_WEB` as for the `server` suite, both c
 | block-mentions | `node tests/block-mentions.browser.mjs` | 8096 | `BACKEND_TEST_URL` | `BACKEND_TEST_BROWSER`, `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS` (three) |
 | call | `node tests/call.browser.mjs` | 8096 (and 8301 for its proxy) | `BACKEND_TEST_URL` | `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS`, `DIRAC_TEST_RTC_FOCUS`, `CALL_TEST_PROXY_PORT`, `CALL_TEST_SCREENSHOTS`, `DIRAC_SERVER_BIN`, `DIRAC_SERVER_WEB`, `CALL_TEST_SERVER_PORT` |
 | call-legacy | `node tests/call-legacy.browser.mjs` | 8096 (and five from `CALL_TEST_PORT_BASE`, by default 8693) | `BACKEND_TEST_URL` | `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS`, `DIRAC_TEST_RTC_FOCUS`, `CALL_TEST_LIVEKIT`, `CALL_TEST_LIVEKIT_KEY`, `CALL_TEST_LIVEKIT_SECRET`, `CALL_TEST_PORT_BASE`, `CALL_TEST_NO_SCRIPT`, `DIRAC_SERVER_BIN`, `DIRAC_SERVER_WEB`, `CALL_TEST_SERVER_PORT` |
+| call-members | `node tests/call-members.browser.mjs` | 8096 (and four from `CALL_TEST_PORT_BASE`, by default 8703) | `BACKEND_TEST_URL` | `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS` (four), `DIRAC_TEST_RTC_FOCUS`, `CALL_TEST_PORT_BASE`, `CALL_TEST_SCREENSHOTS`, `CALL_MEMBERS_ROUNDS`, `CALL_MEMBERS_LIMIT_MS`, `CALL_MEMBERS_DELAY_MS`, `CALL_MEMBERS_SETTLE_MS` |
 | call-share | `node tests/call-share.browser.mjs` | 8096 | `CALL_SHARE_TEST_URL` | `CALL_SHARE_TEST_BROWSER` |
 | client-layout | `node tests/client-layout.browser.mjs` | 8086 | `CLIENT_LAYOUT_TEST_URL` | `CLIENT_LAYOUT_TEST_BROWSER` |
 | top-banner | `node tests/top-banner.browser.mjs` | 8099 | `TOP_BANNER_TEST_URL` | `TOP_BANNER_TEST_BROWSER`, `TOP_BANNER_SHOTS` |
