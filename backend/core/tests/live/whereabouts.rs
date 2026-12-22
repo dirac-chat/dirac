@@ -232,14 +232,18 @@ async fn an_account_in_use_is_back_online_soon_after_the_homeserver_let_it_go() 
 }
 
 /// A homeserver whose answers about presence take more than a second, and
-/// that takes no change of presence (429 to each): the account in use is
-/// online all the same.
+/// that takes no more changes of presence once the account is online (429 to
+/// each, as for an account whose other devices make them): the account in
+/// use stays online all the same.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_slow_homeserver_that_limits_changes_still_has_the_account_online() {
-    let Some(mut pair) = Pair::new(1, "whereabouts-slow", |seen| {
-        if !seen.path.contains("/presence/") {
+    let limited = Arc::new(AtomicBool::new(false));
+    let limits = limited.clone();
+    let Some(mut pair) = Pair::new(1, "whereabouts-slow", move |seen| {
+        let put = seen.method == "PUT";
+        if !seen.path.contains("/presence/") || put && !limits.load(SeqCst) {
             Verdict::Forward
-        } else if seen.method == "PUT" {
+        } else if put {
             Verdict::Answer(
                 429,
                 json!({ "errcode": "M_LIMIT_EXCEEDED", "error": "Slow down", "retry_after_ms": 4000 }),
@@ -255,7 +259,8 @@ async fn a_slow_homeserver_that_limits_changes_still_has_the_account_online() {
     pair.ui.window_in_use(&pair.me.clone()).await;
     pair.until_seen("online", 60, "in use on a slow homeserver")
         .await;
-    let after = pair.watch(60).await;
+    limited.store(true, SeqCst);
+    let after = pair.watch(100).await;
     assert!(after.iter().all(|s| s == "online"), "{after:?}");
     pair.backend.shutdown().await;
 }
@@ -301,6 +306,162 @@ async fn reads_that_fail_or_are_limited_take_nobody_offline() {
         );
         tokio::time::sleep(Duration::from_secs(30)).await;
     }
+    pair.backend.shutdown().await;
+}
+
+/// Whether changes of presence hold an account on this homeserver
+/// (Synapse).
+pub(super) async fn takes_changes(homeserver: &str) -> bool {
+    !super::is_tuwunel(homeserver).await
+        && !matrix_sdk::reqwest::get(format!("{homeserver}/_continuwuity/server_version"))
+            .await
+            .is_ok_and(|a| a.status().is_success())
+}
+
+/// Another device of the account, idle, has just made the one change of
+/// presence Synapse takes in ten seconds. The user comes back to this one:
+/// online at once.
+#[tokio::test(flavor = "multi_thread")]
+async fn coming_back_does_not_wait_for_another_device_s_change() {
+    let Some(mut pair) = Pair::new(1, "whereabouts-back", |_| Verdict::Forward).await else {
+        return;
+    };
+    if !takes_changes(&pair.homeserver).await {
+        eprintln!("skipped: the homeserver limits no changes");
+        return;
+    }
+    let elsewhere = OtherClient::login(&pair.homeserver, &pair.account).await;
+    pair.until_seen("unavailable", 90, "nobody at it").await;
+    // Dirac's own change is taken a few seconds before.
+    let changes = || pair.proxy.count("PUT /_matrix/client/v3/presence/");
+    let made = changes();
+    while changes() == made {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    elsewhere
+        .set_presence(json!({ "presence": "unavailable" }))
+        .await;
+    pair.ui.window_in_use(&pair.me.clone()).await;
+    let took = pair.until_seen("online", 4, "back in use").await;
+    eprintln!("MEASURE online {took:?} after coming back");
+    pair.backend.shutdown().await;
+}
+
+/// The homeserver limits the reads of presence while Dirac runs with nobody
+/// at it, and the user sets a status in another client meanwhile: it stays.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_status_is_never_put_back_while_reads_are_limited() {
+    let limit = Arc::new(AtomicBool::new(false));
+    let limits = limit.clone();
+    let Some(pair) = Pair::new(0, "whereabouts-status", move |seen| {
+        if seen.method == "GET" && seen.path.contains("/presence/") && limits.load(SeqCst) {
+            Verdict::Answer(
+                429,
+                json!({ "errcode": "M_LIMIT_EXCEEDED", "error": "Slow down", "retry_after_ms": 60_000 }),
+            )
+        } else {
+            Verdict::Forward
+        }
+    })
+    .await
+    else {
+        return;
+    };
+    if !takes_changes(&pair.homeserver).await {
+        eprintln!("skipped: the homeserver takes no changes");
+        return;
+    }
+    let elsewhere = OtherClient::login(&pair.homeserver, &pair.account).await;
+    let status = async || pair.other.presence(&pair.me).await["status_msg"].clone();
+    pair.until_seen("unavailable", 90, "nobody at it").await;
+    elsewhere
+        .set_presence(json!({ "presence": "unavailable", "status_msg": "Before" }))
+        .await;
+    // Dirac has read it.
+    tokio::time::sleep(Duration::from_secs(35)).await;
+    assert_eq!(status().await, "Before");
+    limit.store(true, SeqCst);
+    tokio::time::sleep(Duration::from_secs(30)).await;
+    elsewhere
+        .set_presence(json!({ "presence": "unavailable", "status_msg": "After" }))
+        .await;
+    for _ in 0..50 {
+        assert_eq!(status().await, "After", "{:?}", pair.told());
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    limit.store(false, SeqCst);
+    pair.until_seen("unavailable", 90, "read again").await;
+    assert_eq!(status().await, "After", "{:?}", pair.told());
+    pair.backend.shutdown().await;
+}
+
+/// The homeserver does not find the account's own presence, or fails every
+/// change of it: it is asked ever less often, not again and again.
+#[tokio::test(flavor = "multi_thread")]
+async fn own_presence_that_fails_is_asked_about_less_often() {
+    let mode = Arc::new(AtomicUsize::new(0));
+    let now = mode.clone();
+    let Some(pair) = Pair::new(1, "whereabouts-failing", move |seen| {
+        if !seen.path.contains("/presence/") {
+            return Verdict::Forward;
+        }
+        match (now.load(SeqCst), seen.method) {
+            (1, "GET") => Verdict::Answer(
+                404,
+                json!({ "errcode": "M_NOT_FOUND", "error": "Presence not found" }),
+            ),
+            (2, "PUT") => {
+                Verdict::Answer(500, json!({ "errcode": "M_UNKNOWN", "error": "Try again" }))
+            }
+            _ => Verdict::Forward,
+        }
+    })
+    .await
+    else {
+        return;
+    };
+    if !takes_changes(&pair.homeserver).await {
+        eprintln!("skipped: the homeserver takes no changes");
+        return;
+    }
+    pair.until_seen("unavailable", 90, "nobody at it").await;
+    let all = || pair.proxy.count("/_matrix/client/v3/presence/");
+    for (what, number) in [("not found", 1), ("failing changes", 2)] {
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        let before = all();
+        mode.store(number, SeqCst);
+        tokio::time::sleep(Duration::from_secs(75)).await;
+        let asked = all() - before;
+        mode.store(0, SeqCst);
+        eprintln!("MEASURE {what}: {asked} requests in 75 s");
+        // After 5, 10 and 20 seconds, then a beat apart; a read each, and a
+        // change after it where the read is answered.
+        assert!(asked <= 5 * number, "{what}: {asked}: {:?}", pair.told());
+        pair.until_seen("unavailable", 60, "taken again").await;
+    }
+    pair.backend.shutdown().await;
+}
+
+/// Two Diracs of one account, one in use and then the other: the first turns
+/// idle, which shows the account idle to nobody while the second is in use.
+#[tokio::test(flavor = "multi_thread")]
+async fn turning_idle_leaves_the_account_online_for_another_in_use() {
+    let Some(mut pair) = Pair::new(1, "whereabouts-turns", |_| Verdict::Forward).await else {
+        return;
+    };
+    let dir = pair.clean.dir("whereabouts-turns-second");
+    let second = support::start_idle_after(&dir, Duration::from_secs(30)).await;
+    let mut second_ui = Ui::connect(&second);
+    let me = login(&mut second_ui, &pair.homeserver, &pair.account).await;
+    second_ui.window_in_use(&me).await;
+    pair.until_seen("online", 60, "in use in the second").await;
+    // The first is in use from here on, long past the other's half minute.
+    pair.ui.window_in_use(&me).await;
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    let seen = pair.watch(60).await;
+    assert!(seen.iter().all(|s| s == "online"), "{seen:?}");
+    drop(second_ui);
+    second.shutdown().await;
     pair.backend.shutdown().await;
 }
 

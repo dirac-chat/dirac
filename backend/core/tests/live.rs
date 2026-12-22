@@ -28390,10 +28390,7 @@ async fn presence_follows_another_account_and_stops_when_hidden() {
     // Dirac 1.9 was while it synced. Nothing tells the backend a window is
     // hidden; its subscription stays.
     let puts = || other_proxy.count("PUT /_matrix/client/v3/presence/");
-    let beats = || {
-        other_proxy.count("/read_markers")
-            + other_proxy.count_all(&["/v3/sync", "set_presence=online"])
-    };
+    let beats = || other_proxy.count("/read_markers");
     let (told_before, beats_before) = (puts(), beats());
     let own_before = other_proxy.count("/presence/");
     let other_local = other.trim_start_matches('@').split(':').next().unwrap();
@@ -28413,9 +28410,9 @@ async fn presence_follows_another_account_and_stops_when_hidden() {
     assert!((1..=2).contains(&checks), "{checks} checks in 70 s");
     // The account's status message is never changed: Tuwunel takes the
     // presence from the sync, and nothing is told; Continuwuity takes it
-    // from an empty read marker every few minutes; on Synapse a sync
-    // that says so every 27 s keeps the device online, and only one change was needed,
-    // when the window first showed the account while it read as offline.
+    // from an empty read marker every few minutes; on Synapse one every
+    // 27 s keeps the device online, and only one change was needed, when the
+    // window first showed the account while it read as offline.
     // Hidden or not, as Dirac 1.9's sync, the account's own presence costs
     // a few requests a minute at most (master: twelve).
     let own_requests = beats() + other_proxy.count("/presence/") - beats_before - own_before;
@@ -28965,7 +28962,7 @@ impl Drop for OtherClient {
 /// the homeserver cannot answer (404) is followed by no change; the beats
 /// change nothing (Tuwunel takes the state from the sync, Continuwuity from
 /// the read marker, and Synapse keeps the device online from it); after a
-/// lapse on Synapse, whatever brings the account back keeps the status;
+/// lapse on Synapse, the change that brings the account back keeps the status;
 /// signing out tells nothing.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_status_set_elsewhere_stays() {
@@ -29000,9 +28997,7 @@ async fn a_status_set_elsewhere_stays() {
         slow_reads.clone(),
     );
     let proxy = Proxy::start(&homeserver, move |seen| {
-        let beat = seen.path.ends_with("/read_markers")
-            || seen.path.ends_with("/v3/sync") && seen.query.contains("set_presence=online");
-        if beat && blocked.load(SeqCst) {
+        if seen.path.ends_with("/read_markers") && blocked.load(SeqCst) {
             Verdict::Answer(500, json!({ "errcode": "M_UNKNOWN", "error": "Try again" }))
         } else if !seen.path.contains("/presence/") {
             Verdict::Forward
@@ -29069,9 +29064,8 @@ async fn a_status_set_elsewhere_stays() {
         eprintln!("skipped: the homeserver keeps no presence");
         return;
     }
-    // Synapse alone may have taken a change, when its limit of one sync in
-    // ten seconds left out the one that says online; the account had no
-    // status message yet.
+    // Synapse alone takes the account online from a change; it had no status
+    // message yet.
     tokio::time::sleep(std::time::Duration::from_secs(2)).await;
     assert!(puts() <= usize::from(synapse), "{told:?}");
 
@@ -29091,14 +29085,16 @@ async fn a_status_set_elsewhere_stays() {
     assert_eq!(seen["status_msg"], "Out to lunch", "{seen}");
 
     // The beats fail for longer than Synapse keeps a device, and the reads
-    // come late meanwhile. A read answered late is followed by no change:
-    // its status message may be old by then. The account is online all the
-    // same (Synapse takes it there from a sync, which carries no status),
-    // and the status stays, also once everything works again.
+    // come late meanwhile. On Synapse only a change with the status just
+    // read keeps the account there then; elsewhere a read answered late is
+    // followed by none. The account is online, and the status stays, also
+    // once everything works again.
     block_beats.store(true, SeqCst);
     slow_reads.store(true, SeqCst);
     tokio::time::sleep(std::time::Duration::from_secs(75)).await;
-    assert_eq!(puts(), from, "a change after a late read: {told:?}");
+    if !synapse {
+        assert_eq!(puts(), from, "a change after a late read: {told:?}");
+    }
     fail_read.store(true, SeqCst);
     slow_reads.store(false, SeqCst);
     block_beats.store(false, SeqCst);
@@ -29184,10 +29180,11 @@ async fn a_status_set_elsewhere_stays() {
 /// timeouts, with its status message kept; a window nobody uses (hidden,
 /// minimized) leaves it idle; input in a window takes it online at once, and
 /// it is idle again once there was none for the idle time (here 20 s, ten
-/// minutes in the apps). Idle costs no more than online: on Synapse a
-/// classic sync that asks for nothing every 30 s, on Continuwuity a read
-/// and a change every ten minutes, on Tuwunel nothing but its sync. Dirac
-/// quitting tells nothing: the homeserver takes the account offline.
+/// minutes in the apps). Idle costs on Synapse a read and a change every
+/// 27 s, on Continuwuity the same every 25 minutes, on Tuwunel nothing but
+/// its sync.
+///
+/// Dirac quitting tells nothing: the homeserver takes the account offline.
 #[tokio::test(flavor = "multi_thread")]
 async fn own_presence_is_idle_while_dirac_runs_unused_and_online_in_use() {
     let Some((homeserver, accounts)) = live() else {
@@ -29257,14 +29254,9 @@ async fn own_presence_is_idle_while_dirac_runs_unused_and_online_in_use() {
     assert_eq!(now["presence"], "unavailable", "held idle: {now}");
     assert_eq!(now["status_msg"], "Back at five", "{now}");
 
-    // What holding idle costs, in a minute: no more than the read markers
-    // that hold online.
+    // What holding idle costs, in a minute.
     let puts = || proxy.count("PUT /_matrix/client/v3/presence/");
-    // Classic syncs that say idle (Synapse), not Tuwunel's sliding sync.
-    let idle_syncs = || proxy.count_all(&["/v3/sync", "set_presence=unavailable"]);
-    let own = || {
-        proxy.count("/read_markers") + proxy.count("/_matrix/client/v3/presence/") + idle_syncs()
-    };
+    let own = || proxy.count("/read_markers") + proxy.count("/_matrix/client/v3/presence/");
     let (own_before, puts_before) = (own(), puts());
     tokio::time::sleep(std::time::Duration::from_secs(60)).await;
     let cost = own() - own_before;
@@ -29278,9 +29270,13 @@ async fn own_presence_is_idle_while_dirac_runs_unused_and_online_in_use() {
     } else if continuwuity {
         assert!(cost <= 2, "{:?}", proxy.lines(""));
     } else {
-        assert_eq!(puts(), puts_before, "{:?}", proxy.lines("/presence/"));
-        assert!((2..=5).contains(&cost), "{:?}", proxy.lines(""));
+        // Synapse lets an idle device go after 30 s too, and a read marker
+        // would take it online.
+        let changes = puts() - puts_before;
+        assert!((2..=3).contains(&changes), "{:?}", proxy.lines(""));
+        assert!(cost <= 2 * changes + 1, "{:?}", proxy.lines(""));
     }
+    assert_eq!(proxy.count("GET /_matrix/client/v3/sync"), 0);
 
     // A window nobody uses (a hidden tab, a minimized window): still idle.
     let window = ui
@@ -29306,7 +29302,15 @@ async fn own_presence_is_idle_while_dirac_runs_unused_and_online_in_use() {
 
     // No input for the idle time: idle again, with no window too.
     ui.unsubscribe(window);
-    let now = until("idle again", "unavailable", 20 + 40).await;
+    // Continuwuity, which keeps one state for all of an account's devices,
+    // is not told over an online one: it turns idle by itself five minutes
+    // after the last read marker.
+    let within = if continuwuity {
+        20 + 5 * 60 + 40
+    } else {
+        20 + 40
+    };
+    let now = until("idle again", "unavailable", within).await;
     assert!(back.elapsed() >= idle_after, "idle too soon: {now}");
     assert_eq!(now["status_msg"], "Back at five", "{now}");
 

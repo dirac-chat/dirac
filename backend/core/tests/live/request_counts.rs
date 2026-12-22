@@ -188,6 +188,11 @@ impl Opened {
     }
 }
 
+async fn synapse() -> bool {
+    let (homeserver, _) = live().expect("a test homeserver");
+    super::whereabouts::takes_changes(&homeserver).await
+}
+
 fn total(counts: &BTreeMap<String, usize>) -> usize {
     counts.values().sum()
 }
@@ -205,7 +210,7 @@ struct Ceiling {
     /// The two long polls, and one that something ended early.
     polls: usize,
     /// What says of the account that it is online or idle: read markers and
-    /// classic syncs.
+    /// changes of presence.
     beats: usize,
     /// Looks at presence, the account's own and others'.
     looks: usize,
@@ -215,7 +220,8 @@ struct Ceiling {
 
 fn within(counts: &BTreeMap<String, usize>, what: &str, ceiling: Ceiling) {
     let polls = of(counts, "_msc3575/sync");
-    let beats = of(counts, "GET v3/sync") + of(counts, "/read_markers");
+    let beats = of(counts, "PUT v3/presence/") + of(counts, "/read_markers");
+    assert_eq!(of(counts, "GET v3/sync"), 0, "{what}: {counts:#?}");
     let looks = of(counts, "GET v3/presence/");
     let rest = total(counts) - polls - beats - looks;
     for (kind, count, most) in [
@@ -242,6 +248,9 @@ async fn a_quiet_room_costs_few_requests() {
         return;
     };
     let account = open.reader.clone();
+    // Synapse has to hear from a device every half minute: idle, a read goes
+    // before each change; in use, one after every second read marker.
+    let (idle_looks, used_looks) = if synapse().await { (5, 3) } else { (1, 1) };
     let online = tokio::spawn({
         let writer = open.writer.clone();
         async move {
@@ -277,7 +286,7 @@ async fn a_quiet_room_costs_few_requests() {
         Ceiling {
             polls: 10,
             beats: 5,
-            looks: 1,
+            looks: idle_looks,
             rest: 3,
         },
     );
@@ -291,8 +300,8 @@ async fn a_quiet_room_costs_few_requests() {
         "someone at the window",
         Ceiling {
             polls: 10,
-            beats: 6,
-            looks: 4,
+            beats: 5,
+            looks: 4 + used_looks,
             rest: 3,
         },
     );
@@ -306,8 +315,8 @@ async fn a_quiet_room_costs_few_requests() {
         "hidden",
         Ceiling {
             polls: 10,
-            beats: 6,
-            looks: 1,
+            beats: 5,
+            looks: used_looks,
             rest: 3,
         },
     );

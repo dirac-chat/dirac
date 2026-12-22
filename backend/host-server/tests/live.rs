@@ -1418,11 +1418,19 @@ async fn an_account_no_tab_shows_stays_idle_not_offline() {
     // time, and still idle well past the time Synapse keeps a device it
     // does not hear from (about half a minute).
     drop(tab);
+    // Continuwuity turns idle by itself, five minutes after the last read
+    // marker: one state is kept there for all of an account's devices.
+    let continuwuity = http()
+        .get(format!("{homeserver}/_continuwuity/server_version"))
+        .send()
+        .await
+        .is_ok_and(|answer| answer.status().is_success());
+    let more = if continuwuity { 5 * 60 } else { 0 };
     reader
         .until(
             "idle with no tab",
             "unavailable",
-            idle_after + Duration::from_secs(60),
+            idle_after + Duration::from_secs(60 + more),
         )
         .await;
     tokio::time::sleep(Duration::from_secs(75)).await;
