@@ -5977,9 +5977,9 @@ async fn what_the_homeserver_lists_counts_by_the_rules() {
 }
 
 /// A receipt of another device reads what the homeserver listed: up to a
-/// message listed what is not newer, in its own scope, and on one nobody
-/// here knows nothing, as a newer message is held. The receipt known before
-/// reads nothing, however often the homeserver sends it.
+/// message listed what is not newer, in its own scope, and on one that
+/// neither this device nor the homeserver knows nothing. The receipt known
+/// before reads nothing, however often the homeserver sends it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_read_on_another_device_reads_what_the_homeserver_listed() {
     for (event, thread, left) in [
@@ -6006,7 +6006,30 @@ async fn a_read_on_another_device_reads_what_the_homeserver_listed() {
         lab.sync_with(vec![], (0, 0), None, Some(receipt)).await;
         tokio::time::sleep(Duration::from_millis(100)).await;
         shows(&lab, left).await;
-        assert_eq!(events_asked(&lab).await, 0, "no mention is in doubt");
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        shows(&lab, left).await;
+        let requests = usize::from(event == "$unknown");
+        assert_eq!(events_asked(&lab).await, requests, "{event}");
+        driver.abort();
+    }
+}
+
+/// A direct chat read on another device, up to a message that is neither
+/// listed nor held, is read here too, also where no mention is left: the
+/// homeserver tells when that message was sent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_chat_read_up_to_an_unknown_message_is_read_here() {
+    for thread in [None, Some("main")] {
+        let mut lab = Lab::with_join(false).await;
+        let one = lab.message("$one");
+        listed_and_reaction(&mut lab, one).await;
+        event_sent(&lab, "$quiet", 200, lab.ts + 1, Duration::ZERO).await;
+        let driver = lab.drive();
+        shows(&lab, &["$one"]).await;
+        let receipt = lab.receipt("$quiet", thread);
+        lab.sync_with(vec![], (0, 0), None, Some(receipt)).await;
+        shows(&lab, &[]).await;
+        assert_eq!(events_asked(&lab).await, 1);
         driver.abort();
     }
 }
@@ -6196,17 +6219,21 @@ async fn a_part_read_on_another_device_keeps_a_mention_listed() {
     }
 }
 
-/// A room of which only a reaction to `$quiet` is held, and a mention is
-/// listed.
 async fn mention_and_reaction(lab: &mut Lab) {
     let mention = lab.mention("$mention");
+    listed_and_reaction(lab, mention).await;
+}
+
+/// A room of which only a reaction to `$quiet` is held, and this message is
+/// listed.
+async fn listed_and_reaction(lab: &mut Lab, message: Value) {
     let mut reaction = lab.message("$reaction");
     reaction["type"] = json!("m.reaction");
     reaction["content"] = json!({
         "m.relates_to": { "rel_type": "m.annotation", "event_id": "$quiet", "key": "+" },
     });
-    newest_of(&[mention.clone(), reaction], lab).await;
-    list(lab, 200, listed_rows(lab, &[mention]), Duration::ZERO).await;
+    newest_of(&[message.clone(), reaction], lab).await;
+    list(lab, 200, listed_rows(lab, &[message]), Duration::ZERO).await;
 }
 
 /// Another device read up to a message nobody here knows, long after the

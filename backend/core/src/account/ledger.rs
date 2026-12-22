@@ -3084,8 +3084,7 @@ impl Book {
                 continue;
             };
             let encrypted = peeked.kind == "m.room.encrypted";
-            // A sealed one may be a mention.
-            if candidate.listed && (counts.mentions > 0 || encrypted) {
+            if candidate.listed {
                 let ts = peeked.origin_server_ts.unwrap_or_default();
                 memory.page.stays(root, ts);
             }
