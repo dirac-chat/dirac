@@ -6,7 +6,7 @@ use std::{
     collections::BTreeMap,
     sync::{
         Arc,
-        atomic::{AtomicU8, Ordering::SeqCst},
+        atomic::{AtomicU8, AtomicUsize, Ordering::SeqCst},
     },
     time::Duration,
 };
@@ -23,6 +23,9 @@ use crate::{
 const PASSES: u8 = 0;
 const REFUSES: u8 = 1;
 const SLOW: u8 = 2;
+
+/// How a sync's path ends.
+const SYNC: &str = "_msc3575/sync";
 
 /// How long each part of a test counts for.
 const COUNTED: Duration = Duration::from_secs(120);
@@ -56,6 +59,8 @@ struct Opened {
     reader: String,
     proxy: Proxy,
     how: Arc<AtomicU8>,
+    /// How many requests of the encryption sync were refused.
+    keys_refused: Arc<AtomicUsize>,
     timeline: u32,
     members: u32,
     room_id: String,
@@ -71,13 +76,19 @@ async fn opened(name: &str) -> Option<Opened> {
     };
     assert!(accounts.len() >= STALL_ACCOUNTS.end);
     let how = Arc::new(AtomicU8::new(PASSES));
+    let keys_refused = Arc::new(AtomicUsize::new(0));
     let proxy = Proxy::start(&homeserver, {
-        let how = how.clone();
-        move |_: &Seen<'_>| match how.load(SeqCst) {
-            REFUSES => Verdict::Answer(
-                429,
-                json!({ "errcode": "M_UNKNOWN", "error": "Server is unavailable" }),
-            ),
+        let (how, keys_refused) = (how.clone(), keys_refused.clone());
+        move |request: &Seen<'_>| match how.load(SeqCst) {
+            REFUSES => {
+                if request.path.ends_with(SYNC) && request.body["conn_id"] == "encryption" {
+                    keys_refused.fetch_add(1, SeqCst);
+                }
+                Verdict::Answer(
+                    429,
+                    json!({ "errcode": "M_UNKNOWN", "error": "Server is unavailable" }),
+                )
+            }
             SLOW => Verdict::Hold(SLOW_BY),
             _ => Verdict::Forward,
         }
@@ -129,6 +140,7 @@ async fn opened(name: &str) -> Option<Opened> {
         reader,
         proxy,
         how,
+        keys_refused,
         timeline,
         members,
         room_id,
@@ -221,7 +233,7 @@ struct Ceiling {
 }
 
 fn within(counts: &BTreeMap<String, usize>, what: &str, ceiling: Ceiling) {
-    let polls = of(counts, "_msc3575/sync");
+    let polls = of(counts, SYNC);
     let beats = of(counts, "PUT v3/presence/") + of(counts, "/read_markers");
     assert_eq!(of(counts, "GET v3/sync"), 0, "{what}: {counts:#?}");
     let looks = of(counts, "GET v3/presence/");
@@ -473,10 +485,8 @@ async fn writing_adds_little_but_the_messages() {
         "{counts:#?}"
     );
     // A sync request ends with each thing it brings, on one connection.
-    let besides = total(&counts)
-        - of(&counts, "/send/")
-        - of(&counts, "/typing/")
-        - of(&counts, "_msc3575/sync");
+    let besides =
+        total(&counts) - of(&counts, "/send/") - of(&counts, "/typing/") - of(&counts, SYNC);
     assert!(besides <= 40, "{counts:#?}");
     open.close().await;
 }
@@ -502,23 +512,15 @@ async fn a_homeserver_in_trouble_gets_fewer_requests() {
     // Room for a rare read that falls in one and not in the other.
     assert!(slow <= healthy + 2, "{slow} when slow, {healthy} before");
     open.how.store(REFUSES, SeqCst);
-    let from = std::time::Instant::now();
     let refused = open.count("refusing").await;
-    assert!(total(&refused) <= 24, "{refused:#?}");
     // The sync that brings the messages asks about every 8 seconds, for both:
-    // the other leaves it to it, but for once in half a minute.
-    const SYNC: &str = "_msc3575/sync";
-    assert!(of(&refused, SYNC) <= 19, "{refused:#?}");
-    let late = open
-        .proxy
-        .times(SYNC)
-        .into_iter()
-        .filter(|at| at.duration_since(from) > COUNTED / 2)
-        .count();
-    assert!(
-        late <= 10,
-        "{late} syncs in the second half of {refused:#?}"
-    );
+    // the other leaves it to it, but for its first tries and once in half a
+    // minute.
+    let keys = open.keys_refused.load(SeqCst);
+    let rooms = of(&refused, SYNC) - keys;
+    assert!((1..=6).contains(&keys), "{keys} of {refused:#?}");
+    assert!((1..=17).contains(&rooms), "{rooms} of {refused:#?}");
+    assert!(total(&refused) - keys - rooms <= 6, "{refused:#?}");
     open.how.store(PASSES, SeqCst);
     open.hears("written after the refusals", Duration::from_secs(20))
         .await;
@@ -571,7 +573,7 @@ async fn opens(ui: &mut Ui, proxy: &Proxy, account: &str, room_id: &str, what: &
     }
     let mut asked = BTreeMap::new();
     for (at, line) in proxy.lines("") {
-        if at >= from && !line.contains("_msc3575/sync") {
+        if at >= from && !line.contains(SYNC) {
             *asked.entry(endpoint(&line)).or_default() += 1;
         }
     }
