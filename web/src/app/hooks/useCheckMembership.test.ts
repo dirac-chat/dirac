@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test, { mock } from 'node:test';
-import { CHECK_MS, RETRY_MS, dueAfter, watchMembership } from './useCheckMembership';
+import { CHECK_MS, RETRY_MS, RETURN_MS, dueAfter, watchMembership } from './useCheckMembership';
 
 /** Lets the answers that came in be handled. */
 const settle = () =>
@@ -54,16 +54,16 @@ test('the room on screen is checked ten minutes after each answer, and only whil
     mock.timers.tick(0);
     assert.equal(checks, 3);
     await settle();
-    // Switching away and back asks nothing more, whenever it is.
-    for (let i = 0; i < 3; i += 1) {
-      shown.show(false);
-      mock.timers.tick(CHECK_MS / 4);
-      shown.show(true);
-      mock.timers.tick(0);
-      await settle();
-    }
+    // Switching away and back right after an answer asks nothing more.
+    shown.show(false);
+    shown.show(true);
+    mock.timers.tick(0);
+    await settle();
     assert.equal(checks, 3);
-    mock.timers.tick(CHECK_MS / 4);
+    mock.timers.tick(CHECK_MS - 1);
+    await settle();
+    assert.equal(checks, 3);
+    mock.timers.tick(1);
     await settle();
     assert.equal(checks, 4);
 
@@ -129,6 +129,96 @@ test('a check that failed is made again sooner', async () => {
     stop();
   } finally {
     mock.timers.reset();
+  }
+});
+
+test('coming back to the app checks the room at once, unless it just was', async () => {
+  mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  try {
+    let checks = 0;
+    const shown = page(true);
+    const stop = watchMembership(
+      async () => {
+        checks += 1;
+      },
+      shown as unknown as Document,
+      dueAfter(CHECK_MS)
+    );
+    const back = async () => {
+      shown.show(false);
+      shown.show(true);
+      mock.timers.tick(0);
+      await settle();
+    };
+    // The room was only just opened.
+    mock.timers.tick(RETURN_MS - 1);
+    await back();
+    assert.equal(checks, 0);
+    mock.timers.tick(1);
+    await back();
+    assert.equal(checks, 1);
+    // Back and forth right after an answer.
+    mock.timers.tick(RETURN_MS - 1);
+    await back();
+    await back();
+    assert.equal(checks, 1);
+    mock.timers.tick(1);
+    await back();
+    assert.equal(checks, 2);
+    // The next one is ten minutes after that answer.
+    mock.timers.tick(CHECK_MS - 1);
+    await settle();
+    assert.equal(checks, 2);
+    mock.timers.tick(1);
+    await settle();
+    assert.equal(checks, 3);
+    stop();
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test('a room opened during a check takes over when the next one is due', async () => {
+  for (const [answered, wait] of [
+    [false, RETRY_MS],
+    [true, CHECK_MS],
+  ] as const) {
+    mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+    try {
+      let checks = 0;
+      let settled = () => {};
+      const due = dueAfter(CHECK_MS);
+      const shown = page(true) as unknown as Document;
+      const leave = watchMembership(
+        () =>
+          new Promise<void>((resolve, reject) => {
+            settled = answered ? resolve : () => reject(new Error('refused'));
+          }),
+        shown,
+        due
+      );
+      mock.timers.tick(CHECK_MS);
+      leave();
+      const stop = watchMembership(
+        async () => {
+          checks += 1;
+        },
+        shown,
+        due
+      );
+      mock.timers.tick(5000);
+      settled();
+      await settle();
+      mock.timers.tick(wait - 1);
+      await settle();
+      assert.equal(checks, 0);
+      mock.timers.tick(1);
+      await settle();
+      assert.equal(checks, 1);
+      stop();
+    } finally {
+      mock.timers.reset();
+    }
   }
 });
 
