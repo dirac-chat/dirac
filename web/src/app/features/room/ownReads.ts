@@ -39,15 +39,19 @@ export class OwnReads {
 
   private timer?: ReturnType<typeof setTimeout>;
 
-  private readonly send: (target: string) => void;
+  /** When it was seen. */
+  private at = 0;
 
-  constructor(send: (target: string) => void) {
+  private readonly send: (target: string, at: number) => void;
+
+  constructor(send: (target: string, at: number) => void) {
     this.send = send;
   }
 
   /** The newest own message was seen. */
   wait(target: string): void {
     this.target = target;
+    this.at = Date.now();
     this.timer ??= setTimeout(() => this.flush(), OWN_READ_MS);
   }
 
@@ -61,6 +65,6 @@ export class OwnReads {
   flush(): void {
     const { target } = this;
     this.covered();
-    if (target !== undefined) this.send(target);
+    if (target !== undefined) this.send(target, this.at);
   }
 }

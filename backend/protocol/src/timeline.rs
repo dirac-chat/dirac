@@ -904,6 +904,11 @@ pub struct MarkReadParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub up_to: Option<String>,
+    /// With `up_to`: how long ago it was seen, in milliseconds. A room marked
+    /// unread since stays marked, though the read comes only now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional, type = "number"))]
+    pub seen_ago: Option<u64>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

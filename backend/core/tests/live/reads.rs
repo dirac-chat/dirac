@@ -154,6 +154,7 @@ impl Chat {
                     show_hidden: false,
                     private: false,
                     up_to: Some(up_to.clone()),
+                    seen_ago: None,
                 },
             )
             .await;
@@ -736,6 +737,7 @@ async fn a_long_direct_chat_read_by_other_clients_is_read_here() {
                     show_hidden: false,
                     private: false,
                     up_to: Some(event.clone()),
+                    seen_ago: None,
                 },
             )
             .await;
@@ -973,6 +975,7 @@ async fn a_read_clears_the_count_before_the_homeserver_answers() {
                                 show_hidden: false,
                                 private: false,
                                 up_to: Some(newest.clone()),
+                                seen_ago: None,
                             },
                         );
                     }

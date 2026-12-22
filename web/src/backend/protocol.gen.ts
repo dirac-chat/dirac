@@ -1381,7 +1381,12 @@ private: boolean,
  * that the timeline has no row for are read with it. Without it the
  * whole timeline is read (Mark as Read, Escape).
  */
-upTo?: string, };
+upTo?: string,
+/**
+ * With `up_to`: how long ago it was seen, in milliseconds. A room marked
+ * unread since stays marked, though the read comes only now.
+ */
+seenAgo?: number, };
 
 export type MarkRoomReadParams = { roomId: string,
 /**
