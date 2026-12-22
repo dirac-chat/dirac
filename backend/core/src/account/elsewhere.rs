@@ -742,8 +742,9 @@ mod tests {
             "/_matrix/client/v3/user/@example:localhost/account_data/chat.dirac.in_front",
         );
         let refusal = br#"{"errcode":"M_LIMIT_EXCEEDED","error":"Slow down"}"#;
-        let long = Duration::from_secs(5);
-        matrix_sdk::homeserver_answered(&limited, 429, refusal, Some(long));
+        client
+            .http_client()
+            .answered(&limited, Instant::now(), 429, Some(b"5"), refusal);
         let started = Instant::now();
         let deadline = started + Duration::from_millis(150);
         assert!(
