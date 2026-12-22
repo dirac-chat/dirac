@@ -93,6 +93,7 @@ impl Walk {
         }
     }
 
+    #[cfg(any(test, not(target_family = "wasm")))]
     pub(super) async fn of_history(user_id: &UserId, room_id: &RoomId) -> Self {
         Self::begin(user_id, Read::History(room_id.to_owned())).await
     }
