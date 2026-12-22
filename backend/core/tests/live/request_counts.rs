@@ -324,6 +324,103 @@ async fn a_quiet_room_costs_few_requests() {
     open.close().await;
 }
 
+/// The one window says which room is in front of the user in it.
+async fn in_front(ui: &mut Ui, account: &str, room: Option<&str>) {
+    ui.request::<p::NotificationsInFront>(
+        Some(account),
+        p::notifications::InFrontParams {
+            window: "the one window".to_owned(),
+            room_id: room.map(ToOwned::to_owned),
+        },
+    )
+    .await;
+}
+
+/// What an account writes for its other devices about the room in front of
+/// the user: nothing while it has no other, nothing for rooms passed by or
+/// muted, and once for one the user stays in.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_room_in_front_is_told_only_where_it_can_matter() {
+    const WORD: &str = "PUT v3/user/_/account_data/chat.dirac.in_front";
+    let _one = ONE.lock().await;
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    // Without the devices other tests left.
+    let account = &accounts[STALL_ACCOUNTS.start + 1];
+    super::clean_account(&homeserver, account)
+        .await
+        .expect("a clean account");
+    let mut open = opened("front").await.expect("a homeserver");
+    let me = open.reader.clone();
+    let mut rooms = Vec::new();
+    for i in 0..5 {
+        let request = json!({ "name": format!("Room {i}"), "preset": "private_chat" });
+        let room = open
+            .ui
+            .request::<p::RoomCreate>(Some(&me), CreateRoomParams { request })
+            .await
+            .room_id;
+        super::joined_in_list(&mut open.ui, &me, &room).await;
+        rooms.push(room);
+    }
+    let long = Duration::from_secs(10);
+
+    let from = std::time::Instant::now();
+    in_front(&mut open.ui, &me, Some(&rooms[0])).await;
+    open.ui.pump_for(long).await;
+    in_front(&mut open.ui, &me, None).await;
+    let alone = of(&open.since(from, "the only device, one room"), WORD);
+
+    let other_dir = data_dir("requests-front-other");
+    let other = start(&other_dir).await;
+    let mut other_ui = Ui::connect(&other);
+    assert_eq!(login(&mut other_ui, &homeserver, account).await, me);
+    // Its keys reach the first.
+    open.ui.pump_for(long).await;
+
+    let from = std::time::Instant::now();
+    for room in &rooms[1..] {
+        in_front(&mut open.ui, &me, Some(room)).await;
+        open.ui.pump_for(Duration::from_secs(1)).await;
+    }
+    in_front(&mut open.ui, &me, None).await;
+    open.ui.pump_for(long).await;
+    let passed = of(&open.since(from, "four rooms passed by"), WORD);
+
+    let from = std::time::Instant::now();
+    // As a window repeats it.
+    for _ in 0..3 {
+        in_front(&mut open.ui, &me, Some(&rooms[0])).await;
+        open.ui.pump_for(long).await;
+    }
+    let stayed = of(&open.since(from, "a room stayed in"), WORD);
+
+    open.ui
+        .request::<p::NotificationsMuteRoom>(
+            Some(&me),
+            p::notifications::MuteRoomParams {
+                room_id: open.room_id.clone(),
+                muted: true,
+            },
+        )
+        .await;
+    open.ui.pump_for(Duration::from_secs(5)).await;
+    let from = std::time::Instant::now();
+    let muted = open.room_id.clone();
+    in_front(&mut open.ui, &me, Some(&muted)).await;
+    open.ui.pump_for(long).await;
+    let muted = of(&open.since(from, "a muted room"), WORD);
+
+    eprintln!("MEASURE words: alone {alone}, passed by {passed}, stayed {stayed}, muted {muted}");
+    drop(other_ui);
+    other.shutdown().await;
+    let _ = std::fs::remove_dir_all(&other_dir);
+    open.close().await;
+    assert_eq!((alone, passed, stayed, muted), (0, 0, 1, 0));
+}
+
 /// Someone who types for five seconds and sends, every ten seconds, adds the
 /// messages, what says that they type, and little else.
 #[tokio::test(flavor = "multi_thread")]

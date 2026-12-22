@@ -48,6 +48,10 @@ async fn types(ui: &mut Ui, account: &str, room: &str, typing: bool) {
     .await;
 }
 
+/// Longer than a room is in front of the user before the other devices are
+/// told (`STAYED`), with room for them to hear it.
+const STAYED: Duration = Duration::from_secs(4);
+
 /// A window there says what the user has in front of them in it.
 async fn in_front(ui: &mut Ui, account: &str, room: Option<&str>) {
     ui.request::<p::NotificationsInFront>(
@@ -518,6 +522,7 @@ async fn a_syncing_device_is_silent_for_what_is_in_front_of_the_user_on_another(
 
         // Opened, and nothing of it read.
         in_front(&mut active_ui, &me, Some(&room)).await;
+        settle(&mut ui, STAYED).await;
         let mut silent = Vec::new();
         for (threaded, content) in [
             (true, mention("in a thread", &me)),
@@ -622,7 +627,7 @@ async fn a_pushed_device_is_silent_for_what_is_in_front_of_the_user_on_another()
         let root = send(&mut sender_ui, &kim, room, text("the start of it")).await;
         push_through(&backend, &mut ui, &mut [&mut n], pushed(&tag, room, &root)).await;
         in_front(&mut active_ui, &me, Some(room)).await;
-        tokio::time::sleep(Duration::from_secs(1)).await;
+        tokio::time::sleep(STAYED).await;
         for threaded in [true, false] {
             let content = mention(&format!("threaded {threaded}"), &me);
             let id = if threaded {
@@ -717,7 +722,7 @@ async fn a_pushed_device_is_silent_for_what_is_in_front_while_the_senders_device
     let root = send(&mut sender_ui, &kim, &room, text("the start of it")).await;
     push_through(&backend, &mut ui, &mut [&mut n], pushed(&tag, &room, &root)).await;
     in_front(&mut active_ui, &me, Some(&room)).await;
-    tokio::time::sleep(Duration::from_secs(1)).await;
+    tokio::time::sleep(STAYED).await;
     for threaded in [false, true] {
         let content = mention(&format!("threaded {threaded}"), &me);
         let id = if threaded {
