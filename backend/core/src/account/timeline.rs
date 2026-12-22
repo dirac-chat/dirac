@@ -608,6 +608,17 @@ impl Timelines {
         }
     }
 
+    /// The transaction ID of the edit of this event the send queue holds.
+    fn queued_request(&self, event_id: Option<&EventId>) -> Option<String> {
+        let target = EditTarget::Event(event_id?.to_string());
+        let edits = self.queued_edits.lock().unwrap();
+        edits
+            .iter()
+            .rfind(|edit| edit.target == target)?
+            .request
+            .clone()
+    }
+
     /// The content of the queued edit of the account's own message, by its
     /// event ID or the transaction ID it was sent with, while it is what
     /// the message says: none of `known` came since it was saved, but for
@@ -707,15 +718,7 @@ impl Timelines {
     /// `newest`: the newest edit the event cache holds of it, where newer
     /// than the item's.
     fn queued_edit(&self, item: &EventTimelineItem, newest: Option<&Newest>) -> Option<Value> {
-        if !item.is_own()
-            || matches!(
-                item.edit_send_state(),
-                Some(EventSendState::SendingFailed {
-                    is_recoverable: false,
-                    ..
-                })
-            )
-        {
+        if !item.is_own() || item.edit_send_state().is_some_and(gave_up) {
             return None;
         }
         let mut known: Vec<KnownEdit> = Vec::new();
@@ -1780,17 +1783,32 @@ impl Active {
                 .as_slice()
         };
 
-        let send_state = item.send_state().map(|state| {
-            super::send_queue::shown_state(
+        let waits = &self.queue_gate.waits;
+        let send_state = match item.send_state() {
+            Some(state) => Some(super::send_queue::shown_state(
                 state,
                 item.local_created_at()
                     .unwrap_or_else(|| item.timestamp())
                     .0
                     .into(),
                 item.transaction_id(),
-                &self.queue_gate.waits.of(&marks.room_id),
-            )
-        });
+                &waits.of(&marks.room_id),
+            )),
+            // An edit that failed for good holds the room's queue as a
+            // message does, and needs the user too.
+            None => item
+                .edit_send_state()
+                .filter(|state| gave_up(state))
+                .map(|state| {
+                    let request = self.timelines.queued_request(item.event_id());
+                    super::send_queue::shown_state(
+                        state,
+                        0,
+                        request.as_deref().map(Into::into),
+                        &waits.of(&marks.room_id),
+                    )
+                }),
+        };
 
         EventItem {
             id: id.to_owned(),
@@ -3446,6 +3464,11 @@ impl Active {
             } else {
                 pauses.next().filter(|_| may_pass)
             };
+            let pause = pause
+                .map(|pause| {
+                    super::send_queue::past_refusal(self, pause.max(asked.unwrap_or_default()))
+                })
+                .filter(|pause| since.elapsed() + *pause <= EDIT_UNSENT);
             match pause {
                 Some(pause) => {
                     cancel
@@ -3556,7 +3579,7 @@ impl Active {
             .await?;
         let item = self.find(&timeline, &params.item_id).await?;
         timeline
-            .retry_send(&item.identifier(), SendTarget::Event)
+            .retry_send(&item.identifier(), unsent_of(&item))
             .await
             .context("retrying")?;
         // A recoverable failure stopped the room's queue rather than the
@@ -3613,7 +3636,7 @@ impl Active {
             },
         };
         let cancelled = timeline
-            .abort_send(&item.identifier(), SendTarget::Event)
+            .abort_send(&item.identifier(), unsent_of(&item))
             .await
             .context("canceling")?;
         Ok(Cancelled { cancelled })
@@ -4657,6 +4680,27 @@ fn attachment_config(
         extra_content: Some(std::mem::take(object)),
         ..Default::default()
     })
+}
+
+/// Whether it needs the user to go on.
+fn gave_up(state: &EventSendState) -> bool {
+    matches!(
+        state,
+        EventSendState::SendingFailed {
+            is_recoverable: false,
+            ..
+        }
+    )
+}
+
+/// What of the item the user sends again or takes back: the message, or
+/// once it was sent, its edit.
+fn unsent_of(item: &EventTimelineItem) -> SendTarget {
+    if item.is_local_echo() {
+        SendTarget::Event
+    } else {
+        SendTarget::Edit
+    }
 }
 
 /// Whether `timeline.cancelEdit` canceled an edit, for the edit to look at

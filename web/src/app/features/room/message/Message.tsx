@@ -711,7 +711,8 @@ export function MessageSendStatus({ roomId, focus, showHidden, item }: EchoProps
   if (text !== undefined && !uploading && !said) setSaid(true);
 
   // An end not sent leaves the poll open: nothing is deleted.
-  const remove = item.body.t === 'pollEnd' ? 'cancel' : 'delete';
+  const edit = !isLocalEcho(item);
+  const remove = item.body.t === 'pollEnd' || edit ? 'cancel' : 'delete';
   if (failed) {
     return (
       <Box
@@ -724,7 +725,7 @@ export function MessageSendStatus({ roomId, focus, showHidden, item }: EchoProps
         <Box alignItems="Center" gap="100">
           <Icon size="50" src={Icons.Warning} />
           <Text as="span" size="T200">
-            {failedText(failed.reason, remove)}
+            {failedText(failed.reason, remove, edit)}
           </Text>
         </Box>
         <Box className={css.MessageFailedToSendActions} alignItems="Center" gap="400" shrink="No">
@@ -886,7 +887,8 @@ export const MessageResendItem = as<'button', EchoProps & { onClose?: () => void
 export const MessageDiscardItem = as<'button', EchoProps & { onClose?: () => void }>(
   ({ roomId, focus, showHidden, item, onClose, ...props }, ref) => {
     const { discard } = useEchoActions(roomId, focus, showHidden, item);
-    const failed = isFailedToSend(item);
+    // An edit that failed is given up, not the message.
+    const failed = isFailedToSend(item) && isLocalEcho(item);
 
     return (
       <Button
@@ -1176,7 +1178,8 @@ export const Message = as<'div', MessageProps>(
         <div
           style={{
             display: 'contents',
-            color: failedToSend ? color.Critical.Main : undefined,
+            // An edit that failed leaves the message as it was sent.
+            color: failedToSend && localEcho ? color.Critical.Main : undefined,
           }}
         >
           {editInline ? (

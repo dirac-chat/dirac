@@ -10,6 +10,8 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - When your homeserver refuses a reaction, a deletion or a vote for good, Dirac tells you once about each, also when several are refused together, and what you send afterward is never held back by it.
 - A reaction, a deletion or a vote that your homeserver keeps failing at no longer holds back the messages you send after it. Dirac goes on trying it for seven days, and tells you if it gives up.
 - That a reaction, a deletion or a vote was not sent is now said under the message it was for, when that is on the screen.
+- A message, an edit or a file that could not be sent for seven days is no longer deleted when Dirac starts. It stays in its chat as not sent, and goes out only when you choose Retry.
+- An edit your homeserver refused now says so under the message, with Retry and Cancel. Before, nothing showed it, and it held back what you sent after it in that chat.
 - An edit is tried again by itself for a while when your homeserver is busy or failing, instead of being given up at the first refusal.
 - A file sent from a browser is no longer given up because your homeserver paused requests just before its upload began: Dirac goes on by itself.
 - A message waiting behind one that failed to send says at once what it waits for.

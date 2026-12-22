@@ -3961,9 +3961,6 @@ impl Inner {
         for lost in queued.dropped {
             super::send_queue::tell_dropped(&active, lost);
         }
-        for (room_id, txn_id) in queued.held_by {
-            active.queue_gate.waits.hold(&room_id, txn_id, None);
-        }
         for (room_id, target, request, content) in queued.edits {
             let known = match (&target, client.get_room(&room_id)) {
                 (super::timeline::EditTarget::Event(event_id), Some(room)) => {
@@ -3973,6 +3970,10 @@ impl Inner {
             };
             active.timelines.queue_edit(target, request, content, known);
         }
+        for (txn_id, _) in queued.held_by.values().flatten() {
+            active.timelines.queued_edit_failed(txn_id.as_str(), true);
+        }
+        active.queue_gate.waits.hold_only(queued.held_by);
         // Before sync starts, so that no journal it brings is missed.
         let emoji = super::emoji::listen(&active, snapshot).await;
 
