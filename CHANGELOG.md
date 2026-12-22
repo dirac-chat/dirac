@@ -9,6 +9,8 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Signing in or out waits a few seconds at most while your homeserver refuses requests.
 - When something in front of your homeserver blocks a message for good, Dirac says that it failed. Before, it tried for days and held back every later message in that room.
 - Dirac no longer asks a slow homeserver again for a room's history or members while it may still be working on them, only because the connection was quiet for a while.
+- A message or file that has to wait before it goes, because your homeserver refuses requests or your device slept, is prepared again at the moment it is sent. Someone who left the room meanwhile cannot read it, and it does not go unencrypted to a room where encryption was turned on in the meantime.
+- When your homeserver forgets where one of Dirac's two syncs was, Dirac starts only that one over. Before, it started both over, which took a busy homeserver twice the work.
 
 ## [v2.0.0-alpha.15] - 2026-12-21
 
