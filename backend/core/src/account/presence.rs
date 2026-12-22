@@ -1318,6 +1318,11 @@ fn outcome_of_error(error: BackendError) -> Outcome {
                 .retry_after_ms
                 .map_or(LIMITED, |ms| Duration::from_millis(ms.max(1000).into())),
         ),
+        // A proxy's page for a homeserver that is down may ask for an hour.
+        (503, _) if matrix.retry_after_ms.is_some_and(|ms| ms > 0) => Outcome::Limited(
+            Duration::from_millis(matrix.retry_after_ms.unwrap_or_default().max(1000).into())
+                .min(MOST_BACKOFF),
+        ),
         // Tuwunel and Continuwuity with presence off.
         (403, _) if error.message.contains("disabled") => Outcome::Disabled,
         (404, _) => Outcome::NotFound,
@@ -1425,13 +1430,16 @@ async fn client_request_as(
             Err(error_answer(status, retry_after.as_deref(), &bytes))
         };
         // The homeserver's own limit on changes of presence is none on the
-        // reads of it, which the gate would hold with them.
-        let of_changes = verb != "GET"
-            && answer.as_ref().is_err_and(|error| {
-                let matrix = error.matrix.as_ref();
-                status == 429 && matrix.is_some_and(|m| m.errcode == "M_LIMIT_EXCEEDED")
-            });
-        if !of_changes {
+        // reads of it, which the gate would hold with them. And a read that
+        // is refused holds nothing but presence, which waits by itself: not
+        // the user's messages, nor the read markers that hold the account
+        // online.
+        let of_presence = answer.as_ref().is_err_and(|error| {
+            let matrix = error.matrix.as_ref();
+            verb == "GET" && matches!(status, 429 | 503)
+                || status == 429 && matrix.is_some_and(|m| m.errcode == "M_LIMIT_EXCEEDED")
+        });
+        if !of_presence {
             http.answered(&gated, sent, status, retry_after.as_deref(), &bytes);
         }
         answer
@@ -5195,6 +5203,19 @@ mod tests {
             outcome_of_error(error(502, "M_UNKNOWN", "", None)),
             Outcome::Failed
         ));
+        // A homeserver that is down for a while may say for how long.
+        assert!(matches!(
+            outcome_of_error(error(503, "M_UNKNOWN", "", None)),
+            Outcome::Failed
+        ));
+        assert!(matches!(
+            outcome_of_error(error(503, "M_UNKNOWN", "", Some(12_000))),
+            Outcome::Limited(pause) if pause == Duration::from_secs(12)
+        ));
+        assert!(matches!(
+            outcome_of_error(error(503, "M_UNKNOWN", "", Some(3_600_000))),
+            Outcome::Limited(pause) if pause == MOST_BACKOFF
+        ));
         assert!(matches!(
             outcome_of_error(BackendError::new(ErrorCode::Network, "down")),
             Outcome::Failed
@@ -5568,6 +5589,93 @@ mod tests {
         read_own(&active).await;
         assert_eq!(*told.lock().unwrap(), ["Before", "After"]);
         assert_eq!(reads() - before, 3);
+
+        drop(active);
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A read of presence the homeserver, or a proxy, refuses holds nothing
+    /// else back: not a message, nor the read marker that keeps the account
+    /// online. A read marker refused holds everything, as any other request.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_refused_read_of_presence_holds_no_other_request() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+        use serde_json::json;
+
+        let refusal = Arc::new(Mutex::new((503, json!({}))));
+        let markers = Arc::new(AtomicUsize::new(0));
+        let refuse_markers = Arc::new(AtomicBool::new(false));
+        let (account, active, dir, _) = crate::account::auth::tests::signed_in({
+            let (refusal, markers) = (refusal.clone(), markers.clone());
+            let refuse_markers = refuse_markers.clone();
+            move |request| {
+                if request.path.ends_with("/sync") {
+                    std::thread::sleep(Duration::from_millis(100));
+                    return Some((200, json!({ "pos": "1" })));
+                }
+                if request.path.contains("/join") {
+                    return Some((200, json!({ "room_id": "!hall:example.org" })));
+                }
+                if request.path.ends_with("/read_markers") {
+                    if refuse_markers.load(Ordering::SeqCst) {
+                        return Some((503, json!({ "retry_after_ms": 30_000 })));
+                    }
+                    markers.fetch_add(1, Ordering::SeqCst);
+                    return Some((200, json!({})));
+                }
+                request
+                    .path
+                    .contains("/presence/")
+                    .then(|| refusal.lock().unwrap().clone())
+            }
+        })
+        .await;
+        active.presence.own.lock().unwrap().paused_until =
+            Some(Instant::now() + Duration::from_secs(60 * 60));
+        let hall = matrix_sdk::ruma::room_id!("!hall:example.org");
+        active.client.join_room_by_id(hall).await.unwrap();
+        let mut waited = 0;
+        while still_wanted(&active) == PresenceState::Offline {
+            waited += 1;
+            assert!(waited < 200, "the account syncs");
+            sleep(Duration::from_millis(50)).await;
+        }
+        let homeserver = active.client.homeserver();
+        let held = || matrix_sdk::homeserver_refused_until(&homeserver).is_some();
+        for (status, body) in [
+            (503, json!({ "errcode": "M_UNKNOWN", "error": "Down" })),
+            (
+                503,
+                json!({ "errcode": "M_UNKNOWN", "retry_after_ms": 30_000 }),
+            ),
+            (
+                429,
+                json!({ "errcode": "M_UNKNOWN", "error": "Server is unavailable" }),
+            ),
+            (
+                429,
+                json!({ "errcode": "M_LIMIT_EXCEEDED", "retry_after_ms": 30_000 }),
+            ),
+        ] {
+            *refusal.lock().unwrap() = (status, body.clone());
+            let before = markers.load(Ordering::SeqCst);
+            let read = presence_request(&active.client, &active.user_id, None).await;
+            assert!(read.is_err(), "{status} {body}");
+            assert!(!held(), "{status} {body}");
+            let sent = Instant::now();
+            send_marker(&active).await;
+            assert_eq!(
+                markers.load(Ordering::SeqCst),
+                before + 1,
+                "{status} {body}"
+            );
+            assert!(sent.elapsed() < Duration::from_secs(1), "{status} {body}");
+        }
+        refuse_markers.store(true, Ordering::SeqCst);
+        send_marker(&active).await;
+        assert!(held());
 
         drop(active);
         account.shutdown().await;
