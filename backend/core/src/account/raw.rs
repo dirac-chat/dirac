@@ -31,7 +31,9 @@ fn features_of(supported: &SupportedVersions) -> HomeserverFeatures {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SyncRoute {
     /// The classic sync, `/_matrix/client/<version>/sync` (`v3`, `r0`, any
-    /// `v` and a number, or `api/v1`).
+    /// `v` and a number, or `api/v1`), and what it replaced, which Synapse
+    /// still answers at a like cost: `initialSync`, of the account or of a
+    /// room, and the waiting `events`.
     Classic,
     /// A sliding sync, `/_matrix/client/unstable/<feature>/sync`, as the
     /// SDK's own syncs are.
@@ -41,7 +43,7 @@ pub(crate) enum SyncRoute {
 /// The sync endpoint a request to `url` reaches, if any.
 ///
 /// Only the endpoints themselves: the whole path is `/_matrix/client/`, then
-/// one version (or `unstable` and a feature), then `sync`. Other paths may
+/// one version (or `unstable` and a feature), then the endpoint. Other paths may
 /// well end in `sync`: a room pack named `sync` is read at
 /// `.../rooms/{room}/state/im.ponies.room_emotes/sync`. Segments are
 /// compared percent-decoded, as the homeserver reads them, and an empty
@@ -57,14 +59,17 @@ pub(crate) fn sync_route(url: &matrix_sdk::reqwest::Url) -> Option<SyncRoute> {
         .map(decoded_segment)
         .collect();
     let segments: Vec<&str> = decoded.iter().map(String::as_str).collect();
-    match segments.as_slice() {
-        ["_matrix", "client", version, "sync"] if is_client_version(version) => {
-            Some(SyncRoute::Classic)
-        }
-        ["_matrix", "client", "api", "v1", "sync"] => Some(SyncRoute::Classic),
-        ["_matrix", "client", "unstable", _, "sync"] => Some(SyncRoute::Sliding),
-        _ => None,
-    }
+    let endpoint = match segments.as_slice() {
+        ["_matrix", "client", "unstable", _, "sync"] => return Some(SyncRoute::Sliding),
+        ["_matrix", "client", "api", "v1", endpoint @ ..] => endpoint,
+        ["_matrix", "client", version, endpoint @ ..] if is_client_version(version) => endpoint,
+        _ => return None,
+    };
+    matches!(
+        endpoint,
+        ["sync" | "initialSync" | "events"] | ["rooms", _, "initialSync"]
+    )
+    .then_some(SyncRoute::Classic)
 }
 
 /// Whether a request is a classic sync (`GET` on [`SyncRoute::Classic`]),
@@ -541,6 +546,15 @@ mod tests {
             "/_matrix/client/v3/%73ync",
             "/_matrix/client/%76%33/sync",
             "/%5Fmatrix/client/r0/sync",
+            "/_matrix/client/v3/initialSync",
+            "/_matrix/client/r0/initialSync/",
+            "/_matrix/client/api/v1/initialSync",
+            "/_matrix/client/v3/rooms/!room:hs.example.org/initialSync",
+            "/_matrix/client/r0/rooms/%21room%3Ahs.example.org/initial%53ync",
+            "/_matrix/client/api/v1/rooms/!room:hs.example.org/initialSync",
+            "/_matrix/client/v3/events",
+            "/_matrix/client/r0/events",
+            "/_matrix/client/api/v1/events",
         ] {
             assert!(classic(Method::GET, path), "{path}");
         }
@@ -563,6 +577,10 @@ mod tests {
             "/_matrix/client/v/sync",
             "/_matrix/client/sync",
             "/_matrix/client/v3/%2Fsync",
+            "/_matrix/client/v3/rooms/!room:hs.example.org/state/initialSync",
+            "/_matrix/client/v3/rooms/!room:hs.example.org/state/org.example/initialSync",
+            "/_matrix/client/v3/rooms/!room:hs.example.org/event/events",
+            "/_matrix/client/v3/user/@me:hs.example.org/account_data/events",
         ] {
             assert!(!classic(Method::GET, path), "{path}");
         }
@@ -586,6 +604,9 @@ mod tests {
             "/_matrix/client/v3/%73ync",
             "/_matrix/client/v3/joined_rooms/../sync",
             "/_matrix/client/v3/./sync",
+            "/_matrix/client/v3/initialSync",
+            "/_matrix/client/v3/rooms/!r:example.org/initialSync",
+            "/_matrix/client/v3/events",
             "/_matrix/client/unstable/org.matrix.simplified_msc3575/sync",
             "/_matrix/client/unstable/org.matrix.msc3575/sync",
         ] {
