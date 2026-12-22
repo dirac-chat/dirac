@@ -5,8 +5,8 @@
 use std::{
     collections::BTreeMap,
     sync::{
-        Arc,
-        atomic::{AtomicU8, AtomicUsize, Ordering::SeqCst},
+        Arc, Mutex,
+        atomic::{AtomicU8, Ordering::SeqCst},
     },
     time::Duration,
 };
@@ -60,8 +60,8 @@ struct Opened {
     reader: String,
     proxy: Proxy,
     how: Arc<AtomicU8>,
-    /// How many requests of the encryption sync were refused.
-    keys_refused: Arc<AtomicUsize>,
+    /// The connection of each sync request that was refused, in order.
+    refused: Arc<Mutex<Vec<String>>>,
     timeline: u32,
     members: u32,
     room_id: String,
@@ -77,13 +77,14 @@ async fn opened(name: &str) -> Option<Opened> {
     };
     assert!(accounts.len() >= STALL_ACCOUNTS.end);
     let how = Arc::new(AtomicU8::new(PASSES));
-    let keys_refused = Arc::new(AtomicUsize::new(0));
+    let refused = Arc::new(Mutex::new(Vec::new()));
     let proxy = Proxy::start(&homeserver, {
-        let (how, keys_refused) = (how.clone(), keys_refused.clone());
+        let (how, refused) = (how.clone(), refused.clone());
         move |request: &Seen<'_>| match how.load(SeqCst) {
             REFUSES => {
-                if request.path.ends_with(SYNC) && request.body["conn_id"] == "encryption" {
-                    keys_refused.fetch_add(1, SeqCst);
+                if request.path.ends_with(SYNC) {
+                    let connection = request.body["conn_id"].as_str().unwrap_or_default();
+                    refused.lock().unwrap().push(connection.to_owned());
                 }
                 Verdict::Answer(
                     429,
@@ -141,7 +142,7 @@ async fn opened(name: &str) -> Option<Opened> {
         reader,
         proxy,
         how,
-        keys_refused,
+        refused,
         timeline,
         members,
         room_id,
@@ -514,14 +515,24 @@ async fn a_homeserver_in_trouble_gets_fewer_requests() {
     assert!(slow <= healthy + 2, "{slow} when slow, {healthy} before");
     open.how.store(REFUSES, SeqCst);
     let refused = open.count("refusing").await;
-    // The sync that brings the messages asks about every 8 seconds, for both:
+    // One sync asks about every 8 seconds: the one that brings the messages,
+    // or the other as long as a poll of that one is still open. From then on
     // the other leaves it to it, but for its first tries and once in half a
     // minute.
-    let keys = open.keys_refused.load(SeqCst);
-    let rooms = of(&refused, SYNC) - keys;
-    assert!((1..=6).contains(&keys), "{keys} of {refused:#?}");
-    assert!((1..=17).contains(&rooms), "{rooms} of {refused:#?}");
-    assert!(total(&refused) - keys - rooms <= 6, "{refused:#?}");
+    let syncs = open.refused.lock().unwrap().clone();
+    let alone = syncs
+        .iter()
+        .position(|connection| connection == "room-list")
+        .expect("the sync that brings the messages is refused");
+    let beside = syncs[alone..]
+        .iter()
+        .filter(|connection| *connection == "encryption")
+        .count();
+    let one = syncs.len() - beside;
+    eprintln!("MEASURE refused syncs: {one} at the pace of one, {beside} beside");
+    assert!((1..=6).contains(&beside), "{beside} of {syncs:?}");
+    assert!((1..=17).contains(&one), "{one} of {syncs:?}");
+    assert!(total(&refused) - of(&refused, SYNC) <= 6, "{refused:#?}");
     open.how.store(PASSES, SeqCst);
     open.hears("written after the refusals", Duration::from_secs(20))
         .await;
