@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test, { mock } from 'node:test';
-import { CHECK_MS, RETURN_MS, watchMembership } from './useCheckMembership';
+import { CHECK_MS, RETRY_MS, dueAfter, watchMembership } from './useCheckMembership';
 
 /** Lets the answers that came in be handled. */
 const settle = () =>
@@ -29,9 +29,13 @@ test('the room on screen is checked ten minutes after each answer, and only whil
   try {
     let checks = 0;
     const shown = page(true);
-    const stop = watchMembership(async () => {
-      checks += 1;
-    }, shown as unknown as Document);
+    const stop = watchMembership(
+      async () => {
+        checks += 1;
+      },
+      shown as unknown as Document,
+      dueAfter(CHECK_MS)
+    );
     assert.equal(CHECK_MS, 600_000);
     mock.timers.tick(CHECK_MS);
     await settle();
@@ -45,19 +49,21 @@ test('the room on screen is checked ten minutes after each answer, and only whil
     await settle();
     assert.equal(checks, 2);
 
-    // Back in front: checked at once, then on the timer again.
+    // Back in front, long overdue: checked at once, then on the timer again.
     shown.show(true);
+    mock.timers.tick(0);
     assert.equal(checks, 3);
     await settle();
-    // Switching away and back right after an answer asks nothing more.
-    shown.show(false);
-    shown.show(true);
-    await settle();
+    // Switching away and back asks nothing more, whenever it is.
+    for (let i = 0; i < 3; i += 1) {
+      shown.show(false);
+      mock.timers.tick(CHECK_MS / 4);
+      shown.show(true);
+      mock.timers.tick(0);
+      await settle();
+    }
     assert.equal(checks, 3);
-    mock.timers.tick(RETURN_MS);
-    await settle();
-    assert.equal(checks, 3);
-    mock.timers.tick(CHECK_MS - RETURN_MS);
+    mock.timers.tick(CHECK_MS / 4);
     await settle();
     assert.equal(checks, 4);
 
@@ -72,18 +78,76 @@ test('the room on screen is checked ten minutes after each answer, and only whil
   }
 });
 
+test('going from room to room does not put the check off, nor ask more often', async () => {
+  mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  try {
+    const checked: string[] = [];
+    const due = dueAfter(CHECK_MS);
+    const shown = page(true);
+    // Another room each minute, for an hour.
+    for (let minute = 0; minute < 60; minute += 1) {
+      const stop = watchMembership(
+        async () => {
+          checked.push(`room ${minute}`);
+        },
+        shown as unknown as Document,
+        due
+      );
+      mock.timers.tick(60_000);
+      await settle();
+      stop();
+    }
+    assert.deepEqual(
+      checked,
+      [9, 19, 29, 39, 49, 59].map((minute) => `room ${minute}`)
+    );
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test('a check that failed is made again sooner', async () => {
+  mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  try {
+    let checks = 0;
+    const stop = watchMembership(
+      async () => {
+        checks += 1;
+        if (checks === 1) throw new Error('the homeserver did not answer');
+      },
+      page(true) as unknown as Document,
+      dueAfter(CHECK_MS)
+    );
+    mock.timers.tick(CHECK_MS);
+    await settle();
+    mock.timers.tick(RETRY_MS);
+    await settle();
+    assert.equal(checks, 2);
+    mock.timers.tick(RETRY_MS);
+    await settle();
+    assert.equal(checks, 2);
+    stop();
+  } finally {
+    mock.timers.reset();
+  }
+});
+
 test('the next check waits for the answer to the one before', async () => {
   mock.timers.enable({ apis: ['setTimeout', 'Date'] });
   try {
     let checks = 0;
     let answer = () => {};
     const shown = page(true);
-    const stop = watchMembership(() => {
-      checks += 1;
-      return new Promise<void>((resolve) => {
-        answer = resolve;
-      });
-    }, shown as unknown as Document);
+    const stop = watchMembership(
+      () => {
+        checks += 1;
+        return new Promise<void>((resolve) => {
+          answer = resolve;
+        });
+      },
+      shown as unknown as Document,
+      dueAfter(CHECK_MS)
+    );
     mock.timers.tick(CHECK_MS);
     assert.equal(checks, 1);
 
@@ -92,6 +156,7 @@ test('the next check waits for the answer to the one before', async () => {
     mock.timers.tick(CHECK_MS * 5);
     shown.show(false);
     shown.show(true);
+    mock.timers.tick(0);
     await settle();
     assert.equal(checks, 1);
 
@@ -103,24 +168,6 @@ test('the next check waits for the answer to the one before', async () => {
     assert.equal(checks, 1);
     mock.timers.tick(1);
     assert.equal(checks, 2);
-    stop();
-  } finally {
-    mock.timers.reset();
-  }
-});
-
-test('a room opened while the app is in the background waits until it is in front', () => {
-  mock.timers.enable({ apis: ['setTimeout', 'Date'] });
-  try {
-    let checks = 0;
-    const hidden = page(false);
-    const stop = watchMembership(async () => {
-      checks += 1;
-    }, hidden as unknown as Document);
-    mock.timers.tick(CHECK_MS * 5);
-    assert.equal(checks, 0);
-    hidden.show(true);
-    assert.equal(checks, 1);
     stop();
   } finally {
     mock.timers.reset();
