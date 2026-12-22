@@ -10,23 +10,32 @@ import { useCommand } from '../../backend/hooks';
  * the account were not in it; this rare check is the safety net for what all
  * that misses, such as a kick and a join in the same moment. The backend
  * hides the room after a check that finds the account out of it. One small
- * request each time, at most six an hour, and none while the app is in the
- * background.
+ * request each time, six an hour and one at a return to the app, and none
+ * while the app is in the background.
  */
 export const CHECK_MS = 10 * 60_000;
 
 /** How long after a check that failed the next one starts. */
 export const RETRY_MS = 2 * 60_000;
 
+/**
+ * How long after the room opened or was last checked a return to the app
+ * checks it at once: switching windows back and forth asks nothing more.
+ */
+export const RETURN_MS = 2 * 60_000;
+
 type Visibility = Pick<Document, 'visibilityState' | 'addEventListener' | 'removeEventListener'>;
 
 /** When a check is due next, whatever room is on screen then. */
 export const dueAfter = (ms: number) => {
   let at = Date.now() + ms;
+  const changed = new Set<() => void>();
   return {
+    changed,
     get: () => at,
     set: (next: number) => {
       at = next;
+      changed.forEach((tell) => tell());
     },
   };
 };
@@ -35,7 +44,7 @@ export const dueAfter = (ms: number) => {
  * Calls `check` when it is `due` while the page is visible: `CHECK_MS` after
  * an answer, `RETRY_MS` after a failure, and never while an earlier call is
  * still unanswered. A check that falls due while the page is hidden runs as
- * soon as it shows. Returns what stops it.
+ * soon as it shows, and so does one after `RETURN_MS`. Returns what stops it.
  */
 export const watchMembership = (
   check: () => Promise<unknown>,
@@ -45,6 +54,7 @@ export const watchMembership = (
   let timer: ReturnType<typeof setTimeout> | undefined;
   let asking = false;
   let stopped = false;
+  let last = Date.now();
   const wait = () => {
     clearTimeout(timer);
     if (stopped || asking || page.visibilityState !== 'visible') return;
@@ -56,17 +66,24 @@ export const watchMembership = (
         () => true,
         () => false
       );
-      due.set(Date.now() + (answered ? CHECK_MS : RETRY_MS));
+      last = Date.now();
       asking = false;
-      wait();
+      due.set(last + (answered ? CHECK_MS : RETRY_MS));
     }, Math.max(0, due.get() - Date.now()));
   };
+  const turned = () => {
+    if (page.visibilityState === 'visible' && !asking && Date.now() - last >= RETURN_MS) {
+      due.set(Date.now());
+    } else wait();
+  };
   wait();
-  page.addEventListener('visibilitychange', wait);
+  due.changed.add(wait);
+  page.addEventListener('visibilitychange', turned);
   return () => {
     stopped = true;
     clearTimeout(timer);
-    page.removeEventListener('visibilitychange', wait);
+    due.changed.delete(wait);
+    page.removeEventListener('visibilitychange', turned);
   };
 };
 

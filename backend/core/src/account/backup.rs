@@ -616,6 +616,7 @@ pub(super) async fn backup_status_task(active: Arc<Active>) {
                 while let Some(Some(_)) = states.next().now_or_never() {}
                 while let Some(Some(_)) = recovery_states.next().now_or_never() {}
                 while let Some(Some(_)) = errors.next().now_or_never() {}
+                while let Some(Some(())) = wakes.next().now_or_never() {}
                 let asked = Instant::now();
                 let available = match backups.deletion_plan().await {
                     Ok(Some(backup)) => BackupAvailability::Present(backup),

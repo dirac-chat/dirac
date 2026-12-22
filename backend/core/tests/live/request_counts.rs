@@ -656,9 +656,9 @@ async fn a_room_opened_again_asks_for_nothing_it_has() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// An account whose keys are backed up asks about the backup as it starts,
-/// and not again while nothing changes it, nor in a conversation in an
-/// encrypted room. The homeserver is a little way off, as most are.
+/// An account whose keys are backed up asks about the backup a few times as
+/// it starts, and not again while nothing changes it, nor in a conversation
+/// in an encrypted room. The homeserver is a little way off, as most are.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_start_and_a_conversation_ask_little_about_the_keys() {
     const VERSION: &str = "GET v3/room_keys/version";
@@ -777,9 +777,11 @@ async fn a_start_and_a_conversation_ask_little_about_the_keys() {
         ui.pump_for(Duration::from_secs(8)).await;
     }
     let talked = count(from, "conversation");
-    // One for the automatic restore, one for what the settings show.
+    // The automatic restore asks once, what the settings show once, and again
+    // after an answer during which the state of the backup or of recovery
+    // changed: each is learned once at a start, mostly both in one answer.
     let asked = of(&started, VERSION);
-    assert!((1..=3).contains(&asked), "{asked} times: {started:#?}");
+    assert!((1..=4).contains(&asked), "{asked} times: {started:#?}");
     let again: Vec<_> = proxy
         .lines("room_keys/version")
         .into_iter()
