@@ -113,10 +113,11 @@ use std::{
 use dirac_protocol::{
     BackendError, KeyedOp,
     presence::{OwnPresence, PresenceParams, PresenceState, UserPresence},
+    rooms::{Member, Membership},
 };
 use futures_util::{FutureExt, future::Either};
 use matrix_sdk::{
-    Client, Room, RoomMemberships,
+    Client, Room,
     executor::spawn,
     ruma::{
         OwnedUserId, UserId, api::client::presence::get_presence,
@@ -1426,11 +1427,11 @@ fn error_answer(status: u16, retry_after: Option<&[u8]>, body: &[u8]) -> Backend
 }
 
 /// Whether `user` is a joined or invited member of a room the account is in.
-async fn shares_a_room(client: &Client, user: &UserId) -> bool {
-    for room in client.joined_rooms() {
-        if let Ok(Some(member)) = room.get_member_no_sync(user).await
+async fn shares_a_room(active: &Active, user: &UserId) -> bool {
+    for room in active.client.joined_rooms() {
+        if let Some(member) = active.member_now(&room, user).await
             && matches!(
-                member.membership(),
+                member.membership,
                 matrix_sdk::ruma::events::room::member::MembershipState::Join
                     | matrix_sdk::ruma::events::room::member::MembershipState::Invite
             )
@@ -1929,7 +1930,7 @@ pub(crate) async fn check_task(active: Arc<Active>) {
                     let continuwuity = presence.own.lock().unwrap().teller == Some(Teller::Marker);
                     let outcome = match outcome {
                         Outcome::NotFound
-                            if continuwuity && shares_a_room(&client, &user).await =>
+                            if continuwuity && shares_a_room(&checking, &user).await =>
                         {
                             Outcome::Known(Known {
                                 presence: PresenceState::Offline,
@@ -1995,14 +1996,12 @@ pub(crate) async fn activity_task(active: Arc<Active>) {
 /// The members a room's list asks about, in the order they are asked
 /// about: those who sent the room's latest events, the latest first, then
 /// the rest by power, then by name.
-async fn roster(room: &Room, presence: &Presence) -> Vec<OwnedUserId> {
-    let members = match room.members_no_sync(RoomMemberships::JOIN).await {
-        Ok(members) => members,
-        Err(error) => {
-            tracing::warn!(room = %room.room_id(), %error, "could not read the members for presence");
-            return Vec::new();
-        }
-    };
+async fn roster(room: &Room, presence: &Presence, members: Vec<Member>) -> Vec<OwnedUserId> {
+    let members: Vec<(OwnedUserId, Member)> = members
+        .into_iter()
+        .filter(|m| m.membership == Membership::Joined)
+        .filter_map(|m| Some((OwnedUserId::try_from(m.user_id.as_str()).ok()?, m)))
+        .collect();
     let mut recent: Vec<OwnedUserId> = Vec::new();
     if let Some((cache, _handles)) = crate::util::room_event_cache(room).await
         && let Ok(events) = cache.events().await
@@ -2027,17 +2026,19 @@ async fn roster(room: &Room, presence: &Presence) -> Vec<OwnedUserId> {
             }
         }
     }
-    let joined: HashSet<&UserId> = members.iter().map(|m| m.user_id()).collect();
+    let joined: HashSet<&UserId> = members.iter().map(|(user, _)| &**user).collect();
     recent.retain(|u| joined.contains(&**u));
     let first: HashSet<OwnedUserId> = recent.iter().cloned().collect();
     let mut rest: Vec<_> = members
         .iter()
-        .filter(|m| !first.contains(m.user_id()))
-        .map(|m| {
+        .filter(|(user, _)| !first.contains(user))
+        .map(|(user, m)| {
+            let name = m.display_name.as_deref().unwrap_or(user.localpart());
             (
-                std::cmp::Reverse(m.power_level()),
-                m.name().to_lowercase(),
-                m.user_id().to_owned(),
+                // None for a creator, above every level.
+                std::cmp::Reverse(m.power_level.unwrap_or(i64::MAX)),
+                name.to_lowercase(),
+                user.clone(),
             )
         })
         .collect();
@@ -2051,7 +2052,14 @@ impl Active {
     /// fetched lately, then reads the presence roster.
     async fn sync_roster(&self, room: &Room, why: MembersFor) -> Vec<OwnedUserId> {
         self.fetch_members(room, why).await;
-        roster(room, &self.presence).await
+        let members = match self.members_now(room).await {
+            Ok(members) => members,
+            Err(error) => {
+                tracing::warn!(room = %room.room_id(), %error, "could not read the members for presence");
+                return Vec::new();
+            }
+        };
+        roster(room, &self.presence, members).await
     }
 
     pub(super) async fn presence_stream(
@@ -3377,6 +3385,7 @@ fn ephemeral_users(json: &str, now: u64) -> Vec<(OwnedUserId, u64)> {
 #[cfg(test)]
 mod tests {
     use dirac_protocol::ErrorCode;
+    use matrix_sdk::RoomMemberships;
 
     use super::*;
 
@@ -5242,7 +5251,12 @@ mod tests {
         if !room.are_members_synced() {
             room.sync_members().await.unwrap();
         }
-        roster(room, presence).await
+        roster(room, presence, stored(room).await).await
+    }
+
+    async fn stored(room: &Room) -> Vec<Member> {
+        let members = room.members_no_sync(RoomMemberships::all()).await.unwrap();
+        members.iter().map(super::super::room::member).collect()
     }
 
     #[tokio::test]
@@ -5329,7 +5343,10 @@ mod tests {
             .unwrap();
         assert!(!room.are_members_synced());
         // Reading only the store misses Bob (what `Woke::Reread` did before).
-        assert_eq!(roster(&room, &presence).await, vec![me.clone()]);
+        assert_eq!(
+            roster(&room, &presence, stored(&room).await).await,
+            vec![me.clone()]
+        );
 
         // Rereading through `sync_roster` loads the full list and includes Bob.
         let _guard = crate::account::fake::Scoped::new(
