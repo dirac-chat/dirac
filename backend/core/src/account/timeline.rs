@@ -97,7 +97,9 @@ const REMEMBERED: usize = 64;
 /// How long an edit waits for the homeserver, and for the message it edits
 /// to be sent.
 const EDIT_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
-/// The pauses between tries of an edit held for its room's encryption.
+/// How long an edit is tried again while nothing of it could be sent.
+const EDIT_UNSENT: std::time::Duration = std::time::Duration::from_secs(120);
+/// The pauses between tries of an edit.
 const EDIT_PAUSES: [std::time::Duration; 4] = [
     std::time::Duration::from_secs(2),
     std::time::Duration::from_secs(5),
@@ -3343,13 +3345,16 @@ impl Active {
         // The last moment the edit can be canceled: past it, it is on its
         // way.
         cancel.check()?;
-        // Held for the room's encryption, not sent again after a token
-        // refresh, or answered by a homeserver that is busy or failing:
-        // decided and sent anew after a pause, as the queue would, until it
-        // goes, is canceled or the pauses run out. Always as the same
-        // request, so that it is one edit however often it arrives.
+        // Answered by a homeserver that is busy or failing: sent anew after a
+        // pause, as the queue would, until it goes, is canceled or the pauses
+        // run out. What kept it from being sent at all (the room's encryption,
+        // a pause of the homeserver's, a token refreshed first) uses none of
+        // them up, only time. Always as the same request, so that it is one
+        // edit however often it arrives.
         let txn_id = matrix_sdk::ruma::TransactionId::new();
-        let mut pauses = EDIT_PAUSES.iter();
+        let mut pauses = EDIT_PAUSES.iter().copied();
+        let mut unsent = EDIT_PAUSES[..3].iter().copied();
+        let mut unsent_since = None;
         loop {
             let sent = timeline
                 .room()
@@ -3360,6 +3365,8 @@ impl Active {
                         .retry_limit(3)
                         .timeout(EDIT_WAIT),
                 )
+                // Tried again here, where it can be canceled in between.
+                .held_briefly()
                 .await;
             let error = match sent {
                 Ok(sent) => {
@@ -3369,25 +3376,33 @@ impl Active {
                 }
                 Err(error) => error,
             };
-            let again = match &error {
+            let not_sent = match &error {
                 matrix_sdk::Error::EncryptionHeld(hold) => hold.is_recoverable(),
+                matrix_sdk::Error::RoomKeyRecipientsUnsettled => true,
                 matrix_sdk::Error::Http(http) => {
                     matches!(**http, matrix_sdk::HttpError::RefreshedNotReplayed)
-                        || (http.as_client_api_error().is_some() && http.may_pass())
                 }
                 _ => false,
             };
-            match pauses.next() {
-                Some(pause) if again => {
+            let may_pass = matches!(&error, matrix_sdk::Error::Http(http)
+                if http.as_client_api_error().is_some() && http.may_pass());
+            let pause = if not_sent {
+                let since = *unsent_since.get_or_insert_with(matrix_sdk::ruma::time::Instant::now);
+                (since.elapsed() < EDIT_UNSENT).then(|| unsent.next().unwrap_or(EDIT_PAUSES[2]))
+            } else {
+                pauses.next().filter(|_| may_pass)
+            };
+            match pause {
+                Some(pause) => {
                     cancel
                         .unless(async {
-                            matrix_sdk::sleep::sleep(*pause).await;
+                            matrix_sdk::sleep::sleep(pause).await;
                             Ok(())
                         })
                         .await?;
                     cancel.check()?;
                 }
-                _ => return Err(error).context("sending the edit"),
+                None => return Err(error).context("sending the edit"),
             }
         }
     }

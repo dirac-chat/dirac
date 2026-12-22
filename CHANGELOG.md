@@ -10,6 +10,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - A reaction, a deletion or a vote that your homeserver keeps failing at no longer holds back the messages you send after it. Dirac goes on trying it for seven days, and tells you if it gives up.
 - That a reaction, a deletion or a vote was not sent is now said under the message it was for, when that is on the screen.
 - An edit is tried again by itself for a while when your homeserver is busy or failing, instead of being given up at the first refusal.
+- A file sent from a browser is no longer given up because your homeserver paused requests just before its upload began: Dirac goes on by itself.
 - A message waiting behind one that failed to send says at once what it waits for.
 - A large file that Dirac said it could not send is no longer sent later all the same.
 - Others see you typing for as long as you type when your homeserver is slow, and no longer after you have stopped.

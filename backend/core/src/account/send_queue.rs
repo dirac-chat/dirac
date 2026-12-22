@@ -1031,19 +1031,11 @@ fn past_refusal(active: &Active, pause: Duration) -> Duration {
     pause.max(refused)
 }
 
-/// The longest a message waits because its refusal asked for it.
-const LONGEST_ASKED: Duration = Duration::from_secs(10 * 60);
-
-/// How long the homeserver asked to wait when it refused a message with
-/// `error`; no time at all when it did not say.
-fn asked_by(error: &matrix_sdk::Error) -> Duration {
-    let matrix_sdk::Error::Http(error) = error else {
-        return Duration::ZERO;
-    };
-    let asked = crate::error::from_http(error)
-        .matrix
-        .and_then(|matrix| matrix.retry_after_ms);
-    Duration::from_millis(asked.unwrap_or_default().into()).min(LONGEST_ASKED)
+/// `pause`, or longer: never before the homeserver's refusal is over, as the
+/// send would only wait at its gate, nor before the time it asked for when it
+/// refused the room's last send, which may be this account's own limit.
+fn restart_after(active: &Active, room: &Room, pause: Duration) -> Duration {
+    past_refusal(active, pause).max(room.send_queue().asked_to_wait())
 }
 
 /// Waits out a stopped queue's pause, then until sync has had a response if
@@ -1221,7 +1213,7 @@ async fn drop_refused(active: &Active, queue: &matrix_sdk::send_queue::SendQueue
         let taken = if refused {
             handle.abort_if_wedged().await
         } else {
-            handle.abort_unless_being_sent().await
+            handle.abort_if_wedged_or_queued().await
         };
         match taken {
             Ok(true) => {
@@ -1311,7 +1303,7 @@ pub(super) async fn keep_going(active: Arc<Active>) {
                     if !room.send_queue().needs_restart() || scheduled.contains_key(&room_id) {
                         continue;
                     }
-                    let delay = past_refusal(&active, pause(failures.get(&room_id).copied().unwrap_or_default()));
+                    let delay = restart_after(&active, &room, pause(failures.get(&room_id).copied().unwrap_or_default()));
                     let ticket = active.queue_gate.waits.start(&room_id, !room.send_queue().is_enabled(), None, delay);
                     *scheduled.entry(room_id.clone()).or_default() += 1;
                     let active = active.clone();
@@ -1358,18 +1350,16 @@ pub(super) async fn keep_going(active: Arc<Active>) {
                         // asks the homeserver itself.
                         let encryption = matches!(*error, matrix_sdk::Error::EncryptionHeld(_));
                         let delay = if encryption { encryption_pause(*count) } else { pause(*count) };
-                        // Never before the homeserver's refusal is over: the
-                        // send would only wait at its gate, or be refused
-                        // again when the limit is this account's.
-                        let delay = past_refusal(&active, delay).max(asked_by(&error));
+                        let room = active.client.get_room(&room_id);
+                        let delay = match &room {
+                            Some(room) => restart_after(&active, room, delay),
+                            None => past_refusal(&active, delay),
+                        };
                         let limit = if encryption { Duration::ZERO } else { SYNC_WAIT };
                         *count = count.saturating_add(1);
                         // One that failed by itself lets the messages behind
                         // it go on.
-                        let stopped = active
-                            .client
-                            .get_room(&room_id)
-                            .is_none_or(|room| !room.send_queue().is_enabled());
+                        let stopped = room.is_none_or(|room| !room.send_queue().is_enabled());
                         tracing::info!(%room_id, ?delay, stopped, "a request failed; trying again later");
                         let cause = Cause::of(transaction_id, &error);
                         let ticket = active.queue_gate.waits.start(&room_id, stopped, Some(cause), delay);
@@ -1837,6 +1827,69 @@ mod tests {
             "the message still waits behind the refused deletion"
         );
         assert_eq!(active.dropped.get().len(), 1);
+        again.abort();
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A message the homeserver refused for a while waits that long also when
+    /// nobody heard of the refusal.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_refusal_nobody_heard_of_keeps_the_wait_asked_for() {
+        use matrix_sdk::ruma::{RoomId, events::room::message::RoomMessageEventContent};
+        use serde_json::json;
+
+        const HALL: &str = "!hall:example.org";
+        let (account, active, dir, _) = crate::account::auth::tests::signed_in(|received| {
+            let path = received.path.as_str();
+            if received.method == "POST" && path.contains("/join") {
+                Some((200, json!({ "room_id": HALL })))
+            } else if path.contains("/state/m.room.encryption") {
+                Some((
+                    404,
+                    json!({ "errcode": "M_NOT_FOUND", "error": "not encrypted" }),
+                ))
+            } else if received.method == "PUT" && path.contains("/send/") {
+                Some((
+                    429,
+                    json!({
+                        "errcode": "M_LIMIT_EXCEEDED",
+                        "error": "Slow down",
+                        "retry_after_ms": 90_000,
+                    }),
+                ))
+            } else {
+                None
+            }
+        })
+        .await;
+        let hall = RoomId::parse(HALL).unwrap();
+        let room = active.client.join_room_by_id(&hall).await.expect("joined");
+        room.send_queue().set_enabled(true);
+        room.send_queue()
+            .send(RoomMessageEventContent::text_plain("too fast").into())
+            .await
+            .expect("queued");
+        let waits_until = || match active.queue_gate.waits.of(&hall).stopped?.next {
+            Next::By { until, .. } => Some(until),
+            Next::Now => None,
+        };
+        let changed_from = async |before: Option<u64>| {
+            for _ in 0..400 {
+                if waits_until() != before {
+                    break;
+                }
+                sleep(Duration::from_millis(25)).await;
+            }
+            waits_until().filter(|_| waits_until() != before)
+        };
+        let heard = changed_from(None).await.expect("refused");
+        // One that starts after the refusal finds the room stopped.
+        let again = tokio::spawn(keep_going(active.clone()));
+        let found = changed_from(Some(heard)).await.expect("found stopped");
+        assert!(found.abs_diff(heard) < 15_000, "{heard} {found}");
+        let now = u64::from(MilliSecondsSinceUnixEpoch::now().0);
+        assert!(heard > now + 60_000, "{heard} {now}");
         again.abort();
         account.shutdown().await;
         let _ = std::fs::remove_dir_all(&dir);
@@ -2359,35 +2412,5 @@ mod tests {
         assert_eq!(pause(1), Duration::from_secs(10));
         assert_eq!(pause(3), Duration::from_secs(60));
         assert_eq!(pause(u32::MAX), Duration::from_secs(60));
-    }
-
-    /// A message refused by the homeserver's own limit is not sent again
-    /// before the time it asked for.
-    #[test]
-    fn a_limited_message_waits_as_long_as_the_homeserver_asked() {
-        use matrix_sdk::ruma::{
-            api::{EndpointError as _, client::uiaa::UiaaResponse, error::FromHttpResponseError},
-            exports::http,
-        };
-
-        let refused = |status, body: serde_json::Value| {
-            let body = serde_json::to_vec(&body).unwrap();
-            let answer = http::Response::builder()
-                .status(status)
-                .body(body.as_slice())
-                .unwrap();
-            let error = UiaaResponse::from_http_response(answer);
-            asked_by(&matrix_sdk::HttpError::from(FromHttpResponseError::Server(error)).into())
-        };
-        let limited = |asked: u64| {
-            let body = serde_json::json!({
-                "errcode": "M_LIMIT_EXCEEDED", "error": "Slow down", "retry_after_ms": asked,
-            });
-            refused(429, body)
-        };
-        assert_eq!(limited(90_000), Duration::from_secs(90));
-        assert_eq!(limited(7_200_000), LONGEST_ASKED);
-        let failed = serde_json::json!({ "errcode": "M_UNKNOWN", "error": "Internal" });
-        assert_eq!(refused(500, failed), Duration::ZERO);
     }
 }

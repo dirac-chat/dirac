@@ -384,3 +384,40 @@ async fn an_edit_failed_at_goes_out_as_the_same_request() {
     assert!(tries.iter().all(|path| *path == tries[0]), "{tries:?}");
     open.close().await;
 }
+
+/// An edit that could not even be tried for a minute, as the homeserver would
+/// not say whether the room is encrypted, goes out once it does.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_edit_held_for_long_goes_out() {
+    let Some(mut open) = opened("held-edit").await else {
+        return;
+    };
+    open.send("before").await;
+    open.follow("before", |_| {}, |_| false).await;
+    let item_id = row(&open.ui.replica(open.timeline).list, "before").unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let how = open.how.clone();
+    how.store(REFUSES_CHECKS, SeqCst);
+    open.tries.lock().unwrap().clear();
+    let edit = open.ui.start::<p::TimelineEdit>(
+        Some(&open.account),
+        EditParams {
+            room_id: open.room_id.clone(),
+            focus: Focus::Live,
+            show_hidden: false,
+            item_id,
+            content: json!({ "msgtype": "m.text", "body": "after" }),
+            mentions: None,
+            edit_id: None,
+        },
+    );
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    assert!(open.tries.lock().unwrap().is_empty());
+    how.store(PASSES, SeqCst);
+    let edited = open.ui.answer::<p::TimelineEdit>(edit).await;
+    assert!(edited.expect("edited").event_id.is_some());
+    assert_eq!(open.tries.lock().unwrap().len(), 1);
+    open.close().await;
+}
