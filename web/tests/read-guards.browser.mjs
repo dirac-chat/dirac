@@ -2,10 +2,11 @@
 // only what was on screen, in a window in use, is read (not under a dialog,
 // not a message only partly in view); an Escape something else used reads
 // nothing; reads go one at a time and are tried again while their view is up,
-// a thread's too; a refused Mark as Read keeps the Jump to Unread offer. The
-// page's reads are watched and held at the worker boundary
-// (`readControls.mjs`). Where a room opens is the `read-position` suite's. It
-// needs what the `app` suite needs; see the README.
+// a thread's too, but one the homeserver refuses for good is not; a refused
+// Mark as Read keeps the Jump to Unread offer. The page's reads are watched
+// and held at the worker boundary (`readControls.mjs`). Where a room opens is
+// the `read-position` suite's. It needs what the `app` suite needs; see the
+// README.
 
 import assert from 'node:assert/strict';
 import { eventually } from './support/homeserver.mjs';
@@ -18,6 +19,8 @@ const covered = await room('Covered');
 await markers(covered.roomId, covered.latest, covered.latest);
 const escaped = await room('Escaped');
 const refused = await room('Refused', 'marker not loaded');
+const forbidden = await room('Forbidden');
+await markers(forbidden.roomId, forbidden.latest, forbidden.latest);
 const suggested = await room('Suggested');
 await me.send(suggested.roomId, 'Suggested mine');
 const offered = await room('Offered', 'marker not loaded');
@@ -454,6 +457,39 @@ try {
     );
     assert.ok(tries.length >= 2, `tried once only: ${JSON.stringify(tries)}`);
     assert.equal(tries[0].answer, 'refused for the test');
+  });
+
+  // A read the homeserver refuses for good is not sent again while the room
+  // stays open, however it is looked at; the next message is read once more.
+  await check('a read refused for good is not tried again', async () => {
+    const controls = (name, ...args) =>
+      page.evaluate(
+        ([method, values]) => Reflect.get(window, 'readControls')[method](...values),
+        [name, args]
+      );
+    await open(forbidden);
+    await toBottom();
+    await pause(SETTLE);
+    await controls('failReads', 1000, 50, { status: 403, errcode: 'M_FORBIDDEN' });
+    try {
+      const tries = async (eventId) =>
+        (await controls('reads')).filter(
+          ({ method, upTo }) => method === 'timeline.markRead' && upTo === eventId
+        ).length;
+      for (const text of ['Forbidden one', 'Forbidden two']) {
+        const eventId = await friend.send(forbidden.roomId, text);
+        await eventually(async () => (await tries(eventId)) > 0, PATIENCE).catch(() =>
+          assert.fail(`${text} was not read`)
+        );
+        await controls('setFocus', false);
+        await controls('setFocus', true);
+        // Tried again after one second and after two more, it would be here.
+        await pause(4000);
+        assert.equal(await tries(eventId), 1, `${text} was read again`);
+      }
+    } finally {
+      await controls('failReads', 0);
+    }
   });
 } finally {
   await finish('read guards');

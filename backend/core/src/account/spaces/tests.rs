@@ -456,3 +456,45 @@ async fn a_mark_set_while_a_message_seen_is_read_stays() {
     account.shutdown().await;
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// The homeserver refuses a room's reads for good: what the user has seen
+/// there stays read here, so that the badge does not come back with each
+/// try, and the page is told once. Mark as Read is taken back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_read_refused_for_good_does_not_bring_the_badge_back() {
+    const ROOM: &str = "!hall:example.org";
+    let (account, active, dir, log) = signed_in(move |received: &Received| {
+        if brings_rooms(received) {
+            return rooms(json!({ ROOM: room(vec![message("$one")]) }));
+        }
+        (received.method != "GET").then(|| {
+            (
+                403,
+                json!({ "errcode": "M_FORBIDDEN", "error": "read-only" }),
+            )
+        })
+    })
+    .await;
+    brought(&active, &[ROOM]).await;
+    let hall = active
+        .client
+        .get_room(&RoomId::parse(ROOM).unwrap())
+        .unwrap();
+    let unread = async || {
+        let counting = active.book.count(&hall, &active.rules()).await;
+        counting.entries.len()
+    };
+    assert_eq!(unread().await, 1);
+    let error = active.mark_room_read(one(ROOM)).await.unwrap_err();
+    assert_eq!(error.matrix.unwrap().status, 403);
+    assert_eq!(unread().await, 1, "a refused Mark as Read stands");
+
+    let error = active.mark_read(seen(ROOM, "$one")).await.unwrap_err();
+    assert_eq!(error.matrix.unwrap().status, 403);
+    assert_eq!(unread().await, 0, "the message seen shows unread again");
+    let asked = log.lock().unwrap().clone();
+    let reads = asked.iter().filter(|line| line.contains("read_markers"));
+    assert_eq!(reads.count(), 2, "{asked:?}");
+    account.shutdown().await;
+    let _ = std::fs::remove_dir_all(dir);
+}

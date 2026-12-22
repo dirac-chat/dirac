@@ -56,6 +56,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - A chat you mark as unread while an earlier read of it is still waiting for a busy homeserver stays marked, whether that was Mark as Read or your seeing its newest message.
 - Seeing the newest message of a room no longer marks replies in its threads as read that Dirac has not loaded.
 - On Tuwunel homeservers, a mention in a thread that Dirac has not loaded shows on its room until you read the thread or mark the room as read, also when you have read the rest of the room.
+- When your homeserver refuses to mark a room as read, its badge no longer comes and goes while you look at the room, and Dirac tries again only when a new message comes or you open the room again.
 - Marking a space or a list of chats as read no longer waits for one room that your homeserver is slow with, and sends nothing for rooms the homeserver already has as read. A room whose latest message Dirac could not find is now reported instead of silently staying unread on your other devices.
 - Mark as Read no longer moves your read position back when you had read further on another device.
 - A notification for a message in a very busy room is no longer left out because Dirac could not find out whether you had read it.

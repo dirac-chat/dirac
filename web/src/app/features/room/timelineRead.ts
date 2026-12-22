@@ -1,3 +1,5 @@
+import { BackendError } from '../../../backend/client';
+
 /** A box on screen, as `getBoundingClientRect` gives it. */
 export type ScreenBox = { left: number; right: number; top: number; bottom: number };
 
@@ -27,3 +29,110 @@ export const coverProbes = (row: ScreenBox, view: ScreenBox): Array<{ x: number;
   const width = right - left;
   return [0.15, 0.5, 0.85].map((at) => ({ x: left + width * at, y }));
 };
+
+/** A message that was seen; `offered`: with Jump to Unread on offer. */
+export type SeenRead = { eventId: string; offered: boolean };
+
+/** The first pause after a read that failed; it doubles with each. */
+export const FAILED_READ_MS = 1000;
+const FAILED_READ_MAX_MS = 30_000;
+
+/** Whether the homeserver refused a read, so that the same one is again. */
+const refusedForGood = (error: unknown): boolean => {
+  const answer = error instanceof BackendError ? error.matrix : undefined;
+  if (!answer || answer.errcode === 'M_LIMIT_EXCEEDED') return false;
+  return answer.status >= 400 && answer.status < 500 && ![408, 429].includes(answer.status);
+};
+
+/**
+ * The reads a timeline makes on its own, up to messages that were seen: one
+ * at a time, in the order they were seen, so that an older read never ends
+ * after a newer one. A read that fails is tried again, less and less often,
+ * for the newest message seen by then, and none is sent before that pause is
+ * over. One the homeserver refuses is not tried again: the next message seen
+ * is, or the same one when the room is opened again.
+ */
+export class SeenReads {
+  private readonly send: (read: SeenRead) => Promise<unknown> | undefined;
+
+  private readonly done: (read: SeenRead, last: boolean) => void;
+
+  private reading?: string;
+
+  /** The newest message seen since, to read next. */
+  private next?: SeenRead;
+
+  private pause = FAILED_READ_MS;
+
+  private timer?: ReturnType<typeof setTimeout>;
+
+  private refused?: string;
+
+  private open = true;
+
+  /**
+   * `send` answers undefined where the read is no longer to be made; `done`
+   * is told of a read that went through, and whether no other follows it.
+   */
+  constructor(
+    send: (read: SeenRead) => Promise<unknown> | undefined,
+    done: (read: SeenRead, last: boolean) => void
+  ) {
+    this.send = send;
+    this.done = done;
+  }
+
+  /** Whether the view is still up: a read that fails after is given up. */
+  setOpen(open: boolean) {
+    this.open = open;
+    if (open) return;
+    clearTimeout(this.timer);
+    this.timer = undefined;
+  }
+
+  see(read: SeenRead) {
+    if (read.eventId === this.reading || read.eventId === this.refused) return;
+    if (this.reading !== undefined || this.timer !== undefined) this.next = read;
+    else this.start(read);
+  }
+
+  private start(read: SeenRead) {
+    this.next = undefined;
+    const answer = this.send(read);
+    if (!answer) return;
+    this.reading = read.eventId;
+    answer.then(
+      () => {
+        const next = this.ended();
+        this.pause = FAILED_READ_MS;
+        this.done(read, !next);
+        // Seen, so read, also once the view went.
+        if (next) this.see(next);
+      },
+      (error) => {
+        const next = this.ended();
+        console.error('[RoomTimeline] Failed to mark as read:', error);
+        if (!this.open) return;
+        if (refusedForGood(error)) {
+          this.refused = read.eventId;
+          if (next) this.see(next);
+          return;
+        }
+        this.next = next ?? read;
+        this.timer = setTimeout(() => {
+          this.timer = undefined;
+          if (this.next) this.start(this.next);
+        }, this.pause);
+        this.pause = Math.min(this.pause * 2, FAILED_READ_MAX_MS);
+      }
+    );
+  }
+
+  /** What was seen while the read was on its way. */
+  private ended(): SeenRead | undefined {
+    const { next } = this;
+    this.reading = undefined;
+    this.next = undefined;
+    return next;
+  }
+}
