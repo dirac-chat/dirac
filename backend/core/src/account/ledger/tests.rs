@@ -5861,6 +5861,8 @@ async fn event_sent(lab: &Lab, event: &str, status: u16, ts: u64, after: Duratio
                 .set_body_json(body)
                 .set_delay(after),
         )
+        // The message, once there, goes before an earlier failure.
+        .with_priority(if status == 200 { 1 } else { 2 })
         .mount(lab.server.server())
         .await;
 }
@@ -6259,16 +6261,19 @@ async fn listed_and_reaction(lab: &mut Lab, message: Value) {
 
 /// Another device read up to a message nobody here knows, long after the
 /// mention was sent. Only when that message was sent says whether the mention
-/// was read with it, whatever is held: it stays until the homeserver told.
+/// was read with it, whatever is held: it stays until the homeserver told,
+/// and where both were sent at the same time.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_read_up_to_an_unknown_message_is_settled_by_when_it_was_sent() {
-    for (sent, left) in [("before", &["$mention"][..]), ("after", &[])] {
+    let kept = &["$mention"][..];
+    for (sent, left) in [("before", kept), ("together", kept), ("after", &[])] {
         for thread in [None, Some("main")] {
             let mut lab = Lab::with_join(false).await;
             let before = lab.ts;
             mention_and_reaction(&mut lab).await;
             let ts = match sent {
                 "before" => before,
+                "together" => before + 1_000,
                 _ => lab.ts + 1,
             };
             let slow = Duration::from_millis(300);
@@ -6309,6 +6314,39 @@ async fn an_unknown_message_is_asked_for_once() {
             tokio::time::sleep(Duration::from_millis(200)).await;
         }
         shows(&lab, &["$mention", "$one", "$two"]).await;
+        assert_eq!(events_asked(&lab).await, requests, "{status}");
+        driver.abort();
+    }
+}
+
+/// Where asking for the message failed for a reason that passes, it is asked
+/// for again once something comes in the room, a while later; where the
+/// homeserver has no such message, never.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unknown_message_is_asked_for_again_after_a_failure_that_passes() {
+    for (status, requests) in [(500, 2), (404, 1)] {
+        let mut lab = Lab::with_join(false).await;
+        mention_and_reaction(&mut lab).await;
+        let after = lab.ts + 1;
+        event_sent(&lab, "$quiet", status, after, Duration::ZERO).await;
+        let driver = lab.drive();
+        shows(&lab, &["$mention"]).await;
+        let receipt = lab.receipt("$quiet", None);
+        lab.sync_with(vec![], (0, 0), None, Some(receipt)).await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(events_asked(&lab).await, 1, "{status}");
+        event_sent(&lab, "$quiet", 200, after, Duration::ZERO).await;
+
+        tokio::time::sleep(Duration::from_millis(800)).await;
+        assert_eq!(events_asked(&lab).await, 1, "{status}: nothing came");
+        let later = lab.message("$later");
+        lab.sync(vec![later], (0, 0)).await;
+        let left: &[&str] = match status {
+            500 => &["$later"],
+            _ => &["$mention", "$later"],
+        };
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        shows(&lab, left).await;
         assert_eq!(events_asked(&lab).await, requests, "{status}");
         driver.abort();
     }
