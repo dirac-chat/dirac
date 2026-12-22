@@ -24,9 +24,11 @@
 //! fetches it again; one that could not be decrypted is decrypted again when
 //! a key for its room arrives, also one that arrived while it was fetched.
 //! An event resolved and no longer shown is kept for a while (the most
-//! recent 512), and read again when it is shown again after a minute, for
-//! what this device may have missed meanwhile; so is one the homeserver did
-//! not give.
+//! recent 512), and the account goes on listening for its edits and its
+//! redaction. Shown again, one the homeserver gave is not asked for again
+//! unless a sync skipped events of its room since. One from this device's
+//! cache, one whose edit could not be read and one the homeserver did not
+//! give are read again when they are shown again after a minute.
 
 use std::{
     collections::{HashMap, HashSet, VecDeque},
@@ -48,11 +50,17 @@ use matrix_sdk::{
     room::MismatchedEventError,
     ruma::{
         EventId, OwnedEventId, OwnedRoomId, OwnedUserId, RoomId, UserId,
-        api::error::{ErrorKind, RetryAfter},
+        api::{
+            FeatureFlag,
+            error::{ErrorKind, RetryAfter},
+        },
         events::{
             relation::RelationType,
             room::{
-                encrypted::OriginalSyncRoomEncryptedEvent,
+                encrypted::{
+                    OriginalSyncRoomEncryptedEvent, Relation as EncryptedRelation,
+                    SyncRoomEncryptedEvent,
+                },
                 member::{MembershipState, SyncRoomMemberEvent},
                 message::{Relation, SyncRoomMessageEvent},
                 redaction::SyncRoomRedactionEvent,
@@ -71,6 +79,8 @@ use crate::util::{in_own_task, raw_value};
 /// An event replied to, by its room.
 pub(super) type Target = (OwnedRoomId, OwnedEventId);
 
+const ENCRYPTED: &str = "m.room.encrypted";
+
 /// How many events an account fetches at once.
 const AT_ONCE: usize = 3;
 
@@ -86,7 +96,8 @@ const LOCAL_ATTEMPTS: u32 = 5;
 /// How many events resolved and no longer shown are kept.
 const KEPT: usize = 512;
 
-/// After how long an event kept is read again when it is shown again.
+/// After how long an event kept is read again when it is shown again, unless
+/// nothing of it can have been missed (`Entry::settled`).
 const RECHECK_AFTER: Duration = Duration::from_secs(60);
 
 /// The users the account ignores now, as its last sync said.
@@ -134,11 +145,12 @@ struct Entry {
     failures: u32,
     not_before: Option<Instant>,
     resolved_at: Option<Instant>,
+    /// The homeserver gave the event with its latest edit, both readable:
+    /// the room's newest gap then (`Room::members_gap_at`). Until it has
+    /// another, whatever changes the event is heard.
+    settled: Option<u64>,
     /// When it was last asked for, for keeping the most recent.
     used: u64,
-    /// Kept while nothing listened for its redactions: not shown until it is
-    /// read again.
-    unchecked: bool,
 }
 
 impl Entry {
@@ -154,8 +166,8 @@ impl Entry {
             failures: 0,
             not_before: None,
             resolved_at: None,
+            settled: None,
             used,
-            unchecked: false,
         }
     }
 }
@@ -164,6 +176,8 @@ struct Running {
     abort: AbortHandle,
     /// The room's key generation when the fetch started.
     keys: u64,
+    /// The room's newest gap when the fetch started.
+    gap: u64,
     /// The event was edited while it was fetched: what the fetch brings is
     /// already old.
     outdated: bool,
@@ -296,7 +310,7 @@ impl Drop for Interest {
         }
         state.trim();
         drop(state);
-        // An idle worker hears of it, and ends when nothing is shown.
+        // An idle worker hears of it, and ends when nothing is kept.
         inner.wake.notify_one();
     }
 }
@@ -368,16 +382,13 @@ impl Replies {
         match state
             .entries
             .get(&(room_id.to_owned(), event_id.to_owned()))
-            .map(|entry| (&entry.shown, entry.unchecked))
+            .map(|entry| &entry.shown)
         {
-            // Kept from before a gap in listening: it may have been deleted
-            // meanwhile, so it waits until it is read again.
-            Some((Shown::Ready(_), true)) => Embedded::Loading,
-            Some((Shown::Ready(summary), false)) => Embedded::Ready {
+            Some(Shown::Ready(summary)) => Embedded::Ready {
                 event: summary.clone(),
             },
-            Some((Shown::Gone, _)) => Embedded::Unavailable,
-            Some((Shown::Loading, _)) | None => Embedded::Loading,
+            Some(Shown::Gone) => Embedded::Unavailable,
+            Some(Shown::Loading) | None => Embedded::Loading,
         }
     }
 
@@ -392,16 +403,7 @@ impl Replies {
         event_ids: impl IntoIterator<Item = OwnedEventId>,
     ) {
         let mut state = self.inner.state.lock().unwrap();
-        if !state.started {
-            // Nothing was heard of the events kept while no worker ran: each
-            // is read again once it is shown again.
-            for entry in state.entries.values_mut() {
-                if entry.waiters == 0 {
-                    entry.resolved_at = None;
-                    entry.unchecked = matches!(entry.shown, Shown::Ready(_));
-                }
-            }
-        }
+        let gap = client.get_room(room_id).map(|room| room.members_gap_at());
         let mut asked = false;
         for event_id in event_ids {
             let target = (room_id.to_owned(), event_id);
@@ -417,17 +419,15 @@ impl Replies {
             entry.used = clock;
             entry.waiters += 1;
             let first = entry.waiters == 1;
+            let heard_all = entry.settled.is_some() && entry.settled == gap;
             let recheck = first
                 && entry
                     .resolved_at
-                    .is_none_or(|at| at.elapsed() >= RECHECK_AFTER);
+                    .is_none_or(|at| !heard_all && at.elapsed() >= RECHECK_AFTER);
             match &entry.shown {
                 Shown::Loading => state.push_front(&target),
-                // Keys may have arrived since it was fetched; or it is
-                // withheld until read again.
-                Shown::Ready(_) if entry.sealed.is_some() || entry.unchecked => {
-                    state.push_front(&target)
-                }
+                // Keys may have arrived since it was fetched.
+                Shown::Ready(_) if entry.sealed.is_some() => state.push_front(&target),
                 // Kept while nobody showed it: what was missed meanwhile, and
                 // whether one the homeserver did not give is there now.
                 Shown::Ready(_) | Shown::Gone if recheck => state.push_back(&target),
@@ -459,6 +459,8 @@ pub(super) enum Outcome {
         edit: Option<OwnedEventId>,
         /// The event, while it cannot be decrypted.
         sealed: Option<TimelineEvent>,
+        /// The homeserver gave it, with its latest edit, both readable.
+        settled: bool,
     },
     /// The homeserver does not have it or will not give it.
     Gone,
@@ -479,6 +481,9 @@ enum Heard {
     Edited {
         room_id: OwnedRoomId,
         event_id: OwnedEventId,
+        /// It cannot be decrypted now: it is read once the event is shown
+        /// again.
+        sealed: bool,
     },
     /// The account left the room, or joined it again.
     Membership { room_id: OwnedRoomId, joined: bool },
@@ -509,7 +514,7 @@ async fn work(
             };
             match start(&inner, &client, &me, &mut running) {
                 Some(next) => next,
-                // Nothing shown, nothing running: the worker and its hold on
+                // Nothing kept, nothing running: the worker and its hold on
                 // the client end, as when the account signed out, and the
                 // next event asked for starts another.
                 None => break,
@@ -574,6 +579,21 @@ fn listen(client: &Client, heard: mpsc::UnboundedSender<Heard>) -> Vec<EventHand
             }
         }
     });
+    let heard_sealed = heard.clone();
+    let sealed_edit = client.add_event_handler(move |event: SyncRoomEncryptedEvent, room: Room| {
+        let heard = heard_sealed.clone();
+        async move {
+            if let SyncRoomEncryptedEvent::Original(event) = event
+                && let Some(EncryptedRelation::Replacement(replacement)) = &event.content.relates_to
+            {
+                let _ = heard.send(Heard::Edited {
+                    room_id: room.room_id().to_owned(),
+                    event_id: replacement.event_id.clone(),
+                    sealed: true,
+                });
+            }
+        }
+    });
     let edit = client.add_event_handler(move |event: SyncRoomMessageEvent, room: Room| {
         let heard = heard.clone();
         async move {
@@ -583,6 +603,7 @@ fn listen(client: &Client, heard: mpsc::UnboundedSender<Heard>) -> Vec<EventHand
                 let _ = heard.send(Heard::Edited {
                     room_id: room.room_id().to_owned(),
                     event_id: replacement.event_id.clone(),
+                    sealed: false,
                 });
             }
         }
@@ -602,7 +623,7 @@ fn listen(client: &Client, heard: mpsc::UnboundedSender<Heard>) -> Vec<EventHand
             }
         }
     });
-    vec![redaction, edit, membership]
+    vec![redaction, edit, sealed_edit, membership]
 }
 
 /// Starts the fetches there is room for. Returns when the next waiting one
@@ -614,12 +635,9 @@ fn start(
     running: &mut FuturesUnordered<Fetch>,
 ) -> Option<Option<Instant>> {
     let mut state = inner.state.lock().unwrap();
-    if running.is_empty() && state.entries.values().all(|entry| entry.waiters == 0) {
+    if running.is_empty() && state.entries.is_empty() {
         state.started = false;
         state.queue.clear();
-        for entry in state.entries.values_mut() {
-            entry.queued = false;
-        }
         return None;
     }
     let now = Instant::now();
@@ -662,6 +680,7 @@ fn start(
         entry.running = Some(Running {
             abort,
             keys,
+            gap: room.members_gap_at(),
             outdated: false,
         });
         let me = me.to_owned();
@@ -714,15 +733,16 @@ async fn finish(inner: &Inner, client: &Client, target: Target, outcome: Outcome
             mut summary,
             edit,
             sealed,
+            settled,
         } => {
             entry.edit = edit;
+            entry.settled = settled.then_some(running.gap);
             if let Some(reason) = &entry.redacted {
                 summary.body = EventBody::Redacted {
                     reason: reason.clone(),
                 };
             }
             entry.shown = Shown::Ready(summary);
-            entry.unchecked = false;
             if sealed.is_some() && keys_moved && entry.redacted.is_none() {
                 again = true;
             }
@@ -742,7 +762,7 @@ async fn finish(inner: &Inner, client: &Client, target: Target, outcome: Outcome
                 entry.shown = Shown::Gone;
             }
             entry.sealed = None;
-            entry.unchecked = false;
+            entry.settled = None;
             entry.resolved_at = Some(now);
         }
         Outcome::Retry { after, local } => {
@@ -946,7 +966,11 @@ fn hear(inner: &Inner, heard: Heard) {
                 let _ = inner.changed.send(target);
             }
         }
-        Heard::Edited { room_id, event_id } => {
+        Heard::Edited {
+            room_id,
+            event_id,
+            sealed,
+        } => {
             let target = (room_id, event_id);
             let Some(entry) = state.entries.get_mut(&target) else {
                 return;
@@ -956,7 +980,7 @@ fn hear(inner: &Inner, heard: Heard) {
             }
             match &mut entry.running {
                 Some(running) => running.outdated = true,
-                None if entry.waiters > 0 => {
+                None if entry.waiters > 0 && !sealed => {
                     state.push_front(&target);
                     drop(state);
                     inner.wake.notify_one();
@@ -982,7 +1006,7 @@ async fn resolve(
     // event is read from the homeserver instead, which knows.
     let mut sealed = sealed;
     let mut fresh = false;
-    let (event, raw, copies, deleted) = loop {
+    let (event, raw, copies, deleted, settled) = loop {
         let (event, edits, cached) = match sealed.take() {
             Some(sealed) => (sealed, Vec::new(), true),
             None => match load_from(room, event_id, fresh, Some(single_attempt())).await {
@@ -1012,17 +1036,25 @@ async fn resolve(
             return Outcome::Gone;
         };
         let mut copies: Vec<Value> = edits.iter().filter_map(|e| raw_value(e.raw())).collect();
-        if !super::mentions::redacted(&raw)
-            && let Some(bundled) = super::mentions::bundled_edit_of(room, &raw).await
-        {
-            copies.push(bundled);
-        } else if !cached && copies.is_empty() && !super::mentions::redacted(&raw) {
-            // A homeserver that bundles no edit with the event (Tuwunel) is
-            // asked for its newest edits, as for a fresh read.
-            copies.extend(newest_edits(room, event_id).await);
+        let mut settled = !cached;
+        if !super::mentions::redacted(&raw) {
+            let bundled = raw.pointer("/unsigned/m.relations/m.replace").is_some();
+            if let Some(edit) = super::mentions::bundled_edit_of(room, &raw).await {
+                copies.push(edit);
+            } else {
+                // The latest edit is there and cannot be read.
+                settled &= !bundled;
+                if !cached && copies.is_empty() && (bundled || !bundles_edits(room).await) {
+                    let edits = newest_edits(room, event_id).await;
+                    settled &= edits
+                        .as_ref()
+                        .is_some_and(|edits| edits.iter().all(|edit| edit["type"] != ENCRYPTED));
+                    copies.extend(edits.unwrap_or_default());
+                }
+            }
         }
         let Some(search) = &search else {
-            break (event, raw, copies, false);
+            break (event, raw, copies, false, settled);
         };
         // The event deleted, or without an edit deleted since.
         let mut ids: Vec<String> = copies
@@ -1033,7 +1065,7 @@ async fn resolve(
         let Some(known) = super::search::known_redacted(search, room, ids).await else {
             if fresh {
                 // The homeserver's own copy: it knows.
-                break (event, raw, copies, false);
+                break (event, raw, copies, false, settled);
             }
             fresh = true;
             continue;
@@ -1066,7 +1098,7 @@ async fn resolve(
         let event =
             super::timeline::known_copy(&raw_value(event.raw()).unwrap_or_default(), raw.clone())
                 .unwrap_or(event);
-        break (event, raw, copies, deleted);
+        break (event, raw, copies, deleted, settled);
     };
     let sealed = event.kind.is_utd().then(|| event.clone());
     let (edit, shown) = match super::mentions::latest_edit(&raw, &copies) {
@@ -1082,15 +1114,32 @@ async fn resolve(
                 summary: Box::new(summary),
                 edit,
                 sealed: sealed.filter(|_| !deleted),
+                settled,
             }
         }
         None => Outcome::Gone,
     }
 }
 
-/// The newest edits the homeserver has of `event_id`, as raw events; none
+/// Whether the homeserver gives an event's latest edit with the event, so
+/// that one without an edit has none: Synapse, known by a flag only it sets
+/// among what it supports, as this device last read it. Tuwunel does not.
+pub(super) async fn bundles_edits(room: &Room) -> bool {
+    room.client()
+        .supported_versions_cached()
+        .await
+        .ok()
+        .flatten()
+        .is_some_and(|supported| {
+            supported
+                .features
+                .contains(&FeatureFlag::from("org.matrix.label_based_filtering"))
+        })
+}
+
+/// The newest edits the homeserver has of `event_id`, as raw events; `None`
 /// when it cannot say now.
-async fn newest_edits(room: &Room, event_id: &EventId) -> Vec<Value> {
+pub(super) async fn newest_edits(room: &Room, event_id: &EventId) -> Option<Vec<Value>> {
     let options = matrix_sdk::room::RelationsOptions {
         dir: matrix_sdk::ruma::api::Direction::Backward,
         limit: Some(matrix_sdk::ruma::UInt::from(10u32)),
@@ -1099,14 +1148,13 @@ async fn newest_edits(room: &Room, event_id: &EventId) -> Vec<Value> {
         ),
         ..Default::default()
     };
-    match room.relations(event_id.to_owned(), options).await {
-        Ok(page) => page
-            .chunk
+    let page = room.relations(event_id.to_owned(), options).await.ok()?;
+    Some(
+        page.chunk
             .iter()
             .filter_map(|edit| raw_value(edit.raw()))
             .collect(),
-        Err(_) => Vec::new(),
-    }
+    )
 }
 
 /// One request, without retries of the HTTP client's own: the worker
@@ -1241,7 +1289,19 @@ pub(super) mod tests {
         )
     }
 
-    use matrix_sdk::ruma::{event_id, owned_room_id, user_id};
+    use matrix_sdk::{
+        ruma::{
+            api::client::sync::sync_events::msc4186 as sync, event_id, owned_room_id, serde::Raw,
+            user_id,
+        },
+        test_utils::{
+            mocks::MatrixMockServer,
+            wiremock::{
+                Mock, Request, ResponseTemplate,
+                matchers::{method, path_regex},
+            },
+        },
+    };
 
     fn summary(text: &str) -> Box<EventSummary> {
         Box::new(EventSummary {
@@ -1287,6 +1347,7 @@ pub(super) mod tests {
         entry.running = Some(Running {
             abort: abort.clone(),
             keys: 0,
+            gap: 0,
             outdated: false,
         });
         state.entries.insert(target(), entry);
@@ -1320,6 +1381,7 @@ pub(super) mod tests {
                 summary: summary("the words"),
                 edit: None,
                 sealed: None,
+                settled: false,
             },
         )
         .await;
@@ -1361,6 +1423,7 @@ pub(super) mod tests {
                 summary: summary("the words"),
                 edit: None,
                 sealed: None,
+                settled: false,
             },
         )
         .await;
@@ -1376,6 +1439,7 @@ pub(super) mod tests {
             .running = Some(Running {
             abort,
             keys: 0,
+            gap: 0,
             outdated: false,
         });
         finish(&replies.inner, &client, target(), Outcome::Gone).await;
@@ -1396,6 +1460,7 @@ pub(super) mod tests {
                 summary: deleted,
                 edit: None,
                 sealed: None,
+                settled: false,
             },
         )
         .await;
@@ -1410,6 +1475,7 @@ pub(super) mod tests {
             .running = Some(Running {
             abort,
             keys: 0,
+            gap: 0,
             outdated: false,
         });
         // Read again, and the homeserver no longer gives a deleted message.
@@ -1460,6 +1526,7 @@ pub(super) mod tests {
                 summary: summary("the words"),
                 edit: None,
                 sealed: None,
+                settled: false,
             },
         )
         .await;
@@ -1491,6 +1558,7 @@ pub(super) mod tests {
                 summary: summary("the edited words"),
                 edit: Some(event_id!("$edit").to_owned()),
                 sealed: None,
+                settled: false,
             },
         )
         .await;
@@ -1548,7 +1616,14 @@ pub(super) mod tests {
     async fn an_edit_heard_during_a_fetch_fetches_it_again() {
         let (replies, _interest, _) = running();
         let (room_id, event_id) = target();
-        hear(&replies.inner, Heard::Edited { room_id, event_id });
+        hear(
+            &replies.inner,
+            Heard::Edited {
+                room_id,
+                event_id,
+                sealed: false,
+            },
+        );
         finish(
             &replies.inner,
             &offline_client().await,
@@ -1557,6 +1632,7 @@ pub(super) mod tests {
                 summary: summary("before the edit"),
                 edit: None,
                 sealed: None,
+                settled: false,
             },
         )
         .await;
@@ -1625,6 +1701,7 @@ pub(super) mod tests {
                 summary: summary("sealed"),
                 edit: None,
                 sealed: Some(sealed),
+                settled: false,
             },
         )
         .await;
@@ -1667,28 +1744,202 @@ pub(super) mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn a_quote_kept_while_nothing_listened_waits_until_read_again() {
-        let replies = Replies::default();
-        let me = user_id!("@me:example.org");
-        let client = offline_client().await;
-        {
-            let mut state = replies.inner.state.lock().unwrap();
-            let mut entry = Entry::new(1);
-            entry.shown = Shown::Ready(summary("the words"));
-            entry.resolved_at = Some(Instant::now());
-            state.entries.insert(target(), entry);
+    /// A room of a homeserver with a message far up, answered by a reply:
+    /// `synapse` gives an event's edit with the event.
+    struct Quoted {
+        server: MatrixMockServer,
+        client: Client,
+        replies: Replies,
+    }
+
+    impl Quoted {
+        async fn new(synapse: bool) -> Self {
+            let server = MatrixMockServer::new().await;
+            let client = server.client_builder().no_server_versions().build().await;
+            server
+                .mock_versions()
+                .with_feature("org.matrix.label_based_filtering", synapse)
+                .ok()
+                .mount()
+                .await;
+            client.supported_versions().await.unwrap();
+            crate::account::fake::sync_joined_room(&server, &client, &*target().0).await;
+            let quoted = Self {
+                server,
+                client,
+                replies: Replies::default(),
+            };
+            quoted.message(None).await;
+            Mock::given(method("GET"))
+                .and(path_regex("/relations/"))
+                .respond_with(
+                    ResponseTemplate::new(200).set_body_json(serde_json::json!({ "chunk": [] })),
+                )
+                .mount(quoted.server.server())
+                .await;
+            quoted
         }
-        // No worker runs: a timeline opens again and shows a reply to it.
-        let mut interest = replies.interest();
-        replies.want(&mut interest, &client, me, &target().0, [target().1]);
-        // It may have been deleted meanwhile: not shown until read again,
-        // and read again first.
-        assert_eq!(shown(&replies), Embedded::Loading);
-        assert_eq!(
-            replies.inner.state.lock().unwrap().queue.front(),
-            Some(&target())
-        );
+
+        /// What the homeserver gives from now on: the message, with an edit.
+        async fn message(&self, edit: Option<Value>) {
+            let mut event = serde_json::json!({
+                "event_id": "$question", "type": "m.room.message",
+                "room_id": target().0, "sender": "@friend:example.org",
+                "origin_server_ts": 1,
+                "content": { "msgtype": "m.text", "body": "the words" },
+                "unsigned": {},
+            });
+            if let Some(edit) = edit {
+                event["unsigned"]["m.relations"]["m.replace"] = edit;
+            }
+            Mock::given(method("GET"))
+                .and(path_regex("/event/"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(event))
+                .with_priority(1)
+                .up_to_n_times(1)
+                .mount(self.server.server())
+                .await;
+        }
+
+        async fn sync(&self, limited: bool, events: &[Value]) {
+            let mut response = sync::Response::new("next".to_owned());
+            let mut room = sync::response::Room::new();
+            room.limited = limited;
+            room.timeline = events
+                .iter()
+                .map(|event| Raw::new(event).unwrap().cast_unchecked())
+                .collect();
+            response.rooms.insert(target().0, room);
+            self.client
+                .process_sliding_sync_test_helper(&response, &Default::default())
+                .await
+                .unwrap();
+        }
+
+        /// Opens a timeline that shows the reply, minutes after the last one
+        /// closed: gives what it shows once nothing is fetched any more, and
+        /// how often the homeserver was asked for the event and for edits.
+        async fn open(&self) -> (String, usize, usize) {
+            let asked = async || {
+                let requests = self.server.server().received_requests().await.unwrap();
+                let of = |part: &str| {
+                    let at = |r: &&Request| r.url.path().contains(part);
+                    requests.iter().filter(at).count()
+                };
+                (of("/event/"), of("/relations/"))
+            };
+            let before = asked().await;
+            for entry in self
+                .replies
+                .inner
+                .state
+                .lock()
+                .unwrap()
+                .entries
+                .values_mut()
+            {
+                entry.resolved_at = entry.resolved_at.map(|at| at - Duration::from_secs(300));
+            }
+            let (room_id, event_id) = target();
+            let mut interest = self.replies.interest();
+            let me = user_id!("@me:example.org");
+            self.replies
+                .want(&mut interest, &self.client, me, &room_id, [event_id]);
+            tokio::time::timeout(Duration::from_secs(10), async {
+                loop {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                    let state = self.replies.inner.state.lock().unwrap();
+                    let entry = &state.entries[&target()];
+                    if !entry.queued && entry.running.is_none() && entry.shown != Shown::Loading {
+                        break;
+                    }
+                }
+            })
+            .await
+            .expect("the event is resolved");
+            let Embedded::Ready { event } = shown(&self.replies) else {
+                panic!("the event is shown");
+            };
+            let EventBody::Message { content, .. } = event.body else {
+                panic!("the event is a message");
+            };
+            let after = asked().await;
+            (
+                content["body"].as_str().unwrap().to_owned(),
+                after.0 - before.0,
+                after.1 - before.1,
+            )
+        }
+    }
+
+    fn edit(id: &str, words: &str) -> Value {
+        serde_json::json!({
+            "event_id": id, "type": "m.room.message",
+            "sender": "@friend:example.org", "origin_server_ts": 2,
+            "content": {
+                "msgtype": "m.text", "body": format!("* {words}"),
+                "m.new_content": { "msgtype": "m.text", "body": words },
+                "m.relates_to": { "rel_type": "m.replace", "event_id": "$question" },
+            },
+        })
+    }
+
+    fn words(text: &str, events: usize, edits: usize) -> (String, usize, usize) {
+        (text.to_owned(), events, edits)
+    }
+
+    #[tokio::test]
+    async fn a_quote_is_asked_for_again_only_after_something_was_missed() {
+        let quoted = Quoted::new(true).await;
+        assert_eq!(quoted.open().await, words("the words", 1, 0));
+        // Opened again, and after other messages: nothing was missed.
+        assert_eq!(quoted.open().await, words("the words", 0, 0));
+        quoted
+            .sync(
+                false,
+                &[edit("$other", "of another")].map(|mut other| {
+                    other["content"]["m.relates_to"]["event_id"] = "$elsewhere".into();
+                    other
+                }),
+            )
+            .await;
+        assert_eq!(quoted.open().await, words("the words", 0, 0));
+        // An edit a sync brings while no timeline shows it.
+        let first = edit("$first", "better words");
+        quoted.message(Some(first.clone())).await;
+        quoted.sync(false, &[first]).await;
+        assert_eq!(quoted.open().await, words("better words", 1, 0));
+        assert_eq!(quoted.open().await, words("better words", 0, 0));
+        // An edit among the events a sync skipped.
+        quoted.message(Some(edit("$second", "best words"))).await;
+        quoted.sync(true, &[]).await;
+        assert_eq!(quoted.open().await, words("best words", 1, 0));
+        assert_eq!(quoted.open().await, words("best words", 0, 0));
+    }
+
+    #[tokio::test]
+    async fn a_homeserver_that_gives_no_edit_with_an_event_is_asked_for_it_once() {
+        let quoted = Quoted::new(false).await;
+        assert_eq!(quoted.open().await, words("the words", 1, 1));
+        assert_eq!(quoted.open().await, words("the words", 0, 0));
+    }
+
+    #[tokio::test]
+    async fn a_quote_whose_edit_cannot_be_read_is_read_again() {
+        let quoted = Quoted::new(true).await;
+        let mut sealed = edit("$sealed", "secret");
+        sealed["type"] = ENCRYPTED.into();
+        sealed["content"] = serde_json::json!({
+            "algorithm": "m.megolm.v1.aes-sha2", "ciphertext": "AwgA", "session_id": "none",
+            "m.relates_to": { "rel_type": "m.replace", "event_id": "$question" },
+        });
+        assert_eq!(quoted.open().await, words("the words", 1, 0));
+        quoted.message(Some(sealed.clone())).await;
+        quoted.sync(false, &[sealed]).await;
+        assert_eq!(quoted.open().await.1, 1);
+        // Its key may have come since.
+        quoted.message(Some(edit("$sealed", "secret"))).await;
+        assert_eq!(quoted.open().await, words("secret", 1, 0));
     }
 
     #[tokio::test]
@@ -1728,7 +1979,7 @@ pub(super) mod tests {
     }
 
     #[tokio::test]
-    async fn the_worker_ends_when_nothing_is_shown() {
+    async fn the_worker_ends_when_nothing_is_kept() {
         let (replies, interest, _) = running();
         let client = offline_client().await;
         let me = user_id!("@me:example.org");

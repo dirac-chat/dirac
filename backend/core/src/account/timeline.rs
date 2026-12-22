@@ -206,6 +206,9 @@ impl Subscriptions for matrix_sdk_ui::sync_service::SyncService {
 pub(crate) struct Timelines {
     /// The timelines built, least recently used first.
     built: tokio::sync::Mutex<VecDeque<Built>>,
+    /// The rooms about to get a timeline, one after another: subscribed to
+    /// with the first. See [`Timelines::expect_rooms`].
+    expected: Mutex<Vec<OwnedRoomId>>,
     /// Distinguishes item IDs from different builds of a timeline.
     next_instance: AtomicU64,
     /// The JSON of events this device sent, by transaction ID, for showing
@@ -432,8 +435,45 @@ impl Timelines {
             Arc::strong_count(timeline) > 1 || !used.lock().unwrap().may_go_under_pressure(now)
         });
         if built.len() != before {
-            update_room_subscriptions(&built, subscriptions).await;
+            self.update_room_subscriptions(&built, subscriptions).await;
         }
+    }
+
+    /// Subscribes to `rooms` at once, before each gets its timeline. Every
+    /// new subscription ends the sync request that waits for news and starts
+    /// another, so subscribing room by room costs a request for each.
+    pub(super) async fn expect_rooms(
+        &self,
+        rooms: Vec<OwnedRoomId>,
+        subscriptions: &dyn Subscriptions,
+    ) {
+        let built = self.built.lock().await;
+        *self.expected.lock().unwrap() = rooms;
+        self.update_room_subscriptions(&built, subscriptions).await;
+    }
+
+    /// The room gets no timeline after all: its subscription goes with the
+    /// next change of the set.
+    pub(super) fn expect_no_more(&self, room_id: &RoomId) {
+        self.expected.lock().unwrap().retain(|room| room != room_id);
+    }
+
+    /// Replaces the room subscriptions with the rooms that still have a built
+    /// timeline and those about to get one.
+    async fn update_room_subscriptions(
+        &self,
+        built: &VecDeque<Built>,
+        subscriptions: &dyn Subscriptions,
+    ) {
+        let expected = self.expected.lock().unwrap().clone();
+        let mut rooms: Vec<&RoomId> = built
+            .iter()
+            .map(|(key, ..)| &*key.room_id)
+            .chain(expected.iter().map(|room| &**room))
+            .collect();
+        rooms.sort();
+        rooms.dedup();
+        subscriptions.set(&rooms).await;
     }
 
     /// Keeps a timeline just built for `key`, unless another caller built
@@ -452,6 +492,7 @@ impl Timelines {
             return found;
         }
         let used = Arc::new(Mutex::new(LastUse::now()));
+        self.expect_no_more(&key.room_id);
         built.push_back((key, timeline.clone(), used.clone()));
         // Drop the least recently used timelines nothing holds any more.
         let mut excess = built.len().saturating_sub(KEPT);
@@ -468,7 +509,7 @@ impl Timelines {
         // SDK has only lazily loaded members, and Element Call ignores call
         // members it has no room membership for. The call replaces the whole
         // set, so it names every room that still has a timeline.
-        update_room_subscriptions(&built, subscriptions).await;
+        self.update_room_subscriptions(&built, subscriptions).await;
         (timeline, used)
     }
 
@@ -770,16 +811,6 @@ impl Timelines {
             .find(|(id, _)| id == txn_id)
             .map(|(_, c)| c.clone())
     }
-}
-
-/// Replaces the room subscriptions with the rooms that still have a built
-/// timeline.
-async fn update_room_subscriptions(built: &VecDeque<Built>, subscriptions: &dyn Subscriptions) {
-    let mut rooms: Vec<&matrix_sdk::ruma::RoomId> =
-        built.iter().map(|(key, ..)| &*key.room_id).collect();
-    rooms.sort();
-    rooms.dedup();
-    subscriptions.set(&rooms).await;
 }
 
 /// The timeline built for a room and focus, made the most recently used.
@@ -4255,20 +4286,16 @@ impl Active {
                 copies.extend(raw_value(copy.raw()));
             }
             copies.push(bundled);
-        } else if fresh && !super::mentions::redacted(&raw) {
+        } else if fresh
+            && !super::mentions::redacted(&raw)
+            && (raw.pointer("/unsigned/m.relations/m.replace").is_some()
+                || !super::replies::bundles_edits(room).await)
+        {
             // A homeserver that bundles no edit with the event (Tuwunel) is
-            // asked for its newest edits.
-            let options = matrix_sdk::room::RelationsOptions {
-                dir: matrix_sdk::ruma::api::Direction::Backward,
-                limit: Some(matrix_sdk::ruma::UInt::from(10u32)),
-                include_relations: matrix_sdk::room::IncludeRelations::RelationsOfType(
-                    RelationType::Replacement,
-                ),
-                ..Default::default()
-            };
-            if let Ok(page) = room.relations(id.to_owned(), options).await {
-                copies.extend(page.chunk.iter().filter_map(|edit| raw_value(edit.raw())));
-            }
+            // asked for its newest edits, as any is when the one it bundled
+            // cannot be read.
+            let edits = super::replies::newest_edits(room, id).await;
+            copies.extend(edits.unwrap_or_default());
         }
         // A copy fetched now may be the first to say it, or an edit of it,
         // was redacted.
@@ -4798,6 +4825,49 @@ mod tests {
             // The least recently used went.
             assert!(!kept.contains(&rooms.rooms[0].room_id().to_owned()));
             assert_eq!(subscriptions.last().len(), KEPT);
+        }
+
+        /// The rooms readied after startup are subscribed to in one go: the
+        /// timelines built for them after that change nothing, so the sync
+        /// request that waits for news is ended once, not for each of them.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn expected_rooms_are_subscribed_to_at_once() {
+            let rooms = rooms(4).await;
+            let ids: Vec<_> = (rooms.rooms.iter())
+                .map(|room| room.room_id().to_owned())
+                .collect();
+            let timelines = Timelines::default();
+            let subscriptions = Recorder::default();
+            // The room on screen, then three expected.
+            let open = build(&rooms.rooms[0]).await;
+            timelines
+                .keep_built(key(&rooms.rooms[0]), open, None, &subscriptions)
+                .await;
+            timelines
+                .expect_rooms(ids[1..].to_vec(), &subscriptions)
+                .await;
+            assert_eq!(subscriptions.last(), ids);
+            for room in &rooms.rooms[1..3] {
+                let timeline = build(room).await;
+                timelines
+                    .keep_built(key(room), timeline, None, &subscriptions)
+                    .await;
+                assert_eq!(subscriptions.last(), ids);
+            }
+
+            // The last one was left: it goes with the next change. The ones
+            // built stay for their timelines only.
+            timelines.expect_no_more(&ids[3]);
+            timelines.built.lock().await.pop_back();
+            let timeline = build(&rooms.rooms[1]).await;
+            let shown_with_hidden = Key {
+                show_hidden: true,
+                ..key(&rooms.rooms[1])
+            };
+            timelines
+                .keep_built(shown_with_hidden, timeline, Some(true), &subscriptions)
+                .await;
+            assert_eq!(subscriptions.last(), ids[..2]);
         }
 
         /// Under the system's memory pressure, only timelines no screen can

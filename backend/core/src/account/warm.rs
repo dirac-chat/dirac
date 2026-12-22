@@ -222,7 +222,21 @@ pub(super) async fn warm_task(active: Arc<Active>) {
     let mut failed: Vec<(OwnedRoomId, bool)> = Vec::new();
     let mut wait = RETRY_WAITS.0;
     let mut retry_at = None;
-    for (_, room_id) in rooms.into_iter().take(RECENT_ROOMS) {
+    let rooms: Vec<_> = (rooms.into_iter())
+        .take(RECENT_ROOMS)
+        .map(|(_, room_id)| room_id)
+        .collect();
+    {
+        // All subscribed to in one go: each new subscription ends the sync
+        // request under way.
+        let _turn = READYING.lock().await;
+        after_page_work().await;
+        active.after_foreground().await;
+        (active.timelines)
+            .expect_rooms(rooms.clone(), &*active.sync)
+            .await;
+    }
+    for room_id in rooms {
         // In turn with the other accounts, once the page is quiet.
         let _turn = READYING.lock().await;
         after_page_work().await;
@@ -254,6 +268,7 @@ pub(super) async fn warm_task(active: Arc<Active>) {
                                 .get_room(&room_id)
                                 .is_some_and(|room| room.state() == RoomState::Joined);
                             if !joined {
+                                active.timelines.expect_no_more(&room_id);
                                 continue;
                             }
                             active.after_foreground().await;
