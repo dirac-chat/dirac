@@ -31,7 +31,7 @@ if (!homeserver || accounts.length < 2) {
 /** Threads of the room: more than two answers of the homeserver carry. */
 const THREADS = 70;
 /** Messages of the room after them. */
-const LATER = 80;
+const LATER = 400;
 
 const browserName = process.env.BACKEND_TEST_BROWSER ?? 'msedge';
 const browser = await launchBackendBrowser(browserName);
@@ -71,10 +71,13 @@ const run = async () => {
   const [oldest, second] = roots;
   await reply(oldest, 'Late reply');
   // Enough after them that the room opens without the history they are in,
-  // where the app would learn of them as well.
-  for (let index = 1; index <= LATER; index += 1) {
+  // where the app would learn of them as well: it reads more than 160 messages
+  // back by itself.
+  for (let index = 1; index <= LATER; index += 20) {
     // eslint-disable-next-line no-await-in-loop
-    await reader.send(room, `Later ${index}`);
+    await Promise.all(
+      Array.from({ length: 20 }, (_, at) => reader.send(room, `Later ${index + at}`))
+    );
   }
 
   let refusing = false;
@@ -86,7 +89,11 @@ const run = async () => {
       // What the app asks for the sake of the counts under messages, over what
       // its first sync left out: it learns of threads there too, sooner or
       // later. Not the list's own request.
-      if (url.searchParams.get('limit') === '50') return 'not now';
+      // Refused for good: after a refusal for the moment it would ask less of
+      // the homeserver for a while, the list's pages included.
+      if (url.searchParams.get('limit') === '50') {
+        return { status: 403, errcode: 'M_FORBIDDEN', error: 'no' };
+      }
       asked += 1;
       if (!refusing) return undefined;
       refused += 1;
@@ -130,10 +137,14 @@ const run = async () => {
   await eventually(async () => (await listed())[0] === oldest, { timeout: 60_000, every: 200 });
   // The end of the list is out of view: nothing asks for more.
   await page.waitForTimeout(1_500);
+  // The empty list may have asked for more before the first threads came.
+  await eventually(async () => (await more.getAttribute('data-more-threads')) === 'idle', {
+    timeout: 30_000,
+    every: 50,
+  });
   const first = await listed();
   console.log(`listed at first: ${first.length}, asked ${asked} times`);
   assert.ok(first.length < THREADS, 'not the first threads only');
-  assert.equal(await more.getAttribute('data-more-threads'), 'idle');
 
   /**
    * Every frame from here on: how many of the rows listed now are gone or
