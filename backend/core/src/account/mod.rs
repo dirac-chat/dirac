@@ -452,6 +452,9 @@ pub(crate) struct Active {
     pub preparations: Arc<tokio::sync::RwLock<bool>>,
     /// Whether the app is in the background, see `Inner::set_background`.
     pub background_now: watch::Receiver<bool>,
+    /// How many windows of the app can be seen, see
+    /// `Active::in_view_stream`.
+    pub in_view: Mutex<usize>,
     /// The rooms opening now, see `Active::note_opening`.
     pub opening: Mutex<HashMap<OwnedRoomId, tokio::sync::watch::Receiver<bool>>>,
     /// The fetches of rooms' whole member lists, see `Active::fetch_members`.
@@ -2648,6 +2651,7 @@ impl Inner {
             }
             Subscribe::PresenceStream(p) => work(move || active.presence_stream(p, emitter)),
             Subscribe::OwnPresenceStream(_) => work(move || active.own_presence_stream(emitter)),
+            Subscribe::InViewStream(_) => work(move || active.in_view_stream(emitter)),
             Subscribe::Call(p) => work(move || active.call_stream(p, emitter)),
             Subscribe::IncomingCalls(_) => work(move || active.incoming_calls_stream(emitter)),
             Subscribe::RecentEmojiStream(_) => work(move || active.recent_emoji_stream(emitter)),

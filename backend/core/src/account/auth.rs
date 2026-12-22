@@ -3934,6 +3934,7 @@ impl Inner {
             keeping_ready: Default::default(),
             preparations: Arc::new(tokio::sync::RwLock::new(true)),
             background_now: self.background.subscribe(),
+            in_view: Default::default(),
             foreground: Default::default(),
             media_waiting: tokio::sync::watch::channel(Default::default()).0,
             #[cfg(not(target_family = "wasm"))]

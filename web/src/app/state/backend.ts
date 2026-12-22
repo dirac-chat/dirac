@@ -23,6 +23,7 @@ import { onSignInsChanged, watchSignIns } from './signIns';
 import { dropAccountQueries } from './accountQueries';
 import { noteBackendGone, noteWebReloadRequired } from './webUpdate';
 import { watchSyncDiagnostics } from '../utils/diagnostics';
+import { tellInView } from './inView';
 
 /**
  * `otherTab`: this browser cannot share the backend between tabs, and
@@ -375,6 +376,8 @@ const start = async (
     () => accounts.all(),
     (listener) => accounts.subscribe(listener)
   );
+  // How often a homeserver that is away is asked whether it is back.
+  if (globalThis.document) tellInView(replica, accounts, document);
   // Back online, or on another network: the connections made before are dead,
   // which can take the sync half a minute to find out.
   globalThis.window?.addEventListener('online', () =>

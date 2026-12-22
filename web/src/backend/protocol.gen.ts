@@ -3923,6 +3923,7 @@ export interface Asks {
 export interface Streams {
   'accounts': { params: Empty; shape: 'keyed'; item: AccountSummary; snapshot: Array<AccountSummary>; op: KeyedOp<AccountSummary> };
   'session': { params: Empty; shape: 'value'; item: Session; snapshot: Session; op: never };
+  'inView': { params: Empty; shape: 'value'; item: boolean; snapshot: boolean; op: never };
   'keyBackup': { params: Empty; shape: 'value'; item: KeyBackup; snapshot: KeyBackup; op: never };
   'rooms': { params: Empty; shape: 'keyed'; item: RoomSummary; snapshot: Array<RoomSummary>; op: KeyedOp<RoomSummary> };
   'spaces': { params: Empty; shape: 'keyed'; item: SpaceNode; snapshot: Array<SpaceNode>; op: KeyedOp<SpaceNode> };
@@ -4109,6 +4110,7 @@ export const COMMANDS = {
 export const STREAMS = {
   'accounts': { scope: 'app', shape: 'keyed', key: 'account' },
   'session': { scope: 'account', shape: 'value' },
+  'inView': { scope: 'account', shape: 'value' },
   'keyBackup': { scope: 'account', shape: 'value' },
   'rooms': { scope: 'account', shape: 'keyed', key: 'roomId' },
   'spaces': { scope: 'account', shape: 'keyed', key: 'roomId' },
