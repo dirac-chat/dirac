@@ -1,5 +1,6 @@
 import type { Replica, StreamStore } from '../../backend/replica';
 import { sweepPackMedia } from './pack-media-store';
+import { PackMediaReads } from './packMediaReads';
 
 const USER_PACK = 'im.ponies.user_emotes';
 const ROOM_PACK = 'im.ponies.room_emotes';
@@ -83,12 +84,13 @@ const userPackNow = async (replica: Replica, account: string): Promise<unknown> 
   }
 };
 
-const addAccountMedia = async (replica: Replica, account: string, into: Set<string>) => {
+const accountMedia = async (replica: Replica, account: string): Promise<Set<string>> => {
+  const into = new Set<string>();
   addPackContentMedia(await userPackNow(replica, account), into);
   // The homeserver's list, not the room list: that one may not have every
   // room yet, and a room missing from it would count as one without packs.
   const joined = await joinedRooms(replica, account);
-  if (joined.length === 0) return;
+  if (joined.length === 0) return into;
   // A few requests for all of them, which fail if any room's packs could
   // not be read.
   const states = await replica.client.request(
@@ -101,6 +103,7 @@ const addAccountMedia = async (replica: Replica, account: string, into: Set<stri
       if (isObject(event)) addPackContentMedia(event.content, into);
     })
   );
+  return into;
 };
 
 type Summary = { account: string; phase: string };
@@ -120,18 +123,42 @@ const signature = (summaries: readonly Summary[]): string =>
  * own pack and the packs of every joined room, whichever room or account the
  * board is open in, since the store of pack pictures is shared by them all.
  * Throws when an account's packs cannot all be read, or the accounts changed
- * meanwhile, so that nothing is swept on a partial picture.
+ * meanwhile, so that nothing is swept on a partial picture. An account is
+ * asked only where `reads` does not have it yet.
  */
-export const referencedPackMedia = async (replica: Replica): Promise<Set<string>> => {
+export const referencedPackMedia = async (
+  replica: Replica,
+  reads = new PackMediaReads()
+): Promise<Set<string>> => {
   const referenced = new Set<string>();
   // The accounts scanned are the ones compared afterwards.
   const summaries = await readAccounts(replica);
   const before = signature(summaries);
-  await summaries.reduce(async (previous, summary) => {
+  const waiting = summaries.find(({ phase }) => phase !== 'ready');
+  if (waiting) throw new Error(`the account ${waiting.account} is not ready`);
+  const add = (media: Iterable<string>) => [...media].forEach((url) => referenced.add(url));
+  let failure: unknown;
+  await summaries.reduce(async (previous, { account }) => {
     await previous;
-    if (summary.phase !== 'ready') throw new Error(`the account ${summary.account} is not ready`);
-    await addAccountMedia(replica, summary.account, referenced);
+    const known = reads.of(account);
+    if (known) {
+      add(known);
+      return;
+    }
+    if (!reads.mayAsk(account)) {
+      failure ??= new Error(`the packs of ${account} could not be read a while ago`);
+      return;
+    }
+    try {
+      const media = await accountMedia(replica, account);
+      reads.read(account, media);
+      add(media);
+    } catch (error) {
+      reads.failed(account);
+      failure = error;
+    }
   }, Promise.resolve());
+  if (failure) throw failure;
   if (signature(await readAccounts(replica)) !== before) {
     throw new Error('the accounts changed meanwhile');
   }
@@ -144,6 +171,10 @@ export const referencedPackMedia = async (replica: Replica): Promise<Set<string>
 const SWEEP_EVERY_MS = 7 * 24 * 60 * 60 * 1000;
 const SWEPT_KEY = 'dirac.packMediaSweptAt';
 let running = false;
+const packMediaReads = new PackMediaReads(() => localStorage);
+
+/** What was read for a sweep goes with the pictures of a removed account. */
+export const forgetPackMediaReads = (): void => packMediaReads.clear();
 
 // For this session, where nothing can be stored.
 let sweptAt: number | undefined;
@@ -158,6 +189,7 @@ const lastSwept = (): number | undefined => {
 };
 
 const noteSwept = (): void => {
+  packMediaReads.clear();
   sweptAt = Date.now();
   try {
     localStorage.setItem(SWEPT_KEY, String(sweptAt));
@@ -176,7 +208,9 @@ const due = (): boolean => {
  * Clears pictures of packs no account refers to any more from the store, in
  * an idle moment, at most once a week on this device. It does not depend on
  * what scheduled it: a board closed at once, as when an emoji is picked
- * quickly, still has it run. Should it fail, the next call schedules it again.
+ * quickly, still has it run. Should it fail, the next call goes on with it:
+ * what was read of the other accounts is not asked for again, and what failed
+ * only after a while.
  * Pictures shown in the last week stay, whatever refers to them: a draft, a
  * message not sent yet, a pack being edited.
  */
@@ -184,7 +218,7 @@ export const schedulePackMediaSweep = (replica: Replica): void => {
   if (running || !due()) return;
   running = true;
   const run = () => {
-    referencedPackMedia(replica)
+    referencedPackMedia(replica, packMediaReads)
       .then((referenced) => sweepPackMedia(referenced))
       .then(noteSwept)
       .catch((error) => {

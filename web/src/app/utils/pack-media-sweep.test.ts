@@ -8,6 +8,7 @@ import {
   referencedPackMedia,
   schedulePackMediaSweep,
 } from './pack-media-sweep';
+import { PackMediaReads, READ_COUNTS_MS } from './packMediaReads';
 
 const pack = (...urls: string[]) => ({
   pack: { display_name: 'Pack' },
@@ -259,4 +260,65 @@ test('the packs of all rooms are asked for once a week, however often a board op
   t.mock.timers.setTime(1_600_000_000_000);
   await open();
   assert.equal(asked, 3);
+});
+
+test('an account that cannot be read has none of the others asked again', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1_700_000_000_000 });
+  const HOUR = 60 * 60 * 1000;
+  const stored = new Map<string, string>();
+  const storage = () =>
+    ({
+      getItem: (key: string) => stored.get(key) ?? null,
+      setItem: (key: string, value: string) => stored.set(key, value),
+      removeItem: (key: string) => stored.delete(key),
+    } as unknown as Storage);
+  const asked = { a: 0, b: 0 };
+  const accounts: Record<string, Account> = {
+    '@a:example.org': {
+      phase: 'ready',
+      get userPack() {
+        asked.a += 1;
+        return pack('mxc://example.org/a');
+      },
+      rooms: [{ roomId: '!one:example.org', packs: [pack('mxc://example.org/one')] }],
+    },
+    '@b:example.org': { phase: 'ready', userPack: 'unreachable', rooms: [] },
+  };
+  const replica = backend(accounts);
+  const send = replica.client.request.bind(replica.client);
+  replica.client.request = ((method: never, params: never, account: string) => {
+    if (account === '@b:example.org') asked.b += 1;
+    return send(method, params, account);
+  }) as typeof replica.client.request;
+  // Each time as after a restart.
+  const open = () => referencedPackMedia(replica, new PackMediaReads(storage));
+
+  await assert.rejects(open());
+  const first = { ...asked };
+  assert.ok(first.a > 0 && first.b === 1);
+  for (let times = 0; times < 5; times += 1) {
+    // eslint-disable-next-line no-await-in-loop
+    await assert.rejects(open());
+  }
+  assert.deepEqual(asked, first, 'asked again at once');
+  // The failed one alone is asked again, less and less often.
+  for (let hour = 0; hour < 24; hour += 1) {
+    t.mock.timers.tick(HOUR);
+    // eslint-disable-next-line no-await-in-loop
+    await assert.rejects(open());
+  }
+  assert.deepEqual(asked, { a: first.a, b: 1 + 4 });
+  // Once it answers, the sweep has all of them.
+  accounts['@b:example.org'].userPack = pack('mxc://example.org/b');
+  t.mock.timers.tick(24 * HOUR);
+  assert.deepEqual([...(await open())].sort(), [
+    'mxc://example.org/a',
+    'mxc://example.org/b',
+    'mxc://example.org/one',
+  ]);
+  assert.equal(asked.a, first.a);
+  // What was read long ago is read anew.
+  t.mock.timers.tick(READ_COUNTS_MS);
+  await open();
+  assert.equal(asked.a, 2 * first.a);
 });

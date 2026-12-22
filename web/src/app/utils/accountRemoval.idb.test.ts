@@ -107,6 +107,7 @@ test('signing out one of two accounts deletes the avatars and pack images saved 
   );
   await putPackMedia('mxc://example.org/pack', new Blob(['p']));
   storage.setItem('dirac_message_cache', '{"$e":{"body":"secret"}}');
+  storage.setItem('dirac.packMediaReads', '{"@a:example.org":{"at":1,"media":["mxc://a"]}}');
 
   const removed: string[] = [];
   const accounts = [
@@ -124,6 +125,7 @@ test('signing out one of two accounts deletes the avatars and pack images saved 
     undefined
   );
   assert.equal(await getPackMedia('mxc://example.org/pack'), undefined);
+  assert.equal(storage.getItem('dirac.packMediaReads'), null);
   // The texts of deleted messages it kept are its own: none is left.
   assert.ok(!(storage.getItem('dirac_message_cache') ?? '').includes('secret'));
 });
