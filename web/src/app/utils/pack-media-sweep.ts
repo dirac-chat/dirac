@@ -73,9 +73,7 @@ const userPackNow = async (replica: Replica, account: string): Promise<unknown> 
       'raw.request',
       {
         method: 'GET',
-        path: `/_matrix/client/v3/user/${encodeURIComponent(
-          account
-        )}/account_data/${USER_PACK}`,
+        path: `/_matrix/client/v3/user/${encodeURIComponent(account)}/account_data/${USER_PACK}`,
       },
       account
     );
@@ -140,28 +138,55 @@ export const referencedPackMedia = async (replica: Replica): Promise<Set<string>
   return referenced;
 };
 
-// How long after a sweep the next may run, in the same session.
-const SWEEP_EVERY_MS = 60 * 60 * 1000;
+// How long after a sweep the next one runs. A sweep asks the homeserver for the
+// packs of every room of every account, and a picture nothing refers to stays
+// for a week anyway: sweeping more often would find little.
+const SWEEP_EVERY_MS = 7 * 24 * 60 * 60 * 1000;
+const SWEPT_KEY = 'dirac.packMediaSweptAt';
 let running = false;
-let lastSwept: number | undefined;
+
+// For this session, where nothing can be stored.
+let sweptAt: number | undefined;
+
+const lastSwept = (): number | undefined => {
+  try {
+    const stored = localStorage.getItem(SWEPT_KEY);
+    return stored === null ? sweptAt : Number(stored);
+  } catch {
+    return sweptAt;
+  }
+};
+
+const noteSwept = (): void => {
+  sweptAt = Date.now();
+  try {
+    localStorage.setItem(SWEPT_KEY, String(sweptAt));
+  } catch {
+    /* This session remembers it. */
+  }
+};
+
+const due = (): boolean => {
+  const since = Date.now() - (lastSwept() ?? NaN);
+  // Not a time to come either: it is from a clock that was wrong.
+  return !(since >= 0 && since < SWEEP_EVERY_MS);
+};
 
 /**
  * Clears pictures of packs no account refers to any more from the store, in
- * an idle moment, at most once an hour. It does not depend on what scheduled
- * it: a board closed at once, as when an emoji is picked quickly, still has
- * it run. Should it fail, the next call schedules it again. Pictures shown in
- * the last week stay, whatever refers to them: a draft, a message not sent
- * yet, a pack being edited.
+ * an idle moment, at most once a week on this device. It does not depend on
+ * what scheduled it: a board closed at once, as when an emoji is picked
+ * quickly, still has it run. Should it fail, the next call schedules it again.
+ * Pictures shown in the last week stay, whatever refers to them: a draft, a
+ * message not sent yet, a pack being edited.
  */
 export const schedulePackMediaSweep = (replica: Replica): void => {
-  if (running || (lastSwept !== undefined && Date.now() - lastSwept < SWEEP_EVERY_MS)) return;
+  if (running || !due()) return;
   running = true;
   const run = () => {
     referencedPackMedia(replica)
       .then((referenced) => sweepPackMedia(referenced))
-      .then(() => {
-        lastSwept = Date.now();
-      })
+      .then(noteSwept)
       .catch((error) => {
         console.warn('[pack-media-sweep] Skipped:', error);
       })
