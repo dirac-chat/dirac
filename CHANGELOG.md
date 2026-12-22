@@ -4,6 +4,12 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+- Dirac is back sooner when your homeserver, your network or you are. A first sync that failed is tried again after at most two minutes (before, up to ten), after 15 seconds at most when your device changed networks, and at once when you come back to Dirac or your network returns, except where your homeserver asked for a longer wait.
+- A server in front of your homeserver that asks for a very long pause, an hour for example, no longer stops Dirac for more than about a minute at a time. A media server that is down pauses only pictures and files, and a limit on one of your accounts no longer holds back another on the same homeserver.
+- Signing in or out waits a few seconds at most while your homeserver refuses requests.
+- When something in front of your homeserver blocks a message for good, Dirac says that it failed. Before, it tried for days and held back every later message in that room.
+- Dirac no longer asks a slow homeserver again for a room's history or members while it may still be working on them, only because the connection was quiet for a while.
+
 ## [v2.0.0-alpha.15] - 2026-12-21
 
 - Dirac no longer says "Connection Lost!" when your homeserver is only slow, or refuses requests for a while. The banner is for a connection that is really gone. When the homeserver has answered nothing normally for a whole minute, a line says so and that Dirac keeps trying, and it goes away with the first answer. Nothing in the app is held back meanwhile.

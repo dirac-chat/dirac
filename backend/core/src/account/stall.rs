@@ -561,11 +561,14 @@ pub(crate) async fn watch(active: Arc<super::Active>, host: Arc<dyn Host>, slot:
         had_network = now_address.is_some();
         let moved = changed_network(&mut address, now_address);
         (looked, looked_ms) = (Instant::now(), now_ms());
-        if slept || moved {
-            tracing::info!(slept, moved, "leaving the connections to the homeserver");
-            client.renew_sync();
-        }
         if slept || moved || back {
+            tracing::info!(
+                slept,
+                moved,
+                back,
+                "leaving the connections to the homeserver"
+            );
+            client.renew_sync();
             CAME_BACK.notify_one();
         }
     }
