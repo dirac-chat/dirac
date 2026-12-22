@@ -368,6 +368,19 @@ impl Watch {
         })
     }
 
+    /// Waits for the member list a call starts with, where someone stored may
+    /// have left. Whom the list only lacks is read alone
+    /// ([`Active::learn_callers`]), and after an absence each key waits for
+    /// the sync first ([`in_call_now`]).
+    async fn start(&self) {
+        if !self.room.members_usable_since(0) {
+            // A large room on a slow homeserver: the call starts without
+            // waiting longer, and the list comes in meanwhile.
+            let fetch = self.fetch(MembersFor::Key(0));
+            let _ = matrix_sdk::timeout::timeout(fetch, MEMBERS_PATIENCE).await;
+        }
+    }
+
     /// The next news of the room. May be given up while it waits.
     async fn next(&mut self) -> News {
         use matrix_sdk_base::RoomMembersUpdate;
@@ -674,9 +687,8 @@ impl Active {
         ending.owner = Some(owner);
 
         // Element Call takes the room's members and call memberships from
-        // what is stored. A subscribed room keeps them current, and it gets
-        // the room's full member list once, since Element Call leaves out
-        // the call members it has no membership for. Held for the call.
+        // what is stored. A subscribed room keeps them current. Held for the
+        // call.
         let _timeline = self
             .timeline(
                 &params.room_id,
@@ -687,12 +699,7 @@ impl Active {
         // Who is joined decides who is in the call: once the member list is
         // in, the widget's view of the call is decided again.
         let mut watch = Watch::new(self, &room);
-        if !room.are_members_synced() {
-            let fetch = watch.fetch(MembersFor::Key(room.members_moment()));
-            // A large room on a slow homeserver: the call starts without
-            // waiting longer, and the list comes in meanwhile.
-            let _ = matrix_sdk::timeout::timeout(fetch, MEMBERS_PATIENCE).await;
-        }
+        watch.start().await;
         ready.notify_one();
         emitter.snap(&CallUpdate::Started {
             call_id: id.clone(),
@@ -1911,6 +1918,30 @@ mod tests {
         // Another right after waits.
         sync(&active, &[], &[], true).await;
         assert!(!listed(3).await);
+        assert_eq!(lists(&log), 2);
+
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A call starts with the members stored, unless no list was fetched yet,
+    /// or someone may have left since.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_call_starts_without_the_list_after_ordinary_joins() {
+        use crate::account::members_told::tests::{ann, me, sync, sync_now};
+        let (account, active, dir, log, room) = in_hall(|| (200, json!({ "chunk": [me()] }))).await;
+        let start = async || Watch::new(&active, &room).start().await;
+        // The sync did not tell of the room yet.
+        start().await;
+        assert_eq!(lists(&log), 1);
+        sync_now(&active, &[], &[]).await;
+        sync_now(&active, &[ann("$ann", "Ann", "join", 1)], &[]).await;
+        room.mark_members_missing();
+        active.client.was_away();
+        start().await;
+        assert_eq!(lists(&log), 1);
+        sync(&active, &[], &[], true).await;
+        start().await;
         assert_eq!(lists(&log), 2);
 
         account.shutdown().await;
