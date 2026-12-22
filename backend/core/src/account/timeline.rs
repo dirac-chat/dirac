@@ -4211,20 +4211,16 @@ impl Active {
                 copies.extend(raw_value(copy.raw()));
             }
             copies.push(bundled);
-        } else if fresh && !super::mentions::redacted(&raw) {
+        } else if fresh
+            && !super::mentions::redacted(&raw)
+            && (raw.pointer("/unsigned/m.relations/m.replace").is_some()
+                || !super::replies::bundles_edits(room).await)
+        {
             // A homeserver that bundles no edit with the event (Tuwunel) is
-            // asked for its newest edits.
-            let options = matrix_sdk::room::RelationsOptions {
-                dir: matrix_sdk::ruma::api::Direction::Backward,
-                limit: Some(matrix_sdk::ruma::UInt::from(10u32)),
-                include_relations: matrix_sdk::room::IncludeRelations::RelationsOfType(
-                    RelationType::Replacement,
-                ),
-                ..Default::default()
-            };
-            if let Ok(page) = room.relations(id.to_owned(), options).await {
-                copies.extend(page.chunk.iter().filter_map(|edit| raw_value(edit.raw())));
-            }
+            // asked for its newest edits, as any is when the one it bundled
+            // cannot be read.
+            let edits = super::replies::newest_edits(room, id).await;
+            copies.extend(edits.unwrap_or_default());
         }
         // A copy fetched now may be the first to say it, or an edit of it,
         // was redacted.
