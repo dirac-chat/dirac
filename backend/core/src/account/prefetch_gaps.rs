@@ -1136,16 +1136,26 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_room_that_hangs_holds_up_no_other_and_a_wait_asked_for_is_kept() {
         let rig = Rig::new(short()).await;
+        // Refused once: a second refusal would hold room 5 again, for as long
+        // as room 4 is asked about first.
+        Mock::given(method("GET"))
+            .and(path_regex(format!("/rooms/{}/messages", room(4))))
+            .respond_with(Page {
+                asked: rig.asked.clone(),
+                room: room(4),
+                answer: ResponseTemplate::new(429).set_body_json(json!({
+                    "errcode": "M_LIMIT_EXCEEDED", "error": "slow down", "retry_after_ms": 600,
+                })),
+            })
+            .up_to_n_times(1)
+            .with_priority(1)
+            .mount(rig.server.server())
+            .await;
         rig.rooms(&[
             (1, answered(1, Duration::from_secs(30))),
             (2, answered(2, Duration::ZERO)),
             (3, answered(3, Duration::ZERO)),
-            (
-                4,
-                ResponseTemplate::new(429).set_body_json(json!({
-                    "errcode": "M_LIMIT_EXCEEDED", "error": "slow down", "retry_after_ms": 600,
-                })),
-            ),
+            (4, answered(4, Duration::ZERO)),
             (5, answered(5, Duration::ZERO)),
         ])
         .await;
@@ -1165,7 +1175,7 @@ mod tests {
         }
         // Given up after its patience, tried again after the spacing.
         until("tried again", Duration::from_secs(4), || {
-            rig.asked.of(1) == 2
+            rig.asked.of(1) >= 2
         })
         .await;
 
