@@ -6,8 +6,9 @@
 //! moment the user makes it (`Book::read_here`): the messages counted up to
 //! there are read, and nothing estimated of what is before them stays. The
 //! homeserver's count stands for the room again once it moved after the
-//! homeserver had taken the read. A read the homeserver refuses, or that is
-//! given up, is taken back with everything it cleared.
+//! homeserver had taken the read. A read that is given up is taken back with
+//! everything it cleared, and so is a Mark as Read the homeserver refuses;
+//! what the user has seen stays read here also when it is refused.
 
 use std::{
     collections::{HashMap, HashSet, VecDeque},

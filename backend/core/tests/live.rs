@@ -6748,6 +6748,12 @@ async fn a_new_device_is_verified_by_another() {
         .wait(second_devices, "the second to list three devices", three)
         .await;
     second.unsubscribe(second_devices);
+    refuse_a_code_an_unverified_device_cannot_confirm(
+        (&mut first, first_flow, devices),
+        (&mut third, third_flow),
+        &ivan,
+    )
+    .await;
     verify_by_qr_code(
         (&mut third, third_flow),
         (&mut first, first_flow),
@@ -7241,15 +7247,13 @@ fn scan(code: &serde_json::Value) -> Vec<u8> {
     data
 }
 
-/// The scanner asks, and scans the shower's code with its two keys swapped,
-/// as a device standing between the two would show it. Both offer to scan,
-/// so the scanner shows a code too, which must not bring the verification
-/// back once it stopped.
-async fn refuse_a_forged_qr_code(
+/// A verification between two devices of the account up to the code one shows
+/// and the other, which asks, can scan: its flow and the code.
+async fn code_to_scan(
     (shower, shower_flow): (&mut Ui, u32),
     (scanner, scanner_flow): (&mut Ui, u32),
     ivan: &str,
-) {
+) -> (String, serde_json::Value) {
     scanner
         .request::<p::VerificationRequest>(
             Some(ivan),
@@ -7292,6 +7296,84 @@ async fn refuse_a_forged_qr_code(
             (r.value["flowId"] == flow_id.as_str() && r.value["canScan"] == true).then_some(())
         })
         .await;
+    (flow_id, code)
+}
+
+/// The scanner is not verified yet, and scans the code of a device that does
+/// not hold the account's private master key, which asks the scanner to
+/// confirm that key: it is told why it cannot, and what to do, and the
+/// verification goes on. The shower holds the key, so its code is made into
+/// one of the other kind.
+async fn refuse_a_code_an_unverified_device_cannot_confirm(
+    (shower, shower_flow, devices): (&mut Ui, u32, u32),
+    (scanner, scanner_flow): (&mut Ui, u32),
+    ivan: &str,
+) {
+    use matrix_sdk::ruma::serde::{Base64, base64::Standard};
+
+    let (flow_id, code) = code_to_scan(
+        (&mut *shower, shower_flow),
+        (&mut *scanner, scanner_flow),
+        ivan,
+    )
+    .await;
+    let own_key = shower.replica(devices).value["devices"]
+        .as_array()
+        .and_then(|devices| devices.iter().find(|device| device["current"] == true))
+        .and_then(|device| device["ed25519Key"].as_str())
+        .expect("the shower's own key")
+        .to_owned();
+    let own_key = Base64::<Standard>::parse(own_key).unwrap();
+
+    // The mode follows "MATRIX" and the version. In this one, the shower's
+    // own key comes first, then the master key, which came first before.
+    let mut data = scan(&code);
+    assert_eq!(data[7], 0x01, "the code of a device with the master key");
+    data[7] = 0x02;
+    let keys = 10 + u16::from_be_bytes([data[8], data[9]]) as usize;
+    let master = data[keys..keys + 32].to_vec();
+    data[keys..keys + 32].copy_from_slice(own_key.as_bytes());
+    data[keys + 32..keys + 64].copy_from_slice(&master);
+    let refused = scanner
+        .try_request::<p::VerificationScan>(
+            Some(ivan),
+            ScanVerificationParams {
+                flow_id: flow_id.clone(),
+                data,
+            },
+        )
+        .await
+        .expect_err("an unverified device cannot confirm the code");
+    assert_eq!(refused.code, ErrorCode::Conflict, "{refused:?}");
+    assert!(refused.message.contains("not verified yet"), "{refused:?}");
+    assert_eq!(scanner.replica(scanner_flow).value["phase"], "ready");
+
+    scanner
+        .request::<p::VerificationCancel>(
+            Some(ivan),
+            CancelVerificationParams {
+                flow_id: flow_id.clone(),
+                mismatch: false,
+            },
+        )
+        .await;
+    shower
+        .wait(shower_flow, "the verification to be canceled", |r| {
+            (r.value["flowId"] == flow_id.as_str() && r.value["phase"] == "cancelled").then_some(())
+        })
+        .await;
+}
+
+/// The scanner asks, and scans the shower's code with its two keys swapped,
+/// as a device standing between the two would show it. Both offer to scan,
+/// so the scanner shows a code too, which must not bring the verification
+/// back once it stopped.
+async fn refuse_a_forged_qr_code(
+    (shower, shower_flow): (&mut Ui, u32),
+    (scanner, scanner_flow): (&mut Ui, u32),
+    ivan: &str,
+) {
+    let (flow_id, code) = code_to_scan((shower, shower_flow), (scanner, scanner_flow), ivan).await;
 
     // "MATRIX", the version, the mode, the flow's length and the flow come
     // before the two keys. Swapped, they are still keys, but not the ones
@@ -22068,11 +22150,13 @@ async fn unread_counts_follow_the_rules() {
     let back = std::time::Instant::now();
     let rooms = ui.subscribe::<p::Rooms>(Some(&me), Empty {}).await;
     if !counts_unread(&homeserver).await {
-        // Nothing but the messages held counts there: the chats are unread at
-        // once, and their counts climb as the user pages them back.
+        // The homeserver's list of the newest hundred notifications says what
+        // no message held does: these two chats' part of them, a third of
+        // what the fillers and the other rooms leave. The counts climb on as
+        // the user pages the chats back.
         for room_id in [&plain, &secret] {
-            ui.wait(rooms, "the chat unread", |r| {
-                (unread_of(r, room_id)?.0 > 0).then_some(())
+            ui.wait(rooms, "the messages the homeserver lists to count", |r| {
+                (unread_of(r, room_id)?.0 >= 25).then_some(())
             })
             .await;
             ui.subscribe::<p::Timeline>(Some(&me), live_timeline(room_id))
@@ -26296,10 +26380,21 @@ fn room_indexed(state: &Value, room_id: &str) -> Option<(u64, bool)> {
     Some((room["messages"].as_u64()?, room["history"] == "complete"))
 }
 
+/// How many events a request asks for, by its query or its request line, if
+/// it is the search index asking for a page of a room's history (`pace.rs`):
+/// nothing else asks for pages of these sizes.
+fn index_page(query: &str) -> Option<u32> {
+    let (_, limit) = query.split_once("limit=")?;
+    let end = limit.find(|c: char| !c.is_ascii_digit());
+    let limit = limit[..end.unwrap_or(limit.len())].parse().ok()?;
+    [100, 250].contains(&limit).then_some(limit)
+}
+
 /// The app stops, at moments the test does not choose, while the search
 /// index fetches the history of a large encrypted room from a homeserver
-/// that takes a while over each page, and starts again: a page of history
-/// is almost always on its way then. Each start keeps
+/// that takes a while over each page, longer over every second one, so that
+/// pages of both sizes come, and starts again: a page of history is often
+/// on its way then. Each start keeps
 /// everything the index held of the room, and fetching goes on from where
 /// it was, to the room's first message, each counted once. Says how many
 /// stops lost the room's index, for the record.
@@ -26382,12 +26477,16 @@ async fn stopping_while_history_is_fetched_keeps_the_room_index() {
         futures_util::future::join_all((first..(first + 25).min(TOTAL + 1)).map(&send)).await;
     }
 
-    let proxy = Proxy::start(&homeserver, |request| {
+    // A page that takes more than a second is followed by a short one.
+    let pages = std::sync::atomic::AtomicUsize::new(0);
+    let proxy = Proxy::start(&homeserver, move |request| {
         if request.method == "GET"
             && request.path.ends_with("/messages")
-            && request.query.contains("limit=100")
+            && index_page(request.query).is_some()
         {
-            Verdict::Hold(std::time::Duration::from_millis(300))
+            let page = pages.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let held = if page % 2 == 0 { 300 } else { 1100 };
+            Verdict::Hold(std::time::Duration::from_millis(held))
         } else {
             Verdict::Forward
         }
@@ -26473,12 +26572,15 @@ async fn stopping_while_history_is_fetched_keeps_the_room_index() {
     );
     // How much of the time a page is on its way, at least: what a hard stop
     // (the process killed) meets, for the record.
-    let asked: Vec<std::time::Instant> = proxy
+    let (asked, sizes): (Vec<std::time::Instant>, Vec<u32>) = proxy
         .lines("/messages")
         .into_iter()
-        .filter(|(_, line)| line.contains("limit=100"))
-        .map(|(at, _)| at)
-        .collect();
+        .filter_map(|(at, line)| Some((at, index_page(&line)?)))
+        .unzip();
+    assert!(
+        sizes.contains(&100) && sizes.contains(&250),
+        "pages of one size only: {sizes:?}"
+    );
     let mut gaps: Vec<u128> = asked
         .windows(2)
         .map(|pair| (pair[1] - pair[0]).as_millis())
@@ -26529,7 +26631,8 @@ async fn a_history_token_the_homeserver_refuses_is_read_again_from_the_newest_ev
     // through as the homeserver answers it.
     let dead = Arc::new(std::sync::Mutex::new(None::<String>));
     let phase = Arc::new(AtomicU8::new(0));
-    let (hung, refused, made) = (
+    let (hung, refused, refused_large, made) = (
+        Arc::new(AtomicUsize::new(0)),
         Arc::new(AtomicUsize::new(0)),
         Arc::new(AtomicUsize::new(0)),
         Arc::new(AtomicUsize::new(0)),
@@ -26537,12 +26640,12 @@ async fn a_history_token_the_homeserver_refuses_is_read_again_from_the_newest_ev
     let proxy = Proxy::start(&homeserver, {
         let (dead, phase) = (dead.clone(), phase.clone());
         let (hung, refused, made) = (hung.clone(), refused.clone(), made.clone());
-        // Only this test's backend talks to this proxy, and only the index
-        // asks for pages of a hundred.
+        let refused_large = refused_large.clone();
+        // Only this test's backend talks to this proxy.
         move |request| {
             if request.method != "GET"
                 || !request.path.ends_with("/messages")
-                || !request.query.contains("limit=100")
+                || index_page(request.query).is_none()
             {
                 return Verdict::Forward;
             }
@@ -26552,6 +26655,9 @@ async fn a_history_token_the_homeserver_refuses_is_read_again_from_the_newest_ev
             if phase.load(Ordering::SeqCst) == 1 {
                 if from.is_some() && from == *dead.lock().unwrap() {
                     refused.fetch_add(1, Ordering::SeqCst);
+                    if index_page(request.query) == Some(250) {
+                        refused_large.fetch_add(1, Ordering::SeqCst);
+                    }
                     return Verdict::Answer(
                         400,
                         json!({ "errcode": "M_INVALID_PARAM", "error": "Invalid token" }),
@@ -26685,6 +26791,11 @@ async fn a_history_token_the_homeserver_refuses_is_read_again_from_the_newest_ev
         refusals >= 5,
         "the refused page was given up after {refusals} tries"
     );
+    // Asked for again, a lost page is a large one.
+    assert!(
+        refused_large.load(Ordering::SeqCst) > 0,
+        "no large page was refused"
+    );
     eprintln!("the refused page was asked for {refusals} times in all");
     backend.shutdown().await;
 }
@@ -26752,7 +26863,7 @@ async fn a_refused_position_in_a_large_room_is_read_again_keeping_the_index() {
         move |request| {
             if request.method != "GET"
                 || !request.path.ends_with("/messages")
-                || !request.query.contains("limit=100")
+                || index_page(request.query).is_none()
             {
                 return Verdict::Forward;
             }
@@ -27966,7 +28077,8 @@ async fn is_tuwunel(homeserver: &str) -> bool {
 }
 
 /// Whether the homeserver's sliding sync counts what is unread. Synapse's
-/// says 0 for every room: there only the messages the device holds count.
+/// says 0 for every room: there the messages the device holds count, and
+/// those among the newest hundred notifications the homeserver lists.
 async fn counts_unread(homeserver: &str) -> bool {
     is_tuwunel(homeserver).await
         || matrix_sdk::reqwest::get(format!("{homeserver}/_continuwuity/server_version"))

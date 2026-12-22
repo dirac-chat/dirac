@@ -84,6 +84,11 @@ const EDITS_FETCHED: u32 = 5;
 /// stream reads for threads when it starts.
 const STORED_CHUNKS: usize = 32;
 
+/// How soon the event cache is asked again whether an event was removed after
+/// it failed to say; twice as long each time, at most [`LOOK_AGAIN_MOST`].
+const LOOK_AGAIN: Duration = Duration::from_secs(1);
+const LOOK_AGAIN_MOST: Duration = Duration::from_secs(60);
+
 /// How many rooms' threads are kept for the next stream of the room.
 const KEPT_ROOMS: usize = 16;
 
@@ -109,15 +114,7 @@ struct Kept {
 impl Kept {
     /// The events these threads show, or may show.
     fn events(&self) -> HashSet<OwnedEventId> {
-        let of = |(root, known): (&OwnedEventId, &Known)| {
-            let copies = [&known.root, &known.latest, &known.seen];
-            let copies = copies.into_iter().flatten();
-            let mut ids: Vec<_> = copies.filter_map(|e| e.event_id()).collect();
-            ids.push(root);
-            let mut ids: Vec<_> = ids.into_iter().map(ToOwned::to_owned).collect();
-            ids.extend(known.edits_fetched.iter().filter_map(event_id_of));
-            ids
-        };
+        let of = |(root, known): (&OwnedEventId, &Known)| known.events(root);
         self.threads.iter().flat_map(of).collect()
     }
 }
@@ -239,7 +236,9 @@ struct Known {
     emptied: bool,
     /// The homeserver is being asked for the thread's replies.
     asking: bool,
-    /// Asking for the thread's replies failed; they are asked for again.
+    /// Asking for the thread's replies failed, and they are asked for again;
+    /// or the homeserver never came to an end of them, and they are asked for
+    /// again when a reply comes.
     failed: bool,
     /// The edits of the root and of the latest reply the list read, so that
     /// removing one has the thread looked at again.
@@ -251,6 +250,85 @@ struct Known {
     /// What the stream shows for the thread; `None` while it has no reply
     /// to show.
     shown: Option<RoomThread>,
+}
+
+impl Known {
+    /// The events this thread, which starts at `root`, shows or may show.
+    fn events(&self, root: &EventId) -> Vec<OwnedEventId> {
+        let mut ids = vec![root.to_owned()];
+        let copies = [&self.root, &self.latest, &self.seen];
+        for copy in copies.into_iter().flatten() {
+            ids.extend(copy.event_id().map(ToOwned::to_owned));
+            let edit = raw_value(copy.raw())
+                .and_then(|json| event_id_of(json.pointer("/unsigned/m.relations/m.replace")?));
+            ids.extend(edit);
+        }
+        ids.extend(self.edits_fetched.iter().filter_map(event_id_of));
+        ids
+    }
+
+    /// Whether the row shows text of an event that is among the `removed`.
+    fn shows_any_of(&self, root: &OwnedEventId, removed: &HashSet<OwnedEventId>) -> bool {
+        let Some(shown) = &self.shown else {
+            return false;
+        };
+        let reads = |event: &EventSummary| {
+            !matches!(
+                event.body,
+                dirac_protocol::timeline::EventBody::Redacted { .. }
+            )
+        };
+        let latest = shown.latest.event_id.as_deref();
+        shown.root.as_ref().is_some_and(reads) && removed.contains(root)
+            || reads(&shown.latest) && removed.iter().any(|id| Some(id.as_str()) == latest)
+            || self.edits.iter().any(|edit| removed.contains(edit))
+    }
+}
+
+/// The events of kept threads of which the event cache could not say whether
+/// they were removed (its store failed). Nothing is made of that: the row of
+/// such a thread stays as it was last shown, and the cache is asked again.
+#[derive(Default)]
+struct Unsure {
+    events: HashSet<OwnedEventId>,
+    /// How often the cache was asked again.
+    times: u32,
+    /// When it is asked next.
+    next: Option<Instant>,
+}
+
+impl Unsure {
+    /// The cache was asked about each of `events`, and failed to say.
+    fn wait(&mut self, events: HashSet<OwnedEventId>) {
+        self.next = (!events.is_empty()).then(|| {
+            let wait = LOOK_AGAIN.saturating_mul(1 << self.times.min(16));
+            Instant::now() + wait.min(LOOK_AGAIN_MOST)
+        });
+        self.times += 1;
+        self.events = events;
+    }
+
+    /// Waits until the cache is to be asked again; forever if it is not.
+    async fn due(&self) {
+        match self.next {
+            Some(at) => sleep(at.saturating_duration_since(Instant::now())).await,
+            None => std::future::pending().await,
+        }
+    }
+
+    /// The events to leave out where a row is worked out anew: those
+    /// `removed`, and the unsure, so that no removed text comes back.
+    fn left_out(&self, removed: &HashSet<OwnedEventId>) -> HashSet<OwnedEventId> {
+        removed.union(&self.events).cloned().collect()
+    }
+
+    /// Whether the row of a thread stays as it is: something in it is unsure,
+    /// and nothing it shows is known to be `removed`.
+    fn holds(&self, root: &OwnedEventId, known: &Known, removed: &HashSet<OwnedEventId>) -> bool {
+        !self.events.is_empty()
+            && known.events(root).iter().any(|id| self.events.contains(id))
+            && !known.shows_any_of(root, removed)
+    }
 }
 
 /// The `m.relates_to` of an event's content, as far as threads care.
@@ -531,7 +609,9 @@ enum Fetched {
     /// The threads, and the token of the next page.
     List(Vec<TimelineEvent>, Option<String>),
     Root(OwnedEventId, TimelineEvent),
-    Replies(OwnedEventId, Vec<TimelineEvent>),
+    /// The replies found, and whether the homeserver came to an end: not
+    /// where its pages lead in a circle.
+    Replies(OwnedEventId, Vec<TimelineEvent>, bool),
     /// The thread's root, and the edits found.
     Edits(OwnedEventId, Vec<Value>),
 }
@@ -677,6 +757,7 @@ async fn ask(room: &Room, gone: &HashSet<OwnedEventId>, job: &Job) -> matrix_sdk
             // meanwhile. After each page a pause as long as it took.
             let mut walk = Walk::of_replies(room.own_user_id(), room.room_id()).await;
             let mut from: Option<String> = None;
+            let mut asked_from: HashSet<String> = HashSet::new();
             loop {
                 let asked = Instant::now();
                 let options = RelationsOptions {
@@ -705,9 +786,12 @@ async fn ask(room: &Room, gone: &HashSet<OwnedEventId>, job: &Job) -> matrix_sdk
                     })
                     .collect();
                 let next = page.next_batch_token;
-                if !alive.is_empty() || next.is_none() || next == from {
+                let circle = next
+                    .as_ref()
+                    .is_some_and(|next| !asked_from.insert(next.clone()));
+                if !alive.is_empty() || next.is_none() || circle {
                     walk.finish();
-                    return Ok(Fetched::Replies(id.clone(), alive));
+                    return Ok(Fetched::Replies(id.clone(), alive, !circle));
                 }
                 from = next;
                 sleep(took).await;
@@ -1012,6 +1096,31 @@ async fn thread_unread(active: &Active, room: &Room) -> BTreeMap<OwnedEventId, T
         .collect()
 }
 
+/// Asks the event cache which of `events` were removed, and adds those to
+/// `gone`. Gives those that were not, and those it failed to say it of.
+async fn look_up(
+    cache: &RoomEventCache,
+    events: HashSet<OwnedEventId>,
+    gone: &mut HashSet<OwnedEventId>,
+) -> (HashSet<OwnedEventId>, HashSet<OwnedEventId>) {
+    let (mut kept, mut failed) = (HashSet::new(), HashSet::new());
+    for id in events {
+        match cache.knows_deleted(&id).await {
+            Ok(true) => {
+                gone.insert(id);
+            }
+            Ok(false) => {
+                kept.insert(id);
+            }
+            Err(error) => {
+                tracing::warn!(%error, "could not look up whether an event was removed");
+                failed.insert(id);
+            }
+        }
+    }
+    (kept, failed)
+}
+
 /// The deletions the room's send queue holds, by transaction.
 fn queued_deletions(echoes: Vec<LocalEcho>) -> HashMap<OwnedTransactionId, OwnedEventId> {
     echoes
@@ -1077,11 +1186,8 @@ impl Active {
         // Replies known to be removed, also where the copy at hand is older:
         // those kept, of what was removed while no stream looked.
         let mut gone: HashSet<OwnedEventId> = HashSet::new();
-        for id in kept.events() {
-            if cache.knows_deleted(&id).await.unwrap_or(true) {
-                gone.insert(id);
-            }
-        }
+        let mut unsure = Unsure::default();
+        unsure.wait(look_up(&cache, kept.events(), &mut gone).await.1);
         // The first page of the list, unless the stream before read it and
         // nothing says that there is more to learn from it.
         let (listing, first_page) = match kept.listed {
@@ -1132,14 +1238,18 @@ impl Active {
         for (root, reply) in held {
             learn(threads.entry(root).or_default(), reply);
         }
-        let removed_now = hidden(&gone, &queued);
+        let mut removed_now = hidden(&gone, &queued);
+        let mut left_out = unsure.left_out(&removed_now);
         for (root_id, known) in threads.iter_mut() {
+            if unsure.holds(root_id, known, &removed_now) {
+                continue;
+            }
             refresh(
                 &room,
                 &cache,
                 root_id,
                 known,
-                &removed_now,
+                &left_out,
                 &mut jobs,
                 &queued_edits,
             )
@@ -1154,7 +1264,7 @@ impl Active {
         differ.reset(first.clone());
         let first: Vec<_> = first.into_iter().map(|(_, t)| t).collect();
         // Whether the complete snapshot went out.
-        let mut complete = listing.has_all() && jobs.is_empty();
+        let mut complete = listing.has_all() && jobs.is_empty() && unsure.events.is_empty();
         if complete {
             emitter.snap(&first);
         } else {
@@ -1165,7 +1275,7 @@ impl Active {
             for job in jobs.drain(..) {
                 asked.push(in_own_task(fetch(
                     room.clone(),
-                    hidden(&gone, &queued),
+                    unsure.left_out(&hidden(&gone, &queued)),
                     job,
                     0,
                 )));
@@ -1191,6 +1301,24 @@ impl Active {
                     changes.counts = true;
                     changes.synced = true;
                 }
+                () = unsure.due() => {
+                    let events = std::mem::take(&mut unsure.events);
+                    let (kept, failed) = look_up(&cache, events.clone(), &mut gone).await;
+                    for (root, known) in threads.iter_mut() {
+                        let of = known.events(root);
+                        // A thread found without replies while one was left
+                        // out may have it after all.
+                        let emptied = known.emptied && !kept.is_empty();
+                        if emptied {
+                            known.emptied = false;
+                        }
+                        let looked_up = |id| events.contains(id) && !failed.contains(id);
+                        if emptied || of.iter().any(looked_up) {
+                            changes.dirty.insert(root.clone());
+                        }
+                    }
+                    unsure.wait(failed);
+                }
                 Some(wanted) = more.recv() => {
                     again.hurry_list();
                     jobs.extend(listing.more(wanted).map(Job::List));
@@ -1205,7 +1333,7 @@ impl Active {
                         }
                         asked.push(in_own_task(fetch(
                             room.clone(),
-                            hidden(&gone, &queued),
+                            unsure.left_out(&hidden(&gone, &queued)),
                             job,
                             times,
                         )));
@@ -1355,12 +1483,15 @@ impl Active {
             }
             // Everything is known once the stream has the whole list and
             // nothing more is asked: the UI is told the list is complete.
-            let settles = !complete && listing.has_all() && jobs.is_empty() && asked.is_empty();
+            let sure = unsure.events.is_empty();
+            let settles =
+                !complete && sure && listing.has_all() && jobs.is_empty() && asked.is_empty();
             if dirty.is_empty() && !counts && !settles {
                 continue;
             }
             let dirty_was_empty = dirty.is_empty();
-            let removed_now = hidden(&gone, &queued);
+            removed_now = hidden(&gone, &queued);
+            left_out = unsure.left_out(&removed_now);
             dirty.extend(unread.keys().filter(|id| listing.holds(id)).cloned());
             for root_id in dirty {
                 let known = threads.entry(root_id.clone()).or_default();
@@ -1368,12 +1499,15 @@ impl Active {
                 if let Some(root) = listing.remove(&root_id) {
                     take_root(known, root);
                 }
+                if unsure.holds(&root_id, known, &removed_now) {
+                    continue;
+                }
                 refresh(
                     &room,
                     &cache,
                     &root_id,
                     known,
-                    &removed_now,
+                    &left_out,
                     &mut jobs,
                     &queued_edits,
                 )
@@ -1386,7 +1520,7 @@ impl Active {
             }
             let now = shown(threads, &unread);
             // What refreshing asked for has to come first.
-            if !complete && listing.has_all() && jobs.is_empty() && asked.is_empty() {
+            if !complete && sure && listing.has_all() && jobs.is_empty() && asked.is_empty() {
                 complete = true;
                 differ.reset(now.clone());
                 emitter.snap(&now.into_iter().map(|(_, t)| t).collect::<Vec<_>>());
@@ -1518,11 +1652,12 @@ fn take_fetched(
                 changes.dirty.insert(id);
             }
         }
-        Fetched::Replies(id, replies) => {
+        Fetched::Replies(id, replies, whole) => {
             if let Some(known) = threads.get_mut(&id) {
                 known.asking = false;
                 known.latest = replies.into_iter().max_by_key(at);
-                known.emptied = known.latest.is_none();
+                known.emptied = known.latest.is_none() && whole;
+                known.failed = known.latest.is_none() && !whole;
                 changes.dirty.insert(id);
             }
         }
@@ -2012,6 +2147,184 @@ mod tests {
             );
             assert_eq!(edits_asked, asked, "{id}: the edits asked for");
         }
+    }
+
+    /// A homeserver whose pages of a thread's replies lead back to one it gave
+    /// before: they are asked for once each, and the thread is not told as
+    /// having no reply.
+    #[tokio::test]
+    async fn pages_of_replies_that_lead_in_a_circle_end() {
+        use std::collections::BTreeMap;
+
+        use matrix_sdk::test_utils::wiremock::{
+            Mock, Request, ResponseTemplate,
+            matchers::{method, path_regex},
+        };
+
+        for (circle, pages) in [(&["a", "b"][..], 3), (&["a"][..], 2)] {
+            let server = MatrixMockServer::new().await;
+            let client = server.client_builder().build().await;
+            let room_id = room_id!("!room:example.org");
+            let room = crate::account::fake::sync_joined_room(&server, &client, room_id).await;
+            Mock::given(method("GET"))
+                .and(path_regex("/relations/"))
+                .respond_with(move |request: &Request| {
+                    let from = request.url.query_pairs().find(|(key, _)| key == "from");
+                    let at = from.and_then(|(_, from)| circle.iter().position(|t| *t == from));
+                    let next = circle[at.map_or(0, |at| (at + 1) % circle.len())];
+                    ResponseTemplate::new(200)
+                        .set_body_json(json!({ "chunk": [], "next_batch": next }))
+                })
+                .mount(server.server())
+                .await;
+            let root = EventId::parse("$root").unwrap();
+            let job = super::Job::Replies(root.clone());
+            let nothing = HashSet::new();
+            let asked = super::ask(&room, &nothing, &job);
+            let answer = tokio::time::timeout(std::time::Duration::from_secs(5), asked)
+                .await
+                .expect("the pages end")
+                .unwrap();
+            let requests = server.server().received_requests().await.unwrap();
+            let requests = requests
+                .iter()
+                .filter(|r| r.url.path().contains("/relations/"));
+            assert_eq!(requests.count(), pages);
+            let mut threads = BTreeMap::from([(root.clone(), Known::default())]);
+            super::take_fetched(answer, &mut threads, &mut super::Changes::default());
+            assert!(!threads[&root].emptied, "told as having no reply");
+        }
+    }
+
+    /// The device's store fails as a room's threads are listed again: what
+    /// was shown stays, though this device cannot say whether it was deleted
+    /// since, and it is looked up again until it can.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_failed_look_up_takes_no_thread_off_the_list() {
+        use std::{sync::Arc, time::Duration};
+
+        use dirac_protocol::{Down, rooms::RoomParams};
+
+        const HALL: &str = "!hall:example.org";
+        let room_id = room_id!("!hall:example.org");
+        for deleted in [false, true] {
+            let (account, active, dir, _) = crate::account::auth::tests::signed_in(|request| {
+                let path = &request.path;
+                if path.ends_with("/sync") {
+                    std::thread::sleep(Duration::from_millis(100));
+                    return Some((200, json!({ "pos": "1" })));
+                }
+                if path.contains("/join") {
+                    return Some((200, json!({ "room_id": HALL })));
+                }
+                if path.contains("/threads") {
+                    let mut root = message(
+                        "$root",
+                        1,
+                        json!({ "msgtype": "m.text", "body": "a question" }),
+                    );
+                    let reply = message(
+                        "$reply",
+                        2,
+                        json!({
+                            "msgtype": "m.text", "body": "an answer",
+                            "m.relates_to": { "rel_type": "m.thread", "event_id": "$root" },
+                        }),
+                    );
+                    root["unsigned"]["m.relations"]["m.thread"] = json!({
+                        "latest_event": reply, "count": 1, "current_user_participated": true,
+                    });
+                    return Some((200, json!({ "chunk": [root] })));
+                }
+                path.contains("/relations/")
+                    .then(|| (200, json!({ "chunk": [] })))
+            })
+            .await;
+            active.client.join_room_by_id(room_id).await.unwrap();
+            let list = || {
+                let (sender, messages) = tokio::sync::mpsc::unbounded_channel();
+                let connection = crate::conn::Connection::new(Arc::new(move |message| {
+                    let _ = sender.send(message);
+                }));
+                let active = active.clone();
+                let stream = tokio::spawn(async move {
+                    let emitter = crate::conn::Emitter::new(connection, 1);
+                    let params = RoomParams {
+                        room_id: HALL.to_owned(),
+                    };
+                    active.threads_stream(params, &emitter).await
+                });
+                (stream, messages)
+            };
+            // What is listed: the replies' texts, and whether it is all.
+            let next = async |messages: &mut tokio::sync::mpsc::UnboundedReceiver<Down>,
+                              within: Duration| {
+                tokio::time::timeout(within, messages.recv()).await.ok()
+            };
+            let complete = async |messages: &mut tokio::sync::mpsc::UnboundedReceiver<Down>| {
+                loop {
+                    let message = next(messages, Duration::from_secs(10)).await;
+                    let message = serde_json::to_value(message.expect("told").unwrap()).unwrap();
+                    if message["data"].is_array() && message["partial"] != json!(true) {
+                        return message["data"].clone();
+                    }
+                }
+            };
+            let answer = |rows: &Value| rows.to_string().matches("an answer").count();
+
+            let (stream, mut messages) = list();
+            assert_eq!(answer(&complete(&mut messages).await), 1);
+            stream.abort();
+            let _ = stream.await;
+            if deleted {
+                let cache = active.client.event_cache().unwrap();
+                let reply = matrix_sdk::ruma::OwnedEventId::try_from("$reply").unwrap();
+                cache
+                    .apply_known_redactions(room_id, &[reply])
+                    .await
+                    .unwrap();
+            }
+
+            let store = state_store_in(&dir).expect("the state store");
+            let store = rusqlite::Connection::open(store).unwrap();
+            store.busy_timeout(Duration::from_secs(5)).unwrap();
+            let rename = |from: &str, to: &str| {
+                store
+                    .execute_batch(&format!("ALTER TABLE {from} RENAME TO {to}"))
+                    .unwrap();
+            };
+            rename("kv_blob", "kv_blob_away");
+            let (stream, mut messages) = list();
+            let first = next(&mut messages, Duration::from_secs(10)).await;
+            let first = serde_json::to_value(first.expect("told").unwrap()).unwrap();
+            assert_eq!(answer(&first["data"]), 1, "{first}");
+            // Also as the homeserver's answers come, and after another look.
+            while let Some(message) = next(&mut messages, Duration::from_millis(2500)).await {
+                panic!("told while nothing is sure: {message:?}");
+            }
+
+            rename("kv_blob_away", "kv_blob");
+            let rows = complete(&mut messages).await;
+            assert_eq!(answer(&rows), usize::from(!deleted), "{rows}");
+            stream.abort();
+            drop(store);
+            drop(active);
+            account.shutdown().await;
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// The SDK's state store below `dir`.
+    fn state_store_in(dir: &std::path::Path) -> Option<std::path::PathBuf> {
+        std::fs::read_dir(dir).ok()?.flatten().find_map(|entry| {
+            let path = entry.path();
+            if path.is_dir() {
+                return state_store_in(&path);
+            }
+            path.file_name()
+                .is_some_and(|name| name == "matrix-sdk-state.sqlite3")
+                .then_some(path)
+        })
     }
 
     /// What failed is asked again, later each time; what did not reach the

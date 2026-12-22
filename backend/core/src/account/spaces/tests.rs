@@ -374,13 +374,6 @@ async fn a_read_waits_while_the_rooms_history_cannot_be_asked_for() {
     })
     .await;
     brought(&active, &[ROOM]).await;
-    let read = || MarkReadParams {
-        room_id: ROOM.to_owned(),
-        focus: Focus::Live,
-        show_hidden: false,
-        private: false,
-        up_to: Some("$one".to_owned()),
-    };
     let asked = |what: &str| {
         let log = log.lock().unwrap();
         log.iter().filter(|line| line.contains(what)).count()
@@ -388,9 +381,207 @@ async fn a_read_waits_while_the_rooms_history_cannot_be_asked_for() {
     let failed = Walk::of_history(&active.user_id, &RoomId::parse(ROOM).unwrap()).await;
     tokio::time::sleep(std::time::Duration::from_millis(700)).await;
     drop(failed);
-    active.mark_read(read()).await.expect("the read waits");
+    active
+        .mark_read(seen(ROOM, "$one"))
+        .await
+        .expect("the read waits");
     assert_eq!(asked("/context/"), 1, "placed once the pause is over");
     assert_eq!(asked("/read_markers"), 0, "the further read stands");
+    account.shutdown().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A read the page makes on its own, up to a message that was seen.
+fn seen(room_id: &str, event_id: &str) -> MarkReadParams {
+    MarkReadParams {
+        room_id: room_id.to_owned(),
+        focus: Focus::Live,
+        show_hidden: false,
+        private: false,
+        up_to: Some(event_id.to_owned()),
+    }
+}
+
+/// The read of a message seen waits for the homeserver, and the user marks
+/// the room unread meanwhile: the read leaves that mark, and the next one
+/// clears it with one request.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_mark_set_while_a_message_seen_is_read_stays() {
+    const ROOM: &str = "!hall:example.org";
+    let busy = Arc::new(AtomicBool::new(true));
+    let refused = Arc::new(tokio::sync::Notify::new());
+    let cleared = Arc::new(AtomicUsize::new(0));
+    let (account, active, dir, _) = signed_in({
+        let (busy, refused, cleared) = (busy.clone(), refused.clone(), cleared.clone());
+        move |received: &Received| {
+            if brings_rooms(received) {
+                let mut hall = room(vec![message("$one")]);
+                marked_unread(&mut hall);
+                return rooms(json!({ ROOM: hall }));
+            }
+            if received.path.ends_with("/read_markers") && busy.load(Ordering::SeqCst) {
+                refused.notify_one();
+                return Some((502, json!({ "errcode": "M_UNKNOWN", "error": "busy" })));
+            }
+            if received.path.ends_with(MARKED_UNREAD) && received.body["unread"] == false {
+                cleared.fetch_add(1, Ordering::SeqCst);
+            }
+            (received.method != "GET").then_some((200, json!({})))
+        }
+    })
+    .await;
+    brought(&active, &[ROOM]).await;
+    let reading = tokio::spawn({
+        let active = active.clone();
+        async move { active.mark_read(seen(ROOM, "$one")).await }
+    });
+    refused.notified().await;
+    active
+        .set_account_data(SetAccountDataParams {
+            room_id: Some(ROOM.to_owned()),
+            event_type: MARKED_UNREAD.to_owned(),
+            content: json!({ "unread": true }),
+        })
+        .await
+        .unwrap();
+    busy.store(false, Ordering::SeqCst);
+    reading.await.unwrap().unwrap();
+    assert_eq!(
+        cleared.load(Ordering::SeqCst),
+        0,
+        "the newer mark is cleared"
+    );
+    active.mark_read(seen(ROOM, "$one")).await.unwrap();
+    assert_eq!(cleared.load(Ordering::SeqCst), 1);
+    account.shutdown().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The homeserver refuses a room's reads for good: what the user has seen
+/// there stays read here, so that the badge does not come back with each
+/// try, and the page is told once. Mark as Read is taken back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_read_refused_for_good_does_not_bring_the_badge_back() {
+    const ROOM: &str = "!hall:example.org";
+    let (account, active, dir, log) = signed_in(move |received: &Received| {
+        if brings_rooms(received) {
+            return rooms(json!({ ROOM: room(vec![message("$one")]) }));
+        }
+        (received.method != "GET").then(|| {
+            (
+                403,
+                json!({ "errcode": "M_FORBIDDEN", "error": "read-only" }),
+            )
+        })
+    })
+    .await;
+    brought(&active, &[ROOM]).await;
+    let hall = active
+        .client
+        .get_room(&RoomId::parse(ROOM).unwrap())
+        .unwrap();
+    let unread = async || {
+        let counting = active.book.count(&hall, &active.rules()).await;
+        counting.entries.len()
+    };
+    assert_eq!(unread().await, 1);
+    let error = active.mark_room_read(one(ROOM)).await.unwrap_err();
+    assert_eq!(error.matrix.unwrap().status, 403);
+    assert_eq!(unread().await, 1, "a refused Mark as Read stands");
+
+    let error = active.mark_read(seen(ROOM, "$one")).await.unwrap_err();
+    assert_eq!(error.matrix.unwrap().status, 403);
+    assert_eq!(unread().await, 0, "the message seen shows unread again");
+    let asked = log.lock().unwrap().clone();
+    let reads = asked.iter().filter(|line| line.contains("read_markers"));
+    assert_eq!(reads.count(), 2, "{asked:?}");
+    account.shutdown().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Mark as Read of a list of rooms, more of them than are looked up at once:
+/// a message that comes to a room before its turn was not there when the
+/// user asked, and stays unread.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_room_looked_up_late_is_read_up_to_what_was_there() {
+    const FIRST: [&str; super::LOOKUPS] = [
+        "!first1:example.org",
+        "!first2:example.org",
+        "!first3:example.org",
+        "!first4:example.org",
+    ];
+    const LATE: &str = "!late:example.org";
+    let held = Arc::new(AtomicBool::new(true));
+    let looked = Arc::new(tokio::sync::Semaphore::new(0));
+    let syncs = Arc::new(AtomicUsize::new(0));
+    let targets = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let (account, active, dir, _) = signed_in({
+        let (held, looked) = (held.clone(), looked.clone());
+        let targets = targets.clone();
+        move |received: &Received| {
+            if brings_rooms(received) {
+                if syncs.fetch_add(1, Ordering::SeqCst) > 0 {
+                    let mut late = room(vec![message("$new")]);
+                    late["timeline"]["limited"] = json!(false);
+                    let (status, mut answer) = rooms(json!({ LATE: late })).unwrap();
+                    answer["next_batch"] = json!("s2");
+                    return Some((status, answer));
+                }
+                // Only a reply of a thread is held of each.
+                let mut reply = message("$reply");
+                reply["content"]["m.relates_to"] =
+                    json!({ "rel_type": "m.thread", "event_id": "$root" });
+                let mut all = serde_json::Map::new();
+                for room_id in FIRST.into_iter().chain([LATE]) {
+                    all.insert(room_id.to_owned(), room(vec![reply.clone()]));
+                }
+                return rooms(Value::Object(all));
+            }
+            if received.path.ends_with("/messages") {
+                looked.add_permits(1);
+                while held.load(Ordering::SeqCst) {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                return Some((
+                    200,
+                    json!({ "start": "before", "chunk": [message("$main")] }),
+                ));
+            }
+            if received.path.ends_with("/read_markers") && received.path.contains("late") {
+                let target = received.body["m.fully_read"].clone();
+                targets.lock().unwrap().push(target);
+            }
+            (received.method != "GET").then_some((200, json!({})))
+        }
+    })
+    .await;
+    let all: Vec<&str> = FIRST.into_iter().chain([LATE]).collect();
+    brought(&active, &all).await;
+    let reading = tokio::spawn({
+        let active = active.clone();
+        async move { active.mark_rooms_read(list(&all)).await }
+    });
+    let _ = looked.acquire_many(FIRST.len() as u32).await.unwrap();
+    let synced = active.client.sync_once(SyncSettings::default()).await;
+    let late = active
+        .client
+        .get_room(&RoomId::parse(LATE).unwrap())
+        .unwrap();
+    let (cache, _handles) = crate::util::room_event_cache(&late).await.unwrap();
+    let came = async {
+        let newest = |event: &matrix_sdk::deserialized_responses::TimelineEvent| {
+            Some(event.event_id().is_some_and(|id| id == "$new"))
+        };
+        while cache.rfind_map_event_in_memory_by(newest).await.unwrap() != Some(true) {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    };
+    let came = tokio::time::timeout(std::time::Duration::from_secs(20), came).await;
+    held.store(false, Ordering::SeqCst);
+    synced.unwrap();
+    came.expect("the new message");
+    assert!(reading.await.unwrap().is_empty());
+    assert_eq!(*targets.lock().unwrap(), [json!("$main")]);
     account.shutdown().await;
     let _ = std::fs::remove_dir_all(dir);
 }

@@ -178,7 +178,7 @@ impl Lab {
         (
             rules,
             tokio::spawn(async move {
-                drive(driver, updates, |_| {}, loaded).await;
+                drive(driver, updates, |_| {}, loaded, || async {}).await;
             }),
         )
     }
@@ -955,9 +955,9 @@ async fn r3_a_reply_far_back_in_what_is_held_is_counted() {
 
 // R4: the homeserver's counts by scope.
 
-/// The one count the homeserver gives for the room stands for the room's own timeline, as v1.9.3 had
-/// it, and adds nothing where that timeline is held back to where it was
-/// read.
+/// The one count the homeserver gives for the room stands for the room's own
+/// timeline, as v1.9.3 had it. Where that timeline is held back to where it
+/// was read, it adds no message, only the threads' mentions.
 #[tokio::test]
 async fn r4_a_count_for_the_whole_room_stands_for_its_own_timeline() {
     let mut lab = Lab::with_join(false).await;
@@ -965,7 +965,15 @@ async fn r4_a_count_for_the_whole_room_stands_for_its_own_timeline() {
     let receipt = lab.receipt("$main", Some("main"));
     lab.sync_with(vec![main], (1, 1), None, Some(receipt)).await;
     let counting = lab.count().await;
-    assert_eq!(counting.unknown, Unknown::default());
+    let mention = Unknown {
+        total: 1,
+        highlight: 1,
+    };
+    assert_eq!(counting.unknown, mention);
+    let two = lab.message("$two");
+    let receipt = lab.receipt("$two", Some("main"));
+    lab.sync_with(vec![two], (4, 1), None, Some(receipt)).await;
+    assert_eq!(lab.count().await.unknown, mention);
 
     // Not held back to where it was read: what it counted beyond the
     // messages held.
@@ -982,6 +990,116 @@ async fn r4_a_count_for_the_whole_room_stands_for_its_own_timeline() {
             highlight: 1 - known.mentions,
         }
     );
+}
+
+/// A mention the homeserver counts in a thread that is not held shows on the
+/// room, also with the room's own timeline read to its end by its marker
+/// too. Reading that timeline again leaves it; the read of the thread or of
+/// the whole room ends it, whatever the homeserver's count still says then.
+#[tokio::test]
+async fn r5_an_unseen_threads_mention_shows_until_it_is_read() {
+    for read in ["thread", "whole", "whole here"] {
+        let mut lab = Lab::with_join(false).await;
+        let main = lab.message("$main");
+        let receipt = lab.receipt("$main", Some("main"));
+        lab.apply(json!({
+            "timeline": { "events": [main], "limited": false },
+            "ephemeral": { "events": [receipt] },
+            "account_data": { "events": [
+                { "type": "m.fully_read", "content": { "event_id": "$main" } },
+            ] },
+            "unread_notifications": { "notification_count": 1, "highlight_count": 1 },
+        }))
+        .await;
+        assert_eq!(all_shown(&lab, &lab.count().await).2, 1, "{read}");
+        // The user reads the room's own timeline, to its end already.
+        let here = lab.read_here(Scope::Main, "$main").await;
+        let at_once = lab.book.published(&lab.room_id).unwrap();
+        assert_eq!(all_shown(&lab, &at_once).2, 1, "{read}: blanked");
+        assert_eq!(all_shown(&lab, &lab.count().await).2, 1, "{read}: blanked");
+        here.taken();
+        assert_eq!(all_shown(&lab, &lab.count().await).2, 1, "{read}: blanked");
+        match read {
+            // On another device, whose receipt this one cannot place.
+            "thread" => {
+                let receipt = lab.receipt("$reply", Some("$unseen"));
+                lab.sync_with(vec![], (0, 0), None, Some(receipt)).await;
+            }
+            "whole" => {
+                let receipt = lab.receipt("$main", None);
+                lab.sync_with(vec![], (1, 1), None, Some(receipt)).await;
+            }
+            _ => lab.read_here(Scope::All, "$main").await.taken(),
+        }
+        let counting = lab.count().await;
+        assert_eq!(
+            all_shown(&lab, &counting),
+            (0, 0, 0),
+            "{read}: {counting:?}"
+        );
+    }
+}
+
+/// The room's own timeline read here with older messages of it not held: the
+/// homeserver's count of from before says nothing of the threads. It does
+/// once the receipt is back, also where the count has not changed by it.
+#[tokio::test]
+async fn r5_an_unseen_threads_mention_shows_once_the_read_is_taken() {
+    let mut lab = Lab::with_join(false).await;
+    // Read before, up to an event not held.
+    let old = lab.receipt("$old", Some("main"));
+    lab.sync_with(vec![], (1, 1), None, Some(old)).await;
+    lab.count().await;
+    let me = lab.me();
+    let mine = lab.message_from(&me, "$mine", json!({ "msgtype": "m.text", "body": "hi" }));
+    lab.sync(vec![mine], (1, 1)).await;
+    let here = lab.read_here(Scope::Main, "$mine").await;
+    lab.count().await;
+    here.taken();
+    lab.count().await;
+    let receipt = lab.receipt("$mine", Some("main"));
+    lab.sync_with(vec![], (1, 1), None, Some(receipt)).await;
+    let counting = lab.count().await;
+    assert_eq!(all_shown(&lab, &counting).2, 1, "{counting:?}");
+}
+
+/// What the homeserver still counts of messages held that are read here is
+/// no thread's mention: one read only by the fully-read marker, one removed,
+/// and one read here while its receipt is on its way back.
+#[tokio::test]
+async fn r5_a_mention_that_is_read_or_gone_is_no_unseen_threads() {
+    for how in ["marker", "removed", "read here"] {
+        let mut lab = Lab::with_join(false).await;
+        let one = lab.message("$one");
+        let receipt = lab.receipt("$one", Some("main"));
+        lab.sync_with(vec![one], (0, 0), None, Some(receipt)).await;
+        let mention = match how {
+            "removed" => lab.reply_mention("$mention", "$one"),
+            _ => lab.mention("$mention"),
+        };
+        lab.sync(vec![mention], (1, 1)).await;
+        assert_eq!(all_shown(&lab, &lab.count().await).2, 1, "{how}");
+        match how {
+            "marker" => {
+                lab.apply(json!({ "account_data": { "events": [
+                    { "type": "m.fully_read", "content": { "event_id": "$mention" } },
+                ] } }))
+                .await;
+            }
+            "removed" => {
+                let redaction = lab.redaction("$gone", "$mention");
+                lab.sync(vec![redaction], (1, 1)).await;
+            }
+            _ => {
+                lab.read_here(Scope::Main, "$mention").await.taken();
+                assert_eq!(all_shown(&lab, &lab.count().await).2, 0, "{how}");
+                let receipt = lab.receipt("$mention", Some("main"));
+                lab.sync_with(vec![], (1, 1), None, Some(receipt)).await;
+            }
+        }
+        let counting = lab.count().await;
+        assert_eq!(all_shown(&lab, &counting).2, 0, "{how}: {counting:?}");
+    }
 }
 
 /// The homeserver's count takes off every unread message held, also one it
@@ -4267,6 +4385,30 @@ async fn a_room_receipt_reads_what_is_not_held() {
     assert!(!super::room_receipt_reads_nothing_new(&lab.room(), &id("$main")).await);
 }
 
+/// A sync skipped a part of a room that is shown: a reply may be in what is
+/// missing, though the events held before it reach the account's join. A
+/// receipt for the room after it, or the thread's reads, do not change that;
+/// a receipt for the room as a whole does.
+#[tokio::test]
+async fn a_room_receipt_reads_what_a_hole_may_hide() {
+    let mut lab = Lab::new().await;
+    let old = lab.message("$old");
+    lab.sync(vec![old], (0, 0)).await;
+    let (cache, _handles) = crate::util::room_event_cache(&lab.room()).await.unwrap();
+    let _hold = cache.hold().await.unwrap();
+    let new = lab.message("$new");
+    lab.sync_with(vec![new], (0, 0), Some("hole"), None).await;
+    let reads_nothing_new = async |lab: &Lab, at: &str| {
+        super::room_receipt_reads_nothing_new(&lab.room(), &id(at)).await
+    };
+    assert!(!reads_nothing_new(&lab, "$new").await);
+    // Before the hole nothing is missing.
+    assert!(reads_nothing_new(&lab, "$old").await);
+    let receipt = lab.receipt("$new", None);
+    lab.sync_with(vec![], (0, 0), None, Some(receipt)).await;
+    assert!(reads_nothing_new(&lab, "$new").await);
+}
+
 /// A cache the stopped sync left behind holds the pushed event, but the
 /// receipt names a later event it does not hold: the homeserver places it,
 /// page by page past the first, up to the room's newest.
@@ -5613,4 +5755,420 @@ async fn a_blocked_mention_stays_off_after_an_offline_restart() {
         assert_eq!(mentions_shown(&lab, &restored), 1, "{restored:?}");
         assert_eq!(restored.attributed_blocked, 1, "{restored:?}");
     }
+}
+
+// What nobody here holds, by the homeserver's list of notifications.
+
+/// A row of the homeserver's list for this event.
+fn row(lab: &Lab, event: &Value, read: bool) -> Value {
+    let named = event["content"]["m.mentions"]["user_ids"].is_array();
+    let actions = match named {
+        true => json!(["notify", { "set_tweak": "highlight" }]),
+        false => json!(["notify"]),
+    };
+    json!({
+        "room_id": lab.room_id, "read": read, "actions": actions,
+        "ts": event["origin_server_ts"], "event": event,
+    })
+}
+
+/// The homeserver answers a request for its list with `status` and these
+/// rows, `after` a while.
+async fn list(lab: &Lab, status: u16, rows: Vec<Value>, after: Duration) {
+    use matrix_sdk::test_utils::wiremock::{Mock, ResponseTemplate, matchers};
+    let body = match status {
+        200 => json!({ "notifications": rows, "next_token": "more" }),
+        404 => json!({ "errcode": "M_UNRECOGNIZED", "error": "none" }),
+        429 => json!({ "errcode": "M_LIMIT_EXCEEDED", "error": "later", "retry_after_ms": 10 }),
+        _ => json!({ "errcode": "M_UNKNOWN", "error": "no" }),
+    };
+    Mock::given(matchers::method("GET"))
+        .and(matchers::path("/_matrix/client/v3/notifications"))
+        .respond_with(
+            ResponseTemplate::new(status)
+                .set_body_json(body)
+                .set_delay(after),
+        )
+        .mount(lab.server.server())
+        .await;
+}
+
+/// What the homeserver was asked for its list with, each time.
+async fn asked(lab: &Lab) -> Vec<String> {
+    let requests = lab.server.server().received_requests().await.unwrap();
+    requests
+        .iter()
+        .filter(|request| request.url.path().ends_with("/notifications"))
+        .map(|request| request.url.query().unwrap_or_default().to_owned())
+        .collect()
+}
+
+/// Waits until the homeserver was asked for its list this often.
+async fn until_asked(lab: &Lab, times: usize) {
+    for _ in 0..200 {
+        if asked(lab).await.len() >= times {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(asked(lab).await.len(), times);
+}
+
+/// Waits until the room is published with these messages, in any order.
+async fn shows(lab: &Lab, wanted: &[&str]) -> Counting {
+    let mut wanted: Vec<String> = wanted.iter().map(|id| (*id).to_owned()).collect();
+    wanted.sort();
+    let mut shown = Vec::new();
+    for _ in 0..200 {
+        if let Some(counting) = lab.book.published(&lab.room_id) {
+            shown = ids(&counting);
+            shown.sort();
+            if shown == wanted {
+                return counting;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("shows {shown:?} instead of {wanted:?}");
+}
+
+/// A room of which only the newest of these messages came with the sync, on
+/// a homeserver whose sync counts nothing.
+async fn newest_of(events: &[Value], lab: &mut Lab) {
+    let newest = events.last().unwrap().clone();
+    lab.sync_with(vec![newest], (0, 0), Some("before"), None)
+        .await;
+}
+
+fn listed_rows(lab: &Lab, events: &[Value]) -> Vec<Value> {
+    events.iter().rev().map(|e| row(lab, e, false)).collect()
+}
+
+/// The unread messages the homeserver lists count, mentions and threads
+/// too, and what is no unread message there does not. One request does it,
+/// for one page; and no message counts twice once the room is opened.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn messages_nobody_holds_count_as_the_homeserver_lists_them() {
+    let mut lab = Lab::with_join(false).await;
+    let me = lab.me();
+    let seen = lab.message("$seen");
+    let mine = lab.message_from(&me, "$mine", json!({ "msgtype": "m.text", "body": "hi" }));
+    let mut removed = lab.message("$removed");
+    removed["content"] = json!({});
+    let events = [
+        lab.message("$one"),
+        lab.mention("$two"),
+        lab.reply_mention("$reply", "$root"),
+        lab.message("$newest"),
+    ];
+    let edit = lab.edit("$edit", "$one");
+    newest_of(&events, &mut lab).await;
+    let mut rows = listed_rows(&lab, &events);
+    rows.extend([&edit, &removed, &mine].map(|event| row(&lab, event, false)));
+    rows.push(row(&lab, &seen, true));
+    list(&lab, 200, rows, Duration::ZERO).await;
+
+    let driver = lab.drive();
+    let all = ["$one", "$two", "$reply", "$newest"];
+    let counting = shows(&lab, &all).await;
+    assert_eq!(counting.counts, counts(4, 2), "{counting:?}");
+    assert!(!counting.provisional);
+    assert_eq!(*counting.notifying, [id("$root")]);
+    assert_eq!(asked(&lab).await, ["limit=100"]);
+
+    // The room is opened: the same messages, now held.
+    let mut history: Vec<Value> = events[..3].iter().rev().cloned().collect();
+    history.push(seen);
+    lab.history("before", history, None).await;
+    let receipt = lab.receipt("$seen", None);
+    lab.sync_with(vec![], (0, 0), None, Some(receipt)).await;
+    lab.page_back().await;
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    let counting = shows(&lab, &all).await;
+    assert_eq!(counting.counts, counts(4, 2), "{counting:?}");
+    assert!(counting.whole);
+    assert_eq!(asked(&lab).await.len(), 1);
+    driver.abort();
+}
+
+/// A room muted here, and what someone ignored wrote, count as they do with
+/// their messages held.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_the_homeserver_lists_counts_by_the_rules() {
+    use dirac_protocol::notifications::RoomUnreadRule;
+    let mut lab = Lab::with_join(false).await;
+    lab.rules = Arc::new(Rules::new(UnreadRules {
+        rooms: vec![RoomUnreadRule {
+            room_id: lab.room_id.to_string(),
+            level: None,
+            special: None,
+            suppress_at_room: false,
+            muted: true,
+        }],
+        ..UnreadRules::default()
+    }));
+    let ignored = json!({ "msgtype": "m.text", "body": "psst" });
+    let events = [
+        lab.message_from(OTHER, "$ignored", ignored),
+        lab.mention("$one"),
+        lab.message("$newest"),
+    ];
+    lab.pos += 1;
+    let ignoring = json!({
+        "type": "m.ignored_user_list", "content": { "ignored_users": { OTHER: {} } },
+    });
+    lab.server
+        .mock_sync()
+        .ok_json(json!({
+            "next_batch": format!("s{}", lab.pos),
+            "account_data": { "events": [ignoring] },
+        }))
+        .mock_once()
+        .mount()
+        .await;
+    lab.client.sync_once(SyncSettings::default()).await.unwrap();
+    newest_of(&events, &mut lab).await;
+    list(&lab, 200, listed_rows(&lab, &events), Duration::ZERO).await;
+    let driver = lab.drive();
+    let counting = shows(&lab, &["$one", "$newest"]).await;
+    assert_eq!(counting.counts.mentions, 0, "{counting:?}");
+    assert_eq!(
+        super::as_unread(&lab.rules, &lab.room(), &counting).mentions,
+        0
+    );
+    driver.abort();
+}
+
+/// A receipt of another device reads what the homeserver listed: up to a
+/// message listed what is not newer, in its own scope, and on one nobody
+/// here knows everything. The receipt known before reads nothing, however
+/// often the homeserver sends it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_read_on_another_device_reads_what_the_homeserver_listed() {
+    for (event, thread, left) in [
+        ("$two", None, &["$newest"][..]),
+        ("$two", Some("main"), &["$reply", "$newest"]),
+        ("$reply", Some("$root"), &["$one", "$two", "$newest"]),
+        ("$unknown", None, &["$newest"]),
+        ("$before", None, &["$one", "$reply", "$two", "$newest"]),
+    ] {
+        let mut lab = Lab::with_join(false).await;
+        let events = [
+            lab.message("$one"),
+            lab.reply("$reply", "$root"),
+            lab.message("$two"),
+            lab.message("$newest"),
+        ];
+        let known = lab.receipt("$before", None);
+        lab.sync_with(vec![], (0, 0), None, Some(known)).await;
+        newest_of(&events, &mut lab).await;
+        list(&lab, 200, listed_rows(&lab, &events), Duration::ZERO).await;
+        let driver = lab.drive();
+        shows(&lab, &["$one", "$reply", "$two", "$newest"]).await;
+        let receipt = lab.receipt(event, thread);
+        lab.sync_with(vec![], (0, 0), None, Some(receipt)).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        shows(&lab, left).await;
+        driver.abort();
+    }
+}
+
+/// A receipt that comes while the homeserver works on its list reads it too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_read_while_the_list_is_on_its_way_reads_it() {
+    let mut lab = Lab::with_join(false).await;
+    let events = [
+        lab.message("$one"),
+        lab.reply("$reply", "$root"),
+        lab.message("$two"),
+        lab.message("$newest"),
+    ];
+    newest_of(&events, &mut lab).await;
+    let slow = Duration::from_millis(500);
+    list(&lab, 200, listed_rows(&lab, &events), slow).await;
+    let driver = lab.drive();
+    while asked(&lab).await.is_empty() {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let receipt = lab.receipt("$two", Some("main"));
+    lab.sync_with(vec![], (0, 0), None, Some(receipt)).await;
+    // The reply comes with the list, and nothing reads it.
+    shows(&lab, &["$reply", "$newest"]).await;
+    driver.abort();
+}
+
+/// In a room that is shown, what a sync skipped is between what is held: the
+/// read of the messages before it does not read it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_is_listed_between_the_messages_held_is_unread() {
+    let mut lab = Lab::new().await;
+    let read = lab.message("$read");
+    let receipt = lab.receipt("$read", None);
+    lab.sync_with(vec![read], (0, 0), None, Some(receipt)).await;
+    let (cache, _handles) = crate::util::room_event_cache(&lab.room()).await.unwrap();
+    let _hold = cache.hold().await.unwrap();
+    let events = [
+        lab.message("$one"),
+        lab.mention("$two"),
+        lab.message("$newest"),
+    ];
+    newest_of(&events, &mut lab).await;
+    list(&lab, 200, listed_rows(&lab, &events), Duration::ZERO).await;
+    let driver = lab.drive();
+    let counting = shows(&lab, &["$one", "$two", "$newest"]).await;
+    assert_eq!(counting.counts, counts(3, 1));
+    let receipt = lab.receipt("$newest", None);
+    lab.sync_with(vec![], (0, 0), None, Some(receipt)).await;
+    shows(&lab, &[]).await;
+    driver.abort();
+}
+
+/// The homeserver is asked again after an absence whose sync skipped
+/// messages, not before its time, and for nothing else: not for a sync that
+/// skips some in the middle of the use, nor an absence without any.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_list_is_asked_for_after_an_absence_only() {
+    let mut lab = Lab::with_join(false).await;
+    let first = lab.message("$first");
+    newest_of(&[first], &mut lab).await;
+    list(&lab, 200, vec![], Duration::ZERO).await;
+    let driver = lab.drive();
+    let apart = Duration::from_millis(1000);
+    until_asked(&lab, 1).await;
+    tokio::time::sleep(apart).await;
+
+    let busy = lab.message("$busy");
+    newest_of(&[busy], &mut lab).await;
+    tokio::time::sleep(apart).await;
+    assert_eq!(asked(&lab).await.len(), 1, "in use");
+
+    lab.book.listed.pretend_absence();
+    let next = lab.message("$next");
+    lab.sync(vec![next], (0, 0)).await;
+    tokio::time::sleep(apart).await;
+    assert_eq!(asked(&lab).await.len(), 1, "nothing was skipped");
+
+    // The sync that brings nothing yet does not hide the one that does.
+    lab.book.listed.pretend_absence();
+    lab.apply_nothing().await;
+    for id in ["$back", "$more"] {
+        let event = lab.message(id);
+        newest_of(&[event], &mut lab).await;
+    }
+    until_asked(&lab, 2).await;
+
+    // Again at once: it waits its time.
+    lab.book.listed.pretend_absence();
+    let again = lab.message("$again");
+    newest_of(&[again], &mut lab).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(asked(&lab).await.len(), 2, "too soon");
+    until_asked(&lab, 3).await;
+    driver.abort();
+}
+
+/// A request that fails is not repeated and changes nothing shown; a
+/// homeserver without a list is not asked again, one whose sync counts not
+/// at all.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_list_that_fails_or_is_not_needed_is_not_asked_for_again() {
+    for (status, given, requests) in [(429, 0, 2), (500, 0, 2), (404, 0, 1), (200, 3, 0)] {
+        let mut lab = Lab::with_join(false).await;
+        let newest = lab.mention("$newest");
+        lab.sync_with(vec![newest], (given, given), Some("before"), None)
+            .await;
+        list(&lab, status, vec![], Duration::ZERO).await;
+        let driver = lab.drive();
+        let before = shown_as(&lab, &shows(&lab, &["$newest"]).await);
+        until_asked(&lab, requests.min(1)).await;
+        tokio::time::sleep(Duration::from_millis(1000)).await;
+        lab.book.listed.pretend_absence();
+        lab.sync_with(vec![], (given, given), Some("later"), None)
+            .await;
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        assert_eq!(asked(&lab).await.len(), requests, "{status}");
+        let after = lab.book.published(&lab.room_id).unwrap();
+        assert_eq!(shown_as(&lab, &after), before, "{status}");
+        driver.abort();
+    }
+}
+
+fn shown_as(lab: &Lab, counting: &Counting) -> (u32, u32, u32) {
+    let unread = super::as_unread(&lab.rules, &lab.room(), counting);
+    (unread.messages, unread.notifications, unread.mentions)
+}
+
+/// A sealed message the homeserver lists counts as one held does, and no
+/// key is asked for.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_sealed_message_listed_counts_without_its_key() {
+    let mut lab = Lab::with_join(false).await;
+    let events = [lab.sealed("$sealed"), lab.message("$newest")];
+    newest_of(&events, &mut lab).await;
+    list(&lab, 200, listed_rows(&lab, &events), Duration::ZERO).await;
+    let driver = lab.drive();
+    let counting = shows(&lab, &["$sealed", "$newest"]).await;
+    assert_eq!(counting.unknown.total, 1);
+    let requests = lab.server.server().received_requests().await.unwrap();
+    assert!(!requests.iter().any(|r| r.url.path().contains("room_keys")));
+    driver.abort();
+}
+
+/// Once its key comes, a sealed message listed counts by what it says: here
+/// a mention.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_sealed_message_listed_is_read_once_its_key_comes() {
+    use matrix_sdk_base::crypto::{
+        olm::ExportedRoomKey,
+        vodozemac::{
+            Curve25519PublicKey, Curve25519SecretKey,
+            megolm::{GroupSession, InboundGroupSession, SessionConfig},
+        },
+    };
+    let mut lab = Lab::with_join(false).await;
+    let mut session = GroupSession::new(SessionConfig::version_1());
+    let sender_key = Curve25519PublicKey::from(&Curve25519SecretKey::new()).to_base64();
+    let mut inbound = InboundGroupSession::new(&session.session_key(), SessionConfig::version_1());
+    let key: ExportedRoomKey = serde_json::from_value(json!({
+        "algorithm": "m.megolm.v1.aes-sha2",
+        "room_id": lab.room_id,
+        "sender_key": sender_key,
+        "session_id": session.session_id(),
+        "session_key": inbound.export_at(0).unwrap().to_base64(),
+        "sender_claimed_keys": {},
+        "forwarding_curve25519_key_chain": [],
+    }))
+    .unwrap();
+    let mention = lab.mention("$sealed");
+    let plain = json!({
+        "room_id": lab.room_id, "type": "m.room.message", "content": mention["content"],
+    });
+    let mut sealed = lab.sealed("$sealed");
+    sealed["content"]["ciphertext"] = json!(session.encrypt(plain.to_string()).to_base64());
+    sealed["content"]["session_id"] = json!(session.session_id());
+    sealed["content"]["sender_key"] = json!(sender_key);
+
+    let events = [sealed, lab.message("$newest")];
+    newest_of(&events, &mut lab).await;
+    list(&lab, 200, listed_rows(&lab, &events), Duration::ZERO).await;
+    let driver = lab.drive();
+    let counting = shows(&lab, &["$sealed", "$newest"]).await;
+    assert_eq!((counting.unknown.total, counting.counts.mentions), (1, 0));
+
+    let machine = lab.client.olm_machine_for_testing().await;
+    let store = machine.as_ref().unwrap().store();
+    let imported = store.import_exported_room_keys(vec![key], |_, _| {}).await;
+    assert_eq!(imported.unwrap().imported_count, 1);
+    drop(machine);
+    for _ in 0..200 {
+        let counting = lab.book.published(&lab.room_id).unwrap();
+        if counting.counts.mentions == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let counting = shows(&lab, &["$sealed", "$newest"]).await;
+    assert_eq!(counting.unknown.total, 0, "{counting:?}");
+    assert_eq!(counting.counts, counts(2, 1), "{counting:?}");
+    driver.abort();
 }
