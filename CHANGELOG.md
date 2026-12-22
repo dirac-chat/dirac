@@ -4,6 +4,14 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+- Pinning messages from two places at once, or in two accounts that share a room, no longer undoes one of the pins. A pin is also tried again when a server in front of your homeserver answers with an error page of its own.
+- "Mark as Read" never marks as read what arrived after you chose it, however long your homeserver takes.
+- When your homeserver refuses a reaction, a deletion or a vote for good, Dirac tells you once about each, also when several are refused together, and what you send afterward is never held back by it.
+- A large file that Dirac said it could not send is no longer sent later all the same.
+- Others see you typing for as long as you type when your homeserver is slow, and no longer after you have stopped.
+- Downloads wait as long as your homeserver asks when it limits requests, and are tried again after more kinds of brief failures.
+- When Dirac does not know why a message failed, it says so instead of naming a wrong reason.
+
 ## [v2.0.0-alpha.15] - 2026-12-21
 
 - Dirac no longer says "Connection Lost!" when your homeserver is only slow, or refuses requests for a while. The banner is for a connection that is really gone. When the homeserver has answered nothing normally for a whole minute, a line says so and that Dirac keeps trying, and it goes away with the first answer. Nothing in the app is held back meanwhile.
