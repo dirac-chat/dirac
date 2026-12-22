@@ -809,7 +809,7 @@ async fn read_on_server(
     let placing = async {
         // One look at the room's history at a time; none right after one the
         // homeserver did not answer.
-        let Some(walk) = walks::Walk::try_of_history(room.own_user_id(), room.room_id()).await
+        let Some(mut walk) = walks::Walk::try_of_history(room.own_user_id(), room.room_id()).await
         else {
             return Judged::Unknown;
         };
@@ -830,6 +830,7 @@ async fn read_on_server(
                 return Judged::Unknown;
             }
         };
+        walk.answered();
         if context.events_after.iter().any(|event| by.later(event)) {
             walk.finish();
             return Judged::Read;
@@ -850,6 +851,7 @@ async fn read_on_server(
                     return Judged::Unknown;
                 }
             };
+            walk.answered();
             // The room's newest event passed: nothing after it read it.
             if page.chunk.is_empty() {
                 walk.finish();
@@ -890,7 +892,7 @@ const RECORD_PAGES: usize = 10;
 /// have it within `RECORD_PAGES` pages, or cannot be read.
 async fn read_in_record(room: &Room, event_id: &EventId) -> Option<bool> {
     use matrix_sdk::ruma::api::client::push::get_notifications;
-    let walk = walks::Walk::try_of_record(room.own_user_id()).await?;
+    let mut walk = walks::Walk::try_of_record(room.own_user_id()).await?;
     let mut from: Option<String> = None;
     for _ in 0..RECORD_PAGES {
         let mut request = get_notifications::v3::Request::new();
@@ -907,6 +909,7 @@ async fn read_in_record(room: &Room, event_id: &EventId) -> Option<bool> {
                 return None;
             }
         };
+        walk.answered();
         if let Some(found) = response.notifications.iter().find(|n| {
             n.room_id == room.room_id()
                 && n.event

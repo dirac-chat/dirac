@@ -44,8 +44,10 @@ use matrix_sdk::{
             room::message::{MessageType, RoomMessageEventContent},
         },
         serde::Raw,
+        time::Instant,
     },
     send_queue::{RoomSendQueueUpdate, SendHandle},
+    sleep::sleep,
     store::{DependentQueuedRequestKind, QueuedRequestKind},
 };
 
@@ -2661,13 +2663,17 @@ impl Active {
         // homeserver's answer: the page is asked for again.
         let mut resends = crate::error::RESENDS.iter();
         let reached_end = loop {
+            let asked = Instant::now();
             let paged = match params.dir {
                 Direction::Back => timeline.paginate_backwards(params.count).await,
                 Direction::Forward => timeline.paginate_forwards(params.count).await,
             };
             match paged {
                 Err(error) if pagination_dropped(&error) => match resends.next() {
-                    Some(pause) => matrix_sdk::sleep::sleep(*pause).await,
+                    Some(pause) => {
+                        let ran = Instant::now().saturating_duration_since(asked);
+                        sleep(crate::error::resend_pause(*pause, ran)).await;
+                    }
                     None => break Err(error),
                 },
                 paged => break paged,
@@ -3642,15 +3648,20 @@ impl Active {
         // end). Times are not used: they can tie, or disagree between
         // homeservers. Too far to read, or the homeserver not answering: not
         // known.
-        // One look at the room's history at a time; none right after one the
-        // homeserver did not answer.
-        let walk = Walk::try_of_history(&self.user_id, room.room_id()).await?;
+        // One such look at the room's history at a time; none right after one
+        // the homeserver did not answer.
+        let walk = Walk::try_of_order(&self.user_id, room.room_id()).await?;
         let names_last = |event: &matrix_sdk::deserialized_responses::TimelineEvent| {
             event.event_id() == Some(last)
         };
         let context = room
             // The members of the events alone, not the room's whole state.
-            .event_with_context(target, true, READ_ORDER_CONTEXT.into(), None)
+            .event_with_context(
+                target,
+                true,
+                READ_ORDER_CONTEXT.into(),
+                Some(page_config(&self.client)),
+            )
             .await
             .ok()?;
         if context.events_after.iter().any(names_last) {
