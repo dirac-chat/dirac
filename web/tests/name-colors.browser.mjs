@@ -2,9 +2,9 @@
 // switch in Settings > Messages off, names have their role's color; with it
 // on, a sender's name in the timeline, in a reply line and on their profile
 // takes the hue of their picture, at once after a reload, and follows a new
-// picture; a sender without a picture keeps the role's color, and the member
-// list and search results are as before. Needs a homeserver and four
-// accounts; see the README.
+// picture, and a search result shows the color the timeline shows; a sender
+// without a picture keeps the role's color, and the member list is as before.
+// Needs a homeserver and four accounts; see the README.
 
 import assert from 'node:assert/strict';
 import { chromium, firefox, webkit } from 'playwright-core';
@@ -199,6 +199,7 @@ const run = async (page) => {
     return found;
   };
   const searchBefore = await searchColors();
+  assert.equal(searchBefore, roleColors[red.userId], 'a search result has the role color');
 
   // The switch, in Settings > Messages, off by default.
   const setSwitch = async (on) => {
@@ -253,11 +254,11 @@ const run = async (page) => {
     return (await profile.count()) === 0;
   }, PATIENCE);
 
-  // The member list and search results are as they were.
+  // A search result has the timeline's color; the member list is as it was.
   assert.deepEqual(await memberColors(), membersBefore, 'member list names keep their colors');
   await page.getByRole('button', { name: 'Members', exact: true }).click();
   await drawer.waitFor({ state: 'detached' });
-  assert.equal(await searchColors(), searchBefore, 'search results are unchanged');
+  assert.equal(await searchColors(), redColor, 'a search result takes the picture color');
 
   // A reload has the colors in the first frame the names are drawn in.
   await page.reload();
@@ -292,6 +293,7 @@ const run = async (page) => {
       )
     )
   );
+  assert.equal(await searchColors(), searchBefore, 'a search result has the role color again');
 
   assert.deepEqual(errors, []);
 };
