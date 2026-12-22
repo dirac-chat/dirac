@@ -50,7 +50,8 @@ const refusedForGood = (error: unknown): boolean => {
  * after a newer one. A read that fails is tried again, less and less often,
  * for the newest message seen by then, and none is sent before that pause is
  * over. One the homeserver refuses is not tried again: the next message seen
- * is, or the same one when the room is opened again.
+ * is, or the same one when the room is opened again. Once the view went, the
+ * newest message seen is still read, with one try.
  */
 export class SeenReads {
   private readonly send: (read: SeenRead) => Promise<unknown> | undefined;
@@ -82,12 +83,9 @@ export class SeenReads {
     this.done = done;
   }
 
-  /** Whether the view is still up: a read that fails after is given up. */
+  /** Whether the view is still up. */
   setOpen(open: boolean) {
     this.open = open;
-    if (open) return;
-    clearTimeout(this.timer);
-    this.timer = undefined;
   }
 
   see(read: SeenRead) {
@@ -112,12 +110,12 @@ export class SeenReads {
       (error) => {
         const next = this.ended();
         console.error('[RoomTimeline] Failed to mark as read:', error);
-        if (!this.open) return;
         if (refusedForGood(error)) {
           this.refused = read.eventId;
           if (next) this.see(next);
           return;
         }
+        if (!this.open && !next) return;
         this.next = next ?? read;
         this.timer = setTimeout(() => {
           this.timer = undefined;

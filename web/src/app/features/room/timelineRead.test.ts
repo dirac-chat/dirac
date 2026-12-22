@@ -142,3 +142,51 @@ test('a read that fails after the view went is given up', async (t) => {
   wait(600_000);
   assert.equal(sent.length, 2);
 });
+
+test('a message seen before the view went is read once, though the read before it failed', async (t) => {
+  const { queue, see, settle, wait, sent } = reads(t);
+  see('$one');
+  see('$two');
+  queue.setOpen(false);
+  await settle(failed());
+  wait(FAILED_READ_MS - 1);
+  assert.deepEqual(sent, ['$one'], 'sent before the pause was over');
+  wait(1);
+  assert.deepEqual(sent, ['$one', '$two']);
+  await settle(failed());
+  wait(600_000);
+  assert.equal(sent.length, 2);
+});
+
+test('a read whose pause outlasts the view is sent once', async (t) => {
+  const { queue, see, settle, wait, sent } = reads(t);
+  see('$one');
+  await settle(failed());
+  queue.setOpen(false);
+  wait(FAILED_READ_MS);
+  assert.deepEqual(sent, ['$one', '$one']);
+  await settle(failed());
+  wait(600_000);
+  assert.equal(sent.length, 2);
+});
+
+test('the newest message seen during a pause is read after the view went', async (t) => {
+  const { queue, see, settle, wait, sent } = reads(t);
+  see('$one');
+  await settle(failed());
+  see('$two');
+  queue.setOpen(false);
+  // The user's own message, read on the way out.
+  see('$own');
+  wait(FAILED_READ_MS);
+  assert.deepEqual(sent, ['$one', '$own']);
+});
+
+test('a message seen before the view went is read, though the one before is refused', async (t) => {
+  const { queue, see, settle, sent } = reads(t);
+  see('$one');
+  see('$two');
+  queue.setOpen(false);
+  await settle(failed(403));
+  assert.deepEqual(sent, ['$one', '$two']);
+});
