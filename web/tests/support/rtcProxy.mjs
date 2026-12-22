@@ -19,7 +19,9 @@ import http from 'node:http';
  * lists each one's times. `limitMembers(ms, retryAfterMs)` answers every
  * request for a room's member list with 429 for `ms`, and `delayMembers(ms)`
  * passes each on only after `ms`; `membersRequests` lists those requests, as `{ at, limited }`, and `toDevice` the to-device messages
- * sent, as `{ at, users }` (who they went to).
+ * sent, as `{ at, users }` (who they went to). `passed` lists every other
+ * request it passed on but the syncs, as `{ at, method, path, status, took }`,
+ * the last two once it was answered.
  */
 export const startRtcProxy = ({ homeserver, focus, port, frontJwt = false }) =>
   new Promise((resolve, reject) => {
@@ -44,6 +46,7 @@ export const startRtcProxy = ({ homeserver, focus, port, frontJwt = false }) =>
     let membersDelay = 0;
     const membersRequests = [];
     const toDevice = [];
+    const passed = [];
     const server = http.createServer(async (request, response) => {
       const path = request.url ?? '/';
       const cors = {
@@ -102,7 +105,7 @@ export const startRtcProxy = ({ homeserver, focus, port, frontJwt = false }) =>
           }
           jwtRequests.push({ path: path.slice('/jwt'.length), device });
         }
-        const passed = http.request(
+        const forJwt = http.request(
           {
             host: jwt.hostname,
             port: jwt.port,
@@ -116,11 +119,11 @@ export const startRtcProxy = ({ homeserver, focus, port, frontJwt = false }) =>
             reply.pipe(response);
           }
         );
-        passed.on('error', () => {
+        forJwt.on('error', () => {
           response.writeHead(502, cors);
           response.end();
         });
-        passed.end(body);
+        forJwt.end(body);
         return;
       }
       if (focus && path.startsWith('/_matrix/client/unstable/org.matrix.msc4143/rtc/transports')) {
@@ -173,6 +176,9 @@ export const startRtcProxy = ({ homeserver, focus, port, frontJwt = false }) =>
           toDevice.push({ at, users: Object.keys(messages) });
         });
       }
+      const [pathOnly] = path.split('?');
+      const logged = { at: Date.now(), method: request.method, path: pathOnly };
+      if (request.method !== 'OPTIONS' && !pathOnly.endsWith('/sync')) passed.push(logged);
       const forward = http.request(
         {
           host: upstream.hostname,
@@ -182,6 +188,7 @@ export const startRtcProxy = ({ homeserver, focus, port, frontJwt = false }) =>
           headers: { ...request.headers, host: upstream.host },
         },
         (reply) => {
+          Object.assign(logged, { status: reply.statusCode, took: Date.now() - logged.at });
           response.writeHead(reply.statusCode ?? 502, reply.headers);
           reply.pipe(response);
         }
@@ -233,6 +240,7 @@ export const startRtcProxy = ({ homeserver, focus, port, frontJwt = false }) =>
         },
         membersRequests,
         toDevice,
+        passed,
         holdSync: (hold) => {
           holdSync = hold;
         },

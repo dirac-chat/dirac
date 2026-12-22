@@ -164,6 +164,8 @@ const MEMBERS_LACKING: Duration = Duration::from_secs(5 * 60);
 const MEMBERS_RAN_TIMES: u32 = 60;
 /// How long at least after a fetch that failed.
 const MEMBERS_FAILED: Duration = Duration::from_secs(60);
+/// How long at least after a fetch of a call for what the sync skipped.
+const MEMBERS_SKIPPED: Duration = Duration::from_secs(60);
 const MEMBERS_KEY_FAILED: Duration = Duration::from_secs(10);
 /// How many lists one fetch for a key asks for at most, where what the sync
 /// skipped meanwhile makes the last one too old.
@@ -182,17 +184,20 @@ pub(super) enum MembersFor {
     ItsOwn,
     /// A call goes by it: it has every change up to the last the sync skipped.
     Call,
-    /// A call's key, whose check began then (`Room::members_moment`).
+    /// A key of a call goes by it, for something that began then
+    /// (`Room::members_known_since`).
     Key(u64),
+    /// Someone in the call is not known to be in the room.
+    Caller,
 }
 
 impl MembersFor {
     /// Whether the room's list as it is will do.
     fn has(self, room: &Room) -> bool {
         match self {
-            Self::Lacking | Self::ItsOwn => room.are_members_synced(),
+            Self::Lacking | Self::ItsOwn | Self::Caller => room.are_members_synced(),
             Self::Call => room.members_usable_since(0),
-            Self::Key(since) => room.members_usable_since(since),
+            Self::Key(since) => room.members_known_since(since),
         }
     }
 }
@@ -204,6 +209,8 @@ struct MembersFetched {
     /// How long it ran.
     ran: Duration,
     failed: bool,
+    /// Whether a call fetched it for what the sync skipped.
+    skipped: bool,
 }
 
 impl MembersFetched {
@@ -214,6 +221,7 @@ impl MembersFetched {
             at: started,
             ran: Duration::ZERO,
             failed: true,
+            skipped: false,
         }
     }
 
@@ -224,16 +232,21 @@ impl MembersFetched {
             at,
             ran: at.saturating_duration_since(asked),
             failed,
+            skipped: false,
         }
     }
 
     fn next(&self, why: MembersFor) -> Instant {
         self.at
             + match why {
-                MembersFor::Key(_) if self.failed => self.ran.max(MEMBERS_KEY_FAILED),
+                MembersFor::Key(_) | MembersFor::Caller if self.failed => {
+                    self.ran.max(MEMBERS_KEY_FAILED)
+                }
                 _ if self.failed => self.ran.max(MEMBERS_FAILED),
-                MembersFor::Key(_) => Duration::ZERO,
-                MembersFor::Lacking | MembersFor::Call => {
+                MembersFor::Call if self.skipped => self.ran.max(MEMBERS_SKIPPED),
+                // The last one was before what the sync skipped.
+                MembersFor::Key(_) | MembersFor::Call => Duration::ZERO,
+                MembersFor::Lacking | MembersFor::Caller => {
                     (self.ran * MEMBERS_RAN_TIMES).clamp(MEMBERS_LACKING, MEMBERS_BY_ITSELF)
                 }
                 MembersFor::ItsOwn => MEMBERS_BY_ITSELF,
@@ -687,7 +700,12 @@ impl Active {
             let fetched = match why {
                 MembersFor::Key(since) => {
                     let until = started + MEMBERS_KEY_WAITS;
-                    room.load_members_for_check(since, &lists, until).await
+                    // The second for a first one that went with a request from
+                    // before an absence.
+                    match room.load_members_for_check(since, &lists, until).await {
+                        Ok(()) => room.load_members_for_check(since, &lists, until).await,
+                        failed => failed,
+                    }
                 }
                 _ => room.sync_members().await,
             };
@@ -704,7 +722,10 @@ impl Active {
         };
         // A key whose list came behind once more waits as after a failure.
         let behind = matches!(why, MembersFor::Key(_)) && !why.has(room);
-        *last = Some(MembersFetched::since(asked, fetched.is_err() || behind));
+        *last = Some(MembersFetched {
+            skipped: why == MembersFor::Call,
+            ..MembersFetched::since(asked, fetched.is_err() || behind)
+        });
         match fetched {
             Ok(_) => {
                 if room.members_usable_since(moment) {
@@ -720,15 +741,15 @@ impl Active {
     }
 
     /// Reads the member event of `user`, whom the room's stored members lack
-    /// although they are in it. As rarely as a list is fetched by itself: what
+    /// although they are in it, as rarely as a list is fetched for `why`: what
     /// the homeserver answered once, it answers again.
-    pub(super) async fn load_member(&self, room: &Room, user: &UserId) {
+    pub(super) async fn load_member(&self, room: &Room, user: &UserId, why: MembersFor) {
         let last = self.member_fetches.last(room, Some(user));
         // One under way is waited for, and is this one's too.
         let mut last = last.lock().await;
         let started = Instant::now();
         if super::reconcile::joined_known(room, user).await
-            || last.is_some_and(|last| last.next(MembersFor::ItsOwn) > started)
+            || last.is_some_and(|last| last.next(why) > started)
         {
             return;
         }
@@ -744,12 +765,27 @@ impl Active {
         *last = Some(MembersFetched::since(started, loaded.is_err() && !withheld));
         if withheld {
             room.mark_members_missing();
-            self.fetch_members(room, MembersFor::ItsOwn).await;
+            let why = match why {
+                MembersFor::Caller => MembersFor::Lacking,
+                why => why,
+            };
+            self.fetch_members(room, why).await;
         } else if let Err(error) = loaded {
             tracing::debug!(room = %room.room_id(), %error, "could not read a member's event");
         } else {
+            if super::reconcile::joined_known(room, user).await {
+                // Whoever leaves and comes back is asked for anew.
+                *last = None;
+            }
             let _ = self.member_fetches.came.send(room.room_id().to_owned());
         }
+    }
+
+    /// Whether the member event of `user` may be read for `why` now.
+    pub(super) fn member_due(&self, room: &Room, user: &UserId, why: MembersFor) -> bool {
+        let last = self.member_fetches.last(room, Some(user));
+        let last = last.try_lock();
+        last.is_ok_and(|last| last.is_none_or(|last| last.next(why) <= Instant::now()))
     }
 
     /// Waits until the room's member list is to be fetched for `why`: for ever
@@ -3561,15 +3597,17 @@ mod member_list_tests {
     #[test]
     fn a_list_that_lacks_members_comes_sooner_and_a_costly_one_later() {
         let at = Instant::now();
-        let after = |ran: u64, failed: bool, why: MembersFor| {
+        let fetched = |ran: u64, failed: bool, skipped: bool, why: MembersFor| {
             MembersFetched {
                 at,
                 ran: Duration::from_secs(ran),
                 failed,
+                skipped,
             }
             .next(why)
             .saturating_duration_since(at)
         };
+        let after = |ran, failed, why| fetched(ran, failed, false, why);
         assert_eq!(after(1, false, MembersFor::Lacking), MEMBERS_LACKING);
         assert_eq!(
             after(10, false, MembersFor::Lacking),
@@ -3582,6 +3620,14 @@ mod member_list_tests {
             after(180, true, MembersFor::Lacking),
             Duration::from_secs(180)
         );
+        // A call asks at once for what a sync skipped, then not so soon again.
+        let call = MembersFor::Call;
+        assert_eq!(after(90, false, call), Duration::ZERO);
+        assert_eq!(fetched(1, false, true, call), MEMBERS_SKIPPED);
+        assert_eq!(fetched(90, false, true, call), Duration::from_secs(90));
+        assert_eq!(after(1, true, call), MEMBERS_FAILED);
+        assert_eq!(after(1, true, MembersFor::Caller), MEMBERS_KEY_FAILED);
+        assert_eq!(after(1, false, MembersFor::Caller), MEMBERS_LACKING);
     }
 
     fn member_event(user: &str, name: &str, membership: &str, ts: u64) -> Value {
@@ -3849,7 +3895,7 @@ mod member_list_tests {
                 .expect("joined");
             let ann = UserId::parse(ANN).unwrap();
             for _ in 0..3 {
-                active.load_member(&room, &ann).await;
+                active.load_member(&room, &ann, MembersFor::ItsOwn).await;
             }
             let asked = |what: &str| {
                 let log = log.lock().unwrap();

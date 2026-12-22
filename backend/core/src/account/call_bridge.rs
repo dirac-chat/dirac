@@ -29,7 +29,7 @@
 //!   to what it answers by its ID, and nothing else is read from it.
 
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{BTreeSet, HashMap, HashSet, VecDeque},
     time::Duration,
 };
 
@@ -65,7 +65,7 @@ pub(crate) struct Roster {
     members: HashMap<String, Value>,
     devices: Vec<CallDevice>,
     current: HashMap<String, String>,
-    lacking: bool,
+    lacking: BTreeSet<String>,
 }
 
 impl Roster {
@@ -73,7 +73,11 @@ impl Roster {
     pub(crate) fn new(state: CallState, listed: bool) -> Self {
         let devices = state.devices();
         let current = state.current();
-        let lacking = !listed && state.lacking();
+        let lacking = if listed {
+            BTreeSet::new()
+        } else {
+            state.lacking()
+        };
         Self {
             events: state.events,
             members: state.members,
@@ -149,8 +153,8 @@ pub(crate) struct Bridge {
     early: VecDeque<Early>,
     /// A step had no roster: the next tick publishes what it could not.
     behind: bool,
-    /// Someone may be in the call who is not listed.
-    lacking: bool,
+    /// Those in the call, or who may be, whom the stored members do not have.
+    lacking: BTreeSet<String>,
     /// When the room's member list last came.
     listed_at: Option<u64>,
     /// When the bridge looks again.
@@ -209,7 +213,7 @@ impl Bridge {
             asked: HashSet::new(),
             early: VecDeque::new(),
             behind: false,
-            lacking: false,
+            lacking: BTreeSet::new(),
             listed_at: None,
             look_at: None,
         }
@@ -217,7 +221,10 @@ impl Bridge {
 
     /// Whether the bridge wants to look again: something waits.
     fn wants_tick(&self) -> bool {
-        self.behind || self.lacking || !self.outgoing.is_empty() || !self.early.is_empty()
+        self.behind
+            || !self.lacking.is_empty()
+            || !self.outgoing.is_empty()
+            || !self.early.is_empty()
     }
 
     /// How long until the bridge wants to look again, if anything waits. The
@@ -233,10 +240,10 @@ impl Bridge {
         Some(Duration::from_millis(at.saturating_sub(now)))
     }
 
-    /// Whether someone may be in the call who is not listed: only the room's
-    /// member list tells.
-    pub(crate) fn lacking(&self) -> bool {
-        self.lacking
+    /// The users in the call, or who may be, whom the stored members do not
+    /// have: only the homeserver tells.
+    pub(crate) fn lacking(&self) -> &BTreeSet<String> {
+        &self.lacking
     }
 
     /// The room's member list came: a step, in which the keys whose send
@@ -392,7 +399,7 @@ impl Bridge {
             return Default::default();
         };
         self.behind = false;
-        self.lacking = roster.lacking;
+        self.lacking.clone_from(&roster.lacking);
         if !self.begun {
             return Default::default();
         }
@@ -437,7 +444,7 @@ impl Bridge {
     /// the call, to the widget or to the devices. A key whose device left the
     /// call is dropped, and one that waited too long for its device.
     fn keys(&mut self, roster: Option<&Roster>, now: u64) -> Vec<Out> {
-        let lacking = roster.is_some_and(|roster| roster.lacking);
+        let lacking = roster.is_some_and(|roster| !roster.lacking.is_empty());
         self.outgoing.retain_mut(|key| {
             if roster.is_some_and(|roster| roster.has(&key.recipient)) {
                 key.until = None;
@@ -649,8 +656,6 @@ fn earlier(content: &Value, than: &Value) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
-
     use super::*;
     use crate::account::membership::own_key;
 
@@ -1099,7 +1104,7 @@ mod tests {
             assert!(bridge.wants_tick());
             bridge.step(Some(roster), t + KEY_WAIT_MS + 1);
             assert_eq!(bridge.wants_tick(), waits);
-            assert_eq!(bridge.lacking(), waits);
+            assert_eq!(bridge.lacking().contains(BOB), waits);
             let out = bridge.list_came(Some(&bob_in(t)), t + 2 * KEY_WAIT_MS);
             assert_eq!(keys(&out), (usize::from(waits), usize::from(waits)));
         }

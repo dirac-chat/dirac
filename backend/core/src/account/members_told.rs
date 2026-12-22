@@ -567,6 +567,22 @@ pub(super) mod tests {
     }
 
     pub(crate) async fn sync(active: &Active, timeline: &[Value], state: &[Value], limited: bool) {
+        synced(active, timeline, state, limited, None).await;
+    }
+
+    /// The same by a request sent just now, after any member list came.
+    pub(crate) async fn sync_now(active: &Active, timeline: &[Value], state: &[Value]) {
+        let sent_at = active.client.own_membership_ticket();
+        synced(active, timeline, state, false, Some(sent_at)).await;
+    }
+
+    async fn synced(
+        active: &Active,
+        timeline: &[Value],
+        state: &[Value],
+        limited: bool,
+        sent_at: Option<matrix_sdk_base::MembershipTicket>,
+    ) {
         fn raw<T>(events: &[Value]) -> Vec<Raw<T>> {
             events
                 .iter()
@@ -581,7 +597,7 @@ pub(super) mod tests {
         response.rooms.insert(RoomId::parse(HALL).unwrap(), room);
         active
             .client
-            .process_sliding_sync_test_helper(&response, &Default::default())
+            .process_sliding_sync_sent_at_test_helper(&response, &Default::default(), sent_at)
             .await
             .unwrap();
     }

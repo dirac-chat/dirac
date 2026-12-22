@@ -3,8 +3,10 @@
 // media through a LiveKit SFU. One starts the call and a second joins; a third
 // joins during it; that one is removed from the room and must get no later
 // key, while the others go on; and the fourth is invited, joins the room and
-// at once its call. Last, a call starts in a new room while the homeserver
-// turns down every request for its member list.
+// at once its call, which has those in it ask for no member list. It does so
+// once more while the homeserver turns down every request for the list: the
+// others go on hearing each other. Last, a call starts in a new room while the
+// list is turned down.
 //
 // "Heard" and "seen" are what the decoder gives out: the energy of the
 // decoded sound, the frames of the decoded picture. A packet that could not
@@ -23,6 +25,8 @@
 //   CALL_MEMBERS_DELAY_MS        how long the homeserver takes for a member
 //                                list more than it does, in those rounds
 //                                (default 0)
+//   CALL_MEMBERS_REFUSED_MS      how long the member list is turned down while
+//                                someone comes to a running call (default 60000)
 //   CALL_MEMBERS_LIMIT_MS        how long the member list is turned down
 //                                (default 20000)
 //   CALL_MEMBERS_SETTLE_MS       how long the first three are in a call of
@@ -50,6 +54,7 @@ const focus = process.env.DIRAC_TEST_RTC_FOCUS;
 const portBase = Number(process.env.CALL_TEST_PORT_BASE ?? 8703);
 const rounds = Number(process.env.CALL_MEMBERS_ROUNDS ?? 3);
 const delayMs = Number(process.env.CALL_MEMBERS_DELAY_MS ?? 0);
+const refusedMs = Number(process.env.CALL_MEMBERS_REFUSED_MS ?? 60_000);
 const limitMs = Number(process.env.CALL_MEMBERS_LIMIT_MS ?? 20_000);
 const settleMs = Number(process.env.CALL_MEMBERS_SETTLE_MS ?? 0);
 const shots = process.env.CALL_TEST_SCREENSHOTS;
@@ -80,6 +85,8 @@ const browser = await chromium.launch({
 });
 const errors = [];
 const results = {};
+/** What the suite is at, for the error that ends it. */
+let step = 'signing in';
 
 /**
  * In Element Call's frame, `__call` keeps what came of the others: `samples`,
@@ -333,8 +340,10 @@ const run = async (sessions) => {
     await pause(3_000);
   }
   // Two people: each hears and sees the other.
+  step = 'the first starts the call';
   await callButton(one).click(PATIENCE);
   await eventually(async () => (await memberships(roomId, ann)).length === 1, PATIENCE);
+  step = 'the second joins it';
   await labeled(two, 'Join Call');
   let clicked = Date.now();
   await callButton(two).click();
@@ -347,6 +356,7 @@ const run = async (sessions) => {
   };
 
   // A third, in the room already, joins during the call.
+  step = 'a third joins it';
   let before = await Promise.all([known(one), known(two)]);
   // What the first two hear and see of each other, to tell it from the third.
   const ofTheOther = await Promise.all([heardTracks(one), heardTracks(two)]);
@@ -367,6 +377,7 @@ const run = async (sessions) => {
 
   // It is removed from the room during the call. The others make new keys,
   // none of which goes to it, and hear each other without a break.
+  step = 'the third is removed from the room';
   await pause(12_000);
   const calm = Date.now();
   // The key each uses, not the highest it ever had: an earlier call counts too.
@@ -409,6 +420,9 @@ const run = async (sessions) => {
     })
   );
   results.removed.longestGapMs = gaps;
+  results.removed.memberLists = proxies
+    .slice(0, 2)
+    .map((proxy) => proxy.membersRequests.filter(({ at }) => at >= removed).length);
   gaps.forEach(({ after }, side) => {
     assert.ok(after.audio.tracks === 1 && after.video.tracks === 1, `side ${side} lost the other`);
     assert.ok(after.audio.ms < 2_500, `side ${side} heard nothing for ${after.audio.ms} ms`);
@@ -420,6 +434,7 @@ const run = async (sessions) => {
   proxies.forEach((proxy) => proxy.delayMembers(delayMs));
   for (let round = 1; round <= rounds; round += 1) {
     /* eslint-disable no-await-in-loop */
+    step = `someone comes to the room and the call, round ${round}`;
     await ann.invite(roomId, dan.userId);
     await goTo(four, roomId);
     const join = four.page
@@ -449,13 +464,71 @@ const run = async (sessions) => {
       memberLists: proxies.map((proxy, index) => proxy.membersRequests.length - asked[index]),
     });
     await hangUp(four, roomId, dan);
+    const left = proxies.map((proxy) => proxy.membersRequests.length);
     await dan.post(`/rooms/${encodeURIComponent(roomId)}/leave`, {});
-    await pause(2_000);
+    await pause(5_000);
+    results.newcomer[round - 1].listsAtLeave = proxies
+      .slice(0, 2)
+      .map((proxy, index) => proxy.membersRequests.length - left[index]);
     /* eslint-enable no-await-in-loop */
   }
 
   proxies.forEach((proxy) => proxy.delayMembers(0));
+  results.newcomer.forEach(({ memberLists, listsAtLeave }) => {
+    assert.deepEqual(memberLists.slice(0, 2), [0, 0], 'someone who came cost a member list');
+    assert.deepEqual(listsAtLeave, [0, 0], 'someone who left cost a member list');
+  });
 
+  // The same while the member list is turned down: the first two make new keys
+  // for the one who came, and hear each other without a break.
+  step = 'someone comes while the member list is refused';
+  await ann.invite(roomId, dan.userId);
+  await goTo(four, roomId);
+  const joinAgain = four.page
+    .getByTestId('room-card')
+    .getByRole('button', { name: 'Join', exact: true });
+  await joinAgain.waitFor(PATIENCE);
+  await pause(10_000);
+  before = await Promise.all([known(one), known(two)]);
+  const indexesBefore = await Promise.all([lastIndex(one), lastIndex(two)]);
+  proxies.forEach((proxy) => proxy.limitMembers(refusedMs, 5_000));
+  const refusedAt = Date.now();
+  await joinAgain.click();
+  await labeled(four, 'Join Call');
+  clicked = Date.now();
+  await callButton(four).click();
+  const heardWhile = await hears(four, 2);
+  await pause(Math.max(0, refusedAt + refusedMs - Date.now()));
+  const indexesAfter = await Promise.all([lastIndex(one), lastIndex(two)]);
+  const unbroken = await Promise.all(
+    [one, two].map(async (session, side) =>
+      longestGap(
+        (await kept(session, 'samples')) ?? [],
+        ofTheOther[side],
+        refusedAt,
+        refusedAt + refusedMs
+      )
+    )
+  );
+  results.refused = {
+    newcomerHearsBoth: seconds(heardWhile.heard - clicked),
+    newKeys: indexesAfter.map((index, side) => index !== indexesBefore[side]),
+    longestGapMs: unbroken,
+    memberLists: proxies.map(
+      (proxy) => proxy.membersRequests.filter(({ at }) => at >= refusedAt).length
+    ),
+  };
+  assert.deepEqual(results.refused.newKeys, [true, true], 'no new key for the one who came');
+  unbroken.forEach(({ audio, video }, side) => {
+    assert.ok(audio.tracks === 1 && video.tracks === 1, `side ${side} lost the other`);
+    assert.ok(audio.ms < 2_500, `side ${side} heard nothing for ${audio.ms} ms`);
+    assert.ok(video.ms < 2_000, `side ${side} saw nothing for ${video.ms} ms`);
+  });
+  const heardAfter = await Promise.all([hears(one, 1, before[0]), hears(two, 1, before[1])]);
+  results.refused.newcomerHeard = heardAfter.map(({ heard }) => seconds(heard - clicked));
+  await hangUp(four, roomId, dan);
+
+  step = 'nothing goes to the one removed';
   // From the removal on, nothing encrypted went to the one removed, and
   // Element Call asked for none.
   const late = proxies.flatMap((proxy, index) =>
@@ -472,16 +545,25 @@ const run = async (sessions) => {
   results.removed.keysToOthers = proxies
     .slice(0, 2)
     .map((proxy) => proxy.toDevice.filter(({ at }) => at > removed).length);
+  step = 'the first two leave the call';
   await hangUp(one, roomId, ann);
   await hangUp(two, roomId, ben);
 
   // A call in a new room while the homeserver turns the member list down.
+  step = 'a call starts in a new room while the member list is refused';
   proxies.forEach((proxy) => proxy.limitMembers(limitMs, 5_000));
   const limitedAt = Date.now();
   const limitedRoom = await encryptedRoom('Limited corner', [ben]);
   await Promise.all([one, two].map((session) => goTo(session, limitedRoom)));
+  // The last room's call button is there until the new room is.
+  await Promise.all(
+    [one, two].map(({ page }) =>
+      page.getByTestId('room-title').filter({ hasText: 'Limited corner' }).waitFor(PATIENCE)
+    )
+  );
   await callButton(one).click(PATIENCE);
   await eventually(async () => (await memberships(limitedRoom, ann)).length === 1, PATIENCE);
+  step = 'the second joins that call';
   await labeled(two, 'Join Call');
   clicked = Date.now();
   await callButton(two).click();
@@ -530,6 +612,7 @@ const run = async (sessions) => {
     );
     results.limitedTexts = texts;
   }
+  step = 'the end of that call';
   await hangUp(one, limitedRoom, ann);
   await hangUp(two, limitedRoom, ben);
   assert.deepEqual(errors, []);
@@ -551,6 +634,18 @@ try {
       const asked = (await askedOf({ page }).catch(() => undefined)) ?? [];
       const sent = proxies[index].toDevice;
       console.error(`KEYS ${index}: asked for ${asked.length}, ${sent.length} to-device sends`);
+      const requests = proxies[index].passed
+        .concat(
+          proxies[index].membersRequests
+            .filter(({ limited }) => limited)
+            .map(({ at }) => ({ at, status: 'refused' }))
+        )
+        .sort((a, b) => a.at - b.at)
+        .slice(-25)
+        .map(({ at, method = 'GET', path = '/members', status = 'no answer', took }) =>
+          [`${seconds(at - Date.now())} s`, method, path, status, took].join(' ')
+        );
+      console.error(scrub(`REQUESTS ${index}:\n${requests.join('\n')}`));
       const trouble = lines.filter((line) => /^(error|warning)/.test(line));
       console.error(scrub(`TROUBLE ${index}: ${trouble.slice(-15).join(' | ')}`));
       if (shots) {
@@ -558,7 +653,7 @@ try {
       }
     })
   );
-  console.error(scrub(error instanceof Error ? error.stack ?? error.message : String(error)));
+  console.error(scrub(`FAILED while ${step}: ${error?.stack ?? error}`));
   console.error(`REACHED:\n${report(scrub, results)}`);
   process.exitCode = 1;
 } finally {

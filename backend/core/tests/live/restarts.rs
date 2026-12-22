@@ -415,8 +415,10 @@ async fn kick(homeserver: &str, by: &OtherClient, room_id: &str, user_id: &str) 
 /// A message in an encrypted room that waited for the next start, or is sent
 /// as the app comes back from the background, goes by who is in the room then:
 /// someone removed meanwhile does not get its key. After a start that takes
-/// the room's member list, asked for once, and after the background the first
-/// sync's answer and no request. Prints how long each takes to be sent.
+/// the room's member list, asked for once, and once more only where the first
+/// sync's answer says after that request that it skipped events of the room;
+/// after the background the first sync's answer and no request. Prints how long
+/// each takes to be sent.
 #[tokio::test(flavor = "multi_thread")]
 async fn what_waited_for_the_start_goes_by_who_is_there_then() {
     let Some((homeserver, accounts)) = live() else {
@@ -428,9 +430,12 @@ async fn what_waited_for_the_start_goes_by_who_is_there_then() {
     // The room key each message went with, and whom keys were sent to.
     let sessions = Arc::new(Mutex::new(Vec::<String>::new()));
     let told = Arc::new(Mutex::new(String::new()));
+    // When a sync's answer skipped events, and of which room.
+    let skipped = Arc::new(Mutex::new(Vec::<(Instant, String)>::new()));
     let proxy = Proxy::start(&homeserver, {
         let (breaks, slow_sync) = (breaks.clone(), slow_sync.clone());
         let (sessions, told) = (sessions.clone(), told.clone());
+        let skipped = skipped.clone();
         move |seen: &Seen<'_>| {
             if seen.path.contains("/send/m.room.encrypted/") {
                 let session = seen.body["session_id"].as_str().unwrap_or_default();
@@ -445,6 +450,18 @@ async fn what_waited_for_the_start_goes_by_who_is_there_then() {
             }
             if seen.path.ends_with("/sync") && slow_sync.load(SeqCst) {
                 return Verdict::Hold(Duration::from_millis(1_000));
+            }
+            if seen.path.ends_with("/sync") {
+                let skipped = skipped.clone();
+                return Verdict::Edit(Box::new(move |status, answer| {
+                    for (room_id, room) in answer["rooms"].as_object().into_iter().flatten() {
+                        if room["limited"] == true {
+                            let now = (Instant::now(), room_id.clone());
+                            skipped.lock().unwrap().push(now);
+                        }
+                    }
+                    (status, answer)
+                }));
             }
             Verdict::Forward
         }
@@ -525,7 +542,7 @@ async fn what_waited_for_the_start_goes_by_who_is_there_then() {
             slow_sync.store(true, SeqCst);
             told.lock().unwrap().clear();
         }
-        let (tried, lists) = (sessions.lock().unwrap().len(), proxy.count("/members"));
+        let (tried, asked) = (sessions.lock().unwrap().len(), proxy.count("/members"));
         let started = Instant::now();
         backend = start(&dir).await;
         ui = Ui::connect(&backend);
@@ -535,11 +552,33 @@ async fn what_waited_for_the_start_goes_by_who_is_there_then() {
         .await;
         let sent = *proxy.times("/send/m.room.encrypted/").last().unwrap();
         let sync = proxy.times("/sync").into_iter().find(|at| *at > started);
-        let lists = proxy.count("/members") - lists;
+        let lists = proxy.times("/members").split_off(asked);
+        let overtaken = |first: Instant, second: Instant| {
+            let skipped = skipped.lock().unwrap();
+            let mut of_it = skipped.iter().filter(|(_, room_id)| room_id == off);
+            of_it.any(|(at, _)| (first..=second).contains(at))
+        };
         eprintln!(
-            "[{round}] sent {:?} after the start, the first sync asked after {:?}, member lists {lists}",
+            "[{round}] sent {:?} after the start, the first sync asked after {:?}, \
+             member lists after {:?}, answers that skipped events after {:?}",
             sent - started,
             sync.map(|at| at - started),
+            proxy
+                .lines("/members")
+                .split_off(asked)
+                .iter()
+                .map(|(at, line)| (
+                    *at - started,
+                    line.contains(&*off.replace('!', "%21")) || line.contains(off.as_str())
+                ))
+                .collect::<Vec<_>>(),
+            skipped
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(at, _)| *at > started)
+                .map(|(at, room_id)| (*at - started, room_id == off))
+                .collect::<Vec<_>>(),
         );
         keys.push(sessions.lock().unwrap()[tried].clone());
         if last {
@@ -551,7 +590,12 @@ async fn what_waited_for_the_start_goes_by_who_is_there_then() {
             }
         } else {
             took.push(sent - started);
-            if lists > 1 {
+            let needless = match lists[..] {
+                [] | [_] => false,
+                [first, second] => !overtaken(first, second),
+                _ => true,
+            };
+            if needless {
                 wrong.push("a start asks for a member list more than once");
             }
         }
