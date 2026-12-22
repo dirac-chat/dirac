@@ -10,6 +10,7 @@ use super::{
     CreateRoomParams, Empty, Focus, JoinParams, MarkReadParams, OtherClient, Proxy, SendParams, Ui,
     Value, Verdict, data_dir, json, json_of, live, live_timeline, login, p, send_now, start, tokio,
 };
+use crate::support;
 use dirac_protocol::{
     rooms::{MarkRoomReadParams, SetAccountDataParams},
     timeline::{EditParams, ReactParams, RedactParams},
@@ -283,7 +284,7 @@ async fn a_direct_chat_is_read_at_once_whatever_is_newest() {
     assert!(accounts.len() >= 4, "this test needs four accounts");
     let wire = Wire::default();
     let proxy = recording(&homeserver, wire.clone()).await;
-    let backend = start(&data_dir("reads")).await;
+    let backend = support::start_alone(&data_dir("reads")).await;
     let mut ui = Ui::connect(&backend);
     let me = login(&mut ui, &proxy.url, &accounts[2]).await;
     let other = login(&mut ui, &proxy.url, &accounts[3]).await;
@@ -826,7 +827,7 @@ async fn a_read_clears_the_count_before_the_homeserver_answers() {
         Verdict::Forward
     })
     .await;
-    let backend = start(&data_dir("reads-at-once")).await;
+    let backend = support::start_alone(&data_dir("reads-at-once")).await;
     let mut ui = Ui::connect(&backend);
     let me = login(&mut ui, &proxy.url, &accounts[2]).await;
     let friend = OtherClient::login(&homeserver, &accounts[3]).await;

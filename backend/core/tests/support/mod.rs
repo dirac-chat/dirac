@@ -118,6 +118,17 @@ pub async fn start(dir: &PathBuf) -> Backend {
     start_with_host(dir).await.0
 }
 
+/// Starts a backend that opens its stores alone, as the desktop, Android and
+/// server apps do: a test of how long something takes measures no lease
+/// between processes, which costs a store write for each look.
+pub async fn start_alone(dir: &PathBuf) -> Backend {
+    wait_closed(dir).await;
+    let host = Arc::new(DirHost::new(dir, "Dirac test"));
+    host.take_root_lock(Duration::ZERO)
+        .expect("nobody else on the directory");
+    Backend::start(host).await.expect("backend starts")
+}
+
 /// Starts a backend whose accounts turn idle this long after the last input
 /// in a window (`Host::idle_after`).
 pub async fn start_idle_after(dir: &PathBuf, idle_after: Duration) -> Backend {
