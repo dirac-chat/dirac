@@ -22063,11 +22063,13 @@ async fn unread_counts_follow_the_rules() {
     let back = std::time::Instant::now();
     let rooms = ui.subscribe::<p::Rooms>(Some(&me), Empty {}).await;
     if !counts_unread(&homeserver).await {
-        // Nothing but the messages held counts there: the chats are unread at
-        // once, and their counts climb as the user pages them back.
+        // The homeserver's list of the newest hundred notifications says what
+        // no message held does: these two chats' part of them, a third of
+        // what the fillers and the other rooms leave. The counts climb on as
+        // the user pages the chats back.
         for room_id in [&plain, &secret] {
-            ui.wait(rooms, "the chat unread", |r| {
-                (unread_of(r, room_id)?.0 > 0).then_some(())
+            ui.wait(rooms, "the messages the homeserver lists to count", |r| {
+                (unread_of(r, room_id)?.0 >= 25).then_some(())
             })
             .await;
             ui.subscribe::<p::Timeline>(Some(&me), live_timeline(room_id))
@@ -27961,7 +27963,8 @@ async fn is_tuwunel(homeserver: &str) -> bool {
 }
 
 /// Whether the homeserver's sliding sync counts what is unread. Synapse's
-/// says 0 for every room: there only the messages the device holds count.
+/// says 0 for every room: there the messages the device holds count, and
+/// those among the newest hundred notifications the homeserver lists.
 async fn counts_unread(homeserver: &str) -> bool {
     is_tuwunel(homeserver).await
         || matrix_sdk::reqwest::get(format!("{homeserver}/_continuwuity/server_version"))

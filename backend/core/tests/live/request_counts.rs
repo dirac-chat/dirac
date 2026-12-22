@@ -12,8 +12,9 @@ use std::{
 };
 
 use super::{
-    CreateRoomParams, Direction, Empty, Focus, PaginateParams, RoomParams, TypingParams, Ui,
-    Verdict, data_dir, json, live, live_timeline, login, messages, p, start, tokio,
+    CreateRoomParams, Direction, Empty, Focus, OtherClient, PaginateParams, RoomParams,
+    TypingParams, Ui, Verdict, counts_unread, data_dir, json, live, live_timeline, login, messages,
+    p, start, tokio, unread_of,
 };
 use crate::{
     stall::{ONE, STALL_ACCOUNTS},
@@ -790,6 +791,206 @@ async fn a_start_and_a_conversation_ask_little_about_the_keys() {
     assert!(again.is_empty(), "asked again: {again:?}");
     assert_eq!(of(&talked, VERSION), 0, "{talked:#?}");
     drop((ui, writer_ui));
+    backend.shutdown().await;
+    writer_backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&writer_dir);
+}
+
+/// A message as another client sends it.
+async fn say(client: &OtherClient, room_id: &str, content: serde_json::Value) -> String {
+    let txn = matrix_sdk::ruma::TransactionId::new();
+    let path = format!("rooms/{room_id}/send/m.room.message/{txn}");
+    let url = format!("{}/_matrix/client/v3/{path}", client.homeserver);
+    let request = client.http.put(url).bearer_auth(&client.token);
+    let answer = request
+        .header("Content-Type", "application/json")
+        .body(content.to_string())
+        .send()
+        .await
+        .expect("a message sent");
+    let sent = super::json_of(answer).await;
+    sent["event_id"].as_str().expect("its event").to_owned()
+}
+
+/// The account read the room up to this event, on another device.
+async fn read_up_to(client: &OtherClient, room_id: &str, event_id: &str) {
+    let path = format!("rooms/{room_id}/receipt/m.read/{event_id}");
+    let url = format!("{}/_matrix/client/v3/{path}", client.homeserver);
+    let request = client.http.post(url).bearer_auth(&client.token);
+    let answer = request
+        .header("Content-Type", "application/json")
+        .body("{}")
+        .send()
+        .await
+        .expect("a receipt sent");
+    assert!(answer.status().is_success(), "{answer:?}");
+}
+
+/// What was written while the device was off, more than a sync brings, counts
+/// without a room being opened: mentions, threads and encrypted rooms too.
+/// Where the homeserver's sync counts nothing, one request for its list of
+/// notifications does it, after a start and after an absence, and there is
+/// none in use (`DIRAC_TEST_IN_USE` seconds; from 300 on an absence follows).
+#[tokio::test(flavor = "multi_thread")]
+async fn what_a_sync_skipped_is_asked_for_once() {
+    const LIST: &str = "v3/notifications";
+    const PLAIN: u64 = 60;
+    const SECRET: u64 = 25;
+    let in_use = std::env::var("DIRAC_TEST_IN_USE")
+        .ok()
+        .and_then(|secs| secs.parse().ok())
+        .unwrap_or(60);
+    let _one = ONE.lock().await;
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    let once = usize::from(!counts_unread(&homeserver).await);
+    let how = Arc::new(AtomicU8::new(PASSES));
+    let proxy = Proxy::start(&homeserver, {
+        let how = how.clone();
+        move |_: &Seen<'_>| match how.load(SeqCst) {
+            REFUSES => Verdict::Drop,
+            _ => Verdict::Forward,
+        }
+    })
+    .await;
+    let writer_dir = data_dir("requests-skipped-writer");
+    let writer_backend = start(&writer_dir).await;
+    let mut there = Ui::connect(&writer_backend);
+    let writer = login(&mut there, &homeserver, &accounts[STALL_ACCOUNTS.start]).await;
+    let account = &accounts[STALL_ACCOUNTS.start + 1];
+    let elsewhere = OtherClient::login(&homeserver, account).await;
+    let dir = data_dir("requests-skipped");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let me = login(&mut ui, &proxy.url, account).await;
+
+    let mut chats = Vec::new();
+    for encrypted in [false, true] {
+        let mut request = json!({ "name": "Skipped", "invite": [me], "preset": "private_chat" });
+        if encrypted {
+            request["initial_state"] = json!([{
+                "type": "m.room.encryption", "state_key": "",
+                "content": { "algorithm": "m.megolm.v1.aes-sha2" },
+            }]);
+        }
+        let room_id = there
+            .request::<p::RoomCreate>(Some(&writer), CreateRoomParams { request })
+            .await
+            .room_id;
+        elsewhere.join(&room_id).await;
+        super::joined_in_list(&mut ui, &me, &room_id).await;
+        super::joined_in_list(&mut there, &writer, &room_id).await;
+        chats.push(room_id);
+    }
+    let [plain, secret] = &chats[..] else {
+        unreachable!()
+    };
+    let secret_there = there
+        .subscribe::<p::Timeline>(Some(&writer), live_timeline(secret))
+        .await;
+    let client = OtherClient::login(&homeserver, &accounts[STALL_ACCOUNTS.start]).await;
+    let text = |body: String| json!({ "msgtype": "m.text", "body": body });
+    let named = |body: &str| json!({ "msgtype": "m.text", "body": body, "m.mentions": { "user_ids": [me] } });
+    let whisper = async |there: &mut Ui, content| {
+        super::send_text(there, &writer, secret_there, secret, content, None).await
+    };
+    let root = say(&client, plain, text("root".into())).await;
+    let known = whisper(&mut there, text("known".into())).await;
+    for (room_id, event) in [(plain, &root), (secret, &known)] {
+        read_up_to(&elsewhere, room_id, event).await;
+    }
+    let rooms = ui.subscribe::<p::Rooms>(Some(&me), Empty {}).await;
+    ui.wait(rooms, "both read", |r| {
+        let read = |id: &String| unread_of(r, id) == Some((0, 0, 0, false));
+        (read(plain) && read(secret)).then_some(())
+    })
+    .await;
+    drop(ui);
+    backend.shutdown().await;
+
+    let mut reply = named("in a thread");
+    reply["m.relates_to"] = json!({
+        "rel_type": "m.thread", "event_id": root,
+        "is_falling_back": true, "m.in_reply_to": { "event_id": root },
+    });
+    say(&client, plain, reply).await;
+    say(&client, plain, named("early")).await;
+    for index in 2..PLAIN {
+        say(&client, plain, text(format!("away {index}"))).await;
+    }
+    whisper(&mut there, named("early")).await;
+    for index in 1..SECRET {
+        whisper(&mut there, text(format!("away {index}"))).await;
+    }
+
+    let from = std::time::Instant::now();
+    let asked = || -> Vec<String> {
+        let lines = proxy.lines(LIST).into_iter();
+        lines
+            .filter(|(at, _)| *at >= from)
+            .map(|(_, line)| line)
+            .collect()
+    };
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let rooms = ui.subscribe::<p::Rooms>(Some(&me), Empty {}).await;
+    let of_room = |r: &super::support::Replica, id: &str| {
+        unread_of(r, id).map(|(messages, _, mentions, _)| (messages, mentions))
+    };
+    ui.wait(rooms, "everything written meanwhile to count", |r| {
+        let now = (of_room(r, plain)?, of_room(r, secret)?);
+        // A homeserver's own count does not see into an encrypted room, nor
+        // has it a mention apart from a thread's.
+        let whole = now.0.0 == PLAIN && now.1.0 == SECRET;
+        (whole && (once == 0 || (now.0.1 == 2 && now.1.1 == 1))).then_some(())
+    })
+    .await;
+    eprintln!("MEASURE counted after {:.2?}", from.elapsed());
+    assert_eq!(asked().len(), once, "{:?}", asked());
+    assert!(
+        asked().iter().all(|line| line.ends_with("?limit=100")),
+        "{:?}",
+        asked()
+    );
+
+    // In use, with bursts that syncs skip parts of.
+    for _ in 0..3 {
+        ui.pump_for(Duration::from_secs(in_use / 3)).await;
+        let hurried = (0..10).map(|_| say(&client, plain, text("in a hurry".into())));
+        futures_util::future::join_all(hurried).await;
+    }
+    ui.pump_for(Duration::from_secs(5)).await;
+    assert_eq!(asked().len(), once, "in use: {:?}", asked());
+
+    // Read on another device: gone here.
+    let last = say(&client, plain, text("last".into())).await;
+    read_up_to(&elsewhere, plain, &last).await;
+    ui.wait(rooms, "the room read elsewhere", |r| {
+        (of_room(r, plain)? == (0, 0)).then_some(())
+    })
+    .await;
+
+    if in_use >= 300 {
+        how.store(REFUSES, SeqCst);
+        ui.pump_for(Duration::from_secs(5)).await;
+        for index in 0..PLAIN {
+            say(&client, plain, text(format!("gone {index}"))).await;
+        }
+        ui.pump_for(Duration::from_secs(70)).await;
+        how.store(PASSES, SeqCst);
+        ui.until_within(
+            Duration::from_secs(60),
+            "what came meanwhile to count",
+            |ui| (of_room(ui.replica(rooms), plain)?.0 == PLAIN).then_some(()),
+        )
+        .await;
+        ui.pump_for(Duration::from_secs(30)).await;
+        assert_eq!(asked().len(), 2 * once, "after an absence: {:?}", asked());
+    }
+    drop((ui, there));
     backend.shutdown().await;
     writer_backend.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);

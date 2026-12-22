@@ -33,7 +33,8 @@
 //! room, beyond the pushes of the unread messages held, never below nothing,
 //! where the room's own timeline is not covered (its history may be missing)
 //! or something unread in it is still sealed. Synapse's pair is always
-//! nothing: there only what is held counts.
+//! nothing: there what is held counts, and the messages it lists as unread
+//! after a start or an absence (`listed`), candidates like any other.
 //!
 //! # One result
 //!
@@ -112,13 +113,15 @@ use super::{
     },
     walks::{self, page_config},
 };
-use crate::util::{BoxStream, boxed, clamp_u32};
+use crate::util::{BoxStream, boxed, clamp_u32, now_ms};
 
 mod checkpoint;
 mod highlights;
+mod listed;
 mod own;
 use checkpoint::{Checkpoint, Membership, Now, Policy, Record, Seen, Stamp, Stored};
 use highlights::{AttributionContext, Highlights, proven_blocked};
+use listed::{Listed, Rows, Waiting};
 pub(super) use own::{MarkHere, MarkToClear, ReadHere, Scope, ThreadView};
 use own::{OwnMarks, OwnReads, RoomReads};
 
@@ -244,6 +247,9 @@ pub(crate) struct Memory {
     before_own: Option<BeforeOwn>,
     /// What the homeserver's counts still take in of what the user read here.
     uncounted: Option<Uncounted>,
+    /// Those of the candidates that only the homeserver's list of
+    /// notifications named so far.
+    listed: Option<Waiting>,
     /// How many highlights its last count said the threads have, where it
     /// said so (`Walk::main_receipt`).
     in_threads: u32,
@@ -1360,6 +1366,8 @@ pub(crate) struct Book {
     forgotten: Mutex<HashSet<OwnedRoomId>>,
     /// Attributed highlight lookup for unexplained mentions in unloaded history.
     highlights: Highlights,
+    /// The unread messages nobody here holds, as the homeserver lists them.
+    listed: Listed,
     /// The reads made on this device.
     own: OwnReads,
     /// The unread marks set and cleared on this device.
@@ -1479,6 +1487,7 @@ impl Default for Book {
             rules: Mutex::default(),
             forgotten: Mutex::default(),
             highlights: Highlights::default(),
+            listed: Listed::default(),
             own: OwnReads::default(),
             marks: OwnMarks::default(),
             threads_read: Mutex::default(),
@@ -1849,6 +1858,7 @@ impl Book {
             }
         }
         self.highlights.forget(room_id);
+        self.listed.forget(room_id);
         self.own.forget(room_id);
         self.marks.forget(room_id);
         self.threads_read.lock().unwrap().remove(room_id);
@@ -2397,7 +2407,9 @@ impl Book {
             }
             let mut aside = Memory::default();
             let server_read = self.server_read(room.room_id());
-            let counting = self.count_into(room, rules, &mut aside, &server_read).await;
+            let counting = self
+                .count_into(room, rules, &mut aside, &server_read, None)
+                .await;
             drop(applied);
             return match counting {
                 Some(counting) => counting,
@@ -2479,8 +2491,17 @@ impl Book {
             return Counting::pending(kind_now().await, rules);
         }
         let server_read = self.server_read(room_id);
+        for event in self.listed.take_opened(room_id) {
+            let candidate = event
+                .event_id()
+                .and_then(|id| memory.candidates.get_mut(id));
+            if let Some(candidate) = candidate {
+                candidate.event = event;
+            }
+        }
+        let rows = self.listed.take(room_id);
         let mut counted = self
-            .count_into(room, rules, &mut memory, &server_read)
+            .count_into(room, rules, &mut memory, &server_read, rows)
             .await;
         // A read made here that was refused while the room was counted is
         // taken back at once: counted again, so that what it cleared is not
@@ -2490,7 +2511,7 @@ impl Book {
                 break;
             }
             counted = self
-                .count_into(room, rules, &mut memory, &server_read)
+                .count_into(room, rules, &mut memory, &server_read, None)
                 .await;
         }
         let Some(mut counting) = counted else {
@@ -2609,13 +2630,15 @@ impl Book {
         counting
     }
 
-    /// Counts the room into its memory.
+    /// Counts the room into its memory, with what the homeserver's list of
+    /// notifications newly has of it (`rows`).
     async fn count_into(
         &self,
         room: &Room,
         rules: &Arc<Rules>,
         memory: &mut Memory,
         server_read: &HashSet<OwnedEventId>,
+        rows: Option<Rows>,
     ) -> Option<Counting> {
         let kind = RoomKind {
             direct: room.is_direct().await.unwrap_or(false),
@@ -2672,6 +2695,23 @@ impl Book {
 
         let own = self.own.of(room_id);
         memory.follow_own(&own);
+        // The homeserver has them unread: counted as such, whatever the
+        // room's record said of them.
+        let mut rows = rows;
+        let mut newly_listed: Vec<OwnedEventId> = Vec::new();
+        for event in rows.iter_mut().flat_map(Rows::unread) {
+            let Some(id) = event.event_id().map(ToOwned::to_owned) else {
+                continue;
+            };
+            let root = peek(&event).as_ref().and_then(thread_root);
+            memory.saved.remove(&id);
+            memory.candidates.entry(id.clone()).or_insert(Candidate {
+                event,
+                root,
+                revision: None,
+            });
+            newly_listed.push(id);
+        }
         let scan = scan(&cache, user).await;
         let mut roots: HashSet<OwnedEventId> = scan.roots.clone();
         if let Some(threads) = self.threads_read.lock().unwrap().get(room_id) {
@@ -2705,6 +2745,15 @@ impl Book {
         #[cfg(test)]
         self.hold_here().await;
         let mut walk = walk(&cache, user, &reads, &scan, &tally).await;
+        if let Some(rows) = rows {
+            let before = memory.listed.take();
+            memory.listed = Some(Waiting::new(rows, newly_listed, before, &reads.slots));
+        }
+        if let Some(listed) = &mut memory.listed
+            && !listed.retain(&walk.at)
+        {
+            memory.listed = None;
+        }
         let mut receipts = reads.slots.clone();
         if let Some(marker) = &reads.fully_read {
             receipts.insert(("m.fully_read".to_owned(), "main".to_owned(), marker.clone()));
@@ -2918,6 +2967,8 @@ impl Book {
 
         // The candidates the walk met were decided by it; the others are
         // older than everything held.
+        let around = walk.through();
+        let mut ignored: HashMap<OwnedUserId, bool> = HashMap::new();
         let mut candidates: HashMap<OwnedEventId, Candidate> = HashMap::new();
         let mut held: Vec<(Counted, Held)> = Vec::new();
         let mut looked_up = 0;
@@ -2926,16 +2977,23 @@ impl Book {
                 continue;
             }
             let root = candidate.root.as_deref();
-            let read = walk.all_read
-                || reads.names(&id, root)
-                || match root {
-                    Some(root) => walk.thread_read.contains(root),
-                    None => {
-                        walk.main_read
-                            || reads.threads.contains_key(&id)
-                            || scan.own_replies.contains(&id)
-                    }
+            let listed = memory.listed.as_ref().filter(|listed| listed.has(&id));
+            // Of a message only listed nothing says that it is older than
+            // everything held: it may be in the hole between what is.
+            let read = match listed {
+                Some(listed) => {
+                    around.reads(root) || listed.read_since(&id, root, &reads.slots, &walk.at)
                 }
+                None => {
+                    walk.all_read
+                        || match root {
+                            Some(root) => walk.thread_read.contains(root),
+                            None => walk.main_read,
+                        }
+                }
+            } || reads.names(&id, root)
+                || (root.is_none()
+                    && (reads.threads.contains_key(&id) || scan.own_replies.contains(&id)))
                 || scan.redacted.contains(&id)
                 || server_read.contains(&id)
                 || unplaceable(&id, root);
@@ -2956,6 +3014,21 @@ impl Book {
             };
             if peeked.unsigned.redacted_because.is_some() {
                 continue;
+            }
+            if listed.is_some()
+                && let Some(sender) = candidate.event.sender()
+            {
+                let ignored = match ignored.get(&sender) {
+                    Some(ignored) => *ignored,
+                    None => {
+                        let is = room.client().is_user_ignored(&sender).await;
+                        ignored.insert(sender, is);
+                        is
+                    }
+                };
+                if ignored {
+                    continue;
+                }
             }
             if let Some(event) = scan.revision_events.get(&id) {
                 candidate.revision = Some(event.clone());
@@ -3427,7 +3500,7 @@ const COUNTS_AT_ONCE: usize = 4;
 /// account runs. `updates` is subscribed to before the sync starts, so that
 /// no sync is missed.
 pub(super) async fn book_task(active: Arc<Active>, updates: broadcast::Receiver<Arc<RoomUpdates>>) {
-    use matrix_sdk_ui::room_list_service::RoomListLoadingState;
+    use matrix_sdk_ui::room_list_service::{RoomListLoadingState, State};
     let mut loading = active.room_list.loading_state();
     let loaded = async move {
         while !matches!(loading.get(), RoomListLoadingState::Loaded { .. }) {
@@ -3442,11 +3515,33 @@ pub(super) async fn book_task(active: Arc<Active>, updates: broadcast::Receiver<
         user_id: active.user_id.clone(),
         rules: active.unread_rules.subscribe(),
     };
+    let sync = active.sync.clone();
+    let whole_list = move || {
+        let sync = sync.clone();
+        async move {
+            let service = sync.room_list_service();
+            // It starts over with its first rooms after an absence, and is
+            // whole for a moment then.
+            loop {
+                let mut states = service.state();
+                while !matches!(states.get(), State::Running) {
+                    if states.next().await.is_none() {
+                        return;
+                    }
+                }
+                service.wait_until_all_rooms_fully_loaded().await;
+                if matches!(service.state().get(), State::Running) {
+                    return;
+                }
+            }
+        }
+    };
     drive(
         driver,
         updates,
         move |updates| unread::forget_renamed(&active, updates),
         loaded,
+        whole_list,
     )
     .await;
 }
@@ -3464,12 +3559,15 @@ pub(super) struct Driver {
 /// and the rooms things happen in after that; before, a list shows what the
 /// SDK counts (`Book::shown`), a consumer that asks for a room counts it,
 /// and only rooms counted so are kept current.
-pub(super) async fn drive(
+pub(super) async fn drive<F>(
     driver: Driver,
     updates: broadcast::Receiver<Arc<RoomUpdates>>,
     on_sync: impl Fn(&RoomUpdates) + SendOutsideWasm + SyncOutsideWasm + 'static,
     loaded: impl std::future::Future<Output = ()> + SendOutsideWasm + 'static,
-) {
+    whole_list: impl Fn() -> F,
+) where
+    F: std::future::Future<Output = ()>,
+{
     let Driver {
         client,
         book,
@@ -3489,6 +3587,7 @@ pub(super) async fn drive(
                 let wakes = match rx.recv().await {
                     Ok(updates) => {
                         on_sync(&updates);
+                        book.listed.synced(&updates, user_id, now_ms());
                         let mut wakes = Vec::new();
                         for (room_id, update) in &updates.joined {
                             let Some(room) = client.get_room(room_id) else {
@@ -3579,6 +3678,7 @@ pub(super) async fn drive(
     )
     .flatten();
     let attributed = received(book.highlights.arrived());
+    let listed = received(book.listed.arrived());
     let again = received(book.again.subscribe());
     let mut changed_rx = rules_rx.clone();
     changed_rx.mark_unchanged();
@@ -3620,6 +3720,7 @@ pub(super) async fn drive(
         boxed(notable),
         boxed(events),
         boxed(attributed),
+        boxed(listed),
         boxed(again),
         boxed(rules),
         boxed(renamed),
@@ -3683,7 +3784,15 @@ pub(super) async fn drive(
                 .await;
         }
     };
-    let highlighting = book.highlights.run(&client);
+    let mut ready = opened.clone();
+    let listing = book.listed.run(
+        &client,
+        async move {
+            let _ = ready.wait_for(|opened| *opened).await;
+        },
+        whole_list,
+    );
+    let highlighting = futures_util::future::join(book.highlights.run(&client), listing);
     let checkpoint = book.checkpoint();
     let keeping = async move {
         match checkpoint {

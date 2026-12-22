@@ -110,6 +110,10 @@ impl Walk {
         Self::begin(user_id, Read::Replies(room_id.to_owned())).await
     }
 
+    pub(super) async fn of_record(user_id: &UserId) -> Self {
+        Self::begin(user_id, Read::Record).await
+    }
+
     pub(super) async fn try_of_record(user_id: &UserId) -> Option<Self> {
         Self::try_begin(user_id, Read::Record).await
     }

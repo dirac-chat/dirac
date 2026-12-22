@@ -369,6 +369,18 @@ enum FetchOutcome {
     Failed,
 }
 
+/// Whether the homeserver keeps no list of notifications at all.
+pub(super) fn has_no_list(error: &matrix_sdk::HttpError) -> bool {
+    error.as_client_api_error().is_some_and(|e| {
+        let kind = e.error_kind();
+        e.status_code.as_u16() == 404
+            || matches!(
+                kind,
+                Some(matrix_sdk::ruma::api::error::ErrorKind::Unrecognized)
+            )
+    })
+}
+
 async fn fetch_highlights(client: &Client) -> FetchOutcome {
     let mut by_room: HashMap<OwnedRoomId, Vec<HighlightEntry>> = HashMap::new();
     let mut seen: HashSet<OwnedEventId> = HashSet::new();
@@ -386,15 +398,7 @@ async fn fetch_highlights(client: &Client) -> FetchOutcome {
         let response = match client.send(request).with_request_config(config).await {
             Ok(response) => response,
             Err(error) => {
-                let unsupported = error.as_client_api_error().is_some_and(|e| {
-                    let code = e.status_code.as_u16();
-                    code == 404
-                        || matches!(
-                            e.error_kind(),
-                            Some(matrix_sdk::ruma::api::error::ErrorKind::Unrecognized)
-                        )
-                });
-                if unsupported {
+                if has_no_list(&error) {
                     tracing::debug!("homeserver does not support /notifications highlight lookup");
                     return FetchOutcome::Unsupported;
                 }
