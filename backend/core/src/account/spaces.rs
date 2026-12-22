@@ -199,7 +199,7 @@ impl Active {
         };
         tracing::debug!(target: "dirac_core::reads_trace", room_id = %params.room_id, "mark room read: counted");
         let threads = notifying.as_deref().map(Vec::as_slice);
-        let target = read_target(&room, threads).await;
+        let target = read_target(&room, threads, None).await;
         tracing::debug!(
             target: "dirac_core::reads_trace",
             room_id = %params.room_id,
@@ -259,6 +259,7 @@ impl Active {
         // with it since: the homeserver cannot compare it before the write.)
         let chosen: Vec<_> = stream::iter(rooms)
             .map(|(room, unread)| async move {
+                let newest = newest_held(&room).await;
                 let (target, found_main) = held_read_target(&room, None).await;
                 let written = !unread
                     && match &target {
@@ -280,7 +281,7 @@ impl Active {
                     mark,
                     clear,
                 };
-                (read, found_main, written)
+                (read, (!found_main).then_some(newest), written)
             })
             .buffered(8)
             .collect()
@@ -292,11 +293,17 @@ impl Active {
         let writes = &ReadWrites::default();
         let lookups = &tokio::sync::Semaphore::new(LOOKUPS);
         let written = chosen.into_iter().filter(|(.., written)| !written).map(
-            |(mut read, found_main, _)| async move {
+            |(mut read, look_from, _)| async move {
                 let room_id = read.room.room_id().to_string();
-                if !found_main {
+                if let Some(newest) = look_from {
                     let _slot = lookups.acquire().await;
-                    read.target = read_target(&read.room, None).await;
+                    // Nothing was held when the user asked: what is now came
+                    // since.
+                    read.target = match newest.is_none() && newest_held(&read.room).await.is_some()
+                    {
+                        true => Ok(None),
+                        false => read_target(&read.room, None, newest).await,
+                    };
                     if let Ok(Some(target)) = &read.target {
                         let here = self.book.read_here(&read.room, Scope::All, target, None);
                         read.here = Some(here.await);
@@ -480,7 +487,7 @@ pub(crate) async fn mark_read(
     private: bool,
     threads: Option<&[OwnedEventId]>,
 ) -> Result<()> {
-    if let Some(target) = read_target(room, threads).await? {
+    if let Some(target) = read_target(room, threads, None).await? {
         let writes = ReadWrites::for_one_room();
         write_markers(room, target, private, &writes).await?;
         if room.is_marked_unread() {
@@ -502,32 +509,45 @@ async fn held_read_target(
     }
 }
 
+/// The newest event of the room this device holds now.
+async fn newest_held(room: &Room) -> Option<OwnedEventId> {
+    let (cache, _handles) = crate::util::room_event_cache(room).await?;
+    cache
+        .rfind_map_event_in_memory_by(|event| event.event_id().map(ToOwned::to_owned))
+        .await
+        .ok()
+        .flatten()
+}
+
 const LOOKING: &str = "looking for the room's latest message";
 
 /// Where the room is read up to, its own latest event fetched if need be;
 /// none only in a room without any event. An error where that event was not
 /// found: the homeserver did not give it, or `MAIN_PAGES` more pages hold
-/// nothing but threads (the next try goes on from there).
+/// nothing but threads (the next try goes on from there). `asked_at`: the
+/// newest event held when the user asked, if that was a while ago.
 async fn read_target(
     room: &Room,
     threads: Option<&[OwnedEventId]>,
+    asked_at: Option<OwnedEventId>,
 ) -> Result<Option<OwnedEventId>> {
     let Some((cache, _handles)) = crate::util::room_event_cache(room).await else {
         return Ok(None);
     };
-    // What arrives while the history is fetched was not there to be read.
-    let newest = cache
-        .rfind_map_event_in_memory_by(|event| event.event_id().map(ToOwned::to_owned))
-        .await
-        .ok()
-        .flatten();
+    // What arrived since the user asked, or arrives while the history is
+    // fetched, was not there to be read.
+    let since = asked_at.is_some();
+    let newest = match asked_at {
+        Some(asked_at) => Some(asked_at),
+        None => newest_held(room).await,
+    };
     // A room whose newest events held here are all of its threads, or
     // relations of events not held (a reaction to an older thread reply),
     // has its own latest event further back: fetched, a page at a time, as
     // v1.9.3 held more of a room than a sliding sync brings.
     let mut pages = 0;
     loop {
-        let up_to = newest.as_deref().filter(|_| pages > 0);
+        let up_to = newest.as_deref().filter(|_| since || pages > 0);
         let (target, found_main) = unread::read_target_in(room, &cache, threads, up_to).await;
         if found_main {
             return Ok(target);

@@ -498,3 +498,90 @@ async fn a_read_refused_for_good_does_not_bring_the_badge_back() {
     account.shutdown().await;
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// Mark as Read of a list of rooms, more of them than are looked up at once:
+/// a message that comes to a room before its turn was not there when the
+/// user asked, and stays unread.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_room_looked_up_late_is_read_up_to_what_was_there() {
+    const FIRST: [&str; super::LOOKUPS] = [
+        "!first1:example.org",
+        "!first2:example.org",
+        "!first3:example.org",
+        "!first4:example.org",
+    ];
+    const LATE: &str = "!late:example.org";
+    let held = Arc::new(AtomicBool::new(true));
+    let looked = Arc::new(tokio::sync::Semaphore::new(0));
+    let syncs = Arc::new(AtomicUsize::new(0));
+    let targets = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let (account, active, dir, _) = signed_in({
+        let (held, looked) = (held.clone(), looked.clone());
+        let targets = targets.clone();
+        move |received: &Received| {
+            if brings_rooms(received) {
+                if syncs.fetch_add(1, Ordering::SeqCst) > 0 {
+                    let mut late = room(vec![message("$new")]);
+                    late["timeline"]["limited"] = json!(false);
+                    let (status, mut answer) = rooms(json!({ LATE: late })).unwrap();
+                    answer["next_batch"] = json!("s2");
+                    return Some((status, answer));
+                }
+                // Only a reply of a thread is held of each.
+                let mut reply = message("$reply");
+                reply["content"]["m.relates_to"] =
+                    json!({ "rel_type": "m.thread", "event_id": "$root" });
+                let mut all = serde_json::Map::new();
+                for room_id in FIRST.into_iter().chain([LATE]) {
+                    all.insert(room_id.to_owned(), room(vec![reply.clone()]));
+                }
+                return rooms(Value::Object(all));
+            }
+            if received.path.ends_with("/messages") {
+                looked.add_permits(1);
+                while held.load(Ordering::SeqCst) {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                return Some((
+                    200,
+                    json!({ "start": "before", "chunk": [message("$main")] }),
+                ));
+            }
+            if received.path.ends_with("/read_markers") && received.path.contains("late") {
+                let target = received.body["m.fully_read"].clone();
+                targets.lock().unwrap().push(target);
+            }
+            (received.method != "GET").then_some((200, json!({})))
+        }
+    })
+    .await;
+    let all: Vec<&str> = FIRST.into_iter().chain([LATE]).collect();
+    brought(&active, &all).await;
+    let reading = tokio::spawn({
+        let active = active.clone();
+        async move { active.mark_rooms_read(list(&all)).await }
+    });
+    let _ = looked.acquire_many(FIRST.len() as u32).await.unwrap();
+    let synced = active.client.sync_once(SyncSettings::default()).await;
+    let late = active
+        .client
+        .get_room(&RoomId::parse(LATE).unwrap())
+        .unwrap();
+    let (cache, _handles) = crate::util::room_event_cache(&late).await.unwrap();
+    let came = async {
+        let newest = |event: &matrix_sdk::deserialized_responses::TimelineEvent| {
+            Some(event.event_id().is_some_and(|id| id == "$new"))
+        };
+        while cache.rfind_map_event_in_memory_by(newest).await.unwrap() != Some(true) {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    };
+    let came = tokio::time::timeout(std::time::Duration::from_secs(20), came).await;
+    held.store(false, Ordering::SeqCst);
+    synced.unwrap();
+    came.expect("the new message");
+    assert!(reading.await.unwrap().is_empty());
+    assert_eq!(*targets.lock().unwrap(), [json!("$main")]);
+    account.shutdown().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
