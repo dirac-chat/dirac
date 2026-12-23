@@ -55,7 +55,8 @@ export function Strip({
   const face = last.current;
   // The strip keeps the height a banner gave it: nothing on the card moves
   // back when the banner is taken away.
-  const [high, setHigh] = useState(banner !== undefined);
+  const [openedHigh] = useState(banner !== undefined);
+  const [high, setHigh] = useState(openedHigh);
   useEffect(() => {
     if (banner !== undefined) setHigh(true);
   }, [banner]);
@@ -65,7 +66,12 @@ export function Strip({
     banner === undefined ? [] : [...new Set([drawn, banner])].filter((mxc) => mxc !== undefined);
 
   return (
-    <div className={css.Strip} data-banner={high} style={{ color: colorMXID(userId) }}>
+    <div
+      className={css.Strip}
+      data-banner={high}
+      data-grows={high && !openedHigh}
+      style={{ color: colorMXID(userId) }}
+    >
       {face && (
         <img
           className={css.Blurred}

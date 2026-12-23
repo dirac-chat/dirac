@@ -61,7 +61,11 @@ export const Strip = style({
       height: [toRem(BANNER.card), `min(${BANNER.share}, ${toRem(BANNER.most)})`],
     },
   },
-  '@media': { [moves]: { transition: 'height 150ms ease-out' } },
+  // Only a banner that comes later moves it: a card that opens has its height,
+  // while some browsers still work out its width.
+  '@media': {
+    [moves]: { selectors: { '&[data-grows=true]': { transition: 'height 150ms ease-out' } } },
+  },
 });
 
 const fill = { position: 'absolute', maxWidth: 'none', pointerEvents: 'none' } as const;

@@ -19,6 +19,9 @@ const VIEWS = {
   tablet: { viewport: { width: 1024, height: 1366 }, hasTouch: true, isMobile: true },
   phone: { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true },
 };
+/** Playwright's phone in Firefox sends no events of a pointer, which a drag is made of. */
+const DRAGGING =
+  process.env.SPACE_ROOMS_TEST_BROWSER === 'firefox' ? { isMobile: false } : undefined;
 const SPACE = '!nightsky:harbor.example';
 const LOCAL = '!local:harbor.example';
 const room = (name) => `!${name}:harbor.example`;
@@ -670,7 +673,7 @@ check('dragging by the grip, also into another group; Escape gives it up', async
   const at = await open(
     view,
     'admin=1',
-    view === 'phone' ? { viewport: { width: 390, height: 1500 } } : {}
+    view === 'phone' ? { viewport: { width: 390, height: 1500 }, ...DRAGGING } : DRAGGING
   );
   const { page, rows } = at;
   await arrange(at);
@@ -703,7 +706,7 @@ check('dragging by the grip, also into another group; Escape gives it up', async
 check(
   'what is dragged far out of sight can be let go beside the page, and goes back',
   async (view) => {
-    const at = await open(view, 'admin=1&more=80');
+    const at = await open(view, 'admin=1&more=80', DRAGGING);
     const { page, rows } = at;
     await arrange(at);
     const before = await rows();
