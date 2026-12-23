@@ -856,6 +856,44 @@ await textEditorSuite((check) => {
     }
   });
 
+  check('a caret miscounted after a correction does not count', {}, async (editor) => {
+    // After its correction, WebKit on macOS counts the letters from the start of
+    // the line to put the caret back, and is one off with an emoji among them.
+    await editor.fill([['p', 'ab [emoji 🌱] cd']], [0, 2], 1);
+    await editor.type('"');
+    await editor.has([['p', 'ab [emoji 🌱] "cd']]);
+    await editor.page.waitForTimeout(160);
+    await editor.field.evaluate(async (field) => {
+      const selection = getSelection();
+      const text = () => /** @type {Text} */ (selection.anchorNode);
+      const tell = (type, inputType, data, from, to) => {
+        const range = { startContainer: text(), startOffset: from };
+        return field.dispatchEvent(
+          new InputEvent(type, {
+            bubbles: true,
+            cancelable: type === 'beforeinput',
+            inputType,
+            data,
+            targetRanges: [new StaticRange({ ...range, endContainer: text(), endOffset: to })],
+          })
+        );
+      };
+      if (tell('beforeinput', 'insertText', 'h', 2, 2)) {
+        text().insertData(2, 'h');
+        selection.collapse(text(), 3);
+      }
+      if (tell('beforeinput', 'insertReplacementText', '“', 1, 2)) throw new Error('not taken');
+      // The editor draws before the browser goes on.
+      await new Promise((resolve) => {
+        setTimeout(resolve, 60);
+      });
+      selection.collapse(text(), 4);
+      tell('input', 'insertText', 'h', 3, 3);
+    });
+    await editor.type('i” ');
+    await editor.has([['p', 'ab [emoji 🌱] “hi” cd']]);
+  });
+
   check('a caret beyond the text comes back to its end', {}, async (editor) => {
     await editor.fill([['p', 'one']]);
     await editor.call('select', { path: [0, 0], offset: 9 }, { path: [0, 0], offset: 9 });
