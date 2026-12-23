@@ -64,14 +64,15 @@ pub use dirac_protocol as protocol;
 use dirac_protocol::{
     AccountsBeginLogin, AccountsRemove, AccountsReorder, AccountsSetActive, AccountsSetLabel,
     AppDismissRetired, AppDismissSessionsLeft, AppGetState, AppHello, BackendError, Command,
-    Request, Scope, Subscribe, Up,
-    accounts::{BeginLogin, Removed},
+    Request, Scope, StorageGetUse, Subscribe, Up,
+    accounts::{AccountSummary, BeginLogin, Removed},
+    storage::{AccountUse, StorageUse},
 };
 #[cfg(not(target_family = "wasm"))]
 use dirac_protocol::{
     PrefetchClear, PrefetchGetState, PrefetchSetSettings, PushSetToken, push::SetPushTokenParams,
 };
-pub use host::{Host, MediaSession};
+pub use host::{Host, MediaSession, StoresSize};
 use matrix_sdk::executor::spawn;
 use serde_json::Value;
 
@@ -728,6 +729,27 @@ impl Inner {
         ))
     }
 
+    /// `storage.use`.
+    async fn storage_use(&self) -> StorageUse {
+        let mut accounts = Vec::new();
+        for AccountSummary { account, slot, .. } in self.app.accounts() {
+            if let Some(StoresSize {
+                rooms,
+                media,
+                index,
+            }) = self.host.stores_size(&slot).await
+            {
+                accounts.push(AccountUse {
+                    account,
+                    rooms,
+                    media,
+                    index,
+                });
+            }
+        }
+        StorageUse { accounts }
+    }
+
     #[cfg(not(target_family = "wasm"))]
     async fn set_push_token(&self, token: SetPushTokenParams) -> Result<()> {
         let target = account::pushers::Target::from_params(&token)?.map(Arc::new);
@@ -944,6 +966,7 @@ impl Inner {
             Request::PrefetchGetState(_)
             | Request::PrefetchSetSettings(_)
             | Request::PrefetchClear(_) => self.prefetch_request(request).await,
+            Request::StorageGetUse(_) => reply::<StorageGetUse>(self.storage_use().await),
             other => Err(BackendError::bad_request(format!(
                 "{} is not an app command",
                 other.name()

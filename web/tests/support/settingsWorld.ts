@@ -5,6 +5,7 @@ import type { CommandName } from '../../src/backend/client';
 import type {
   AccountManagement,
   AccountSummary,
+  AccountUse,
   BackupInfo,
   Deactivated,
   DeletionLook,
@@ -179,6 +180,13 @@ export class SettingsWorld {
   readonly signIn = 'sign-in-0';
 
   readonly rooms: SettingsRooms;
+
+  /** What each account's stores take on this device, as an app knows it. */
+  readonly sizes: AccountUse[] = [
+    { account: MIKA, rooms: 410e6, media: 96e6, index: 236e6 },
+    { account: OWL, rooms: 160e6, media: 0, index: 0 },
+    { account: STUDIO, rooms: 42e6, media: 12e6, index: 8e6 },
+  ];
 
   /** What each room fetches ahead. */
   private readonly choices: Record<string, RoomPrefetch> = {};
@@ -474,6 +482,17 @@ export class SettingsWorld {
       })
       .handle('search.pickRoom', ({ roomId, picked }, id = MIKA) => {
         this.indexed(roomId, { picked, history: picked ? 'fetching' : 'notPicked' }, id);
+        return null;
+      })
+      .handle('storage.use', () => ({
+        accounts: this.sizes.filter((one) =>
+          this.backend.fixture('accounts', {}, null)?.get(one.account)
+        ),
+      }))
+      .handle('search.setIndexing', ({ enabled }, id = MIKA) => {
+        this.index(enabled ? { enabled } : { enabled, rooms: [] }, id);
+        const size = this.sizes.find((one) => one.account === id);
+        if (size && !enabled) size.index = 0;
         return null;
       })
       .handle('search.reset', ({ keepPicks }, id = MIKA) => {

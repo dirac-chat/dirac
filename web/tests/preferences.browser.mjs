@@ -731,7 +731,7 @@ check('a browser that has not allowed notifications is asked from here', async (
   });
   await settings.getByText('Notifications wait for your permission').waitFor();
   await settings.getByRole('button', { name: 'Allow' }).click();
-  await settings.getByText('They are turned off for Dirac', { exact: false }).waitFor();
+  await settings.getByText("They are turned off for Dirac in your browser's settings.").waitFor();
   // Allowed meanwhile in the browser's own settings: seen on coming back.
   await page.evaluate(() => {
     /** @type {any} */ (window.Notification).permission = 'granted';
@@ -1703,6 +1703,62 @@ check('Storage: an index that cannot be read is made again once asked', async (v
   await question.getByRole('button', { name: 'Delete', exact: true }).click();
   await again.waitFor({ state: 'detached' });
   assert.deepEqual(await asked(page, 'search.reset'), [{ keepPicks: true }]);
+  await done();
+});
+
+/** What the bar of "Used by Dirac" is made of. */
+const usedParts = (row) => async () =>
+  (await row('used').locator('[data-part]').allInnerTexts()).map((text) =>
+    text.replace(/\s+/g, ' ').trim()
+  );
+
+check('Storage: what takes the space, by kind and by account', async (view) => {
+  const { page, row, done } = await open(view, { at: 'settings=storage', query: 'host=desktop' });
+  await eventually(usedParts(row), [
+    'Pictures and stickers 1.2 GB',
+    'Thumbnails 141 MB',
+    'Other pictures and files 103 MB',
+    'Messages and rooms 584 MB',
+    'Search index 233 MB',
+  ]);
+  await row('used').getByText('2.2 GB', { exact: true }).waitFor();
+  await row('clearCache').getByRole('button', { name: 'Clear the cache of' }).click();
+  await page.getByText(`${MIKA} · 483 MB`).waitFor();
+  await page.getByText(`${OWL} · 153 MB`).waitFor();
+  await page.keyboard.press('Escape');
+  await row('index').getByText('indexed · 225 MB', { exact: false }).waitFor();
+  // Nothing is written of an index that is not there.
+  await row('index').getByText('No index', { exact: true }).waitFor();
+  assert.equal((await asked(page, 'storage.use')).length, 1);
+  await row('index').getByRole('switch', { name: 'Mika Arai' }).click();
+  await eventually(async () => (await usedParts(row)()).at(-1), 'Search index 7.6 MB');
+  await done();
+});
+
+check('Storage: sizes that nothing tells are not shown', async (view) => {
+  const { page, row, settings, heading, done } = await open(view, {
+    at: 'settings=appearance',
+    query: 'host=server',
+  });
+  await inWorld(page, `world.refuse('storage.use', 'unknown command')`);
+  await page.evaluate(() => {
+    window.location.hash = window.location.hash.replace('appearance', 'storage');
+  });
+  await heading('Storage').waitFor();
+  await eventually(usedParts(row), ['Pictures and stickers 1.2 GB', 'Thumbnails 141 MB']);
+  await row('clearCache').getByRole('button', { name: 'Clear the cache of' }).click();
+  await page.getByText(OWL, { exact: true }).waitFor();
+  assert.equal(await settings.getByText('unknown command').count(), 0);
+  await done();
+});
+
+check('Storage: a browser tells only the whole', async (view) => {
+  const { page, row, done } = await open(view, { at: 'settings=storage' });
+  await row('used')
+    .getByText(/^(less than 0\.1|[\d.]+) [MG]B$/)
+    .waitFor();
+  assert.deepEqual(await usedParts(row)(), []);
+  assert.deepEqual(await asked(page, 'storage.use'), []);
   await done();
 });
 

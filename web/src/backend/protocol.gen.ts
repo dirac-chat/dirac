@@ -160,6 +160,28 @@ cleaning?: Cleaning,
 deletion?: DeletionState, };
 
 /**
+ * The stores of one account, those of its earlier sign-ins with them, in
+ * bytes.
+ */
+export type AccountUse = {
+/**
+ * The account as `accounts` lists it.
+ */
+account: string,
+/**
+ * Its rooms, messages and encryption keys.
+ */
+rooms: number,
+/**
+ * The media kept as it was shown.
+ */
+media: number,
+/**
+ * The index encrypted rooms are searched in.
+ */
+index: number, };
+
+/**
  * What a notifier took for good: notifications by event ID, verification
  * requests by flow ID (among `eventIds`), and `readElsewhere` values by
  * `seq`.
@@ -3261,6 +3283,16 @@ export type StillUnreadParams = { messages: Array<NotifiedMessage>, };
 export type StopMentionsParams = { scan: string, };
 
 /**
+ * `storage.use`: how much room the accounts' stores take. What a host
+ * cannot tell is left out, never 0: a browser keeps no sizes of its own.
+ */
+export type StorageUse = {
+/**
+ * The accounts whose sizes the host knows.
+ */
+accounts: Array<AccountUse>, };
+
+/**
  * What a suggestion lists.
  */
 export type SuggestKind = "senders" | "mentioned" | "reactionSenders" | "domains";
@@ -3789,6 +3821,7 @@ export interface Commands {
   'prefetch.state': { params: Empty; result: PrefetchState };
   'prefetch.setSettings': { params: PrefetchSettings; result: null };
   'prefetch.clear': { params: Empty; result: null };
+  'storage.use': { params: Empty; result: StorageUse };
   'auth.discover': { params: DiscoverParams; result: ServerInfo };
   'auth.loginPassword': { params: LoginPasswordParams; result: LoggedIn };
   'auth.ssoUrl': { params: SsoUrlParams; result: SsoUrl };
@@ -3982,6 +4015,7 @@ export const COMMANDS = {
   'prefetch.state': { scope: 'app' },
   'prefetch.setSettings': { scope: 'app' },
   'prefetch.clear': { scope: 'app' },
+  'storage.use': { scope: 'app' },
   'auth.discover': { scope: 'account' },
   'auth.loginPassword': { scope: 'account' },
   'auth.ssoUrl': { scope: 'account' },

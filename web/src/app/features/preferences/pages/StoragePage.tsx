@@ -23,7 +23,7 @@ import { LinkRow, Row, Section, Spot, Toggle } from '../rows';
 import { shownSize } from '../sizes';
 import { Problem, useAct } from '../useAct';
 import { Prefetch, usePrefetch } from '../usePrefetch';
-import { useStorageUse } from '../useStorageUse';
+import { Used, useStorageUse } from '../useStorageUse';
 import { PrefetchSection } from './PrefetchSettings';
 import * as css from './storage.css';
 
@@ -36,8 +36,7 @@ const useEncryptionText = (): string | undefined => {
   return storeEncryptionText(encryption);
 };
 
-function Used({ prefetch }: { prefetch: Prefetch }) {
-  const { total, parts } = useStorageUse(prefetch, backendRuns() === 'page');
+function UsedRow({ used: { total, parts } }: { used: Used }) {
   const encryption = useEncryptionText();
   if (total === undefined) return encryption ? <Row s="used" note={encryption} /> : null;
   return (
@@ -57,7 +56,7 @@ function Used({ prefetch }: { prefetch: Prefetch }) {
             </div>
             <div className={css.Legend}>
               {parts.map((part) => (
-                <span key={part.name} className={css.Part}>
+                <span key={part.name} className={css.Part} data-part>
                   <span className={css.Swatch} style={{ backgroundColor: part.tint }} />
                   <Text as="span" size="T200" className={css.PartName}>
                     {part.name}
@@ -101,8 +100,12 @@ function DeletePictures({ prefetch }: { prefetch: Prefetch }) {
   );
 }
 
+/** With what it takes here, where that is known. */
+const withSize = (text: string, bytes: number | undefined): string =>
+  bytes ? `${text} · ${shownSize(bytes)}` : text;
+
 /** Clears one account's cache; with several, the one chosen. */
-function ClearCache({ who, accounts }: PageProps) {
+function ClearCache({ who, accounts, used }: PageProps & { used: Used }) {
   const backend = useBackend();
   const media = useMediaClient();
   const clearing = useAct();
@@ -119,17 +122,21 @@ function ClearCache({ who, accounts }: PageProps) {
     control = (
       <Opens label="Clear the cache of" shown="Clear" minWidth={240} disabled={clearing.busy}>
         {(close) =>
-          accounts.map((one) => (
-            <Choice
-              key={one.account}
-              option={{ value: one.account, label: nameOf(one), note: one.account }}
-              chosen={false}
-              onChoose={() => {
-                close();
-                clear(one);
-              }}
-            />
-          ))
+          accounts.map((one) => {
+            const use = used.of(one.account);
+            const note = withSize(one.account, use && use.rooms + use.media);
+            return (
+              <Choice
+                key={one.account}
+                option={{ value: one.account, label: nameOf(one), note }}
+                chosen={false}
+                onChoose={() => {
+                  close();
+                  clear(one);
+                }}
+              />
+            );
+          })
         }
       </Opens>
     );
@@ -142,7 +149,7 @@ function ClearCache({ who, accounts }: PageProps) {
 }
 
 /** Whether one account's encrypted rooms are indexed for search on this device. */
-function IndexSwitch({ who, alone }: { who: AccountSummary; alone: boolean }) {
+function IndexSwitch({ who, alone, used }: { who: AccountSummary; alone: boolean; used: Used }) {
   const index = useStreamValue('searchIndex', {}, who.account);
   const command = useCommand();
   const setting = useAct();
@@ -150,7 +157,7 @@ function IndexSwitch({ who, alone }: { who: AccountSummary; alone: boolean }) {
   const rooms = index?.rooms.length ?? 0;
   const indexed = rooms === 1 ? '1 room indexed' : `${rooms} rooms indexed`;
   let note: string | undefined;
-  if (index) note = index.enabled ? indexed : 'No index';
+  if (index) note = withSize(index.enabled ? indexed : 'No index', used.of(who.account)?.index);
   const [resetting, setResetting] = useState(false);
   const toggle = (
     <Toggle
@@ -160,7 +167,10 @@ function IndexSwitch({ who, alone }: { who: AccountSummary; alone: boolean }) {
       value={index?.enabled ?? false}
       disabled={!index || setting.busy}
       onChange={(enabled) =>
-        setting.run(() => command('search.setIndexing', { enabled, onlyIfUnset: false }))
+        setting.run(async () => {
+          await command('search.setIndexing', { enabled, onlyIfUnset: false });
+          await used.refresh();
+        })
       }
       under={
         (setting.problem ?? unavailable) && <Problem>{setting.problem ?? unavailable}</Problem>
@@ -182,7 +192,7 @@ function IndexSwitch({ who, alone }: { who: AccountSummary; alone: boolean }) {
   );
 }
 
-function IndexSection({ who, accounts }: PageProps) {
+function IndexSection({ who, accounts, used }: PageProps & { used: Used }) {
   const follow = useFollow();
   const alone = accounts.length === 1;
   return (
@@ -195,7 +205,7 @@ function IndexSection({ who, accounts }: PageProps) {
         )}
         {accounts.map((one) => (
           <As key={one.account} who={one}>
-            <IndexSwitch who={one} alone={alone} />
+            <IndexSwitch who={one} alone={alone} used={used} />
           </As>
         ))}
       </Spot>
@@ -210,6 +220,7 @@ function IndexSection({ who, accounts }: PageProps) {
 /** What Dirac keeps on this device, or on the server it runs on. */
 export function StoragePage({ who, accounts }: PageProps) {
   const prefetch = usePrefetch();
+  const used = useStorageUse(prefetch, backendRuns() === 'page');
   const onServer = usePlatform() === 'server';
   return (
     <>
@@ -217,12 +228,12 @@ export function StoragePage({ who, accounts }: PageProps) {
         title={onServer ? 'On this Dirac server' : 'On this device'}
         note={accounts.length > 1 ? 'All accounts together.' : undefined}
       >
-        <Used prefetch={prefetch} />
+        <UsedRow used={used} />
         {prefetch.offered && <DeletePictures prefetch={prefetch} />}
-        <ClearCache who={who} accounts={accounts} />
+        <ClearCache who={who} accounts={accounts} used={used} />
       </Section>
       {prefetch.offered && <PrefetchSection prefetch={prefetch} />}
-      <IndexSection who={who} accounts={accounts} />
+      <IndexSection who={who} accounts={accounts} used={used} />
     </>
   );
 }
