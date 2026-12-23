@@ -9,29 +9,68 @@ on:
   pull_request_target:
     types: [opened, closed, synchronize]
 
-permissions:
-  actions: write
-  contents: write
-  pull-requests: write
-  statuses: write
+permissions: {}
 
 jobs:
   cla:
+    if: >-
+      github.event_name == 'pull_request_target' ||
+      github.event.issue.pull_request && (
+        github.event.comment.body == 'recheck' ||
+        github.event.comment.body == 'I have read the CLA Document and I hereby sign the CLA'
+      )
     runs-on: ubuntu-24.04
+    permissions:
+      actions: write # runs the check of the pull request again once it is signed
+      contents: write # records signatures on the signatures branch
+      pull-requests: write # asks for the signature in a comment
     steps:
+      # Whoever signs the agreement must be who wrote the work: the author of
+      # every commit is the account that opened the pull request, or an
+      # account whose signature on the commit GitHub verified.
+      - name: Check who wrote the commits
+        if: github.event.action != 'closed'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PULL: repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number || github.event.issue.number }}
+        run: |
+          read -r opener count < <(gh api "$PULL" --jq '"\(.user.login) \(.commits)"')
+          test -n "$opener" && test -n "$count"
+          # The check below reads no more than the first 100.
+          if [ "$count" -gt 100 ]; then
+            echo "::error::More than 100 commits: please combine them, or ask a maintainer to check them by hand."
+            exit 1
+          fi
+          export opener
+          others="$(gh api "$PULL/commits?per_page=100" --jq '
+            .[]
+            | (.author.login // "") as $author
+            | (.committer.login // "") as $committer
+            | select(
+                $author == "" or (
+                  $author != env.opener and (
+                    .commit.verification.verified
+                    and ($committer == $author or $committer == "web-flow")
+                    | not
+                  )
+                )
+              )
+            | .sha
+          ')"
+          if [ -n "$others" ]; then
+            echo "$others"
+            echo "::error::These commits are not by the account that opened this pull request. Use an email address linked to that account as the author's, or ask a maintainer to check them by hand."
+            exit 1
+          fi
       - name: Check signatures
-        if: >-
-          github.event_name == 'pull_request_target' ||
-          github.event.comment.body == 'recheck' ||
-          github.event.comment.body == 'I have read the CLA Document and I hereby sign the CLA'
-        uses: contributor-assistant/github-action@v2.6.1
+        uses: contributor-assistant/github-action@ca4a40a7d1004f18d9960b404b97e5f30a505a08 # v2.6.1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           path-to-document: https://github.com/dirac-chat/dirac/blob/master/CLA.md
           path-to-signatures: signatures/version1/cla.json
           branch: signatures
-          allowlist: suzu-shii,dependabot[bot],*[bot]
+          allowlist: suzu-shii,dependabot[bot]
           custom-notsigned-prcomment: >-
             Thank you for the contribution. Before it can be merged, please read the
             [Dirac Contributor Agreement](https://github.com/dirac-chat/dirac/blob/master/CLA.md),
