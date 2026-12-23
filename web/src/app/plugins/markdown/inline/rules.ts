@@ -3,8 +3,9 @@ import { InlineMDRule } from './type';
 const URL_NEG_LB = '(?<!(?:https?|ftp|mailto|magnet):\\/\\/\\S*)';
 const ESC_NEG_LB = '(?<!\\\\)';
 
-// Marks around nothing but the same marks are text: a line to be filled in, a row of stars.
-const inside = (mark: string) => `((?:\\${mark})*[^${mark}].*?)`;
+// A row of a mark that stands alone is text: a line to be filled in, a line of stars.
+const rowStart = (mark: string) => `(?<!(?<!\\\\)[${mark}])`;
+const inside = (mark: string) => `((?:[${mark}]+[^${mark}\\s]|[^${mark}]).*?)`;
 // Anything, and what stands between two of the mark as one, so that one alone does not end there.
 const withPairs = (mark: string) => {
   const pair = `(?:\\${mark}){2}[^${mark}]+(?:\\${mark}){2}`;
@@ -15,7 +16,7 @@ const BOLD_MD_1 = '**';
 const BOLD_PREFIX_1 = `${ESC_NEG_LB}\\*{2}`;
 const BOLD_NEG_LA_1 = '(?!\\*)';
 const BOLD_REG_1 = new RegExp(
-  `${URL_NEG_LB}${BOLD_PREFIX_1}${inside('*')}${BOLD_PREFIX_1}${BOLD_NEG_LA_1}`
+  `${URL_NEG_LB}${rowStart('*')}${BOLD_PREFIX_1}${inside('*')}${BOLD_PREFIX_1}${BOLD_NEG_LA_1}`
 );
 export const BoldRule: InlineMDRule = {
   match: (text) => text.match(BOLD_REG_1),
@@ -59,7 +60,9 @@ const UNDERLINE_MD_1 = '__';
 const UNDERLINE_PREFIX_1 = `${ESC_NEG_LB}_{2}`;
 const UNDERLINE_NEG_LA_1 = '(?!_)';
 const UNDERLINE_REG_1 = new RegExp(
-  `${URL_NEG_LB}${NOT_AFTER_WORD}${UNDERLINE_PREFIX_1}(_*[^_].*?)${UNDERLINE_PREFIX_1}${UNDERLINE_NEG_LA_1}${NOT_BEFORE_WORD}`,
+  `${URL_NEG_LB}${NOT_AFTER_WORD}${rowStart('_')}${UNDERLINE_PREFIX_1}${inside(
+    '_'
+  )}${UNDERLINE_PREFIX_1}${UNDERLINE_NEG_LA_1}${NOT_BEFORE_WORD}`,
   'u'
 );
 export const UnderlineRule: InlineMDRule = {
@@ -74,7 +77,9 @@ const STRIKE_MD_1 = '~~';
 const STRIKE_PREFIX_1 = `${ESC_NEG_LB}~{2}`;
 const STRIKE_NEG_LA_1 = '(?!~)';
 const STRIKE_REG_1 = new RegExp(
-  `${URL_NEG_LB}${STRIKE_PREFIX_1}${inside('~')}${STRIKE_PREFIX_1}${STRIKE_NEG_LA_1}`
+  `${URL_NEG_LB}${rowStart('~')}${STRIKE_PREFIX_1}${inside(
+    '~'
+  )}${STRIKE_PREFIX_1}${STRIKE_NEG_LA_1}`
 );
 export const StrikeRule: InlineMDRule = {
   match: (text) => text.match(STRIKE_REG_1),
@@ -98,7 +103,9 @@ const SPOILER_MD_1 = '||';
 const SPOILER_PREFIX_1 = `${ESC_NEG_LB}\\|{2}`;
 const SPOILER_NEG_LA_1 = '(?!\\|)';
 const SPOILER_REG_1 = new RegExp(
-  `${URL_NEG_LB}${SPOILER_PREFIX_1}${inside('|')}${SPOILER_PREFIX_1}${SPOILER_NEG_LA_1}`
+  `${URL_NEG_LB}${rowStart('|')}${SPOILER_PREFIX_1}${inside(
+    '|'
+  )}${SPOILER_PREFIX_1}${SPOILER_NEG_LA_1}`
 );
 export const SpoilerRule: InlineMDRule = {
   match: (text) => text.match(SPOILER_REG_1),
