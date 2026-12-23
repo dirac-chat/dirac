@@ -14,6 +14,7 @@ import type {
   EventSummary,
   JsonValue,
   ListOp,
+  ListedNotification,
   Member,
   PresenceState,
   ReactionGroup,
@@ -160,6 +161,16 @@ const dayOf = (ts: number) => new Date(ts).toDateString();
 /** How many events around a message its own timeline starts with, each way. */
 const AROUND = 12;
 
+/** A message the account was notified about, as a suite names it. */
+export type Notified = {
+  roomId: string;
+  id: string;
+  /** The homeserver's list says it was read, whatever the room's own count has. */
+  read?: boolean;
+  /** Something else than the message's own `highlighted`. */
+  highlight?: boolean;
+};
+
 type OpenTimeline = {
   params: TimelineParams;
   fixture: ListFixture<'timeline'>;
@@ -197,6 +208,18 @@ export class World {
 
   /** The users on the account's ignored list. */
   private readonly ignored = new Set<string>();
+
+  /** The homeserver's list of notifications, page by page; none where it keeps no list. */
+  private notified: Notified[][] | undefined = [];
+
+  /** What only this device's own rules count. */
+  private notifiedHere: Notified[] = [];
+
+  /** The account's rooms each user is banned from. */
+  private readonly bans = new Map<string, string[]>();
+
+  /** Who has not been looked up yet, and how to tell of them. */
+  private readonly unknownUsers = new Map<string, () => void>();
 
   /** Commands whose answers wait for the suite. */
   private readonly held = new Map<string, Deferred<void>>();
@@ -548,10 +571,14 @@ export class World {
       this.threads.set(roomId, fixture);
       return fixture;
     });
-    backend.onStream(
-      'userRooms',
-      ({ userId }) => new ValueFixture<'userRooms'>(backend, this.roomsWith(userId))
-    );
+    backend.onStream('userRooms', ({ userId }) => {
+      const fixture = new ValueFixture<'userRooms'>(backend, this.roomsWith(userId));
+      if (this.unknownUsers.has(userId)) {
+        fixture.wait();
+        this.unknownUsers.set(userId, () => fixture.resume());
+      }
+      return fixture;
+    });
     backend.onStream('presence', ({ roomId, users }) => {
       const read = () => {
         const asked = users ?? this.rooms.get(roomId ?? '')?.members.map(({ userId }) => userId);
@@ -745,12 +772,35 @@ export class World {
     };
   }
 
+  /** Whether the account has not read a message, going by the room's own count. */
+  private isUnread(roomId: string, eventId: string): boolean {
+    const room = this.rooms.get(roomId);
+    if (!room) return false;
+    const { events, details } = room;
+    const at = events.findIndex((event) => event.eventId === eventId);
+    if (at < 0 || events[at].body.t === 'redacted') return false;
+    return at > events.findIndex((event) => event.eventId === details.fullyReadEventId);
+  }
+
+  private listing({ roomId, id, read, highlight }: Notified): ListedNotification {
+    const event = this.find(roomId, id);
+    return {
+      roomId,
+      read: read ?? !this.isUnread(roomId, id),
+      ts: event.ts,
+      highlight: highlight ?? event.highlighted,
+      event: this.raw(roomId, id),
+      senderName: event.senderProfile?.displayName,
+    };
+  }
+
   private roomsWith(userId: string): UserRooms {
     return {
       shared: Array.from(this.rooms.values())
+        .filter(({ summary }) => summary.membership === 'joined')
         .filter(({ members }) => members.some((one) => one.userId === userId))
         .map(({ summary }) => summary.roomId),
-      bannedIn: [],
+      bannedIn: this.bans.get(userId) ?? [],
     };
   }
 
@@ -950,7 +1000,7 @@ export class World {
     this.on('call.transports', () => ({ transports: [], livekit: false }));
     this.on('search.setIndexing', done);
     this.on('raw.request', ({ method, path, body }) => {
-      if (method === 'POST' && path.includes('/report/')) return {};
+      if (method === 'POST' && /\/report(\/|$)/.test(path)) return {};
       if (method === 'POST' && path === '/_matrix/client/v3/search') return this.search(body);
       if (method !== 'GET') throw this.backend.unsupported(`raw.request ${method} ${path}`);
       if (path === '/_matrix/client/v3/capabilities') return { capabilities: {} };
@@ -966,6 +1016,8 @@ export class World {
       if (event) return this.raw(decodeURIComponent(event[1]), decodeURIComponent(event[2]));
       const space = /^\/_matrix\/client\/v1\/rooms\/([^/]+)\/hierarchy$/.exec(path);
       if (space) return this.hierarchy(decodeURIComponent(space[1]));
+      // No previews of links.
+      if (path === '/_matrix/client/v1/media/preview_url') return {};
       // No emoji packs and no earlier versions kept on the homeserver.
       if (/\/(account_data|state|relations|room_summary)\//.test(path)) {
         throw backendError('matrix', 'Not found', { errcode: 'M_NOT_FOUND', status: 404 });
@@ -997,7 +1049,6 @@ export class World {
       });
       return null;
     });
-    this.on('homeserver.features', () => ({ reportRoom: false, reportRoomUnstable: false }));
     this.on('user.ignore', ({ userIds }) => {
       userIds.forEach((userId) => this.ignored.add(userId));
       this.accountData('m.ignored_user_list', {
@@ -1006,7 +1057,36 @@ export class World {
       return null;
     });
     this.on('notifications.inFront', done);
-    this.on('notifications.local', () => []);
+    this.on('notifications.local', () =>
+      this.notifiedHere
+        .filter(({ roomId, id }) => this.isUnread(roomId, id))
+        .map((one) => this.listing(one))
+    );
+    this.on('notifications.list', ({ from, onlyHighlights }) => {
+      if (!this.notified) {
+        throw backendError('unsupported', 'The homeserver keeps no list of notifications');
+      }
+      const page = from === undefined ? 0 : Number(from);
+      const notifications = (this.notified[page] ?? [])
+        .map((one) => this.listing(one))
+        .filter(({ highlight }) => highlight || !onlyHighlights);
+      return {
+        notifications,
+        ...(page + 1 < this.notified.length ? { nextToken: String(page + 1) } : {}),
+      };
+    });
+    this.on('notifications.stillUnread', ({ messages }) =>
+      messages.map(({ roomId, eventId }) => this.isUnread(roomId, eventId))
+    );
+    this.on('homeserver.features', () => ({
+      reportRoom: true,
+      reportRoomUnstable: false,
+      mutualRooms: true,
+    }));
+    this.on('room.join', ({ idOrAlias }) => {
+      this.change(idOrAlias, { membership: 'joined' });
+      return { roomId: idOrAlias };
+    });
     this.on('presence.inUse', done);
     this.on('account.setData', ({ type, content, roomId }) => {
       this.accountData(type, content, roomId);
@@ -1134,6 +1214,45 @@ export class World {
     this.accountData(type, content, roomId);
   }
 
+  /**
+   * What the account was notified about: the pages of the homeserver's list,
+   * newest first (null for a homeserver without one), and what only this
+   * device knows of.
+   */
+  setNotified(pages: Notified[][] | null, here: Notified[] = []) {
+    this.notified = pages ?? undefined;
+    this.notifiedHere = here;
+  }
+
+  /** Bans someone from rooms of the account. */
+  setBans(userId: string, roomIds: string[]) {
+    this.bans.set(userId, roomIds);
+  }
+
+  /** Leaves it unknown which rooms somebody is in until `lookUp`. */
+  hide(userId: string) {
+    this.unknownUsers.set(userId, () => undefined);
+  }
+
+  lookUp(userId: string) {
+    this.unknownUsers.get(userId)?.();
+    this.unknownUsers.delete(userId);
+  }
+
+  /** Signs in to one more account, which has no rooms. */
+  addAccount(userId: string, displayName: string) {
+    const accounts = this.backend.fixture('accounts', {}, null);
+    const [own] = accounts?.all() ?? [];
+    this.backend.keyed('rooms', {}, [], userId);
+    this.backend.keyed('spaces', {}, [], userId);
+    this.backend.value('verification', {}, null, userId);
+    this.backend.value('notifications', {}, null, userId);
+    this.backend.value('readElsewhere', {}, null, userId);
+    const session = this.backend.fixture('session', {})?.get();
+    if (session) this.backend.value('session', {}, { ...session, userId, roomCount: 0 }, userId);
+    accounts?.upsert({ ...own, account: userId, userId, displayName, slot: 'slot-2', order: 1 });
+  }
+
   setSpaces(nodes: SpaceNode[]) {
     this.spaces.reset(nodes);
   }
@@ -1206,6 +1325,11 @@ export type WorldControl = Pick<
   | 'setPresence'
   | 'setAccountData'
   | 'setSpaces'
+  | 'setNotified'
+  | 'setBans'
+  | 'hide'
+  | 'lookUp'
+  | 'addAccount'
   | 'hold'
   | 'release'
   | 'holdRoom'
@@ -1235,6 +1359,11 @@ export const controlOf = (world: World): WorldControl => ({
   setPresence: world.setPresence.bind(world),
   setAccountData: world.setAccountData.bind(world),
   setSpaces: world.setSpaces.bind(world),
+  setNotified: world.setNotified.bind(world),
+  setBans: world.setBans.bind(world),
+  hide: world.hide.bind(world),
+  lookUp: world.lookUp.bind(world),
+  addAccount: world.addAccount.bind(world),
   hold: world.hold.bind(world),
   release: world.release.bind(world),
   holdRoom: world.holdRoom.bind(world),
