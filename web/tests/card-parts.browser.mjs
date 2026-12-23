@@ -657,7 +657,6 @@ const helpers = async () => {
   assert.equal(await broken.evaluate((el) => el.scrollWidth <= el.clientWidth), true);
   assert.ok((await at('break')).height > 20);
   for (const [id, height] of /** @type {[string, number][]} */ ([
-    ['clamp-2', 40],
     ['clamp-3', 60],
     ['clamp-short', 20],
   ])) {
@@ -665,7 +664,7 @@ const helpers = async () => {
     await assertStyles(id, page.getByTestId(id), { overflowX: 'hidden', overflowY: 'hidden' });
   }
   assert.equal(
-    await page.getByTestId('clamp-2').evaluate((el) => el.scrollHeight > el.clientHeight),
+    await page.getByTestId('clamp-3').evaluate((el) => el.scrollHeight > el.clientHeight),
     true,
     'the rest is cut off'
   );

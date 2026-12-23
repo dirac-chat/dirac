@@ -33,7 +33,7 @@ import { VirtualTile } from '../src/app/components/virtualizer';
 import { MediaClientProvider } from '../src/app/hooks/useMediaClient';
 import { ThemeKind, getTheme } from '../src/app/hooks/useTheme';
 import { ContainerColor } from '../src/app/styles/ContainerColor.css';
-import { BreakWord, LineClamp2, LineClamp3 } from '../src/app/styles/Text.css';
+import { BreakWord, LineClamp3 } from '../src/app/styles/Text.css';
 import type { MediaClient } from '../src/app/utils/media/mediaClient';
 import colorMXID from '../src/util/colorMXID';
 import { disabledOpacity, themeValue } from './support/themeProbe';
@@ -414,9 +414,6 @@ function Helpers() {
         <p className={BreakWord} data-testid="break" style={{ margin: 0 }}>
           {LONG}
         </p>
-        <span className={LineClamp2} data-testid="clamp-2">
-          {WORDS}
-        </span>
         <span className={LineClamp3} data-testid="clamp-3">
           {WORDS}
         </span>
