@@ -1,6 +1,7 @@
 import type { JsonValue } from '../../../../backend/protocol.gen';
 import type { PackContent } from '../../../plugins/custom-emoji/types';
 import { isPackDeleted } from '../../../utils/media/mergePackChanges';
+import { compareNames } from '../../../utils/unicode';
 
 export type RoomPack = { stateKey: string; name: string; content: PackContent };
 
@@ -16,7 +17,7 @@ export const packsOf = (events: readonly { stateKey: string; content: JsonValue 
       const name = typeof named === 'string' ? named.trim() : '';
       return [{ stateKey, name, content: content as PackContent }];
     })
-    .sort((a, b) => a.name.localeCompare(b.name) || a.stateKey.localeCompare(b.stateKey));
+    .sort((a, b) => compareNames(a.name, b.name) || compareNames(a.stateKey, b.stateKey));
 
 /**
  * Where a new pack is kept: by its name, numbered where that was used once,

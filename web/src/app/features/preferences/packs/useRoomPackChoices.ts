@@ -13,6 +13,7 @@ import { PackAddress } from '../../../plugins/custom-emoji/PackAddress';
 import { updateFavoritePacks } from '../../../plugins/custom-emoji/managePack';
 import type { PackContent } from '../../../plugins/custom-emoji/types';
 import { isPackDeleted } from '../../../utils/media/mergePackChanges';
+import { compareNames } from '../../../utils/unicode';
 import { AccountDataEvent } from '../../../../types/matrix/accountData';
 import { reasonOf } from '../useAct';
 
@@ -150,9 +151,9 @@ export const useRoomPackChoices = () => {
     return [
       ...found.sort(
         (a, b) =>
-          (a.room?.name ?? '').localeCompare(b.room?.name ?? '') ||
-          nameOf(a).localeCompare(nameOf(b)) ||
-          a.id.localeCompare(b.id)
+          compareNames(a.room?.name ?? '', b.room?.name ?? '') ||
+          compareNames(nameOf(a), nameOf(b)) ||
+          compareNames(a.id, b.id)
       ),
       ...lost,
     ];

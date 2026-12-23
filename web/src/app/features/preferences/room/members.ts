@@ -1,10 +1,11 @@
 import type { Member } from '../../../../backend/protocol.gen';
 import { memberName } from '../../../hooks/useMembers';
+import { normalForm } from '../../../utils/unicode';
 
 /** People of one role, or everyone a filter leaves. */
 export type MemberGroup = { name: string; members: Member[] };
 
-const plain = (text: string): string => text.normalize('NFKC').toLocaleLowerCase();
+const plain = (text: string): string => normalForm(text, 'NFKC').toLocaleLowerCase();
 
 /** Whether what is typed is in a member's name, or in the whole ID if it looks like one. */
 export const isMeant = (member: Member, typed: string): boolean => {

@@ -14,6 +14,7 @@ import { ForgetIndex, ResetIndex, useIndexWords } from '../indexed';
 import { useFollow } from '../links';
 import { LinkRow, Row, Section } from '../rows';
 import { useSetting } from '../../../state/preferences';
+import { compareNames } from '../../../utils/unicode';
 import { Problem, useAct } from '../useAct';
 import * as css from '../controls.css';
 
@@ -92,7 +93,7 @@ export function IndexedRoomsPage({ who }: PageProps) {
     );
     const known = new Set(index?.rooms.map(({ roomId }) => roomId));
     const byName = (a: Indexed, b: Indexed) =>
-      a.name.localeCompare(b.name) || a.roomId.localeCompare(b.roomId);
+      compareNames(a.name, b.name) || a.roomId.localeCompare(b.roomId);
     return [
       (index?.rooms ?? [])
         .flatMap((status) => {

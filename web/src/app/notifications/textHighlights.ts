@@ -3,6 +3,7 @@ import { walkNotificationText } from './matching';
 import { eachGrapheme } from './graphemes';
 import { KeywordMatchMode, NotificationSettings, SpecialNotificationKind } from './types';
 import { resolveNotificationPolicy } from './policy';
+import { normalForm } from '../utils/unicode';
 
 export type HighlightTerm = { text: string; mode: KeywordMatchMode };
 export type TextRange = { start: number; end: number };
@@ -39,10 +40,10 @@ export const textHighlightRanges = (text: string, terms: HighlightTerm[]): TextR
   if (!terms.length || !text) return [];
   // Lowercase the full string so contextual forms (e.g. Greek final sigma)
   // agree with detection; grapheme offsets also cover decomposed Hangul.
-  const normalized = text.normalize('NFC').replace(/\s+/gu, ' ').toLowerCase();
+  const normalized = normalForm(text, 'NFC').replace(/\s+/gu, ' ').toLowerCase();
   const matches: TextRange[] = [];
   terms.forEach(({ text: term, mode }) => {
-    const query = term.normalize('NFC').replace(/\s+/gu, ' ').trim().toLowerCase();
+    const query = normalForm(term, 'NFC').replace(/\s+/gu, ' ').trim().toLowerCase();
     if (!query || !normalized.includes(query)) return;
     const literal = query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const pattern =
@@ -63,7 +64,7 @@ export const textHighlightRanges = (text: string, terms: HighlightTerm[]): TextR
   let spaces = false;
   eachGrapheme(text, (start, end) => {
     const plain = end === start + 1 && text.charCodeAt(start) < 128;
-    const value = plain ? text[start] : text.slice(start, end).normalize('NFC').toLowerCase();
+    const value = plain ? text[start] : normalForm(text.slice(start, end), 'NFC').toLowerCase();
     if (/^\s+$/u.test(value)) {
       if (spaces) ends[ends.length - 1] = end;
       else {

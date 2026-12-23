@@ -1,4 +1,5 @@
 import { find } from 'linkifyjs';
+import { normalForm } from './unicode';
 
 /** Signs that set the direction of the text after them until another one ends it. */
 const DIRECTION = /[\u202A-\u202E\u2066-\u2069]/;
@@ -13,8 +14,7 @@ export const inWrittenOrder = (words: string): string => words.replace(OVERRIDES
 
 /** Words as they look: without signs that do not show, and each letter in its plain form. */
 const asSeen = (words: string): string =>
-  words
-    .normalize('NFKC')
+  normalForm(words, 'NFKC')
     .replace(/\p{Cf}/gu, '')
     .replace(/\s+/g, ' ')
     .trim();

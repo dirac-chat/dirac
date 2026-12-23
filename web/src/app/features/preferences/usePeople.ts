@@ -6,6 +6,7 @@ import { useIgnoredUsersKnown } from '../../hooks/useIgnoredUsers';
 import { hiddenUserMediaKey } from '../../state/hiddenMedia';
 import { useFilteredMediaUsers, useSetMediaHidden } from '../../state/hooks/hiddenMedia';
 import { getMxIdLocalPart } from '../../utils/matrix';
+import { compareNames } from '../../utils/unicode';
 
 /** What an account can keep from someone. */
 export type PersonFlag = 'blocked' | 'media' | 'mentions';
@@ -57,7 +58,7 @@ export const usePeople = () => {
     // The one just added is where it was typed; the others by name.
     return all.sort((a, b) => {
       if (a.id === added || b.id === added) return a.id === added ? -1 : 1;
-      return a.name.localeCompare(b.name) || a.id.localeCompare(b.id);
+      return compareNames(a.name, b.name) || a.id.localeCompare(b.id);
     });
   }, [kept, added, blocked, quiet, media, names]);
 

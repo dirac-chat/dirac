@@ -1,5 +1,6 @@
 // What the search's boxes list, and in which order. No React and no backend.
 import { isUserId } from '../../../utils/matrix';
+import { normalForm } from '../../../utils/unicode';
 
 /** Someone a box offers. */
 export type Person = {
@@ -11,7 +12,7 @@ export type Person = {
 };
 export type Group<T> = { heading?: string; items: T[] };
 
-const plain = (text: string) => text.normalize('NFKC').toLocaleLowerCase();
+const plain = (text: string) => normalForm(text, 'NFKC').toLocaleLowerCase();
 
 /**
  * Those that have the words in one of their texts: where a text begins with

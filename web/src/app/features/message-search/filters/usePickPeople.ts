@@ -5,6 +5,7 @@ import { useIgnoredUsers } from '../../../hooks/useIgnoredUsers';
 import { useKeptRead } from '../../../hooks/useKeptRead';
 import { userIdName } from '../../../hooks/useMembers';
 import { useRoomSummary } from '../../../hooks/useRooms';
+import { compareNames } from '../../../utils/unicode';
 import { stampKey, useSearchIndexState } from '../searchIndex';
 import { Person, keepOrder, matching } from './pickOrder';
 
@@ -136,7 +137,7 @@ export const usePickPeople = (
         members
           .filter((one) => one.membership === 'joined')
           .map((one) => personOf(one.userId))
-          .sort((a, b) => a.name.localeCompare(b.name) || a.userId.localeCompare(b.userId)),
+          .sort((a, b) => compareNames(a.name, b.name) || a.userId.localeCompare(b.userId)),
       [members, personOf]
     ),
     (one) => one.userId

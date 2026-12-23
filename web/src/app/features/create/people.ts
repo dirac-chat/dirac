@@ -1,5 +1,6 @@
 import type { UserRef } from '../../../backend/protocol.gen';
 import { getMxIdLocalPart, isUserId } from '../../utils/matrix';
+import { compareNames } from '../../utils/unicode';
 
 export const nameOf = ({ userId, displayName }: UserRef): string =>
   displayName || getMxIdLocalPart(userId) || userId;
@@ -31,7 +32,7 @@ export const suggested = (
     .sort(
       (a, b) =>
         rank(a, text) - rank(b, text) ||
-        nameOf(a).localeCompare(nameOf(b)) ||
+        compareNames(nameOf(a), nameOf(b)) ||
         a.userId.localeCompare(b.userId)
     )
     .slice(0, most);

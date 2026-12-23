@@ -1,4 +1,5 @@
 import type { Member, Membership } from '../../../backend/protocol.gen';
+import { compareNames } from '../../utils/unicode';
 
 /** How a person stands to the room the card is opened for. */
 export type Standing = 'here' | 'invited' | 'banned' | 'kicked' | 'asking' | 'away';
@@ -161,4 +162,4 @@ const kindOf = ({ isSpace, isDirect }: Listed): number => {
 
 /** Mutual rooms as they are listed: spaces, rooms, then direct messages, each by name. */
 export const inListOrder = <T extends Listed>(rooms: readonly T[]): T[] =>
-  [...rooms].sort((a, b) => kindOf(a) - kindOf(b) || a.name.localeCompare(b.name));
+  [...rooms].sort((a, b) => kindOf(a) - kindOf(b) || compareNames(a.name, b.name));

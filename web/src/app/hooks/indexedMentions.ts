@@ -1,4 +1,5 @@
 import type { SearchPage, SearchParams } from '../../backend/protocol.gen';
+import { normalForm } from '../utils/unicode';
 
 /** A mention found, as the recent mentions list keeps it. */
 export type MentionPointer = { eventId: string; originServerTs: number };
@@ -78,7 +79,7 @@ export const nextIndexedMentions = async (
  * backend's index).
  */
 export const searchableName = (name: string): boolean =>
-  Array.from(name.normalize('NFKC')).some((c) =>
+  Array.from(normalForm(name, 'NFKC')).some((c) =>
     c.charCodeAt(0) < 128 ? /[A-Za-z0-9]/.test(c) : /[\p{L}\p{N}\p{M}]/u.test(c)
   );
 

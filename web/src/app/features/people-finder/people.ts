@@ -2,6 +2,7 @@ import type { RoomSummary, UserRef } from '../../../backend/protocol.gen';
 import { parseMatrixToUser } from '../../plugins/matrix-to';
 import { getMxIdLocalPart, getMxIdServer, isUserId } from '../../utils/matrix';
 import { isServerName } from '../../utils/serverName';
+import { normalForm } from '../../utils/unicode';
 
 export type Person = { userId: string; name: string; picture?: string };
 
@@ -62,7 +63,7 @@ export const knownPeople = (
   );
 };
 
-const plain = (text: string): string => text.normalize('NFKC').toLowerCase();
+const plain = (text: string): string => normalForm(text, 'NFKC').toLowerCase();
 
 /** What is looked for: an "@" in front does not matter. */
 export const wordsOf = (typed: string): string => typed.trim().replace(/^@/, '');

@@ -7,6 +7,7 @@ import {
   useRoomNotificationSyncController,
 } from '../../../state/hooks/roomNotificationSync';
 import { JoinList } from '../JoinList';
+import { compareNames } from '../../../utils/unicode';
 import { RoomFace } from '../faces';
 import { ownWords } from '../levels';
 import { useFollow } from '../links';
@@ -19,7 +20,7 @@ export const useRoomsOf = (account: string, ids: readonly string[]): RoomSummary
     const wanted = new Set(ids);
     return rooms
       .filter((room) => wanted.has(room.roomId) && room.membership === 'joined')
-      .sort((a, b) => a.name.localeCompare(b.name) || a.roomId.localeCompare(b.roomId));
+      .sort((a, b) => compareNames(a.name, b.name) || a.roomId.localeCompare(b.roomId));
   }, [rooms, ids]);
 };
 

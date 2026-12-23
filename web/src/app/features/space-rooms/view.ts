@@ -1,6 +1,7 @@
 import type { RoomSummary } from '../../../backend/protocol.gen';
 import type { RoomToUnread } from '../../../types/matrix/room';
 import type { ListedRoom, SpaceGroup, SpaceLink, SpaceTree } from './spaceTree';
+import { normalForm } from '../../utils/unicode';
 
 /*
  * What the page of a space shows, worked out from the account's rooms and
@@ -198,7 +199,7 @@ export const roomCount = (groups: readonly GroupView[]): number =>
   groups.reduce((count, { rooms, unknown }) => count + rooms.length + unknown, 0);
 
 /** Lower case and without accents, so that "cafe" finds "Café". */
-const plain = (text: string) => text.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase();
+const plain = (text: string) => normalForm(text, 'NFKD').replace(/\p{M}/gu, '').toLowerCase();
 
 const isNotJoined = ({ standing }: Entry) => standing === 'open' || standing === 'closed';
 

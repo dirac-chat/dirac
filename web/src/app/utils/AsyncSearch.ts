@@ -1,3 +1,5 @@
+import { normalForm } from './unicode';
+
 /** What a list can be made of to be searched. */
 type SearchItem = object | string | number;
 
@@ -24,13 +26,6 @@ export type MatchHandler<TSearchItem extends SearchItem> = (
 export type AsyncSearchHandler = (query: string) => void;
 
 /**
- * More accents on one letter than any language has (Unicode's own limit is
- * 30, too). The browser sorts them, and takes seconds for a name that is
- * nothing but accents. The two of `\uFF9E` and `\uFF9F` become accents then.
- */
-const ENDLESS_ACCENTS = /([\p{M}\uFF9E\uFF9F]{30})[\p{M}\uFF9E\uFF9F]+/gu;
-
-/**
  * The letter i as Turkish writes it, in lower case: without its dot, and with
  * the one its capital had. Whoever types it on another keyboard, or with
  * another language set, types a plain one.
@@ -40,7 +35,7 @@ const TURKISH_I = /\u0131|i\u0307/g;
 /** A text or a query as they are compared. */
 export const normalize = (str: string, options?: NormalizeOption): string => {
   const { caseSensitive = false, normalizeUnicode = true, ignoreWhitespace = true } = options ?? {};
-  let text = str.replace(ENDLESS_ACCENTS, '$1').normalize(normalizeUnicode ? 'NFKC' : 'NFC');
+  let text = normalForm(str, normalizeUnicode ? 'NFKC' : 'NFC');
   if (!caseSensitive) text = text.toLowerCase().replace(TURKISH_I, 'i');
   return ignoreWhitespace ? text.replace(/\s/g, '') : text;
 };

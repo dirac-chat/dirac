@@ -10,6 +10,7 @@ import type {
 import type { SearchEvent } from './searchIndex';
 import type { SearchFilterValues } from './filterValues';
 import { deviceFilterSet, holdsTo } from './filterValues';
+import { normalForm } from '../../utils/unicode';
 
 export type ServerHit = {
   rank: number;
@@ -69,7 +70,7 @@ export const PUBLIC_SEARCH_LIMIT = 20;
 export const FILTERED_PAGES_MAX = 10;
 
 const words = (text: string): string[] => text.match(/[\p{L}\p{M}\p{N}]+/gu) ?? [];
-const fold = (text: string): string => text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+const fold = (text: string): string => normalForm(text, 'NFD').replace(/\p{M}/gu, '').toLowerCase();
 
 /** A word without the English endings a homeserver's search takes off. */
 const stem = (word: string): string => word.replace(/(?:ing|ed|es|s|ly)$/u, '') || word;

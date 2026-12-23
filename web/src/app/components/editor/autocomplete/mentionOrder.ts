@@ -1,4 +1,5 @@
 import type { UserRecency } from '../../../../backend/protocol.gen';
+import { normalForm } from '../../../utils/unicode';
 
 /** A user's recency in a room: the later of when they last spoke there and
  * when the account last mentioned them there in a message it sent. */
@@ -15,7 +16,7 @@ export const mentionRecency = (users: ReadonlyArray<UserRecency> | undefined): M
 
 /** Lower case, without accents, for comparing what the user typed. */
 const folded = (text: string): string =>
-  text.normalize('NFD').replace(/\p{M}/gu, '').toLocaleLowerCase();
+  normalForm(text, 'NFD').replace(/\p{M}/gu, '').toLocaleLowerCase();
 
 /**
  * The order of a room's suggestions for a mention of `query` (what follows

@@ -1,5 +1,6 @@
 import { ChildNode, Text, hasChildren, isTag, isText } from 'domhandler';
 import { sanitizeCustomHtml } from '../utils/sanitize';
+import { normalForm } from '../utils/unicode';
 import { KeywordMatchMode } from './types';
 import { parseNotificationHtml } from './parseHtml';
 
@@ -64,7 +65,7 @@ const nodeText = (node: ChildNode): string => {
 };
 
 const normalizeText = (text: string): string =>
-  text.normalize('NFC').replace(/\s+/gu, ' ').trim().toLowerCase();
+  normalForm(text, 'NFC').replace(/\s+/gu, ' ').trim().toLowerCase();
 
 const textCache = new WeakMap<
   Record<string, unknown>,
