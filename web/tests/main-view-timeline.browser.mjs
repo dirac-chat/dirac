@@ -416,9 +416,19 @@ await mainViewSuite((check) => {
     await view.sees(view.message('Trail note 260'));
     const refused = view.page.getByText('Could not load older messages. Try again');
     await eventually(async () => {
+      if (await view.inSight(refused)) return true;
       await view.wheel(-20_000);
-      return refused.count();
-    }, 1);
+      return false;
+    }, true);
+    // A turn of the wheel can still be on its way (WebKit scrolls a while
+    // after it), and asks again at the top: refused too, as long as it does.
+    let asks;
+    await eventually(async () => {
+      const before = asks;
+      asks = (await view.asked('timeline.paginate')).length;
+      await view.page.waitForTimeout(500);
+      return asks === before;
+    }, true);
     await view.message('Trail note 201').waitFor({ state: 'attached' });
     await view.world('allow', 'timeline.paginate');
     await refused.click();
