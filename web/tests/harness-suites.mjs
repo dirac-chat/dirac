@@ -97,6 +97,7 @@ const SUITES = {
     ],
   },
   hooks: { prefix: 'HOOKS', html: ['tests/hooks.html'], development: true },
+  'shared-state': { prefix: 'SHARED_STATE', html: ['tests/shared-state.html'] },
 };
 
 /**
