@@ -81,6 +81,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 ### Everything else
 
 - Verifying a device or a person by emoji no longer stops at "Getting ready to compare..." when both sides choose emoji at the same moment. It ended after a minute with "It took too long."
+- The questions Dirac asks by itself, such as whether to verify a new device, wait until you stop typing. They took the letters you were typing. When another device asks to be verified while you write, what you type still goes into your message.
 
 ## [v2.0.0-alpha.18] - 2026-12-23
 
