@@ -40,6 +40,8 @@ type DrawerProps = {
   wide?: boolean;
   /** See `DialogTrap`. */
   startAtFrame?: boolean;
+  /** Whether its content begins at the sheet's upper edge, with the handle lying over it. */
+  toTheTop?: boolean;
 };
 
 /**
@@ -62,6 +64,7 @@ export function Drawer({
   maxWidth,
   wide = false,
   startAtFrame,
+  toTheTop = false,
 }: DrawerProps) {
   const focus = useSheetFocus(startAtFrame);
   const close = useCallback(() => {
@@ -150,7 +153,10 @@ export function Drawer({
         >
           {/* preventCycle: with no snap points a handle tap is a no-op rather
               than triggering vaul's snap-cycle path. */}
-          <Vaul.Handle preventCycle className={css.DrawerHandle} />
+          <Vaul.Handle
+            preventCycle
+            className={toTheTop ? css.DrawerHandleOver : css.DrawerHandle}
+          />
           <Vaul.Title
             style={{
               position: 'absolute',
@@ -162,7 +168,10 @@ export function Drawer({
           >
             {label}
           </Vaul.Title>
-          <div className={css.DrawerBody} onPointerDown={handleBodyPointerDown}>
+          <div
+            className={toTheTop ? css.DrawerBodyToTheTop : css.DrawerBody}
+            onPointerDown={handleBodyPointerDown}
+          >
             <DrawerContext.Provider value>{children}</DrawerContext.Provider>
           </div>
         </Vaul.Content>

@@ -22,7 +22,13 @@ import {
   signInPrompt,
 } from './support/homeserver.mjs';
 import { keysState, openDevices, restoreOver, watchShield } from './support/messageKeys.mjs';
-import { backupDetails, closeSettings, indexRoom, openSettings, settingRow } from './support/openSettings.mjs';
+import {
+  backupDetails,
+  closeSettings,
+  indexRoom,
+  openSettings,
+  settingRow,
+} from './support/openSettings.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
@@ -336,10 +342,10 @@ const run = async () => {
   // Restoring from the Devices page fetches the backup again, and says
   // that this device held every key already.
   await openSettings(second, 'Devices & Encryption');
-  const details = await backupDetails(second, PATIENCE);
-  const restore = details.getByRole('button', { name: 'Restore to this device' });
+  const dialog = await backupDetails(second, PATIENCE);
+  const restore = dialog.getByRole('button', { name: 'Restore to this device' });
   await restore.click(PATIENCE);
-  await details
+  await dialog
     .getByText(
       /^Restored [1-9]\d* keys? of the \d+ in the backup: 0 new, \d+ already on this device\.$/
     )
@@ -367,7 +373,7 @@ const run = async () => {
   await verified
     .getByText(`2 of ${count} message keys could not be loaded.`, { exact: true })
     .waitFor(PATIENCE);
-  await details.getByRole('button', { name: 'Close' }).click();
+  await dialog.getByRole('button', { name: 'Close' }).click();
   await closeSettings(second, PATIENCE);
   assert.deepEqual(rail.shields(), [], 'the rail shows no shield once the device is verified');
   await second.getByTestId('timeline').getByText(MESSAGES[0], { exact: true }).waitFor(PATIENCE);

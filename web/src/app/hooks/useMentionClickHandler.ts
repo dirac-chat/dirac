@@ -4,8 +4,7 @@ import { useRoomNavigate } from './useRoomNavigate';
 import { isRoomId, isUserId } from '../utils/matrix';
 import { getHomeRoomPath, withSearchParam } from '../pages/pathUtils';
 import { _RoomSearchParams } from '../pages/paths';
-import { useOpenUserRoomProfile } from '../state/hooks/userRoomProfile';
-import { useSpaceIdOptionally } from './useSpaceRooms';
+import { useOpenPersonCard } from '../state/personCard';
 import { useRooms } from './useRooms';
 import { isSpaceRoom } from '../state/rooms';
 
@@ -13,8 +12,7 @@ export const useMentionClickHandler = (roomId: string): ReactEventHandler<HTMLEl
   const rooms = useRooms();
   const { navigateRoom, navigateSpace } = useRoomNavigate();
   const navigate = useNavigate();
-  const openProfile = useOpenUserRoomProfile();
-  const spaceId = useSpaceIdOptionally();
+  const openProfile = useOpenPersonCard();
 
   const handleClick: ReactEventHandler<HTMLElement> = useCallback(
     (evt) => {
@@ -25,7 +23,7 @@ export const useMentionClickHandler = (roomId: string): ReactEventHandler<HTMLEl
       if (isUserId(mentionId)) {
         evt.stopPropagation();
         evt.preventDefault();
-        openProfile(roomId, spaceId ?? undefined, mentionId, target.getBoundingClientRect());
+        openProfile(roomId, mentionId, target.getBoundingClientRect());
         return;
       }
 
@@ -55,7 +53,7 @@ export const useMentionClickHandler = (roomId: string): ReactEventHandler<HTMLEl
           : path
       );
     },
-    [rooms, navigate, navigateRoom, navigateSpace, roomId, spaceId, openProfile]
+    [rooms, navigate, navigateRoom, navigateSpace, roomId, openProfile]
   );
 
   return handleClick;

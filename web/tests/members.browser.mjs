@@ -222,11 +222,14 @@ const run = async (page) => {
   const profile = page.getByTestId('user-profile');
 
   // The account created the room (of version 12, the homeservers' default):
-  // its own profile names it a founder, and that leads to the room's
-  // permissions, as before.
+  // its own profile names it a founder, and leads to the room's permissions.
+  const openPermissions = async () => {
+    await profile.getByText('Founder', { exact: true }).waitFor(PATIENCE);
+    await profile.getByRole('button', { name: /^More about / }).click();
+    await page.getByRole('menuitem', { name: 'Permissions' }).click();
+  };
   await row(me.userId).click();
-  await profile.getByRole('button', { name: 'Founder', exact: true }).click(PATIENCE);
-  await page.getByRole('button', { name: 'Manage Powers', exact: true }).click();
+  await openPermissions();
   const permissions = page.getByText('Permissions', { exact: true }).last();
   await permissions.waitFor(PATIENCE);
   await page.keyboard.press('Escape');
@@ -246,8 +249,7 @@ const run = async (page) => {
   await timeline.getByText('reporting for duty').waitFor(PATIENCE);
   if ((await drawer.count()) === 0) await membersButton.click();
   await row(me.userId).click(PATIENCE);
-  await profile.getByRole('button', { name: 'Founder', exact: true }).click(PATIENCE);
-  await page.getByRole('button', { name: 'Manage Powers', exact: true }).click();
+  await openPermissions();
   await permissions.waitFor(PATIENCE);
   await page.getByRole('button', { name: 'General', exact: true }).click();
   await page.getByRole('button', { name: 'Room Access Invite Only', exact: true }).click(PATIENCE);
@@ -272,14 +274,14 @@ const run = async (page) => {
   await drawer.waitFor(PATIENCE);
   await row(friend.userId).waitFor(PATIENCE);
   await row(friend.userId).click();
-  await profile.getByText(`@${localpart(friend.userId)}`).waitFor(PATIENCE);
-  await profile.getByText('2 Mutual Rooms').waitFor(PATIENCE);
+  await profile.getByText(friend.userId, { exact: true }).waitFor(PATIENCE);
+  await profile.getByText('2 mutual rooms').waitFor(PATIENCE);
 
   // Their power is changed from the profile.
-  await profile.getByRole('button', { name: 'Moderator' }).click();
-  await page.getByRole('button', { name: 'Member', exact: true }).click();
+  await profile.getByRole('button', { name: 'Role: Moderator' }).click();
+  await page.getByRole('menuitemradio', { name: 'Member' }).click();
   await eventually(async () => !(await powerLevels()).users?.[friend.userId], PATIENCE);
-  await profile.getByRole('button', { name: 'Member', exact: true }).waitFor(PATIENCE);
+  await profile.getByRole('button', { name: 'Role: Member', exact: true }).waitFor(PATIENCE);
   await drawer.getByText('Member — 1').waitFor(PATIENCE);
 
   // The profile shows their presence too.
@@ -401,7 +403,9 @@ const run = async (page) => {
   console.log(
     `presence shown after a change: away ${shownAway} ms, offline ${Date.now() - changed} ms`
   );
-  // They alone are under "Offline": the account itself is still here.
+  // They alone are under "Offline": the account itself is still here. The
+  // list groups nobody anew under the pointer.
+  await page.mouse.move(700, 5);
   await drawer.getByText('Offline — 1').waitFor(PATIENCE);
   assert.equal(await row(me.userId).locator('[data-presence]').count(), 1);
   // The profile follows too: away, as the homeserver last saw them.
@@ -425,7 +429,7 @@ const run = async (page) => {
   await setShowPresence(false);
   const offFrom = Date.now();
   await row(friend.userId).click();
-  await profile.getByText(`@${localpart(friend.userId)}`).waitFor(PATIENCE);
+  await profile.getByText(friend.userId, { exact: true }).waitFor(PATIENCE);
   await new Promise((resolve) => {
     setTimeout(resolve, 10_000);
   });
@@ -442,11 +446,17 @@ const run = async (page) => {
   await presenceIn(profile, 'offline').waitFor(PRESENCE_PATIENCE);
 
   // They are kicked, with a reason the profile then shows.
-  await profile.getByPlaceholder('Reason').fill('left the gate open');
-  await profile.getByRole('button', { name: 'Kick', exact: true }).click();
+  const question = page.getByTestId('profile-question');
+  const choose = async (entry) => {
+    await profile.getByRole('button', { name: /^More about / }).click();
+    await page.getByRole('menuitem', { name: entry, exact: true }).click();
+  };
+  await choose('Kick…');
+  await question.getByLabel('Reason').fill('left the gate open');
+  await question.getByRole('button', { name: 'Kick', exact: true }).click();
   await membershipIs(friend.userId, 'leave');
   assert.equal((await memberEvent(friend.userId)).reason, 'left the gate open');
-  await profile.getByText('Kicked User').waitFor(PATIENCE);
+  await profile.getByText('Kicked from Guild hall').waitFor(PATIENCE);
   await profile.getByText('left the gate open').waitFor(PATIENCE);
   await drawer.getByText('1 Members').waitFor(PATIENCE);
   await page.keyboard.press('Escape');
@@ -463,9 +473,10 @@ const run = async (page) => {
   assert.equal(await row(friend.userId).count(), 0, 'a kicked member under Left');
   await pickFilter('Left', 'Kicked');
   await row(friend.userId).click(PATIENCE);
-  await profile.getByRole('button', { name: 'Ban', exact: true }).click();
+  await choose('Ban…');
+  await question.getByRole('button', { name: 'Ban', exact: true }).click();
   await membershipIs(friend.userId, 'ban');
-  await profile.getByText('Banned User').waitFor(PATIENCE);
+  await profile.getByText('Banned from Guild hall').waitFor(PATIENCE);
   await profile.getByRole('button', { name: 'Unban', exact: true }).click();
   await membershipIs(friend.userId, 'leave');
   await page.keyboard.press('Escape');
@@ -482,9 +493,9 @@ const run = async (page) => {
   await page.keyboard.press('Escape');
   await pickFilter('Kicked', 'Invited');
   await row(stranger.userId).click(PATIENCE);
-  await profile.getByText('Invited User').waitFor(PATIENCE);
+  await profile.getByText('Invited to Guild hall').waitFor(PATIENCE);
   await profile.getByText('come and see').waitFor(PATIENCE);
-  await profile.getByRole('button', { name: 'Cancel Invite' }).click();
+  await profile.getByRole('button', { name: 'Cancel invite' }).click();
   await membershipIs(stranger.userId, 'leave');
   await page.keyboard.press('Escape');
   await profile.waitFor({ state: 'detached' });
@@ -541,7 +552,7 @@ const run = async (page) => {
     .filter({ has: page.locator('svg, img') })
     .first()
     .click();
-  await profile.getByText(`@${localpart(friend.userId)}`).waitFor(PATIENCE);
+  await profile.getByText(friend.userId, { exact: true }).waitFor(PATIENCE);
   await profile.getByRole('button', { name: 'Message', exact: true }).click();
   await page.waitForURL(/#\/home\/new-chat\/(?:\?|$)/, PATIENCE);
 

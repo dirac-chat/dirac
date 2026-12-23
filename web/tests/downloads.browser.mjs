@@ -407,7 +407,7 @@ const main = async () => {
       .first()
       .click(PATIENCE);
     const profile = page.getByTestId('user-profile');
-    await profile.locator(`button:has(img[alt="${friend.userId}"])`).click(PATIENCE);
+    await profile.getByRole('button', { name: /^Picture of / }).click(PATIENCE);
     await page.getByRole('button', { name: 'Close image viewer' }).first().waitFor(PATIENCE);
     try {
       await saves(viewerDownload(), picture, /\.png$/);

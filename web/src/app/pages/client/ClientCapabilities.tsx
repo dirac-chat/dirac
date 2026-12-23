@@ -1,11 +1,8 @@
 import React, { ReactNode, useMemo } from 'react';
-import { useQuery } from '@tanstack/react-query';
-import type { Capabilities } from '../../../types/matrix/capabilities';
-import { useAccount, useCommand } from '../../../backend/hooks';
-import { CapabilitiesProvider } from '../../hooks/useCapabilities';
+import { CapabilitiesProvider, useAccountCapabilities } from '../../hooks/useCapabilities';
 import { MediaConfig, MediaConfigProvider } from '../../hooks/useMediaConfig';
+import { useServerAnswer } from '../../hooks/useServerAnswer';
 
-const NONE: Capabilities = {};
 const NO_CONFIG: MediaConfig = {};
 
 /**
@@ -14,26 +11,8 @@ const NO_CONFIG: MediaConfig = {};
  * see no capabilities and no upload limit.
  */
 export function ClientCapabilities({ children }: { children: ReactNode }) {
-  const command = useCommand();
-  const account = useAccount();
-
-  const { data } = useQuery({
-    queryKey: [account, 'capabilities'],
-    queryFn: () =>
-      command('raw.request', { method: 'GET', path: '/_matrix/client/v3/capabilities' }),
-    staleTime: Infinity,
-  });
-  const capabilities = useMemo(
-    () => (data as { capabilities?: Capabilities } | null | undefined)?.capabilities ?? NONE,
-    [data]
-  );
-
-  const { data: mediaData } = useQuery({
-    queryKey: [account, 'media-config'],
-    queryFn: () =>
-      command('raw.request', { method: 'GET', path: '/_matrix/client/v1/media/config' }),
-    staleTime: Infinity,
-  });
+  const capabilities = useAccountCapabilities();
+  const mediaData = useServerAnswer('media-config', '/_matrix/client/v1/media/config');
   const mediaConfig = useMemo(
     () => (mediaData && typeof mediaData === 'object' ? (mediaData as MediaConfig) : NO_CONFIG),
     [mediaData]

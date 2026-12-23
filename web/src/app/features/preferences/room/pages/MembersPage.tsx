@@ -3,7 +3,7 @@ import { Icon, Icons, Input, Spinner } from 'folds';
 import type { Member } from '../../../../../backend/protocol.gen';
 import { memberName, useMembers } from '../../../../hooks/useMembers';
 import { useSetting } from '../../../../state/hooks/settings';
-import { useOpenUserRoomProfile } from '../../../../state/hooks/userRoomProfile';
+import { useOpenPersonCard } from '../../../../state/personCard';
 import { settingsAtom } from '../../../../state/settings';
 import { MEMBER_FILTERS, MEMBER_ORDERS } from '../../../room/memberList';
 import { Option, Pick } from '../../controls';
@@ -67,7 +67,7 @@ export function MembersPage() {
   const { room, who, details, founders, foreign } = useRoomHere();
   const members = useMembers(room.roomId);
   const { role } = useRoles();
-  const openProfile = useOpenUserRoomProfile();
+  const openCard = useOpenPersonCard();
   const [filterName, setFilterName] = useState(MEMBER_FILTERS[0].name);
   // The same order as in the member column beside a room.
   const [orderIndex, setOrderIndex] = useSetting(settingsAtom, 'memberSortFilterIndex');
@@ -99,9 +99,8 @@ export function MembersPage() {
   // Another list starts at its top.
   useEffect(() => setCount(STEP), [filterName, orderIndex, query]);
   const open = (member: Member, { currentTarget }: MouseEvent<HTMLButtonElement>) =>
-    openProfile(
+    openCard(
       room.roomId,
-      undefined,
       member.userId,
       currentTarget.getBoundingClientRect(),
       'Bottom',

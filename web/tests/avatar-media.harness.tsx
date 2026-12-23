@@ -11,8 +11,9 @@ import type { Replica } from '../src/backend/replica';
 import { MediaConfigProvider } from '../src/app/hooks/useMediaConfig';
 import { ScreenSizeProvider, getScreenSize } from '../src/app/hooks/useScreenSize';
 import { UserAvatar } from '../src/app/components/user-avatar';
-import { UserHero } from '../src/app/components/user-profile/UserHero';
+import { Who } from '../src/app/features/person-card/Who';
 import { PictureRow } from '../src/app/features/preferences/PictureRow';
+import { LightTheme, ThemeContextProvider } from '../src/app/hooks/useTheme';
 import { settingsAtom } from '../src/app/state/settings';
 import {
   loadAvatarMedia,
@@ -97,7 +98,7 @@ const providers = (child: React.ReactNode) => (
             <ScreenSizeProvider value={getScreenSize(window.innerWidth)}>
               <MediaClientProvider value={mx}>
                 <MediaConfigProvider value={{ 'm.upload.size': 50_000_000 }}>
-                  {child}
+                  <ThemeContextProvider value={LightTheme}>{child}</ThemeContextProvider>
                 </MediaConfigProvider>
               </MediaClientProvider>
             </ScreenSizeProvider>
@@ -152,7 +153,17 @@ const file = async (name: string) => {
     ),
   unmount: () => root.render(providers(null)),
   hero: () =>
-    root.render(providers(<UserHero userId="@avatar:test" avatarUrl="mxc://server/hero" />)),
+    root.render(
+      providers(
+        <Who
+          userId="@avatar:test"
+          name="Avatar"
+          picture="mxc://server/hero"
+          presence={undefined}
+          verified={false}
+        />
+      )
+    ),
   upload: () => root.render(providers(<UploadHarness />)),
   uploads: () => uploads,
   failUpload: (value: boolean) => {

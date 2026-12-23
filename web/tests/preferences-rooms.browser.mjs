@@ -7,8 +7,18 @@ import assert from 'node:assert/strict';
 import { PLACED_PHOTO, uploadsTell } from './support/placedPicture.mjs';
 import { MIKA, preferencesSuite } from './support/preferencesSuite.mjs';
 
-const { asked, check, checkPage, chooseFiles, eventually, inWorld, open, run, unevenButtons } =
-  await preferencesSuite('PREFERENCES_ROOMS');
+const {
+  asked,
+  check,
+  checkPage,
+  chooseFiles,
+  eventually,
+  held,
+  inWorld,
+  open,
+  run,
+  unevenButtons,
+} = await preferencesSuite('PREFERENCES_ROOMS');
 
 const ASTRO = '!astro:harbor.example';
 const FILM = '!film:harbor.example';
@@ -32,8 +42,6 @@ const state = (page, room, type, key = '') =>
 const setBy = async (page, type) =>
   (await asked(page, 'room.setState')).filter((one) => one.type === type);
 /** The row whose name is given. */
-const rowOf = (settings, title) =>
-  settings.locator('section > div > *').filter({ has: settings.getByText(title, { exact: true }) });
 
 /** Opens the menu of the button called `label` and chooses `name` in it. */
 const pick = async ({ page, settings }, label, name) => {
@@ -654,6 +662,55 @@ check('Members: a press opens the profile, and Escape closes that alone', async 
   await profile.waitFor({ state: 'detached' });
   assert.equal(await settings.isVisible(), true);
   await nova.waitFor();
+  await done();
+});
+
+check('Members: a card opened here acts as the account whose settings these are', async (view) => {
+  const { page, settings, heading, address, done } = await open(view, {
+    at: at(BRIEFS, 'members', `&settingsAccount=${encodeURIComponent(STUDIO)}`),
+  });
+  await inWorld(
+    page,
+    `const [room, who, nova] = value;
+     world.rooms.arrive(room, [{ userId: nova, displayName: 'Nova' }]);
+     world.backend.handle('user.rooms', () => ({ shared: [] }));
+     world.backend.value('userVerification', { userId: nova }, null, who);
+     world.backend.keyed('presence', { users: [nova] }, [], who);`,
+    [BRIEFS, STUDIO, '@nova:sky.example']
+  );
+  await settings.getByRole('button', { name: /^Nova/ }).click();
+  const card = page.getByTestId('user-profile');
+  await card.getByRole('img', { name: /^Account: / }).waitFor();
+  const choose = async (name) => {
+    await card.getByRole('button', { name: 'More about Nova' }).click();
+    await page
+      .getByRole('menuitem', { name, exact: true })
+      .or(page.getByRole('button', { name, exact: true }))
+      .first()
+      .click();
+  };
+  await choose('Hide media');
+  await eventually(
+    async () => (await held(page, 'chat.dirac.hidden_media', STUDIO))?.user_ids,
+    ['@nova:sky.example']
+  );
+  await choose('Block');
+  await eventually(
+    () =>
+      page.evaluate(() =>
+        window.mockBackend
+          .calls()
+          .filter((call) => call.method === 'user.ignore')
+          .map((call) => call.account)
+      ),
+    [STUDIO]
+  );
+  await choose('Permissions');
+  await card.waitFor({ state: 'detached' });
+  await heading('Permissions').waitFor();
+  const now = new URLSearchParams(await address());
+  assert.equal(now.get('settingsRoom'), BRIEFS);
+  assert.equal(now.get('settingsAccount'), STUDIO);
   await done();
 });
 

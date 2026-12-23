@@ -64,6 +64,16 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Calls work through a Dirac server and in the desktop app's browser tabs also where a homeserver's call server is under a path of its address, such as `example.org/livekit/sfu`.
 
 ## [v2.0.0-alpha.17] - 2026-12-22
+### Profiles
+
+- The profile that opens when you click a person is new: their picture, name, status, role and the rooms you share are on one card, and everything rarer is in its menu. On a phone it opens from the bottom.
+- Profiles have a banner, a wide picture at the top. You see the one a person has set, in Dirac or in another app that has them, and set your own with Add banner on your own profile. It is there if your homeserver takes one.
+- Kick, Ban and Report ask first, on the card. Before you give up your own role, or make someone as powerful as you are, Dirac says that you cannot undo it.
+- For someone who was kicked, banned or invited, the profile says by whom, when and why.
+- With several accounts, a profile shows which of them you are looking with.
+- The dot on a person's picture says Online, Away or Offline.
+- For someone who asked to join a room, the profile says so.
+- Hide User's Media in the menu of a message is called Hide media, as on the profile.
 
 ### Code
 

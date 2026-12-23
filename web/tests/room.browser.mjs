@@ -683,10 +683,8 @@ const run = async (page) => {
     false
   );
   assert.equal(await timeline.getByTestId('image-group').count(), 0);
-  await changeImageSettings([
-    'Compact Consecutive Image Attachments',
-    'Use Thumbnails for Timeline Images',
-  ]);
+  await inARow('One line');
+  assert.equal(await flipSetting(page, 'Media', 'thumbnails', PATIENCE), 'true');
   await group.waitFor(PATIENCE);
 
   // Someone typing is announced, and the announcement goes away.
