@@ -81,7 +81,6 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - When a room opens at one of its first messages, a click goes to the message under the pointer from the start. The messages stood in another place for a moment, and a quick click could go to the wrong one.
 - In the picture viewer, a pinch on a touchpad zooms smoothly and about the pointer in the app on macOS and in Safari. The app went in steps about the middle, and Safari zoomed the whole page.
 - What you select in the message box is what the next key acts on, however fast you press it. Ctrl+A and the right arrow followed by a letter could replace all you had written.
-- "Copy All" above a text file says "Copied" only once the text is copied.
 - A GIF in an encrypted room stands still too when your system is set to reduce motion. It moves while your pointer is on it, and in the picture viewer.
 - A spoiler that goes over several paragraphs, list items, table cells or a block of code reads "Spoiler" in a notification from its start to its end.
 - A message whose formatted text is empty or cannot be shown keeps its line breaks. All of it stood in one line.
@@ -99,6 +98,13 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Words after a link or a name that runs from the right keep their own direction.
 - Custom emoji keep the proportions of their picture, and pictures within a text are never taller than a tall phone screenshot.
 - Text that can hardly be told from the background, such as white or yellow text in the light theme, is moved just far enough from it to be read, and yellow stays yellow. All other colors stay as they are.
+- A text file or PDF that cannot be opened says so below its button. The button only turned red, and a hint said why if you moved the pointer away and back. The button also keeps the focus of the keyboard, so Enter tries again.
+- What the menu of a message offers holds still while it is open. When the message was sent, or got its first reaction, at that moment, another item moved under your pointer: a reaction stood where "Cancel Sending" had been. The menu closes when the message is deleted.
+- The list of who reacted to a message follows its reactions while it is open. It kept showing those from when you opened it.
+- "View Source" opens at once and says that it is loading. It opened whenever your homeserver had answered, also over what you had opened meanwhile, such as the question whether to delete another message with the reason you were typing.
+- "Copy All" of a file or a source, and the ID of an event with the developer tools, say so when nothing was copied. They said "Copied".
+- A report that your homeserver refuses keeps the reason you typed. It was gone, and had to be typed again.
+- After midnight, the messages of the day before and the line above them say "Yesterday" by themselves. They stayed as if they were of today.
 
 ### Everything else
 
@@ -156,6 +162,10 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Pinned rooms with something unread stay in sight when the Pinned section is closed, as in every other section.
 - After you leave a room with the keyboard, it goes on at the next one in the list, or at the page that takes the open room's place.
 - When a new order of your accounts made on the rail cannot be saved, a notice says so. The accounts only went back to where they were.
+
+### Screen readers and the keyboard
+
+- The menu key, or Shift+F10, opens the menu of the message you went to with Tab. It opened the browser's menu, and the menu key moved to the message box.
 
 ## [v2.0.0-alpha.19] - 2026-12-23
 

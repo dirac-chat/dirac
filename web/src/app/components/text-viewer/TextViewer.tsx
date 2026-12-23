@@ -6,6 +6,7 @@ import { ErrorBoundary } from 'react-error-boundary';
 import * as css from './TextViewer.css';
 import { copyToClipboard } from '../../utils/dom';
 import { useTimeoutToggle } from '../../hooks/useTimeoutToggle';
+import { usePushNotice } from '../../hooks/useNotice';
 import { CodeText } from '../../plugins/code-colors/CodeText';
 import { countLines } from '../../plugins/code-colors/colored';
 
@@ -53,8 +54,10 @@ export type TextViewerProps = {
 export const TextViewer = as<'div', TextViewerProps>(
   ({ className, name, text, langName, requestClose, ...props }, ref) => {
     const [copied, setCopied] = useTimeoutToggle();
+    const pushNotice = usePushNotice();
     const handleCopy = async () => {
       if (await copyToClipboard(text)) setCopied();
+      else pushNotice('Could not copy the text.', 'error');
     };
     const digits = useMemo(() => Math.max(2, String(countLines(text)).length), [text]);
 

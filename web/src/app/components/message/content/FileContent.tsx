@@ -1,8 +1,8 @@
 import React, { ReactNode, useCallback, useState } from 'react';
-import { Box, Button, Icon, Icons, Spinner, Text, Tooltip, TooltipProvider, as } from 'folds';
+import { Box, Button, Icon, Icons, Spinner, Text, as, color } from 'folds';
 import { EncryptedAttachmentInfo } from 'browser-encrypt-attachment';
 import { IFileInfo } from '../../../../types/matrix/common';
-import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
+import { AsyncState, AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
 import { useObjectUrl } from '../../../utils/media/objectUrls';
 import { receivedBlob } from '../../../utils/media/receivedMedia';
 import { useShownMediaUrls } from '../../../hooks/useMediaShownFor';
@@ -16,6 +16,7 @@ import {
   mxcUrlToHttp,
 } from '../../../utils/matrix';
 import { useMediaAuthentication } from '../../../hooks/useMediaAuthentication';
+import { Announced } from '../../Announced';
 import { AttachmentViewerOverlay } from '../../attachment-viewer';
 import { mediaStableId, shownFileName } from '../../../utils/downloadName';
 import { useMediaDownload } from '../../../hooks/useMediaDownload';
@@ -30,37 +31,50 @@ const renderTooLarge = () => (
   </Button>
 );
 
-const renderErrorButton = (retry: () => void, text: string) => (
-  <TooltipProvider
-    tooltip={
-      <Tooltip variant="Critical">
-        <Text>Failed to load file!</Text>
-      </Tooltip>
-    }
-    position="Top"
-    align="Center"
-  >
-    {(triggerRef) => (
+type OpenButtonProps = {
+  state: AsyncState<unknown>;
+  onOpen: () => void;
+  children: string;
+};
+/**
+ * Opens a file in the app. It stays the same button while the file is fetched
+ * and when that fails, so that it keeps the focus, and says below it why
+ * nothing opened: where the pointer already is, no hint would come.
+ */
+function OpenButton({ state, onOpen, children }: OpenButtonProps) {
+  const loading = state.status === AsyncStatus.Loading;
+  const failed = state.status === AsyncStatus.Error;
+  if (failed && state.error instanceof MediaTooLargeError) return renderTooLarge();
+
+  let before = <Icon size="100" src={Icons.ArrowRight} filled />;
+  if (loading) before = <Spinner fill="Solid" size="100" variant="Secondary" />;
+  if (failed) before = <Icon size="100" src={Icons.Warning} filled />;
+  return (
+    <>
       <Button
-        ref={triggerRef}
-        size="400"
-        variant="Critical"
-        fill="Soft"
-        outlined
+        variant={failed ? 'Critical' : 'Secondary'}
+        fill={failed ? 'Soft' : 'Solid'}
+        outlined={failed}
         radii="300"
-        onClick={retry}
-        before={<Icon size="100" src={Icons.Warning} filled />}
+        size="400"
+        onClick={loading ? undefined : onOpen}
+        aria-disabled={loading}
+        before={before}
       >
         <Text size="B400" truncate>
-          {text}
+          {children}
         </Text>
       </Button>
-    )}
-  </TooltipProvider>
-);
-
-const renderFailure = (error: unknown, retry: () => void, text: string) =>
-  error instanceof MediaTooLargeError ? renderTooLarge() : renderErrorButton(retry, text);
+      <Announced>
+        {failed && (
+          <Text size="T200" style={{ color: color.Critical.Main }}>
+            Failed to load file!
+          </Text>
+        )}
+      </Announced>
+    </>
+  );
+}
 
 type RenderTextViewerProps = {
   name: string;
@@ -112,31 +126,12 @@ export function ReadTextFile({ body, mimeType, url, encInfo, renderViewer }: Rea
           })}
         </AttachmentViewerOverlay>
       )}
-      {textState.status === AsyncStatus.Error ? (
-        renderFailure(textState.error, loadText, 'Open File')
-      ) : (
-        <Button
-          variant="Secondary"
-          fill="Solid"
-          radii="300"
-          size="400"
-          onClick={() =>
-            textState.status === AsyncStatus.Success ? setTextViewer(true) : loadText()
-          }
-          disabled={textState.status === AsyncStatus.Loading}
-          before={
-            textState.status === AsyncStatus.Loading ? (
-              <Spinner fill="Solid" size="100" variant="Secondary" />
-            ) : (
-              <Icon size="100" src={Icons.ArrowRight} filled />
-            )
-          }
-        >
-          <Text size="B400" truncate>
-            Open File
-          </Text>
-        </Button>
-      )}
+      <OpenButton
+        state={textState}
+        onOpen={() => (textState.status === AsyncStatus.Success ? setTextViewer(true) : loadText())}
+      >
+        Open File
+      </OpenButton>
     </>
   );
 }
@@ -189,29 +184,12 @@ export function ReadPdfFile({ body, mimeType, url, encInfo, renderViewer }: Read
           })}
         </AttachmentViewerOverlay>
       )}
-      {pdfState.status === AsyncStatus.Error ? (
-        renderFailure(pdfState.error, loadPdf, 'Open PDF')
-      ) : (
-        <Button
-          variant="Secondary"
-          fill="Solid"
-          radii="300"
-          size="400"
-          onClick={() => (pdfState.status === AsyncStatus.Success ? setPdfViewer(true) : loadPdf())}
-          disabled={pdfState.status === AsyncStatus.Loading}
-          before={
-            pdfState.status === AsyncStatus.Loading ? (
-              <Spinner fill="Solid" size="100" variant="Secondary" />
-            ) : (
-              <Icon size="100" src={Icons.ArrowRight} filled />
-            )
-          }
-        >
-          <Text size="B400" truncate>
-            Open PDF
-          </Text>
-        </Button>
-      )}
+      <OpenButton
+        state={pdfState}
+        onOpen={() => (pdfState.status === AsyncStatus.Success ? setPdfViewer(true) : loadPdf())}
+      >
+        Open PDF
+      </OpenButton>
     </>
   );
 }
