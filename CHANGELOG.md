@@ -18,6 +18,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Threads last written in at the same moment keep their places in the list. They could change places by themselves.
 - Back leaves a thread at once, also when you pressed it in the list more than once.
 - "Back to the room" in a thread puts the keyboard in the room's message box.
+- A thread names its room by the address where the room has no name, as the room's own header does.
 
 ### Recent mentions and pinned messages
 

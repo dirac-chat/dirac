@@ -142,6 +142,20 @@ await mainViewSuite((check) => {
     await view.ready();
   });
 
+  check('a thread names its room, however it is called', { at }, async (view) => {
+    await withThreads(view);
+    await thread(view, '$order').getByRole('button').click();
+    const names = async () =>
+      (await header(view).innerText()).split('\n').filter((line) => line !== '');
+    await eventually(names, ['Thread', 'Harbor Plans']);
+    await view.world('change', HARBOR, { name: 'Pier Plans' });
+    await eventually(names, ['Thread', 'Pier Plans']);
+    await view.world('change', HARBOR, { name: '' });
+    await eventually(names, ['Thread', '#harbor:example.org']);
+    await view.world('change', HARBOR, { canonicalAlias: undefined });
+    await eventually(names, ['Thread', HARBOR]);
+  });
+
   check('what is unread in a thread is counted at it', { at }, async (view) => {
     await withThreads(view);
     const said = (rootId) => thread(view, rootId).getByRole('button').innerText();

@@ -372,7 +372,12 @@ export function RoomView({
         <>
           {!callChat && <CallEndedNotice key={roomId} roomId={roomId} />}
           {/* The upload board is sized relative to the timeline, below the thread header. */}
-          {threadRootId && <ThreadRootHeader roomName={room.name} onBack={handleCloseThread} />}
+          {threadRootId && (
+            <ThreadRootHeader
+              roomName={room.name || room.canonicalAlias || roomId}
+              onBack={handleCloseThread}
+            />
+          )}
           <Box ref={timelineAreaRef} grow="Yes" direction="Column" style={{ minHeight: 0 }}>
             <RoomTimelineHandoff>
               {(hold, ready) =>
