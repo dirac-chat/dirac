@@ -78,6 +78,12 @@ for (const identity of ['chat.dirac', 'chat.dirac.dev']) {
   assert.match(activity, /showInsets\(insets.getInsets\(insetTypes\), ime\)/);
   assert.match(activity, /bars.bottom - ime/);
   assert.match(activity, /--android-cutout-bottom-scale/);
+    // What is picked for the page goes by the rule for what is shared: the
+    // page's callback hears of other apps' content alone.
+    assert.match(activity, /import app\.tauri\.sharetarget\.OthersContent\n/);
+    const chooser = activity.slice(activity.indexOf('override fun onShowFileChooser('), activity.indexOf('override fun onConsoleMessage('));
+    assert.match(chooser, /val \(others, notOthers\) = OthersContent\.sort\(webView\.context, picked/);
+    assert.deepEqual(chooser.match(/filePathCallback\S*/g), ['filePathCallback:', 'filePathCallback.onReceiveValue(others.toTypedArray().takeIf']);
     // A capture request is asked of the app when it comes, and again with
     // that request's own token right before the WebView receives a grant.
     assert.match(activity, /class GatedChromeClient/);

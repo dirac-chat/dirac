@@ -290,6 +290,7 @@ import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebView
 import android.widget.TextView
+import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
@@ -297,6 +298,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.webkit.ScriptHandler
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
+import app.tauri.sharetarget.OthersContent
 import chat.dirac.appearance.Appearance
 import chat.dirac.backend.Restart
 import chat.dirac.capture.CaptureGate
@@ -566,7 +568,19 @@ class GatedChromeClient(
     webView: WebView,
     filePathCallback: ValueCallback<Array<Uri>>,
     fileChooserParams: FileChooserParams
-  ): Boolean = inner.onShowFileChooser(webView, filePathCallback, fileChooserParams)
+  ): Boolean = inner.onShowFileChooser(
+    webView,
+    // What is picked goes by the rule for what is shared: another app's
+    // content goes on to the page, and with it the rest of a selection.
+    { picked ->
+      val (others, notOthers) = OthersContent.sort(webView.context, picked.orEmpty().filterNotNull())
+      if (notOthers.isNotEmpty()) {
+        Toast.makeText(webView.context, "Not added: it is not a file of the app you picked it in.", Toast.LENGTH_LONG).show()
+      }
+      filePathCallback.onReceiveValue(others.toTypedArray().takeIf { it.isNotEmpty() })
+    },
+    fileChooserParams
+  )
 
   override fun onConsoleMessage(consoleMessage: ConsoleMessage): Boolean =
     inner.onConsoleMessage(consoleMessage)
