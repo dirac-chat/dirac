@@ -57,6 +57,22 @@ test('every action is pinned to one commit, the same everywhere, with its versio
   }
 });
 
+test('a command on the line of its `run:` is one YAML reads as text', () => {
+  const files = ['workflows', 'actions'].flatMap((folder) =>
+    readdirSync(new URL(`../.github/${folder}/`, import.meta.url)).map((name) =>
+      folder === 'actions' ? `${folder}/${name}/action.yml` : `${folder}/${name}`));
+  let commands = 0;
+  for (const file of files) {
+    const text = readFileSync(new URL(`../.github/${file}`, import.meta.url), 'utf8');
+    for (const [, command] of text.matchAll(/^ *(?:- )?run: ([^|>"'].*)$/gm)) {
+      commands += 1;
+      // A colon at the end or before a space makes a key, a # after a space a comment.
+      assert.doesNotMatch(command, /:\s|:$|\s#/, file);
+    }
+  }
+  assert.ok(commands > 10);
+});
+
 test('no workflow gives its jobs more than reading the code, and no checkout keeps the token', () => {
   const writes = new Map([['release publish', ['contents']], ['cla cla', ['actions', 'contents', 'pull-requests']]]);
   for (const file of readdirSync(new URL('../.github/workflows/', import.meta.url))) {
