@@ -110,6 +110,24 @@ await mainViewSuite((check) => {
     assert.equal(await view.message('Pine then').count(), 0, 'the answer is not in the room');
   });
 
+  check('Back leads from a thread to where one was', { at }, async (view) => {
+    const { page } = view;
+    await withThreads(view);
+    const order = thread(view, '$order').getByRole('button');
+    await order.click();
+    await view.message('Oak or pine?').waitFor();
+    // Pressed again, it is as open as before.
+    await order.click();
+    await order.click();
+    await page.waitForTimeout(200);
+    await view.message('Oak or pine?').waitFor();
+    await page.goBack();
+    await header(view).waitFor({ state: 'detached' });
+    await view.message(PIER).waitFor();
+    await page.goForward();
+    await view.message('Oak or pine?').waitFor();
+  });
+
   check('what is unread in a thread is counted at it', { at }, async (view) => {
     await withThreads(view);
     const said = (rootId) => thread(view, rootId).getByRole('button').innerText();

@@ -16,6 +16,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Names and topics written from right to left run that way in a room's header, its topic, the member list and a profile: their punctuation stands at their end, and one too long shows how it begins.
 - Finding a member lists everyone found in a big room. It stopped at 1,000, and could leave out the one who fit best.
 - Threads last written in at the same moment keep their places in the list. They could change places by themselves.
+- Back leaves a thread at once, also when you pressed it in the list more than once.
 
 ### Recent mentions and pinned messages
 
