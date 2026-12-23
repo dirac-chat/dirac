@@ -1,6 +1,8 @@
 import { Avatar, Box, Button, Text, color } from 'folds';
 import React, { useEffect, useRef, useState } from 'react';
 import { noteSsoDeparture } from './authHistory';
+import { CanceledSignIn } from './canceledSignIn';
+import { LoginFailure } from './login/loginUtil';
 import { ProviderIcon } from './ProviderIcon';
 import { homeserverReachedThroughServer } from '../../../backend/serverHost';
 
@@ -57,6 +59,8 @@ export function SSOLogin({
   // has nothing to come back to then.
   const window_ = useRef<Window | null>(null);
   const [blocked, setBlocked] = useState(false);
+  /** Why the last sign-on could not start. */
+  const [failure, setFailure] = useState<string>();
   useEffect(
     () => () => {
       window_.current?.close();
@@ -70,6 +74,7 @@ export function SSOLogin({
       return;
     }
     if (!ssoUrl) return;
+    setFailure(undefined);
     const attempt = crypto.getRandomValues(new Uint32Array(4)).join('-');
     // Opened by the click itself, or the browser would refuse it, and
     // pointed at the provider once its address is known.
@@ -87,8 +92,13 @@ export function SSOLogin({
     let url: string | undefined;
     try {
       url = await ssoUrl(attempt, providerId);
-    } catch {
-      url = undefined;
+    } catch (error) {
+      // One given up meanwhile says nothing.
+      if (!(error instanceof CanceledSignIn)) {
+        const told = error instanceof LoginFailure ? error.detail : undefined;
+        const why = told ?? (error instanceof Error ? error.message : String(error));
+        setFailure(`The sign-in could not start. ${why}`);
+      }
     }
     if (!url) {
       opened?.close();
@@ -116,8 +126,18 @@ export function SSOLogin({
     <Box direction="Column" gap="400">
       {homeserverReachedThroughServer() && <SsoFromThisDevice />}
       {blocked && (
-        <Text size="T300" style={{ color: color.Critical.Main }} data-testid="sso-window-blocked">
+        <Text
+          role="alert"
+          size="T300"
+          style={{ color: color.Critical.Main }}
+          data-testid="sso-window-blocked"
+        >
           The sign-in window could not open. Allow pop-up windows for this site, then try again.
+        </Text>
+      )}
+      {failure && (
+        <Text role="alert" size="T300" style={{ color: color.Critical.Main }}>
+          {failure}
         </Text>
       )}
       <Box justifyContent="Center" gap="300" wrap="Wrap">

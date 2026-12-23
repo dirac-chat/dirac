@@ -204,6 +204,30 @@ await signInSuite((check) => {
     }
   );
 
+  check('a sign-on that cannot start says why', { at: adding, start: withRobin }, async (view) => {
+    const { page } = view;
+    const start = dialog(view).getByRole('button', { name: 'Continue with Lantern' });
+    await start.waitFor();
+    await page.evaluate(() => {
+      window.open = () => null;
+    });
+    await start.click();
+    await page
+      .getByText(
+        'The sign-in window could not open. Allow pop-up windows for this site, then try again.'
+      )
+      .waitFor();
+    await page.reload();
+    await view.play('refuse', 'auth.ssoUrl', { code: 'network', message: 'No answer.' });
+    await start.click();
+    await eventually(() => view.alerts(), ['The sign-in could not start. No answer.']);
+    await view.play('allow', 'auth.ssoUrl');
+    const popup = await signOnWindow(view);
+    await eventually(() => view.alerts(), []);
+    await pick(popup, 'Wren');
+    await closed(view);
+  });
+
   check(
     'single sign-on through the page itself comes back signed in',
     { at: HARBOR, start: { servers } },
