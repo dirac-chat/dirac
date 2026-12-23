@@ -132,6 +132,13 @@ export const onTouchWebKit = (): boolean =>
 export const isWebKit = (userAgent = window.navigator.userAgent): boolean =>
   /AppleWebKit\//.test(userAgent) && !/Chrom(e|ium)\//.test(userAgent);
 
+/**
+ * The same on a Mac, by the system it runs on: WebKit for Linux can call
+ * itself Safari on a Mac, and scrolls differently.
+ */
+export const isMacWebKit = (): boolean =>
+  isWebKit() && window.navigator.platform.startsWith('Mac') && !onTouchWebKit();
+
 export const isTablet = () => ua().device.type === 'tablet';
 
 export const mobileOrTablet = (): boolean => {

@@ -19,6 +19,11 @@ const IPAD = {
 const MAC_SAFARI =
   'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.0 Safari/605.1.15';
 const IPAD_WITH_TRACKPAD = { userAgent: MAC_SAFARI };
+/** Before a room is opened: WebKit on a Mac is also known by its system. */
+const onMac = (view) =>
+  view.page.evaluate(() => {
+    Object.defineProperty(Navigator.prototype, 'platform', { get: () => 'MacIntel' });
+  });
 // Not in WebKit for Linux, which itself loses the place in such a layout as
 // rows are added above, and is never given it.
 /** @type {[string, object | undefined][]} */
@@ -259,7 +264,8 @@ await mainViewSuite((check) => {
       async (view) => {
         await view.openRoom('Trail Notes');
         await view.sees(view.message('Trail note 260'));
-        await goToNote(view, 203);
+        // Not up to the older messages: as they join, the newest leave the page.
+        await goToNote(view, 225);
         const before = await view.settled('Trail note');
         const late = (id) =>
           view.world('push', TRAIL, { id, sender: '@ada:example.org', text: `Late ${id}` });
@@ -301,6 +307,7 @@ await mainViewSuite((check) => {
     'older messages join in place where the position is told late',
     { screen: { userAgent: MAC_SAFARI } },
     async (view) => {
+      await onMac(view);
       await view.page.evaluate(() => {
         const { get, set } = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollTop');
         const { scrollBy, scrollTo } = Element.prototype;
@@ -359,6 +366,46 @@ await mainViewSuite((check) => {
       await view.wheel(200);
       const back = await first();
       assert.ok(Math.abs(back - before) <= 3, `from note ${before} to note ${back} and not back`);
+    }
+  );
+
+  // Down again, messages leave above the view, which is moved up with them. A
+  // quick turn of the wheel then brings it back near its old position.
+  check(
+    'a quick scroll down goes on as messages leave above',
+    { screen: { userAgent: MAC_SAFARI } },
+    async (view) => {
+      await onMac(view);
+      await view.openRoom('Trail Notes');
+      await view.sees(view.message('Trail note 260'));
+      await goToNote(view, 60);
+      await view.page.evaluate(() => {
+        const { scrollBy } = Element.prototype;
+        Element.prototype.scrollBy = function moved(options) {
+          scrollBy.call(this, options);
+          const root = document.documentElement;
+          if (root.dataset.turned || this.dataset.testid !== 'timeline' || options.top > -1000)
+            return;
+          root.dataset.turned = 'on';
+          requestAnimationFrame(() => {
+            const deltaY = Math.round(-options.top * 0.8);
+            this.dispatchEvent(new WheelEvent('wheel', { deltaY, bubbles: true }));
+            scrollBy.call(this, { top: deltaY, behavior: 'instant' });
+          });
+        };
+      });
+      const first = async () => Number((await view.settled('Trail note'))[0].text.slice(11));
+      let before = await first();
+      let after = before;
+      await eventually(async () => {
+        before = after;
+        await view.wheel(400);
+        after = await first();
+        return view.page.evaluate(() => document.documentElement.dataset.turned);
+      }, 'on');
+      await view.page.waitForTimeout(500);
+      after = await first();
+      assert.ok(after > before + 10, `from note ${before} on to note ${after}`);
     }
   );
 

@@ -60,7 +60,7 @@ import { carriedEditIn, onUpdateReload, takeCarriedPosition } from '../../state/
 import { MessageLayout, MessageSpacing, settingsAtom } from '../../state/settings';
 import { Reactions, Message, Event } from './message';
 import { MessageViewerRenderer } from './message/MessageViewerRenderer';
-import { isMacOS, isWebKit, mobileOrTablet, onTouchWebKit } from '../../utils/user-agent';
+import { isMacWebKit, mobileOrTablet, onTouchWebKit } from '../../utils/user-agent';
 import { takesRelativeMoves } from '../../utils/dom';
 import { replyDraftOf } from './message/replyDraft';
 import { useEditNewestOnUp } from './editNewestOnUp';
@@ -1427,7 +1427,7 @@ export function RoomTimeline({
   // ---- scrolling
 
   const scrollRef = useRef<HTMLDivElement>(null);
-  const [place] = useState(() => new TimelinePlace(onTouchWebKit(), isWebKit() && isMacOS()));
+  const [place] = useState(() => new TimelinePlace(onTouchWebKit(), isMacWebKit()));
   // Opening rows that do not fill the view: twice as many, before it is drawn.
   useLayoutEffect(() => {
     const scroll = scrollRef.current;

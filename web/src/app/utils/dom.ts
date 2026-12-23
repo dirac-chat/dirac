@@ -1,6 +1,6 @@
 import { hostFileUrl } from '../../backend/hostFile';
 import { jsonMistake } from './jsonMistake';
-import { isMacOS, isWebKit } from './user-agent';
+import { isMacWebKit, isWebKit } from './user-agent';
 
 // Events, focus and what lies over the page
 
@@ -90,7 +90,7 @@ export const scrollToBottom = (
 ): void => scrollEl.scrollTo({ top: scrollEl.scrollHeight, behavior });
 
 /** Whether `scrollBy` moves the view from where it is (`scrollWithRows`). */
-export const takesRelativeMoves = (): boolean => !isWebKit() || isMacOS();
+export const takesRelativeMoves = (): boolean => !isWebKit() || isMacWebKit();
 
 /**
  * Moves the view along with rows that moved by `by` px. Browsers scroll while
