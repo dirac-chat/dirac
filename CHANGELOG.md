@@ -14,6 +14,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - An audio message no longer shows "0:60", or "NaN:NaN" when its length is unknown, and sizes just below a megabyte or gigabyte are written as one.
 - Messages dated far beyond any calendar no longer have a date line between each two of them.
 - Where the browser refuses Dirac the clipboard, or a page has none, copied text keeps its line breaks and its full length, and the focus stays where it was.
+- Bold text from some other apps and bridges is as bold as Dirac's own. It could hardly be told from normal text.
 
 ### Dialogs
 

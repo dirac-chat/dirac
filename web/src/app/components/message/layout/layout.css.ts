@@ -1,4 +1,4 @@
-import { createVar, keyframes, style, styleVariants } from '@vanilla-extract/css';
+import { createVar, globalStyle, keyframes, style, styleVariants } from '@vanilla-extract/css';
 import { recipe, RecipeVariants } from '@vanilla-extract/recipes';
 import { DefaultReset, color, config, toRem } from 'folds';
 import { diracColor } from '../../../../colors.css';
@@ -163,10 +163,13 @@ export const UsernameBold = style({
   fontWeight: 550,
 });
 
+const messageText = style({ wordBreak: 'break-word' });
+// Other clients write bold as `b` or `strong`: both show the same in a message.
+// The name before an emote's words is Dirac's own, and less heavy.
+globalStyle(`${messageText} b:not([data-emote-name])`, { fontWeight: 'bolder' });
+
 export const MessageTextBody = recipe({
-  base: {
-    wordBreak: 'break-word',
-  },
+  base: [messageText],
   variants: {
     preWrap: {
       true: {

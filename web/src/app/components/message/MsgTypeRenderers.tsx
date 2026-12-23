@@ -189,7 +189,7 @@ export function MEmote({
   return (
     <>
       <MessageTextBody emote preWrap={typeof customBody !== 'string'} jumboEmoji={jumboEmoji}>
-        <b>{`${displayName} `}</b>
+        <b data-emote-name>{`${displayName} `}</b>
         {renderBody({
           body: trimmedBody,
           customBody: typeof customBody === 'string' ? customBody : undefined,

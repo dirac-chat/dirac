@@ -231,6 +231,24 @@ await check('markup left open or closed twice stays in its message', async () =>
   assert.equal(await weight(`the last of ${shows}`), await weight('the first'));
 });
 
+await check('bold text of an emote is bold, the name before it only a little', async () => {
+  const [row] = await show({
+    content: {
+      msgtype: 'm.emote',
+      body: 'waves twice',
+      format: 'org.matrix.custom.html',
+      formatted_body: 'waves <b>twice</b>',
+    },
+  });
+  const weight = (body) =>
+    row
+      .getByText(body, { exact: true })
+      .last()
+      .evaluate((e) => Number(getComputedStyle(e).fontWeight));
+  assert.equal(await weight('twice'), 700);
+  assert.equal(await weight('Alice'), 500);
+});
+
 await check('very deep and very long messages show', async () => {
   const started = Date.now();
   const [deep, deeper, long] = await show(
