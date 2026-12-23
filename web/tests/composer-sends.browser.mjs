@@ -367,18 +367,121 @@ composerSuite((check) => {
     await eventually(() => composer.waiting(), []);
   });
 
-  check('but never over what was written since', {}, async (composer, view) => {
+  const WAITS = 'Not sent. Put it back once the message box is empty';
+
+  check('but never over what was written since: it waits', {}, async (composer, view) => {
     await composer.open('Attic');
     await view.world('hold', 'timeline.sendAttachment');
-    await composer.attach(words('a.txt'));
+    await composer.attach(words('a.txt'), words('b.txt'));
+    await composer.has('a.txt', 'b.txt');
+    await composer.write('The **first**');
+    await composer.send();
+    await composer.write('The second');
+    await view.button('Cancel message').click();
+    const card = (state) => [['The **first**', state, 'Put back', 'Delete']];
+    await eventually(() => composer.waiting(), card(WAITS));
+    await composer.holds('The second');
+    assert.equal(await composer.board.count(), 0);
+    // It does not go back as long as something else is there.
+    const back = view.button('Put back');
+    assert.equal(await back.getAttribute('aria-disabled'), 'true');
+    await back.click({ force: true });
+    await composer.page.waitForTimeout(100);
+    await composer.holds('The second');
+    await view.world('release', 'timeline.sendAttachment');
+
+    // What is written next does not wait for it.
+    await composer.send();
+    await composer.sent([ATTIC, 'a.txt'], [ATTIC, 'The second']);
+    await eventually(() => composer.waiting(), card('Not sent'));
+    // A file or a reply is something else too.
+    await composer.attach(words('c.txt'));
+    await composer.has('c.txt');
+    await eventually(() => composer.waiting(), card(WAITS));
+    await composer.board.getByRole('button', { name: 'Cancel Upload' }).click();
+    await eventually(() => composer.waiting(), card('Not sent'));
+    await back.click();
+    await eventually(() => composer.waiting(), []);
+    await composer.holds('The **first**');
+    await composer.has('a.txt', 'b.txt');
+    await composer.send();
+    await eventually(
+      async () => (await composer.files()).slice(1).map(({ text }) => text),
+      ['What a.txt says', 'What b.txt says']
+    );
+  });
+
+  check('a refused one that is removed waits as well', {}, async (composer, view) => {
+    await composer.open('Attic');
+    await view.world('refuse', 'timeline.send', 'The room is closed');
+    await composer.write('The first');
+    await composer.send();
+    await eventually(
+      () => composer.waiting(),
+      [['The first', 'Failed — The room is closed', 'Retry', 'Remove']]
+    );
+    await composer.write('The second');
+    await view.button('Remove').click();
+    await eventually(() => composer.waiting(), [['The first', WAITS, 'Put back', 'Delete']]);
+    await composer.holds('The second');
+    // Only this throws it away.
+    await view.button('Delete').click();
+    await eventually(() => composer.waiting(), []);
+    await composer.holds('The second');
+  });
+
+  check('and is still there after a reload, not sent', {}, async (composer, view) => {
+    await composer.open('Attic');
+    await view.world('hold', 'timeline.sendAttachment');
+    await composer.attach(words('a.txt', 'as it was'));
     await composer.has('a.txt');
     await composer.write('The first');
     await composer.send();
     await composer.write('The second');
     await view.button('Cancel message').click();
-    await eventually(() => composer.waiting(), []);
+    await eventually(() => composer.waiting(), [['The first', WAITS, 'Put back', 'Delete']]);
+    await composer.page.waitForTimeout(300);
+    await composer.page.reload();
+    await composer.open('Attic');
     await composer.holds('The second');
-    assert.equal(await composer.board.count(), 0);
+    await eventually(() => composer.waiting(), [['The first', WAITS, 'Put back', 'Delete']]);
+    await composer.page.waitForTimeout(300);
+    assert.deepEqual(await composer.went(), []);
+    await composer.send();
+    await composer.sent([ATTIC, 'The second']);
+    await view.button('Put back').click();
+    await composer.holds('The first');
+    await composer.has('a.txt');
+    await composer.send();
+    await eventually(
+      async () => (await composer.files()).map(({ text, content }) => [text, content.body]),
+      [['as it was', 'The first']]
+    );
+  });
+
+  check('it goes back where it was written', inHarbor, async (composer, view) => {
+    await composer.open('Harbor Plans');
+    await view.act('High tide is at noon', 'Reply in Thread');
+    await composer.write('Opens the thread');
+    await composer.send();
+    await eventually(() => view.message('See you at the pier').count(), 0, 'the thread is open');
+    await view.world('hold', 'timeline.sendAttachment');
+    await composer.attach(words('a.txt'));
+    await composer.has('a.txt');
+    await composer.write('For the thread');
+    await composer.send();
+    await composer.write('More for it');
+    await view.button('Cancel message').click();
+    await eventually(() => composer.waiting(), [['For the thread', WAITS, 'Put back', 'Delete']]);
+    // The box of the room is empty, but that is another one.
+    await composer.open('Attic');
+    await composer.open('Harbor Plans');
+    await view.message('See you at the pier').first().waitFor();
+    await composer.holds('');
+    await eventually(
+      () => composer.waiting(),
+      [['For the thread', 'in thread', WAITS, 'Put back', 'Delete']]
+    );
   });
 
   check('a refused message stays, and goes on where it was', {}, async (composer, view) => {

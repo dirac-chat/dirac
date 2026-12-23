@@ -102,6 +102,7 @@ import {
   MediaOutboxEntry,
   createOutboxEntry,
   createTextOutboxEntry,
+  isToBeSent,
   roomOutboxAtomFamily,
   outboxAtom,
   registerOutboxThumbnailClient,
@@ -383,7 +384,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
         };
         // A submission already waiting behind another entry can open its
         // destination at once. A direct submission waits for queue acceptance.
-        const waiting = jotaiStore.get(roomOutboxAtomFamily(roomId)).length > 0;
+        const waiting = jotaiStore.get(roomOutboxAtomFamily(roomId)).some(isToBeSent);
         setOutbox({
           type: 'ADD',
           entry: createTextOutboxEntry({
@@ -728,16 +729,24 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       handleRemoveUpload(uploads.map((upload) => upload.file));
     };
 
-    // A canceled message goes back to the view it was composed in, if
-    // there is room for it. Earlier journal records only know the destination.
-    const restoreCancelledEntry = useCallback(
+    // Earlier journal records only know the destination.
+    const draftOfEntry = useCallback(
       (entry: MediaOutboxEntry) => {
-        if (entry.text?.eventType) return; // A sticker has no composer draft.
         const origin = entry.draftThreadId === undefined ? entry.threadId : entry.draftThreadId;
-        const key = draftKey(ownUserId, entry.roomId, origin ?? undefined, signIn);
+        return draftKey(ownUserId, entry.roomId, origin ?? undefined, signIn);
+      },
+      [ownUserId, signIn]
+    );
+    // A canceled message goes back to the view it was composed in. Answers
+    // false when there is no room for it: something else is being written.
+    const restoreCancelledEntry = useCallback(
+      (entry: MediaOutboxEntry): boolean => {
+        if (entry.text?.eventType) return true; // A sticker has no composer draft.
+        const key = draftOfEntry(entry);
         if (key === draftId && (editing || !isEmptyEditor(editor) || isEditorLocked(editor))) {
-          return;
+          return false;
         }
+        if (readingRef.current.get(key)) return false;
         const legacyId = entry.replyTo ? undefined : entry.text?.replyTo;
         const legacyReply: IReplyDraft | undefined = legacyId
           ? { eventId: legacyId, body: 'Message unavailable', threadRoot: entry.threadId }
@@ -763,9 +772,9 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
           replied ? undefined : entry.replyTo ?? legacyReply,
           files
         );
-        if (!restored) return;
+        if (!restored) return false;
         if (key === draftId && files.length > 0) setUploadBoard(true);
-        if (!legacyReply) return;
+        if (!legacyReply) return true;
 
         // Keep the explicit relation even if the original event is unavailable.
         const replyAtom = roomIdToReplyDraftAtomFamily(key);
@@ -782,9 +791,12 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
           },
           () => undefined
         );
+        return true;
       },
-      [ownUserId, draftId, editing, editor, jotaiStore, command, signIn]
+      [draftOfEntry, draftId, editing, editor, jotaiStore, command]
     );
+    // Whether words stand in the box: a message taken back waits for it.
+    const [wordsInBox, setWordsInBox] = useState(false);
 
     useElementSizeObserver(
       useCallback(() => composerRef.current ?? document.body, []),
@@ -818,7 +830,8 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
     }, [editor]);
     const handleEditorChange = useCallback(() => {
       if (editor.operations.some((operation) => operation.type !== 'set_selection')) {
-        keepLiveDraft();
+        setWordsInBox(!isEmptyEditor(editor));
+        if (pageMayEndUnheard()) keepLiveDraft();
       }
     }, [editor, keepLiveDraft]);
 
@@ -1639,6 +1652,9 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
             roomId={roomId}
             threadRootId={threadRootId}
             onRestoreEntry={restoreCancelledEntry}
+            draftOf={draftOfEntry}
+            openDraft={draftId}
+            openDraftBusy={wordsInBox || editing}
             onCardsChanged={onOutboxCardsChanged}
           />
         )}
@@ -1750,7 +1766,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
           editableName="RoomInput"
           editor={editor}
           placeholder={canSend ? 'Send a message...' : 'Write a draft...'}
-          onChange={pageMayEndUnheard() ? handleEditorChange : undefined}
+          onChange={handleEditorChange}
           onKeyDown={handleKeyDown}
           onKeyUp={handleKeyUp}
           onPaste={handlePaste}

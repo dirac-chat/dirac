@@ -1,4 +1,4 @@
-import { atom, createStore, getDefaultStore, PrimitiveAtom } from 'jotai';
+import { atom, createStore, getDefaultStore, Getter, PrimitiveAtom } from 'jotai';
 import { atomWithStorage, createJSONStorage } from 'jotai/utils';
 import { atomFamily } from 'jotai-family';
 import { Descendant } from 'slate';
@@ -209,6 +209,16 @@ export const roomIdToReplyDraftAtomFamily = atomFamily<string, TReplyDraftAtom>(
   createReplyDraftAtom
 );
 
+/**
+ * Whether anything waits in the draft `key`: words, a reply, or files. The
+ * words of the composer on screen are in its editor, and not here.
+ */
+export const draftHoldsSomething = (get: Getter, key: string): boolean =>
+  get(roomIdToMsgDraftAtomFamily(key)).length > 0 ||
+  !!get(roomIdToReplyDraftAtomFamily(key)) ||
+  get(roomIdToUploadItemsAtomFamily(key)).length > 0 ||
+  get(roomIdToHandedFilesAtomFamily(key)).length > 0;
+
 /** Restore a canceled submission only to a completely empty parked draft. */
 export const restoreRoomInputDraftAtom = atom(
   null,
@@ -220,13 +230,9 @@ export const restoreRoomInputDraftAtom = atom(
     reply?: IReplyDraft,
     files: TUploadItem[] = []
   ): boolean => {
-    const textAtom = roomIdToMsgDraftAtomFamily(key);
-    const replyAtom = roomIdToReplyDraftAtomFamily(key);
-    if (get(textAtom).length || get(replyAtom) || get(roomIdToUploadItemsAtomFamily(key)).length) {
-      return false;
-    }
-    set(replyAtom, reply);
-    set(textAtom, text);
+    if (draftHoldsSomething(get, key)) return false;
+    set(roomIdToReplyDraftAtomFamily(key), reply);
+    set(roomIdToMsgDraftAtomFamily(key), text);
     if (files.length > 0) set(roomIdToUploadItemsAtomFamily(key), { type: 'PUT', item: files });
     return true;
   }

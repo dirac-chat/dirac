@@ -79,7 +79,8 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - A file exactly as large as your homeserver allows can be sent.
 - When you reply with files and a command that writes, such as `/me` or `/shrug`, only the words are the reply. The files were a second reply to the same message.
 - The browser asks before it closes Dirac or loads it again while files wait to be sent. They were lost without a word.
-- When you cancel a message that is still being prepared, or remove one that failed, its files come back to the message box with its words and its reply, unless you have begun another message there. The files had to be chosen again.
+- When you cancel a message that is still being prepared, or remove one that failed, its files come back to the message box with its words and its reply. The files had to be chosen again.
+- When you cancel a message, or remove one that failed, after you have begun another one, its words and files are kept above the message box. "Put back" returns them once the box is empty, also after you close Dirac. They were lost.
 - When you send many pictures at once, each goes out as soon as it is ready. None did before all of them were, and Dirac hardly answered meanwhile.
 - Sending a picture that is much taller than it is wide, such as a long strip, no longer freezes Dirac, and every other picture is ready to be sent sooner.
 - Dirac no longer holds on to every video you sent until you close it.
