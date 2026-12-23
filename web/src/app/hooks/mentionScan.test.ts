@@ -353,6 +353,19 @@ test('scanning until a mention is found grows its batch and stops when it gets n
   assert.deepEqual(batches, [100, 200, 400]);
 });
 
+test('scanning until a mention is found looks at so many messages at most', async () => {
+  const batches: number[] = [];
+  await scanUntilFound(
+    async (batch) => {
+      batches.push(batch);
+      return { moved: true, found: false, hasMore: true };
+    },
+    () => true,
+    { smallest: 100, largest: 1000, slowMs: 4000, most: 2500 }
+  );
+  assert.deepEqual(batches, [100, 200, 400, 800, 1000]);
+});
+
 test('mentions found among the loaded events show with those the scan found', () => {
   assert.deepEqual(
     withLoaded(
@@ -445,6 +458,20 @@ test('a look through a long range again goes on where it got to, down to the end
   scan.again = { scan: { ...emptyScan(), scanned: 7 }, blocked: blockedStamp(['@a:x']) };
   const anew = await look();
   assert.equal(anew.again.scanned, first.again.scanned);
+});
+
+test('told so, a scan goes on without a look at what arrived since', async () => {
+  const room = history(500, () => false);
+  const scan = emptyScan();
+  await run(scan, room.fetch, 100);
+  await runScan(scan, room.fetch, {
+    budget: 100,
+    extend: true,
+    newest: false,
+    active: () => true,
+  });
+  assert.equal(room.calls.length, 2);
+  assert.equal(scan.scanned, 200);
 });
 
 test('a scan that is stopped ends with the page under way', async () => {

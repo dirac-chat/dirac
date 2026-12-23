@@ -16,7 +16,7 @@ import {
 import classNames from 'classnames';
 import { EncryptedAttachmentInfo } from 'browser-encrypt-attachment';
 import { BlurhashCanvas } from './BlurhashCanvas';
-import { useCachedMediaSrc } from '../../../hooks/useCachedMediaSrc';
+import { useCachedMediaSrc, useReducedMotion } from '../../../hooks/useCachedMediaSrc';
 import {
   IImageInfo,
   IThumbnailContent,
@@ -29,6 +29,7 @@ import { useShownMediaUrls } from '../../../hooks/useMediaShownFor';
 import { useMediaClient } from '../../../hooks/useMediaClient';
 import * as css from './style.css';
 import { bytesToSize } from '../../../utils/common';
+import { onEnterOrSpace } from '../../../utils/keyboard';
 import {
   FALLBACK_MIMETYPE,
   isAnimatedImageSource,
@@ -97,6 +98,9 @@ type RenderImageProps = {
   onLoad: () => void;
   onError: () => void;
   onClick: () => void;
+  onKeyDown?: React.KeyboardEventHandler;
+  role?: 'button';
+  'aria-label'?: string;
   tabIndex: number;
 };
 export type ImageThumbnailPreference = {
@@ -339,13 +343,15 @@ export const ImageContent = as<'div', ImageContentProps>(
         (!!info?.[MATRIX_IMAGE_ANIMATED_PROPERTY_NAME] || isAnimatedImageSource(body, mimeType)),
       [body, info, mimeType]
     );
+    const reducedMotion = useReducedMotion();
     const originalImageIsSmallEnoughToAnimate = useMemo(() => {
-      if (!originalImageIsAnimated) return false;
+      // Someone who asked for less motion sees it still, and moving in the viewer.
+      if (!originalImageIsAnimated || reducedMotion) return false;
       if (typeof info?.size !== 'number' || info.size > ANIMATED_IMAGE_INLINE_SIZE_LIMIT)
         return false;
       if (typeof info.w !== 'number' || typeof info.h !== 'number') return true;
       return info.w * info.h <= ANIMATED_IMAGE_INLINE_PIXEL_LIMIT;
-    }, [info?.h, info?.size, info?.w, originalImageIsAnimated]);
+    }, [info?.h, info?.size, info?.w, originalImageIsAnimated, reducedMotion]);
     // A thumbnail the homeserver could not make (Synapse makes none of a HEIC
     // picture, for one) gives way to the picture itself.
     const [generatedThumbnailFailed, setGeneratedThumbnailFailed] = useState(false);
@@ -723,7 +729,9 @@ export const ImageContent = as<'div', ImageContentProps>(
     }, [requestKey, loadSrc]);
     const reloadSrcRef = useRef(reloadSrc);
     reloadSrcRef.current = reloadSrc;
-    const retry = useMediaRetry(requestKey, reloadSrc);
+    // Whether the picture could not be had or shown, as last rendered.
+    const lackingRef = useRef(false);
+    const retry = useMediaRetry(requestKey, reloadSrc, () => lackingRef.current);
     const mediaKind = preferredSource.kind === 'thumbnail' ? 'thumbnail' : 'image';
 
     const loadCurrentSrc = useCallback(() => {
@@ -1021,6 +1029,8 @@ export const ImageContent = as<'div', ImageContentProps>(
     // Fetching again by itself after a failure: said on the picture.
     const retrying =
       !cachedPack && !srcForCurrent && (retry.waiting || (retry.tries > 0 && requestInFlight));
+    const lacking = (error || requestFailed) && !tooLargeToShow && !notAPicture && !srcForCurrent;
+    lackingRef.current = lacking;
     const resolvedBytesForCurrent =
       typeof currentResolved?.bytes === 'number' ? currentResolved.bytes : undefined;
     const metadataSizeForCurrent = useMemo(() => {
@@ -1140,6 +1150,11 @@ export const ImageContent = as<'div', ImageContentProps>(
       mx,
     ]);
     const viewerOriginalSrc = useObjectUrl(viewer ? viewerOriginalBlob : undefined);
+    const openViewer = (src: string) => {
+      if (onImageViewerRequest) onImageViewerRequest(body);
+      else if (onImageViewerOpen) onImageViewerOpen(src, body);
+      else setViewer(true);
+    };
 
     return (
       <Box
@@ -1233,18 +1248,16 @@ export const ImageContent = as<'div', ImageContentProps>(
                 handleError(imageSrc);
                 if (cachedPack) packDisplay.onError(srcForCurrent);
               },
-              onClick: () => {
-                if (onImageViewerRequest) {
-                  onImageViewerRequest(body);
-                  return;
-                }
-                if (onImageViewerOpen) {
-                  onImageViewerOpen(imageSrc, body);
-                  return;
-                }
-                setViewer(true);
-              },
-              tabIndex: 0,
+              onClick: () => openViewer(imageSrc),
+              // Under the blur only the chip that reveals it is a control.
+              ...(blurred
+                ? { tabIndex: -1 }
+                : {
+                    role: 'button' as const,
+                    'aria-label': body || 'Picture',
+                    onKeyDown: onEnterOrSpace(() => openViewer(imageSrc)),
+                    tabIndex: 0,
+                  }),
             })}
           </Box>
         )}
@@ -1280,19 +1293,34 @@ export const ImageContent = as<'div', ImageContentProps>(
             </TooltipProvider>
           </Box>
         )}
-        {(requestInFlight || retrying) && !load && !blurred && !srcForCurrent && (
+        {lacking && retry.disconnected && (
           <Box
             className={css.AbsoluteContainer}
-            direction="Column"
             alignItems="Center"
             justifyContent="Center"
-            gap="200"
-            data-media-retrying={retrying || undefined}
+            data-media-offline
           >
-            <Spinner variant="Secondary" />
-            {retrying && <Text size="T200">Trying again…</Text>}
+            <Text size="T200" align="Center">
+              No connection. This loads by itself later.
+            </Text>
           </Box>
         )}
+        {(requestInFlight || (retrying && !(lacking && retry.disconnected))) &&
+          !load &&
+          !blurred &&
+          !srcForCurrent && (
+            <Box
+              className={css.AbsoluteContainer}
+              direction="Column"
+              alignItems="Center"
+              justifyContent="Center"
+              gap="200"
+              data-media-retrying={retrying || undefined}
+            >
+              <Spinner variant="Secondary" />
+              {retrying && <Text size="T200">Trying again…</Text>}
+            </Box>
+          )}
         {tooLargeToShow && !srcForCurrent && (
           <Box className={css.AbsoluteContainer} alignItems="Center" justifyContent="Center">
             <Text size="T300">Too large to preview</Text>
@@ -1303,38 +1331,34 @@ export const ImageContent = as<'div', ImageContentProps>(
             <Text size="T300">No preview</Text>
           </Box>
         )}
-        {(error || requestFailed) &&
-          !retrying &&
-          !tooLargeToShow &&
-          !notAPicture &&
-          !srcForCurrent && (
-            <Box className={css.AbsoluteContainer} alignItems="Center" justifyContent="Center">
-              <TooltipProvider
-                tooltip={
-                  <Tooltip variant="Critical">
-                    <Text>Failed to load image!</Text>
-                  </Tooltip>
-                }
-                position="Top"
-                align="Center"
-              >
-                {(triggerRef) => (
-                  <Button
-                    ref={triggerRef}
-                    size="300"
-                    variant="Critical"
-                    fill="Soft"
-                    outlined
-                    radii="300"
-                    onClick={handleRetry}
-                    before={<Icon size="Inherit" src={Icons.Warning} filled />}
-                  >
-                    <Text size="B300">Retry</Text>
-                  </Button>
-                )}
-              </TooltipProvider>
-            </Box>
-          )}
+        {lacking && !retrying && !retry.disconnected && (
+          <Box className={css.AbsoluteContainer} alignItems="Center" justifyContent="Center">
+            <TooltipProvider
+              tooltip={
+                <Tooltip variant="Critical">
+                  <Text>Failed to load image!</Text>
+                </Tooltip>
+              }
+              position="Top"
+              align="Center"
+            >
+              {(triggerRef) => (
+                <Button
+                  ref={triggerRef}
+                  size="300"
+                  variant="Critical"
+                  fill="Soft"
+                  outlined
+                  radii="300"
+                  onClick={handleRetry}
+                  before={<Icon size="Inherit" src={Icons.Warning} filled />}
+                >
+                  <Text size="B300">Retry</Text>
+                </Button>
+              )}
+            </TooltipProvider>
+          </Box>
+        )}
         {hovered && !blurred && typeof srcForCurrent === 'string' && visibility.hideLabel && (
           <Box className={css.HideCorner}>
             <TooltipProvider

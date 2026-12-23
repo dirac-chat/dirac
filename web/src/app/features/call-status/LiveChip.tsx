@@ -132,6 +132,7 @@ export function LiveChip({ count, roomId, members }: LiveChipProps) {
         before={<Badge variant="Critical" fill="Solid" size="200" />}
         after={<Icon size="50" src={cords ? Icons.ChevronBottom : Icons.ChevronTop} />}
         radii="Pill"
+        aria-expanded={!!cords}
         onClick={handleOpenMenu}
       >
         <Text className={css.LiveChipText} as="span" size="L400" truncate>

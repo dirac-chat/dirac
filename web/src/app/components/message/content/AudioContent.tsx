@@ -1,9 +1,21 @@
 /* eslint-disable jsx-a11y/media-has-caption */
 import React, { ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { Badge, Chip, Icon, IconButton, Icons, ProgressBar, Spinner, Text, toRem } from 'folds';
+import {
+  Badge,
+  Chip,
+  Icon,
+  IconButton,
+  Icons,
+  ProgressBar,
+  Spinner,
+  Text,
+  Tooltip,
+  TooltipProvider,
+  toRem,
+} from 'folds';
 import { EncryptedAttachmentInfo } from 'browser-encrypt-attachment';
 import { Range } from 'react-range';
-import { nativePlayableSrc } from '../../../utils/media/mediaClient';
+import { MediaTooLargeError, nativePlayableSrc } from '../../../utils/media/mediaClient';
 import { startsAfterMetadata } from '../../../utils/media/videoLoop';
 import { holdObjectUrl, objectUrlFor } from '../../../utils/media/objectUrls';
 import { receivedBlob } from '../../../utils/media/receivedMedia';
@@ -13,6 +25,7 @@ import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
 import { IAudioInfo } from '../../../../types/matrix/common';
 import {
   PlayTimeCallback,
+  playAlone,
   useMediaLoading,
   useMediaPlay,
   useMediaPlayTimeCallback,
@@ -88,6 +101,18 @@ export function AudioContent({
   useLayoutEffect(() => (audioSrc ? holdObjectUrl(audioSrc) : undefined), [audioSrc]);
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  // The file that came and could not be played.
+  const [unplayable, setUnplayable] = useState(false);
+  const failed = unplayable || srcState.status === AsyncStatus.Error;
+  const tooLarge =
+    srcState.status === AsyncStatus.Error && srcState.error instanceof MediaTooLargeError;
+  // A player that failed takes a new file only when it is told to.
+  const againRef = useRef(false);
+  useEffect(() => {
+    if (!audioSrc || !againRef.current) return;
+    againRef.current = false;
+    audioRef.current?.load();
+  }, [audioSrc]);
   const afterMetadata = startsAfterMetadata();
   useEffect(
     () => () => {
@@ -112,7 +137,9 @@ export function AudioContent({
   const { seek } = useMediaSeek(getAudioRef);
   const { volume, mute, setMute, setVolume } = useMediaVolume(getAudioRef);
   const handlePlayTimeCallback: PlayTimeCallback = useCallback((d, ct) => {
-    setDuration(d);
+    // A recording without its length counts as endless: as long as the message
+    // says, or as far as it has played.
+    setDuration((known) => (Number.isFinite(d) ? d : Math.max(known, ct)));
     setCurrentTime(ct);
   }, []);
   useMediaPlayTimeCallback(
@@ -120,8 +147,14 @@ export function AudioContent({
     useThrottle(handlePlayTimeCallback, PLAY_TIME_THROTTLE_OPS)
   );
 
+  const handleError = () => setUnplayable(true);
+
   const handlePlay = () => {
-    if (srcState.status === AsyncStatus.Success) {
+    if (failed) {
+      setUnplayable(false);
+      againRef.current = true;
+      loadSrc().catch(() => undefined);
+    } else if (srcState.status === AsyncStatus.Success) {
       // Where it must wait for its metadata, it starts by itself once that
       // has loaded (see `startsAfterMetadata`).
       if (afterMetadata && (audioRef.current?.readyState ?? 0) < 1) return;
@@ -139,7 +172,11 @@ export function AudioContent({
         min={0}
         max={duration || 1}
         values={[currentTime]}
-        onChange={(values) => seek(values[0])}
+        onChange={(values) => {
+          seek(values[0]);
+          // Also before the file is there, which then starts from here.
+          setCurrentTime(values[0]);
+        }}
         renderTrack={(params) => (
           <div {...params.props}>
             {params.children}
@@ -172,21 +209,47 @@ export function AudioContent({
     ),
     leftControl: (
       <>
-        <Chip
-          onClick={handlePlay}
-          variant="Secondary"
-          radii="300"
-          disabled={srcState.status === AsyncStatus.Loading}
-          before={
-            srcState.status === AsyncStatus.Loading || loading ? (
-              <Spinner variant="Secondary" size="50" />
-            ) : (
-              <Icon src={playing ? Icons.Pause : Icons.Play} size="50" filled={playing} />
-            )
-          }
-        >
-          <Text size="B300">{playing ? 'Pause' : 'Play'}</Text>
-        </Chip>
+        {tooLarge && <Text size="T200">Too large to play here</Text>}
+        {failed && !tooLarge && (
+          <TooltipProvider
+            tooltip={
+              <Tooltip variant="Critical">
+                <Text>Failed to load audio!</Text>
+              </Tooltip>
+            }
+            position="Top"
+            align="Center"
+          >
+            {(triggerRef) => (
+              <Chip
+                ref={triggerRef}
+                onClick={handlePlay}
+                variant="Critical"
+                radii="300"
+                before={<Icon src={Icons.Warning} size="50" filled />}
+              >
+                <Text size="B300">Retry</Text>
+              </Chip>
+            )}
+          </TooltipProvider>
+        )}
+        {!failed && (
+          <Chip
+            onClick={handlePlay}
+            variant="Secondary"
+            radii="300"
+            disabled={srcState.status === AsyncStatus.Loading}
+            before={
+              srcState.status === AsyncStatus.Loading || loading ? (
+                <Spinner variant="Secondary" size="50" />
+              ) : (
+                <Icon src={playing ? Icons.Pause : Icons.Play} size="50" filled={playing} />
+              )
+            }
+          >
+            <Text size="B300">{playing ? 'Pause' : 'Play'}</Text>
+          </Chip>
+        )}
 
         <Text size="T200">{`${secondsToMinutesAndSeconds(
           currentTime
@@ -253,9 +316,15 @@ export function AudioContent({
         onLoadedMetadata={
           afterMetadata ? (evt) => evt.currentTarget.play().catch(() => undefined) : undefined
         }
+        onError={handleError}
+        onPlay={(evt) => playAlone(evt.currentTarget)}
+        onVolumeChange={(evt) => playAlone(evt.currentTarget)}
         ref={audioRef}
       >
-        {srcState.status === AsyncStatus.Success && <source src={srcState.data} type={mimeType} />}
+        {srcState.status === AsyncStatus.Success && (
+          // The file's failure is told here, and one while it plays above.
+          <source src={srcState.data} type={mimeType} onError={handleError} />
+        )}
       </audio>
     ),
   });

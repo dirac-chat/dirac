@@ -1,10 +1,17 @@
-import React, { useMemo, useState } from 'react';
+import React, { useId, useMemo, useState } from 'react';
+import { useAtom } from 'jotai';
 import { Box, Text, color, config, toRem } from 'folds';
+import { Announced } from '../../../components/Announced';
 import { DrawerOrModal } from '../../../components/drawer/DrawerOrModal';
 import { PollCreateDialog } from '../../../components/poll-create/PollCreateDialog';
-import { useCommand } from '../../../../backend/hooks';
+import { useAccount, useCommand } from '../../../../backend/hooks';
 import { Focus, JsonValue, PollState } from '../../../../backend/protocol.gen';
-import { nextSelection, pollEnd, pollResponse, pollTally } from './poll';
+import { usePushNotice } from '../../../hooks/useNotice';
+import { uncountedVoteKey, uncountedVotesAtom } from '../../../state/uncountedVotes';
+import { failureText } from '../../../utils/failureText';
+import { wasCancelled } from '../../../utils/quietRetry';
+import { nextSelection, pollEnd, pollResponse, pollTally, sameAnswers } from './poll';
+import * as css from './styles.css';
 
 const wrappingTextStyle: React.CSSProperties = {
   minWidth: 0,
@@ -69,13 +76,22 @@ export function PollView({
   closedCard = false,
 }: PollViewProps) {
   const command = useCommand();
+  const pushNotice = usePushNotice();
+  const uncountedId = useId();
   const [busy, setBusy] = useState(false);
   const [endConfirmOpen, setEndConfirmOpen] = useState(false);
+  const [endFailure, setEndFailure] = useState<string>();
   const [editOpen, setEditOpen] = useState(false);
   const [votersOf, setVotersOf] = useState<string>();
 
   const tally = useMemo(() => pollTally(poll), [poll]);
   const ended = closedCard || poll.endTs !== undefined;
+  // What the account chose last, where that vote could not be sent.
+  const voteKey = uncountedVoteKey(useAccount(), eventId ?? '');
+  const [uncountedVotes, setUncountedVotes] = useAtom(uncountedVotesAtom);
+  const refused = ended ? undefined : uncountedVotes.get(voteKey);
+  const uncounted = refused && !sameAnswers(refused, tally.mine) ? refused : undefined;
+  const chosen = useMemo(() => (uncounted ? new Set(uncounted) : tally.mine), [uncounted, tally]);
   const undisclosed = poll.kind === 'undisclosed';
   // An open poll that keeps its result to itself shows nothing until it ends.
   const showResults = ended || !undisclosed;
@@ -89,7 +105,11 @@ export function PollView({
     optionRole = multiSelect ? 'checkbox' : 'radio';
   }
 
-  const send = async (event: { eventType: string; content: Record<string, unknown> }) => {
+  /** Sends an event of the poll; `failed` hears of one that could not be sent. */
+  const send = async (
+    event: { eventType: string; content: Record<string, unknown> },
+    failed: (error: unknown) => void
+  ): Promise<boolean> => {
     setBusy(true);
     try {
       await command('timeline.send', {
@@ -99,23 +119,52 @@ export function PollView({
         eventType: event.eventType,
         content: event.content as JsonValue,
       });
+      return true;
     } catch (error) {
       console.error('[PollView] Failed to send:', error);
+      if (!wasCancelled(error)) failed(error);
+      return false;
     } finally {
       setBusy(false);
     }
   };
 
-  const handleVote = (answerId: string) => {
+  const keepUncounted = (answers: readonly string[] | undefined) =>
+    setUncountedVotes((votes) => {
+      const next = new Map(votes);
+      if (answers) next.set(voteKey, answers);
+      else next.delete(voteKey);
+      return next;
+    });
+
+  const vote = async (answers: string[]) => {
     if (!interactive || !eventId) return;
-    const answers = nextSelection(tally.mine, answerId, poll.maxSelections);
-    if (answers) send(pollResponse(eventId, answers));
+    const sent = await send(pollResponse(eventId, answers), (error) => {
+      keepUncounted(answers);
+      pushNotice(failureText('Your vote was not sent', error), 'error');
+    });
+    if (sent) keepUncounted(undefined);
+  };
+
+  const handleVote = (answerId: string) => {
+    if (!interactive) return;
+    // Pressed again, the one choice that was not sent is tried again.
+    const answers =
+      uncounted && poll.maxSelections <= 1 && chosen.has(answerId)
+        ? [answerId]
+        : nextSelection(chosen, answerId, poll.maxSelections);
+    if (!answers) return;
+    if (sameAnswers(answers, tally.mine)) keepUncounted(undefined);
+    else vote(answers);
   };
 
   const handleEnd = async () => {
-    if (!eventId) return;
-    await send(pollEnd(eventId, poll.question));
-    setEndConfirmOpen(false);
+    if (!eventId || busy) return;
+    setEndFailure(undefined);
+    const sent = await send(pollEnd(eventId, poll.question), (error) =>
+      setEndFailure(failureText('The poll was not ended', error))
+    );
+    if (sent) setEndConfirmOpen(false);
   };
 
   // Whoever made a poll may change it until the first vote arrives
@@ -162,11 +211,12 @@ export function PollView({
         {poll.answers.map((answer) => {
           const count = tally.counts.get(answer.id) ?? 0;
           const percentage = tally.voters > 0 ? Math.round((count / tally.voters) * 100) : 0;
-          const mine = tally.mine.has(answer.id);
+          const mine = chosen.has(answer.id);
+          const counted = tally.mine.has(answer.id);
           const winner = ended && count > 0 && count === tally.most;
           let barColor = color.SurfaceVariant.ContainerActive;
           if (winner) barColor = color.Success.Container;
-          else if (mine) barColor = color.Primary.Container;
+          else if (counted) barColor = color.Primary.Container;
 
           return (
             <Box
@@ -176,7 +226,7 @@ export function PollView({
                 position: 'relative',
                 padding: `${config.space.S100} ${config.space.S200}`,
                 borderRadius: config.radii.R300,
-                border: `1px solid ${
+                border: `1px ${mine && !counted ? 'dashed' : 'solid'} ${
                   mine ? color.Primary.Main : color.SurfaceVariant.ContainerLine
                 }`,
                 overflow: 'hidden',
@@ -206,9 +256,12 @@ export function PollView({
                 <button
                   type="button"
                   onClick={() => handleVote(answer.id)}
-                  disabled={!interactive}
+                  disabled={ended || !eventId}
+                  // Not disabled while it is sent: that would take the focus away.
+                  aria-disabled={busy || undefined}
                   role={optionRole}
                   aria-checked={ended ? undefined : mine}
+                  aria-describedby={mine && !counted ? uncountedId : undefined}
                   style={{
                     ...linkButtonStyle,
                     display: 'flex',
@@ -254,6 +307,32 @@ export function PollView({
         })}
       </Box>
 
+      {uncounted && (
+        <Box
+          alignItems="Center"
+          gap="200"
+          wrap="Wrap"
+          style={{ color: color.Critical.Main }}
+          data-testid="poll-uncounted"
+        >
+          <Text as="span" size="T200" id={uncountedId}>
+            {tally.mine.size > 0
+              ? 'Your changed vote is not counted yet'
+              : 'Your vote is not counted yet'}
+          </Text>
+          <button
+            type="button"
+            className={css.MessageFailedToSendAction}
+            onClick={() => vote([...uncounted])}
+            aria-disabled={busy || undefined}
+          >
+            <Text as="span" size="T200">
+              Retry
+            </Text>
+          </button>
+        </Box>
+      )}
+
       {poll.unreadable > 0 && (
         <Text size="T200" priority="300">
           <i>
@@ -283,7 +362,14 @@ export function PollView({
               </button>
             )}
             {canEnd && eventId && (
-              <button type="button" onClick={() => setEndConfirmOpen(true)} style={linkButtonStyle}>
+              <button
+                type="button"
+                onClick={() => {
+                  setEndFailure(undefined);
+                  setEndConfirmOpen(true);
+                }}
+                style={linkButtonStyle}
+              >
                 <Text as="span" size="T200" style={{ color: color.Primary.Main }}>
                   End poll
                 </Text>
@@ -318,6 +404,13 @@ export function PollView({
               <Text size="T300" priority="300">
                 No more votes will be accepted and the final results will be shown to everyone.
               </Text>
+              <Announced>
+                {endFailure && (
+                  <Text size="T300" style={{ ...wrappingTextStyle, color: color.Critical.Main }}>
+                    {endFailure}
+                  </Text>
+                )}
+              </Announced>
             </Box>
             <Box justifyContent="End" gap="200">
               <button
@@ -331,7 +424,8 @@ export function PollView({
               <button
                 type="button"
                 onClick={handleEnd}
-                disabled={busy}
+                // Not disabled while it is sent: that would take the focus away.
+                aria-disabled={busy || undefined}
                 style={{
                   ...dialogButtonStyle,
                   border: 'none',

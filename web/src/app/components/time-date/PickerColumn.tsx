@@ -12,7 +12,13 @@ export function PickerColumn({ title, children }: { title: string; children: Rea
       <Box grow="Yes">
         <CutoutCard variant="Background">
           <Scroll variant="Background" size="300" hideTrack>
-            <Box className={css.PickerColumnContent} direction="Column" gap="100">
+            <Box
+              className={css.PickerColumnContent}
+              role="group"
+              aria-label={title}
+              direction="Column"
+              gap="100"
+            >
               {children}
             </Box>
           </Scroll>

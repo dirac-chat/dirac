@@ -1,7 +1,8 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useAccount, useSessionVerification } from '../../../backend/hooks';
 import { DamagedIdentityNotice, UnverifiedNotice, VerifyWithRecovery } from './RecoveryDialogs';
 import { deviceVerification, recoveryNeed } from './recoveryNeed';
+import { usePromptTurn } from '../../state/surfacesAbove';
 import { SignInPrompt, signInAsked, signInPrompt, signInToAsk } from './signInVerificationState';
 
 // As long as the sidebar waits before it says a device without recovery is
@@ -14,7 +15,8 @@ const SETTLE_MS = 10_000;
  * state is known, with the dialog the sidebar opens for the same need and a
  * way to go on unverified. Asked once per sign-in: a reload before the user
  * answered asks again, a session restored later does not. A device that is
- * verified is never asked, and one verified meanwhile sees it done.
+ * verified is never asked, and one verified meanwhile sees it done. It waits
+ * for the user to stop typing.
  */
 export function SignInVerification() {
   const account = useAccount();
@@ -34,6 +36,13 @@ export function SignInVerification() {
   const decision = signInPrompt(session, need, settled);
   const deviceId = session?.deviceId;
   const [open, setOpen] = useState(false);
+  const verified = proof === true;
+  // Nothing is left to ask when the device was verified while the question
+  // waited for its turn, or the user opened it from the sidebar.
+  const answered = verified || deviceId === undefined || !signInToAsk(account, deviceId);
+  const begun = useRef(false);
+  const turn = usePromptTurn(open && (begun.current || !answered));
+  begun.current = turn;
   useEffect(() => {
     if (open || !decision || deviceId === undefined) return;
     if (!signInToAsk(account, deviceId)) return;
@@ -52,10 +61,10 @@ export function SignInVerification() {
 
   // Verified while asked: the sign-in is done with, whatever the dialog
   // still shows.
-  const verified = proof === true;
   useEffect(() => {
     if (open && verified) signInAsked(account);
-  }, [account, open, verified]);
+    if (open && !turn && answered) setOpen(false);
+  }, [account, open, turn, verified, answered]);
 
   // Setting the identity up makes the device verified while the dialog
   // still shows the new key: it stays as it is from there.
@@ -70,7 +79,7 @@ export function SignInVerification() {
   }, []);
 
   const kind = live ?? shown;
-  if (!open || !kind) return null;
+  if (!open || !turn || !kind) return null;
   if (settingUp || (kind === 'unverified' && !verified)) {
     return <UnverifiedNotice onClose={close} atSignIn onSetUp={() => setSettingUp(true)} />;
   }

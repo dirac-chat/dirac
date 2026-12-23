@@ -51,10 +51,27 @@ const film = async () => {
     bytes.set(content, 8);
     return bytes;
   };
+  // An iPhone names the place in a list of its own. Android blanks the short
+  // form of it before an app that may not know places reads a film, not this.
+  const count = (/** @type {number} */ n) => Buffer.from([0, 0, 0, n]);
+  const value = Buffer.concat([count(1), count(0), Buffer.from(PLACE)]);
+  const named = [
+    box('hdlr', Buffer.alloc(24)),
+    box(
+      'keys',
+      Buffer.concat([
+        count(0),
+        count(1),
+        box('mdta', Buffer.from('com.apple.quicktime.location.ISO6709')),
+      ])
+    ),
+    box('ilst', box('\0\0\0\x01', box('data', value))),
+  ];
   const about = [box('\xa9mod', Buffer.from(CAMERA)), box('\xa9xyz', Buffer.from(PLACE))];
   return Buffer.concat([
     await readFile(new URL('../fixtures/share/pattern.mp4', import.meta.url)),
     box('udta', Buffer.concat(about)),
+    box('meta', Buffer.concat(named)),
   ]);
 };
 

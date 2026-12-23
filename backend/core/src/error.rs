@@ -149,6 +149,32 @@ fn causes(error: &(dyn std::error::Error + 'static)) -> String {
     said
 }
 
+/// Whether the homeserver itself answered with `error`, and not something
+/// before it with a web page: the network of a plane or a hotel answers every
+/// address so until its user signed in there, and says nothing of the
+/// homeserver with it.
+pub(crate) fn by_homeserver(error: &matrix_sdk::ruma::api::error::Error) -> bool {
+    !matches!(&error.body, ErrorBody::NotJson { bytes, .. } if is_page(bytes))
+}
+
+/// Whether a body is a web page.
+pub(crate) fn is_page(body: &[u8]) -> bool {
+    let start = body.trim_ascii_start();
+    [&b"<!doctype html"[..], b"<html"]
+        .iter()
+        .any(|page| start.len() >= page.len() && start[..page.len()].eq_ignore_ascii_case(page))
+}
+
+/// Whether `error` is the homeserver's own refusal with one of these
+/// statuses.
+pub(crate) fn refused_with(
+    error: Option<&matrix_sdk::ruma::api::error::Error>,
+    statuses: &[u16],
+) -> bool {
+    error
+        .is_some_and(|error| statuses.contains(&error.status_code.as_u16()) && by_homeserver(error))
+}
+
 /// Whether `error` is a request that went out and got no answer because its
 /// connection failed, short of the homeserver's time running out: sending
 /// it again, on a new connection, can be answered. A refused certificate or
@@ -637,6 +663,20 @@ mod tests {
         let said = sync.into_backend_error();
         assert_eq!(said.code, ErrorCode::Network);
         assert_eq!(said.message, CONNECTION_LOST);
+    }
+
+    #[test]
+    fn a_web_page_is_not_the_homeservers_word() {
+        for page in [
+            "<!DOCTYPE html><html>",
+            " \r\n<HTML lang=en>",
+            "<!doctype HTML>",
+        ] {
+            assert!(is_page(page.as_bytes()), "{page}");
+        }
+        for other in ["", "<svg/>", "{}", "404 page not found", "<!doctype"] {
+            assert!(!is_page(other.as_bytes()), "{other}");
+        }
     }
 
     #[test]

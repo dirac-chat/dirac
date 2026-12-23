@@ -468,7 +468,7 @@ test('DiracBackend: written by the script, its native methods are the backend\'s
   assert.equal(readFileSync(join(f.root, 'app/proguard-dirac-backend.pro'), 'utf8'), DIRAC_BACKEND_RULES);
   const natives = readFileSync(new URL('../backend/host-tauri/src/android.rs', import.meta.url), 'utf8');
   const externals = [...kotlin.matchAll(/external fun (\w+)\(/g)].map((m) => m[1]);
-  assert.deepEqual(externals, ['nativeStart', 'nativeOnScreen', 'nativeCloseRenewals', 'nativeTrimMemory', 'nativePush', 'nativeCatchUp', 'nativeSetPushToken']);
+  assert.deepEqual(externals, ['nativeStart', 'nativeOnScreen', 'nativeCloseRenewals', 'nativeTrimMemory', 'nativePush', 'nativeCatchUp', 'nativeSyncBriefly', 'nativeEndBriefSyncs', 'nativeSetPushToken']);
   for (const name of externals) {
     assert.match(natives, new RegExp(`fn Java_chat_dirac_backend_DiracBackend_${name}<`), name);
   }
@@ -476,6 +476,8 @@ test('DiracBackend: written by the script, its native methods are the backend\'s
   for (const signature of [
     'fun start(context: Context): Boolean',
     'fun setPushToken(context: Context, platform: String, token: String?)',
+    'fun syncBriefly(context: Context, tag: String, done: PushDone, budgetMs: Long)',
+    'fun endBriefSyncs()',
   ]) {
     assert.ok(kotlin.includes(signature), signature);
   }

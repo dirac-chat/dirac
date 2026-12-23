@@ -31,7 +31,7 @@ import {
   getBlobSafeMimeType,
   isPictureDocumentMimeType,
 } from '../../utils/mimeTypes';
-import { parseGeoUri, scaleYDimension } from '../../utils/common';
+import { parseGeoUri, shownHeight } from '../../utils/common';
 import { Attachment, AttachmentBox, AttachmentContent, AttachmentHeader } from './attachment';
 import { FileHeader, FileDownloadButton } from './FileHeader';
 
@@ -273,15 +273,10 @@ export function MImage({ content, renderImageContent, outlined }: MImageProps) {
       />
     );
   }
-  const height = scaleYDimension(imgInfo?.w || 300, 300, imgInfo?.h || 300);
 
   return (
     <Attachment outlined={outlined}>
-      <AttachmentBox
-        style={{
-          height: toRem(height < 48 ? 48 : height),
-        }}
-      >
+      <AttachmentBox style={{ height: toRem(shownHeight(imgInfo, 300)) }}>
         {renderImageContent({
           onNotAPicture: () => setNotAPicture(mxcUrl),
           body: content.body || 'Image',
@@ -325,8 +320,6 @@ export function MVideo({ content, renderAsFile, renderVideoContent, outlined }: 
     return <BrokenContent />;
   }
 
-  const height = scaleYDimension(videoInfo.w || 300, 300, videoInfo.h || 300);
-
   const filename = content.filename ?? content.body ?? 'Video';
 
   return (
@@ -345,11 +338,7 @@ export function MVideo({ content, renderAsFile, renderVideoContent, outlined }: 
           }
         />
       </AttachmentHeader>
-      <AttachmentBox
-        style={{
-          height: toRem(height < 48 ? 48 : height),
-        }}
-      >
+      <AttachmentBox style={{ height: toRem(shownHeight(videoInfo, 300)) }}>
         {renderVideoContent({
           body: content.body || 'Video',
           info: videoInfo,
@@ -500,15 +489,9 @@ export function MSticker({ content, renderImageContent }: MStickerProps) {
   if (typeof mxcUrl !== 'string') {
     return <MessageBrokenContent />;
   }
-  const height = scaleYDimension(imgInfo?.w || 152, 152, imgInfo?.h || 152);
 
   return (
-    <AttachmentBox
-      style={{
-        height: toRem(height < 48 ? 48 : height),
-        width: toRem(152),
-      }}
-    >
+    <AttachmentBox style={{ height: toRem(shownHeight(imgInfo, 152)), width: toRem(152) }}>
       {renderImageContent({
         packMedia: true,
         body: content.body || 'Sticker',

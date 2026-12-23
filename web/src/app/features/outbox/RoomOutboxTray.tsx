@@ -4,6 +4,7 @@ import classNames from 'classnames';
 import { Badge, Box, Icon, IconButton, Icons, ProgressBar, Scroll, Spinner, Text } from 'folds';
 
 import * as css from './RoomOutboxTray.css';
+import { Announced } from '../../components/Announced';
 import { useFilePreview } from '../../hooks/useFilePreview';
 import {
   MediaOutboxEntry,
@@ -150,6 +151,8 @@ function OutboxEntryCard({
     <div
       className={classNames(css.OutboxCard, failed && css.OutboxCardFailed)}
       data-outbox-entry={entry.kind}
+      // A failure is announced, not each percent on the way.
+      aria-live={failed ? undefined : 'off'}
     >
       <div className={css.OutboxCardRow}>
         <Box className={css.OutboxThumbs} shrink="No">
@@ -324,27 +327,31 @@ export function RoomOutboxTray({
     onCardsChanged?.();
   }, [onCardsChanged, visibleCardIds]);
 
-  if (visibleEntries.length === 0) return null;
-
   return (
-    <div className={css.OutboxTray}>
-      <Scroll className={css.OutboxTrayScroll} size="300" hideTrack visibility="Hover">
-        <div className={css.OutboxTrayContent}>
-          {visibleEntries.map(({ entry, waiting }) => (
-            <OutboxEntryCard
-              key={entry.id}
-              entry={entry}
-              waiting={waiting}
-              // Badge in both directions: a thread entry seen from main, and a
-              // main-timeline entry seen from a thread view.
-              threadBadge={threadBadgeFor(entry, threadRootId)}
-              draft={draftOf(entry)}
-              draftBusy={openDraftBusy && draftOf(entry) === openDraft}
-              onRestore={onRestoreEntry}
-            />
-          ))}
+    // There without a card too: a send can fail before it has one. Another
+    // room has its own, as what failed there before is not news.
+    <Announced key={roomId} aria-atomic={false}>
+      {visibleEntries.length > 0 && (
+        <div className={css.OutboxTray}>
+          <Scroll className={css.OutboxTrayScroll} size="300" hideTrack visibility="Hover">
+            <div className={css.OutboxTrayContent}>
+              {visibleEntries.map(({ entry, waiting }) => (
+                <OutboxEntryCard
+                  key={entry.id}
+                  entry={entry}
+                  waiting={waiting}
+                  // Badge in both directions: a thread entry seen from main, and a
+                  // main-timeline entry seen from a thread view.
+                  threadBadge={threadBadgeFor(entry, threadRootId)}
+                  draft={draftOf(entry)}
+                  draftBusy={openDraftBusy && draftOf(entry) === openDraft}
+                  onRestore={onRestoreEntry}
+                />
+              ))}
+            </div>
+          </Scroll>
         </div>
-      </Scroll>
-    </div>
+      )}
+    </Announced>
   );
 }

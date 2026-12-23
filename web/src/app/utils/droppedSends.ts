@@ -14,6 +14,14 @@ const FAILED: Record<DroppedSendKind, { here: string; elsewhere: string }> = {
   pollEnd: { here: 'This poll was not ended', elsewhere: 'A poll you ended goes on' },
   pin: { here: 'This was not pinned', elsewhere: 'A message you pinned is not pinned' },
   unpin: { here: 'This was not unpinned', elsewhere: 'A message you unpinned is still pinned' },
+  spaceOrder: {
+    here: 'Your change to your spaces was not saved',
+    elsewhere: 'Your change to your spaces was not saved',
+  },
+  pinnedRooms: {
+    here: 'Your change to your pinned rooms was not saved',
+    elsewhere: 'Your change to your pinned rooms was not saved',
+  },
 };
 
 /** What the user reads about it: under the message (`here`), or anywhere. */

@@ -66,7 +66,7 @@ import { useListFocusIndex } from '../../hooks/useListFocusIndex';
 import { getMxIdLocalPart, getMxIdServer } from '../../utils/matrix';
 import { roomToParentsAtom } from '../../state/room/roomToParents';
 import { roomToUnreadAtom } from '../../state/room/roomToUnread';
-import { UnreadBadge, UnreadBadgeCenter } from '../../components/unread-badge';
+import { UnreadBadge, UnreadBadgeCenter, unreadWords } from '../../components/unread-badge';
 import { searchModalAtom } from '../../state/searchModal';
 import { useKeyDown } from '../../hooks/useKeyDown';
 import { modKeyLabel } from '../../utils/modKey';
@@ -533,7 +533,11 @@ export function SearchContent({
                         )}
                         {unread && (
                           <UnreadBadgeCenter>
-                            <UnreadBadge highlight={unread.highlight > 0} count={unread.total} />
+                            <UnreadBadge
+                              highlight={unread.highlight > 0}
+                              count={unread.total}
+                              label={unreadWords(unread)}
+                            />
                           </UnreadBadgeCenter>
                         )}
                       </Box>

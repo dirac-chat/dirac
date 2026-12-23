@@ -533,13 +533,39 @@ pub(crate) fn formatted_body(content: &Value) -> Option<&str> {
 /// reply's quote.
 pub(crate) fn text_of(content: &Value) -> String {
     if let Some(html) = formatted_body(content) {
-        let html = Html::parse(html);
-        let mut text = String::new();
-        shown_text(html.children(), &mut text, 0);
-        return normalize(&text);
+        let mut shown = Shown::default();
+        shown.read(Html::parse(html).children(), 0);
+        return normalize(&shown.text);
     }
     let body = content.get("body").and_then(Value::as_str).unwrap_or("");
     normalize(without_reply_quote(body))
+}
+
+/// What stands for a hidden part of a message where nothing can uncover it.
+const SPOILER: &str = "Spoiler";
+
+/// The text of a message with something hidden in it as it reads before that
+/// is uncovered: each hidden part reads "Spoiler". `None` for a message that
+/// hides nothing: its plain body says no more than it shows. (The plain body
+/// of one that does spells the hidden part out.)
+pub(crate) fn text_with_spoilers_hidden(content: &Value) -> Option<String> {
+    const HIDES: &str = "data-mx-spoiler";
+    let html = formatted_body(content)?;
+    if !html.to_ascii_lowercase().contains(HIDES) {
+        return None;
+    }
+    let mut shown = Shown {
+        hides: Some(HIDES),
+        ..Default::default()
+    };
+    shown.read(Html::parse(html).children(), 0);
+    let lines = shown.text.lines().map(str::trim);
+    Some(
+        lines
+            .filter(|line| !line.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n"),
+    )
 }
 
 /// Elements that start and end a line where they are shown.
@@ -572,66 +598,86 @@ const BLOCKS: &[&str] = &[
 /// are dropped, though the text in them stays.
 const MAX_TAG_NESTING: usize = 100;
 
-fn shown_text(
-    nodes: impl Iterator<Item = matrix_sdk::ruma::html::NodeRef>,
-    out: &mut String,
-    depth: usize,
-) {
-    for node in nodes {
-        if let Some(text) = node.as_text() {
-            out.push_str(&text.borrow());
-            continue;
-        }
-        let Some(element) = node.as_element() else {
-            continue;
-        };
-        let name = &*element.name.local;
-        // What the web client leaves out when it shows a message; other
-        // elements it does not show (`title`, `head`) keep their text.
-        if matches!(
-            name,
-            "mx-reply" | "script" | "style" | "textarea" | "option" | "noscript"
-        ) {
-            continue;
-        }
-        if depth >= MAX_TAG_NESTING {
-            // Dropped by the sanitizer, its text kept.
-            shown_text(node.children(), out, depth + 1);
-            continue;
-        }
-        match name {
-            "br" => {
-                out.push('\n');
+/// The text of a formatted message, as it is read.
+#[derive(Default)]
+struct Shown {
+    text: String,
+    /// The attribute of elements that read [`SPOILER`] instead of what is in
+    /// them.
+    hides: Option<&'static str>,
+    /// Where the last hidden one ended: another right after it is one with
+    /// it, as when a part of the hidden text is bold.
+    hidden_to: Option<usize>,
+}
+
+impl Shown {
+    fn read(&mut self, nodes: impl Iterator<Item = matrix_sdk::ruma::html::NodeRef>, depth: usize) {
+        for node in nodes {
+            if let Some(text) = node.as_text() {
+                self.text.push_str(&text.borrow());
                 continue;
             }
-            "img" => {
-                let attrs = element.attrs.borrow();
-                let attr = |key: &str| {
-                    attrs
-                        .iter()
-                        .find(|attr| &*attr.name.local == key)
-                        .map(|attr| attr.value.to_string())
-                };
-                let alt = attr("alt").unwrap_or_default();
-                match attr("src") {
-                    // An image from elsewhere is shown as a link to it, by
-                    // its alternative text or else its address.
-                    Some(src) if !src.starts_with("mxc://") && alt.is_empty() => {
-                        out.push_str(&src);
-                    }
-                    _ => out.push_str(&alt),
+            let Some(element) = node.as_element() else {
+                continue;
+            };
+            let name = &*element.name.local;
+            // What the web client leaves out when it shows a message; other
+            // elements it does not show (`title`, `head`) keep their text.
+            if matches!(
+                name,
+                "mx-reply" | "script" | "style" | "textarea" | "option" | "noscript"
+            ) {
+                continue;
+            }
+            let attrs = element.attrs.borrow();
+            let hidden = self
+                .hides
+                .is_some_and(|key| attrs.iter().any(|attr| &*attr.name.local == key));
+            if hidden {
+                if self.hidden_to != Some(self.text.len()) {
+                    self.text.push_str(SPOILER);
+                    self.hidden_to = Some(self.text.len());
                 }
                 continue;
             }
-            _ => {}
-        }
-        let block = BLOCKS.contains(&name);
-        if block {
-            out.push('\n');
-        }
-        shown_text(node.children(), out, depth + 1);
-        if block {
-            out.push('\n');
+            if depth >= MAX_TAG_NESTING {
+                // Dropped by the sanitizer, its text kept.
+                self.read(node.children(), depth + 1);
+                continue;
+            }
+            match name {
+                "br" => {
+                    self.text.push('\n');
+                    continue;
+                }
+                "img" => {
+                    let attr = |key: &str| {
+                        attrs
+                            .iter()
+                            .find(|attr| &*attr.name.local == key)
+                            .map(|attr| attr.value.to_string())
+                    };
+                    let alt = attr("alt").unwrap_or_default();
+                    match attr("src") {
+                        // An image from elsewhere is shown as a link to it, by
+                        // its alternative text or else its address.
+                        Some(src) if !src.starts_with("mxc://") && alt.is_empty() => {
+                            self.text.push_str(&src);
+                        }
+                        _ => self.text.push_str(&alt),
+                    }
+                    continue;
+                }
+                _ => {}
+            }
+            let block = BLOCKS.contains(&name);
+            if block {
+                self.text.push('\n');
+            }
+            self.read(node.children(), depth + 1);
+            if block {
+                self.text.push('\n');
+            }
         }
     }
 }

@@ -6,6 +6,8 @@ import { diracColor } from '../../../colors.css';
 type UnreadBadgeProps = {
   highlight?: boolean;
   count: number;
+  /** What the badge says (`unreadWords`), unless what it is on has it in its name. */
+  label?: string;
 };
 const styles: CSSProperties = {
   minWidth: toRem(16),
@@ -24,9 +26,17 @@ export function UnreadBadgeCenter({ children }: { children: ReactNode }) {
   );
 }
 
-export function UnreadBadge({ highlight, count }: UnreadBadgeProps) {
+/** What an unread mark says, where the mark itself is not always shown. It takes no place. */
+export function UnreadWords({ children }: { children: string | undefined }) {
+  return children && <span role="img" aria-label={children} />;
+}
+
+export function UnreadBadge({ highlight, count, label }: UnreadBadgeProps) {
   return (
     <Badge
+      role={label ? 'img' : undefined}
+      aria-label={label}
+      aria-hidden={!label || undefined}
       variant={highlight ? 'Critical' : 'Secondary'}
       size={count > 0 ? '400' : '200'}
       fill="Solid"

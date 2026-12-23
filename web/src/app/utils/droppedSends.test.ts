@@ -37,6 +37,10 @@ test('it says what was not done and whether it was refused or given up', () => {
     droppedText({ what: 'unpin' }, false),
     'A message you unpinned is still pinned: your homeserver refused it.'
   );
+  assert.equal(
+    droppedText({ what: 'spaceOrder' }, false),
+    'Your change to your spaces was not saved: your homeserver refused it.'
+  );
 });
 
 test('a refused deletion is told where the row that comes back can show it', () => {

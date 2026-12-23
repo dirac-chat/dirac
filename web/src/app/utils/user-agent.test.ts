@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { isMacThatIsAnIPad, parseUserAgent } from './user-agent';
+import { isMacThatIsAnIPad, isWebKit, parseUserAgent } from './user-agent';
 
 test('parseUserAgent detects desktop browsers and operating systems', () => {
   assert.deepEqual(
@@ -101,4 +101,18 @@ test('the iPad app is a tablet, by the user agent the shell gives it', () => {
     ),
     { os: { name: 'iOS' }, browser: { name: undefined }, device: { type: 'tablet' } }
   );
+});
+
+test('isWebKit is WebKit itself, not what only names it', () => {
+  const mac = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit';
+  assert.ok(isWebKit(`${mac}/605.1.15 (KHTML, like Gecko) Version/27.0 Safari/605.1.15`));
+  // The app's own view on macOS says no more than this.
+  assert.ok(isWebKit(`${mac}/605.1.15 (KHTML, like Gecko)`));
+  assert.ok(
+    isWebKit(
+      'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.0 Safari/605.1.15'
+    )
+  );
+  assert.ok(!isWebKit(`${mac}/537.36 (KHTML, like Gecko) Chrome/161.0.0.0 Safari/537.36`));
+  assert.ok(!isWebKit('Mozilla/5.0 (X11; Linux x86_64; rv:162.0) Gecko/20100101 Firefox/162.0'));
 });

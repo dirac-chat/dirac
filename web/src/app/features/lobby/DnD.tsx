@@ -17,8 +17,13 @@ export type DropContainerData = {
 };
 export type CanDropCallback = (item: HierarchyItem, container: DropContainerData) => boolean;
 
+/**
+ * Has `targetRef`'s element dragged, as long as `enabled`: whether the user may
+ * move the item can become known after the item is on the screen.
+ */
 export const useDraggableItem = (
   item: HierarchyItem,
+  enabled: boolean,
   targetRef: RefObject<HTMLElement | null>,
   onDragging: (item?: HierarchyItem) => void,
   dragHandleRef?: RefObject<HTMLElement | null>
@@ -26,7 +31,7 @@ export const useDraggableItem = (
   const [dragging, setDragging] = useState(false);
 
   useEffect(() => {
-    const target = targetRef.current;
+    const target = enabled ? targetRef.current : null;
     const dragHandle = dragHandleRef?.current ?? undefined;
 
     return !target
@@ -44,7 +49,7 @@ export const useDraggableItem = (
             onDragging(undefined);
           },
         });
-  }, [targetRef, dragHandleRef, item, onDragging]);
+  }, [enabled, targetRef, dragHandleRef, item, onDragging]);
 
   return dragging;
 };

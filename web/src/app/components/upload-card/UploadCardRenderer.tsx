@@ -301,6 +301,8 @@ export function UploadCardRenderer({
   return (
     <div
       ref={rootRef}
+      role="group"
+      aria-label={getFileName(file)}
       className={css.UploadCardReorderTarget}
       data-dragging={dragging ? 'true' : undefined}
       data-drop-edge={dropEdge ?? undefined}

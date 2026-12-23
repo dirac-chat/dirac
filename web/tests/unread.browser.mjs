@@ -341,7 +341,7 @@ const run = async () => {
   await page.getByTestId('room-title').getByText('Cellar', { exact: true }).waitFor(PATIENCE);
   await page.getByRole('button', { name: 'More options' }).click();
   await page.getByRole('button', { name: 'Notifications', exact: true }).click();
-  await page.getByRole('button', { name: 'Mute Room' }).click();
+  await page.getByRole('switch', { name: 'Mute Room' }).click();
   await page.keyboard.press('Escape');
   await page.keyboard.press('Escape');
   await page.goto(`${base}/#/home/`);

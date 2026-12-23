@@ -700,11 +700,20 @@ const run = async () => {
   );
   assert.equal(await menu.getByText(/encrypted rooms only/).count(), 0);
   await menu.getByText('From a person', { exact: true }).click();
-  const picker = p.getByPlaceholder('From a person');
+  const picker = p.getByTestId('search-pick');
   await picker.waitFor(PATIENCE);
-  await picker.fill(friend.userId);
-  await p.getByRole('button', { name: friend.userId, exact: true }).first().click();
+  const friendRow = picker.locator(`[data-pick-row="${friend.userId}"]`);
+  // Whoever wrote is among those active lately, also of the room that is not
+  // indexed.
+  await picker
+    .getByRole('group', { name: 'Lately' })
+    .locator(`[data-pick-row="${friend.userId}"]`)
+    .waitFor(PATIENCE);
+  await picker.locator('input').fill(friend.userId);
+  await friendRow.click();
+  await picker.locator('[aria-checked="true"]').waitFor(PATIENCE);
   await p.keyboard.press('Escape');
+  await picker.waitFor({ state: 'detached', ...PATIENCE });
   await p
     .getByTestId('header-search-bar')
     .getByText(/^from: /)

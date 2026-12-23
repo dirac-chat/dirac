@@ -20,9 +20,10 @@ const runSlice = (): void => {
   const until = performance.now() + SLICE_MS;
   while (tasks.size > 0 && performance.now() < until) {
     const [task] = tasks;
-    // Taken in turn, so that one long text does not hold up the others.
-    tasks.delete(task);
-    if (task()) tasks.add(task);
+    const more = task();
+    // Taken in turn, so that one long text does not hold up the others. One
+    // that was stopped while it ran is gone already, and stays away.
+    if (tasks.delete(task) && more) tasks.add(task);
   }
   wake();
 };

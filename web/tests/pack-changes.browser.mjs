@@ -12,6 +12,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { openHarnessBrowser } from './support/harnessBrowser.mjs';
+import { eventually } from './support/homeserver.mjs';
 import { PLACED_PHOTO, uploadsTell } from './support/placedPicture.mjs';
 
 const base = process.env.PACK_TEST_URL ?? 'http://127.0.0.1:8082';
@@ -316,6 +317,8 @@ const CHECKS = {
     await ui.removeAvatar();
     await ui.uploadAvatar({ ...PLACED_PHOTO, mimeType: '' });
     await ui.avatarThere();
+    // The new picture shows as soon as it is picked, its upload comes after.
+    await eventually(async () => (await uploadsTell(page)).length === 2);
     assert.deepEqual(await uploadsTell(page), Array(2).fill({ camera: true, place: false }));
     await done();
   },

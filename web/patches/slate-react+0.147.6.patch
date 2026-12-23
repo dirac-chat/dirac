@@ -1,8 +1,53 @@
 diff --git a/node_modules/slate-react/dist/index.es.js b/node_modules/slate-react/dist/index.es.js
-index a847c87..fa542d5 100644
+index a847c87..70fbe60 100644
 --- a/node_modules/slate-react/dist/index.es.js
 +++ b/node_modules/slate-react/dist/index.es.js
-@@ -3223,7 +3223,10 @@ const Editable = /*#__PURE__*/forwardRef((props, forwardedRef) => {
+@@ -3084,10 +3084,30 @@ const Editable = /*#__PURE__*/forwardRef((props, forwardedRef) => {
+     isDraggingInternally: false,
+     isTabbing: false,
+     pendingSelection: null,
++    seenDomSelection: null,
+     isUpdatingSelection: false,
+     latestElement: null,
+     hasMarkPlaceholder: false
+   }), []);
++  // Dirac patch: a selection the user changed since the last drawing, of which
++  // `selectionchange` has not told yet, is kept as if it had: this drawing would
++  // put the old one back. Read here, before the drawing touches the page.
++  if (!IS_ANDROID && !readOnly && ref.current && EDITOR_TO_ELEMENT.get(editor) === ref.current && previousSelection.current === editor.selection && previousChildren.current === editor.children && deferredOperations.current.length === 0 && !state.isDraggingInternally && !ReactEditor.isComposing(editor) && !IS_NODE_MAP_DIRTY.get(editor)) {
++    const root = ReactEditor.findDocumentOrShadowRoot(editor);
++    const domSelection = root.activeElement === ref.current ? getSelection(root) : null;
++    if (domSelection && !isSameDomSelection(state.seenDomSelection, domSelection) && ReactEditor.hasEditableTarget(editor, domSelection.anchorNode) && ReactEditor.hasTarget(editor, domSelection.focusNode)) {
++      const range = ReactEditor.toSlateRange(editor, domSelection, {
++        exactMatch: false,
++        suppressThrow: true
++      });
++      if (range && !(editor.selection && Range.equals(range, editor.selection))) {
++        state.pendingSelection = {
++          range,
++          basedOn: editor.selection
++        };
++      }
++    }
++  }
+   // The autoFocus TextareaHTMLAttribute doesn't do anything on a div, so it
+   // needs to be manually focused.
+   //
+@@ -3153,6 +3173,7 @@ const Editable = /*#__PURE__*/forwardRef((props, forwardedRef) => {
+       if (!domSelection) {
+         return Transforms.deselect(editor);
+       }
++      state.seenDomSelection = domSelectionPoints(domSelection);
+       const {
+         anchorNode,
+         focusNode
+@@ -3219,11 +3240,16 @@ const Editable = /*#__PURE__*/forwardRef((props, forwardedRef) => {
+     const scrollForNavigation = pendingNavigationScroll.current;
+     pendingNavigationScroll.current = false;
+     const selectionChangedByInput = (scrollForInput && previousChildren.current !== editor.children || scrollForNavigation) && !!selection && (!previousSelection.current || !Range.equals(previousSelection.current, selection));
++    // Dirac patch: see `adoptDomSelection` below.
++    const wasDeselected = !selection && !!previousSelection.current;
+     previousChildren.current = editor.children;
      previousSelection.current = selection;
      const root = ReactEditor.findDocumentOrShadowRoot(editor);
      const domSelection = getSelection(root);
@@ -14,7 +59,28 @@ index a847c87..fa542d5 100644
        return;
      }
      const setDomSelection = forceChange => {
-@@ -3327,6 +3330,12 @@ const Editable = /*#__PURE__*/forwardRef((props, forwardedRef) => {
+@@ -3232,6 +3258,20 @@ const Editable = /*#__PURE__*/forwardRef((props, forwardedRef) => {
+       if (!selection && !hasDomSelection) {
+         return;
+       }
++      // Dirac patch: a caret just put into an editor that had none, of which
++      // `selectionchange` has not told yet, is the user's. Taking it away left
++      // the field with the focus and no caret, where every key is dropped.
++      if (!selection && !wasDeselected) {
++        const adoptDomSelection = !readOnly && ReactEditor.hasEditableTarget(editor, domSelection.anchorNode) && ReactEditor.hasTarget(editor, domSelection.focusNode) && ReactEditor.toSlateRange(editor, domSelection, {
++          exactMatch: false,
++          suppressThrow: true
++        });
++        if (adoptDomSelection) {
++          state.pendingSelection = null;
++          Transforms.select(editor, adoptDomSelection);
++          return;
++        }
++      }
+       // Get anchorNode and focusNode
+       const focusNode = domSelection.focusNode;
+       let anchorNode;
+@@ -3327,6 +3367,12 @@ const Editable = /*#__PURE__*/forwardRef((props, forwardedRef) => {
            if (!el) {
              return;
            }
@@ -27,7 +93,19 @@ index a847c87..fa542d5 100644
            el.focus();
            setDomSelection(forceChange);
          };
-@@ -3948,7 +3957,10 @@ const Editable = /*#__PURE__*/forwardRef((props, forwardedRef) => {
+@@ -3351,6 +3397,11 @@ const Editable = /*#__PURE__*/forwardRef((props, forwardedRef) => {
+       }
+     };
+   });
++  // Dirac patch: see `seenDomSelection` above.
++  useIsomorphicLayoutEffect(() => {
++    const domSelection = ref.current && getSelection(ReactEditor.findDocumentOrShadowRoot(editor));
++    state.seenDomSelection = domSelection ? domSelectionPoints(domSelection) : null;
++  });
+   // Listen on the native `beforeinput` event to get real "Level 2" events. This
+   // is required because React's `beforeinput` is fake and never really attaches
+   // to the real event sadly. (2019/11/01)
+@@ -3948,7 +3999,10 @@ const Editable = /*#__PURE__*/forwardRef((props, forwardedRef) => {
          isEventHandled(event, attributes.onBlur);
          return;
        }
@@ -39,3 +117,23 @@ index a847c87..fa542d5 100644
          return;
        }
        // COMPAT: If the current `activeElement` is still the previous
+@@ -4665,6 +4719,19 @@ const isInSlateText = node => {
+   var _node$parentElement2;
+   return isDOMNode(node) && node.nodeType === node.TEXT_NODE && !!((_node$parentElement2 = node.parentElement) !== null && _node$parentElement2 !== void 0 && _node$parentElement2.closest('[data-slate-string], [data-slate-zero-width]'));
+ };
++// Dirac patch: where the page's selection was when the editor last looked at it.
++const domSelectionPoints = ({
++  anchorNode,
++  anchorOffset,
++  focusNode,
++  focusOffset
++}) => ({
++  anchorNode,
++  anchorOffset,
++  focusNode,
++  focusOffset
++});
++const isSameDomSelection = (points, domSelection) => !!points && points.anchorNode === domSelection.anchorNode && points.anchorOffset === domSelection.anchorOffset && points.focusNode === domSelection.focusNode && points.focusOffset === domSelection.focusOffset;
+ const restoreDomSelection = (editor, domSelection, state) => {
+   if (!editor.selection) {
+     return;

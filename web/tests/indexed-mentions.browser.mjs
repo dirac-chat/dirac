@@ -8,7 +8,7 @@ import { openHarnessBrowser } from './support/harnessBrowser.mjs';
 const browserName = process.env.MENTIONS_TEST_BROWSER ?? 'msedge';
 const browser = await openHarnessBrowser(browserName);
 try {
-  // Last, the index is still opening when the menu opens: it waits for it
+  // Last, the index is still opening when the list opens: it waits for it
   // rather than scanning instead.
   for (const [mobile, opening] of [
     [false, false],
@@ -31,19 +31,16 @@ try {
     );
     const activate = (locator) => (mobile ? locator.tap() : locator.click());
     await activate(page.getByRole('button', { name: 'Open mentions', exact: true }));
-    await page.getByRole('tablist').waitFor();
+    const column = page.getByRole('complementary', { name: 'Recent Mentions' });
+    await column.waitFor();
     await page.getByText('me mention 44', { exact: true }).waitFor();
     // Read from the index: nothing to scan.
-    assert.equal(await page.getByRole('button', { name: 'Scan more', exact: true }).count(), 0);
-    assert.equal(await page.getByRole('checkbox').count(), 0);
-    await page
-      .getByText('Results may be incomplete until encrypted history backfill finishes.')
-      .waitFor();
+    assert.equal(await column.getByRole('button', { name: 'Search further back' }).count(), 0);
     // Scrolling to the end reads the rest, down to the oldest mention.
     const oldest = page.getByText('me mention 0', { exact: true });
     for (let i = 0; i < 20 && !(await oldest.count()); i += 1) {
-      await page.getByRole('tablist').evaluate((el) => {
-        const scroll = el.nextElementSibling.firstElementChild;
+      await page.getByTestId('beside-list').evaluate((scroll) => {
+        // eslint-disable-next-line no-param-reassign
         scroll.scrollTop = scroll.scrollHeight;
         scroll.dispatchEvent(new Event('scroll', { bubbles: true }));
       });
@@ -51,15 +48,25 @@ try {
     }
     await oldest.waitFor();
     assert.equal(await page.getByText(/^unrelated/).count(), 0);
+    // At its end, the list says what may be missing.
+    await column.getByText('Older messages are still being indexed.').waitFor();
     if (!mobile && !opening) {
-      // The room comes to wait for a deletion the index has not applied:
-      // the cards on screen drop what they showed.
+      // The room comes to wait for a deletion the index has not applied: the
+      // rows are asked for again, and go on showing what they said.
+      const reads = () =>
+        page.evaluate(
+          () => window.mockBackend.calls().filter((c) => c.method === 'room.mention').length
+        );
+      const before = await reads();
       await page.evaluate(() => /** @type {any} */ (window).withholdMentions());
-      await oldest.waitFor({ state: 'detached', timeout: 5000 });
-      assert.equal(await page.getByText(/^me mention/).count(), 0);
+      await page.waitForTimeout(500);
+      assert.ok((await reads()) > before, 'the rows were read again');
+      assert.equal(await oldest.count(), 1);
+      assert.equal(await column.getByText('This message could not be loaded.').count(), 0);
     }
+    await column.getByRole('switch').focus();
     await page.keyboard.press('Escape');
-    await page.getByRole('tablist').waitFor({ state: 'detached' });
+    await column.waitFor({ state: 'detached' });
     assert.deepEqual(await page.evaluate(() => window.mockBackend.unhandled()), []);
     assert.deepEqual(errors, []);
     console.log(JSON.stringify({ mobile, opening, passed: true }));

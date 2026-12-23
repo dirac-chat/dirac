@@ -21,7 +21,14 @@ import { ClientConfigProvider } from '../src/app/hooks/useClientConfig';
 import { ScreenSize, ScreenSizeProvider } from '../src/app/hooks/useScreenSize';
 import type { ClientConfig } from '../src/app/hooks/useClientConfig';
 import type { CommandName } from '../src/backend/client';
-import type { BackendError, JsonValue, RoomStateEvent } from '../src/backend/protocol.gen';
+import type {
+  BackendError,
+  JsonValue,
+  Member,
+  RoomStateEvent,
+  SuggestKind,
+  UserRef,
+} from '../src/backend/protocol.gen';
 import {
   MockBackend,
   MockBackendProvider,
@@ -169,13 +176,14 @@ const give = (answer: Answer): never => {
   return answer.result as never;
 };
 /** The commands whose answers wait until the suite lets them go. */
-const held = new Map<CommandName, Deferred<void>>();
+const heldCommands = new Map<CommandName, Deferred<void>>();
 const usually = (method: CommandName, result: unknown) =>
   backend.handle(method, async () => {
-    await held.get(method)?.promise;
+    await heldCommands.get(method)?.promise;
     return give(answers.get(method) ?? { result });
   });
 
+const STAMP = { revision: 1, session: 'harness' };
 let sent = 0;
 backend.handle('timeline.send', (params) => {
   sent += 1;
@@ -224,12 +232,30 @@ usually('notifications.local', []);
 usually('notifications.canDeliver', null);
 usually('account.listData', []);
 usually('devices.linkSupport', null);
-usually('search.suggest', { suggestions: [] });
+usually('search.emoji', { items: [], stamp: STAMP });
+/** Whom, or which sites, the search suggests; an answer waits while it is held. */
+const suggested = new Map<SuggestKind, UserRef[]>();
+let held: { over: Promise<void>; release: () => void } | undefined;
+backend.handle('search.suggest', async ({ kind, query }) => {
+  await held?.over;
+  const given = answers.get('search.suggest');
+  if (given) return give(given);
+  const words = query.toLowerCase();
+  const found = (suggested.get(kind) ?? []).filter((one) =>
+    `${one.userId} ${one.displayName ?? ''}`.toLowerCase().includes(words)
+  );
+  return {
+    items: found.map((one) => one.userId),
+    people: kind === 'domains' ? undefined : found,
+    stamp: STAMP,
+  };
+});
 usually('search.setIndexing', null);
 usually('call.transports', { transports: [] });
 (
   [
     'accounts.setActive',
+    'account.arrange',
     'account.setData',
     'crypto.recover',
     'notifications.inFront',
@@ -296,6 +322,31 @@ const api = {
   },
   /** What a member is called now. */
   rename: (userId: string, displayName?: string) => members.upsert(member({ userId, displayName })),
+  /** Someone in the room, or who was in it. */
+  member: (fields: Partial<Member> & Pick<Member, 'userId'>) => members.upsert(member(fields)),
+  /** Another room, joined just now. */
+  joined: (roomId: string, name: string) => rooms.upsert(roomSummary({ roomId, name })),
+  /** Whom the search suggests, the latest first; of sites, each as an ID. */
+  suggest(kind: SuggestKind, ...found: UserRef[]) {
+    suggested.set(kind, found);
+  },
+  /** Lets what the search suggests wait until it is released. */
+  holdSuggestions() {
+    let release = () => {};
+    const over = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    held = { over, release };
+  },
+  releaseSuggestions() {
+    held?.release();
+    held = undefined;
+  },
+  /** The emoji reacted with most, the most used first. */
+  reactedWith: (...keys: string[]) =>
+    backend
+      .fixture('recentEmoji', {})
+      ?.set({ reaction: keys.map((key) => ({ key })), message: [] }),
   /** The user's own power in the room, and other levels of the room. */
   power(level: number, more: Record<string, JsonValue> = {}) {
     details.set({
@@ -322,10 +373,10 @@ const api = {
     else answers.delete(method);
   },
   /** A command waits for its answer until `release`. */
-  hold: (method: CommandName) => void held.set(method, deferred<void>()),
+  hold: (method: CommandName) => void heldCommands.set(method, deferred<void>()),
   release(method: CommandName) {
-    held.get(method)?.resolve();
-    held.delete(method);
+    heldCommands.get(method)?.resolve();
+    heldCommands.delete(method);
   },
   /** The same for requests to the homeserver whose path has this part. */
   answerRequest: (part: string, answer: Answer) => requests.unshift({ part, answer }),

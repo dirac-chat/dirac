@@ -189,8 +189,18 @@ export const useCallEmbedPlacementSync = (
     const container = containerViewRef.current;
     if (!embedEl || !container) return;
 
-    embedEl.style.top = `${container.offsetTop}px`;
-    embedEl.style.left = `${container.offsetLeft}px`;
+    // Where the container is in what the frame is placed in, past what lies
+    // between them.
+    let top = 0;
+    let left = 0;
+    let at: Element | null = container;
+    while (at instanceof HTMLElement && at !== embedEl.offsetParent) {
+      top += at.offsetTop;
+      left += at.offsetLeft;
+      at = at.offsetParent;
+    }
+    embedEl.style.top = `${top}px`;
+    embedEl.style.left = `${left}px`;
     embedEl.style.width = `${container.clientWidth}px`;
     embedEl.style.height = `${container.clientHeight}px`;
   }, [callEmbedRef, containerViewRef]);

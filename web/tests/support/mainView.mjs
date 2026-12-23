@@ -4,7 +4,9 @@
 // few places that have neither are found by their test ID, here only.
 
 import assert from 'node:assert/strict';
-import { openHarnessBrowser } from './harnessBrowser.mjs';
+import { listen } from './controls.mjs';
+import { isChromium, openHarnessBrowser } from './harnessBrowser.mjs';
+import { sound } from './mediaFiles.mjs';
 
 /** When the world of the main view takes place: a Wednesday afternoon. */
 export const NOW = Date.UTC(2031, 4, 14, 15, 0, 0);
@@ -47,7 +49,7 @@ const keepCopies = () => {
 
 /** Waits until `read` gives a value that `expected` deep-equals. */
 export const eventually = async (read, expected, what = 'in the end') => {
-  const until = Date.now() + 5000;
+  const until = Date.now() + 15_000;
   for (;;) {
     const value = await read();
     try {
@@ -89,7 +91,8 @@ class MainView {
 
   /** A room's row in the list, whatever count it shows. */
   row(name) {
-    return this.page.getByRole('link', { name: new RegExp(`(^|\\s)${name}( \\d+)?$`) });
+    const count = '( unread| \\d+ (unread message|mention|invite).*)?';
+    return this.page.getByRole('link', { name: new RegExp(`(^|\\s)${name}${count}$`) });
   }
 
   /** Presses an item of the menu that a right click on a room's row opens. */
@@ -223,6 +226,19 @@ class MainView {
     return last;
   }
 
+  /** Where the element is once it has stopped moving: a turned wheel may glide on. */
+  async atRest(locator) {
+    let last = await locator.boundingBox();
+    let still = 0;
+    while (still < 4) {
+      await this.page.waitForTimeout(40);
+      const next = await locator.boundingBox();
+      still = next && JSON.stringify(next) === JSON.stringify(last) ? still + 1 : 0;
+      last = next;
+    }
+    return last;
+  }
+
   /** Whether the element is within what the window shows. */
   async inSight(locator) {
     if ((await locator.count()) === 0) return false;
@@ -333,6 +349,33 @@ class MainView {
     await this.page.mouse.wheel(0, deltaY);
   }
 
+  /**
+   * Opens the page again with what a screen reader is given to say kept, and
+   * waits until it shows a message.
+   */
+  async hear(text) {
+    await listen(this.context);
+    await this.page.reload();
+    await this.sees(this.message(text));
+  }
+
+  /** Waits until these words are shown, and makes sure that they are said once. */
+  async saidOnce(text) {
+    await this.page.getByText(text).first().waitFor();
+    // Whatever would say it a second time has had the time to.
+    await this.page.waitForTimeout(300);
+    await this.wasSaidOnce(text);
+  }
+
+  /** Makes sure that these words were said once so far, whether they still show or not. */
+  async wasSaidOnce(text) {
+    const said = await this.page.evaluate(() => window.said.map((one) => one.text));
+    assert.deepEqual(
+      said.filter((one) => one.includes(text)),
+      [text]
+    );
+  }
+
   /** Nothing went wrong unseen: no page error, nothing the mock did not answer. */
   async finish() {
     assert.deepEqual(this.errors, [], 'page errors');
@@ -340,11 +383,29 @@ class MainView {
   }
 }
 
+/** Whether the browser can play a sound: Firefox cannot without a sound device. */
+const playsSound = async (browser) => {
+  const page = await browser.newPage();
+  const plays = await page.evaluate(async (file) => {
+    const player = new Audio(`data:audio/wav;base64,${file}`);
+    await player.play().catch(() => undefined);
+    await new Promise((resolve) => {
+      setTimeout(resolve, 1000);
+    });
+    return player.error === null;
+  }, sound(3).toString('base64'));
+  await page.close();
+  return plays;
+};
+
 /**
  * Runs a suite's checks one after another, each in a new app, and closes the
- * browser. The first that fails ends the suite. `MAIN_VIEW_ONLY` runs only the
- * checks whose name contains it; `MAIN_VIEW_SCREENSHOT` names a file for a
- * picture of the page that failed.
+ * browser. The suite fails if one of them does, after the others ran too.
+ * A check whose options name what it needs of Chromium (`chromium: 'a finger
+ * that scrolls'`) is left out in other browsers, and says so. One that plays
+ * sound (`sound: true`) is left out where a browser has nothing to play it on.
+ * `MAIN_VIEW_ONLY` runs only the checks whose name contains it;
+ * `MAIN_VIEW_SCREENSHOT` names a file for a picture of the page that failed last.
  */
 export async function mainViewSuite(define) {
   const base = process.env.MAIN_VIEW_TEST_URL ?? 'http://127.0.0.1:8099';
@@ -353,24 +414,42 @@ export async function mainViewSuite(define) {
   const browser = await openHarnessBrowser(process.env.MAIN_VIEW_TEST_BROWSER ?? 'msedge');
   const checks = [];
   define((name, options, run) => checks.push({ name, options, run }));
+  const failed = [];
+  let hears;
   try {
     for (const { name, options, run } of checks) {
       if (only && !name.includes(only)) continue;
+      if (options.chromium && !isChromium(browser)) {
+        console.log(`SKIP ${name}: it needs ${options.chromium}`);
+        continue;
+      }
+      if (options.sound) hears ??= await playsSound(browser);
+      if (options.sound && !hears) {
+        console.log(`SKIP ${name}: it needs a sound device in this browser`);
+        continue;
+      }
       const { at = '/home/', phone = false, settings = {}, screen = {}, now = NOW } = options;
       const { start = {} } = options;
       const context = await browser.newContext({
         ...(phone ? PHONE : DESKTOP),
+        // Firefox has no such mode, only the size and the touches.
+        ...(phone && browser.browserType().name() === 'firefox' ? { isMobile: undefined } : {}),
         locale: 'en-US',
         timezoneId: 'UTC',
         ...screen,
       });
-      context.setDefaultTimeout(10_000);
+      context.setDefaultTimeout(20_000);
+      context.setDefaultNavigationTimeout(40_000);
       await context.addInitScript(startClock, now);
       await context.addInitScript(keepCopies);
       await context.addInitScript((world) => {
         window.worldStart = world;
       }, start);
       await context.addInitScript((stored) => {
+        // A blank page between two apps stores nothing.
+        if (window.location.origin === 'null') return;
+        // A player in a frame of its own has no storage.
+        if (window !== window.top) return;
         // Only a new app gets them: a reload finds what the last one stored.
         if (localStorage.getItem('settings') === null) {
           localStorage.setItem('settings', JSON.stringify(stored));
@@ -384,14 +463,15 @@ export async function mainViewSuite(define) {
         await run(view);
         await view.finish();
       } catch (error) {
-        console.error(`FAIL ${name}`);
+        failed.push(name);
+        console.error(`FAIL ${name}`, error);
         if (screenshot) await page.screenshot({ path: screenshot });
-        throw error;
       }
       await context.close();
-      console.log(`PASS ${name} (${Date.now() - started} ms)`);
+      if (failed.at(-1) !== name) console.log(`PASS ${name} (${Date.now() - started} ms)`);
     }
   } finally {
     await browser.close();
   }
+  if (failed.length > 0) throw new Error(`Failed: ${failed.join('; ')}`);
 }

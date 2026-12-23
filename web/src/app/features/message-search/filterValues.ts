@@ -31,12 +31,13 @@ export const FILTER_PARAMS = [
   'beforeTs',
 ] as const;
 
+/** What a message can have, by the words of the filter itself. */
 export const HAS_OPTIONS = [
-  { key: 'url', label: 'URL' },
-  { key: 'image', label: 'Image Attachment' },
-  { key: 'video', label: 'Video Attachment' },
-  { key: 'audio', label: 'Audio Attachment' },
-  { key: 'file', label: 'File Attachment' },
+  { key: 'image', label: 'Picture' },
+  { key: 'video', label: 'Video' },
+  { key: 'audio', label: 'Audio' },
+  { key: 'file', label: 'File' },
+  { key: 'url', label: 'Link' },
   { key: 'poll', label: 'Poll' },
   { key: 'sticker', label: 'Sticker' },
   { key: 'location', label: 'Location' },

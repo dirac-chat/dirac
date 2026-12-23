@@ -80,9 +80,10 @@ class Composer {
           .forEach((file) => data.items.add(file));
         if (plain !== undefined) data.setData('text/plain', plain);
         const all = { bubbles: true, cancelable: true };
-        const untouched = document.activeElement.dispatchEvent(
-          new ClipboardEvent('paste', { clipboardData: data, ...all })
-        );
+        const pasted = new ClipboardEvent('paste', { clipboardData: data, ...all });
+        // Firefox leaves out what a page gives it.
+        Object.defineProperty(pasted, 'clipboardData', { value: data });
+        const untouched = document.activeElement.dispatchEvent(pasted);
         // Then the browser says what it is about to put into the field.
         if (untouched && plain !== undefined) {
           document.activeElement.dispatchEvent(

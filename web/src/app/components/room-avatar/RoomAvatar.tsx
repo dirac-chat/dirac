@@ -20,6 +20,8 @@ export function RoomAvatar({ roomId, src, alt, renderFallback }: RoomAvatarProps
     return (
       <AvatarFallback
         ref={ref}
+        // An initial or an icon says nothing that the name does not.
+        aria-hidden
         style={{ backgroundColor: colorMXID(roomId ?? ''), color: color.Surface.Container }}
         className={css.RoomAvatar}
       >

@@ -259,3 +259,72 @@ test('independent tabs update byte accounting atomically', async () => {
   assert.equal(totals.bytes, totals.records);
   assert.ok(totals.bytes === 7920 || totals.bytes === 7930);
 });
+
+// A private window of WebKit keeps no files, and stops the whole database when
+// one is refused after another change of the same transaction.
+test('an image is written before anything else', async () => {
+  const mod = await loadFresh();
+  const original = IDBObjectStore.prototype.put;
+  const stores: string[] = [];
+  IDBObjectStore.prototype.put = function watched(this: IDBObjectStore, value, key) {
+    stores.push(this.name);
+    return original.call(this, value, key);
+  };
+  try {
+    assert.equal(await mod.putPackMedia('ordered', makeBlob(10)), true);
+  } finally {
+    IDBObjectStore.prototype.put = original;
+  }
+  assert.deepEqual(stores, ['media', 'metadata', 'accounting']);
+});
+
+test('a transaction that never says it ended is given up on', async () => {
+  const mod = await loadFresh();
+  const original = IDBDatabase.prototype.transaction;
+  IDBDatabase.prototype.transaction = function silent(this: IDBDatabase, ...args) {
+    const tx = original.apply(this, args);
+    ['oncomplete', 'onabort'].forEach((name) =>
+      Object.defineProperty(tx, name, { set: () => undefined })
+    );
+    return tx;
+  };
+  try {
+    assert.equal(await mod.putPackMedia('unanswered', makeBlob(10)), false);
+  } finally {
+    IDBDatabase.prototype.transaction = original;
+  }
+});
+
+// WebKit still answers what was asked in a transaction that was aborted.
+test('nothing more is asked in a transaction that was aborted', async () => {
+  const mod = await loadFresh();
+  assert.equal(await mod.putPackMedia('late', makeBlob(10)), true);
+  const { abort } = IDBTransaction.prototype;
+  const { get } = IDBObjectStore.prototype;
+  let aborts = 0;
+  const asked: string[] = [];
+  let first!: () => void;
+  const reading = new Promise<void>((resolve) => {
+    first = resolve;
+  });
+  IDBTransaction.prototype.abort = () => {
+    aborts += 1;
+  };
+  IDBObjectStore.prototype.get = function watched(this: IDBObjectStore, key) {
+    asked.push(this.name);
+    first();
+    return get.call(this, key);
+  };
+  try {
+    const read = mod.getPackMedia('late');
+    await reading;
+    const cleared = mod.clearPackMediaStore();
+    assert.equal(await read, undefined);
+    await cleared;
+  } finally {
+    IDBTransaction.prototype.abort = abort;
+    IDBObjectStore.prototype.get = get;
+  }
+  assert.equal(aborts, 1);
+  assert.deepEqual(asked, ['media']);
+});

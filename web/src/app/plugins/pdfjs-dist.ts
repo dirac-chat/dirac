@@ -68,6 +68,25 @@ export type PdfPageRender = {
   cancel: () => void;
 };
 
+/** What every browser still draws on: a larger canvas stays empty in some. */
+const MAX_CANVAS_PIXELS = 16_777_216;
+const MAX_CANVAS_SIDE = 16_384;
+
+/**
+ * The pixels drawn for each one of the page: as many as the screen has, and
+ * fewer for a page whose canvas would grow too large.
+ */
+export const canvasDensity = (
+  width: number,
+  height: number,
+  screen: number = window.devicePixelRatio
+): number =>
+  Math.min(
+    screen || 1,
+    Math.sqrt(MAX_CANVAS_PIXELS / (width * height)),
+    MAX_CANVAS_SIDE / Math.max(width, height)
+  );
+
 /**
  * Renders one PDF page onto a fresh canvas, cleaning up PDF.js page resources
  * once rendering finishes or is cancelled.
@@ -108,13 +127,17 @@ export const renderPdfPage = (
       throw new Error('failed to render page.');
     }
 
-    nextCanvas.width = pageViewport.width;
-    nextCanvas.height = pageViewport.height;
+    const density = canvasDensity(pageViewport.width, pageViewport.height);
+    nextCanvas.width = Math.max(1, Math.floor(pageViewport.width * density));
+    nextCanvas.height = Math.max(1, Math.floor(pageViewport.height * density));
+    nextCanvas.style.width = `${pageViewport.width}px`;
+    nextCanvas.style.height = `${pageViewport.height}px`;
 
     const task = loadedPage.render({
       canvas: nextCanvas,
       canvasContext: context,
       viewport: pageViewport,
+      transform: density === 1 ? undefined : [density, 0, 0, density, 0, 0],
     });
     renderTask = task;
 

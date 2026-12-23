@@ -1,104 +1,111 @@
+// Recent Mentions beside a room, as a column and as a phone's page, over the
+// harness page's mock backend: the switch for the user's names, a deleted
+// mention that leaves, the keys, closing it, and what it lists offline.
 import assert from 'node:assert/strict';
 import { openHarnessBrowser } from './support/harnessBrowser.mjs';
+import { eventually } from './support/mainView.mjs';
 
-const browserName = process.env.MENTIONS_TEST_BROWSER ?? 'msedge';
-const browser = await openHarnessBrowser(browserName);
-try {
-  for (const mobile of [false, true]) {
-    const context = await browser.newContext(
-      mobile ? { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true } : {}
-    );
-    const page = await context.newPage();
-    const errors = [];
-    page.on('pageerror', (error) => {
-      errors.push(error.message);
-      console.error(error.message);
-    });
-    await page.goto(
-      `${process.env.MENTIONS_TEST_URL ?? 'http://127.0.0.1:8083'}/tests/recent-mentions.html${
-        mobile ? '?mobile' : ''
-      }`
-    );
-    const activate = (locator) => (mobile ? locator.tap() : locator.click());
-    await activate(page.getByRole('button', { name: 'Open mentions', exact: true }));
-    const tabs = page.getByRole('tablist');
-    await tabs.waitFor();
-    // Mentions by ID only, newest first; with names, those by name as well.
-    const text = (n) => (n % 2 === 0 ? `@me:example.org mention ${n}` : `Me mention ${n}`);
-    const withNames = [9, 8, 7, 6, 5, 4, 3, 2, 1, 0].map(text);
-    const byId = withNames.filter((_, index) => index % 2 === 1);
-    const listed = async (expected) => {
-      await page.getByText(expected[0], { exact: true }).waitFor();
-      assert.deepEqual(
-        await page.getByText(/mention \d$/).allTextContents(),
-        expected,
-        `listed mentions, mobile=${mobile}`
-      );
-    };
-    await listed(byId);
-    for (let i = 0; i < 6; i += 1) {
-      const name = i % 2 === 0 ? '@mentions + names' : '@mentions';
-      await activate(page.getByRole('tab', { name, exact: true }));
-      assert.equal(
-        await tabs.isVisible(),
-        true,
-        `Panel remains open after switch ${i + 1}, mobile=${mobile}`
-      );
-      assert.equal(
-        await page.getByRole('tab', { name, exact: true }).getAttribute('aria-selected'),
-        'true'
-      );
-    }
-    await activate(page.getByRole('tab', { name: '@mentions + names', exact: true }));
-    await listed(withNames);
-    // A message deleted while the menu is open leaves it.
-    await page.evaluate(() => /** @type {any} */ (window).deleteMention(9));
-    await page.getByText(text(9), { exact: true }).waitFor({ state: 'detached' });
-    await listed(withNames.slice(1));
-    // Reselecting a tab, arrow keys and normal dismissal must still work.
-    await activate(page.getByRole('tab', { name: '@mentions', exact: true }));
-    await page.getByRole('tab', { name: '@mentions', exact: true }).focus();
-    await page.keyboard.press('ArrowRight');
-    assert.equal(
-      await page
-        .getByRole('tab', { name: '@mentions + names', exact: true })
-        .getAttribute('aria-selected'),
-      'true'
-    );
-    await page.keyboard.press('ArrowLeft');
-    assert.equal(
-      await page.getByRole('tab', { name: '@mentions', exact: true }).getAttribute('aria-selected'),
-      'true'
-    );
-    await page.keyboard.press('Escape');
-    await tabs.waitFor({ state: 'detached' });
-    await activate(page.getByRole('button', { name: 'Open mentions', exact: true }));
-    await tabs.waitFor();
-    if (mobile) await page.locator('[data-vaul-overlay]').tap({ position: { x: 10, y: 10 } });
-    else await page.mouse.click(1200, 700); // Desktop popout backdrop, outside the menu.
-    await tabs.waitFor({ state: 'detached' });
+const browser = await openHarnessBrowser(process.env.MENTIONS_TEST_BROWSER ?? 'msedge');
+const base = `${
+  process.env.MENTIONS_TEST_URL ?? 'http://127.0.0.1:8083'
+}/tests/recent-mentions.html`;
+const PHONE = { viewport: { width: 390, height: 844 }, hasTouch: true };
+const NAMES = 'Also messages with my name';
+
+// Mentions by ID only, newest first; with names, those by name as well.
+const text = (n) => (n % 2 === 0 ? `@me:example.org mention ${n}` : `Me mention ${n}`);
+const withNames = [9, 8, 7, 6, 5, 4, 3, 2, 1, 0].map(text);
+const byId = withNames.filter((_, index) => index % 2 === 1);
+
+const open = async (query, options = {}) => {
+  const context = await browser.newContext(options);
+  const page = await context.newPage();
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+  await page.goto(`${base}${query}`);
+  await page.getByRole('button', { name: 'Open mentions', exact: true }).click();
+  const column = page.getByRole('complementary', { name: 'Recent Mentions' });
+  await column.waitFor();
+  const listed = (expected, what) =>
+    eventually(() => column.getByText(/mention \d$/).allTextContents(), expected, what);
+  const finish = async () => {
     assert.deepEqual(errors, []);
     assert.deepEqual(await page.evaluate(() => window.mockBackend.unhandled()), []);
-    console.log(JSON.stringify({ mobile, repeatedSwitches: 6, keyboard: true, dismissal: true }));
     await context.close();
+  };
+  return { page, column, listed, finish };
+};
+
+try {
+  for (const mobile of [false, true]) {
+    const { page, column, listed, finish } = await open(
+      mobile ? '?mobile' : '',
+      mobile ? PHONE : {}
+    );
+    const names = column.getByRole('switch', { name: NAMES });
+    const press = (locator) => (mobile ? locator.tap() : locator.click());
+    await listed(byId, `by ID, mobile=${mobile}`);
+    for (let i = 0; i < 6; i += 1) {
+      await press(names);
+      assert.equal(await names.getAttribute('aria-checked'), String(i % 2 === 0));
+    }
+    // Its words switch it too.
+    await press(column.getByText(NAMES));
+    await listed(withNames, `with names, mobile=${mobile}`);
+    // The list before stays until the other one is there, frame by frame.
+    await page.evaluate(() => {
+      window.fewestShown = Infinity;
+      const look = () => {
+        const rows = document.querySelectorAll('[data-beside-row]');
+        const said = Array.from(rows).filter((row) => /mention \d/.test(row.textContent));
+        window.fewestShown = Math.min(window.fewestShown, said.length);
+        requestAnimationFrame(look);
+      };
+      look();
+    });
+    await press(names);
+    await listed(byId, 'names off again');
+    assert.ok((await page.evaluate(() => window.fewestShown)) >= 5, 'the list never went');
+    await press(names);
+    await listed(withNames, 'names on again');
+
+    // A message deleted while the list is open leaves it.
+    await page.evaluate(() => window.deleteMention(9));
+    await listed(withNames.slice(1), 'the deleted one left');
+
+    // The arrows go from message to message.
+    const focused = () =>
+      page.evaluate(() =>
+        document.activeElement.closest('[data-beside-row]')?.getAttribute('data-beside-row')
+      );
+    await names.focus();
+    await page.keyboard.press('ArrowDown');
+    assert.equal(await focused(), '$mention8');
+    await page.keyboard.press('ArrowDown');
+    await page.keyboard.press('ArrowDown');
+    await page.keyboard.press('ArrowUp');
+    assert.equal(await focused(), '$mention7');
+
+    await page.keyboard.press('Escape');
+    await column.waitFor({ state: 'detached' });
+    await page.getByRole('button', { name: 'Open mentions', exact: true }).click();
+    await listed(withNames.slice(1), 'opened again');
+    await press(column.getByRole('button', { name: mobile ? 'Back' : 'Close', exact: true }));
+    await column.waitFor({ state: 'detached' });
+    await finish();
+    console.log(JSON.stringify({ mobile, names: true, deleted: true, keys: true, closed: true }));
   }
-  // Offline, the menu lists at once what this device holds.
-  const context = await browser.newContext();
-  const page = await context.newPage();
-  await page.goto(
-    `${process.env.MENTIONS_TEST_URL ?? 'http://127.0.0.1:8083'}/tests/recent-mentions.html?offline`
-  );
-  await page.getByRole('button', { name: 'Open mentions', exact: true }).click();
-  await page.getByText('@me:example.org mention 8', { exact: true }).waitFor();
-  assert.deepEqual(await page.getByText(/mention \d$/).allTextContents(), [
-    '@me:example.org mention 8',
-    '@me:example.org mention 6',
-    '@me:example.org mention 4',
-    '@me:example.org mention 2',
-    '@me:example.org mention 0',
-  ]);
-  console.log(JSON.stringify({ offline: true, listed: 5 }));
-  await context.close();
+
+  // Offline, the list has at once what this device holds, and says below it
+  // that there may be more.
+  const { column, listed, finish } = await open('?offline');
+  await listed(byId, 'offline');
+  await column.getByText('Older mentions could not be loaded.').waitFor();
+  await column.getByRole('button', { name: 'Retry' }).click();
+  await column.getByRole('button', { name: 'Retry' }).waitFor();
+  await listed(byId, 'offline, tried again');
+  await finish();
+  console.log(JSON.stringify({ offline: true, listed: byId.length }));
 } finally {
   await browser.close();
 }

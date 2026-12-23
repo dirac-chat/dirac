@@ -9,6 +9,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { openHarnessBrowser } from './support/harnessBrowser.mjs';
+import { fingerOn } from './support/touch.mjs';
 
 const browser = await openHarnessBrowser(process.env.CLIENT_PAGES_TEST_BROWSER ?? 'msedge');
 const base = process.env.CLIENT_PAGES_TEST_URL ?? 'http://127.0.0.1:8099';
@@ -223,6 +224,65 @@ const checkChat = async (page, { name, tap, beside }) => {
   await callSeen(page, { why: `${name}, after the chat`, tap });
 };
 
+/**
+ * The pinned messages of the call's room: beside the call on a desktop, over
+ * it elsewhere, and in the place of the chat where that is open. The call
+ * goes on all along.
+ */
+const checkPins = async (page, { name, tap, beside }) => {
+  const why = (what) => `${name}, ${what}`;
+  const started = await loadedAt(page);
+  const list = page.getByRole('complementary', { name: 'Pinned Messages' });
+  const pinned = list.getByText('Welcome to Voice Deck', { exact: true });
+  const message = page.getByTestId('timeline').getByText('Welcome to Voice Deck', { exact: true });
+  const openList = async () => {
+    if (beside) await page.getByRole('button', { name: 'Pinned messages, 1', exact: true }).click();
+    else {
+      await page.getByRole('button', { name: 'More options', exact: true }).first().click();
+      await page.getByTestId('room-menu-pinned').click();
+    }
+    await pressable(page, pinned, why('a pinned message'));
+  };
+  const closeList = async () => {
+    await list.getByRole('button', { name: beside ? 'Close' : 'Back', exact: true }).click();
+    await list.waitFor({ state: 'detached' });
+  };
+  const callBeside = (what) =>
+    beside ? callSeen(page, { why: why(what), tap }) : callHidden(page, why(what));
+
+  // Without the chat.
+  await openList();
+  await callBeside('with the pinned messages open');
+  await closeList();
+  await callSeen(page, { why: why('after the pinned messages'), tap });
+  assert.equal(await message.count(), 0, why('the chat stays closed'));
+
+  // One opened shows in the chat, and Back leads to the list.
+  await openList();
+  await pinned.click();
+  await pressable(page, message, why('the message in the chat'));
+  await callBeside('with the message open');
+  assert.equal(await list.isVisible(), false, why('the list made room'));
+  await page.goBack();
+  await pressable(page, pinned, why('the list after Back'));
+  await callBeside('with the list there again');
+
+  // With the chat: it is there again when the list closes. Elsewhere than on
+  // a desktop the chat has no way to the list.
+  await closeList();
+  await pressable(page, message, why('the chat after the list'));
+  if (beside) {
+    await openList();
+    await callBeside('with the list in the place of the chat');
+    assert.equal(await message.isVisible(), false, why('the list has its place'));
+    await closeList();
+  }
+  await pressable(page, page.locator('[data-slate-editor]'), why('the message box again'));
+  await page.getByRole('button', { name: 'Close chat', exact: true }).click();
+  await callSeen(page, { why: why('without the chat again'), tap });
+  assert.equal(await loadedAt(page), started, why('it is the same call all along'));
+};
+
 /** Another room during the call, and the ways back to the call. */
 const checkAway = async (page, { name, tap, phone, android }) => {
   const why = (what) => `${name}, ${what}`;
@@ -281,13 +341,9 @@ const checkPhoneLayers = async (page, { name }) => {
 
   // A swipe that starts on the header: the call follows the finger, and the
   // list it uncovers is on top.
-  const cdp = await page.context().newCDPSession(page);
   const title = await page.getByTestId('room-title').boundingBox();
-  const touch = (type, x) =>
-    cdp.send('Input.dispatchTouchEvent', {
-      type,
-      touchPoints: type === 'touchEnd' ? [] : [{ x, y: title.y + title.height / 2 }],
-    });
+  const finger = await fingerOn(page);
+  const touch = (type, x) => finger(type, ...(x ? [[x, title.y + title.height / 2]] : []));
   // The panel takes no swipe while it still slides.
   await page.waitForTimeout(350);
   await touch('touchStart', 90);
@@ -336,6 +392,7 @@ const checkView = async (view) => {
   await callSeen(page, { why: `${view.name}, joined from the room`, tap: view.tap });
   await checkOver(page, view);
   await checkChat(page, view);
+  await checkPins(page, view);
   await checkAway(page, { ...view, phone: view.width < 750 });
   if (view.phone) await checkPhoneLayers(page, view);
   // Ended, the way in to the call is there again.

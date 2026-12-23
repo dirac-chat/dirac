@@ -750,6 +750,8 @@ fn suggestions_and_custom_emoji() {
     let mut index = Index::in_memory().unwrap();
     let mut link = message("$1", ROOM, ALICE, 1, "x");
     link.body.domains = vec!["matrix.org".to_owned()];
+    let mut elsewhere = message("$3", OTHER, ALICE, 9, "z");
+    elsewhere.body.mentioned = vec![BOB.to_owned()];
     let mut custom = reaction("$r1", "$1", BOB, 5, "mxc://example.org/party");
     custom.shortcode = Some("PartyParrot".to_owned());
     let mut again = reaction("$r2", "$1", ALICE, 6, "mxc://example.org/party");
@@ -759,31 +761,47 @@ fn suggestions_and_custom_emoji() {
         vec![
             Change::Message(link),
             Change::Message(message("$2", ROOM, BOB, 2, "y")),
+            Change::Message(elsewhere),
             Change::Reaction(custom),
             Change::Reaction(again),
         ],
     );
-    let suggest = |kind, query: &str| {
-        index
-            .suggest(&SuggestParams {
-                kind,
-                rooms: vec![ROOM.to_owned()],
-                query: query.to_owned(),
-                limit: 10,
-            })
-            .unwrap()
+    let people = |kind, rooms: &[&str], limit| {
+        let rooms: Vec<String> = rooms.iter().map(|room| (*room).to_owned()).collect();
+        let found = index.people(kind, &rooms, limit).unwrap();
+        found
+            .into_iter()
+            .map(|one| (one.user_id, one.room_id, one.ts))
+            .collect::<Vec<_>>()
     };
-    assert_eq!(suggest(SuggestKind::Senders, ""), ids(&[BOB, ALICE]));
-    assert_eq!(suggest(SuggestKind::Senders, "ALI"), ids(&[ALICE]));
+    let seen = |user: &str, room: &str, ts| (user.to_owned(), room.to_owned(), ts);
+    let both = [ROOM, OTHER];
     assert_eq!(
-        suggest(SuggestKind::Domains, "MATRIX"),
-        ids(&["matrix.org"])
+        people(SuggestKind::Senders, &[ROOM], None),
+        [seen(BOB, ROOM, 2), seen(ALICE, ROOM, 1)]
+    );
+    // Each once, where they were last.
+    assert_eq!(
+        people(SuggestKind::Senders, &both, None),
+        [seen(ALICE, OTHER, 9), seen(BOB, ROOM, 2)]
     );
     assert_eq!(
-        suggest(SuggestKind::ReactionSenders, ""),
-        ids(&[ALICE, BOB])
+        people(SuggestKind::Senders, &both, Some(1)),
+        [seen(ALICE, OTHER, 9)]
     );
-    assert_eq!(suggest(SuggestKind::Senders, "%"), Vec::<String>::new());
+    assert_eq!(
+        people(SuggestKind::Mentioned, &both, None),
+        [seen(BOB, OTHER, 9)]
+    );
+    assert_eq!(
+        people(SuggestKind::ReactionSenders, &both, None),
+        [seen(ALICE, ROOM, 6), seen(BOB, ROOM, 5)]
+    );
+    assert!(people(SuggestKind::Senders, &[], None).is_empty());
+    let domains = |query: &str| index.domains(&[ROOM.to_owned()], query, 10).unwrap();
+    assert_eq!(domains("MATRIX"), ids(&["matrix.org"]));
+    assert_eq!(domains(""), ids(&["matrix.org"]));
+    assert_eq!(domains("%"), Vec::<String>::new());
     let emoji_in = |index: &Index, rooms: &[&str]| {
         let rooms: Vec<String> = rooms.iter().map(|room| (*room).to_owned()).collect();
         index

@@ -12,6 +12,7 @@ import {
   randomStr,
   replaceSpaceWithDash,
   scaleYDimension,
+  shownHeight,
   secondsToMinutesAndSeconds,
   splitWithSpace,
   suffixRename,
@@ -87,6 +88,20 @@ test('a height is scaled as the width beside it was', () => {
   assert.equal(scaleYDimension(100, 300, 50), 150);
   // It is not rounded.
   assert.equal(scaleYDimension(1920, 300, 1080), 168.75);
+});
+
+test('a picture has a height whatever its message says of its size', () => {
+  assert.equal(shownHeight({ w: 800, h: 600 }, 300), 225);
+  assert.equal(shownHeight({ w: '800', h: '600' }, 300), 225);
+  assert.equal(shownHeight({ w: 3000, h: 100 }, 300), 48);
+  const senseless = [undefined, null, 0, -5, NaN, Infinity, 'wide', {}, [], true];
+  senseless.forEach((side) => {
+    assert.equal(shownHeight({ w: side, h: side }, 300), 300, String(side));
+  });
+  assert.equal(shownHeight(undefined, 152), 152);
+  assert.equal(shownHeight({ w: 1, h: 1e300 }, 300), 10_000);
+  assert.equal(shownHeight({ w: 1e-300, h: 1e300 }, 300), 10_000);
+  assert.equal(shownHeight({ w: 600, h: 'high' }, 300), 150);
 });
 
 test('the place in a geo address is read as it is written', () => {

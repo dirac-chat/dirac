@@ -33,6 +33,7 @@ use tokio::sync::broadcast::error::RecvError;
 
 use super::{
     Active,
+    auth::shut_down,
     kept::Kept,
     ledger::{self, MarkHere, MarkToClear, ReadHere, Scope},
     unread,
@@ -756,8 +757,32 @@ impl ReadWrites {
         self.write_while(|| true, what, send).await
     }
 
-    /// `write`, given up once it is no longer `wanted`.
+    /// `write`, given up once it is no longer `wanted`. It ends with the
+    /// account: what is kept is written by the next start, and not by both.
     pub(super) async fn write_while<T, E, F>(
+        &self,
+        wanted: impl Fn() -> bool + SendOutsideWasm,
+        what: &str,
+        send: impl FnMut() -> F + SendOutsideWasm,
+    ) -> Result<()>
+    where
+        E: ReadError,
+        F: std::future::Future<Output = std::result::Result<T, E>> + SendOutsideWasm,
+    {
+        let stopped = async {
+            match &self.kept {
+                Some(kept) => kept.stopped().await,
+                None => std::future::pending().await,
+            }
+        };
+        tokio::select! {
+            biased;
+            () = stopped => Err(shut_down()),
+            written = self.try_while(wanted, what, send) => written,
+        }
+    }
+
+    async fn try_while<T, E, F>(
         &self,
         wanted: impl Fn() -> bool + SendOutsideWasm,
         what: &str,

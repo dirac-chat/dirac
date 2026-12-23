@@ -23,7 +23,11 @@ import { isAppMediaUrl, receivedImage } from '../../utils/media/receivedMedia';
 import { mediaStableId } from '../../utils/downloadName';
 import { StartDownloadParams } from '../../hooks/useMediaDownload';
 import { hiddenMediaKey, hiddenUserMediaKey, revealedMediaKey } from '../../state/hiddenMedia';
-import { useHiddenMediaAtom, useSetMediaHidden } from '../../state/hooks/hiddenMedia';
+import {
+  useHiddenMediaAtom,
+  useRoomMediaAutoLoad,
+  useSetMediaHidden,
+} from '../../state/hooks/hiddenMedia';
 import { resolveMediaVisibility } from '../../state/mediaVisibility';
 import {
   TimelineImage,
@@ -85,6 +89,7 @@ const visibilityOf = (image: TimelineImage, hidden: Set<string>) =>
   });
 
 type OverlayProps = {
+  roomId: string;
   state: ViewerState;
   images: TimelineImage[];
   canNavigatePrev: boolean;
@@ -108,6 +113,7 @@ type OverlayProps = {
  * to it shows at once in the viewer without the timeline drawing again.
  */
 function TimelineImageViewerOverlay({
+  roomId,
   state,
   images,
   canNavigatePrev,
@@ -122,6 +128,14 @@ function TimelineImageViewerOverlay({
 }: OverlayProps) {
   const hidden = useAtomValue(useHiddenMediaAtom());
   const setMediaHidden = useSetMediaHidden();
+  const autoLoad = useRoomMediaAutoLoad(roomId);
+  // Where pictures wait to be asked for, the strip has those that were looked
+  // at here, and the names of the others.
+  const [seen, setSeen] = useState<ReadonlySet<string>>(() => new Set());
+  const shownId = state.src ? state.eventId : undefined;
+  useEffect(() => {
+    if (shownId) setSeen((ids) => (ids.has(shownId) ? ids : new Set(ids).add(shownId)));
+  }, [shownId]);
 
   const galleryItems = useMemo<ImageViewerGalleryItem[]>(
     () =>
@@ -129,9 +143,12 @@ function TimelineImageViewerOverlay({
         id: image.eventId,
         alt: image.alt,
         spoiler: visibilityOf(image, hidden).blurred,
-        resolveThumbnail: (signal) => resolveThumbnail(image, signal),
+        resolveThumbnail:
+          autoLoad || seen.has(image.eventId)
+            ? (signal) => resolveThumbnail(image, signal)
+            : undefined,
       })),
-    [images, hidden, resolveThumbnail]
+    [images, hidden, resolveThumbnail, autoLoad, seen]
   );
 
   // A reveal in the viewer is recorded as a click on the blurred picture
@@ -494,6 +511,7 @@ export const useTimelineImageViewer = (
   const viewer =
     state && !gone ? (
       <TimelineImageViewerOverlay
+        roomId={roomId}
         state={state}
         images={images}
         canNavigatePrev={!!previous}

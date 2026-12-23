@@ -50,6 +50,7 @@ use tokio::sync::{broadcast::error::RecvError, mpsc};
 
 use super::{
     Active,
+    arranged::list_of,
     kept::Kept,
     ledger::Book,
     members_told::MembersTold,
@@ -781,9 +782,7 @@ impl Active {
         // A homeserver may not give the event whole, or not on its own.
         let withheld = match &loaded {
             Ok(read) => !read,
-            Err(error) => error
-                .as_client_api_error()
-                .is_some_and(|error| matches!(error.status_code.as_u16(), 403 | 404)),
+            Err(error) => crate::error::refused_with(error.as_client_api_error(), &[403, 404]),
         };
         *last = Some(MembersFetched::since(started, loaded.is_err() && !withheld));
         if withheld {
@@ -1319,7 +1318,7 @@ impl Active {
         Ok(())
     }
 
-    async fn account_data(&self, params: &AccountDataParams) -> Result<Option<Json>> {
+    pub(super) async fn account_data(&self, params: &AccountDataParams) -> Result<Option<Json>> {
         match &params.room_id {
             None => {
                 let event_type = GlobalAccountDataEventType::from(params.event_type.as_str());
@@ -1351,6 +1350,12 @@ impl Active {
         params: AccountDataParams,
         emitter: &Emitter,
     ) -> Result<()> {
+        if params.room_id.is_none()
+            && let Some(list) = list_of(&params.event_type)
+        {
+            let after_sync = params.after_sync == Some(true);
+            return self.arranged_stream(list, after_sync, emitter).await;
+        }
         // The handlers pass on the content of each event of this type the
         // sync brings: the handler may run before the store has it, so the
         // store is read for the first answer only.
@@ -1591,6 +1596,11 @@ impl Active {
             && params.content["enabled"] == false
         {
             self.restoring.clear_recovery_error();
+        }
+        if room_id.is_none()
+            && let Some(list) = list_of(&params.event_type)
+        {
+            self.arranged.written(list, params.content.clone());
         }
         let _ = self
             .account_data_written
@@ -3137,9 +3147,10 @@ mod tests {
 
         let mut receivers = vec![first.subscribe(), second.subscribe()];
         second
-            .send(RoomMembersUpdate::Partial(BTreeSet::from([
-                owned_user_id!("@other:x.y"),
-            ])))
+            .send(RoomMembersUpdate::Partial {
+                user_ids: BTreeSet::from([owned_user_id!("@other:x.y")]),
+                power_levels_changed: false,
+            })
             .unwrap();
         assert!(
             tokio::time::timeout(soon, members_touched(&mut receivers, user, Some(own)))
@@ -3148,15 +3159,19 @@ mod tests {
             "someone else's member woke it"
         );
         second
-            .send(RoomMembersUpdate::Partial(BTreeSet::from(
-                [user.to_owned()],
-            )))
+            .send(RoomMembersUpdate::Partial {
+                user_ids: BTreeSet::from([user.to_owned()]),
+                power_levels_changed: false,
+            })
             .unwrap();
         assert!(members_touched(&mut receivers, user, Some(own)).await);
         first.send(RoomMembersUpdate::FullReload).unwrap();
         assert!(members_touched(&mut receivers, user, Some(own)).await);
         second
-            .send(RoomMembersUpdate::Partial(BTreeSet::from([own.to_owned()])))
+            .send(RoomMembersUpdate::Partial {
+                user_ids: BTreeSet::from([own.to_owned()]),
+                power_levels_changed: false,
+            })
             .unwrap();
         assert!(members_touched(&mut receivers, user, Some(own)).await);
 
@@ -3501,8 +3516,8 @@ async fn members_touched(
             Ok(matrix_sdk_base::RoomMembersUpdate::FullReload) | Err(RecvError::Lagged(_)) => {
                 return true;
             }
-            Ok(matrix_sdk_base::RoomMembersUpdate::Partial(users)) => {
-                if users.contains(user) || own.is_some_and(|own| users.contains(own)) {
+            Ok(matrix_sdk_base::RoomMembersUpdate::Partial { user_ids, .. }) => {
+                if user_ids.contains(user) || own.is_some_and(|own| user_ids.contains(own)) {
                     return true;
                 }
             }

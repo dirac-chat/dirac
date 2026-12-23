@@ -1,7 +1,14 @@
-import React, { useContext, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import React, {
+  ReactElement,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react';
 import { useSetAtom } from 'jotai';
 import { sessionsKeptBy } from '../../host/ways';
-import { TopBanner } from '../../components/TopBanner';
+import { TopBanner, TopBannerPlace } from '../../components/TopBanner';
 import { ReadFailuresContext } from '../../features/room/NoticeToasts';
 import { useAccount, useReplica, useSignIn, useStreamValue } from '../../../backend/hooks';
 import { unreachableText } from './unreachable';
@@ -68,28 +75,27 @@ export function useDownForAWhile(down: boolean, waited = false, hideAfter = 0): 
 /** Also available while startup is waiting for the first accounts snapshot. */
 export function BridgeStatus() {
   const fault = useSyncExternalStore(onBridgeFault, bridgeFault, () => undefined);
-  if (!fault) return null;
   return (
-    <TopBanner
-      variant="Critical"
-      data-testid="bridge-stopped"
-      action={{
-        label: 'Restart',
-        onClick: () => {
-          carryOverAndRestart(isAndroid() || fault === 'nothing');
-        },
-      }}
-    >
-      Dirac is waiting for a reply. Retrying automatically…
-    </TopBanner>
+    <TopBannerPlace>
+      {fault ? (
+        <TopBanner
+          variant="Critical"
+          data-testid="bridge-stopped"
+          action={{
+            label: 'Restart',
+            onClick: () => {
+              carryOverAndRestart(isAndroid() || fault === 'nothing');
+            },
+          }}
+        >
+          Dirac is waiting for a reply. Retrying automatically…
+        </TopBanner>
+      ) : null}
+    </TopBannerPlace>
   );
 }
 
-/**
- * A banner while the homeserver cannot be reached, or has not answered
- * normally for a minute.
- */
-export function SyncStatus() {
+function useSyncBanner(): ReactElement | null {
   const account = useAccount();
   const session = useStreamValue('session', {}, account);
   const lost = session?.sync === 'offline';
@@ -154,12 +160,20 @@ export function SyncStatus() {
   }
   if (shown && lost) {
     return session.unreachable ? (
-      <TopBanner variant="Critical">{unreachableText(session.unreachable.message)}</TopBanner>
+      <TopBanner variant="Critical">{unreachableText(session.unreachable)}</TopBanner>
     ) : (
       <TopBanner variant="Warning">Connection Lost! Reconnecting...</TopBanner>
     );
   }
   return silent.length > 0 ? notLoaded : null;
+}
+
+/**
+ * A banner while the homeserver cannot be reached, or has not answered
+ * normally for a minute.
+ */
+export function SyncStatus() {
+  return <TopBannerPlace>{useSyncBanner()}</TopBannerPlace>;
 }
 
 /**

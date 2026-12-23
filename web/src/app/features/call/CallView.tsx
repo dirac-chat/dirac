@@ -11,6 +11,8 @@ import {
   reconnectParams,
 } from '../../hooks/useCallEmbed';
 import { callEmbedAtom, callRefusedAtom } from '../../state/callEmbed';
+import { Announced } from '../../components/Announced';
+import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
 import { ContainerColor } from '../../styles/ContainerColor.css';
 import { PrescreenControls } from './PrescreenControls';
 import { useOwnPermissions } from '../../hooks/useRoomDetails';
@@ -297,6 +299,13 @@ function CallRetrying({ message }: { message: string }) {
   );
 }
 
+/**
+ * Whether the call's own screen announces what goes wrong: only on a phone.
+ * Elsewhere the call bar below the page does (`CallStatusRenderer`).
+ */
+const useCallAnnouncements = () =>
+  useScreenSizeContext() === ScreenSize.Mobile ? 'polite' : 'off';
+
 type CallJoinedProps = {
   containerRef: RefObject<HTMLDivElement | null>;
   joined: boolean;
@@ -305,11 +314,14 @@ type CallJoinedProps = {
 };
 function CallJoined({ joined, containerRef, errorMessage, canRetry }: CallJoinedProps) {
   const callEmbed = useCallEmbed();
+  const live = useCallAnnouncements();
 
   return (
     <Box grow="Yes" direction="Column">
       <Box grow="Yes" ref={containerRef} />
-      {errorMessage && <CallErrorBar message={errorMessage} canRetry={canRetry} />}
+      <Announced aria-live={live}>
+        {errorMessage && <CallErrorBar message={errorMessage} canRetry={canRetry} />}
+      </Announced>
       {callEmbed && joined && !errorMessage && <CallControls callEmbed={callEmbed} />}
     </Box>
   );
@@ -324,6 +336,7 @@ export function CallView({ details, direct }: CallViewProps) {
   const callEmbed = useCallEmbed();
   const callJoined = useCallJoined(callEmbed);
   const callErrorMessage = useCallErrorMessage(callEmbed);
+  const live = useCallAnnouncements();
 
   const callAttempt = useCallAttempt(roomId);
 
@@ -340,7 +353,9 @@ export function CallView({ details, direct }: CallViewProps) {
       style={{ minWidth: toRem(280) }}
       grow="Yes"
     >
-      {retrying && callErrorMessage && <CallRetrying message={callErrorMessage} />}
+      <Announced aria-live={live}>
+        {retrying && callErrorMessage && <CallRetrying message={callErrorMessage} />}
+      </Announced>
       {!retrying && !currentJoined && !currentError && (
         <CallPrescreen details={details} direct={direct} />
       )}

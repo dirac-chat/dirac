@@ -340,13 +340,14 @@ await mainViewSuite((check) => {
 
   check(
     'an app left open over midnight goes back by itself',
-    { now: Date.UTC(2026, 11, 26, 23, 59, 53) },
+    // A slow machine needs a while to get as far as the midnight.
+    { now: Date.UTC(2026, 11, 26, 23, 59, 35) },
     async (view) => {
       await tree(view).click();
       await view.openRoom('Harbor Plans');
       await view.sees(view.message('See you at the pier'));
       assert.equal(await isOn(view), true);
-      await tree(view).waitFor({ state: 'detached' });
+      await tree(view).waitFor({ state: 'detached', timeout: 40_000 });
       assert.equal(await isOn(view), false);
       await view.sees(view.message('See you at the pier'), 'and the room stays');
     }

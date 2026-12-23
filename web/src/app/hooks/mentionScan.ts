@@ -33,7 +33,7 @@ export type MentionScan = {
   changes: number;
   /**
    * What those pages named (deleted or edited) and the list has not read
-   * again yet: read again, those cards alone, then cleared.
+   * again yet: read again, those rows alone, then cleared.
    */
   changedIds?: string[];
   /**
@@ -189,6 +189,8 @@ export type ScanOptions = {
   budget: number;
   /** Whether to go deeper than the range once it is continuous. */
   extend: boolean;
+  /** Whether to look first for what arrived since the last scan (it does, unless told not to). */
+  newest?: boolean;
   /** False once the scan should stop between pages. */
   active: () => boolean;
   /** Called after every page, with the scan as it stands. */
@@ -211,7 +213,7 @@ export type ScanResult = {
 export const runScan = async (
   scan: MentionScan,
   fetchPage: FetchMentions,
-  { budget: total, extend, active, progress }: ScanOptions
+  { budget: total, extend, newest = true, active, progress }: ScanOptions
 ): Promise<ScanResult> => {
   let budget = total;
   let pages = 0;
@@ -249,7 +251,7 @@ export const runScan = async (
   // gives the range its top.
   if (scan.names === undefined || (scan.topEventId === undefined && !scan.tailToken)) {
     await first();
-  } else if (scan.topEventId !== undefined && scan.healToken === undefined) {
+  } else if (newest && scan.topEventId !== undefined && scan.healToken === undefined) {
     // What arrived since the last scan, down to its top: when it is all in
     // one page the range just moves its top up; otherwise a gap is bridged
     // below.
@@ -400,6 +402,8 @@ export type AutoScanOptions = {
   largest: number;
   /** A batch slower than this halves the next. */
   slowMs: number;
+  /** How many messages to look at in all; without end when left out. */
+  most?: number;
   now?: () => number;
 };
 
@@ -409,15 +413,18 @@ export type AutoScanOptions = {
  * so the batch grows through empty stretches, and halves after a slow one.
  */
 export const scanUntilFound = async (
-  step: (batch: number) => Promise<ScanStep>,
+  step: (batch: number, first: boolean) => Promise<ScanStep>,
   active: () => boolean,
-  { smallest, largest, slowMs, now = Date.now }: AutoScanOptions
+  { smallest, largest, slowMs, most = Infinity, now = Date.now }: AutoScanOptions
 ): Promise<void> => {
   let batch = smallest;
-  while (active()) {
+  let asked = 0;
+  while (active() && asked < most) {
+    batch = Math.min(batch, most - asked);
+    asked += batch;
     const startedAt = now();
     // eslint-disable-next-line no-await-in-loop
-    const result = await step(batch);
+    const result = await step(batch, asked === batch);
     if (result.found || !result.hasMore || !result.moved) return;
     batch =
       now() - startedAt > slowMs
@@ -429,7 +436,7 @@ export const scanUntilFound = async (
 /**
  * The mentions found by the scan and those found among the events this
  * device holds, each once, newest first. Both are where messages that
- * mentioned the user were; each card reads its message anew.
+ * mentioned the user were; each row reads its message anew.
  */
 export const withLoaded = (found: FoundMention[], loaded: FoundMention[]): FoundMention[] => {
   if (loaded.length === 0) return found;

@@ -112,6 +112,10 @@ pub enum DroppedSendKind {
     /// Pinning a message.
     Pin,
     Unpin,
+    /// A change to the order of the spaces.
+    SpaceOrder,
+    /// A change to the rooms pinned in the room lists.
+    PinnedRooms,
 }
 
 /// Where an identity reset stands, as the homeserver's answers show it.

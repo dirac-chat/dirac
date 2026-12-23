@@ -17,7 +17,8 @@ export const useMediaPlay = (
     (play: boolean) => {
       const targetEl = getTargetElement();
       if (!targetEl) return;
-      if (play) targetEl.play();
+      // One that cannot start says so by its error, one stopped by its pause.
+      if (play) targetEl.play().catch(() => undefined);
       else targetEl.pause();
     },
     [getTargetElement]

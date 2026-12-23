@@ -14,7 +14,7 @@ const LATE_CLICK_MS = 700;
 /** What a held finger does something else with: place a cursor, slide, play. */
 const OWN_HOLD = 'input, textarea, select, video, audio, [contenteditable="true"]';
 /** What a finger let go after a hold must not press. */
-const PRESSED = 'a, button, [role="button"], [role="menuitem"], summary, label';
+const PRESSED = 'a, button, [role="button"]:not(img), [role="menuitem"], summary, label';
 
 /** Only this engine has the property, and it sends no `contextmenu`. */
 export const holdSendsNoMenu = (): boolean =>

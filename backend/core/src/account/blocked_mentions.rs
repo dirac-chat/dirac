@@ -314,11 +314,7 @@ async fn look_up(client: &Client, own: &UserId, event_type: &str, patience: Dura
             Some(entry) => Looked::Entry(entry),
             None => Looked::Unknown,
         },
-        Ok(Err(error))
-            if error
-                .as_client_api_error()
-                .is_some_and(|e| e.status_code.as_u16() == 404) =>
-        {
+        Ok(Err(error)) if crate::error::refused_with(error.as_client_api_error(), &[404]) => {
             Looked::Missing
         }
         Ok(Err(_)) | Err(_) => Looked::Unknown,
@@ -731,11 +727,7 @@ impl Active {
                     // Malformed: says nothing of anyone; asked again.
                     None => continue,
                 },
-                Err(error)
-                    if error
-                        .as_client_api_error()
-                        .is_some_and(|e| e.status_code.as_u16() == 404) =>
-                {
+                Err(error) if crate::error::refused_with(error.as_client_api_error(), &[404]) => {
                     None
                 }
                 Err(_) => continue,

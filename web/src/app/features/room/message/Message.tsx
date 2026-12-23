@@ -51,6 +51,7 @@ import { useMessageViewerAtom } from './messageViewer';
 import { readEventSource } from './eventSource';
 import { doubleClickReplies } from './doubleClickReply';
 import { QUIET_FOR_MS, failedState, failedText, sendingText, unsentState } from './sendStatus';
+import { Announced } from '../../../components/Announced';
 import { EmojiBoard } from '../../../components/emoji-board';
 import { MessageEditor } from './MessageEditor';
 import { UserAvatar } from '../../../components/user-avatar';
@@ -133,7 +134,7 @@ export const MessageQuickReactions = as<'div', MessageQuickReactionsProps>(
                 variant="SurfaceVariant"
                 radii="Pill"
                 title={emoji.shortcode}
-                aria-label={emoji.shortcode}
+                aria-label={`React with ${emoji.shortcode}`}
                 onClick={() => onReaction(key, emoji.shortcode)}
               >
                 {isCustom ? (
@@ -282,6 +283,7 @@ export const MessageSourceCodeItem = as<'button', ItemProps>(
 export const MessageCopyLinkItem = as<'button', ItemProps>(
   ({ roomId, item, onClose, ...props }, ref) => {
     const command = useCommand();
+    const pushNotice = usePushNotice();
 
     const handleCopy = () => {
       const { eventId } = item;
@@ -291,7 +293,9 @@ export const MessageCopyLinkItem = as<'button', ItemProps>(
       const link = command('room.via', { roomId })
         .catch(() => [] as string[])
         .then((via) => getMatrixToRoomEvent(roomId, eventId, via, threadRoot));
-      copyToClipboardWhenReady(link);
+      copyToClipboardWhenReady(link).then((copied) => {
+        if (!copied) pushNotice('Could not copy the link to the message.', 'error');
+      });
     };
 
     return (
@@ -440,11 +444,14 @@ export function MessageHideUserMediaItem({ item, onClose }: MessageItemProps) {
 }
 
 export function MessageCopyTextItem({ item, onClose }: MessageItemProps) {
+  const pushNotice = usePushNotice();
   const text = getMessageTextForCopy(item);
   if (!text) return null;
 
   const handleCopy = () => {
-    copyToClipboard(text);
+    copyToClipboard(text).then((copied) => {
+      if (!copied) pushNotice('Could not copy the text of the message.', 'error');
+    });
     onClose?.();
   };
 
@@ -501,10 +508,8 @@ export function MessageDownloadImageItem({ item, onClose }: MessageItemProps) {
 
   const handleDownload = () => {
     onClose?.();
-    const mediaUrl = media.mxcUrlToHttp(imageAttachment.url);
-    if (!mediaUrl) return;
     startDownload({
-      src: mediaUrl,
+      src: media.mxcUrlToHttp(imageAttachment.url),
       encInfo: imageAttachment.encInfo,
       mimeType: imageAttachment.mimeType,
       filename: imageAttachment.filename,
@@ -713,57 +718,69 @@ export function MessageSendStatus({ roomId, focus, showHidden, item }: EchoProps
   // An end not sent leaves the poll open: nothing is deleted.
   const edit = !isLocalEcho(item);
   const remove = item.body.t === 'pollEnd' || edit ? 'cancel' : 'delete';
-  if (failed) {
-    return (
-      <Box
-        className={css.MessageFailedToSend}
-        alignItems="Center"
-        gap="200"
-        wrap="Wrap"
-        data-send-state="failed"
-      >
-        <Box alignItems="Center" gap="100">
-          <Icon size="50" src={Icons.Warning} />
-          <Text as="span" size="T200">
-            {failedText(failed.reason, remove, edit)}
-          </Text>
-        </Box>
-        <Box className={css.MessageFailedToSendActions} alignItems="Center" gap="400" shrink="No">
-          <button className={css.MessageFailedToSendAction} type="button" onClick={resend}>
-            <Text as="span" size="T200">
-              Retry
-            </Text>
-          </button>
-          <button className={css.MessageFailedToSendAction} type="button" onClick={discard}>
-            <Text as="span" size="T200">
-              {remove === 'cancel' ? 'Cancel' : 'Delete'}
-            </Text>
-          </button>
-        </Box>
-      </Box>
-    );
-  }
-  if (text === undefined) return null;
+  // A failure is announced when it happens, not when the message comes on
+  // the screen again.
+  const [knownFailure, setKnownFailure] = useState(!!failed);
+  if (knownFailure && !failed) setKnownFailure(false);
   return (
-    <Box
-      className={css.MessageSending}
-      alignItems="Center"
-      gap="200"
-      wrap="Wrap"
-      data-send-state="sending"
-    >
-      <Text as="span" size="T200">
-        {text}
-      </Text>
-      {/* An upload has its own way to cancel it, beside its bar. */}
-      {late && !uploading && (
-        <button className={css.MessageFailedToSendAction} type="button" onClick={discard}>
+    <>
+      <Announced aria-live={knownFailure ? 'off' : 'polite'}>
+        {failed && (
+          <Box
+            className={css.MessageFailedToSend}
+            alignItems="Center"
+            gap="200"
+            wrap="Wrap"
+            data-send-state="failed"
+          >
+            <Box alignItems="Center" gap="100">
+              <Icon size="50" src={Icons.Warning} />
+              <Text as="span" size="T200">
+                {failedText(failed.reason, remove, edit)}
+              </Text>
+            </Box>
+            <Box
+              className={css.MessageFailedToSendActions}
+              alignItems="Center"
+              gap="400"
+              shrink="No"
+            >
+              <button className={css.MessageFailedToSendAction} type="button" onClick={resend}>
+                <Text as="span" size="T200">
+                  Retry
+                </Text>
+              </button>
+              <button className={css.MessageFailedToSendAction} type="button" onClick={discard}>
+                <Text as="span" size="T200">
+                  {remove === 'cancel' ? 'Cancel' : 'Delete'}
+                </Text>
+              </button>
+            </Box>
+          </Box>
+        )}
+      </Announced>
+      {!failed && text !== undefined && (
+        <Box
+          className={css.MessageSending}
+          alignItems="Center"
+          gap="200"
+          wrap="Wrap"
+          data-send-state="sending"
+        >
           <Text as="span" size="T200">
-            Cancel
+            {text}
           </Text>
-        </button>
+          {/* An upload has its own way to cancel it, beside its bar. */}
+          {late && !uploading && (
+            <button className={css.MessageFailedToSendAction} type="button" onClick={discard}>
+              <Text as="span" size="T200">
+                Cancel
+              </Text>
+            </button>
+          )}
+        </Box>
       )}
-    </Box>
+    </>
   );
 }
 
@@ -1153,7 +1170,8 @@ export const Message = as<'div', MessageProps>(
           size="300"
           data-user-id={senderId}
           onClick={onUserClick}
-          aria-label={senderDisplayName}
+          // The name beside it is a button too, and mentions the sender.
+          aria-label={`Profile of ${senderDisplayName}`}
         >
           <UserAvatar
             userId={senderId}

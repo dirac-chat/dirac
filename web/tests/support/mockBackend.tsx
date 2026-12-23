@@ -101,6 +101,9 @@ abstract class Fixture {
 
   private holdSnapshots = false;
 
+  /** Why the backend cannot open the stream now: it ends each subscription at once. */
+  refusal: BackendError | undefined;
+
   constructor(backend: MockBackend) {
     this.backend = backend;
   }
@@ -114,7 +117,8 @@ abstract class Fixture {
 
   begin(sub: Subscription) {
     this.subs.add(sub);
-    this.sendSnapshot(sub);
+    if (this.refusal) this.end(toErrorData(this.refusal));
+    else this.sendSnapshot(sub);
   }
 
   private sendSnapshot(sub: Subscription) {

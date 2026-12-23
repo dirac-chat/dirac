@@ -6,6 +6,7 @@ const sources = fileURLToPath(new URL('./android-push/', import.meta.url));
 const javaFiles = [
   'DiracPendingPushes.kt',
   'DiracPushDrain.kt',
+  'DiracBriefSync.kt',
   'DiracPushWork.kt',
   'DiracPushWakeService.kt',
   'DiracReadLooks.kt',

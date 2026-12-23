@@ -467,6 +467,60 @@ pub struct SetAccountDataParams {
     pub room_id: Option<String>,
 }
 
+/// A list the user arranges, kept in the account data.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(rename_all = "camelCase")]
+pub enum ArrangedList {
+    /// The spaces and folders of spaces on the rail.
+    Spaces,
+    /// The rooms pinned in the room lists.
+    PinnedRooms,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(tag = "t", rename_all = "camelCase")]
+pub enum ArrangedPlace {
+    /// Off the list.
+    Out,
+    /// On the list: at its end, or where it is already.
+    On,
+    /// Right before or after another one, wherever that is: in its folder,
+    /// if it is in one.
+    Before {
+        other: String,
+    },
+    After {
+        other: String,
+    },
+    /// At the end of a folder.
+    Into {
+        folder: String,
+    },
+    /// Into a new folder with the ID `folder`, after `other`, which it takes
+    /// the place of.
+    Together {
+        other: String,
+        folder: String,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(rename_all = "camelCase")]
+pub struct ArrangeParams {
+    pub list: ArrangedList,
+    /// The room, the space or the folder that is moved.
+    pub item: String,
+    pub to: ArrangedPlace,
+    /// Spaces that show after those of the list without being on it, in
+    /// their order. They are put on it, so that they stay where they are.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "ts", ts(as = "Option<Vec<String>>", optional))]
+    pub loose: Vec<String>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]

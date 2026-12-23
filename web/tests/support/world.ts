@@ -7,7 +7,7 @@
 //
 // A suite changes the world from outside through `window.world`.
 
-import type { CommandName } from '../../src/backend/client';
+import type { BackendError, CommandName } from '../../src/backend/client';
 import type {
   Commands,
   ErrorCode,
@@ -39,6 +39,7 @@ import {
   deferred,
 } from './mockBackend';
 import type { CommandHandler, Deferred } from './mockBackend';
+import { arrangedContent, arrangedType } from './arrange';
 import { eventItem, member, noUnread, roomDetails, roomSummary, textBody } from './fixtures';
 
 export const ME = '@robin:example.org';
@@ -161,6 +162,9 @@ const unreadOf = (fields: Partial<Unread>): Unread => {
 
 const dayOf = (ts: number) => new Date(ts).toDateString();
 
+/** What the events of a poll are called, but for the end. */
+const POLL = 'org.matrix.msc3381.poll';
+
 /** How many events around a message its own timeline starts with, each way. */
 const AROUND = 12;
 
@@ -223,6 +227,10 @@ export class World {
 
   private verification?: ValueFixture<'verification'>;
 
+  private searchIndex?: ValueFixture<'searchIndex'>;
+  /** What each room's messages that changed since the start are told by. */
+  private readonly changes = new Map<string, ValueFixture<'eventChanges'>>();
+
   /** The open lists of a room's threads. */
   private readonly threads = new Map<string, KeyedFixture<'threads'>>();
 
@@ -245,6 +253,12 @@ export class World {
 
   /** Commands refused until the suite says otherwise, with the error. */
   private readonly refused = new Map<string, Refusal>();
+
+  /** What the homeserver says of the pages that links lead to, by address. */
+  private readonly previews = new Map<string, Deferred<JsonValue>>();
+
+  /** Why no thread can be opened now. */
+  private threadsRefused?: BackendError;
 
   private nextId = 1;
 
@@ -543,11 +557,18 @@ export class World {
       if (params.focus.t === 'event') {
         const { eventId } = params.focus;
         const index = room.events.findIndex((event) => event.eventId === eventId);
-        if (index < 0) return undefined;
+        if (index < 0) {
+          open.fixture.refusal = backendError('matrix', 'Event not found.', {
+            errcode: 'M_NOT_FOUND',
+            status: 404,
+          });
+          return open.fixture;
+        }
         open.from = Math.max(0, index - AROUND);
         open.behind = Math.max(0, room.events.length - 1 - index - AROUND);
       }
       open.fixture = new ListFixture<'timeline'>(backend, this.itemsOf(open));
+      if (params.focus.t === 'thread') open.fixture.refusal = this.threadsRefused;
       this.timelines.push(open);
       return open.fixture;
     });
@@ -559,10 +580,7 @@ export class World {
       'typing',
       ({ roomId }) => new ValueFixture<'typing'>(backend, this.rooms.get(roomId)?.typing ?? [])
     );
-    backend.onStream(
-      'eventChanges',
-      () => new ValueFixture<'eventChanges'>(backend, { seq: 0, recent: [], missed: 0 })
-    );
+    backend.onStream('eventChanges', ({ roomId }) => this.changesOf(roomId));
     this.verification = backend.value('verification', {}, null);
     backend.value('notifications', {}, null);
     backend.value('readElsewhere', {}, null);
@@ -582,7 +600,7 @@ export class World {
         restoreFailed: false,
       }
     );
-    backend.value(
+    this.searchIndex = backend.value(
       'searchIndex',
       {},
       {
@@ -625,6 +643,23 @@ export class World {
       () => new ValueFixture<'userVerification'>(backend, { hasIdentity: true, verified: false })
     );
     backend.onStream('accountData', () => new ValueFixture<'accountData'>(backend, null));
+  }
+
+  private changesOf(roomId: string): ValueFixture<'eventChanges'> {
+    const known = this.changes.get(roomId);
+    if (known) return known;
+    const none = { seq: 0, recent: [], missed: 0 };
+    const fixture = new ValueFixture<'eventChanges'>(this.backend, none);
+    this.changes.set(roomId, fixture);
+    return fixture;
+  }
+
+  /** Tells that a message reads differently now. */
+  private changed(roomId: string, eventId: string) {
+    const fixture = this.changesOf(roomId);
+    const { seq, recent, missed } = fixture.get();
+    const next = { seq: seq + 1, eventId };
+    fixture.set({ seq: next.seq, recent: [...recent, next].slice(-64), missed });
   }
 
   private detailsOf({ summary, details }: RoomWorld): RoomDetails {
@@ -724,15 +759,19 @@ export class World {
 
   // --- Commands -------------------------------------------------------------
 
+  /** Waits while the suite holds a command, and fails if it refuses it. */
+  private async letThrough(method: CommandName) {
+    await this.held.get(method)?.promise;
+    const refusal = this.refused.get(method);
+    if (refusal === undefined) return;
+    if (refusal.once) this.refused.delete(method);
+    throw backendError(refusal.code, refusal.message, refusal.matrix);
+  }
+
   /** Answers a command as `handler` does, unless the suite holds or refuses it. */
   private on<M extends CommandName>(method: M, handler: CommandHandler<M>) {
     this.backend.handle(method, async (params, account, id) => {
-      await this.held.get(method)?.promise;
-      const refusal = this.refused.get(method);
-      if (refusal !== undefined) {
-        if (refusal.once) this.refused.delete(method);
-        throw backendError(refusal.code, refusal.message, refusal.matrix);
-      }
+      await this.letThrough(method);
       return handler(params, account, id);
     });
   }
@@ -800,6 +839,39 @@ export class World {
     };
   }
 
+  /** Counts a vote of the account's in a poll, or ends the poll. */
+  private actOnPoll(roomId: string, eventType: string, content: Record<string, JsonValue>) {
+    const pollId = (content['m.relates_to'] as { event_id: string }).event_id;
+    const event = this.find(roomId, pollId);
+    if (event.body.t !== 'poll') throw backendError('not_found', 'No such poll');
+    const { poll } = event.body;
+    if (eventType === `${POLL}.end`) {
+      this.patch(roomId, pollId, {
+        body: { ...event.body, poll: { ...poll, endTs: this.now, endedBy: ME } },
+      });
+      return;
+    }
+    const { answers } = content[eventType] as { answers: string[] };
+    const votes = poll.answers.map(({ id }) => {
+      const others = (poll.votes.find(({ answerId }) => answerId === id)?.voters ?? []).filter(
+        (voter) => voter !== ME
+      );
+      const voters = answers.includes(id) ? [...others, ME] : others;
+      return { answerId: id, count: voters.length, voters };
+    });
+    this.patch(roomId, pollId, {
+      body: {
+        ...event.body,
+        poll: {
+          ...poll,
+          votes,
+          ownAnswers: answers,
+          voterCount: new Set(votes.flatMap(({ voters }) => voters)).size,
+        },
+      },
+    });
+  }
+
   private roomsWith(userId: string): UserRooms {
     return {
       shared: Array.from(this.rooms.values())
@@ -831,6 +903,10 @@ export class World {
     });
 
     this.on('timeline.send', ({ roomId, focus, content, eventType, replyTo, txnId }) => {
+      if (eventType?.startsWith(POLL)) {
+        this.actOnPoll(roomId, eventType, content as Record<string, JsonValue>);
+        return { txnId: txnId ?? 'poll', already: false };
+      }
       const txn = txnId ?? `txn-${this.nextId}`;
       const eventId = `$sent-${this.nextId}`;
       this.nextId += 1;
@@ -992,24 +1068,26 @@ export class World {
       if (!found?.eventId) throw backendError('not_found', 'No event then');
       return { eventId: found.eventId };
     });
-    this.on('room.setState', ({ roomId, type, content }) => {
-      if (type === 'm.room.pinned_events') {
-        const { pinned } = content as { pinned: string[] };
-        this.change(roomId, {}, { pinnedEventIds: pinned });
-      }
+    // Shown at once, and taken back when the homeserver refuses.
+    this.backend.handle('room.setPinned', async ({ roomId, eventId, pinned }) => {
+      const before = this.room(roomId).details.pinnedEventIds;
+      const others = before.filter((id) => id !== eventId);
+      this.change(roomId, {}, { pinnedEventIds: pinned ? [...others, eventId] : others });
+      await this.letThrough('room.setPinned').catch((error) => {
+        this.change(roomId, {}, { pinnedEventIds: before });
+        throw error;
+      });
+      return null;
+    });
+    this.on('room.setState', () => {
       const eventId = `$state-${this.nextId}`;
       this.nextId += 1;
       return { eventId };
     });
     this.on('room.getState', ({ roomId, type }) => {
-      const { details, events } = this.room(roomId);
-      if (type === 'm.room.create') {
-        return [{ type, state_key: '', sender: ADA, content: {}, origin_server_ts: events[0]?.ts }];
-      }
-      if (type !== 'm.room.pinned_events') return [];
-      return [
-        { type, state_key: '', sender: ADA, content: { pinned: details.pinnedEventIds } },
-      ] as JsonValue[];
+      if (type !== 'm.room.create') return [];
+      const { events } = this.room(roomId);
+      return [{ type, state_key: '', sender: ADA, content: {}, origin_server_ts: events[0]?.ts }];
     });
     this.on('room.getStates', ({ roomIds }) => roomIds.map((roomId) => ({ roomId, events: [] })));
     this.on('room.via', () => ['example.org']);
@@ -1033,35 +1111,72 @@ export class World {
       );
       return null;
     });
-    const mentions = (roomId: string) => {
-      const { events } = this.room(roomId);
-      const found = events.flatMap(({ eventId, ts, highlighted }) =>
-        eventId && highlighted ? [{ eventId, ts }] : []
-      );
-      return {
-        found: found.reverse(),
-        scanned: events.length,
-        undecryptable: 0,
-        newest: events[events.length - 1]?.eventId,
-        oldestTs: events[0]?.ts,
-        reached: false,
-        changed: [],
-        names: [],
-      };
+    // What names the user: a highlight, or their name in the text. Read page
+    // by page from the newest event, as the homeserver gives them.
+    const mentionsMe = ({ isOwn, highlighted, body }: EventItem, names?: boolean) => {
+      if (isOwn || body.t !== 'message') return false;
+      const { body: text = '' } = body.content as { body?: string };
+      return highlighted || (!!names && /\brobin\b/i.test(text));
     };
-    this.on('room.mentions', ({ roomId }) => mentions(roomId));
-    this.on('room.mentionsLoaded', ({ roomId }) => mentions(roomId));
+    const mentionsIn = (events: EventItem[], names?: boolean) => ({
+      found: events
+        .flatMap((event) =>
+          event.eventId && mentionsMe(event, names)
+            ? [{ eventId: event.eventId, ts: event.ts }]
+            : []
+        )
+        .reverse(),
+      undecryptable: 0,
+      changed: [],
+      names: names ? ['Robin Vale', 'robin'] : [],
+    });
+    this.on('room.mentions', ({ roomId, names, from, until, limit }) => {
+      const { events } = this.room(roomId);
+      const end = from === undefined ? events.length : Number(from);
+      const known = events.findIndex(({ eventId }) => eventId === until) + 1;
+      const start = Math.max(0, known, end - limit);
+      const page = events.slice(start, end);
+      return {
+        ...mentionsIn(page, names),
+        scanned: page.length,
+        newest: page[page.length - 1]?.eventId,
+        oldestTs: page[0]?.ts,
+        reached: known > 0 && start === known,
+        ...(start > 0 && start !== known ? { end: String(start) } : {}),
+      };
+    });
+    this.on('room.mentionsLoaded', ({ roomId, names, limit }) => {
+      const { events, loaded } = this.room(roomId);
+      const held = events.slice(-Math.min(loaded, limit));
+      return { ...mentionsIn(held, names), scanned: 0, reached: false };
+    });
+    this.on('room.mentionNames', () => ['Robin Vale', 'robin']);
     this.on('room.stopMentions', done);
-    this.on('room.mention', ({ roomId, eventId }) => ({
-      item: this.find(roomId, eventId),
-      stamp: { revision: 1, session: 'index-1' },
-      withheld: false,
-    }));
+    this.on('room.mention', ({ roomId, eventId, names }) => {
+      const event = this.find(roomId, eventId);
+      return {
+        ...(mentionsMe(event, names) ? { item: event } : {}),
+        stamp: { revision: 1, session: 'index-1' },
+        withheld: (this.searchIndex?.get().withheld ?? 0) > 0,
+      };
+    });
+    this.on('notifications.stillUnread', ({ messages }) =>
+      messages.map(({ roomId, eventId }) => {
+        const { events, details } = this.room(roomId);
+        const at = (id?: string) => events.findIndex((event) => event.eventId === id);
+        return at(eventId) > at(details.fullyReadEventId);
+      })
+    );
     this.on('user.rooms', ({ userId }) => this.roomsWith(userId));
     this.on('threads.more', () => ({ reachedEnd: true }));
     this.on('call.transports', () => ({ transports: [], livekit: false }));
     this.on('search.setIndexing', done);
-    this.on('raw.request', ({ method, path, body }) => {
+    this.on('raw.request', async ({ method, path, body, query }) => {
+      if (path === '/_matrix/client/v1/media/preview_url') {
+        const url = query?.find(([name]) => name === 'url')?.[1] ?? '';
+        const known = this.previews.get(url);
+        if (known !== undefined) return (await known.promise) ?? null;
+      }
       if (method === 'POST' && path.includes('/report/')) return {};
       if (method === 'POST' && path === '/_matrix/client/v3/search') return this.search(body);
       if (method !== 'GET') throw this.backend.unsupported(`raw.request ${method} ${path}`);
@@ -1074,6 +1189,12 @@ export class World {
         return { visibility: 'private' };
       }
       if (/\/rooms\/[^/]+\/aliases$/.test(path)) return { aliases: [] };
+      if (path.includes('/media/preview_url')) {
+        return {
+          'og:title': 'The lighthouse at night',
+          'og:description': 'It has been lit every evening since the harbor was built. '.repeat(20),
+        };
+      }
       if (path === '/_matrix/client/v3/joined_rooms') {
         return { joined_rooms: this.roomList.all().map(({ roomId }) => roomId) };
       }
@@ -1125,6 +1246,12 @@ export class World {
     this.on('presence.inUse', done);
     this.on('account.setData', ({ type, content, roomId }) => {
       this.accountData(type, content, roomId);
+      return null;
+    });
+    this.on('account.arrange', (asked) => {
+      const type = arrangedType(asked);
+      const now = this.backend.fixture('accountData', { type })?.get();
+      this.accountData(type, arrangedContent(now ?? undefined, asked));
       return null;
     });
   }
@@ -1207,6 +1334,7 @@ export class World {
       event.id === itemId ? { ...event, ...fields } : event
     );
     this.refresh(roomId);
+    this.changed(roomId, itemId);
   }
 
   remove(roomId: string, itemId: string) {
@@ -1282,6 +1410,20 @@ export class World {
     this.spaces.reset(nodes);
   }
 
+  /**
+   * Answers the preview of a link with what the homeserver read on its page.
+   * Without an answer the request waits for the next call; `null` refuses it.
+   */
+  preview(url: string, answer?: JsonValue) {
+    const waiting = this.previews.get(url) ?? deferred<JsonValue>();
+    this.previews.set(url, waiting);
+    if (answer === undefined) return;
+    // Nobody may ask for it: a refusal nobody hears of is no error.
+    waiting.promise.catch(() => undefined);
+    if (answer === null) waiting.reject(backendError('matrix', 'The page did not answer'));
+    else waiting.resolve(answer);
+  }
+
   /** Keeps the answers to a command back until `release`. */
   hold(method: CommandName) {
     this.held.set(method, deferred<void>());
@@ -1290,6 +1432,12 @@ export class World {
   release(method: CommandName) {
     this.held.get(method)?.resolve();
     this.held.delete(method);
+  }
+
+  /** The messages of so many rooms are held back until a deletion is through the index. */
+  withhold(rooms: number) {
+    const index = this.searchIndex;
+    index?.set({ ...index.get(), withheld: rooms });
   }
 
   /** Keeps back the details of a room not asked for yet, until `releaseRoom`. */
@@ -1319,6 +1467,17 @@ export class World {
 
   allow(method: CommandName) {
     this.refused.delete(method);
+  }
+
+  /** Refuses to open any thread, with an error; without one, threads open again. */
+  refuseThreads(message?: string) {
+    this.threadsRefused = message === undefined ? undefined : backendError('network', message);
+    this.timelines
+      .filter(({ params }) => params.focus.t === 'thread')
+      .forEach(({ fixture }) => {
+        // eslint-disable-next-line no-param-reassign
+        fixture.refusal = this.threadsRefused;
+      });
   }
 
   /**
@@ -1378,6 +1537,7 @@ export type WorldControl = Pick<
   | 'setPresence'
   | 'setAccountData'
   | 'setSpaces'
+  | 'preview'
   | 'hold'
   | 'release'
   | 'holdRoom'
@@ -1385,7 +1545,9 @@ export type WorldControl = Pick<
   | 'refuse'
   | 'refuseOnce'
   | 'allow'
+  | 'refuseThreads'
   | 'interrupt'
+  | 'withhold'
   | 'resume'
   | 'uploaded'
   | 'attachments'
@@ -1412,6 +1574,7 @@ export const controlOf = (world: World): WorldControl => ({
   setPresence: world.setPresence.bind(world),
   setAccountData: world.setAccountData.bind(world),
   setSpaces: world.setSpaces.bind(world),
+  preview: world.preview.bind(world),
   hold: world.hold.bind(world),
   release: world.release.bind(world),
   holdRoom: world.holdRoom.bind(world),
@@ -1419,7 +1582,9 @@ export const controlOf = (world: World): WorldControl => ({
   refuse: world.refuse.bind(world),
   refuseOnce: world.refuseOnce.bind(world),
   allow: world.allow.bind(world),
+  refuseThreads: world.refuseThreads.bind(world),
   interrupt: world.interrupt.bind(world),
+  withhold: world.withhold.bind(world),
   resume: world.resume.bind(world),
   uploaded: world.uploaded.bind(world),
   attachments: world.attachments.bind(world),

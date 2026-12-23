@@ -138,6 +138,7 @@ export const REPEAT: { [M in keyof Commands]: Rule<M> } = {
   'search.setIndexing': 'repeat',
   'room.checkMembership': 'repeat',
   'account.setData': 'repeat',
+  'account.arrange': 'repeat',
   'account.listData': 'read',
   // Asked again, it finishes a clear that stopped part way.
   'account.clearCache': 'repeat',

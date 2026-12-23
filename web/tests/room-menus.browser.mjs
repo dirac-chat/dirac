@@ -54,8 +54,8 @@ await withRoomOptions(async (harness) => {
     open: () => button('Notifications').click(),
     messages: (choice) => button(choice).first(),
     mentions: (choice) => button(choice).last(),
-    suppress: () => button('Suppress @room'),
-    mute: () => button('Mute Room'),
+    suppress: () => page.getByRole('switch', { name: 'Suppress @room', exact: true }),
+    mute: () => page.getByRole('switch', { name: 'Mute Room', exact: true }),
   };
 
   const overrides = () => stored(`roomNotificationOverrides${ME}`);
@@ -226,17 +226,17 @@ await withRoomOptions(async (harness) => {
     assert.deepEqual(await sent(), []);
   });
 
-  await check('A pinned room goes to the end of the list, and out of it again', async () => {
+  await check('A room is pinned, and unpinned again', async () => {
     await opened({
       accountData: { [PINNED_ROOMS]: { room_ids: [HARBOR], 'org.example.note': 1 } },
     });
     await openRoomMenu();
     await button('Pin Room').click();
-    await expectSent([
-      accountData(PINNED_ROOMS, { room_ids: [HARBOR, ROOM], 'org.example.note': 1 }),
-    ]);
+    const moved = (to) => [['account.arrange', { list: 'pinnedRooms', item: ROOM, to: { t: to } }]];
+    await expectSent(moved('on'));
     await button('Unpin Room').click();
-    await expectSent([accountData(PINNED_ROOMS, { room_ids: [HARBOR], 'org.example.note': 1 })]);
+    await expectSent(moved('out'));
+    await button('Pin Room').waitFor();
   });
 
   await check('Search Index opens that page, for encrypted rooms only', async () => {

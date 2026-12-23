@@ -46,7 +46,7 @@ try {
       await page.getByText('Person 0').waitFor();
       await page.getByText('Person 1').waitFor();
       assert.equal(await page.getByText('Person 2').count(), 0, 'the first reaction');
-      await page.getByRole('button', { name: /❤️/ }).click();
+      await page.getByRole('tab', { name: /❤️/ }).click();
       await page.getByText('Person 2').waitFor();
       await page.getByText('Person 0').waitFor({ state: 'detached' });
       await page.keyboard.press('Escape');

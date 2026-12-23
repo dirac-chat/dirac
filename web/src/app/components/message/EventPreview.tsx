@@ -18,7 +18,7 @@ const PINNED: Focus = { t: 'pinned' };
 
 /**
  * The room's pinned messages as the backend follows them, the same list the
- * Pinned Messages menu shows, and whether it has arrived.
+ * list of them shows, and whether it has arrived.
  */
 const usePinnedEvents = (roomId: string): [ReadonlyMap<string, EventItem>, boolean] => {
   const account = useAccount();
