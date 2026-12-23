@@ -402,6 +402,52 @@ await signInSuite((check) => {
   );
 
   check(
+    'of two sign-ins sent one after the other the later one opens',
+    { at: '/register/example.org', start: { servers } },
+    async (view) => {
+      const { page } = view;
+      const ended = async () => (await view.asked('accounts.remove')).map(({ reason }) => reason);
+      await view.confirm.waitFor();
+      await view.link('Login').click();
+      await view.button('Login').waitFor();
+      // The first is not answered yet, and the second is refused at first.
+      await view.play('hold', 'auth.loginPassword example.org');
+      await view.logIn('robin');
+      await page.getByRole('status', { name: 'Signing in' }).waitFor();
+      await view.server.fill('other.example');
+      await view.server.press('Enter');
+      await eventually(() => view.at(), '/login/other.example');
+      await eventually(() => view.button('Login').isEnabled(), true);
+      await view.logIn('wren', 'horse');
+      await eventually(() => view.alerts(), ['Invalid Username or Password.']);
+      await view.play('release', 'auth.loginPassword example.org');
+      await eventually(ended, ['abandonedLogin']);
+      await page.waitForTimeout(200);
+      assert.equal(await view.at(), '/login/other.example');
+      // The second is answered, its account still starts: a registration is sent.
+      await view.play('hold', 'started');
+      await view.logIn('wren');
+      await eventually(async () => (await view.asked('auth.loginPassword')).length, 3);
+      await page.goBack();
+      await page.goBack();
+      await eventually(() => view.at(), '/register/example.org');
+      await view.confirm.waitFor();
+      await view.username.fill('fern');
+      await view.password.fill('long enough');
+      await view.confirm.fill('long enough');
+      await view.button('Register').click();
+      await eventually(ended, ['abandonedLogin', 'abandonedLogin']);
+      await view.play('release', 'started');
+      await view.inside();
+      assert.equal(await view.at(), '/home/');
+      assert.deepEqual(
+        (await view.play('listed')).filter((one) => !one.startsWith('pending:')),
+        ['@fern:example.org']
+      );
+    }
+  );
+
+  check(
     'Back and Forward go through the pages, and out of the app once signed in',
     { start: { servers } },
     async (view) => {

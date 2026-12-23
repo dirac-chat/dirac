@@ -1,5 +1,7 @@
 import { Avatar, Box, Button, Text, color } from 'folds';
 import React, { useEffect, useRef, useState } from 'react';
+import { useAppBackend } from '../../components/BackendLoader';
+import { settleGivenUp } from './addAccountAttempt';
 import { CanceledSignIn } from './canceledSignIn';
 import { LoginFailure } from './login/loginUtil';
 import { ProviderIcon } from './ProviderIcon';
@@ -8,6 +10,9 @@ import { homeserverReachedThroughServer } from '../../../backend/serverHost';
 
 /** The window single sign-on runs in, where it has one of its own. */
 const SIGN_ON_WINDOW = 'popup,width=520,height=720';
+
+/** How long the page stays for the answer of a sign-in given up. */
+const ANSWER_PATIENCE_MS = 5_000;
 
 export type SSOProvider = {
   id: string;
@@ -55,6 +60,7 @@ export function SSOLogin({
   iconUrl,
   saveScreenSpace,
 }: SSOLoginProps) {
+  const backend = useAppBackend();
   // The sign-on window of this form, closed when the form goes: its sign-on
   // has nothing to come back to then.
   const window_ = useRef<Window | null>(null);
@@ -101,6 +107,8 @@ export function SSOLogin({
         setFailure(`The sign-in could not start. ${why}`);
       }
     }
+    // The page goes, and with it what ends a sign-in given up for this one.
+    if (!popup) await settleGivenUp(backend, ANSWER_PATIENCE_MS);
     if (!url) {
       opened?.close();
       return;

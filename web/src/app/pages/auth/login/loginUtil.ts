@@ -16,8 +16,17 @@ import { inAppUnavailable, ssoInApp } from '../../../utils/desktop';
 import { tellAlreadySignedIn } from '../../../utils/alreadySignedIn';
 import { finishSsoDeparture, leaveAuthHistory } from '../authHistory';
 import { useAuthFlow } from '../authFlow';
-import { LeftLogin, tellLeftLogin } from '../leftLogin';
-import { CanceledSignIn, isCanceled, isClaimed, runOnSlot } from '../addAccountAttempt';
+import { LeftLogin, dropLeftLogin, tellLeftLogin } from '../leftLogin';
+import {
+  CanceledSignIn,
+  endGivenUp,
+  giveUpPageSignIns,
+  isCanceled,
+  isClaimed,
+  isPageSlot,
+  pageSignInsOver,
+  runOnSlot,
+} from '../addAccountAttempt';
 import type { MadeSession } from '../addAccountAttempt';
 import { pathWithoutAddAccount } from '../addAccountPath';
 import { accountSignedIn } from '../../../plugins/message-cache';
@@ -51,6 +60,8 @@ export enum LoginError {
   AlreadySignedIn = 'AlreadySignedIn',
   /** Single sign-on in the browser was given up, or took too long. */
   Cancelled = 'Cancelled',
+  /** Another sign-in was sent after it, which opens instead: nothing to say. */
+  Replaced = 'Replaced',
   /** The app's sign-in window cannot open on this system; `detail` says why. */
   InAppUnavailable = 'InAppUnavailable',
   /**
@@ -123,7 +134,9 @@ export const unknownFailureMessage = (detail?: string): string =>
 
 const toLoginFailure = (error: unknown): LoginFailure => {
   if (error instanceof LoginFailure) return error;
-  if (error instanceof CanceledSignIn) return new LoginFailure(LoginError.Cancelled);
+  if (error instanceof CanceledSignIn) {
+    return new LoginFailure(error.replaced ? LoginError.Replaced : LoginError.Cancelled);
+  }
   if (!(error instanceof BackendError)) return new LoginFailure(LoginError.Unknown);
   if (error.code === 'unsupported') return new LoginFailure(LoginError.UnsupportedServer);
   if (error.code === 'cancelled') return new LoginFailure(LoginError.Cancelled);
@@ -152,17 +165,39 @@ const ENDED = 'This sign-in ended. Start it again.';
 export const signedInBy = (result: LoggedIn): MadeSession | undefined =>
   result.switched ? undefined : { userId: result.account, deviceId: result.deviceId };
 
+const freshPendingAccount = async (backend: AppBackend, server: string): Promise<string> => {
+  pendingAccountUsed();
+  const fresh = await pendingAccount(backend);
+  await backend.client.request('auth.discover', { server, withoutQr: true }, fresh);
+  return fresh;
+};
+
 /**
  * The pending account a login or registration runs on: the page's, unless
  * a login in another tab has used it up since. Then a fresh one, pointed at
  * the same server, so that this login goes through as a login of its own
- * (and switches to the account if it is the one that tab signed in).
+ * (and switches to the account if it is the one that tab signed in). A
+ * sign-in the pages sent before and whose account is not open yet is given
+ * up: the one sent last is the one that opens.
  */
 export const usablePendingAccount = async (
   backend: AppBackend,
   account: string,
   server: string
 ): Promise<string> => {
+  if (isPageSlot(account)) {
+    giveUpPageSignIns();
+    dropLeftLogin();
+    if (usableForLogin(backend, account) && !isClaimed(account) && !isCanceled(account)) {
+      return account;
+    }
+    try {
+      return await freshPendingAccount(backend, server);
+    } catch (error) {
+      await endGivenUp(backend);
+      throw error;
+    }
+  }
   // A canceled Add Account attempt signs in nowhere, also once its slot
   // is gone (a token the desktop's sign-in window brings back late).
   if (isCanceled(account)) throw new CanceledSignIn();
@@ -170,10 +205,7 @@ export const usablePendingAccount = async (
   // An Add Account attempt signs in on its own pending account or not at
   // all: never on another, which may be another tab's.
   if (isClaimed(account)) throw new LoginFailure(LoginError.Expired, undefined, ENDED);
-  pendingAccountUsed();
-  const fresh = await pendingAccount(backend);
-  await backend.client.request('auth.discover', { server, withoutQr: true }, fresh);
-  return fresh;
+  return freshPendingAccount(backend, server);
 };
 
 /**
@@ -329,6 +361,9 @@ export const loginWithQr = async (
   }
 };
 
+/** The sign-on the system's browser is out for. */
+let inBrowser: { slot: string; server: string } | undefined;
+
 /**
  * Single sign-on in the system's browser, where the host offers it: the
  * backend opens the browser and waits for it to come back.
@@ -342,11 +377,23 @@ export const loginWithSso = async (
   action?: SsoAction
 ): Promise<LoggedIn> => {
   try {
-    const target = await usablePendingAccount(backend, account, server);
+    // Begun again, it stays on its account, where the backend ends the wait
+    // for the one before.
+    const before = inBrowser;
+    const again =
+      before?.server === server && usableForLogin(backend, before.slot) && !isCanceled(before.slot);
+    const target = again ? before.slot : await usablePendingAccount(backend, account, server);
+    const wait = { slot: target, server };
+    inBrowser = wait;
     const result = await runOnSlot(
       backend,
       target,
-      () => backend.client.request('auth.loginSso', { server, idpId, deviceName, action }, target),
+      () =>
+        backend.client
+          .request('auth.loginSso', { server, idpId, deviceName, action }, target)
+          .finally(() => {
+            if (inBrowser === wait) inBrowser = undefined;
+          }),
       signedInBy
     );
     return loggedIn(result);
@@ -434,6 +481,7 @@ export const useLoginComplete = (
 
   useEffect(() => {
     setSwitchFailure(undefined);
+    waitsFor.current = undefined;
     if (!account) return undefined;
     if (openAccount) {
       openAccount({ account, switched, sessionLeft, ssoAttempt, recovery });
@@ -444,6 +492,7 @@ export const useLoginComplete = (
     const open = () => {
       if (!alive) return;
       waitsFor.current = undefined;
+      pageSignInsOver();
       backend.lastActive = account;
       // Add Account, asked for while nobody was signed in, is not opened
       // over the first account's page.
@@ -465,6 +514,7 @@ export const useLoginComplete = (
         (error: unknown) => {
           if (!alive) return;
           waitsFor.current = undefined;
+          pageSignInsOver();
           const why = error instanceof Error ? error.message : String(error);
           setSwitchFailure(
             `${account} is already signed in on this device, but Dirac could not switch to it: ${why}`
@@ -480,6 +530,7 @@ export const useLoginComplete = (
         (error: unknown) => {
           if (!alive) return;
           waitsFor.current = undefined;
+          pageSignInsOver();
           setSwitchFailure(error instanceof Error ? error.message : String(error));
         }
       );

@@ -36,6 +36,7 @@ const FAILURES: Record<LoginError, string | undefined> = {
   [LoginError.AlreadySignedIn]: undefined,
   [LoginError.UnsupportedServer]: 'Single sign-on in the browser is not available here.',
   [LoginError.Cancelled]: 'The sign-in in the browser did not finish. Try again.',
+  [LoginError.Replaced]: undefined,
   // Said with the reason, below.
   [LoginError.InAppUnavailable]: undefined,
   [LoginError.ServerNotAllowed]: undefined,

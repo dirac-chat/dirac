@@ -541,6 +541,27 @@ await signInSuite((check) => {
   );
 
   check(
+    'a password takes the place of a sign-on the browser is still out for',
+    { start: { servers, capabilities: ['ssoLoopback'] } },
+    async (view) => {
+      const { page } = view;
+      const out = page.getByTestId('sso-in-browser');
+      await view.play('hold', 'auth.loginSso');
+      await view.button('Continue with Lantern').click();
+      await out.waitFor();
+      await view.play('hold', 'auth.loginPassword');
+      await view.logIn('wren');
+      await out.waitFor({ state: 'detached' });
+      assert.deepEqual(await view.alerts(), []);
+      await view.play('release', 'auth.loginSso');
+      await view.play('release', 'auth.loginPassword');
+      await view.inside();
+      await eventually(async () => (await view.asked('accounts.remove')).length, 1);
+      await eventually(() => signedIn(view), [WREN]);
+    }
+  );
+
+  check(
     'a QR code signs in, and can be left',
     { start: { servers: { 'example.org': { qrLogin: { show: true } } } } },
     async (view) => {

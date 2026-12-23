@@ -29,7 +29,9 @@ import {
 } from '../../hooks/useAuthServer';
 import { tryDecodeURIComponent } from '../../utils/dom';
 import { AuthProxySetting } from './AuthProxySetting';
+import { useAppBackend } from '../../components/BackendLoader';
 import { DiracMark } from '../../components/dirac-mark';
+import { pageSignInsOver, settleClaims } from './addAccountAttempt';
 import { leaveAuthFlow, markAuthEntry } from './authHistory';
 import { KeptFieldsScope } from './keptFields';
 import { LeftLogin, onLeftLogin } from './leftLogin';
@@ -133,7 +135,19 @@ export function AuthLayout() {
     [navigate, location, server]
   );
 
-  // A login whose form went before its answer came opens the app all the same.
+  // A sign-in given up is ended, also one another page of the app gave up.
+  const backend = useAppBackend();
+  useEffect(() => {
+    settleClaims(backend);
+    const stop = backend.accounts.subscribe(() => settleClaims(backend));
+    return () => {
+      stop();
+      pageSignInsOver();
+    };
+  }, [backend]);
+
+  // A login whose form went before its answer came opens the app all the same,
+  // unless another was sent since.
   const [left, setLeft] = useState<LeftLogin>();
   useEffect(() => onLeftLogin(setLeft), []);
   const leftFailure = useLoginComplete(left);

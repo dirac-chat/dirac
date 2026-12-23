@@ -5,8 +5,11 @@ import type { AppBackend } from '../../state/backend';
 import {
   AddAccountAttempt,
   CanceledSignIn,
+  endGivenUp,
+  giveUpPageSignIns,
   isCanceled,
   isClaimed,
+  pageSignInsOver,
   runOnSlot,
   settleClaims,
   wasVoided,
@@ -379,4 +382,79 @@ test('a sign-in that is sent takes the place of a sign-on still awaited', async 
   await login;
   attempt.finish();
   assert.equal(isClaimed(key), false);
+});
+
+test('of the sign-ins the pages send, the one sent last stays', async () => {
+  stored.clear();
+  pendingAccountUsed();
+  const { backend, signIn, removals, accounts } = fakeBackend();
+  const first = await pendingAccount(backend);
+  assert.equal(isClaimed(first), false);
+  const { login, answer } = heldLogin(backend, first);
+  // A page opened meanwhile has a blank login of its own.
+  assert.equal(isClaimed(first), true);
+  const second = await pendingAccount(backend);
+  assert.notEqual(second, first);
+  giveUpPageSignIns();
+  await assert.rejects(login, { name: 'CanceledSignIn', replaced: true });
+  assert.deepEqual(removals(), [], 'not before it is answered');
+  const later = heldLogin(backend, second);
+  signIn(first, '@robin:example.org');
+  answer({ account: '@robin:example.org', deviceId: 'NEWDEVICE', switched: false });
+  await settled();
+  settleClaims(backend);
+  assert.deepEqual(removals(), [], 'nor before the later one is');
+  signIn(second, '@wren:example.org', 'LATER');
+  later.answer({ account: '@wren:example.org', deviceId: 'LATER', switched: false });
+  await later.login;
+  assert.deepEqual(removals(), [{ account: first, reason: 'abandonedLogin', token: true }]);
+  pageSignInsOver();
+  giveUpPageSignIns();
+  await endGivenUp(backend);
+  settleClaims(backend);
+  await settled();
+  assert.equal(removals().length, 1);
+  assert.deepEqual(Array.from(accounts.keys()), ['@wren:example.org']);
+  assert.equal(stored.size, 0);
+});
+
+test('a sign-in of the pages that is refused leaves its slot for the next', async () => {
+  stored.clear();
+  pendingAccountUsed();
+  const { backend, removals } = fakeBackend();
+  const key = await pendingAccount(backend);
+  const refused = runOnSlot(backend, key, () => Promise.reject(new Error('no')), madeBy);
+  await assert.rejects(refused, { message: 'no' });
+  assert.equal(isClaimed(key), false);
+  giveUpPageSignIns();
+  assert.equal(await pendingAccount(backend), key);
+  // Another tab, or this one after a reload, picks it up as well.
+  pendingAccountUsed();
+  assert.equal(await pendingAccount(backend), key);
+  assert.deepEqual(removals(), []);
+});
+
+test('the same person signing in twice stays signed in, as the later sign-in', async () => {
+  stored.clear();
+  pendingAccountUsed();
+  const { backend, signIn, removals, accounts } = fakeBackend();
+  const first = await pendingAccount(backend);
+  const { login, answer } = heldLogin(backend, first);
+  const second = await pendingAccount(backend);
+  giveUpPageSignIns();
+  await assert.rejects(login, CanceledSignIn);
+  const later = heldLogin(backend, second);
+  signIn(first, '@robin:example.org');
+  answer({ account: '@robin:example.org', deviceId: 'NEWDEVICE', switched: false });
+  await settled();
+  // The backend finds the account here already.
+  const robin = { account: '@robin:example.org', deviceId: 'NEWDEVICE' };
+  later.answer({ ...robin, switched: true });
+  assert.deepEqual(await later.login, { ...robin, switched: false });
+  assert.deepEqual(removals(), []);
+  // Until it opens, another may still take its place.
+  giveUpPageSignIns();
+  await endGivenUp(backend);
+  assert.deepEqual(removals(), [{ account: first, reason: 'abandonedLogin', token: true }]);
+  assert.equal(accounts.has('@robin:example.org'), false);
 });
