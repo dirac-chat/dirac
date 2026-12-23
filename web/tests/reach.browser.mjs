@@ -257,6 +257,22 @@ mainViewSuite((check) => {
     }
   );
 
+  check(
+    'a contrast theme shows what a field is for once, not twice',
+    { ...contrast, at: `/home/${HARBOR}` },
+    async (view) => {
+      if (!(await hasContrast(view))) return;
+      // The words drawn over the field stand for its own, which are not seen.
+      const field = view.page.getByRole('textbox', { name: 'Search messages' });
+      await field.waitFor();
+      const own = await field.evaluate((input) => {
+        const { color, opacity } = getComputedStyle(input, '::placeholder');
+        return { color, opacity };
+      });
+      assert.ok(own.opacity === '0' || own.color === NOTHING, JSON.stringify(own));
+    }
+  );
+
   /** Tells from now on what comes in by moving. */
   const watchMoves = (page) =>
     page.evaluate(() => {

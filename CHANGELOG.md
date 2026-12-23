@@ -172,7 +172,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 ### Screen readers and the keyboard
 
 - The menu key, or Shift+F10, opens the menu of the message you went to with Tab. It opened the browser's menu, and the menu key moved to the message box.
-- With a contrast theme of Windows, every switch shows whether it is on. All had the same tick, on or off, and the table of what notifies you was empty. What is chosen in a list, a menu or a row of buttons has a frame, and so do buttons, text fields and dialogs. The frame of what has the focus is thicker.
+- With a contrast theme of Windows, every switch shows whether it is on. All had the same tick, on or off, and the table of what notifies you was empty. What is chosen in a list, a menu or a row of buttons has a frame, and so do buttons, text fields and dialogs. The frame of what has the focus is thicker. What an empty search field is for is no longer written twice in it, one over the other.
 - On a phone with large letters, a notice such as "Notifications could not be loaded" is read in lines, with its button below. It stood in a column one letter wide. "Mark all as read" and the choices of Explore Rooms no longer reach past the edge of the screen.
 - On a phone with large letters, rooms marked "Suggested" or "Space" and the groups in Browse Rooms and Explore Rooms have their names. Nothing was left of them beside the label or the button. The rooms in Notifications have theirs too.
 - On a phone with large letters, Message Search can be read: the filters no longer lie over one another, the title no longer lies over the way back, and every result says who wrote it.

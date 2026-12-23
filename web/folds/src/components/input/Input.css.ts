@@ -158,6 +158,8 @@ export const InputPlaceholderInput = style({
   selectors: {
     "&::placeholder": {
       color: "transparent",
+      // A contrast theme of the system paints what is transparent.
+      opacity: 0,
     },
   },
 });
