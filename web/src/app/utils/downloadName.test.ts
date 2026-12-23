@@ -1,6 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { namingType, resolveDownloadName, shownFileName } from './downloadName';
+import {
+  fileNameEnding,
+  namingType,
+  resolveDownloadName,
+  shownFileName,
+  splitFileName,
+} from './downloadName';
 
 test('downloads preserve long extensions from attachment filenames and message bodies', () => {
   ['My Modpack.mrpack', 'My Modpack.MRPACK', 'archive.torrent'].forEach((name) => {
@@ -33,6 +39,39 @@ test('a file name reads in the order of its characters', () => {
     assert.equal(shownFileName(name), name);
     assert.equal(resolveDownloadName({ filename: name }), name);
   });
+});
+
+test('a file name is shown in one line, without blanks in rows', () => {
+  const blank = '\u3164\u2800\u00a0\u2003';
+  const spread = ` notes\n\n${blank.repeat(50)}2024\u200b.t\u00adxt `;
+  assert.equal(shownFileName(spread), 'notes 2024.txt');
+  const family = '👩‍👩‍👧 می‌خواهم.png';
+  assert.equal(shownFileName(family), family);
+  assert.equal(
+    resolveDownloadName({ filename: `notes${blank.repeat(50)}.txt`, kind: 'file' }),
+    'notes .txt'
+  );
+});
+
+test('a file is known by the ending of its name', () => {
+  const endings = [
+    ['photos.ZIP', 'zip'],
+    ['song.mp3', 'mp3'],
+    ['notes.pdf.txt', 'txt'],
+    [`notes.pdf${' '.repeat(80)}.txt `, 'txt'],
+    ['notes', undefined],
+    ['.profile', undefined],
+    ['Meeting of 24. December', undefined],
+  ] as const;
+  endings.forEach(([name, ending]) => assert.equal(fileNameEnding(name), ending, name));
+});
+
+test('the last part of a long file name stands for itself', () => {
+  assert.deepEqual(splitFileName('notes.txt'), ['notes.txt', '']);
+  const long = `The plans of the harbor ${'and the pier '.repeat(20)}2024.txt`;
+  const [start, end] = splitFileName(long);
+  assert.equal(start + end, long);
+  assert.equal(end, 'pier 2024.txt'.padStart(14));
 });
 
 test('download suffixes stay before long extensions', () => {

@@ -119,6 +119,33 @@ await mainViewSuite((check) => {
     assert.equal(await offered('words'), 'Download');
   });
 
+  check('the end of a file name shows, however long it is', { at }, async (view) => {
+    await view.message(TIDES).waitFor();
+    const file = (name, body) =>
+      message(name, {
+        msgtype: 'm.file',
+        body,
+        url: mxc(name),
+        info: { mimetype: 'application/pdf', size: 1000 },
+      });
+    const long = `Harbor plans.pdf ${'and pier plans '.repeat(12)}2024.txt`;
+    await say(
+      view,
+      file('long', long),
+      file('blank', `Harbor plans.pdf${' \u2003'.repeat(90)}.txt`),
+      file('short', 'Harbor plans.pdf')
+    );
+    const row = rowOf(view, 'long');
+    const end = row.getByText('plans 2024.txt', { exact: true });
+    const part = await end.boundingBox();
+    const below = await row.getByRole('button', { name: /^Download/ }).boundingBox();
+    assert.ok(part.width > 40 && part.x + part.width <= below.x + below.width + 1);
+    assert.equal(await end.evaluate((one) => one.parentElement.textContent), long);
+    const kind = (name, ending) => rowOf(view, name).getByText(ending, { exact: true }).waitFor();
+    await Promise.all([kind('long', 'txt'), kind('blank', 'txt'), kind('short', 'pdf')]);
+    await rowOf(view, 'blank').getByText('Harbor plans.pdf .txt', { exact: true }).waitFor();
+  });
+
   check(
     'nothing moves by itself for someone who asked for less motion',
     { at, screen: { reducedMotion: 'reduce' } },
