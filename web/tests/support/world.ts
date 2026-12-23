@@ -1245,6 +1245,7 @@ export class World {
     });
     this.on('call.transports', () => ({ transports: [], livekit: false }));
     this.on('search.setIndexing', done);
+    this.on('search.suggest', () => ({ items: [], stamp: { revision: 1, session: 'mock' } }));
     this.on('raw.request', async ({ method, path, body, query }) => {
       if (path === '/_matrix/client/v1/media/preview_url') {
         const url = query?.find(([name]) => name === 'url')?.[1] ?? '';
