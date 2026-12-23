@@ -17,6 +17,7 @@ import type {} from './pack-management.harness';
 import type {} from './pack-media.harness';
 import type {} from './received-pictures.harness';
 import type {} from './search-settings.harness';
+import type {} from './shared-helpers.harness';
 import type {} from './support/mockBackend';
 import type {} from './top-banner.harness';
 import type {} from './uia-fallback.harness';
@@ -74,6 +75,7 @@ declare global {
      */
     calledFrames: boolean[];
     contextHits: (string | null)[];
+    clipboardAsked: string[];
     copies: any;
     copied: any;
     composerCopy: any;
