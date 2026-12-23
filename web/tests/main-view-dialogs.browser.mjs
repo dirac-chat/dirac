@@ -379,7 +379,7 @@ await mainViewSuite((check) => {
     const more = view.button('More options');
     await more.tap();
     await sheet.getByRole('button', { name: 'Invite', exact: true }).tap();
-    await sheet.getByPlaceholder('@username:server').waitFor();
+    await sheet.getByRole('combobox', { name: 'Invite to Harbor Plans' }).waitFor();
     await page.waitForTimeout(300);
     assert.doesNotMatch(await focused(view), /^field|message box/);
     await page.goBack();
