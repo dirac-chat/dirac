@@ -4,6 +4,10 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+### Rooms and messages
+
+- A pinned room dragged to another place stays there when you let go. Before, it could vanish from the list, and its new place was not saved, until you moved the mouse again. Let go outside the list, it returns to where it was. A space dragged a long way in a lobby no longer keeps all rooms folded after you let go.
+
 ## [v2.0.0-alpha.16] - 2026-12-22
 
 ### Security

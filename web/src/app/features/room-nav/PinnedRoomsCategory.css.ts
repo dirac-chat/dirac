@@ -10,6 +10,13 @@ export const GapActive = style({
   height: toRem(36),
 });
 
+/** The row being dragged: still in the page, with no room of its own. */
+export const Dragged = style({
+  height: 0,
+  overflow: 'hidden',
+  opacity: 0,
+});
+
 export const Placeholder = style({
   height: '100%',
   borderRadius: config.radii.R400,

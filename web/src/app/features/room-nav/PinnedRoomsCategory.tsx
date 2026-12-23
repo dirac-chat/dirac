@@ -36,6 +36,11 @@ type RowDropData = {
   index: number;
 };
 
+/** The list around the rows: what is dropped between them lands where it shows. */
+type ListDropData = {
+  type: 'pinned-list';
+};
+
 type DragSession = {
   roomId: string;
   fullOrder: string[];
@@ -114,6 +119,8 @@ type RowProps = {
   showAvatar: boolean;
   direct: boolean;
   disabled: boolean;
+  /** The row is being dragged: its place is taken, and it shows nowhere. */
+  dragged: boolean;
   onDragStart: (roomId: string) => void;
   onHoverChange: (hover?: HoverState) => void;
 };
@@ -126,6 +133,7 @@ function PinnedRoomRow({
   showAvatar,
   direct,
   disabled,
+  dragged,
   onDragStart,
   onHoverChange,
 }: RowProps) {
@@ -186,7 +194,7 @@ function PinnedRoomRow({
   }, [disabled, index, onHoverChange, roomId]);
 
   return (
-    <div ref={targetRef}>
+    <div ref={targetRef} className={dragged ? css.Dragged : undefined}>
       <RoomNavItem
         roomId={roomId}
         selected={selected}
@@ -220,6 +228,7 @@ export function PinnedRoomsCategory({
   const dragSessionRef = useRef<DragSession>(undefined);
   const [hoverState, setHoverState] = useState<HoverState>();
   const hoverStateRef = useRef<HoverState>(undefined);
+  const listRef = useRef<HTMLDivElement>(null);
   const [reorderState, reorderPinnedRooms] = useAsyncCallback<void, Error, [string[]]>(
     useCallback(
       async (nextPinnedRooms) => {
@@ -258,10 +267,26 @@ export function PinnedRoomsCategory({
     }).indexOf(dragSession.roomId);
   }, [dragSession, hoverState]);
 
-  const displayRoomIds = useMemo(() => {
-    if (!dragSession) return visibleRoomIds;
-    return dragSession.visibleOrder.filter((roomId) => roomId !== dragSession.roomId);
-  }, [dragSession, visibleRoomIds]);
+  // The dragged row stays in the page, folded: a browser tells only the
+  // element that a drag began on that it ended.
+  const displayRoomIds = dragSession?.visibleOrder ?? visibleRoomIds;
+  const draggedIndex = dragSession ? displayRoomIds.indexOf(dragSession.roomId) : -1;
+  /** Where a row stands among those that show. */
+  const shownIndex = (index: number) =>
+    draggedIndex !== -1 && index > draggedIndex ? index - 1 : index;
+
+  const listed = roomIds.length > 0;
+  useEffect(() => {
+    const list = listRef.current;
+    if (!list || !listed) return undefined;
+    return dropTargetForElements({
+      element: list,
+      canDrop: ({ source }) => (source.data as DragData).type === 'pinned-room',
+      getData: (): ListDropData => ({ type: 'pinned-list' }),
+      // Off the list, the row goes back to where it was.
+      onDragLeave: () => setHoverState(undefined),
+    });
+  }, [listed]);
 
   useEffect(() => {
     const scrollElement = scrollRef.current;
@@ -282,10 +307,11 @@ export function PinnedRoomsCategory({
           setDragSession(undefined);
           setHoverState(undefined);
 
-          if (!currentSession) return;
+          // Let go off the list, or put back with Escape: nothing moves.
+          if (!currentSession || !dropTarget) return;
 
           let dropData: RowDropData | undefined;
-          if (dropTarget && (dropTarget.data as RowDropData).type === 'pinned-row') {
+          if ((dropTarget.data as RowDropData).type === 'pinned-row') {
             dropData = dropTarget.data as RowDropData;
           } else if (currentHover) {
             dropData = {
@@ -295,7 +321,7 @@ export function PinnedRoomsCategory({
             };
           }
           const closestEdge =
-            dropTarget && (dropTarget.data as RowDropData).type === 'pinned-row'
+            (dropTarget.data as RowDropData).type === 'pinned-row'
               ? extractClosestEdge(dropTarget.data)
               : currentHover?.closestEdge ?? null;
           if (!dropData) return;
@@ -354,7 +380,7 @@ export function PinnedRoomsCategory({
   if (roomIds.length === 0) return null;
 
   return (
-    <NavCategory>
+    <NavCategory ref={listRef}>
       <NavCategoryHeader>
         <RoomNavCategoryButton
           closed={closed}
@@ -369,23 +395,26 @@ export function PinnedRoomsCategory({
 
         return (
           <React.Fragment key={roomId}>
-            <Placeholder active={placeholderIndex === index} />
+            <Placeholder
+              active={index !== draggedIndex && placeholderIndex === shownIndex(index)}
+            />
             <PinnedRoomRow
               roomId={roomId}
-              index={index}
+              index={shownIndex(index)}
               selected={selectedRoomId === roomId}
               linkPath={getLinkPath(roomId)}
               notificationMode={getNotificationMode(roomId)}
               showAvatar={showAvatar?.(roomId) ?? false}
               direct={direct?.(roomId) ?? false}
               disabled={!canReorder}
+              dragged={index === draggedIndex}
               onDragStart={handleDragStart}
               onHoverChange={handleHoverChange}
             />
           </React.Fragment>
         );
       })}
-      <Placeholder active={placeholderIndex === displayRoomIds.length} />
+      <Placeholder active={placeholderIndex === shownIndex(displayRoomIds.length)} />
     </NavCategory>
   );
 }
