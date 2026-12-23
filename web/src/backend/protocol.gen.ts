@@ -822,7 +822,14 @@ local: boolean,
 /**
  * A local echo that could not be sent.
  */
-failed: boolean, };
+failed: boolean,
+/**
+ * What the timeline warns about the sender's authenticity, for the
+ * latest event of a room (`RoomSummary::latest`): a preview then says
+ * nothing of the event. Absent when it warns of nothing, and in every
+ * other summary.
+ */
+shield?: Shield, };
 
 export type ExportKeysParams = {
 /**

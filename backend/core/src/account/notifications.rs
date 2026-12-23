@@ -787,7 +787,7 @@ async fn notifies(active: &Active, room: &Room, event: &TimelineEvent) -> bool {
 
 /// What the timeline warns about the sender of an event, if anything: by
 /// the same lax policy (`timeline::shield`).
-fn shield_of(room: &Room, info: Option<&EncryptionInfo>) -> Option<Shield> {
+pub(super) fn shield_of(room: &Room, info: Option<&EncryptionInfo>) -> Option<Shield> {
     if !room.encryption_state().is_encrypted() {
         return None;
     }
@@ -2717,6 +2717,12 @@ mod tests {
                     .decrypt_event(&Raw::new(&event).unwrap().cast_unchecked(), None)
                     .await
                     .unwrap();
+                // The room's preview warns as the timeline does, by what is
+                // known of the sender's devices at the time.
+                let warned = async || crate::account::rooms::shield_now(&room, &event).await;
+                if id == "$first" {
+                    assert_eq!(warned().await, Some(Shield::Unsigned));
+                }
                 // Told once the homeserver answered, however long that
                 // takes here: the test is not about the patience.
                 let notice = crate::account::blocked_mentions::TEST_PATIENCE
@@ -2726,6 +2732,7 @@ mod tests {
                     )
                     .await
                     .unwrap();
+                assert_eq!(warned().await, (!signed).then_some(Shield::Unsigned));
                 if signed {
                     assert_eq!(notice.shield, None);
                     assert_eq!(notice.content["body"], body);

@@ -1386,6 +1386,7 @@ pub(super) mod tests {
             },
             local: false,
             failed: false,
+            shield: None,
         })
     }
 
