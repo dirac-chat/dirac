@@ -99,7 +99,10 @@ const IDLE: Duration = Duration::from_secs(60);
 const BACKUP_WAIT: Duration = Duration::from_secs(2);
 /// How often the events that still wait for their keys are tried again, and
 /// how many at a time: a try asks the backup for keys it may have.
+#[cfg(not(test))]
 const RETRY_SEALED_EVERY: Duration = Duration::from_secs(5 * 60);
+#[cfg(test)]
+const RETRY_SEALED_EVERY: Duration = Duration::from_secs(1);
 const RETRY_SEALED: u32 = 100;
 /// How long the state stream lets changes gather before it reads the state
 /// again.
@@ -4629,6 +4632,8 @@ async fn keys(active: Arc<Active>) {
         return;
     };
     futures_util::pin_mut!(received);
+    // Its own time, whatever arrives meanwhile: keys can come every minute.
+    let mut retry_at = Instant::now() + RETRY_SEALED_EVERY;
     loop {
         let sessions = tokio::select! {
             batch = received.next() => match batch {
@@ -4645,8 +4650,11 @@ async fn keys(active: Arc<Active>) {
             () = search.unseal_now.notified() => {
                 Some(search.unseal_sessions.lock().unwrap().drain().collect())
             }
-            _ = sleep(RETRY_SEALED_EVERY) => None,
+            () = sleep(retry_at.saturating_duration_since(Instant::now())) => None,
         };
+        if sessions.is_none() {
+            retry_at = Instant::now() + RETRY_SEALED_EVERY;
+        }
         if !search.indexing() {
             continue;
         }
@@ -5774,6 +5782,119 @@ mod tests {
         assert!(released);
         assert!(!shown().await);
         account.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What waits for its key is tried again at its own times, also while
+    /// keys of other messages keep arriving, as they do for an account in
+    /// busy rooms: its own key can be here without the feed having told so.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn keys_that_keep_arriving_do_not_hold_back_what_waits() {
+        use matrix_sdk::ruma::{RoomId, device_id, user_id};
+        use matrix_sdk_base::crypto::{
+            olm::{InboundGroupSession, SenderData},
+            store::CryptoStore,
+            types::EventEncryptionAlgorithm,
+            vodozemac::{
+                Curve25519PublicKey, Curve25519SecretKey, Ed25519SecretKey,
+                megolm::{GroupSession, SessionConfig},
+            },
+        };
+        use serde_json::json;
+
+        const HALL: &str = "!hall:example.org";
+        let (account, active, dir, _) = crate::account::auth::tests::signed_in(|received| {
+            (received.method == "POST" && received.path.contains("/join"))
+                .then(|| (200, json!({ "room_id": HALL })))
+        })
+        .await;
+        let hall = RoomId::parse(HALL).unwrap();
+        active.client.join_room_by_id(&hall).await.expect("joined");
+        active.search.known_for_tests().await;
+        active
+            .search_set_indexing(SetIndexingParams {
+                enabled: true,
+                only_if_unset: false,
+            })
+            .await
+            .unwrap();
+
+        let sender_key = Curve25519PublicKey::from(&Curve25519SecretKey::new());
+        let signing_key = Ed25519SecretKey::new().public_key();
+        let inbound = |outbound: &GroupSession| {
+            InboundGroupSession::new(
+                sender_key,
+                signing_key,
+                &hall,
+                &outbound.session_key(),
+                SenderData::sender_verified(
+                    user_id!("@writer:example.org"),
+                    device_id!("WRITER"),
+                    signing_key,
+                ),
+                None,
+                EventEncryptionAlgorithm::MegolmV1AesSha2,
+                None,
+                false,
+            )
+            .unwrap()
+        };
+        let mut outbound = GroupSession::new(SessionConfig::version_1());
+        let key = inbound(&outbound);
+        let plain = json!({
+            "room_id": HALL, "type": "m.room.message",
+            "content": { "msgtype": "m.text", "body": "zqxwaited" },
+        });
+        let ciphertext = outbound.encrypt(plain.to_string().as_bytes()).to_base64();
+        // Sent after this device came to be.
+        let ts = now_ms() + 60_000;
+        let raw = json!({
+            "event_id": "$waits", "sender": "@writer:example.org", "origin_server_ts": ts,
+            "type": "m.room.encrypted",
+            "content": {
+                "algorithm": "m.megolm.v1.aes-sha2", "ciphertext": ciphertext,
+                "session_id": outbound.session_id(), "sender_key": sender_key.to_base64(),
+                "device_id": "WRITER",
+            },
+        });
+        let sealed = Change::Sealed(Sealed {
+            event_id: "$waits".to_owned(),
+            room_id: HALL.to_owned(),
+            session_id: outbound.session_id(),
+            ts,
+            raw: raw.to_string(),
+        });
+        let seen = active.search.seen();
+        assert!(
+            active
+                .search
+                .apply(vec![sealed], Vec::new(), None, Vec::new(), seen, None)
+                .await
+        );
+        let machine = active.client.olm_machine_for_testing().await;
+        let store = machine.as_ref().unwrap().store();
+        // Its key gets here without being told of.
+        CryptoStore::save_inbound_group_sessions(&**store, vec![key], None)
+            .await
+            .unwrap();
+
+        let mut read = false;
+        for _ in 0..80 {
+            let other = inbound(&GroupSession::new(SessionConfig::version_1()));
+            store
+                .import_exported_room_keys(vec![other.export().await], |_, _| {})
+                .await
+                .unwrap();
+            if count_of(&active.search, &[HALL], "zqxwaited").await == 1 {
+                read = true;
+                break;
+            }
+            sleep(Duration::from_millis(100)).await;
+        }
+        assert!(read, "the message was not tried again");
+        drop(machine);
+        account.shutdown().await;
+        drop(active);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
