@@ -128,6 +128,8 @@ declare global {
     tabWalk: any;
     said: { text: string; live: string }[];
     clipboardAsked: string[];
+    /** What a right click met in the page (`support/rightClick.mjs`). */
+    clickRecord?: { lines: string[]; stop: () => void };
     copies: any;
     copied: any;
     composerCopy: any;
@@ -205,6 +207,8 @@ declare global {
     releaseWorkerLock: any;
     removals: any;
     removed: any;
+    /** Where a message stood after each change of the page (main-view-timeline). */
+    stood: number[];
     takeoverAsked: any;
     testNotifications: any;
     testSounds: any;

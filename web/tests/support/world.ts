@@ -304,6 +304,9 @@ export class World {
   /** Rooms whose details wait for the suite. */
   private readonly heldRooms = new Set<string>();
 
+  /** Whether what loading more brings waits for `bringLoaded`. */
+  private loadedLate = false;
+
   /** Commands refused until the suite says otherwise, with the error. */
   private readonly refused = new Map<string, Refusal>();
 
@@ -1038,7 +1041,7 @@ export class World {
       if (focus.t !== 'event' || !open) return { reachedEnd: true };
       if (dir === 'back') open.from = Math.max(0, (open.from ?? 0) - count);
       else open.behind = Math.max(0, (open.behind ?? 0) - count);
-      this.refresh(roomId);
+      if (!this.loadedLate) this.refresh(roomId);
       return { reachedEnd: (dir === 'back' ? open.from : open.behind) === 0 };
     });
 
@@ -1822,6 +1825,19 @@ export class World {
     this.held.delete(method);
   }
 
+  /**
+   * What loading more around a message brings comes after the answer, once
+   * `bringLoaded` is called: the page shows the two one after the other.
+   */
+  lateLoaded() {
+    this.loadedLate = true;
+  }
+
+  bringLoaded(roomId: string) {
+    this.loadedLate = false;
+    this.refresh(roomId);
+  }
+
   /** The messages of so many rooms are held back until a deletion is through the index. */
   withhold(rooms: number) {
     const index = this.searchIndex;
@@ -1948,6 +1964,8 @@ export type WorldControl = Pick<
   | 'hold'
   | 'release'
   | 'holdRoom'
+  | 'lateLoaded'
+  | 'bringLoaded'
   | 'releaseRoom'
   | 'refuse'
   | 'refuseOnce'
@@ -1999,6 +2017,8 @@ export const controlOf = (world: World): WorldControl => ({
   hold: world.hold.bind(world),
   release: world.release.bind(world),
   holdRoom: world.holdRoom.bind(world),
+  lateLoaded: world.lateLoaded.bind(world),
+  bringLoaded: world.bringLoaded.bind(world),
   releaseRoom: world.releaseRoom.bind(world),
   refuse: world.refuse.bind(world),
   refuseOnce: world.refuseOnce.bind(world),
