@@ -4,6 +4,7 @@
 // in the same image without a blank frame; a tile that shrinks keeps it.
 // Once reduced, the tile never draws the original again.
 import assert from 'node:assert/strict';
+import { answerPictures } from './support/answeredPictures.mjs';
 import { openHarnessBrowser } from './support/harnessBrowser.mjs';
 
 const browser = await openHarnessBrowser(process.env.INLINE_PREVIEW_TEST_BROWSER ?? 'msedge');
@@ -33,9 +34,8 @@ try {
     'base64'
   );
   let fetched = 0;
-  await page.route('**/__media/**', async (route) => {
+  await answerPictures(page, screenshot, () => {
     fetched += 1;
-    await route.fulfill({ contentType: 'image/png', body: screenshot });
   });
 
   const run = (name, ...values) =>

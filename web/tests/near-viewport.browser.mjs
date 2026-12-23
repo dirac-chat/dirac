@@ -1,6 +1,7 @@
 // Run with a local Vite server: NEAR_VIEWPORT_TEST_URL=http://127.0.0.1:8082 node tests/near-viewport.browser.mjs
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
+import { answerPictures } from './support/answeredPictures.mjs';
 import { openHarnessBrowser } from './support/harnessBrowser.mjs';
 
 const browser = await openHarnessBrowser(process.env.NEAR_VIEWPORT_TEST_BROWSER ?? 'msedge');
@@ -11,24 +12,7 @@ const base = process.env.NEAR_VIEWPORT_TEST_URL ?? 'http://127.0.0.1:8082';
 const graphic = await readFile(new URL('./fixtures/pack-media/graphic.png', import.meta.url));
 /** The pictures asked of the homeserver, by name. */
 let asked = [];
-const ask = (url) => asked.push(new URL(url).pathname.split('/').pop());
-// Answered in the page, not with `page.route`: that turns the browser's caches
-// off, since Chromium 161 also the one a picture mounted again is drawn from.
-await page.exposeFunction('askedForPicture', ask);
-await page.addInitScript((picture) => {
-  const { fetch } = window;
-  const bytes = Uint8Array.from(atob(picture), (char) => char.charCodeAt(0));
-  window.fetch = async (input, init) => {
-    const { url } = new Request(input, init);
-    if (!url.includes('/__media/')) return fetch(input, init);
-    await Reflect.get(window, 'askedForPicture')(url);
-    return new Response(bytes.slice(), { headers: { 'content-type': 'image/png' } });
-  };
-}, graphic.toString('base64'));
-// One asked for past `fetch`, as by an address given to an image.
-page.on('request', (request) => {
-  if (request.url().includes('/__media/')) ask(request.url());
-});
+await answerPictures(page, graphic, (url) => asked.push(new URL(url).pathname.split('/').pop()));
 const run = (name, ...values) =>
   page.evaluate(({ method, args }) => window.nearViewportTests[method](...args), {
     method: name,
