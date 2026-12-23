@@ -14,8 +14,7 @@ import { useMediaUrl } from '../../hooks/useMediaClient';
 import { useRoomNavigate } from '../../hooks/useRoomNavigate';
 import { mDirectAtom } from '../../state/mDirectList';
 import { UserAvatar } from '../../components/user-avatar';
-import { useSetting } from '../../state/hooks/settings';
-import { settingsAtom } from '../../state/settings';
+import { useNotifiesHere } from '../../state/hooks/notifiesHere';
 import { notificationPermission } from '../../utils/dom';
 import {
   areCallsDisabled,
@@ -41,8 +40,7 @@ const ringFailed = (error: unknown) => {
  * keyed by it) and ends at the ring's end at the latest.
  */
 function useRinging(account: string, ring: Ring, title: string) {
-  const [showNotifications] = useSetting(settingsAtom, 'showNotifications');
-  const [sounds] = useSetting(settingsAtom, 'isNotificationSounds');
+  const { show: showNotifications, sound: sounds } = useNotifiesHere(account);
   const latest = { showNotifications, title, ring };
   const settings = useRef(latest);
   settings.current = latest;

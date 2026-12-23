@@ -21,6 +21,7 @@ import {
 import { useSetting } from '../../state/hooks/settings';
 import { useIgnoredUsers } from '../../hooks/useIgnoredUsers';
 import { settingsAtom } from '../../state/settings';
+import { useNotifiesHere } from '../../state/hooks/notifiesHere';
 import { useSwitchAccount } from '../../hooks/useSwitchAccount';
 import { useOpenVerification } from '../../hooks/useOpenVerification';
 import { signInNotice, signInRequest } from '../../state/verificationRequest';
@@ -163,8 +164,7 @@ function InviteNotifications() {
 
   const switchTo = useSwitchAccount();
   const alive = useAlive();
-  const [showNotifications] = useSetting(settingsAtom, 'showNotifications');
-  const [notificationSound] = useSetting(settingsAtom, 'isNotificationSounds');
+  const { show: showNotifications, sound: notificationSound } = useNotifiesHere(account);
 
   const notify = useCallback(
     (newInvites: number) => {
@@ -271,8 +271,7 @@ function MessageNotifications({ shown, slot }: { shown: boolean; slot: string })
     () => replica.store('rooms', {}, account, signIn),
     [replica, account, signIn]
   );
-  const [showNotifications] = useSetting(settingsAtom, 'showNotifications');
-  const [notificationSound] = useSetting(settingsAtom, 'isNotificationSounds');
+  const { show: showNotifications, sound: notificationSound } = useNotifiesHere(account);
   const [showContent] = useSetting(settingsAtom, 'showNotificationContent');
   const showContentRef = useRef(showContent);
   showContentRef.current = showContent;
@@ -651,8 +650,7 @@ function SignInNotifications({ shown }: { shown?: string }) {
   const account = useAccount();
   const verification = useStreamValue('verification', {}, account) ?? undefined;
   const verifiedHere = deviceVerification(useShownSessionVerification(account));
-  const [showNotifications] = useSetting(settingsAtom, 'showNotifications');
-  const [notificationSound] = useSetting(settingsAtom, 'isNotificationSounds');
+  const { show: showNotifications, sound: notificationSound } = useNotifiesHere(account);
   const open = useOpenVerification(shown);
   const alive = useAlive();
   const notificationRef = useRef<Notification>(undefined);

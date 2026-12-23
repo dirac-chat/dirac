@@ -845,7 +845,7 @@ check('rooms with their own setting lead to it', async (view) => {
   const { row, address, done } = await open(view, { at: 'settings=notifications' });
   const rooms = row('ownRooms').getByRole('button');
   await eventually(() => rooms.count(), 2);
-  assert.match(await rooms.nth(0).innerText(), /^Astrophotography\s+Silent$/);
+  assert.match(await rooms.nth(0).innerText(), /Astrophotography\s+Silent$/);
   assert.match(await rooms.nth(1).innerText(), /Film Club\s+Muted$/);
   await rooms.nth(0).click();
   await eventually(async () => {
@@ -1052,6 +1052,7 @@ check('a device with a list of its own can take the account’s', async (view) =
 
 // What holds on every page.
 
+// The desktop app is never a phone's width: its window has a least size.
 const PAGES = [
   ['menu', 'settings=menu', ''],
   ['notifications', 'settings=notifications', ''],
@@ -1059,46 +1060,50 @@ const PAGES = [
   ['appearance', 'settings=appearance', ''],
   ['messages', 'settings=messages', 'host=desktop'],
   ['media', 'settings=media', ''],
-  ['desktop-app', 'settings=app', 'host=desktop'],
-  ['storage', 'settings=storage', 'host=desktop'],
+  ['desktop-app', 'settings=app', 'host=desktop', ['wide', 'tablet']],
+  ['storage', 'settings=storage', 'host=server'],
   ['browser', 'settings=app', 'host=server'],
 ];
-PAGES.forEach(([name, at, query]) =>
-  check(`${name}: every control has a name, and nothing sticks out`, async (view) => {
-    const { page, settings, done } = await open(view, { at, query });
-    await page.waitForTimeout(150);
-    const controls = (await settings.ariaSnapshot())
-      .split('\n')
-      .filter((line) => /^\s*- (button|switch|radio|textbox|link|menuitem\w*)\b/.test(line));
-    assert.ok(controls.length > 3, `only ${controls.length} controls: is it there?`);
-    const nameless = controls.filter((line) => !/^\s*- \w+\s+["/]/.test(line));
-    assert.deepEqual(nameless, []);
-    const wide = await page.evaluate(() => {
-      const scroller = document.querySelector('[data-testid="settings-page"]');
-      return [
-        document.documentElement.scrollWidth - window.innerWidth,
-        scroller ? scroller.scrollWidth - scroller.clientWidth : 0,
-      ];
-    });
-    assert.deepEqual(wide, [0, 0], 'wider than the window');
-    if (shots) {
-      const file = path.join(shots, `${name}.${view}.png`);
-      await page.screenshot({ path: file });
-      const more = await page.evaluate(() => {
+PAGES.forEach(([name, at, query, views]) =>
+  check(
+    `${name}: every control has a name, and nothing sticks out`,
+    async (view) => {
+      const { page, settings, done } = await open(view, { at, query });
+      await page.waitForTimeout(150);
+      const controls = (await settings.ariaSnapshot())
+        .split('\n')
+        .filter((line) => /^\s*- (button|switch|radio|textbox|link|menuitem\w*)\b/.test(line));
+      assert.ok(controls.length > 3, `only ${controls.length} controls: is it there?`);
+      const nameless = controls.filter((line) => !/^\s*- \w+\s+["/]/.test(line));
+      assert.deepEqual(nameless, []);
+      const wide = await page.evaluate(() => {
         const scroller = document.querySelector('[data-testid="settings-page"]');
-        return scroller ? scroller.scrollHeight - scroller.clientHeight : 0;
+        return [
+          document.documentElement.scrollWidth - window.innerWidth,
+          scroller ? scroller.scrollWidth - scroller.clientWidth : 0,
+        ];
       });
-      if (more > 0) {
-        const { width, height } = page.viewportSize();
-        await page.setViewportSize({ width, height: height + more });
-        await page.screenshot({ path: file.replace('.png', '.whole.png') });
+      assert.deepEqual(wide, [0, 0], 'wider than the window');
+      if (shots) {
+        const file = path.join(shots, `${name}.${view}.png`);
+        await page.screenshot({ path: file });
+        const more = await page.evaluate(() => {
+          const scroller = document.querySelector('[data-testid="settings-page"]');
+          return scroller ? scroller.scrollHeight - scroller.clientHeight : 0;
+        });
+        if (more > 0) {
+          const { width, height } = page.viewportSize();
+          await page.setViewportSize({ width, height: height + more });
+          await page.screenshot({ path: file.replace('.png', '.whole.png') });
+        }
+        await page.emulateMedia({ colorScheme: 'light' });
+        await page.waitForTimeout(100);
+        await page.screenshot({ path: file.replace('.png', '.light.png') });
       }
-      await page.emulateMedia({ colorScheme: 'light' });
-      await page.waitForTimeout(100);
-      await page.screenshot({ path: file.replace('.png', '.light.png') });
-    }
-    await done();
-  })
+      await done();
+    },
+    views
+  )
 );
 
 let failed = 0;

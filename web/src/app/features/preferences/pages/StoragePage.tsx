@@ -191,7 +191,7 @@ function IndexSection({ who, accounts }: PageProps) {
       </Spot>
       <LinkRow
         title="Indexed rooms"
-        note="How far back each one goes, and rooms to add"
+        note="How far back each one goes, and rooms to add."
         onClick={() => follow({ page: 'indexedRooms', account: who.account }, 'index')}
       />
     </Section>

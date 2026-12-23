@@ -127,7 +127,8 @@ export class SettingsWorld {
   constructor(several: boolean) {
     this.backend = new MockBackend({ account: MIKA, capabilities: ['mediaPrefetch'] });
     const { backend } = this;
-    backend.keyed('accounts', {}, several ? ACCOUNTS : [ACCOUNTS[1]], null);
+    // The page's own list of accounts is open already: it hears of these.
+    backend.fixture('accounts', {}, null)?.reset(several ? ACCOUNTS : [ACCOUNTS[1]]);
     ACCOUNTS.forEach(({ account: id }) => {
       backend.keyed('rooms', {}, ROOMS[id], id);
       backend.value('blockedMentions', {}, { users: [] }, id);

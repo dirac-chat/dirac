@@ -157,7 +157,7 @@ function LevelsSection({ who, accounts }: PageProps) {
       </Spot>
       <LinkRow
         title="People whose mentions stay quiet"
-        note="With the people you have blocked, in Privacy"
+        note="With the people you have blocked, in Privacy."
         shown={quiet && String(quiet.length)}
         onClick={() => follow({ page: 'privacy', account: who.account, at: 'people' }, 'levels')}
       />

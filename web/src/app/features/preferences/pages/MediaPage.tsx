@@ -38,7 +38,7 @@ function LoadingSettings() {
       {offered && (
         <LinkRow
           title="Fetch pictures as they arrive"
-          note="And how much storage they may use"
+          note="And how much storage they may use."
           shown={state && prefetches}
           onClick={() => follow({ page: 'storage', at: 'prefetch' }, 'autoLoad')}
         />

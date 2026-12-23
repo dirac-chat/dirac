@@ -55,7 +55,7 @@ function PreviewSection() {
       <Toggle s="encryptedPreviews" value={show} onChange={choose} />
       <LinkRow
         title="Previews in other rooms"
-        note="In Messages, for all your chats"
+        note="In Messages, for all your chats."
         onClick={() => follow({ page: 'messages', at: 'previews' }, 'encryptedPreviews')}
       />
     </Section>
