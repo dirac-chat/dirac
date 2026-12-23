@@ -65,6 +65,24 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Turning a tablet, or making the window narrower or wider, no longer starts the room list and the open page over when Dirac changes between its phone layout and the one with everything side by side: where you had scrolled to and what you were typing stay.
 - When you create a room or space, the choice you have made stays recognizable under the pointer, and a choice that is disabled no longer lights up.
 - When someone changes their avatar, or a room its picture, the old one stays until the new one has loaded. Before, initials showed in between.
+### Browse Rooms, the page of a space
+
+- The page of a space has a new look and a new name: Browse Rooms, formerly Lobby. It shows all rooms of the space and of the spaces in it, those you are in at once and the others as soon as your homeserver answers, and they stay while it is asked again.
+- Find a room in a space by its name or topic, or show only the rooms you have not joined.
+- "Arrange rooms" puts rooms and groups in order, by dragging or with arrows, also on phones and with the keyboard. A room can be moved into another group.
+- A room of the space you cannot see is listed only for those who manage the space, who can remove it.
+- An empty space offers right there to create or add its first room.
+
+### Creating rooms and spaces
+
+- Creating a room or a space opens one box, with the same questions wherever you open it, over the page you are on. In a space it says which one.
+- New rooms are encrypted from the start, chat and voice rooms alike, except public ones. You can turn it off before the room is created, and never after.
+- A new public room or space can be shown in Explore Rooms.
+- Give a room or space its picture when you create it.
+- An address that is taken is said while you type, and the address is made from the name.
+- If something goes wrong after a room was created, Dirac says what is missing and lets you try only that again.
+- On phones, a space can be created again from the add menu.
+- Leaving a room or space asks in one small question with its name, and says when you would need a new invitation to come back.
 
 ## [v2.0.0-alpha.17] - 2026-12-22
 
