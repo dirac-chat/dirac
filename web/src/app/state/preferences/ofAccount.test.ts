@@ -35,6 +35,7 @@ const says = (
   account: part(account),
   accountPrivate: part(accountPrivate, careful),
   keywords,
+  exploreServers: [],
 });
 const show = (kept: AccountKept, name: SettingName) => accountShown(kept, name).value;
 const changesOf = (kept: AccountKept) => {

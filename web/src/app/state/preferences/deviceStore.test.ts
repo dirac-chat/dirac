@@ -122,6 +122,7 @@ const CHOSEN = {
   ...DEFAULTS,
   useSystemTheme: false,
   themeId: 'dark-theme',
+  exploreServers: ['two.example', 'one.example'],
   monochromeMode: true,
   isMarkdown: false,
   editorToolbar: true,

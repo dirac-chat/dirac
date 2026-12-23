@@ -471,12 +471,83 @@ fn more_than_fits_stays_here_and_is_told() {
 }
 
 #[test]
+fn servers_added_at_once_both_stay_in_the_order_they_were_added() {
+    let mut server = Server::default();
+    let (mut one, mut two) = (Phone::new(), Phone::new());
+    calm(&mut server, &mut [&mut one, &mut two], T0);
+    one.set("exploreServer:one.example", json!(true), T0 + 20);
+    two.set("exploreServer:two.example", json!(true), T0 + 10);
+    two.set("exploreServer:three.example", json!(true), T0 + 30);
+    calm(&mut server, &mut [&mut one, &mut two], T0 + SECOND);
+    let all = ["two.example", "one.example", "three.example"];
+    assert_eq!(one.keeper.shown().explore_servers, all);
+    assert_eq!(two.keeper.shown().explore_servers, all);
+
+    // One is taken away, and later added again: it goes to the end.
+    one.set("exploreServer:two.example", Value::Null, T0 + MINUTE);
+    calm(&mut server, &mut [&mut one, &mut two], T0 + MINUTE);
+    assert_eq!(two.keeper.shown().explore_servers, all[1..]);
+    two.set("exploreServer:two.example", json!(true), T0 + 2 * MINUTE);
+    calm(&mut server, &mut [&mut one, &mut two], T0 + 2 * MINUTE);
+    let last = ["one.example", "three.example", "two.example"];
+    assert_eq!(one.keeper.shown().explore_servers, last);
+}
+
+#[test]
+fn a_list_that_is_given_keeps_its_order_and_says_no_times() {
+    let mut server = Server::default();
+    let mut device = Phone::new();
+    device.sync(&server, T0);
+    let names = ["two.example", "one.example", "three.example"];
+    let mut values = vec![offered("theme", json!("dark"), true)];
+    values.extend(names.map(|name| offered(&format!("{EXPLORE_SERVER}{name}"), json!(true), true)));
+    let answer = device.keeper.offer(SettingsPart::You, &values, false, T0);
+    assert_eq!(answer.unwrap().0, OfferOutcome::Given);
+    assert_eq!(device.keeper.shown().explore_servers, names);
+    device.set("exploreServer:four.example", json!(true), T0 + SECOND);
+    calm(&mut server, &mut [&mut device], T0 + SECOND);
+
+    let content: Value = serde_json::from_str(&server.events[&Kind::Preferences]).unwrap();
+    assert_eq!(content["s"]["theme"]["t"], json!(0));
+    for name in names {
+        let time = content["s"][format!("{EXPLORE_SERVER}{name}")]["t"].as_u64();
+        assert!(time.unwrap() < 10);
+    }
+    let mut other = Phone::new();
+    other.sync(&server, T0 + MINUTE);
+    let all = [
+        "two.example",
+        "one.example",
+        "three.example",
+        "four.example",
+    ];
+    assert_eq!(other.keeper.shown().explore_servers, all);
+}
+
+#[test]
+fn more_servers_than_an_account_keeps_are_told() {
+    let server = Server::default();
+    let mut device = Phone::new();
+    device.sync(&server, T0);
+    let add = |at: usize| change(&format!("{EXPLORE_SERVER}s{at}.example"), json!(true));
+    let most: Vec<_> = (0..doc::MAX_SERVERS).map(add).collect();
+    device.keeper.set(&most, T0).unwrap();
+    assert_eq!(device.keeper.shown().you.problem, None);
+    device.keeper.set(&[add(doc::MAX_SERVERS)], T0).unwrap();
+    let shown = device.keeper.shown();
+    assert_eq!(shown.you.problem, Some(SettingsProblem::TooLarge));
+    assert_eq!(shown.explore_servers.len(), doc::MAX_SERVERS + 1);
+}
+
+#[test]
 fn what_is_no_setting_is_refused_whole() {
     let mut device = Phone::new();
     let bad = [
         change("wallpaper", json!(1)),
         change("keyword:", json!(true)),
         change("keyword:tea", json!("yes")),
+        change("exploreServer:no name", json!(true)),
+        change("exploreServer:one.example", json!(1)),
         change("dateFormat", json!("x".repeat(201))),
         change("zoom", json!(1.5)),
         change("compress.lossy", json!({ "askAbove": 1.5 })),

@@ -40,6 +40,7 @@ const says = (you = {}, account = {}, accountPrivate = {}): AccountSettings => (
   account: part(account),
   accountPrivate: part(accountPrivate),
   keywords: [],
+  exploreServers: [],
 });
 
 test('without accounts that keep them, all settings are the device s', () => {
@@ -101,10 +102,13 @@ test('after the last sign-out the look and the device s own stay, and no more', 
     ANN,
     says({ theme: 'dark' }, { 'levels.dm': 'ignore' }, { activity: false })
   );
+  settings.set('exploreServers', ['matrix.example.org']);
+  assert.deepEqual(old().exploreServers, ['matrix.example.org']);
   settings.layer?.accountsAre([]);
   items.clear();
   settings.emptied();
   assert.deepEqual([settings.get('theme'), settings.get('zoom')], ['dark', 125]);
+  assert.deepEqual(settings.get('exploreServers'), []);
   const text = JSON.stringify(Array.from(items));
   assert.ok(!text.includes('example.org'));
   assert.deepEqual([old().themeId, old().hideActivity ?? false], ['dark-theme', false]);

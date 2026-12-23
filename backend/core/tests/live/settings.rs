@@ -85,6 +85,18 @@ impl Device {
             .await;
     }
 
+    /// Waits until this device has both servers for Explore Rooms, and says
+    /// all of them in their order.
+    async fn servers(&mut self, two: [&str; 2]) -> Value {
+        self.ui
+            .wait(self.settings, &format!("{two:?}"), |settings| {
+                let servers = settings.value["exploreServers"].clone();
+                let there = |name| servers.as_array().unwrap().contains(&json!(name));
+                two.into_iter().all(there).then_some(servers)
+            })
+            .await
+    }
+
     /// Writes the event as something else than Dirac would.
     async fn write_raw(&mut self, content: Value) {
         let account = self.account.clone();
@@ -169,14 +181,22 @@ async fn settings_follow_the_account_to_every_device() {
     let before = a.writes() + b.writes();
     let (developer, markdown) = (json!(first == "dark"), json!(first != "dark"));
     futures_util::join!(
-        async { a.set(&[("developerTools", developer.clone())]).await },
-        async { b.set(&[("markdown", markdown.clone())]).await }
+        async {
+            let one = ("exploreServer:one.example", json!(true));
+            a.set(&[("developerTools", developer.clone()), one]).await
+        },
+        async {
+            let two = ("exploreServer:two.example", json!(true));
+            b.set(&[("markdown", markdown.clone()), two]).await
+        }
     );
     let both = [("developerTools", developer), ("markdown", markdown)];
     a.has(&both).await;
     b.has(&both).await;
     let writes = a.writes() + b.writes() - before;
     assert!(writes <= 4, "{writes} writes for two changes");
+    let servers = ["one.example", "two.example"];
+    assert_eq!(a.servers(servers).await, b.servers(servers).await);
 
     // Entries from clocks that are wrong: a month ahead is changed all the
     // same, and a time nothing can have yet counts for nothing.
@@ -203,6 +223,7 @@ async fn settings_follow_the_account_to_every_device() {
     let mut c = Device::new("settings-c", &homeserver, me).await;
     c.has(&[("theme", json!(second)), ("messageSpacing", json!("200"))])
         .await;
+    assert_eq!(c.servers(servers).await, a.servers(servers).await);
     let writes = a.writes() + b.writes() - before;
     // The first is the one that emptied it.
     assert!((2..=3).contains(&writes), "{writes} writes");

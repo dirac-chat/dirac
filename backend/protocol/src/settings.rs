@@ -164,14 +164,32 @@ settings! {
 /// keyword is an entry of its own in `SettingsPart::AccountPrivate`, so that
 /// two devices that add different ones keep both. Its value is `true`.
 pub const KEYWORD: &str = "keyword:";
+/// The same for a server the user added to Explore Rooms, whose name
+/// follows, in `SettingsPart::You`.
+pub const EXPLORE_SERVER: &str = "exploreServer:";
+
+/// The lists whose items are entries of their own, with the part of each.
+pub const LISTS: [(&str, SettingsPart); 2] = [
+    (KEYWORD, SettingsPart::AccountPrivate),
+    (EXPLORE_SERVER, SettingsPart::You),
+];
+
+/// The list an entry is an item of, by what its name starts with, and the
+/// item.
+pub fn item_of(name: &str) -> Option<(&'static str, &str)> {
+    LISTS
+        .into_iter()
+        .find_map(|(list, _)| Some((list, name.strip_prefix(list)?)))
+}
 
 /// The part a name of this version belongs to; `None` for one it does not
 /// know.
 pub fn part_of(name: &str) -> Option<SettingsPart> {
-    if name.starts_with(KEYWORD) {
-        return Some(SettingsPart::AccountPrivate);
+    let list = LISTS.into_iter().find(|(list, _)| name.starts_with(list));
+    match list {
+        Some((_, part)) => Some(part),
+        None => SettingKey::from_name(name).map(SettingKey::part),
     }
-    SettingKey::from_name(name).map(SettingKey::part)
 }
 
 /// The `settings` stream: what this account keeps, and what of it is not
@@ -186,6 +204,9 @@ pub struct AccountSettings {
     pub account_private: SettingsOf,
     /// The keywords in force, in the order they were added.
     pub keywords: Vec<String>,
+    /// The servers the account's user added to Explore Rooms, in the order
+    /// they were added.
+    pub explore_servers: Vec<String>,
 }
 
 impl AccountSettings {
@@ -213,11 +234,12 @@ impl AccountSettings {
 #[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct SettingsOf {
-    /// The values by name, without the keywords (`AccountSettings::keywords`)
-    /// and without names this version does not know. A name that is missing
-    /// has its default, or its careful side while `careful` is set. For the
-    /// account's own parts the values in force on this device; for the
-    /// user's parts the account's.
+    /// The values by name, without the items of lists
+    /// (`AccountSettings::keywords`, `explore_servers`) and without names
+    /// this version does not know. A name that is missing has its default, or
+    /// its careful side while `careful` is set. For the account's own parts
+    /// the values in force on this device; for the user's parts the
+    /// account's.
     pub values: BTreeMap<String, Json>,
     pub kept: SettingsKept,
     /// What this device goes by, for the account's own parts. Whom the
@@ -226,7 +248,8 @@ pub struct SettingsOf {
     /// in the same moment as this one, and they differ.
     pub state: SettingsState,
     /// The names in which this device differs from the account, while
-    /// `state` is `undecided` or `apart`. A keyword counts with its prefix.
+    /// `state` is `undecided` or `apart`. An item of a list counts with what
+    /// its name starts with.
     pub differs: Vec<String>,
     /// A private setting whose value is not in `values` is on its careful
     /// side: this device does not know yet what the user chose, or cannot
@@ -330,9 +353,10 @@ pub enum SettingsNote {
 #[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct SettingChange {
-    /// A `SettingKey`, or `keyword:` and the word.
+    /// A `SettingKey`, or an item of a list: `keyword:` and the word,
+    /// `exploreServer:` and the server.
     pub key: String,
-    /// Null for the default, and for a keyword that is removed.
+    /// Null for the default, and for an item that is removed.
     pub value: Json,
     /// How long ago it was made, in milliseconds: a time would mix two
     /// clocks where the UI and the backend run on different machines.
@@ -438,7 +462,7 @@ mod tests {
         let mut seen = std::collections::BTreeSet::new();
         for key in SettingKey::ALL {
             assert!(seen.insert(key.name()), "{} twice", key.name());
-            assert!(!key.name().starts_with(KEYWORD));
+            assert_eq!(item_of(key.name()), None);
             assert_eq!(SettingKey::from_name(key.name()), Some(*key));
             assert_eq!(
                 serde_json::to_value(key).unwrap(),
@@ -449,6 +473,11 @@ mod tests {
             assert!(key.careful().is_none() || key.part().is_private());
         }
         assert_eq!(part_of("keyword:tea"), Some(SettingsPart::AccountPrivate));
+        assert_eq!(item_of("keyword:tea"), Some((KEYWORD, "tea")));
+        assert_eq!(
+            part_of("exploreServer:example.org"),
+            Some(SettingsPart::You)
+        );
         assert_eq!(part_of("somethingNewer"), None);
     }
 }

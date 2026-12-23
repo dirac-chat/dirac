@@ -8,8 +8,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use dirac_protocol::{
     BackendError,
     settings::{
-        AccountSettings, KEYWORD, OfferOutcome, OfferedSetting, SettingChange, SettingsChoice,
-        SettingsKept, SettingsLock, SettingsPart, SettingsProblem, SettingsState,
+        AccountSettings, EXPLORE_SERVER, KEYWORD, OfferOutcome, OfferedSetting, SettingChange,
+        SettingsChoice, SettingsKept, SettingsLock, SettingsPart, SettingsProblem, SettingsState,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -124,8 +124,14 @@ pub(super) struct Keeper {
     random: fn() -> u64,
 }
 
-fn from_offer(offered: &OfferedSetting, now: u64) -> Own {
-    let time = offered.age.map_or(0, |age| now.saturating_sub(age));
+/// `nth` tells the items of a list apart where nobody says when they were
+/// added: they keep their order, and every time of a change is later.
+fn from_offer((nth, offered): (usize, &OfferedSetting), now: u64) -> Own {
+    let time = match offered.age {
+        Some(age) => now.saturating_sub(age),
+        None if dirac_protocol::settings::item_of(&offered.key).is_some() => nth as u64,
+        None => 0,
+    };
     Own {
         entry: Entry::new(offered.value.clone(), time),
         chosen: offered.chosen,
@@ -394,7 +400,8 @@ impl Keeper {
             state: SettingsState::Starting,
             entries: values
                 .iter()
-                .map(|offered| (offered.key.clone(), from_offer(offered, now)))
+                .enumerate()
+                .map(|(nth, offered)| (offered.key.clone(), from_offer((nth, offered), now)))
                 .collect(),
             later,
         };
@@ -488,13 +495,7 @@ impl Keeper {
 
     fn too_large(&self, kind: Kind) -> bool {
         self.record.known.get(&kind).is_some_and(|known| {
-            known.content(kind).is_none()
-                || known.parts.values().any(|entries| {
-                    let words = entries.iter().filter(|(name, entry)| {
-                        name.starts_with(KEYWORD) && !entry.value.is_null()
-                    });
-                    words.count() > doc::MAX_KEYWORDS
-                })
+            known.content(kind).is_none() || known.parts.values().any(doc::too_many)
         })
     }
 
@@ -671,8 +672,10 @@ impl Keeper {
                     .is_some_and(|writing| writing.refused);
                 refused.then_some(SettingsProblem::Refused)
             };
-            if part == SettingsPart::AccountPrivate {
-                shown.keywords = doc::keywords(force);
+            match part {
+                SettingsPart::AccountPrivate => shown.keywords = doc::items(force, KEYWORD),
+                SettingsPart::You => shown.explore_servers = doc::items(force, EXPLORE_SERVER),
+                _ => {}
             }
         }
         shown

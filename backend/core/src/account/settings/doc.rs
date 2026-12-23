@@ -14,7 +14,10 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
-use dirac_protocol::settings::{KEYWORD, SettingKey, SettingsLock, SettingsPart, part_of};
+use dirac_protocol::settings::{
+    EXPLORE_SERVER, KEYWORD, LISTS, SettingKey, SettingsLock, SettingsPart, item_of, part_of,
+};
+use matrix_sdk::ruma::ServerName;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
@@ -26,13 +29,15 @@ pub(super) const MAX_EVENT: usize = 64 * 1024;
 /// The most a newer version's settings may take of it. An event with more is
 /// ignored as a whole: trimmed, it would lose a newer version's settings.
 const MAX_UNKNOWN: usize = 32 * 1024;
-/// The longest text in a value, and the longest keyword, in characters.
+/// The longest text in a value, and the longest item of a list, in
+/// characters.
 const MAX_TEXT: usize = 200;
 /// The largest value of one setting, as JSON.
 const MAX_VALUE: usize = 1024;
 pub(super) const MAX_KEYWORDS: usize = 500;
-/// How many removed keywords are kept, so that a device that was away does
-/// not bring them back.
+pub(super) const MAX_SERVERS: usize = 100;
+/// How many removed items of a list are kept, so that a device that was away
+/// does not bring them back.
 const REMOVED_KEPT: usize = 200;
 /// How far ahead of this device's clock an entry may be. One written with a
 /// time nothing can beat could never be changed again.
@@ -91,7 +96,7 @@ impl Kind {
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(Debug))]
 pub(super) struct Entry {
-    /// Null for the default, and for a keyword that was removed.
+    /// Null for the default, and for an item of a list that was removed.
     #[serde(rename = "v")]
     pub value: Value,
     /// When it was changed, in milliseconds since the epoch; 0 for a value
@@ -189,14 +194,27 @@ fn keeps(value: &Value) -> bool {
 
 /// Whether `value` can be the setting `name`, which this version knows.
 pub(super) fn valid(name: &str, value: &Value) -> bool {
-    match name.strip_prefix(KEYWORD) {
-        Some(word) => {
-            !word.is_empty()
-                && word.chars().count() <= MAX_TEXT
+    match item_of(name) {
+        Some((list, item)) => {
+            !item.is_empty()
+                && item.chars().count() <= MAX_TEXT
+                && (list != EXPLORE_SERVER || ServerName::parse(item).is_ok())
                 && matches!(value, Value::Null | Value::Bool(true))
         }
         None => keeps(value),
     }
+}
+
+/// Whether a list has more items than an account keeps.
+pub(super) fn too_many(entries: &Entries) -> bool {
+    [(KEYWORD, MAX_KEYWORDS), (EXPLORE_SERVER, MAX_SERVERS)]
+        .into_iter()
+        .any(|(list, most)| {
+            let items = entries
+                .iter()
+                .filter(|(name, entry)| name.starts_with(list) && !entry.value.is_null());
+            items.count() > most
+        })
 }
 
 /// The day this was built, in milliseconds since the epoch.
@@ -317,19 +335,21 @@ pub(super) fn merge(into: &mut Entries, from: &Entries) {
     trim(into);
 }
 
-/// Drops the removed keywords beyond the latest ones.
+/// Drops the removed items of lists beyond the latest ones.
 fn trim(entries: &mut Entries) {
-    let mut removed: Vec<(u64, String)> = entries
-        .iter()
-        .filter(|(name, entry)| name.starts_with(KEYWORD) && entry.value.is_null())
-        .map(|(name, entry)| (entry.time, name.clone()))
-        .collect();
-    if removed.len() <= REMOVED_KEPT {
-        return;
-    }
-    removed.sort_by(|a, b| b.cmp(a));
-    for (_, name) in removed.drain(REMOVED_KEPT..) {
-        entries.remove(&name);
+    for (list, _) in LISTS {
+        let mut removed: Vec<(u64, String)> = entries
+            .iter()
+            .filter(|(name, entry)| name.starts_with(list) && entry.value.is_null())
+            .map(|(name, entry)| (entry.time, name.clone()))
+            .collect();
+        if removed.len() <= REMOVED_KEPT {
+            continue;
+        }
+        removed.sort_by(|a, b| b.cmp(a));
+        for (_, name) in removed.drain(REMOVED_KEPT..) {
+            entries.remove(&name);
+        }
     }
 }
 
@@ -369,18 +389,19 @@ pub(super) fn change(entries: &mut Entries, name: &str, value: Value, at: u64) -
     true
 }
 
-/// The keywords, in the order they were added.
-pub(super) fn keywords(entries: &Entries) -> Vec<String> {
-    let mut words: Vec<(u64, &str)> = entries
+/// The items of `list`, in the order they were added.
+pub(super) fn items(entries: &Entries, list: &str) -> Vec<String> {
+    let mut items: Vec<(u64, &str)> = entries
         .iter()
         .filter(|(_, entry)| !entry.value.is_null())
-        .filter_map(|(name, entry)| Some((entry.time, name.strip_prefix(KEYWORD)?)))
+        .filter_map(|(name, entry)| Some((entry.time, name.strip_prefix(list)?)))
         .collect();
-    words.sort_unstable();
-    words.into_iter().map(|(_, word)| word.to_owned()).collect()
+    items.sort_unstable();
+    items.into_iter().map(|(_, item)| item.to_owned()).collect()
 }
 
-/// The values this version knows but for the keywords; a default is absent.
+/// The values this version knows but for the items of lists; a default is
+/// absent.
 pub(super) fn values(entries: &Entries) -> BTreeMap<String, Value> {
     entries
         .iter()
@@ -417,11 +438,11 @@ pub(super) fn differs(own: &OwnEntries, theirs: &Entries) -> Vec<String> {
         })
         .map(|(name, _)| name.clone())
         .collect();
-    // A keyword of the account's that this device never offered.
+    // An item of a list of the account's that this device never offered.
     names.extend(
         theirs
             .keys()
-            .filter(|name| name.starts_with(KEYWORD) && !own.contains_key(*name))
+            .filter(|name| item_of(name).is_some() && !own.contains_key(*name))
             .filter(|name| their(name).is_some())
             .cloned(),
     );

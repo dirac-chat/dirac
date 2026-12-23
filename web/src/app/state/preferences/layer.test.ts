@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import { mock, test } from 'node:test';
 import {
+  EXPLORE_SERVER_PREFIX,
   KEYWORD_PREFIX,
   SETTINGS,
   type AccountSettings,
@@ -58,8 +59,12 @@ class OldStore implements OldSettings {
   putPreviews = (account: string, show: boolean) => this.answered.set(account, show);
 }
 
-const partOfKey = (key: string): SettingsPart =>
-  key.startsWith(KEYWORD_PREFIX) ? 'accountPrivate' : SETTINGS[key as keyof typeof SETTINGS].part;
+const partOfKey = (key: string): SettingsPart => {
+  if (key.startsWith(EXPLORE_SERVER_PREFIX)) return 'you';
+  return key.startsWith(KEYWORD_PREFIX)
+    ? 'accountPrivate'
+    : SETTINGS[key as keyof typeof SETTINGS].part;
+};
 
 /** The backend of one account, as far as the page can tell. */
 class Backend {
@@ -93,10 +98,12 @@ class Backend {
       };
     };
     const [you, youPrivate, account, accountPrivate] = PARTS.map(of);
-    const keywords = Object.keys(this.values)
-      .filter((key) => key.startsWith(KEYWORD_PREFIX))
-      .map((key) => key.slice(KEYWORD_PREFIX.length));
-    return { you, youPrivate, account, accountPrivate, keywords };
+    const items = (list: string) =>
+      Object.keys(this.values)
+        .filter((key) => key.startsWith(list))
+        .map((key) => key.slice(list.length));
+    const [keywords, exploreServers] = [KEYWORD_PREFIX, EXPLORE_SERVER_PREFIX].map(items);
+    return { you, youPrivate, account, accountPrivate, keywords, exploreServers };
   }
 
   put(key: string, value: unknown) {
@@ -242,9 +249,12 @@ test('two tabs that change something at once both keep it', async () => {
   b.layer.set('clock24', true);
   a.layer.set('keywords', ['tea'], ANN);
   b.layer.set('keywords', ['tea', 'milk'], ANN);
+  a.layer.set('exploreServers', ['one.example']);
+  b.layer.set('exploreServers', ['one.example', 'two.example']);
   a.layer.reload();
   assert.deepEqual([a.show('theme'), a.show('clock24')], ['dark', true]);
   assert.deepEqual(a.show('keywords', ANN), ['tea', 'milk']);
+  assert.deepEqual(a.show('exploreServers'), ['one.example', 'two.example']);
   await a.settle();
   await b.settle();
   assert.deepEqual(ann.values, {
@@ -252,6 +262,8 @@ test('two tabs that change something at once both keep it', async () => {
     clock24: true,
     'keyword:tea': true,
     'keyword:milk': true,
+    'exploreServer:one.example': true,
+    'exploreServer:two.example': true,
   });
   assert.deepEqual([b.show('theme'), b.show('clock24')], ['dark', true]);
 });

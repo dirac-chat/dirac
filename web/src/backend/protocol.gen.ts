@@ -105,7 +105,12 @@ export type AccountSettings = { you: SettingsOf, youPrivate: SettingsOf, account
 /**
  * The keywords in force, in the order they were added.
  */
-keywords: Array<string>, };
+keywords: Array<string>,
+/**
+ * The servers the account's user added to Explore Rooms, in the order
+ * they were added.
+ */
+exploreServers: Array<string>, };
 
 /**
  * One account as the switcher shows it. The `accounts` stream is keyed by
@@ -3235,11 +3240,12 @@ export type SetStateParams = { roomId: string, type: string, stateKey: string, c
  */
 export type SettingChange = {
 /**
- * A `SettingKey`, or `keyword:` and the word.
+ * A `SettingKey`, or an item of a list: `keyword:` and the word,
+ * `exploreServer:` and the server.
  */
 key: string,
 /**
- * Null for the default, and for a keyword that is removed.
+ * Null for the default, and for an item that is removed.
  */
 value: JsonValue,
 /**
@@ -3273,11 +3279,12 @@ export type SettingsNote = "carefulAfterReset" | "nothingFound";
  */
 export type SettingsOf = {
 /**
- * The values by name, without the keywords (`AccountSettings::keywords`)
- * and without names this version does not know. A name that is missing
- * has its default, or its careful side while `careful` is set. For the
- * account's own parts the values in force on this device; for the
- * user's parts the account's.
+ * The values by name, without the items of lists
+ * (`AccountSettings::keywords`, `explore_servers`) and without names
+ * this version does not know. A name that is missing has its default, or
+ * its careful side while `careful` is set. For the account's own parts
+ * the values in force on this device; for the user's parts the
+ * account's.
  */
 values: { [key in string]: JsonValue }, kept: SettingsKept,
 /**
@@ -3289,7 +3296,8 @@ values: { [key in string]: JsonValue }, kept: SettingsKept,
 state: SettingsState,
 /**
  * The names in which this device differs from the account, while
- * `state` is `undecided` or `apart`. A keyword counts with its prefix.
+ * `state` is `undecided` or `apart`. An item of a list counts with what
+ * its name starts with.
  */
 differs: Array<string>,
 /**
@@ -4371,3 +4379,5 @@ export const SETTINGS = {
 
 /** What the name of a keyword's entry starts with. */
 export const KEYWORD_PREFIX = 'keyword:';
+/** What the name of an added server's entry starts with. */
+export const EXPLORE_SERVER_PREFIX = 'exploreServer:';

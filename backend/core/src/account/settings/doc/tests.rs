@@ -181,7 +181,25 @@ fn an_entry_that_is_none_is_left_out_and_the_others_stay() {
         "keyword:kettle": { "v": "yes", "t": 5 },
         format!("keyword:{}", "x".repeat(MAX_TEXT + 1)): { "v": true, "t": 5 },
     }));
-    assert_eq!(keywords(&words), ["tea"]);
+    assert_eq!(items(&words, KEYWORD), ["tea"]);
+    // A server's name is one, and stands in the event of its part.
+    let servers = entries(json!({
+        "exploreServer:two.example": { "v": true, "t": 5 },
+        "exploreServer:one.example:8448": { "v": true, "t": 6 },
+        "exploreServer:gone.example": { "v": null, "t": 7 },
+        "exploreServer:": { "v": true, "t": 5 },
+        "exploreServer:no name": { "v": true, "t": 5 },
+        "exploreServer:https://three.example": { "v": true, "t": 5 },
+        "keyword:tea": { "v": true, "t": 5 },
+    }));
+    assert_eq!(servers.len(), 3);
+    assert_eq!(
+        items(&servers, EXPLORE_SERVER),
+        ["two.example", "one.example:8448"]
+    );
+    assert!(values(&servers).is_empty());
+    let hidden = private(json!({ "exploreServer:two.example": { "v": true, "t": 5 } }));
+    assert!(hidden.is_empty());
 }
 
 #[test]
@@ -258,7 +276,7 @@ fn different_changes_both_stay_and_of_one_the_later() {
         &private(json!({ "keyword:tea": { "v": true, "t": 2 } })),
         &private(json!({ "keyword:kettle": { "v": true, "t": 1 } })),
     );
-    assert_eq!(keywords(&more), ["kettle", "tea"]);
+    assert_eq!(items(&more, KEYWORD), ["kettle", "tea"]);
 }
 
 #[test]
@@ -336,7 +354,7 @@ fn only_the_latest_removed_keywords_are_kept_on_every_device() {
     assert_eq!(all.len(), REMOVED_KEPT + 1);
     assert_eq!(merged(&a, &merged(&c, &b)), all);
     assert!(all.contains_key("keyword:449") && !all.contains_key("keyword:199"));
-    assert_eq!(keywords(&all), ["tea"]);
+    assert_eq!(items(&all, KEYWORD), ["tea"]);
 }
 
 #[test]

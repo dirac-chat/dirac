@@ -5,6 +5,7 @@ import {
   type SettingsPart,
   type SpecialLevel,
 } from '../../../backend/protocol.gen';
+import { isServerName } from '../../utils/serverName';
 import { isAndroid } from '../../utils/user-agent';
 import { sameValue } from './same';
 import { mibOf, sizeOf } from './sizes';
@@ -290,6 +291,17 @@ const encryptedPreviews: Definition<boolean> = {
   toOld: (_, old) => old,
 };
 
+/** The servers added to Explore Rooms, in the order they were added. */
+const exploreServers: Definition<string[]> = {
+  fallback: () => [],
+  check: (raw) =>
+    Array.isArray(raw)
+      ? Array.from(new Set(raw.filter((one) => isServerName(one) && one.length <= MAX_TEXT)))
+      : undefined,
+  fromOld: (old) => old.exploreServers,
+  toOld: (value, old) => ({ ...old, exploreServers: value }),
+};
+
 type Definitions = { [K in SettingName]: Definition<SettingValue<K>> };
 
 /** Every setting once: a name the types have and this table has not does not compile. */
@@ -359,6 +371,7 @@ const definitions: Definitions = {
     )
   ),
   keywords,
+  exploreServers,
 
   zoom: whole('pageZoom', 100, 25, 500),
   mediaAutoLoad,
@@ -398,6 +411,7 @@ export const isSettingName = (name: string): name is SettingName =>
 /** The part of an account a setting is kept in; undefined for this device's own. */
 export const partOf = (name: SettingName): SettingsPart | undefined => {
   if (name === 'keywords') return 'accountPrivate';
+  if (name === 'exploreServers') return 'you';
   return name in SETTINGS ? SETTINGS[name as SettingKey].part : undefined;
 };
 

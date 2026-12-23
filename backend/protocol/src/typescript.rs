@@ -11,7 +11,7 @@ use ts_rs::{Config, TS, TypeVisitor};
 use crate::{
     PROTOCOL_VERSION,
     envelope::ENVELOPE_TS,
-    settings::{KEYWORD, SettingKey},
+    settings::{EXPLORE_SERVER, KEYWORD, SettingKey},
     table::{Scope, Shape, command_table, stream_table},
 };
 
@@ -177,7 +177,7 @@ pub fn generate() -> String {
     }
     writeln!(
         out,
-        "}} as const satisfies Record<SettingKey, {{ part: SettingsPart; careful?: boolean }}>;\n\n/** What the name of a keyword's entry starts with. */\nexport const KEYWORD_PREFIX = '{KEYWORD}';"
+        "}} as const satisfies Record<SettingKey, {{ part: SettingsPart; careful?: boolean }}>;\n\n/** What the name of a keyword's entry starts with. */\nexport const KEYWORD_PREFIX = '{KEYWORD}';\n/** What the name of an added server's entry starts with. */\nexport const EXPLORE_SERVER_PREFIX = '{EXPLORE_SERVER}';"
     )
     .unwrap();
     // ts-rs leaves a space after a field followed by its doc comment.

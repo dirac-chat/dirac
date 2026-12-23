@@ -1,10 +1,11 @@
-import type {
-  AccountSettings,
-  OfferedSetting,
-  SettingChange,
-  SettingsChoice,
-  SettingsOffered,
-  SettingsPart,
+import {
+  EXPLORE_SERVER_PREFIX,
+  type AccountSettings,
+  type OfferedSetting,
+  type SettingChange,
+  type SettingsChoice,
+  type SettingsOffered,
+  type SettingsPart,
 } from '../../../backend/protocol.gen';
 import { sameValue } from './same';
 import { SETTING_NAMES, definitionOf, isSettingName, partOf } from './table';
@@ -29,7 +30,11 @@ export type Kept = {
   /** The account does not have it: it shows on this device alone. */
   mine?: true;
 };
-export type Entries = { [K in SettingName]?: Kept };
+/**
+ * By name. A list is an entry for each of its items, which keep the order
+ * they were added in: `exploreServer:<server>`, true or removed.
+ */
+export type Entries = Partial<Record<string, Kept>>;
 
 /**
  * What becomes of this device's values once it is known what the account has.
@@ -55,7 +60,7 @@ export type You = {
   /** What this device shows; a name that is missing has its default. */
   own: Entries;
   /** Names whose change the backend has not stored yet. */
-  waiting: SettingName[];
+  waiting: string[];
   /** Accounts whose different settings the user was told of. */
   seen: string[];
 };
@@ -63,30 +68,72 @@ export type You = {
 /** What a backend is to be asked. Each may be asked again. */
 export type Ask =
   | { ask: 'offer'; account: string; part: HalfName; values: OfferedSetting[]; later: boolean }
-  | { ask: 'set'; account: string; names: SettingName[]; changes: SettingChange[] }
+  | { ask: 'set'; account: string; names: string[]; changes: SettingChange[] }
   | { ask: 'choose'; account: string; part: SettingsPart; choice: SettingsChoice };
 
 /** What is known of each signed-in account's settings. */
 export type Known = ReadonlyMap<string, AccountSettings>;
 
+const LIST = 'exploreServers';
+const isItem = (key: string): boolean => key.startsWith(EXPLORE_SERVER_PREFIX);
+const itemKey = (item: string): string => `${EXPLORE_SERVER_PREFIX}${item}`;
+/** The items of the list, in their order. */
+const itemsOf = (own: Entries): string[] =>
+  Object.keys(own)
+    .filter((key) => isItem(key) && own[key]?.v === true)
+    .map((key) => key.slice(EXPLORE_SERVER_PREFIX.length));
+/** The setting an entry belongs to. */
+export const nameOf = (key: string): SettingName | undefined => {
+  if (isItem(key)) return LIST;
+  return isSettingName(key) ? key : undefined;
+};
+const namesOf = (keys: readonly string[]): SettingName[] =>
+  Array.from(new Set(keys.flatMap((key) => nameOf(key) ?? [])));
+
+/** Those of a half that are one entry each. */
 const NAMES: Record<HalfName, SettingName[]> = {
-  you: SETTING_NAMES.filter((name) => partOf(name) === 'you'),
+  you: SETTING_NAMES.filter((name) => partOf(name) === 'you' && name !== LIST),
   youPrivate: SETTING_NAMES.filter((name) => partOf(name) === 'youPrivate'),
 };
 export const halfOf = (name: SettingName): HalfName | undefined =>
-  HALVES.find((half) => NAMES[half].includes(name));
+  HALVES.find((half) => partOf(name) === half);
+const halfOfKey = (key: string): HalfName | undefined => {
+  const name = nameOf(key);
+  return name && halfOf(name);
+};
+
+/** What an account has of a half, with the items of the list in their order. */
+const theirsOf = (settings: AccountSettings, half: HalfName): Record<string, unknown> => ({
+  ...settings[half].values,
+  ...(half === 'you' &&
+    Object.fromEntries(settings.exploreServers.map((item) => [itemKey(item), true]))),
+});
+
+/** The entries a half has or could have. */
+const keysOf = (half: HalfName, ...has: object[]): string[] => {
+  const items = half === 'you' ? has.flatMap((one) => Object.keys(one)).filter(isItem) : [];
+  return Array.from(new Set([...NAMES[half], ...items]));
+};
 
 const fallbackOf = (name: SettingName): unknown => definitionOf(name).fallback();
 
 /** What this device shows for a name. A value this version does not know shows as the default. */
 export const shownOf = (own: Entries, name: SettingName): unknown => {
+  if (name === LIST) return itemsOf(own);
   const entry = own[name];
   if (entry === undefined || entry.v === null) return fallbackOf(name);
   return definitionOf(name).check(entry.v as never) ?? fallbackOf(name);
 };
 
+/** A value as it is kept: null for the default. */
+export const keptOf = (own: Entries, name: SettingName): unknown => {
+  if (name !== LIST) return own[name]?.v ?? null;
+  const items = itemsOf(own);
+  return items.length > 0 ? items : null;
+};
+
 /** `own` without `drop`, and with `put`. */
-const withEntries = (own: Entries, drop: readonly SettingName[], put: Entries): Entries => {
+const withEntries = (own: Entries, drop: readonly string[], put: Entries): Entries => {
   const next = { ...own };
   drop.forEach((name) => delete next[name]);
   return { ...next, ...put };
@@ -142,10 +189,8 @@ export const readYou = (raw: unknown): You | undefined => {
   return {
     ...(followed && { follows }),
     halves: { you, youPrivate },
-    own: Object.fromEntries(Object.entries(own).filter(([name]) => isSettingName(name))),
-    waiting: readTexts(raw.waiting).filter(
-      (name) => isSettingName(name) && name in own
-    ) as SettingName[],
+    own: Object.fromEntries(Object.entries(own).filter(([key]) => key !== LIST && nameOf(key))),
+    waiting: readTexts(raw.waiting).filter((key) => key in own && key !== LIST && nameOf(key)),
     seen: readTexts(raw.seen),
   };
 };
@@ -156,21 +201,29 @@ const withHalf = (you: You, name: HalfName, half: Half): You =>
 const eachHalf = (you: You, change: (half: Half, name: HalfName) => Half): You =>
   HALVES.reduce((soFar, name) => withHalf(soFar, name, change(soFar.halves[name], name)), you);
 
-/** The names of a half in which this device and the account's `values` differ. */
-const differences = (
-  you: You,
-  half: HalfName,
-  values: AccountSettings['you']['values']
-): SettingName[] =>
-  NAMES[half].filter((name) => {
-    const theirs = values[name] ?? null;
+/** The names of a half in which this device and the account differ. */
+const differences = (you: You, half: HalfName, settings: AccountSettings): SettingName[] => {
+  const values = theirsOf(settings, half);
+  const differs = keysOf(half, you.own, values).filter((key) => {
+    const theirs = values[key] ?? null;
+    const name = nameOf(key) as SettingName;
+    if (name === LIST) return !sameValue(theirs, you.own[key]?.v ?? null);
     const shown = theirs === null ? fallbackOf(name) : definitionOf(name).check(theirs as never);
     // What a newer version chose shows here as it did, and is no difference.
     return shown !== undefined && !sameValue(shown, shownOf(you.own, name));
   });
+  return namesOf(differs);
+};
 
 const untouched = (you: You, half: HalfName): boolean =>
-  NAMES[half].every((name) => (you.own[name]?.v ?? null) === null);
+  keysOf(half, you.own).every((key) => (you.own[key]?.v ?? null) === null);
+
+/** `own` with the list of the user, as it is kept elsewhere, as entries. */
+const withItems = (own: Entries): Entries => {
+  const { [LIST]: list, ...others } = own;
+  const items = Array.isArray(list?.v) ? (list.v as string[]) : [];
+  return { ...others, ...Object.fromEntries(items.map((item) => [itemKey(item), { v: true }])) };
+};
 
 /**
  * The state of a device that never had one, with the values it had: `own`
@@ -180,7 +233,7 @@ export const begin = (own: Entries, accounts: readonly string[]): You => {
   const you: You = {
     follows: accounts[0],
     halves: { you: { state: 'alone' }, youPrivate: { state: 'alone' } },
-    own,
+    own: withItems(own),
     waiting: [],
     seen: [],
   };
@@ -196,7 +249,8 @@ export const accountsAre = (you: You, accounts: readonly string[]): You => {
   if (you.follows !== undefined && accounts.includes(you.follows)) return you;
   if (accounts.length === 0) {
     if (you.follows === undefined) return you;
-    // Nobody's now: a look without times, and nothing private.
+    // Nobody's now: a look without times, nothing private, and not where
+    // the user looked for rooms.
     const own: Entries = {};
     NAMES.you.forEach((name) => {
       const entry = you.own[name];
@@ -222,22 +276,34 @@ export const accountsAre = (you: You, accounts: readonly string[]): You => {
 export const follow = (you: You, account: string): You =>
   eachHalf({ ...you, follows: account, waiting: [] }, () => ({ state: 'starting', how: 'join' }));
 
+/** `own` with the items of the list as the account has them first. */
+const inOrder = (own: Entries, first: readonly string[]): Entries => {
+  const keys = Object.keys(own);
+  const items = Array.from(new Set([...first.filter((key) => key in own), ...keys.filter(isItem)]));
+  const order = [...keys.filter((key) => !isItem(key)), ...items];
+  return Object.fromEntries(order.map((key) => [key, own[key]]));
+};
+
 /** Goes by the account's values, but for what was changed here since. */
-const taken = (you: You, half: HalfName, values: AccountSettings['you']['values']): You => {
-  const free = NAMES[half].filter((name) => !you.waiting.includes(name));
+const taken = (you: You, half: HalfName, settings: AccountSettings): You => {
+  const values = theirsOf(settings, half);
+  const free = keysOf(half, you.own, values).filter((key) => !you.waiting.includes(key));
   const put: Entries = {};
-  const drop: SettingName[] = [];
-  free.forEach((name) => {
-    const theirs = values[name] ?? null;
-    const own = you.own[name];
+  const drop: string[] = [];
+  free.forEach((key) => {
+    const theirs = values[key] ?? null;
+    const own = you.own[key];
     if (theirs !== null) {
       // One of a newer version: what showed until now stays.
-      if (definitionOf(name).check(theirs as never) === undefined) return;
-      if (!own || own.mine || !sameValue(own.v, theirs)) put[name] = { v: theirs };
-    } else if (own && !own.mine) drop.push(name);
+      const known = isItem(key) || definitionOf(key as SettingName).check(theirs as never);
+      if (known === undefined) return;
+      if (!own || own.mine || !sameValue(own.v, theirs)) put[key] = { v: theirs };
+    } else if (own && !own.mine) drop.push(key);
   });
-  if (drop.length === 0 && Object.keys(put).length === 0) return you;
-  return { ...you, own: withEntries(you.own, drop, put) };
+  const own = inOrder(withEntries(you.own, drop, put), Object.keys(values).filter(isItem));
+  const changed =
+    drop.length > 0 || Object.keys(put).length > 0 || !sameValue(itemsOf(own), itemsOf(you.own));
+  return changed ? { ...you, own } : you;
 };
 
 const heardHalf = (you: You, name: HalfName, settings: AccountSettings): You => {
@@ -247,7 +313,7 @@ const heardHalf = (you: You, name: HalfName, settings: AccountSettings): You => 
   const something = said.kept === 'something';
 
   if (half.state === 'undecided' || (half.state === 'together' && said.state === 'undecided')) {
-    const differs = differences(you, name, said.values);
+    const differs = differences(you, name, settings);
     const settled = differs.length === 0;
     return withHalf(
       you,
@@ -262,10 +328,10 @@ const heardHalf = (you: You, name: HalfName, settings: AccountSettings): You => 
       if (something) {
         // The look of a device nobody was signed in on goes with it.
         const own = { ...you.own };
-        NAMES[name].forEach((one) => {
+        keysOf(name, own).forEach((one) => {
           if (!you.waiting.includes(one)) delete own[one];
         });
-        return taken(withHalf({ ...you, own }, name, { state: 'together' }), name, said.values);
+        return taken(withHalf({ ...you, own }, name, { state: 'together' }), name, settings);
       }
       const gives = half.how === 'join' && !untouched(you, name);
       return withHalf(
@@ -284,7 +350,7 @@ const heardHalf = (you: You, name: HalfName, settings: AccountSettings): You => 
   // Another device gave the account its settings before this one's next change.
   if (half.how !== undefined && something)
     return withHalf(you, name, { state: 'starting', how: 'give' });
-  return half.how === undefined ? taken(you, name, said.values) : you;
+  return half.how === undefined ? taken(you, name, settings) : you;
 };
 
 /** An account's backend said what it knows of its settings. */
@@ -306,16 +372,38 @@ export const heard = (you: You, account: string, known: Known): You => {
   return heard(follow(you, account), account, known);
 };
 
+/** What makes the list that shows `value`. */
+const itemsPut = (own: Entries, value: unknown, at: number): Entries => {
+  const now = itemsOf(own);
+  const next = Array.isArray(value) ? (value as string[]) : [];
+  const put: Entries = {};
+  now
+    .filter((item) => !next.includes(item))
+    .forEach((item) => {
+      put[itemKey(item)] = { v: null, at };
+    });
+  next
+    .filter((item) => !now.includes(item))
+    .forEach((item, index) => {
+      // Added together, they keep their order.
+      put[itemKey(item)] = { v: true, at: at + index };
+    });
+  return put;
+};
+
 /** The user changed something, to a value as it is kept (`keptValue`). */
 export const changed = (you: You, name: SettingName, value: unknown, at: number): You => {
   const half = halfOf(name);
   if (half === undefined) return you;
-  const next: You = { ...you, own: { ...you.own, [name]: { v: value, at } } };
+  const put = name === LIST ? itemsPut(you.own, value, at) : { [name]: { v: value, at } };
+  if (Object.keys(put).length === 0) return you;
+  // One that is added again goes to the end of its list.
+  const next: You = { ...you, own: withEntries(you.own, Object.keys(put), put) };
   const { state, how } = you.halves[half];
   const goesUp =
     state === 'together' || (state === 'starting' && (how === 'take' || how === 'join'));
-  if (!goesUp || you.waiting.includes(name)) return next;
-  return { ...next, waiting: [...you.waiting, name] };
+  if (!goesUp) return next;
+  return { ...next, waiting: Array.from(new Set([...you.waiting, ...Object.keys(put)])) };
 };
 
 /** The user goes by the account's settings from now on, or gives it these. */
@@ -336,10 +424,11 @@ export const sawOther = (you: You, account: string): You =>
   you.seen.includes(account) ? you : { ...you, seen: [...you.seen, account] };
 
 /** Everything of a half, for the account to compare and, where it has none, to take. */
-const offerOf = (you: You, half: HalfName, now: number): OfferedSetting[] =>
-  NAMES[half].map((name) => {
+const offerOf = (you: You, half: HalfName, now: number): OfferedSetting[] => {
+  const items = half === 'you' ? itemsOf(you.own).map(itemKey) : [];
+  return [...NAMES[half], ...items].map((name) => {
     const entry = you.own[name];
-    const value = shownOf(you.own, name);
+    const value = isItem(name) || shownOf(you.own, name as SettingName);
     const chosen = entry !== undefined && entry.v !== null;
     // An open event says when only of a change made for this account: the
     // same times on two homeservers would show whose both accounts are.
@@ -351,6 +440,7 @@ const offerOf = (you: You, half: HalfName, now: number): OfferedSetting[] =>
       ...(dated ? { age: Math.max(0, now - (entry.at as number)) } : {}),
     };
   });
+};
 
 /** What is still to be asked, in this order. */
 export const asks = (you: You, known: Known, now: number): Ask[] => {
@@ -361,7 +451,7 @@ export const asks = (you: You, known: Known, now: number): Ask[] => {
   HALVES.forEach((part) => {
     const half = you.halves[part];
     const said = settings[part];
-    const waits = you.waiting.some((name) => halfOf(name) === part);
+    const waits = you.waiting.some((key) => halfOfKey(key) === part);
     // Settled here, and the backend still holds the question.
     if (said.state === 'undecided' && (half.state === 'apart' || half.state === 'starting')) {
       const choice = half.state === 'apart' ? 'apart' : 'together';
@@ -376,8 +466,8 @@ export const asks = (you: You, known: Known, now: number): Ask[] => {
       list.push({ ask: 'offer', account, part, values: offerOf(you, part, now), later: false });
     }
   });
-  const ready = you.waiting.filter((name) => {
-    const half = you.halves[halfOf(name) as HalfName];
+  const ready = you.waiting.filter((key) => {
+    const half = you.halves[halfOfKey(key) as HalfName];
     return half.state === 'together' && half.how === undefined;
   });
   if (ready.length > 0) {
@@ -402,13 +492,13 @@ export const offered = (
   const open = half.state === 'starting' || (half.state === 'together' && half.how !== undefined);
   if (account !== you.follows || !open || answer.outcome === 'waits') return you;
   if (answer.outcome === 'differs') {
-    const differs = NAMES[part].filter((name) => answer.differs.includes(name));
-    const waiting = you.waiting.filter((name) => halfOf(name) !== part);
+    const differs = namesOf(answer.differs).filter((name) => halfOf(name) === part);
+    const waiting = you.waiting.filter((key) => halfOfKey(key) !== part);
     return { ...withHalf(you, part, { state: 'undecided', differs }), waiting };
   }
   // The account has them now, or the same.
   const own = { ...you.own };
-  const has = NAMES[part].filter((name) => (own[name]?.v ?? null) !== null);
+  const has = keysOf(part, own).filter((key) => (own[key]?.v ?? null) !== null);
   has.forEach((name) => {
     const { v, at } = own[name] as Kept;
     own[name] = { v, ...(at !== undefined && { at }) };
@@ -423,7 +513,7 @@ export const offered = (
 export const stored = (you: You, account: string, changes: readonly SettingChange[]): You => {
   if (account !== you.follows) return you;
   const done = changes
-    .filter(({ key, value }) => sameValue(you.own[key as SettingName]?.v ?? null, value))
+    .filter(({ key, value }) => sameValue(you.own[key]?.v ?? null, value))
     .map(({ key }) => key);
   const waiting = you.waiting.filter((name) => !done.includes(name));
   return waiting.length === you.waiting.length ? you : { ...you, waiting };
@@ -437,12 +527,11 @@ export const others = (you: You, known: Known): { account: string; seen: boolean
         account !== you.follows &&
         HALVES.some(
           (half) =>
-            settings[half].kept === 'something' &&
-            differences(you, half, settings[half].values).length > 0
+            settings[half].kept === 'something' && differences(you, half, settings).length > 0
         )
     )
     .map(([account]) => ({ account, seen: you.seen.includes(account) }));
 
 /** The names in which this device and the account followed differ, whatever its state. */
 export const differsFrom = (you: You, half: HalfName, settings: AccountSettings): SettingName[] =>
-  settings[half].kept === 'something' ? differences(you, half, settings[half].values) : [];
+  settings[half].kept === 'something' ? differences(you, half, settings) : [];

@@ -97,13 +97,13 @@ type DeviceValues = {
 export type DeviceSettingKey = keyof DeviceValues;
 
 /**
- * Every setting by name, with its value. `keywords` stands for the entries
- * an account has one of for each keyword.
+ * Every setting by name, with its value. `keywords` and `exploreServers`
+ * stand for lists of which an account has an entry for each item.
  */
 export type SettingValues = {
   // A key of the backend's table without a type here does not compile.
   [K in SettingKey]: AccountValues[K];
-} & { keywords: string[] } & DeviceValues;
+} & { keywords: string[]; exploreServers: string[] } & DeviceValues;
 
 export type SettingName = keyof SettingValues;
 export type SettingValue<K extends SettingName> = SettingValues[K];

@@ -250,10 +250,17 @@ const oneAccount = async (me) => {
   step('a change shows everywhere', { ms: took });
 
   // Out of the homeserver's reach on one device, changes on both: of
-  // different settings both hold, of the same one the later.
+  // different settings both hold, of the same one the later, and of a list
+  // everything that was added, in that order.
+  await change(first.page, { exploreServers: ['one.example'] });
+  await shows(second.page, { exploreServers: ['one.example'] }, 'an added server shows');
   second.goAway();
-  await change(second.page, { markdown: false, messageSpacing: '300' });
-  await change(first.page, { showDeleted: true });
+  await change(second.page, {
+    markdown: false,
+    messageSpacing: '300',
+    exploreServers: ['one.example', 'two.example'],
+  });
+  await change(first.page, { showDeleted: true, exploreServers: ['one.example', 'three.example'] });
   await keeps(me, { showDeleted: true }, 'the first device goes on writing');
   await pause(1_000);
   await change(first.page, { messageSpacing: '500' });
@@ -267,8 +274,9 @@ const oneAccount = async (me) => {
   );
   second.comeBack();
   const merged = { markdown: false, messageSpacing: '500', showDeleted: true, theme: 'dark' };
-  await shows(second.page, merged, 'the second device has both');
-  await shows(first.page, merged, 'and so has the first');
+  const servers = { exploreServers: ['one.example', 'two.example', 'three.example'] };
+  await shows(second.page, { ...merged, ...servers }, 'the second device has both');
+  await shows(first.page, { ...merged, ...servers }, 'and so has the first');
   await keeps(me, merged, 'and the account');
   step('changes made out of reach come together');
 
@@ -394,7 +402,7 @@ const signOutAll = async ({ page }, merged) => {
   }
   await page.locator('input[name="usernameInput"]').waitFor(PATIENCE);
   await stateIs(page, 'alone', 'nobody is signed in');
-  await shows(page, merged, 'the look stays on the login page');
+  await shows(page, { ...merged, exploreServers: [] }, 'the look stays on the login page');
   const kept = await page.evaluate(() => JSON.stringify({ ...localStorage }));
   accounts.slice(0, 2).forEach(({ user }) => {
     assert.ok(!kept.includes(`settingsOf@${user}`), 'nothing of an account is left');

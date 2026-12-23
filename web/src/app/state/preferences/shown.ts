@@ -4,7 +4,7 @@ import type {
   SettingsNote,
   SettingsProblem,
 } from '../../../backend/protocol.gen';
-import { HALVES, type You, differsFrom, halfOf, others, shownOf } from './follow';
+import { HALVES, type You, differsFrom, halfOf, keptOf, nameOf, others, shownOf } from './follow';
 import { type AccountKept, accountShown, wordKey } from './ofAccount';
 import { carefulOf, definitionOf, isAccountSetting, isSettingName, partOf } from './table';
 import type { SettingName } from './values';
@@ -72,7 +72,7 @@ type Shown = { value: unknown; chosen: boolean; careful: boolean };
 
 export const shownIn = (state: LayerState, name: SettingName, account?: string): Shown => {
   if (!isAccountSetting(name)) {
-    const chosen = (state.you.own[name]?.v ?? null) !== null;
+    const chosen = keptOf(state.you.own, name) !== null;
     return { value: shownOf(state.you.own, name), chosen, careful: false };
   }
   const kept = state.kept.get(account ?? state.you.follows ?? '');
@@ -85,7 +85,7 @@ const isWaiting = (state: LayerState, name: SettingName, account: string): boole
     ? Object.keys(state.kept.get(account)?.waiting ?? {}).some(
         (key) => key === name || (name === 'keywords' && key.startsWith(wordKey('')))
       )
-    : state.you.waiting.includes(name);
+    : state.you.waiting.some((key) => nameOf(key) === name);
 
 export const infoIn = (state: LayerState, name: SettingName, account?: string): SettingInfo => {
   const { chosen, careful } = shownIn(state, name, account);

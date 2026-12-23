@@ -16,6 +16,7 @@ import {
   keepApart,
   offered,
   others,
+  readYou,
   sawOther,
   shownOf,
   stored,
@@ -41,14 +42,18 @@ const part = (values?: Record<string, unknown>, more: Partial<SettingsOf> = {}):
 const says = (
   you?: Record<string, unknown>,
   youPrivate: Record<string, unknown> | undefined = you && {},
-  more: Partial<SettingsOf> = {}
+  more: Partial<SettingsOf> = {},
+  exploreServers: string[] = []
 ): AccountSettings => ({
-  you: part(you, more),
+  you: part(you, { ...(exploreServers.length > 0 && { kept: 'something' }), ...more }),
   youPrivate: part(youPrivate),
   account: part({}),
   accountPrivate: part({}),
   keywords: [],
+  exploreServers,
 });
+/** The same with nothing but added servers. */
+const lists = (...servers: string[]) => says({}, {}, {}, servers);
 
 const knows = (...entries: [string, AccountSettings][]): Known => new Map(entries);
 const states = (you: You) => [you.halves.you.state, you.halves.youPrivate.state];
@@ -350,4 +355,83 @@ test('the private half waits for its key while the open one goes on', () => {
   const [set] = sets(asks(you, opened, NOW));
   assert.ok(set.ask === 'set');
   assert.deepEqual(set.names, ['askBeforeLinks']);
+});
+
+test('each added server is a change of its own, in the order of adding', () => {
+  let known = knows([ANN, lists('one.example', 'two.example')]);
+  let you = heard(accountsAre(begin({}, []), [ANN]), ANN, known);
+  assert.deepEqual(show(you, 'exploreServers'), [['one.example', 'two.example']]);
+  assert.equal(heard(you, ANN, known), you, 'nothing new changes nothing');
+
+  assert.equal(changed(you, 'exploreServers', ['one.example', 'two.example'], NOW), you);
+  you = changed(you, 'exploreServers', ['two.example', 'four.example'], NOW - 100);
+  assert.deepEqual(show(you, 'exploreServers'), [['two.example', 'four.example']]);
+  // Another device added one meanwhile, and the backend has not heard of this change.
+  known = knows([ANN, lists('one.example', 'two.example', 'three.example')]);
+  you = heard(you, ANN, known);
+  const shown = ['two.example', 'three.example', 'four.example'];
+  assert.deepEqual(show(you, 'exploreServers'), [shown]);
+  assert.deepEqual(asks(you, known, NOW), [
+    {
+      ask: 'set',
+      account: ANN,
+      names: ['exploreServer:one.example', 'exploreServer:four.example'],
+      changes: [
+        { key: 'exploreServer:one.example', value: null, age: 100 },
+        { key: 'exploreServer:four.example', value: true, age: 100 },
+      ],
+    },
+  ]);
+  you = settle(you, known);
+  assert.deepEqual(you.waiting, []);
+  known = knows([ANN, lists(...shown)]);
+  you = heard(you, ANN, known);
+  assert.deepEqual(show(you, 'exploreServers'), [shown]);
+  assert.ok(!('exploreServer:one.example' in you.own), 'one taken away leaves nothing here');
+  // Taken away and added again: at the end, here as in the account.
+  you = changed(you, 'exploreServers', shown.slice(1), NOW);
+  you = changed(you, 'exploreServers', [...shown.slice(1), shown[0]], NOW + 1);
+  assert.deepEqual(show(you, 'exploreServers'), [[...shown.slice(1), shown[0]]]);
+  // The account's order goes before.
+  you = heard(settle(you, known), ANN, knows([ANN, lists('four.example', 'two.example')]));
+  assert.deepEqual(show(you, 'exploreServers'), [['four.example', 'two.example']]);
+});
+
+test('added servers are given in their order, and differ as one setting', () => {
+  const own: Entries = { exploreServers: { v: ['two.example', 'one.example'] } };
+  const you = begin(own, [ANN]);
+  assert.deepEqual(states(you), ['starting', 'starting']);
+  const nothing = knows([ANN, says({})]);
+  const [offer] = offers(asks(heard(you, ANN, nothing), nothing, NOW));
+  assert.ok(offer.ask === 'offer');
+  assert.deepEqual(
+    offer.values.filter(({ chosen }) => chosen),
+    ['exploreServer:two.example', 'exploreServer:one.example'].map((key) => ({
+      key,
+      value: true,
+      chosen: true,
+    }))
+  );
+  const given = offered(heard(you, ANN, nothing), ANN, 'you', answer('given'));
+  assert.deepEqual(given.waiting, ['exploreServer:two.example', 'exploreServer:one.example']);
+
+  const known = knows([ANN, lists('two.example', 'three.example')]);
+  const differs = ['exploreServer:one.example', 'exploreServer:three.example'];
+  const asked = offered(heard(you, ANN, known), ANN, 'you', answer('differs', differs));
+  assert.deepEqual(asked.halves.you, { state: 'undecided', differs: ['exploreServers'] });
+  assert.deepEqual(show(asked, 'exploreServers'), [['two.example', 'one.example']]);
+  assert.deepEqual(heard(asked, ANN, known).halves.you, asked.halves.you);
+  const joined = heard(join(asked), ANN, known);
+  assert.deepEqual(show(joined, 'exploreServers'), [['two.example', 'three.example']]);
+});
+
+test('added servers are kept with the account, and go with the last one', () => {
+  const known = knows([ANN, lists('one.example')]);
+  const you = heard(accountsAre(begin({}, []), [ANN]), ANN, known);
+  const raw = JSON.parse(JSON.stringify(changed(you, 'exploreServers', ['two.example'], NOW)));
+  const read = readYou(raw);
+  assert.ok(read);
+  assert.deepEqual(show(read, 'exploreServers'), [['two.example']]);
+  assert.deepEqual(read.waiting, ['exploreServer:one.example', 'exploreServer:two.example']);
+  assert.deepEqual(show(accountsAre(read, []), 'exploreServers'), [[]]);
 });

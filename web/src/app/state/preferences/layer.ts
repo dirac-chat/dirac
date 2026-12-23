@@ -1,4 +1,5 @@
 import {
+  EXPLORE_SERVER_PREFIX,
   KEYWORD_PREFIX,
   type AccountSettings,
   type ChooseSettingsParams,
@@ -80,6 +81,10 @@ const shownActivity = (state: LayerState, account: string): boolean => {
 const saysSo = (said: AccountSettings, { key, value }: SettingChange): boolean => {
   if (key.startsWith(KEYWORD_PREFIX)) {
     return said.keywords.includes(key.slice(KEYWORD_PREFIX.length)) === (value !== null);
+  }
+  if (key.startsWith(EXPLORE_SERVER_PREFIX)) {
+    const server = key.slice(EXPLORE_SERVER_PREFIX.length);
+    return said.exploreServers.includes(server) === (value !== null);
   }
   const part = partOf(key as SettingName);
   return part !== undefined && sameValue(said[part].values[key] ?? null, value);
@@ -280,7 +285,7 @@ export class AccountsLayer {
   /**
    * A change an older version made. An old tab writes everything it holds,
    * also what it never heard was changed: a private setting is taken only
-   * toward its careful side, and of keywords only those that were added.
+   * toward its careful side, and of lists only what was added.
    */
   private readonly takeOld = (
     state: LayerState,
@@ -303,6 +308,11 @@ export class AccountsLayer {
         if (!kept) return state;
         const now = ofAccount.accountShown(kept, name).value as string[];
         const added = ((value ?? []) as string[]).filter((word) => !now.includes(word));
+        return added.length > 0 ? this.changedIn(state, name, [...now, ...added]) : state;
+      }
+      case 'exploreServers': {
+        const now = follow.shownOf(state.you.own, name) as string[];
+        const added = ((value ?? []) as string[]).filter((server) => !now.includes(server));
         return added.length > 0 ? this.changedIn(state, name, [...now, ...added]) : state;
       }
       case 'keywordMatch':
@@ -373,7 +383,7 @@ export class AccountsLayer {
     const copy: Record<string, unknown> = {};
     COPIED.forEach((name) => {
       let value: unknown;
-      if (!isAccountSetting(name)) value = state.you.own[name]?.v ?? null;
+      if (!isAccountSetting(name)) value = follow.keptOf(state.you.own, name);
       else if (name === 'activity') {
         // One switch there for all: it hides as soon as one of them does.
         const hides = Array.from(state.kept.keys()).some((one) => !shownActivity(state, one));
