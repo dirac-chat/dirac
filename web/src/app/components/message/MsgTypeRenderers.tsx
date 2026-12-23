@@ -128,7 +128,11 @@ const useTextBodyInfo = (
         : undefined;
     return {
       trimmedBody,
-      jumboEmoji: JUMBO_EMOJI_REG.test(trimmedBody),
+      // Words between colons are an emoji only where the formatted body has its picture.
+      jumboEmoji:
+        JUMBO_EMOJI_REG.test(trimmedBody) &&
+        (!trimmedBody.includes(':') ||
+          (typeof formattedBody === 'string' && formattedBody.includes('data-mx-emoticon'))),
       urls,
       spoileredUrls: spoileredUrls && spoileredUrls.size > 0 ? spoileredUrls : undefined,
     };

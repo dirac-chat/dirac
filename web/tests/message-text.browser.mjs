@@ -154,6 +154,24 @@ await check('one to ten emoji alone are large, with words they are not', async (
   assert.ok(plain >= size, `${plain} beside words of ${size}`);
   assert.ok((await height(few)) >= plain * 1.4, 'alone');
   assert.equal(await height(many), plain);
+
+  const ship =
+    '<img data-mx-emoticon src="mxc://example.org/ship" alt=":ship:" title=":ship:" height="32">';
+  const [custom, both, note, code] = await show(
+    html(ship, ':ship:'),
+    html(`${ship} at sea ${ship}`, ':ship: at sea :ship:'),
+    text(': note to self :'),
+    text(':wave:')
+  );
+  const tall = (row) =>
+    row
+      .getByAltText(':ship:')
+      .first()
+      .evaluate((e) => e.getBoundingClientRect().height);
+  assert.ok((await tall(custom)) >= (await tall(both)) * 1.4, 'a custom one alone');
+  // Words between colons are words.
+  assert.equal(await sizeOf(note, ': note to self :'), size);
+  assert.equal(await sizeOf(code, ':wave:'), size);
 });
 
 await check('an emoji says its name, a custom one shows its picture', async () => {
