@@ -395,11 +395,14 @@ await check('/delete says how many messages stay, and why', async () => {
   await app('answerRequest', '/context/', { result: { start: 'from-here' } });
   await app('answerRequest', '/messages', {
     result: {
-      chunk: ['$one', '$two'].map((id) => ({
-        event_id: id,
-        sender: ALICE,
-        type: 'm.room.message',
-      })),
+      chunk: [
+        { event_id: '$name', sender: ALICE, type: 'm.room.name', state_key: '' },
+        ...['$one', '$two'].map((id) => ({
+          event_id: id,
+          sender: ALICE,
+          type: 'm.room.message',
+        })),
+      ],
     },
   });
   await app('answerRequest', 'two/', { error: { code: 'forbidden', message: 'Too old' } });

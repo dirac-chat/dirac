@@ -51,6 +51,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Commands such as `/invite`, `/kick`, `/join` and `/delete` say what they cannot use or what is missing, instead of doing nothing.
 - Screen readers find the headings in a message.
 - `/kick` and `/ban` with the name of your own server leave you out.
+- `/delete` deletes only what people sent, such as messages, stickers, polls and reactions. The name, topic and permissions they set for the room stay, unless you name their type with `-t`.
 
 ## [v2.0.0-alpha.17] - 2026-12-22
 
