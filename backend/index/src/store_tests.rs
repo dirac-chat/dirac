@@ -143,6 +143,37 @@ fn words_are_found_whole_in_any_case_and_accent() {
     assert_eq!(find(&index, only), Vec::<String>::new());
 }
 
+/// More messages than a millisecond has ids for, as an import may give the
+/// same time to: also at the last times there are.
+#[test]
+fn many_messages_of_one_moment_all_go_in() {
+    for ts in [5, (1 << 53) - 1] {
+        let mut index = Index::in_memory().unwrap();
+        let many = |from: usize| -> Vec<Change> {
+            (from..from + 3_000)
+                .map(|i| Change::Message(message(&format!("$m{i}"), ROOM, BOB, ts, "same")))
+                .collect()
+        };
+        for page in 0..3 {
+            apply(&mut index, many(page * 3_000));
+        }
+        apply(
+            &mut index,
+            vec![Change::Message(message("$old", ROOM, BOB, 1, "same"))],
+        );
+        assert_eq!(index.count(&filter("same")).unwrap(), 9_001);
+        let oldest = index
+            .search(&SearchParams {
+                filter: filter("same"),
+                order: SearchOrder::Oldest,
+                limit: 1,
+                cursor: None,
+            })
+            .unwrap();
+        assert_eq!(oldest.results[0].event["event_id"], "$old");
+    }
+}
+
 /// How often a search looks into the narrow index does not grow with the
 /// rooms it asks for: an account can be in hundreds.
 #[test]

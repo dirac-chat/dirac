@@ -2071,17 +2071,22 @@ const ID_SLOTS: u32 = 12;
 /// A free id for a message sent at `ts`, in the order of the timestamps.
 /// Timestamps past 2^51 ms (some 71,000 years) share the last ids.
 fn message_id(tx: &Transaction<'_>, ts: u64) -> Result<i64> {
-    let base = (ts.min((1 << (63 - ID_SLOTS)) - 1) << ID_SLOTS) as i64;
-    let mut id: i64 = tx
-        .prepare_cached(
-            "SELECT COALESCE(MAX(id) + 1, ?1) FROM messages WHERE id >= ?1 AND id < ?1 + ?2",
-        )?
-        .query_row(params![base, 1i64 << ID_SLOTS], |r| r.get(0))?;
-    let mut taken = tx.prepare_cached("SELECT EXISTS (SELECT 1 FROM messages WHERE id = ?1)")?;
-    while taken.query_row([id], |r| r.get::<_, bool>(0))? {
-        id += 1;
+    const LAST: i64 = (1 << (63 - ID_SLOTS)) - 1;
+    let mut at = i64::try_from(ts).unwrap_or(LAST).min(LAST);
+    // Where a millisecond is full, the next one that is not; far in the
+    // future, where there may be none after it, the one before.
+    let step = if at > LAST / 2 { -1 } else { 1 };
+    let mut newest =
+        tx.prepare_cached("SELECT MAX(id) FROM messages WHERE id BETWEEN ?1 AND ?2")?;
+    loop {
+        let first = at << ID_SLOTS;
+        let last = first | ((1 << ID_SLOTS) - 1);
+        match newest.query_row([first, last], |r| r.get::<_, Option<i64>>(0))? {
+            None => return Ok(first),
+            Some(id) if id < last => return Ok(id + 1),
+            Some(_) => at += step,
+        }
     }
-    Ok(id)
 }
 
 fn sealed_row(r: &rusqlite::Row<'_>) -> Result<Sealed> {
