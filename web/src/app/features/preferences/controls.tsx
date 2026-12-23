@@ -478,6 +478,62 @@ export function Flag({
   );
 }
 
+/** Text that belongs to more that is saved together: every letter goes to `onChange`. */
+export function TextField({
+  label,
+  value,
+  placeholder,
+  note,
+  problem,
+  disabled,
+  onChange,
+}: {
+  label: string;
+  value: string;
+  placeholder?: string;
+  note?: ReactNode;
+  /** Why what is typed does not do. */
+  problem?: string;
+  disabled?: boolean;
+  onChange: (value: string) => void;
+}) {
+  const editable = useEditable();
+  const noteId = useId();
+  if (!editable) return <PlainValue>{value || placeholder}</PlainValue>;
+  return (
+    <div className={css.TextValue}>
+      <div className={css.Field}>
+        <Input
+          variant="Secondary"
+          size="400"
+          radii="400"
+          aria-label={label}
+          aria-describedby={note || problem ? noteId : undefined}
+          aria-invalid={!!problem || undefined}
+          autoCapitalize="off"
+          autoComplete="off"
+          spellCheck={false}
+          placeholder={placeholder}
+          value={value}
+          readOnly={disabled}
+          onChange={(evt: React.ChangeEvent<HTMLInputElement>) => onChange(evt.target.value)}
+        />
+      </div>
+      {(note || problem) && (
+        <Text
+          id={noteId}
+          size="T200"
+          priority={problem ? undefined : '300'}
+          className={problem ? css.Problem : css.TextNote}
+          role={problem ? 'alert' : undefined}
+        >
+          {problem ?? note}
+        </Text>
+      )}
+    </div>
+  );
+}
+
 /**
  * Text that is kept once the user says so: Save shows while it differs from
  * what is kept, Enter saves, Escape puts back what is kept.

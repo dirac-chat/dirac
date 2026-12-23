@@ -7,8 +7,8 @@ const HereContext = createContext<SettingsAddress>({});
 
 /** Tells the rows below on which page they stand, for the way back to it. */
 export function LinksProvider({ here, children }: { here: SettingsAddress; children: ReactNode }) {
-  const { room, page, account } = here;
-  const value = useMemo(() => ({ room, page, account }), [room, page, account]);
+  const { room, page, account, pack } = here;
+  const value = useMemo(() => ({ room, page, account, pack }), [room, page, account, pack]);
   return <HereContext.Provider value={value}>{children}</HereContext.Provider>;
 }
 

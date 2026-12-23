@@ -5,6 +5,7 @@
 // PREFERENCES_ONLY runs the checks whose name has it; PREFERENCES_SHOTS is a
 // directory to leave a picture of every page in.
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { openHarnessBrowser } from './support/harnessBrowser.mjs';
 
@@ -1422,6 +1423,146 @@ check('the menu logs out the account chosen in it', async (view) => {
   await done();
 });
 
+// Emojis & Stickers.
+
+const OWN_PACK = 'im.ponies.user_emotes';
+const FAVORITES = 'im.ponies.emote_rooms';
+const FIXTURE = 'tests/fixtures/pack-media/small.png';
+/** Chooses files where the button given asks for them. */
+const chooseFiles = async (page, button, files) => {
+  const chooser = page.waitForEvent('filechooser');
+  await button.click();
+  await (await chooser).setFiles(files);
+};
+
+check('Emojis: packs of rooms are taken along with one request', async (view) => {
+  const at = await open(view, { at: 'settings=emojis' });
+  const { page, row, done } = at;
+  const packs = row('packs');
+  const everywhere = (name) => packs.getByRole('switch', { name: `Use ${name} everywhere` });
+  await everywhere('Sky watchers').waitFor();
+  await packs.getByText('3 in Astrophotography').waitFor();
+  assert.equal(await everywhere('Sky watchers').getAttribute('aria-checked'), 'true');
+  assert.equal(await everywhere('Night Sky').getAttribute('aria-checked'), 'false');
+  // One with entries of a wrong shape shows what of it can be shown.
+  await packs.getByText('1 in Astrophotography').waitFor();
+  // A deleted one is not offered; one of a room that was left can be given up.
+  assert.equal(await packs.getByRole('switch').count(), 4);
+  await packs.getByText('You are not in its room any more.').waitFor();
+  assert.equal((await asked(page, 'room.getStates')).length, 1);
+
+  await everywhere('Night Sky').click();
+  await everywhere('Sky watchers').click();
+  await everywhere('A pack of another room').click();
+  await eventually(() => held(page, FAVORITES), {
+    rooms: {
+      '!astro:harbor.example': {},
+      '!left:harbor.example': {},
+      '!sky:harbor.example': { '': {} },
+    },
+  });
+  // It stays to be put back, until the page is left.
+  assert.equal(await everywhere('A pack of another room').getAttribute('aria-checked'), 'false');
+  await inWorld(page, `world.refuse('account.setData', 'The homeserver is away')`);
+  await everywhere('Sky watchers').click();
+  await packs.getByText('The homeserver is away').waitFor();
+  assert.equal(await everywhere('Sky watchers').getAttribute('aria-checked'), 'false');
+  await packs.getByRole('button', { name: 'Pictures of Sky watchers' }).click();
+  await packs.getByTitle(':comet:').waitFor();
+  await done();
+});
+
+check("Emojis: one's own pack is changed as a whole", async (view) => {
+  const at = await open(view, { at: 'settings=emojis' });
+  const { page, settings, row, heading, done } = at;
+  await row('ownPack').getByText('8 emojis and stickers').waitFor();
+  await row('ownPack').getByRole('button', { name: 'Edit your own pack' }).click();
+  await heading('Your Own Pack').waitFor();
+  const save = settings.getByRole('button', { name: 'Save', exact: true });
+  const rename = async (from, to) => {
+    const button = settings.getByRole('button', { name: `Name and details of ${from}` });
+    if ((await button.getAttribute('aria-expanded')) !== 'true') await button.click();
+    await settings.getByRole('textbox', { name: `Name of ${from}` }).fill(to);
+  };
+  assert.equal(await save.count(), 0);
+  // Twice, and it has the last name without a number.
+  await rename('cat', 'kit');
+  await rename('kit', 'my kitty');
+  await settings.getByText(':my-kitty:').waitFor();
+  await rename('tea', 'music');
+  await settings.getByText('Two pictures have this name.').first().waitFor();
+  assert.equal(await save.isDisabled(), true);
+  await settings.getByRole('button', { name: 'Take music out' }).first().click();
+  assert.equal(await save.isDisabled(), false);
+  await settings.getByRole('textbox', { name: 'Name of the pack' }).fill('Things I like');
+  assert.deepEqual(await asked(page, 'account.setData'), []);
+
+  // Leaving loses nothing.
+  await settings.getByRole('button', { name: 'Back to Emojis & Stickers' }).click();
+  await row('ownPack').getByText('With changes that are not saved yet.').waitFor();
+  await row('ownPack').getByRole('button', { name: 'Edit your own pack' }).click();
+  // Another device adds one meanwhile: it stays.
+  await inWorld(
+    page,
+    `const now = world.read(value, '${OWN_PACK}');
+     world.write(value, '${OWN_PACK}', { ...now, images: { ...now.images, sun: { url: 'mxc://harbor.example/emoji-star' } } });`,
+    MIKA
+  );
+  await inWorld(page, `world.refuse('account.setData', 'The homeserver is away')`);
+  await save.click();
+  await settings.getByText('The homeserver is away').waitFor();
+  // What failed is not said of what is changed after it.
+  await settings.getByRole('textbox', { name: 'Credits' }).fill('Drawn by me');
+  await settings.getByText('The homeserver is away').waitFor({ state: 'detached' });
+  await inWorld(
+    page,
+    `world.backend.handle('account.setData', ({ type, content }, id = value) => { world.write(id, type, content); return null; })`,
+    MIKA
+  );
+  await save.click();
+  await save.waitFor({ state: 'detached' });
+  const pack = await held(page, OWN_PACK);
+  assert.deepEqual(pack.pack, { display_name: 'Things I like', attribution: 'Drawn by me' });
+  assert.deepEqual(
+    Object.keys(pack.images).sort(),
+    ['blossom', 'camera', 'matcha', 'moonlight', 'music', 'my-kitty', 'sprout', 'sun']
+  );
+  await done();
+});
+
+check('Emojis: pictures are added, and one that fails can be tried again', async (view) => {
+  const at = await open(view, { at: 'settings=emojis' });
+  const { page, settings, row, heading, done } = at;
+  await inWorld(page, `world.refuse('media.upload', 'The homeserver is away')`);
+  await chooseFiles(page, row('ownPack').getByRole('button', { name: 'Add pictures' }), [
+    { name: 'cat.png', mimeType: 'image/png', buffer: readFileSync(FIXTURE) },
+  ]);
+  // It goes on on the pack's own page.
+  await heading('Your Own Pack').waitFor();
+  await settings.getByText('The homeserver is away').waitFor();
+  const save = settings.getByRole('button', { name: 'Save', exact: true });
+  assert.equal(await save.isDisabled(), true);
+  await inWorld(
+    page,
+    `world.backend.handle('media.upload', () => ({ url: 'mxc://harbor.example/emoji-star' }))`
+  );
+  await settings.getByRole('button', { name: 'Try cat.png again' }).click();
+  await settings.getByText(':cat-2:').waitFor();
+  await save.click();
+  await save.waitFor({ state: 'detached' });
+  const { images } = await held(page, OWN_PACK);
+  assert.equal(images['cat-2'].url, 'mxc://harbor.example/emoji-star');
+  assert.equal(Object.keys(images).length, 9);
+
+  await settings.getByRole('button', { name: 'Empty your pack…' }).click();
+  const question = page.getByTestId('settings-question');
+  await question.getByRole('button', { name: 'Empty your pack' }).click();
+  await question.waitFor({ state: 'detached' });
+  assert.deepEqual(await held(page, OWN_PACK), {});
+  await settings.getByText('No pictures yet').waitFor();
+  await done();
+});
+
 // What holds on every page.
 
 // The desktop app is never a phone's width: its window has a least size.
@@ -1431,6 +1572,8 @@ const PAGES = [
   ['account', 'settings=account', ''],
   ['privacy', 'settings=privacy', ''],
   ['devices', 'settings=devices', ''],
+  ['emojis', 'settings=emojis', ''],
+  ['own-pack', 'settings=ownPack', ''],
   ['appearance', 'settings=appearance', ''],
   ['messages', 'settings=messages', 'host=desktop'],
   ['media', 'settings=media', ''],

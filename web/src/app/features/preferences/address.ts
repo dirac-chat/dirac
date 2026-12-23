@@ -15,6 +15,8 @@ export type SettingsAddress = {
   page?: PageId | RoomPageId;
   /** The account whose pages show; none for the one open in the app. */
   account?: string;
+  /** The pack of the room whose pictures show, by its state key, which may be empty. */
+  pack?: string;
   /** The setting to bring into view and mark for a moment. */
   at?: SettingId;
   /** The page a link led here from, for "Back to ...". */
@@ -24,9 +26,10 @@ export type SettingsAddress = {
 const PAGE = 'settings';
 const ROOM = 'settingsRoom';
 const ACCOUNT = 'settingsAccount';
+const PACK = 'settingsPack';
 const AT = 'settingsAt';
 const FROM = 'settingsFrom';
-const ALL = [PAGE, ROOM, ACCOUNT, AT, FROM];
+const ALL = [PAGE, ROOM, ACCOUNT, PACK, AT, FROM];
 
 /** `settings` without a page, as on a phone's menu. */
 const MENU = 'menu';
@@ -36,6 +39,7 @@ const write = (params: URLSearchParams, address: SettingsAddress): URLSearchPara
   params.set(PAGE, address.page ?? MENU);
   if (address.room) params.set(ROOM, address.room);
   if (address.account) params.set(ACCOUNT, address.account);
+  if (address.pack !== undefined) params.set(PACK, address.pack);
   if (address.at) params.set(AT, address.at);
   if (address.from) {
     // One step back is all a page offers.
@@ -57,6 +61,7 @@ const read = (params: URLSearchParams): SettingsAddress | undefined => {
     // A page this version does not have opens the settings all the same.
     page: known ? (name as PageId | RoomPageId) : undefined,
     account: params.get(ACCOUNT) || undefined,
+    pack: params.get(PACK) ?? undefined,
     at: at && isSetting(at) ? at : undefined,
     from: from ? read(new URLSearchParams(from)) : undefined,
   };

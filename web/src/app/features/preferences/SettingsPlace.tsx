@@ -38,6 +38,8 @@ import { AccountPage, LogOut } from './pages/AccountPage';
 import { NotificationsPage } from './pages/NotificationsPage';
 import { PrivacyPage } from './pages/PrivacyPage';
 import { DevicesPage } from './pages/DevicesPage';
+import { EmojisPage } from './pages/EmojisPage';
+import { OwnPackPage } from './pages/OwnPackPage';
 import { AppearancePage } from './pages/AppearancePage';
 import { MessagesPage } from './pages/MessagesPage';
 import { MediaPage } from './pages/MediaPage';
@@ -72,6 +74,8 @@ const VIEWS: Partial<Record<PageId, (props: PageProps) => ReactNode>> = {
   notifications: NotificationsPage,
   privacy: PrivacyPage,
   devices: DevicesPage,
+  emojis: EmojisPage,
+  ownPack: OwnPackPage,
   appearance: AppearancePage,
   messages: MessagesPage,
   media: MediaPage,
@@ -271,6 +275,13 @@ export function SettingsPlace({ address }: { address: SettingsAddress }) {
   const View = shown && VIEWS[shown];
   const { from } = address;
   const here: SettingsAddress = { page: shown, account };
+  // Where no link led, a page that a row of another opens goes up to that one.
+  const up = info?.under;
+  let back: { name: string; go: () => void } | undefined;
+  if (from) back = { name: nameOfFrom(from, platform), go: place.goBack };
+  else if (up) {
+    back = { name: pageName(up, platform), go: () => place.replace({ page: up, account }) };
+  }
 
   return (
     <SettingsPageRoot
@@ -291,7 +302,7 @@ export function SettingsPlace({ address }: { address: SettingsAddress }) {
               key={info.layer === 'account' ? `${info.id} ${who.account}` : info.id}
               name={pageName(info.id, platform)}
               whose={whose}
-              back={from && { name: nameOfFrom(from, platform), go: place.goBack }}
+              back={back}
               onMenu={place.toMenu}
               onClose={place.close}
             >

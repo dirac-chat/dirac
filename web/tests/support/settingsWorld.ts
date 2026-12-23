@@ -151,6 +151,16 @@ const DEVICES = [
   device('SCRIPT', 'Backup script', { hasKeys: false, verified: undefined }),
 ];
 
+/** A picture of a pack; the harness serves the drawing its address names. */
+const image = (name: string) => ({
+  url: `mxc://harbor.example/emoji-${name}`,
+  info: { w: 96, h: 96, mimetype: 'image/png' },
+});
+const pack = (name: string, names: string[], meta: Record<string, string> = {}): JsonValue => ({
+  pack: { display_name: name, ...meta },
+  images: Object.fromEntries(names.map((one) => [one, image(one)])),
+});
+
 /** Everything a page wrote, and what it can read back. */
 export class SettingsWorld {
   readonly backend: MockBackend;
@@ -185,6 +195,16 @@ export class SettingsWorld {
 
   /** The largest file the homeservers take. */
   uploadLimit = 50e6;
+
+  /** The packs of each room, by state key. */
+  readonly packs: Record<string, Record<string, JsonValue>> = {
+    [ASTRO]: {
+      sky: pack('Sky watchers', ['moon', 'comet', 'startrail'], { attribution: 'Drawn by Finn' }),
+      odd: { pack: { display_name: 7 }, images: { gone: null, text: 'x', fine: image('star') } },
+    },
+    '!sky:harbor.example': { '': pack('Night Sky', ['scope', 'dew']) },
+    [FILM]: { old: {} },
+  };
 
   private asks = 0;
 
@@ -240,6 +260,14 @@ export class SettingsWorld {
       rooms: { [ASTRO]: { regular: 'notify_silent' } },
     });
     this.mute(MIKA, FILM, true);
+    this.write(
+      MIKA,
+      AccountDataEvent.PoniesUserEmotes,
+      pack('Mine', ['blossom', 'matcha', 'cat', 'music', 'camera', 'moonlight', 'tea', 'sprout'])
+    );
+    this.write(MIKA, AccountDataEvent.PoniesEmoteRooms, {
+      rooms: { [ASTRO]: { sky: {} }, '!left:harbor.example': { '': {} } },
+    });
 
     backend.onStream('accountData', ({ type }, id = MIKA) => {
       const key = `${id} ${type}`;
@@ -338,6 +366,15 @@ export class SettingsWorld {
     await this.confirm(requestId, { errcode: 'M_FORBIDDEN', message: 'Invalid password' });
   }
 
+  private packEvents(roomId: string) {
+    return Object.entries(this.packs[roomId] ?? {}).map(([stateKey, content]) => ({
+      type: 'im.ponies.room_emotes',
+      state_key: stateKey,
+      event_id: `$${roomId}${stateKey}`,
+      content,
+    }));
+  }
+
   private answer() {
     const { backend } = this;
     const ignore = (id: string, change: (users: Record<string, object>) => void) => {
@@ -403,6 +440,9 @@ export class SettingsWorld {
         this.devices((all) => all.filter((one) => !deviceIds.includes(one.deviceId)), id);
         return null;
       })
+      .handle('room.getStates', ({ roomIds }) =>
+        roomIds.map((roomId) => ({ roomId, events: this.packEvents(roomId) }))
+      )
       .handle('user.ignore', ({ userIds }, id = MIKA) =>
         ignore(id, (users) => userIds.forEach((one) => Object.assign(users, { [one]: {} })))
       )
@@ -426,6 +466,12 @@ export class SettingsWorld {
       .handle('notifications.setRules', () => null)
       .handle('raw.request', ({ method, path, body }, id = MIKA) => {
         const email = this.email[id];
+        const type = path.split('/account_data/')[1];
+        if (method === 'GET' && type) {
+          const content = this.read(id, decodeURIComponent(type));
+          if (content) return content;
+          throw backendError('matrix', 'Not found', { status: 404, errcode: 'M_NOT_FOUND' });
+        }
         if (path.endsWith('/capabilities')) return { capabilities: this.allows[id] ?? {} };
         if (path.endsWith('/media/config')) return { 'm.upload.size': this.uploadLimit };
         if (path.endsWith('/account/3pid')) {

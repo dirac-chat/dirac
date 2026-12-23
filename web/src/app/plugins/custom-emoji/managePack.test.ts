@@ -146,3 +146,19 @@ test('stale additions and metadata changes cannot resurrect deleted/reset packs'
   const concurrent = { ...original, pack: { display_name: 'Renamed' } };
   assert.equal(mergePackChanges(original, addition, concurrent).pack?.display_name, 'Renamed');
 });
+
+test('favorites of a wrong shape are replaced, not a reason to fail', async () => {
+  const odd = fixture({ extension: 42, rooms: 'none' });
+  await updateFavoritePacks(odd.mx, [address], []);
+  assert.deepEqual(odd.writes, [
+    [
+      AccountDataEvent.PoniesEmoteRooms,
+      { extension: 42, rooms: { [address.roomId]: { '': {} } } },
+    ],
+  ]);
+  const oddRoom = fixture({ rooms: { [address.roomId]: 'all' } });
+  await updateFavoritePacks(oddRoom.mx, [], [address]);
+  assert.deepEqual(oddRoom.writes, [
+    [AccountDataEvent.PoniesEmoteRooms, { rooms: { [address.roomId]: 'all' } }],
+  ]);
+});

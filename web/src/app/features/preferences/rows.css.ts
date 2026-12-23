@@ -209,3 +209,26 @@ export const Notice = style({
   borderRadius: toRem(10),
   backgroundColor: color.SurfaceVariant.Container,
 });
+
+// At the page's lower edge while something of it is not saved.
+export const SaveBar = style({
+  position: 'sticky',
+  bottom: config.space.S300,
+  zIndex: 1,
+  display: 'flex',
+  flexWrap: 'wrap',
+  alignItems: 'center',
+  justifyContent: 'flex-end',
+  gap: config.space.S200,
+  padding: `${config.space.S200} ${config.space.S300}`,
+  borderRadius: config.radii.R500,
+  backgroundColor: color.SurfaceVariant.Container,
+  color: color.SurfaceVariant.OnContainer,
+  boxShadow: `inset 0 0 0 1px ${hairline}, ${config.shadow.E300}`,
+});
+export const SaveWords = style({
+  flex: '1 1 0',
+  minWidth: toRem(150),
+  display: 'flex',
+  flexDirection: 'column',
+});

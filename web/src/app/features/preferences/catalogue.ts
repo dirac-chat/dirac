@@ -21,6 +21,7 @@ export type PageId =
   | 'privacy'
   | 'devices'
   | 'emojis'
+  | 'ownPack'
   | 'appearance'
   | 'messages'
   | 'media'
@@ -45,6 +46,7 @@ export const PAGES: PageInfo[] = [
   { id: 'privacy', name: 'Privacy', icon: Icons.Eye, layer: 'account' },
   { id: 'devices', name: 'Devices & Encryption', icon: Icons.ShieldUser, layer: 'account' },
   { id: 'emojis', name: 'Emojis & Stickers', icon: Icons.Smile, layer: 'account' },
+  { id: 'ownPack', name: 'Your Own Pack', icon: Icons.Smile, layer: 'account', under: 'emojis' },
   { id: 'appearance', name: 'Appearance', icon: Icons.Bulb, layer: 'you' },
   { id: 'messages', name: 'Messages', icon: Icons.Message, layer: 'you' },
   { id: 'media', name: 'Media', icon: Icons.Photo, layer: 'you' },

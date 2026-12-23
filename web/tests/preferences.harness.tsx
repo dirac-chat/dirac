@@ -168,6 +168,17 @@ function Harness() {
 
 const store = getDefaultStore();
 
+/** A picture of a pack is the drawing its address names; all others are one picture. */
+const plain = fixtureMediaClient(MIKA);
+const media = {
+  ...plain,
+  mxcUrlToHttp: (mxc: string) => {
+    const [, name] = mxc.match(/\/emoji-(\w+)$/) ?? [];
+    if (!name) return plain.mxcUrlToHttp(mxc);
+    return `${window.location.origin}/tests/fixtures/emojis/${name}.png`;
+  },
+};
+
 declare global {
   interface Window {
     preferences: {
@@ -194,7 +205,7 @@ createRoot(document.getElementById('root')!).render(
     <PopOutContainerProvider value={portal}>
       <OverlayContainerProvider value={portal}>
         <Provider store={store}>
-          <MockBackendProvider backend={backend} media={fixtureMediaClient(MIKA)}>
+          <MockBackendProvider backend={backend} media={media}>
             <PlatformProvider value={(params.get('app') as Platform) ?? undefined}>
               <ClientInitStorageAtom>
                 <AuthRouteThemeManager>

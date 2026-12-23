@@ -10,6 +10,8 @@ export type Doing = {
   problem?: string;
   /** Runs it, one at a time; settles to whether it was done. */
   run: (act: () => Promise<unknown>) => Promise<boolean>;
+  /** Forgets the last failure, once what it was about is changed or given up. */
+  clear: () => void;
 };
 
 /** The app's commands fail with their words alone, others with an error. */
@@ -40,7 +42,8 @@ export const useAct = (): Doing => {
     },
     [alive]
   );
-  return { busy, problem, run };
+  const clear = useCallback(() => setProblem(undefined), []);
+  return { busy, problem, run, clear };
 };
 
 /** What went wrong with a row, under it. */
