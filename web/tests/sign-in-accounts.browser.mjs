@@ -150,6 +150,7 @@ await signInSuite((check) => {
       assert.deepEqual(await signedIn(view), [ROBIN]);
       // And altogether.
       await view.link('Register').click();
+      await view.confirm.waitFor();
       await view.username.fill('fern');
       await view.password.fill('long enough');
       await view.confirm.fill('long enough');
@@ -502,6 +503,7 @@ await signInSuite((check) => {
       await page.goBack();
       await view.link('Register').click();
       await named('Create Account').waitFor();
+      await view.confirm.waitFor();
       await view.username.fill('fern');
       await view.password.fill('long enough');
       await view.confirm.fill('long enough');

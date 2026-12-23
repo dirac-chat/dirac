@@ -35,6 +35,7 @@ const asks = (flows, more = {}) => ({
 
 /** Fills in the form's name and passwords, and what else is given, by label. */
 const fill = async (view, more = {}) => {
+  await view.confirm.waitFor();
   await view.username.fill('fern');
   await view.password.fill(SECRET);
   await view.confirm.fill(SECRET);

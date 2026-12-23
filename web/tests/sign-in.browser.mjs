@@ -519,6 +519,8 @@ await signInSuite((check) => {
     await keyboard.press('Escape');
     await over.getByText('user123@example.org').waitFor({ state: 'detached' });
     await eventually(() => view.focused(), 'Username help');
+    // The hint gives the focus back once more as it is gone.
+    await page.waitForTimeout(100);
     // Enter with a field left out goes to that field.
     await view.username.focus();
     await keyboard.type('robin');
