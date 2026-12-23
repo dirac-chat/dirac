@@ -108,7 +108,7 @@ export const SCREENS = [
       'add a room': then(press('Add a room')),
       'add a space': then(press('Add')),
       'room menu': then((app) => app.pressRight(/^Nest locations/, 'link')),
-      'space menu': then((app) => app.pressRight('Field Notes')),
+      'space menu': then((app) => app.pressRight(/^Field Notes/)),
       'rooms collapsed': then(press('Rooms')),
       'rail collapsed': press('Collapse Wren'),
     },
@@ -166,7 +166,7 @@ export const SCREENS = [
   { name: 'room-invite', path: GENERAL, open: fromRoomMenu('Invite') },
   { name: 'room-jump-to-time', path: GENERAL, open: fromRoomMenu('Jump to Time') },
   { name: 'room-leave', path: GENERAL, open: fromRoomMenu('Leave Room') },
-  { name: 'room-pinned', path: GENERAL, open: fromHeader('Pinned messages', /^Pinned Messages/) },
+  { name: 'room-pinned', path: GENERAL, open: fromHeader(/^Pinned messages/, /^Pinned Messages/) },
   { name: 'room-mentions', path: GENERAL, open: fromHeader('Recent mentions', 'Recent Mentions') },
   {
     name: 'room-search',
