@@ -10,7 +10,7 @@ import { omit } from '../../omit';
 import { PictureRow } from '../../PictureRow';
 import { Row, Section } from '../../rows';
 import { useAct } from '../../useAct';
-import type { Content } from '../access/addresses';
+import type { Content } from '../access/addressList';
 import { useChangeState, useRoomHere, useStateContent } from '../room';
 import * as css from '../room.css';
 

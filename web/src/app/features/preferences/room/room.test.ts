@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { addressesOf, typedAddress, withAlso, withMain, withoutAddress } from './access/addresses';
+import { addressesOf, typedAddress, withAlso, withMain, withoutAddress } from './access/addressList';
 import { allowedRooms, joinRuleOf, spacesListing, takesRule, withRule } from './access/rules';
 import { ROOM_PERMISSIONS, levelsNow, locksOut, withChosen } from './permissions';
 import { levelsOffered, roleFrom, roleTags } from './roles';

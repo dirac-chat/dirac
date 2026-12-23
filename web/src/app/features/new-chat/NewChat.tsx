@@ -19,7 +19,7 @@ import * as rows from '../preferences/rows.css';
 import { Toggle } from '../preferences/rows';
 import { Problem } from '../preferences/useAct';
 import * as page from '../space-rooms/page.css';
-import { chatWith, newChatProblem } from './newChat';
+import { chatWith, newChatProblem } from './chatRequest';
 import { useCopyUserLink } from './useCopyUserLink';
 import { useStartChat } from './useStartChat';
 import * as css from './newChat.css';

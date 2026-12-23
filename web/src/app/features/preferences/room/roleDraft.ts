@@ -1,7 +1,7 @@
 import type { JsonValue } from '../../../../backend/protocol.gen';
 import type { MemberPowerTag } from '../../../../types/matrix/room';
 import { omit } from '../omit';
-import type { Content } from './access/addresses';
+import type { Content } from './access/addressList';
 
 /** What is changed of the roles and not saved: a role by its level, or none where it goes. */
 export type RoleDraft = Record<string, MemberPowerTag | null>;

@@ -30,7 +30,7 @@ import {
   withAlso,
   withMain,
   withoutAddress,
-} from './addresses';
+} from './addressList';
 import * as css from '../room.css';
 
 const TYPE = StateEvent.RoomCanonicalAlias;

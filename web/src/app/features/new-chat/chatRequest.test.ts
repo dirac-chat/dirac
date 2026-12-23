@@ -3,7 +3,7 @@ import test from 'node:test';
 import { BackendError } from '../../../backend/client';
 import type { RoomSummary } from '../../../backend/protocol.gen';
 import { roomSummary } from '../../../../tests/support/fixtures';
-import { chatWith, newChatProblem, newChatRequest } from './newChat';
+import { chatWith, newChatProblem, newChatRequest } from './chatRequest';
 
 const FINN = '@finn:harbor.example';
 const chat = (roomId: string, fields: Partial<RoomSummary> = {}) =>

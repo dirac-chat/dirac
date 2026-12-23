@@ -1,4 +1,4 @@
-import type { Content } from './addresses';
+import type { Content } from './addressList';
 
 export type JoinRule = 'invite' | 'knock' | 'restricted' | 'knock_restricted' | 'public';
 
