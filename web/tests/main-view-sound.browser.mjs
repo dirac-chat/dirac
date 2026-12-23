@@ -9,7 +9,7 @@ import {
   mediaServer,
   message,
   mxc,
-  recording,
+  recordedFilm,
   rowOf,
   say,
   sealed,
@@ -54,7 +54,7 @@ const player = (view, name) => {
 };
 
 await mainViewSuite((check) => {
-  check('a sound from Play to its end, and its volume', { at }, async (view) => {
+  check('a sound from Play to its end, and its volume', { at, sound: true }, async (view) => {
     const { page } = view;
     const server = await mediaServer(page);
     await view.message(TIDES).waitFor();
@@ -94,7 +94,7 @@ await mainViewSuite((check) => {
     assert.equal(await position.getAttribute('aria-valuemax'), '2');
   });
 
-  check('a sound ends when one leaves its room', { at }, async (view) => {
+  check('a sound ends when one leaves its room', { at, sound: true }, async (view) => {
     const { page } = view;
     await page.addInitScript(() => {
       const players = new Set();
@@ -124,38 +124,42 @@ await mainViewSuite((check) => {
     assert.equal(await time(), '0:00 / 0:30', 'from the beginning');
   });
 
-  check('a sound that cannot be played says so and can be tried again', { at }, async (view) => {
-    const { page } = view;
-    const server = await mediaServer(page);
-    await view.message(TIDES).waitFor();
-    server.has('broken', Buffer.from('This is no sound.'), 'audio/wav');
-    await say(view, audio('broken', { duration: 4000 }), audio('gone', { duration: 4000 }));
-    for (const name of ['broken', 'gone']) {
-      const { play, pause, retry, row, time } = player(view, name);
-      const { height } = await row.boundingBox();
-      await play.click();
-      await retry.waitFor();
-      assert.equal(await play.count(), 0, `${name}: it does not look as if nothing had happened`);
-      assert.equal((await row.boundingBox()).height, height, `${name}: the row keeps its height`);
-      await retry.hover();
-      await view.over.getByText('Failed to load audio!').waitFor();
-      // Still broken: the same again.
-      await retry.click();
-      await retry.waitFor();
+  check(
+    'a sound that cannot be played says so and can be tried again',
+    { at, sound: true },
+    async (view) => {
+      const { page } = view;
+      const server = await mediaServer(page);
+      await view.message(TIDES).waitFor();
+      server.has('broken', Buffer.from('This is no sound.'), 'audio/wav');
+      await say(view, audio('broken', { duration: 4000 }), audio('gone', { duration: 4000 }));
+      for (const name of ['broken', 'gone']) {
+        const { play, pause, retry, row, time } = player(view, name);
+        const { height } = await row.boundingBox();
+        await play.click();
+        await retry.waitFor();
+        assert.equal(await play.count(), 0, `${name}: it does not look as if nothing had happened`);
+        assert.equal((await row.boundingBox()).height, height, `${name}: the row keeps its height`);
+        await retry.hover();
+        await view.over.getByText('Failed to load audio!').waitFor();
+        // Still broken: the same again.
+        await retry.click();
+        await retry.waitFor();
 
-      server.has(name, sound(4), 'audio/wav');
-      await retry.click();
-      await pause.waitFor();
-      await eventually(time, '0:01 / 0:04');
-      await pause.click();
+        server.has(name, sound(4), 'audio/wav');
+        await retry.click();
+        await pause.waitFor();
+        await eventually(time, '0:01 / 0:04');
+        await pause.click();
+      }
     }
-  });
+  );
 
   check('a film that cannot be played says so and can be tried again', { at }, async (view) => {
     const { page } = view;
     const server = await mediaServer(page);
     await view.message(TIDES).waitFor();
-    const recorded = await recording(page);
+    const recorded = recordedFilm();
     server.has('broken', Buffer.from('This is no film.'), 'video/webm');
     server.has('itself', Buffer.from('This is no film.'), 'video/webm');
     await say(
@@ -183,7 +187,7 @@ await mainViewSuite((check) => {
     }
   });
 
-  check('a sound starts where its slider was put before', { at }, async (view) => {
+  check('a sound starts where its slider was put before', { at, sound: true }, async (view) => {
     const { page } = view;
     const server = await mediaServer(page);
     await view.message(TIDES).waitFor();
@@ -206,52 +210,56 @@ await mainViewSuite((check) => {
     await eventually(time, '0:01 / 0:09');
   });
 
-  check('one sound or film stops the other, but not a muted one', { at }, async (view) => {
-    const { page } = view;
-    const server = await mediaServer(page);
-    await view.message(TIDES).waitFor();
-    const recorded = await recording(page, { seconds: 2 });
-    ['one', 'two'].forEach((name) => server.has(name, sound(30), 'audio/wav'));
-    ['asked', 'itself'].forEach((name) => server.has(name, recorded, 'video/webm'));
-    // A short film plays by itself, muted, over and over.
-    await say(
-      view,
-      audio('one', { duration: 30_000 }),
-      audio('two', { duration: 30_000 }),
-      film('asked', { duration: 60_000 }),
-      film('itself', { duration: 2000 })
-    );
-    const one = player(view, 'one');
-    const two = player(view, 'two');
-    const playing = (name) =>
-      rowOf(view, name)
+  check(
+    'one sound or film stops the other, but not a muted one',
+    { at, sound: true },
+    async (view) => {
+      const { page } = view;
+      const server = await mediaServer(page);
+      await view.message(TIDES).waitFor();
+      const recorded = recordedFilm(2);
+      ['one', 'two'].forEach((name) => server.has(name, sound(30), 'audio/wav'));
+      ['asked', 'itself'].forEach((name) => server.has(name, recorded, 'video/webm'));
+      // A short film plays by itself, muted, over and over.
+      await say(
+        view,
+        audio('one', { duration: 30_000 }),
+        audio('two', { duration: 30_000 }),
+        film('asked', { duration: 60_000 }),
+        film('itself', { duration: 2000 })
+      );
+      const one = player(view, 'one');
+      const two = player(view, 'two');
+      const playing = (name) =>
+        rowOf(view, name)
+          .locator('video')
+          .evaluateAll((all) => all.map((video) => !video.paused));
+      await eventually(() => playing('itself'), [true]);
+      await one.play.click();
+      await one.pause.waitFor();
+      await two.play.click();
+      await two.pause.waitFor();
+      await one.play.waitFor();
+      await rowOf(view, 'asked').getByRole('button', { name: 'Watch', exact: true }).click();
+      await eventually(() => playing('asked'), [true]);
+      await two.play.waitFor();
+      await one.play.click();
+      await one.pause.waitFor();
+      assert.deepEqual(await playing('asked'), [false]);
+      assert.deepEqual(await playing('itself'), [true], 'nobody hears it');
+      // Its sound turned on, it is heard.
+      await rowOf(view, 'itself')
         .locator('video')
-        .evaluateAll((all) => all.map((video) => !video.paused));
-    await eventually(() => playing('itself'), [true]);
-    await one.play.click();
-    await one.pause.waitFor();
-    await two.play.click();
-    await two.pause.waitFor();
-    await one.play.waitFor();
-    await rowOf(view, 'asked').getByRole('button', { name: 'Watch', exact: true }).click();
-    await eventually(() => playing('asked'), [true]);
-    await two.play.waitFor();
-    await one.play.click();
-    await one.pause.waitFor();
-    assert.deepEqual(await playing('asked'), [false]);
-    assert.deepEqual(await playing('itself'), [true], 'nobody hears it');
-    // Its sound turned on, it is heard.
-    await rowOf(view, 'itself')
-      .locator('video')
-      .evaluate((video) => {
-        // eslint-disable-next-line no-param-reassign
-        video.muted = false;
-      });
-    await one.play.waitFor();
-    assert.deepEqual(await playing('itself'), [true]);
-  });
+        .evaluate((video) => {
+          // eslint-disable-next-line no-param-reassign
+          video.muted = false;
+        });
+      await one.play.waitFor();
+      assert.deepEqual(await playing('itself'), [true]);
+    }
+  );
 
-  check('a recording that does not say how long it is', { at }, async (view) => {
+  check('a recording that does not say how long it is', { at, sound: true }, async (view) => {
     const { page } = view;
     // Browsers read the length of a recording as endless while they play it.
     await page.addInitScript(() => {

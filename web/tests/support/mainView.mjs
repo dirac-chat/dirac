@@ -6,6 +6,7 @@
 import assert from 'node:assert/strict';
 import { listen } from './controls.mjs';
 import { isChromium, openHarnessBrowser } from './harnessBrowser.mjs';
+import { sound } from './mediaFiles.mjs';
 
 /** When the world of the main view takes place: a Wednesday afternoon. */
 export const NOW = Date.UTC(2031, 4, 14, 15, 0, 0);
@@ -371,10 +372,36 @@ class MainView {
 }
 
 /**
+ * WebKit asks the system whether there is a network, and a container without
+ * one is offline to it, though the pages come from the same machine.
+ */
+const stayOnline = () => {
+  if (!navigator.onLine) {
+    Object.defineProperty(Navigator.prototype, 'onLine', { configurable: true, get: () => true });
+  }
+};
+
+/** Whether the browser can play a sound: Firefox cannot without a sound device. */
+const playsSound = async (browser) => {
+  const page = await browser.newPage();
+  const plays = await page.evaluate(async (file) => {
+    const player = new Audio(`data:audio/wav;base64,${file}`);
+    await player.play().catch(() => undefined);
+    await new Promise((resolve) => {
+      setTimeout(resolve, 1000);
+    });
+    return player.error === null;
+  }, sound(3).toString('base64'));
+  await page.close();
+  return plays;
+};
+
+/**
  * Runs a suite's checks one after another, each in a new app, and closes the
  * browser. The suite fails if one of them does, after the others ran too.
  * A check whose options name what it needs of Chromium (`chromium: 'a finger
- * that scrolls'`) is left out in other browsers, and says so.
+ * that scrolls'`) is left out in other browsers, and says so. One that plays
+ * sound (`sound: true`) is left out where a browser has nothing to play it on.
  * `MAIN_VIEW_ONLY` runs only the checks whose name contains it;
  * `MAIN_VIEW_SCREENSHOT` names a file for a picture of the page that failed last.
  */
@@ -386,11 +413,17 @@ export async function mainViewSuite(define) {
   const checks = [];
   define((name, options, run) => checks.push({ name, options, run }));
   const failed = [];
+  let hears;
   try {
     for (const { name, options, run } of checks) {
       if (only && !name.includes(only)) continue;
       if (options.chromium && !isChromium(browser)) {
         console.log(`SKIP ${name}: it needs ${options.chromium}`);
+        continue;
+      }
+      if (options.sound) hears ??= await playsSound(browser);
+      if (options.sound && !hears) {
+        console.log(`SKIP ${name}: it needs a sound device in this browser`);
         continue;
       }
       const { at = '/home/', phone = false, settings = {}, screen = {}, now = NOW } = options;
@@ -403,7 +436,9 @@ export async function mainViewSuite(define) {
         timezoneId: 'UTC',
         ...screen,
       });
-      context.setDefaultTimeout(10_000);
+      context.setDefaultTimeout(20_000);
+      context.setDefaultNavigationTimeout(40_000);
+      await context.addInitScript(stayOnline);
       await context.addInitScript(startClock, now);
       await context.addInitScript(keepCopies);
       await context.addInitScript((world) => {

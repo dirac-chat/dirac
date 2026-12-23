@@ -12,7 +12,7 @@ import {
   mxc,
   picture,
   pictureContent,
-  recording,
+  recordedFilm,
   rowOf,
   say,
   sealed,
@@ -123,7 +123,7 @@ await mainViewSuite((check) => {
       const server = await mediaServer(page);
       await view.message(TIDES).waitFor();
       server.has('moves', MOVING, 'image/gif', picture(300, 200));
-      server.has('short', await recording(page), 'video/webm');
+      server.has('short', recordedFilm(), 'video/webm');
       await say(
         view,
         message('moves', pictureContent('moves', { mimetype: 'image/gif', ...MOVING_INFO })),
@@ -150,8 +150,8 @@ await mainViewSuite((check) => {
     const server = await mediaServer(page);
     await view.message(TIDES).waitFor();
     server.has('moves', MOVING, 'image/gif', picture(300, 200));
-    server.has('short', await recording(page), 'video/webm');
-    server.has('long', await recording(page), 'video/webm');
+    server.has('short', recordedFilm(), 'video/webm');
+    server.has('long', recordedFilm(), 'video/webm');
     await say(
       view,
       message('moves', pictureContent('moves', { mimetype: 'image/gif', ...MOVING_INFO })),
@@ -248,7 +248,7 @@ await mainViewSuite((check) => {
       await view.message(TIDES).waitFor();
       server.has('one', picture(400, 300));
       server.has('two', picture(400, 300));
-      server.has('short', await recording(page), 'video/webm');
+      server.has('short', recordedFilm(), 'video/webm');
       await say(
         view,
         message('one', pictureContent('one', { w: 400, h: 300 })),
@@ -281,7 +281,7 @@ await mainViewSuite((check) => {
     await view.message(TIDES).waitFor();
     server.has('secret', picture(400, 300));
     server.has('plain', picture(400, 300));
-    server.has('short', await recording(page), 'video/webm');
+    server.has('short', recordedFilm(), 'video/webm');
     const spoiler = {
       'page.codeberg.everypizza.msc4193.spoiler': true,
       'page.codeberg.everypizza.msc4193.spoiler.reason': 'The end of the film',

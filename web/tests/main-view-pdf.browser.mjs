@@ -115,6 +115,8 @@ await mainViewSuite((check) => {
     const server = await opened(view);
     const gone = await pdfIn(view, server, 'gone');
     await gone.open.click();
+    // Firefox tells only of a pointer that moves.
+    await view.page.mouse.move(5, 5);
     await gone.open.hover();
     await view.over.getByText('Failed to load file!').waitFor();
     server.has('gone', pdf(1), 'application/pdf');
