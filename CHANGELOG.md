@@ -20,6 +20,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ### Everything else
 
+- Where Dirac cannot read all of a sidebar arrangement stored by another app, it uses what it can.
 - Loading the extra details of a picture in the viewer is faster and more reliable. Up to 8 MB of text is read.
 - Pictures within the text of a message follow Media Auto Load as well: with it off, their description shows, and loads them when pressed.
 - Long messages with many marked words show faster. The first 500 places of a message are marked.
