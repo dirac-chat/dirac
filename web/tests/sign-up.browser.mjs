@@ -72,8 +72,8 @@ const throughItsPage = async (view, stage, button = 'Open the Page') => {
     view.context.waitForEvent('page'),
     view.button(button).click(),
   ]);
-  await page.waitForLoadState();
-  assert.match(page.url(), new RegExp(`/auth/${stage}/fallback/web`));
+  await page.waitForURL(new RegExp(`/auth/${stage}/fallback/web`));
+  assert.equal(await page.evaluate(() => window.opener), null);
   await page.close();
   await view.play('offer', 'example.org', { donePages: [stage] });
   await view.button('Continue').click();

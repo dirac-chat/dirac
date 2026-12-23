@@ -15,7 +15,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - A homeserver typed with a slash at its end is shown without it. When you add an account, you can pause after typing `https://`: the address was changed under your hands.
 - When you leave the page of a sign-in that is still on its way, by Back or by choosing another homeserver, Dirac opens your account once it is signed in. The sign-in page stayed as if nothing had come of it. When you send another sign-in or a registration instead, only that one opens, and the one before is signed out again.
 - When you add an account and choose another homeserver while the window of a single sign-on is open, what you typed stays. It was lost.
-- When your homeserver asks for a step on a page of its own, such as a CAPTCHA, and you closed that page too early, you can open it again.
+- When your homeserver asks for a step on a page of its own, such as a CAPTCHA, and you closed that page too early, you can open it again. Once you come back from that page, Dirac goes on by itself if you are done there, or when you press Continue.
 - In a browser that blocks all site data, Dirac no longer stays an empty page.
 - When the two passwords you typed to register or to reset your password differ, Dirac says so. The button did nothing.
 - On a phone, the keyboard no longer starts your username, a registration token or a password you have shown with a capital letter. A token pasted with spaces around it is taken, and password managers know the field in which your homeserver asks for your password again.
