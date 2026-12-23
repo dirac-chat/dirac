@@ -254,9 +254,11 @@ check('with several accounts the menu changes whose pages show', async (view) =>
   );
   assert.equal(await whose.getByRole('radio').first().getAttribute('aria-checked'), 'true');
   await whose.getByRole('radio', { name: /nightowl/ }).click();
+  // Beside the menu a page shows, and has its name in the address.
+  const at = view === 'phone' ? 'menu' : 'account';
   await eventually(
     address,
-    `settings=menu&settingsAccount=${encodeURIComponent('@nightowl:sky.example')}`
+    `settings=${at}&settingsAccount=${encodeURIComponent('@nightowl:sky.example')}`
   );
   await settings
     .getByRole('navigation', { name: 'Settings' })
@@ -1893,6 +1895,50 @@ check('Developer tools: the token and the diagnostics are copied', async (view) 
   assert.equal(token, 'token-of-the-tests');
   assert.equal(JSON.parse(report).dirac, 'diagnostics');
   assert.equal((await asked(page, 'session.syncStalls')).length, 3);
+  await done();
+});
+
+check(
+  'a window that passes a phone\u2019s width keeps the page and what is written on it',
+  async (view) => {
+    if (view !== 'wide') return;
+    const { page, settings, heading, address, done } = await open(view, { at: 'settings=menu' });
+    await heading('Account').waitFor();
+    await eventually(address, 'settings=account');
+    const name = settings.getByRole('textbox', { name: 'Display name' });
+    await name.fill('Mika, not saved');
+    const scroller = page.getByTestId('settings-page');
+    const kept = await scroller.elementHandle();
+    await page.setViewportSize({ width: 412, height: 892 });
+    await settings.getByRole('button', { name: 'All settings' }).waitFor();
+    assert.equal(await name.inputValue(), 'Mika, not saved');
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await settings.getByRole('navigation', { name: 'Settings' }).waitFor();
+    assert.equal(await name.inputValue(), 'Mika, not saved');
+    assert.equal(await scroller.evaluate((now, before) => now === before, kept), true);
+    await done();
+  }
+);
+
+check('a swipe over the settings moves nothing under them', async (view) => {
+  if (view !== 'phone') return;
+  const { page, settings, done } = await open(view, { at: 'settings=appearance' });
+  const under = page.getByTestId('client-content');
+  const before = await under.evaluate((layer) => layer.style.transform);
+  await settings.evaluate((area) => {
+    const touch = (type, x) => {
+      const at = new Touch({ identifier: 1, target: area, clientX: x, clientY: 300 });
+      const touches = type === 'touchend' ? [] : [at];
+      area.dispatchEvent(
+        new TouchEvent(type, { bubbles: true, cancelable: true, touches, changedTouches: [at] })
+      );
+    };
+    touch('touchstart', 40);
+    [80, 160, 260, 340].forEach((x) => touch('touchmove', x));
+    touch('touchend', 340);
+  });
+  await page.waitForTimeout(400);
+  assert.equal(await under.evaluate((layer) => layer.style.transform), before);
   await done();
 });
 

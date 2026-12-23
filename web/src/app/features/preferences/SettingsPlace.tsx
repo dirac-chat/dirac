@@ -1,10 +1,11 @@
-import React, { ReactNode, useEffect, useMemo, useRef, useState } from 'react';
+import React, { ReactNode, useMemo, useRef, useState } from 'react';
 import { Box, Icon, IconButton, Icons, Scroll, Text, toRem } from 'folds';
 import type { AccountSummary } from '../../../backend/protocol.gen';
-import { PageNav, PageNavHeader, SettingsPageRoot } from '../../components/page';
+import { PageNav, PageNavHeader } from '../../components/page';
 import { useRoomSummary } from '../../hooks/useRooms';
 import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
 import { As, AsWithLists } from './As';
+import { SettingsColumns } from './SettingsColumns';
 import type { SettingsAddress } from './address';
 import {
   Found,
@@ -34,6 +35,7 @@ import { SearchField, onResultKeys } from './SearchField';
 import { useSetting } from './store';
 import { useSettingsAccount, useSettingsAccounts } from './useSettingsAccounts';
 import { useSettingsPlace } from './useSettingsPlace';
+import { useShownPage } from './useShownPage';
 import { nameOf } from '../../pages/client/sidebar/AccountRail';
 import * as css from './frame.css';
 import { AccountPage, LogOut } from './pages/AccountPage';
@@ -144,13 +146,7 @@ export function SettingsPlace({ address }: { address: SettingsAddress }) {
   const several = accounts.length > 1;
 
   const asked = address.page && isPage(address.page) ? address.page : undefined;
-  const page = asked ?? (phone ? undefined : 'account');
-  // A phone's menu slides over the page last open, which stays under it.
-  const [last, setLast] = useState<PageId | undefined>(page);
-  useEffect(() => {
-    if (page) setLast(page);
-  }, [page]);
-  const shown = page ?? last;
+  const { page, last: shown } = useShownPage(address, asked, 'account');
 
   const [query, setQuery] = useState('');
   const results = useRef<HTMLElement>(null);
@@ -280,14 +276,14 @@ export function SettingsPlace({ address }: { address: SettingsAddress }) {
   }
 
   return (
-    <SettingsPageRoot
+    <SettingsColumns
       pageOpen={page !== undefined}
       hasPage={shown !== undefined}
       onPageOpenChange={(open) => {
         if (!open) place.toMenu();
-        else if (last) openPage(last);
+        else if (shown) openPage(shown);
       }}
-      nav={menu}
+      menu={menu}
     >
       {info && who && (
         <FoundProvider value={address.at}>
@@ -312,6 +308,6 @@ export function SettingsPlace({ address }: { address: SettingsAddress }) {
           </LinksProvider>
         </FoundProvider>
       )}
-    </SettingsPageRoot>
+    </SettingsColumns>
   );
 }

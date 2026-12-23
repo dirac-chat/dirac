@@ -1,8 +1,8 @@
-import React, { ReactNode, useEffect, useRef, useState } from 'react';
+import React, { ReactNode, useEffect, useRef } from 'react';
 import { Box, Icon, IconButton, IconSrc, Icons, Scroll, Text, toRem } from 'folds';
 import type { AccountSummary, RoomSummary } from '../../../../backend/protocol.gen';
 import { useAccount, useStreamStatus } from '../../../../backend/hooks';
-import { PageNav, PageNavHeader, SettingsPageRoot } from '../../../components/page';
+import { PageNav, PageNavHeader } from '../../../components/page';
 import { useRoomSummary } from '../../../hooks/useRooms';
 import type { PowerLevelActions } from '../../../hooks/usePowerLevels';
 import { ScreenSize, useScreenSizeContext } from '../../../hooks/useScreenSize';
@@ -10,6 +10,7 @@ import type { OwnPermissions } from '../../../hooks/useRoomDetails';
 import { nameOf } from '../../../pages/client/sidebar/AccountRail';
 import { StateEvent } from '../../../../types/matrix/room';
 import { AsWithLists } from '../As';
+import { SettingsColumns } from '../SettingsColumns';
 import type { SettingsAddress } from '../address';
 import { RoomPageId, isPage, isRoomPage } from '../catalogue';
 import { AccountFace, RoomFace } from '../faces';
@@ -20,6 +21,7 @@ import { FoundProvider } from '../rows';
 import { pageName } from '../names';
 import { useSettingsAccount, useSettingsAccounts } from '../useSettingsAccounts';
 import { useSettingsPlace } from '../useSettingsPlace';
+import { useShownPage } from '../useShownPage';
 import { RoomProvider, useRoomAt, useRoomHere } from './room';
 import { useRoles } from './useRoles';
 import { AccessPage } from './pages/AccessPage';
@@ -178,12 +180,8 @@ function RoomSettings({
   const { roomId } = room;
 
   const asked = pageOf(address.page, what)?.id;
-  const page = asked ?? (phone ? undefined : 'overview');
-  const [last, setLast] = useState(page);
-  useEffect(() => {
-    if (page) setLast(page);
-  }, [page]);
-  const shown = pageOf(page ?? last, what);
+  const { page, last } = useShownPage(address, asked, 'overview');
+  const shown = pageOf(last, what);
 
   const openPage = (id: RoomPageId) =>
     (phone ? place.openFromMenu : place.replace)({ room: roomId, account, page: id });
@@ -249,14 +247,14 @@ function RoomSettings({
   const small = 20;
   return (
     <RoomProvider value={here}>
-      <SettingsPageRoot
+      <SettingsColumns
         pageOpen={page !== undefined}
         hasPage={shown !== undefined}
         onPageOpenChange={(open) => {
           if (!open) place.toMenu();
           else if (last) openPage(last);
         }}
-        nav={menu}
+        menu={menu}
       >
         {shown && View && (
           <FoundProvider value={address.at}>
@@ -296,7 +294,7 @@ function RoomSettings({
             </LinksProvider>
           </FoundProvider>
         )}
-      </SettingsPageRoot>
+      </SettingsColumns>
     </RoomProvider>
   );
 }

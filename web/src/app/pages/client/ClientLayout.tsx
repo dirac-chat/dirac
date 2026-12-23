@@ -152,8 +152,11 @@ export function ClientLayout({ nav, over, children, call }: ClientLayoutProps) {
   return (
     <MobileNavPortalContext.Provider value={phone ? pageNavPortal : null}>
       <div
-        ref={phone ? rootRef : undefined}
-        className={phone ? css.mobileLayoutRoot : classNames(css.wideLayoutRoot, wideCss.wideLayout)}
+        // Under the settings nothing slides: their own page and menu do.
+        ref={phone && !covered ? rootRef : undefined}
+        className={
+          phone ? css.mobileLayoutRoot : classNames(css.wideLayoutRoot, wideCss.wideLayout)
+        }
         data-testid="client-layout"
       >
         {/* Nav layer: SidebarNav + page nav portal target */}
