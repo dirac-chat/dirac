@@ -4,6 +4,8 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+- "Copy details" on an error screen says on which kind of page the error came, and names no room, person, message or homeserver, so that you can paste the text into a public report as it is.
+
 ## [v2.0.0-alpha.19] - 2026-12-23
 
 ### Recent mentions and pinned messages
