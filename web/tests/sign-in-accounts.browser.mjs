@@ -612,6 +612,26 @@ await signInSuite((check) => {
   );
 
   check(
+    'an account at a homeserver without encryption signs in again without being asked',
+    {
+      at: HARBOR,
+      start: {
+        servers: { 'example.org': { baseUrl: 'http://matrix.example.org' }, 'other.example': {} },
+        signedIn: [ROBIN],
+        ended: { [ROBIN]: 'loggedOut' },
+      },
+    },
+    async (view) => {
+      await view.button('Log in again').click();
+      await dialog(view).waitFor();
+      await view.logIn('robin');
+      await closed(view);
+      assert.equal(await view.page.getByTestId('without-encryption').count(), 0);
+      await title(view).filter({ hasText: 'Harbor Plans' }).waitFor();
+    }
+  );
+
+  check(
     'a session that expired says so, and may be removed instead',
     { at: HARBOR, start: { servers, signedIn: [ROBIN], ended: { [ROBIN]: 'softLogout' } } },
     async (view) => {

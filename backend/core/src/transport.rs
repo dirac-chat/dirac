@@ -6,8 +6,10 @@
 //! access tokens never travel readable. The native client is not under that
 //! configuration, so the backend holds the line itself: for the address the
 //! user gives, for what discovery and `.well-known` return, for every
-//! client's homeserver, and for redirects. The desktop app keeps what it has
-//! always allowed (any homeserver its user names, `http` included).
+//! client's homeserver, and for redirects. The desktop app and the Dirac
+//! server also reach a homeserver over http, but only one whose user named it
+//! so ([`check_found`]): the sign-in page says so and asks first. A lookup
+//! never leads from https to one.
 //!
 //! On every native host, a 307 or 308 answer to a request that carries a
 //! body is followed only to the same origin (scheme, host and port): it makes
@@ -58,6 +60,10 @@ impl std::fmt::Display for CredentialRedirect {
 
 impl std::error::Error for CredentialRedirect {}
 
+/// What the user sees for a server whose lookup leads to a homeserver that
+/// would be reached in cleartext.
+pub(crate) const FOUND_NOT_SECURE: &str = "The address this server gives for its homeserver does not use encryption, so Dirac does not sign in there.";
+
 fn not_secure() -> BackendError {
     BackendError::new(ErrorCode::Insecure, NOT_SECURE)
 }
@@ -81,6 +87,29 @@ pub(crate) fn secure(url: &Url) -> bool {
 /// it to an address that is not [`secure`].
 pub(crate) fn check(homeserver: &str) -> Result<()> {
     check_where(HTTPS_ONLY, homeserver)
+}
+
+/// Refuses `homeserver`, which looking up `server` (what the user typed) led
+/// to, where it is not [`secure`] and the user did not name an http address
+/// themselves.
+pub(crate) fn check_found(server: &str, homeserver: &Url) -> Result<()> {
+    check(homeserver.as_str())?;
+    let named = || {
+        destinations(server)
+            .iter()
+            .any(|url| url.scheme() == "http")
+    };
+    if secure(homeserver) || named() {
+        Ok(())
+    } else {
+        Err(BackendError::new(ErrorCode::Insecure, FOUND_NOT_SECURE))
+    }
+}
+
+/// Refuses `homeserver`, which another device's QR code named, where it is
+/// not [`secure`].
+pub(crate) fn check_named_by_code(homeserver: &str) -> Result<()> {
+    check_where(true, homeserver)
 }
 
 /// Whether this device can never reach `homeserver` ([`check`]), so a
@@ -155,6 +184,15 @@ pub(crate) fn redirected_credentials(error: &(dyn std::error::Error + 'static)) 
 /// to the same origin; and where cleartext is refused (`https_only`), never
 /// to an address that is not [`secure`], nor from https down to http.
 fn redirects(https_only: bool, bodies: bool) -> reqwest::redirect::Policy {
+    redirects_where(https_only, https_only, bodies)
+}
+
+/// [`redirects`], never from https down to http where `stays_secure`.
+fn redirects_where(
+    https_only: bool,
+    stays_secure: bool,
+    bodies: bool,
+) -> reqwest::redirect::Policy {
     reqwest::redirect::Policy::custom(move |attempt| {
         let from = attempt.previous().last();
         let resends = matches!(attempt.status().as_u16(), 307 | 308);
@@ -165,10 +203,10 @@ fn redirects(https_only: bool, bodies: bool) -> reqwest::redirect::Policy {
             attempt.url().scheme() == "http" && from.is_some_and(|from| from.scheme() == "https");
         if attempt.previous().len() > 10 {
             attempt.error("too many redirects")
-        } else if !https_only || (secure(attempt.url()) && !downgrade) {
-            attempt.follow()
-        } else {
+        } else if (stays_secure && downgrade) || (https_only && !secure(attempt.url())) {
             attempt.error(InsecureRedirect)
+        } else {
+            attempt.follow()
         }
     })
 }
@@ -257,18 +295,23 @@ pub(crate) async fn connect(
 
 /// A client for discovering the homeserver of `server` (what the user
 /// typed), refused before anything is sent where the SDK could reach it in
-/// cleartext ([`check`]).
+/// cleartext ([`check`]). What it asks over https is answered over https on
+/// every host: whoever could change the answer on the way could name a
+/// homeserver of their own.
 pub(crate) fn discovery(server: &str, proxy: Option<String>) -> Result<ClientBuilder> {
     discovery_where(HTTPS_ONLY, server, proxy)
 }
 
 fn discovery_where(https_only: bool, server: &str, proxy: Option<String>) -> Result<ClientBuilder> {
     check_where(https_only, server)?;
-    configure_where(
-        https_only,
-        matrix_sdk::Client::builder().server_name_or_homeserver_url(server),
-        proxy,
-    )
+    let client = |bodies| {
+        let redirects = redirects_where(https_only, true, bodies);
+        build_client(https_only, proxy.clone(), redirects, bodies)
+    };
+    Ok(matrix_sdk::Client::builder()
+        .server_name_or_homeserver_url(server)
+        .http_client(client(false)?)
+        .http_client_for_bodies(client(true)?))
 }
 
 /// An HTTP client as the SDK builds its own (`HttpSettings::make_client`:
@@ -1158,6 +1201,58 @@ mod tests {
             .unwrap_err();
         assert!(refused_redirect(&error), "{error}");
         assert_eq!(reached.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_lookup_is_not_followed_from_https_down_to_http_on_any_host() {
+        use std::sync::atomic::Ordering;
+        let (plain, reached, _) = watched(std::net::Ipv4Addr::LOCALHOST.into()).await;
+        let answer = format!(
+            "HTTP/1.1 302 Found\r\nLocation: http://{plain}/.well-known/matrix/client\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        );
+        let port = tls_homeserver(Some(answer.into_bytes())).await;
+        let ask = async |policy| {
+            reqwest::Client::builder()
+                .redirect(policy)
+                // The test's own certificate; the redirect is what is tested.
+                .tls_danger_accept_invalid_certs(true)
+                .timeout(std::time::Duration::from_millis(500))
+                .build()
+                .unwrap()
+                .get(format!(
+                    "https://localhost:{port}/.well-known/matrix/client"
+                ))
+                .send()
+                .await
+        };
+        let error = ask(redirects_where(false, true, false)).await.unwrap_err();
+        assert!(refused_redirect(&error), "{error}");
+        assert_eq!(reached.load(Ordering::SeqCst), 0);
+        // An account that is signed in is followed as before.
+        let _ = ask(redirects(false, false)).await;
+        assert_eq!(reached.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn a_homeserver_without_encryption_is_only_one_the_user_named_so() {
+        let at = |url: &str| Url::parse(url).unwrap();
+        let plain = at("http://matrix.example.org/");
+        for named in [
+            "http://example.org",
+            " HTTP://example.org",
+            "http:example.org",
+        ] {
+            check_found(named, &plain).expect(named);
+        }
+        for looked_up in ["example.org", "https://example.org", "example.org:8448"] {
+            let refused = check_found(looked_up, &plain).expect_err(looked_up);
+            assert_eq!(refused.code, ErrorCode::Insecure, "{looked_up}");
+            assert_eq!(refused.message, FOUND_NOT_SECURE);
+            check_found(looked_up, &at("https://matrix.example.org/")).expect(looked_up);
+            // On this device itself nobody is on the way.
+            check_found(looked_up, &at("http://localhost:8008/")).expect(looked_up);
+            check_found(looked_up, &at("http://127.0.0.1:8008/")).expect(looked_up);
+        }
     }
 
     /// What a push is fetched over is made anew after a silence, the same as

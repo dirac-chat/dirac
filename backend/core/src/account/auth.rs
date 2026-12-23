@@ -2824,7 +2824,7 @@ impl Inner {
         };
         // Where discovery led, `.well-known` included.
         #[cfg(not(target_family = "wasm"))]
-        crate::transport::check(probe.homeserver().as_str())?;
+        crate::transport::check_found(server, &probe.homeserver())?;
 
         let versions = probe
             .supported_versions()

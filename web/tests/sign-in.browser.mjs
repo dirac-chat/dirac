@@ -291,6 +291,52 @@ await signInSuite((check) => {
     }
   );
 
+  check(
+    'a homeserver without encryption is signed in to once one chose to',
+    {
+      start: {
+        servers: {
+          'example.org': {},
+          'plain.example': { baseUrl: 'http://matrix.plain.example', sso: [ONE] },
+          'here.example': { baseUrl: 'http://localhost:8008' },
+        },
+      },
+    },
+    async (view) => {
+      const notice = view.page.getByTestId('without-encryption');
+      const goOn = 'Sign In Without Encryption';
+      const pick = async (server) => {
+        await view.server.fill(server);
+        await view.server.press('Enter');
+      };
+      await view.username.fill('robin');
+      await view.password.fill(PASSWORD);
+      // One on this device itself is as any other.
+      await pick('here.example');
+      await eventually(() => view.at(), '/login/here.example');
+      await eventually(() => view.button('Login').isEnabled(), true);
+      assert.equal(await notice.count(), 0);
+      await pick('plain.example');
+      await notice.waitFor();
+      assert.match(
+        await notice.innerText(),
+        /^The connection to matrix\.plain\.example is not enc/
+      );
+      assert.deepEqual(await ways(view), [goOn]);
+      await view.button(goOn).press('Enter');
+      await eventually(() => view.focused(), 'Username');
+      assert.deepEqual(await typed(view), ['robin', PASSWORD]);
+      // Asked once, also over a reload and on the other pages.
+      await view.page.reload();
+      await view.username.waitFor();
+      await view.link('Register').click();
+      await view.confirm.waitFor();
+      await view.open('/login/plain.example');
+      await view.logIn();
+      await view.inside();
+    }
+  );
+
   check('a homeserver that cannot be reached can be asked again', {}, async (view) => {
     const again = view.button('Try Again');
     const failed =
@@ -319,6 +365,15 @@ await signInSuite((check) => {
       await view.text(said).waitFor({ state: 'detached' });
       assert.deepEqual(await typed(view), ['robin', 'horse'], String(said));
     }
+    // One that would lead to an address without encryption is not used.
+    const message = 'The address this server gives does not use encryption.';
+    await view.play('refuse', 'auth.discover', { code: 'insecure', message });
+    await view.server.press('Enter');
+    await view.text(message).waitFor();
+    assert.equal(await again.count(), 0);
+    await view.play('allow', 'auth.discover');
+    await view.server.press('Enter');
+    await view.text(message).waitFor({ state: 'detached' });
     await view.logIn();
     await view.inside();
   });

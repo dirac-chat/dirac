@@ -16,13 +16,14 @@ import { certificateRefused, notSecure, pendingAccount } from './login/loginUtil
 import { knownQrLogin, rememberQrLogin } from './qrLoginKnown';
 import { tryAgainIn } from './tryAgainIn';
 import { useAuthFlow } from './authFlow';
+import { EncryptionNotice } from './EncryptionNotice';
 import { SignInUnderWayProvider } from './signInUnderWay';
 
 /** Why the homeserver was not found, with a way to ask it again. */
 function discoveryError(error: Error, discover: () => Promise<DiscoveredServer>) {
   const told = error instanceof BackendError ? error : undefined;
   // Asked again, it would still not be reached securely.
-  if (told?.code === 'insecure') return <AuthLayoutError message={notSecure} />;
+  if (told?.code === 'insecure') return <AuthLayoutError message={told.message || notSecure} />;
   let message =
     'Failed to connect. Either homeserver is unavailable at this moment or does not exist.';
   // A homeserver that limits how often it is asked (Continuwuity limits
@@ -126,7 +127,9 @@ export function ServerInfoLoader({ children, lookup }: { children: ReactNode; lo
           <AuthServerProvider value={answer.server}>
             <ServerInfoProvider key={answer.server} value={answer}>
               <ServerPendingProvider value={held}>
-                <SignInUnderWayProvider>{children}</SignInUnderWayProvider>
+                <EncryptionNotice baseUrl={answer.info.baseUrl}>
+                  <SignInUnderWayProvider>{children}</SignInUnderWayProvider>
+                </EncryptionNotice>
               </ServerPendingProvider>
             </ServerInfoProvider>
           </AuthServerProvider>

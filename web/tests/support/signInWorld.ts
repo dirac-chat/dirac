@@ -26,6 +26,8 @@ import { ME, World } from './world';
 
 /** What a homeserver offers, and how it answers. */
 export type Homeserver = {
+  /** Its address, `https://matrix.` and its name by default. */
+  baseUrl?: string;
   password?: boolean;
   /** The providers of single sign-on; none named is the homeserver's own. */
   sso?: SsoProvider[];
@@ -179,7 +181,7 @@ export class SignInWorld {
       phase: 'ready',
       userId,
       deviceId,
-      homeserver: session.homeserver,
+      homeserver: this.servers[userId.split(':')[1]]?.baseUrl ?? session.homeserver,
       displayName: person?.name ?? userId,
       order: this.accounts.all().length,
       sync: 'running',
@@ -405,7 +407,7 @@ export class SignInWorld {
     this.on('auth.discover', ({ server }): ServerInfo => {
       const offered = this.serverOf(server);
       return {
-        baseUrl: `https://matrix.${server}`,
+        baseUrl: offered.baseUrl ?? `https://matrix.${server}`,
         versions: ['v1.11'],
         slidingSync: offered.slidingSync ?? true,
         passwordLogin: offered.password ?? true,
