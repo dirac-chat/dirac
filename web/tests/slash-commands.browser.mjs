@@ -208,6 +208,33 @@ await check('/kick and /ban take users and whole servers, /unban users', async (
   );
 });
 
+await check('/kick and /ban take servers that are addresses, whole and with their port', async () => {
+  const members = [
+    '@erin:192.0.2.7',
+    '@odd one:192.0.2.7',
+    '@frank:192.0.2.7:8448',
+    '@grace:192.0.2.70',
+    '@heidi:[2001:db8::7]',
+    '@ivan:[2001:db8::7]:8448',
+    '@judy:localhost',
+    '@bob:example.org',
+  ];
+  await Promise.all(
+    members.map((id) => app('state', 'm.room.member', id, { membership: 'join' }))
+  );
+  const users = (list) => list.map(({ userId }) => userId).sort();
+  let from = await run('kick', '192.0.2.7 -r noise');
+  assert.deepEqual(users(await made(from, 'room.kick', 2)), [members[0], members[1]]);
+  from = await run('ban', '192.0.2.7:8448 [2001:db8::7] localhost');
+  assert.deepEqual(
+    users(await made(from, 'room.ban', 3)),
+    [members[2], members[4], members[6]].sort()
+  );
+  // The end of an address or its port alone is nobody's server.
+  from = await run('ban', `8448 0.2.7 ${BOB}`);
+  assert.deepEqual(users(await made(from, 'room.ban')), [BOB]);
+});
+
 await check('/ignore and /unignore', async () => {
   let from = await run('ignore', `${ALICE} ${BOB}`);
   assert.deepEqual((await made(from, 'user.ignore'))[0].userIds, [ALICE, BOB]);
