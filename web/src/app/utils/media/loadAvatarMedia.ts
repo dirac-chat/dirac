@@ -13,7 +13,7 @@ import {
   avatarGeneration,
   avatarSessionActive,
 } from './avatarSession';
-import { avatarSource } from './avatarSource';
+import { BANNER_MAX, BANNER_SIZE, avatarSource } from './avatarSource';
 import { validatePackMedia } from './validatePackMedia';
 import { inspectPackMedia } from './inspectPackMedia';
 import { rasterAvatarPreview, withNativeAvatar } from './nativeAvatar';
@@ -101,29 +101,29 @@ export type AvatarOptions = {
   animated: boolean;
   authentication: boolean;
   original?: boolean;
+  /** A profile's banner instead of its picture; `size` says nothing then. */
+  banner?: boolean;
   retry?: boolean;
 };
-export const avatarKeys = (
-  mx: MediaClient,
-  mxc: string,
-  options: AvatarOptions,
-  local = false
-) => {
+export const avatarKeys = (mx: MediaClient, mxc: string, options: AvatarOptions, local = false) => {
   const url = avatarSource(
     mx,
     mxc,
     options.size,
     options.animated,
     options.authentication,
-    options.original
+    options.original,
+    options.banner
   );
-  const representationSize = local ? 512 : options.size;
+  const pictureSize = local ? 512 : options.size;
+  const representationSize = options.banner ? BANNER_SIZE.width : pictureSize;
+  const thumbnail = [local ? 'local-preview' : 'thumbnail', options.banner ? 'scale' : 'crop'];
   const disk = JSON.stringify([
     avatarDiskScope(mx),
     mxc,
-    options.original ? 'original' : ['thumbnail', 'local-preview'][Number(local)],
+    options.original ? 'original' : thumbnail[0],
     options.original ? null : representationSize,
-    options.original ? null : 'crop',
+    options.original ? null : thumbnail[1],
     options.animated,
     1,
   ]);
@@ -251,7 +251,8 @@ export const seedAvatarMedia = async (
   mxc: string,
   blob: Blob,
   authentication: boolean,
-  generation: number
+  generation: number,
+  banner = false
 ) => {
   if (!avatarSessionActive(mx, generation)) return;
   const options = { size: 512, animated: true, authentication, original: true };
@@ -262,12 +263,17 @@ export const seedAvatarMedia = async (
   if (blob.size > 2 * 1024 * 1024) return;
   try {
     const info = inspectPackMedia(new Uint8Array(await blob.arrayBuffer()), blob.type);
-    if (!info.width || !info.height || Math.max(info.width, info.height) > 512) return;
+    if (
+      !info.width ||
+      !info.height ||
+      Math.max(info.width, info.height) > (banner ? BANNER_MAX : 512)
+    )
+      return;
     await validate(blob, false, true);
     await Promise.all(
       [512].flatMap((size) =>
         (info.animated ? [true] : [true, false]).map(async (animated) => {
-          const local = avatarKeys(mx, mxc, { size, animated, authentication }, true);
+          const local = avatarKeys(mx, mxc, { size, animated, authentication, banner }, true);
           const disk = await readAvatarMedia(local.disk);
           if (!avatarSessionActive(mx, generation)) return;
           await loadCachedMedia('avatar', local.memory, async () => blob);
