@@ -84,6 +84,8 @@ export class CallWorld {
       this.fromScreen(JSON.parse(message) as Message);
       return null;
     });
+    // For going all over the app during a call.
+    backend.handle('notifications.list', async () => ({ notifications: [] }));
     backend.handle('call.transports', async () => {
       if (this.livekit === 'unreachable') throw backendError('network', 'Not reachable');
       return { transports: [], livekit: this.livekit };
@@ -115,7 +117,12 @@ export class CallWorld {
     }
     const answer = () => this.tell({ ...request, response: {} });
     if (request.action === 'send_event') {
-      this.memberships.push(Object.keys(request.data?.content ?? {}).length > 0);
+      const joins = Object.keys(request.data?.content ?? {}).length > 0;
+      this.memberships.push(joins);
+      // Whoever is in the room's call has answered its ring.
+      const { roomId } = this.starts[this.starts.length - 1];
+      const others = this.rings().filter((ring) => ring.roomId !== roomId);
+      if (joins && others.length < this.rings().length) this.setRings(others);
       if (this.holding) {
         this.held.push(answer);
         return;
@@ -219,6 +226,42 @@ export class CallWorld {
     this.streams.forEach((stream) => stream.end({ code, message }));
   }
 
+  /** What the app shows that is told again after a loss: rooms, people, rings, the session. */
+  private shown() {
+    const { backend } = this.world;
+    const rooms = backend.fixture('rooms', {});
+    return [
+      rooms,
+      backend.fixture('accounts', {}, null),
+      backend.fixture('session', {}),
+      backend.fixture('spaces', {}),
+      backend.fixture('incomingCalls', {}),
+      ...(rooms?.all() ?? []).flatMap(({ roomId }) => [
+        backend.fixture('room', { roomId }),
+        backend.fixture('members', { roomId }),
+      ]),
+    ];
+  }
+
+  /** The app loses what it was told, and asks for all of it anew. */
+  lose() {
+    this.shown().forEach((fixture) => fixture?.gap());
+  }
+
+  /** It is told everything again. */
+  tellAgain() {
+    this.shown().forEach((fixture) => fixture?.resume());
+  }
+
+  /** The connection to the homeserver goes, or comes back. */
+  connection(sync: 'running' | 'offline') {
+    const { backend } = this.world;
+    const session = backend.fixture('session', {});
+    if (session) session.set({ ...session.get(), sync });
+    const accounts = backend.fixture('accounts', {}, null);
+    accounts?.upsert(...accounts.all().map((one) => ({ ...one, sync })));
+  }
+
   /** How many calls the backend runs now. */
   running(): number {
     return Array.from(this.streams).filter(({ open }) => open > 0).length;
@@ -249,6 +292,9 @@ export type CallControl = Pick<
   | 'hold'
   | 'release'
   | 'end'
+  | 'lose'
+  | 'tellAgain'
+  | 'connection'
   | 'running'
 > & {
   starts: () => CallWorld['starts'];
@@ -266,6 +312,9 @@ export const callControlOf = (calls: CallWorld): CallControl => ({
   hold: calls.hold.bind(calls),
   release: calls.release.bind(calls),
   end: calls.end.bind(calls),
+  lose: calls.lose.bind(calls),
+  tellAgain: calls.tellAgain.bind(calls),
+  connection: calls.connection.bind(calls),
   running: calls.running.bind(calls),
   starts: () => calls.starts.map((start) => ({ ...start })),
   memberships: () => [...calls.memberships],
