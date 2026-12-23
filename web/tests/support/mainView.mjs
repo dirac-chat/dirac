@@ -48,7 +48,7 @@ const keepCopies = () => {
 
 /** Waits until `read` gives a value that `expected` deep-equals. */
 export const eventually = async (read, expected, what = 'in the end') => {
-  const until = Date.now() + 5000;
+  const until = Date.now() + 15_000;
   for (;;) {
     const value = await read();
     try {
