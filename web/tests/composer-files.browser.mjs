@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { decode } from 'blurhash';
 import { TRAIL, composerSuite, eventually, picture, words } from './support/composer.mjs';
 
 /** A picture that no format makes small: about three bytes a pixel. */
@@ -395,6 +396,42 @@ composerSuite((check) => {
       ['broken.mp4', 'm.video', false],
       ['a.txt', 'm.file', undefined],
     ]);
+  });
+
+  check('a picture of any shape is sent, with its colors', {}, async (composer) => {
+    await composer.open('Attic');
+    // Red on the left or at the top, blue on the right or at the bottom.
+    const halves = (name, width, height) =>
+      picture(name, width, height, (x, y) =>
+        x * height + y * width < width * height ? [220, 30, 30] : [30, 30, 220]
+      );
+    const shapes = [
+      halves('wide.png', 900, 600),
+      halves('strip.png', 2, 4000),
+      halves('line.png', 4000, 2),
+      halves('dot.png', 1, 1),
+    ];
+    await composer.attach(...shapes);
+    await composer.has('wide.png', 'strip.png', 'line.png', 'dot.png');
+    await composer.send();
+    await eventually(async () => (await composer.files()).length, 4);
+    const infos = (await composer.files()).map(({ content }) => content.info);
+    assert.deepEqual(
+      infos.map(({ w, h }) => [w, h]),
+      [
+        [900, 600],
+        [2, 4000],
+        [4000, 2],
+        [1, 1],
+      ]
+    );
+    // What shows until the picture is loaded has its colors where they are.
+    infos.slice(0, 3).forEach((info) => {
+      const drawn = decode(info['xyz.amorgan.blurhash'], 8, 8);
+      const [first, last] = [drawn.slice(0, 3), drawn.slice(-4, -1)];
+      assert.ok(first[0] > 150 && first[2] < 100, `red first: ${first}`);
+      assert.ok(last[2] > 150 && last[0] < 100, `blue last: ${last}`);
+    });
   });
 
   check('a picture says its size, and a large one brings a small one', {}, async (composer) => {
