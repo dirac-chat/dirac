@@ -119,6 +119,8 @@ declare global {
     tabWalk: any;
     said: { text: string; live: string }[];
     clipboardAsked: string[];
+    /** What a right click met in the page (`support/rightClick.mjs`). */
+    clickRecord?: { lines: string[]; stop: () => void };
     copies: any;
     copied: any;
     composerCopy: any;
