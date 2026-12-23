@@ -1,10 +1,12 @@
 name: Suites
 
-# The browser suites that need neither a homeserver nor the backend package
-# (web/tests/harness-suites.mjs), for any commit of this repository, in any of the
-# three browsers. Started by hand only. The suites are shared out over up to twelve
-# jobs in Playwright's own container. All runs together have twelve jobs at once, so
-# that Checks and Release always find a machine; the others wait for their turn.
+# The browser suites, for any commit of this repository, in any of the three
+# browsers. Started by hand only. Two kinds: `harness`, which need neither a
+# homeserver nor the backend package (web/tests/harness-suites.mjs), and `live`,
+# against a Synapse of their own in each job (web/tests/live-suites.mjs). They are
+# shared out over up to twelve jobs in Playwright's own container. All runs together
+# have twelve such jobs at once, so that Checks and Release always find a machine;
+# the others wait for their turn.
 
 on:
   workflow_dispatch:
@@ -13,6 +15,11 @@ on:
         description: Branch, tag or full commit hash to test
         required: true
         default: master
+      kind:
+        description: Which suites
+        type: choice
+        options: [harness, live]
+        default: harness
       browsers:
         description: Browser
         type: choice
@@ -25,14 +32,14 @@ on:
         description: How often each suite runs
         default: '1'
 
-run-name: Suites of ${{ inputs.ref }} in ${{ inputs.browsers }}
+run-name: Suites of ${{ inputs.ref }} in ${{ inputs.browsers }} (${{ inputs.kind }})
 
 permissions:
   contents: read
 
 concurrency:
   # One run of a ref in a browser at a time; the next one waits.
-  group: suites-${{ inputs.ref }}-${{ inputs.browsers }}
+  group: suites-${{ inputs.kind }}-${{ inputs.ref }}-${{ inputs.browsers }}
   queue: max
 
 jobs:
@@ -76,6 +83,7 @@ jobs:
         shell: bash
         env:
           COMMIT: ${{ steps.commit.outputs.commit }}
+          SUITES_KIND: ${{ inputs.kind }}
           SUITES_BROWSERS: ${{ inputs.browsers }}
           SUITES_NAMES: ${{ inputs.suites }}
           SUITES_REPEAT: ${{ inputs.repeat }}
@@ -84,6 +92,7 @@ jobs:
   suites:
     name: ${{ matrix.browser }} ${{ matrix.part }}/${{ matrix.parts }}
     needs: plan
+    if: inputs.kind == 'harness'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     strategy:
@@ -133,9 +142,108 @@ jobs:
           retention-days: 3
           overwrite: true
 
+  backend:
+    name: Backend and web client
+    needs: plan
+    if: inputs.kind == 'live'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    concurrency:
+      group: suites-backend
+      queue: max
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+          persist-credentials: false
+          submodules: true
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - name: Install dependencies
+        run: npm ci --prefix web
+      - uses: ./.github/actions/backend-web
+        with:
+          # That of web.yml. Nothing is saved: builds of master could read it.
+          read-cache-of: staging
+      - name: Build
+        env:
+          NODE_OPTIONS: --max_old_space_size=4096
+        run: npm run build --prefix web
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: built-web
+          path: |
+            web/backend-pkg
+            web/dist
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
+
+  live:
+    name: Live ${{ matrix.browser }} ${{ matrix.part }}/${{ matrix.parts }}
+    needs: [plan, backend]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      max-parallel: 12
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    concurrency:
+      group: suites-machine-${{ matrix.machine }}
+      queue: max
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: built-web
+          path: web
+      - name: Install dependencies, fetch the browsers, start Synapse
+        shell: bash
+        env:
+          IMAGE: mcr.microsoft.com/playwright:v${{ needs.plan.outputs.playwright }}-noble
+        run: |
+          docker pull --quiet "$IMAGE" &
+          pull=$!
+          npm ci --prefix web
+          node scripts/test-synapse.mjs start "$RUNNER_TEMP/synapse" >> "$GITHUB_ENV"
+          wait "$pull"
+      - name: Suites
+        shell: bash
+        timeout-minutes: 65
+        env:
+          IMAGE: mcr.microsoft.com/playwright:v${{ needs.plan.outputs.playwright }}-noble
+          LIVE_BROWSER: ${{ matrix.browser }}
+          PART: ${{ matrix.part }}/${{ matrix.parts }}
+          REPEAT: ${{ inputs.repeat }}
+          SUITES: ${{ needs.plan.outputs.suites }}
+        run: |
+          docker run --rm --init --ipc=host --network host \
+            --user "$(id -u):$(id -g)" -e HOME=/tmp \
+            -e DIRAC_TEST_HOMESERVER -e DIRAC_TEST_REGISTRATION_SECRET -e LIVE_BROWSER \
+            -v "$PWD:/dirac" -w /dirac/web "$IMAGE" \
+            node tests/live-suites.mjs --part "$PART" --repeat "$REPEAT" --again --results tmp/suites -- "$SUITES"
+      - name: Keep the logs and pictures of failed suites
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: suites-${{ matrix.browser }}-${{ matrix.part }}
+          path: web/tmp/suites
+          retention-days: 3
+          overwrite: true
+
   summary:
     name: Summary
-    needs: [plan, suites]
+    needs: [plan, suites, live]
     if: ${{ !cancelled() && needs.plan.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10

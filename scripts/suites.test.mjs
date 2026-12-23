@@ -14,13 +14,14 @@ const workflow = readFileSync(new URL('../.github/workflows/suites.yml', import.
 const FILES = {
   'web/package-lock.json': JSON.stringify({ packages: { 'node_modules/playwright-core': { version: '1.2.3' } } }),
   'web/tests/harness-times.json': JSON.stringify({ chromium: { long: 1000, middle: 100, short: 5 }, webkit: { long: 3000 } }),
+  'web/tests/live-times.json': JSON.stringify({ chromium: { long: 2000 } }),
   'web/tests/long.browser.mjs': '',
   'web/tests/middle.browser.mjs': '',
   'web/tests/short.browser.mjs': '',
 };
 const read = (path) => FILES[path];
 const planned = (asked, files = read) => {
-  const { matrix, ...rest } = plan({ browsers: 'chromium', names: '', repeat: '1', runNumber: 0, ...asked }, files);
+  const { matrix, ...rest } = plan({ kind: 'harness', browsers: 'chromium', names: '', repeat: '1', runNumber: 0, ...asked }, files);
   return { ...rest, jobs: JSON.parse(matrix).include };
 };
 
@@ -40,6 +41,7 @@ test('a run has as many jobs as its suites are worth, in the container of its Pl
   assert.equal(planned({ names: 'short', repeat: '100' }).jobs.length, 3);
   assert.equal(planned({ names: 'middle,  short' }).suites, 'middle short');
   assert.equal(planned({ repeat: '20' }).jobs.length, JOBS);
+  assert.equal(planned({ kind: 'live', names: 'long' }).jobs.length, 1, 'no more jobs than runs');
 });
 
 test('every browser has its own parts, and no more than twelve jobs run at once', () => {
@@ -54,6 +56,7 @@ test('every browser has its own parts, and no more than twelve jobs run at once'
 });
 
 test('what cannot run is refused before any job starts', () => {
+  assert.throws(() => planned({ kind: 'other' }), /Not a kind/);
   assert.throws(() => planned({ browsers: 'msedge' }), /Not a browser/);
   assert.throws(() => planned({ names: 'gone' }), /No such suite/);
   assert.throws(() => planned({ names: '$(id)' }), /No such suite/);
@@ -141,10 +144,10 @@ test('the workflow starts by hand only, reads only, and has no secret', () => {
   assert.deepEqual([...on.matchAll(/^  (\w+):/gm)].map(([, event]) => event), ['workflow_dispatch']);
   assert.match(workflow, /^permissions:\n  contents: read\n\n/m);
   assert.doesNotMatch(workflow, /secrets\.|: write|environment:|cache: npm|actions\/cache/);
-  // Two groups: one run of a ref and browser, and twelve machines for all runs.
-  assert.equal([...workflow.matchAll(/^ +queue: max$/gm)].length, 2);
-  assert.match(workflow, /^      group: suites-machine-\$\{\{ matrix\.machine \}\}$/m);
-  assert.ok(workflow.includes(`      max-parallel: ${JOBS}\n`));
+  // One run of a ref and browser at a time, and twelve machines for the jobs of all runs.
+  assert.equal([...workflow.matchAll(/^ *concurrency:\n(?: *#.*\n)* +group: .+\n +queue: max$/gm)].length, 4);
+  assert.equal([...workflow.matchAll(/^      group: suites-machine-\$\{\{ matrix\.machine \}\}$/gm)].length, 2);
+  assert.equal(workflow.split(`      max-parallel: ${JOBS}\n`).length, 3);
   assert.match(workflow, /^          retention-days: 3$/m);
 });
 
@@ -187,4 +190,12 @@ test('only commits on a branch or tag of the repository are tested', { skip: pro
   assert.equal(find('v1.0.0'), `commit=${tagged}\n`);
   assert.equal(find(first), `commit=${first}\n`);
   for (const ref of [stray, 'gone', '0'.repeat(40), '', '--all', '$(id)', 'topic/one; id']) assert.equal(find(ref), 1, ref);
+});
+
+test('live suites get a backend that no build of master can pick up', () => {
+  const action = readFileSync(new URL('../.github/actions/backend-web/action.yml', import.meta.url), 'utf8');
+  assert.match(workflow, /^      - uses: \.\/\.github\/actions\/backend-web\n        with:\n(?: *#.*\n)*          read-cache-of: staging$/m);
+  assert.match(action, /^        save-if: \$\{\{ inputs\.read-cache-of == '' \}\}$/m);
+  // The job it reads from, which has the cache under its name.
+  assert.match(readFileSync(new URL('../.github/workflows/web.yml', import.meta.url), 'utf8'), /^  staging:$/m);
 });

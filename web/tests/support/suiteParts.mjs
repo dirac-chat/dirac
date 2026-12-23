@@ -1,18 +1,13 @@
-// How `tests/harness-suites.mjs` and `.github/workflows/suites.yml` share the
-// harness suites out between machines: by how long each takes
-// (`tests/harness-times.json`), so that all of them end at about the same time.
-
-import fs from 'node:fs';
+// How suites are shared out between machines (`suiteRunner.mjs`,
+// `.github/workflows/suites.yml`): by how long each takes
+// (`tests/harness-times.json`, `tests/live-times.json`), so that all of them
+// end at about the same time.
 
 /** What a suite without a measured time counts as. */
 const UNKNOWN_SECONDS = 30;
 
-const TIMES = JSON.parse(
-  fs.readFileSync(new URL('../harness-times.json', import.meta.url), 'utf8')
-);
-
-/** The seconds a suite takes in a browser, as far as they were measured. */
-export const secondsOf = (suite, browser, times = TIMES) =>
+/** The seconds a suite takes in a browser, as far as `times` has them. */
+export const secondsOf = (suite, browser, times) =>
   times[browser]?.[suite] ?? times.chromium?.[suite] ?? UNKNOWN_SECONDS;
 
 /** The names in arguments that separate them by spaces, commas or both. */
@@ -31,7 +26,7 @@ export const readPart = (text) => {
  * after round, the longest first, so that its workers end together; one part
  * alone keeps the order the suites are given in.
  */
-export const shareOut = (suites, parts, { repeat = 1, seconds = secondsOf } = {}) => {
+export const shareOut = (suites, parts, { repeat = 1, seconds }) => {
   const runs = Array.from({ length: repeat }, (_, round) =>
     suites.map((suite) => ({ suite, round, length: seconds(suite) }))
   ).flat();
