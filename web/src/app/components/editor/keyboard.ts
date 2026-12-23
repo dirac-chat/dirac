@@ -40,6 +40,13 @@ export const toggleKeyboardShortcut = (editor: Editor, event: KeyboardEvent<Elem
 
     if (Editor.isEditor(parentNode)) return false;
 
+    // Behind a mention or an emoji the caret is at the start of a text, but
+    // not of the line: that piece is what goes.
+    if (!Editor.isStart(editor, startPoint, parentPath)) {
+      Editor.deleteBackward(editor);
+      return true;
+    }
+
     if (parentNode.type === BlockType.Heading) {
       toggleBlock(editor, BlockType.Paragraph);
       return true;
