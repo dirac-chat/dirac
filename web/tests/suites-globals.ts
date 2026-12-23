@@ -21,6 +21,7 @@ import type {} from './main-view.harness';
 import type {} from './near-viewport.harness';
 import type {} from './pack-management.harness';
 import type {} from './pack-media.harness';
+import type {} from './quick-switcher.harness';
 import type {} from './received-pictures.harness';
 import type {} from './page-parts.harness';
 import type {} from './room-options.harness';
