@@ -271,6 +271,24 @@ composerSuite((check) => {
     await composer.sent([TRAIL, 'Already here']);
   });
 
+  check('files given to it meanwhile are attached once it is there', {}, async (composer, view) => {
+    await composer.open('Attic');
+    await view.world('holdRoom', TRAIL);
+    await view.openRoom('Trail Notes');
+    await composer.page.getByText('Write a draft...').waitFor();
+    await composer.paste([words('pasted.txt')]);
+    await composer.drag([words('dropped.txt')], composer.box);
+    await composer.page.waitForTimeout(200);
+    await view.world('releaseRoom', TRAIL);
+    await composer.open('Trail Notes');
+    await composer.has('pasted.txt', 'dropped.txt');
+    await composer.open('Attic');
+    assert.equal(await composer.board.count(), 0);
+    await composer.open('Trail Notes');
+    await composer.send();
+    await composer.sent([TRAIL, 'pasted.txt'], [TRAIL, 'dropped.txt']);
+  });
+
   check('a room that no longer lets one write keeps the words', {}, async (composer, view) => {
     await composer.open('Attic');
     await composer.write('Not sent yet');

@@ -457,9 +457,22 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       removeItem: removeUploadItem,
     });
 
+    const handedAtom = roomIdToHandedFilesAtomFamily(draftId);
     const handleFiles = useCallback(
       async (files: File[], folders: string[] = []) => {
-        if (!canSend) return;
+        const sayRefused = (names: string[]) => {
+          if (names.length === 0) return;
+          pushNotice(
+            `Not attached, as it is a folder or cannot be read: ${names.join(', ')}`,
+            'error'
+          );
+        };
+        // Until the room lets the account send, they wait as a share does.
+        if (!canSend) {
+          jotaiStore.set(handedAtom, [...jotaiStore.get(handedAtom), ...files]);
+          sayRefused(folders);
+          return;
+        }
         setUploadBoard(true);
         const built = await buildUploadItems(files);
         const fileItems = built.filter((item) => item !== undefined);
@@ -468,22 +481,16 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
           type: 'PUT',
           item: fileItems,
         });
-        const refused = [
+        sayRefused([
           ...folders,
           ...files.filter((_, index) => !built[index]).map((file) => getFileName(file)),
-        ];
-        if (refused.length > 0) {
-          pushNotice(
-            `Not attached, as it is a folder or cannot be read: ${refused.join(', ')}`,
-            'error'
-          );
-        }
+        ]);
       },
-      [canSend, draftId, setSelectedFiles, buildUploadItems, pushNotice]
+      [canSend, draftId, handedAtom, jotaiStore, setSelectedFiles, buildUploadItems, pushNotice]
     );
-    // Files handed to this draft from outside (a share) are taken in as if
-    // they were picked here, once the room lets the account send.
-    const handedAtom = roomIdToHandedFilesAtomFamily(draftId);
+    // Files handed to this draft from outside (a share) or while the room was
+    // loading are taken in as if they were picked here, once the room lets
+    // the account send.
     const handedFiles = useAtomValue(handedAtom);
     useEffect(() => {
       // Read from the store, not the render: each file is taken once.
@@ -1613,7 +1620,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
           </UploadBoard>
         )}
         <Overlay
-          open={canSend && dropZoneVisible}
+          open={dropZoneVisible}
           backdrop={<OverlayBackdrop />}
           style={{ pointerEvents: 'none' }}
         >
