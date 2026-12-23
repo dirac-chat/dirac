@@ -72,6 +72,38 @@ await mainViewSuite((check) => {
     }
   });
 
+  check('a film that cannot be played says so and can be tried again', { at }, async (view) => {
+    const { page } = view;
+    const server = await mediaServer(page);
+    await view.message(TIDES).waitFor();
+    const recorded = await recording(page);
+    server.has('broken', Buffer.from('This is no film.'), 'video/webm');
+    server.has('itself', Buffer.from('This is no film.'), 'video/webm');
+    await say(
+      view,
+      film('broken', { duration: 60_000 }),
+      film('gone', { duration: 60_000 }),
+      film('itself', { duration: 1000 })
+    );
+    for (const name of ['broken', 'gone', 'itself']) {
+      const row = rowOf(view, name);
+      const retry = row.getByRole('button', { name: 'Retry', exact: true });
+      const video = row.locator('video');
+      const { height } = await row.boundingBox();
+      // The short one started by itself.
+      if (name !== 'itself') await row.getByRole('button', { name: 'Watch', exact: true }).click();
+      await retry.waitFor();
+      assert.equal(await video.count(), 0, `${name}: no empty player`);
+      await retry.click();
+      await retry.waitFor();
+      server.has(name, recorded, 'video/webm');
+      await retry.click();
+      await eventually(() => video.evaluateAll((all) => all.map((one) => !one.paused)), [true]);
+      assert.equal(await retry.count(), 0);
+      assert.equal((await row.boundingBox()).height, height, `${name}: the row keeps its height`);
+    }
+  });
+
   check('a sound starts where its slider was put before', { at }, async (view) => {
     const { page } = view;
     const server = await mediaServer(page);
