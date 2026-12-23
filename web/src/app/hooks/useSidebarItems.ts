@@ -23,8 +23,9 @@ export type InCinnySpacesContent = {
   shortcut?: string[];
 };
 
-const entriesOf = (content: InCinnySpacesContent | undefined): unknown[] =>
-  [content?.sidebar, content?.shortcut].find(Array.isArray) ?? [];
+/** What is stored, if it is a list. The older place counts only where the newer one is missing. */
+const entriesOf = ({ sidebar, shortcut }: InCinnySpacesContent = {}): unknown[] =>
+  [sidebar ?? shortcut].flatMap((stored: unknown) => (Array.isArray(stored) ? stored : []));
 
 const asFolder = (entry: unknown): ISidebarFolder | undefined => {
   const { id, name, content } = (entry ?? {}) as Record<string, unknown>;
@@ -34,6 +35,11 @@ const asFolder = (entry: unknown): ISidebarFolder | undefined => {
     name: typeof name === 'string' ? name : undefined,
     content: content.filter((space) => typeof space === 'string'),
   };
+};
+
+const uniqueBy = <T>(all: T[], keyOf: (one: T) => string): T[] => {
+  const keys = all.map(keyOf);
+  return all.filter((_, index) => keys.indexOf(keys[index]) === index);
 };
 
 /** By ID: the rooms come in no order of their own, and would change places each time. */
@@ -53,28 +59,29 @@ export const looseSpaces = (
 };
 
 /**
- * The spaces and folders of an arrangement, each once and only those the
- * account is in, and after them the loose ones.
+ * The spaces and folders of an arrangement, only those the account is in, and
+ * after them the loose ones. A space can stand in a folder and beside it, but
+ * in one place only once; a folder whose spaces were all left stays.
  */
 export const parseSidebarItems = (
   rooms: Rooms,
   orphanSpaces: string[],
   content: InCinnySpacesContent | undefined
 ): SidebarItems => {
-  const listed = new Set<string>();
-  const isNew = (id: string) => !listed.has(id) && !!listed.add(id);
-  const shows = (spaceId: string) => {
-    const room = rooms.get(spaceId);
-    return !!room?.isSpace && room.membership === 'joined' && isNew(spaceId);
-  };
+  const seen = new Set<string>();
+  /** Those of the spaces that show, each once. */
+  const shown = (spaceIds: string[]) =>
+    [...new Set(spaceIds)].filter((spaceId) => {
+      const room = rooms.get(spaceId);
+      return !!room?.isSpace && room.membership === 'joined' && !!seen.add(spaceId);
+    });
   const items = entriesOf(content).flatMap((entry): SidebarItems => {
-    if (typeof entry === 'string') return shows(entry) ? [entry] : [];
+    if (typeof entry === 'string') return shown([entry]);
     const folder = asFolder(entry);
-    if (!folder || !isNew(folder.id)) return [];
-    const spaces = folder.content.filter(shows);
-    return spaces.length > 0 ? [{ ...folder, content: spaces }] : [];
+    return folder ? [{ ...folder, content: shown(folder.content) }] : [];
   });
-  return [...items, ...inOrder(orphanSpaces).filter(shows)];
+  const once = uniqueBy(items, (item) => (typeof item === 'string' ? item : `folder ${item.id}`));
+  return [...once, ...inOrder(orphanSpaces).filter((spaceId) => !seen.has(spaceId))];
 };
 
 /** The items without a space or a folder. A folder goes with its last space. */

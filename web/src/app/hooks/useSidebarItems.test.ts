@@ -45,14 +45,49 @@ test('entries of an unexpected kind are left out, and the others stay', () => {
   );
 });
 
-test('a space or folder that is stored twice shows once, where it comes first', () => {
+test('a space stands once in a place, and can be in a folder and beside it', () => {
   const folder = { id: 'f', name: undefined, content: ['!b:x', '!a:x', '!b:x'] };
-  const again = { id: 'f', content: ['!c:x'] };
-  assert.deepEqual(parse({ sidebar: ['!a:x', folder, '!b:x', again, '!a:x'] }), [
+  const other = { id: 'g', name: undefined, content: ['!a:x'] };
+  assert.deepEqual(parse({ sidebar: ['!a:x', folder, other, '!c:x', '!a:x'] }), [
     '!a:x',
-    { id: 'f', name: undefined, content: ['!b:x'] },
+    { ...folder, content: ['!b:x', '!a:x'] },
+    other,
     '!c:x',
   ]);
+});
+
+test('of two folders with one ID the first counts', () => {
+  const folder = { id: 'f', name: undefined, content: ['!b:x'] };
+  const again = { id: 'f', name: 'Later', content: ['!c:x'] };
+  assert.deepEqual(parse({ sidebar: [folder, again, '!a:x'] }), [folder, '!a:x']);
+});
+
+test('a folder whose spaces were all left stays, with its name', () => {
+  const folder = { id: 'f', name: 'Work', content: ['!gone:x'] };
+  assert.deepEqual(parse({ sidebar: [folder, '!a:x', '!b:x', '!c:x'] }), [
+    { ...folder, content: [] },
+    '!a:x',
+    '!b:x',
+    '!c:x',
+  ]);
+});
+
+test('rooms that are no spaces, and spaces not joined, are left out', () => {
+  const some = new Map<unknown, unknown>([
+    space('!a:x'),
+    ['!room:x', { roomId: '!room:x', isSpace: false, membership: 'joined' }],
+    ['!asked:x', { roomId: '!asked:x', isSpace: true, membership: 'invited' }],
+  ]) as unknown as Rooms;
+  const sidebar = ['!room:x', '!asked:x', '!a:x'];
+  assert.deepEqual(parseSidebarItems(some, [], { sidebar }), ['!a:x']);
+});
+
+test('the older list counts only where the newer one is missing', () => {
+  const shortcut = ['!b:x'];
+  const byId = ['!a:x', '!b:x', '!c:x'];
+  assert.deepEqual(parse({ sidebar: null, shortcut }), ['!b:x', '!a:x', '!c:x']);
+  assert.deepEqual(parse({ sidebar: [], shortcut }), byId);
+  assert.deepEqual(parse({ sidebar: { 0: '!c:x' }, shortcut }), byId);
 });
 
 test('the loose spaces keep their places, in whatever order the rooms come', () => {
