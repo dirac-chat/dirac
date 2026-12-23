@@ -634,6 +634,8 @@ export function Search({
         <DialogTrap
           requestClose={requestClose}
           focusTrapOptions={{
+            // On touch too: it is opened to type in, as with a tablet's keyboard.
+            initialFocus: () => inputRef.current ?? false,
             allowOutsideClick: true,
             escapeDeactivates: (evt) => {
               evt.stopPropagation();
