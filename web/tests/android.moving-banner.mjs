@@ -128,7 +128,10 @@ const run = async () => {
     }
     await timeline.getByText('look at my banner').waitFor(PATIENCE);
   };
-  /** Which of the two colors the screen has over some seconds. */
+  /**
+   * Which of the two colors the screen has over some seconds. The pauses differ:
+   * as long as the picture's own round, they would find the same frame each time.
+   */
   const colors = async () => {
     const seen = new Set();
     for (let turn = 0; turn < 8; turn += 1) {
@@ -157,7 +160,7 @@ const run = async () => {
       );
       found.forEach((name) => seen.add(name));
       // eslint-disable-next-line no-await-in-loop
-      await sleep(230);
+      await sleep(60 + turn * 90);
     }
     return [...seen].sort();
   };
