@@ -263,6 +263,12 @@ const run = async (page) => {
   // A reload has the colors in the first frame the names are drawn in.
   await page.reload();
   await message('answering the sails').waitFor(PATIENCE);
+  // A name is recorded in the frame after the one that adds it.
+  await page.waitForFunction(
+    (ids) => ids.every((id) => window.firstNameColors[id] !== undefined),
+    [...Object.keys(pictures), me.userId],
+    PATIENCE
+  );
   const first = await page.evaluate(() => window.firstNameColors);
   Object.entries(pictures).forEach(([userId, picture]) =>
     assert.ok(takesHue(first[userId], picture), `${userId} was first drawn ${first[userId]}`)
