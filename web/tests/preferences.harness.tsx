@@ -47,7 +47,7 @@ import { MessageKeysProvider } from '../src/app/features/recovery/MessageKeysPro
 import { notifierSettingsKeptAtom } from '../src/app/state/notifierSettingsKept';
 import { settings } from '../src/app/state/preferences';
 import { linkSettings } from '../src/app/state/preferences/link';
-import { settingsAtom } from '../src/app/state/settings';
+import { getSettings } from '../src/app/state/settings';
 import { pageCovered } from '../src/app/utils/pageCover';
 import { ClientInitStorageAtom } from '../src/app/pages/client/ClientInitStorageAtom';
 import { AccountProvider } from '../src/backend/hooks';
@@ -194,7 +194,7 @@ declare global {
       /** What a setting is here, whoever keeps it. */
       get: typeof settings.get;
       /** Today's settings, as this device keeps them. */
-      settings: () => ReturnType<typeof store.get<import('../src/app/state/settings').Settings>>;
+      settings: () => ReturnType<typeof getSettings>;
       covered: () => boolean;
       /** Whether Android kept the choices for its notifications. */
       notifierKept: (kept: boolean) => void;
@@ -208,7 +208,7 @@ declare global {
 }
 window.preferences = {
   get: (name, account) => settings.get(name, account),
-  settings: () => store.get(settingsAtom),
+  settings: getSettings,
   covered: pageCovered,
   notifierKept: (kept) => store.set(notifierSettingsKeptAtom, kept),
   prefetch: () => prefetch,
