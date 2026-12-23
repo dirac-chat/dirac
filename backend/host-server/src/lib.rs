@@ -52,7 +52,7 @@ use std::{
 use axum::{
     Router,
     body::Body,
-    extract::{ConnectInfo, Request, State},
+    extract::{ConnectInfo, DefaultBodyLimit, Request, State},
     http::{HeaderValue, Method, Response, StatusCode, header},
     middleware::{self, Next},
     response::IntoResponse,
@@ -408,7 +408,10 @@ impl Server {
             .route("/_dirac/relay/socket", any(relay::socket))
             .route("/_dirac/move", post(page::depart))
             .route("/_dirac/app/notices", get(app::notices))
-            .route("/_dirac/app/{name}", post(app::command))
+            .route(
+                "/_dirac/app/{name}",
+                post(app::command).layer(DefaultBodyLimit::max(app::ARGUMENTS_LIMIT)),
+            )
             .route(page::OPENING_PATH, get(page::opening))
             .route(page::TABS_SCRIPT_PATH, get(page::tabs_script))
             .route(relay::FRAME_SCRIPT_PATH, get(relay::frame_script))

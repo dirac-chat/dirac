@@ -163,3 +163,42 @@ async fn the_apps_notices_end_with_the_tabs() {
         .unwrap();
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// What a tab asks the app may hold all that the page keeps between starts.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_tab_hands_the_app_all_it_keeps() {
+    let dir = temp("large");
+    let running = Running::start(&dir, true).await;
+    running.server.app_bridge().unwrap().command(
+        "keep",
+        Arc::new(|_, arguments| {
+            Box::pin(async move {
+                Ok(arguments["kept"]
+                    .as_str()
+                    .map(str::len)
+                    .unwrap_or_default()
+                    .into())
+            })
+        }),
+    );
+    let client = reqwest::Client::builder()
+        .resolve(&running.name(), running.addr)
+        .build()
+        .unwrap();
+    let keep = async |size: usize| {
+        client
+            .post(format!("{}/_dirac/app/keep", running.origin()))
+            .header("cookie", &running.cookie)
+            .header("origin", running.origin())
+            .json(&serde_json::json!({ "kept": "x".repeat(size) }))
+            .send()
+            .await
+            .unwrap()
+    };
+    let kept = keep(5 << 20).await;
+    assert_eq!(kept.status(), 200);
+    assert_eq!(kept.json::<usize>().await.unwrap(), 5 << 20);
+    assert_eq!(keep(17 << 20).await.status(), 413);
+    running.stop(Duration::from_secs(10)).await.unwrap();
+    let _ = std::fs::remove_dir_all(dir);
+}

@@ -37,7 +37,7 @@ pub struct Caller {
 
 /// The most a page sends a command at once: what it keeps between starts,
 /// with room.
-const ARGUMENTS_LIMIT: usize = 16 << 20;
+pub(crate) const ARGUMENTS_LIMIT: usize = 16 << 20;
 /// How many notices a tab that reads slowly may fall behind before it
 /// misses some (it then loads again what it holds).
 const NOTICES_BEHIND: usize = 256;
@@ -109,9 +109,6 @@ pub(crate) async fn command(
             "the app has no such command for tabs",
         );
     };
-    if body.len() > ARGUMENTS_LIMIT {
-        return crate::web::status(StatusCode::PAYLOAD_TOO_LARGE, "too much at once");
-    }
     let arguments = if body.is_empty() {
         serde_json::Value::Object(Default::default())
     } else {
