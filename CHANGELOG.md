@@ -13,6 +13,9 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - "Also messages with my name" adds messages that say your name without mentioning you, with the name marked.
 - "Search further back" looks through up to 2,500 older messages until it finds a mention, and you can stop it. The list says how far back it looked.
 - A message you pin or unpin shows so at once, also while your homeserver is slow or busy. If it refuses to unpin one, the message is back in the list, which says why and lets you try again.
+### On a bad network
+
+- Large files go out over a slow network. Dirac gave a file five minutes, then started over, so that one too large for that never went out and held up the messages after it. A file now takes as long as it needs while it gets on, and goes on where it was when the network is gone for less than a minute. If it does have to start over, its progress starts over too.
 
 ### Messages and pictures
 

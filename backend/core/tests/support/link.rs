@@ -73,6 +73,9 @@ struct Shared {
     open: watch::Sender<bool>,
     /// Raised to end every connection there is.
     cuts: watch::Sender<u64>,
+    /// Raised to have the connections there are carry nothing anymore, with
+    /// no word of it to either end.
+    lost: watch::Sender<u64>,
     dice: AtomicU64,
     /// Bytes that got through, down and up.
     pub down_bytes: AtomicU64,
@@ -103,6 +106,12 @@ impl Link {
         listener
             .bind("127.0.0.1:0".parse().expect("an address"))
             .expect("a port");
+        // Packets as they are outside: a device with larger ones holds more of
+        // what it sends than any network has it hold.
+        #[cfg(unix)]
+        socket2::SockRef::from(&listener)
+            .set_tcp_mss(PACKET)
+            .expect("a packet's size");
         let listener = listener.listen(128).expect("a port");
         let port = listener.local_addr().expect("the port").port();
         let shared = Arc::new(Shared {
@@ -112,6 +121,7 @@ impl Link {
             up: Lane::default(),
             open: watch::Sender::new(true),
             cuts: watch::Sender::new(0),
+            lost: watch::Sender::new(0),
             dice: AtomicU64::new(0x9E37_79B9_7F4A_7C15),
             down_bytes: AtomicU64::new(0),
             up_bytes: AtomicU64::new(0),
@@ -159,6 +169,13 @@ impl Link {
         self.shared.cuts.send_modify(|cuts| *cuts += 1);
     }
 
+    /// Loses every connection there is: nothing gets through on them anymore,
+    /// and neither end is told, as when the network gave the device another
+    /// address on the way. New ones work.
+    pub fn lose(&self) {
+        self.shared.lost.send_modify(|lost| *lost += 1);
+    }
+
     /// The bytes that got through so far, down and up, and the connections
     /// made.
     pub fn carried(&self) -> (u64, u64, u64) {
@@ -172,9 +189,10 @@ impl Link {
 
 async fn carry(device: TcpStream, to: &str, shared: &Arc<Shared>) -> std::io::Result<()> {
     shared.connections.fetch_add(1, SeqCst);
+    let lost = *shared.lost.borrow();
     let _ = device.set_nodelay(true);
     // The connection is made: there and back.
-    passes(shared).await;
+    passes(shared, lost).await;
     let round_trip = shared.quality.lock().unwrap().round_trip;
     tokio::time::sleep(round_trip).await;
     let server = TcpStream::connect(to).await?;
@@ -182,21 +200,27 @@ async fn carry(device: TcpStream, to: &str, shared: &Arc<Shared>) -> std::io::Re
     let (from_device, to_device) = device.into_split();
     let (from_server, to_server) = server.into_split();
     tokio::try_join!(
-        one_way(from_device, to_server, shared, false),
-        one_way(from_server, to_device, shared, true),
+        one_way(from_device, to_server, shared, lost, false),
+        one_way(from_server, to_device, shared, lost, true),
     )?;
     Ok(())
 }
 
-async fn passes(shared: &Shared) {
+/// Waits until something gets through on a connection made when so many had
+/// been `lost`.
+async fn passes(shared: &Shared, lost: u64) {
     let mut open = shared.open.subscribe();
     let _ = open.wait_for(|open| *open).await;
+    if *shared.lost.borrow() != lost {
+        std::future::pending::<()>().await;
+    }
 }
 
 async fn one_way(
     mut from: tokio::net::tcp::OwnedReadHalf,
     mut to: tokio::net::tcp::OwnedWriteHalf,
     shared: &Arc<Shared>,
+    lost: u64,
     down: bool,
 ) -> std::io::Result<()> {
     let (sent, mut coming) = tokio::sync::mpsc::channel::<(Instant, Vec<u8>)>(HELD as usize);
@@ -211,7 +235,7 @@ async fn one_way(
             if read == 0 {
                 return Ok::<_, std::io::Error>(());
             }
-            passes(shared).await;
+            passes(shared, lost).await;
             let quality = *shared.quality.lock().unwrap();
             let (lane, rate) = match down {
                 true => (&shared.down, quality.down),
@@ -230,7 +254,7 @@ async fn one_way(
     let writing = async {
         while let Some((there, bytes)) = coming.recv().await {
             tokio::time::sleep_until(there).await;
-            passes(shared).await;
+            passes(shared, lost).await;
             to.write_all(&bytes).await?;
             let carried = match down {
                 true => &shared.down_bytes,

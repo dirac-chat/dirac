@@ -26,8 +26,8 @@ use crate::support::{Proxy, start};
 /// The accounts of these tests, and of those of a bad network: the reader's
 /// two, then the friend's, which no other test uses where there are enough
 /// of them (README).
-const OFFLINE_ACCOUNTS: std::ops::Range<usize> = 87..90;
-pub(super) const FLIGHT_ACCOUNTS: std::ops::Range<usize> = 90..93;
+const OFFLINE_ACCOUNTS: std::ops::Range<usize> = 89..92;
+pub(super) const FLIGHT_ACCOUNTS: std::ops::Range<usize> = 92..95;
 /// The tests that share some: one at a time.
 static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
