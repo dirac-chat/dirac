@@ -135,9 +135,9 @@ const roomsApi = () => {
   note();
   render(2);
   note();
-  flushSync(() => store.set(allRoomsAtom, { type: 'PUT', roomId: '!c' }));
+  flushSync(() => store.set(allRoomsAtom, { type: 'INITIALIZE', rooms: ['!a', '!b', '!c'] }));
   note();
-  flushSync(() => store.set(allRoomsAtom, { type: 'DELETE', roomId: '!a' }));
+  flushSync(() => store.set(allRoomsAtom, { type: 'INITIALIZE', rooms: ['!b', '!c'] }));
   note();
   root.unmount();
   return steps;

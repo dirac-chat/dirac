@@ -67,6 +67,13 @@ const keptAtom = atomWithLocalStorage<Set<string>>(
   }
 );
 
+/** Another value of the storage, in use while the page shows it or not. */
+const besideAtom = atomWithLocalStorage<string>(
+  'beside',
+  (key) => getLocalStorageItem(key, ''),
+  setLocalStorageItem
+);
+
 type Drawn = {
   /** What the component got, with sets as sorted lists. */
   value: unknown;
@@ -233,6 +240,12 @@ const api = {
     });
     return refused;
   },
+  /** Puts another stored value to use, as the app does with its settings. */
+  beside() {
+    store.sub(besideAtom, () => undefined);
+  },
+  /** Adds `entry` to what is kept, shown or not. */
+  add: (entry: string) => store.set(keptAtom, new Set(store.get(keptAtom)).add(entry)),
   /** Fills the storage until it takes nothing more. */
   fill() {
     let size = 1 << 22;

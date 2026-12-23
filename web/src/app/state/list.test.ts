@@ -153,6 +153,22 @@ test('a change makes a new list, tells who shows it once, and leaves the old one
   stop();
 });
 
+test('an action that changes nothing keeps the list and tells nobody', () => {
+  const { store, listAtom } = listOf('a', 'b');
+  const before = store.get(listAtom);
+  let told = 0;
+  const stop = store.sub(listAtom, () => {
+    told += 1;
+  });
+  store.set(listAtom, { type: 'PUT', item: [] });
+  store.set(listAtom, { type: 'DELETE', item: 'zzz' });
+  store.set(listAtom, { type: 'REPLACE', item: 'zzz', replacement: 'late' });
+  store.set(listAtom, { type: 'MOVE', match: () => false, index: 0 });
+  assert.equal(store.get(listAtom), before);
+  assert.equal(told, 0);
+  stop();
+});
+
 test("the list given to PUT stays the caller's", () => {
   const store = createStore();
   const listAtom = createListAtom<string>();
