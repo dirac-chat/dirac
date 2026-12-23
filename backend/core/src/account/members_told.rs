@@ -372,6 +372,7 @@ pub(super) async fn members_told_task(
             Ok(updates) => {
                 for room_id in updates.left.keys() {
                     active.members_told.forget(room_id);
+                    active.member_fetches.left(room_id);
                 }
                 for (room_id, update) in &updates.joined {
                     let Some(room) = active.client.get_room(room_id) else {

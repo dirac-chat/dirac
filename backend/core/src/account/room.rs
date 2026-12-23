@@ -291,11 +291,17 @@ impl MemberFetches {
 
     /// The account joined the room anew: its list may be fetched at once.
     pub(super) fn joined_anew(&self, room_id: &RoomId) {
+        self.left(room_id);
+        self.loaded.lock().unwrap().remove(room_id);
+    }
+
+    /// The account left the room: its list may be fetched as soon as it is back,
+    /// also from another device. Until then it is shown as it is.
+    pub(super) fn left(&self, room_id: &RoomId) {
         self.last
             .lock()
             .unwrap()
             .retain(|(room, _), _| room != room_id);
-        self.loaded.lock().unwrap().remove(room_id);
     }
 
     /// Whether the room's list is all here, or was: one that fell behind is
@@ -1728,6 +1734,8 @@ impl Active {
         let since: u64 = matrix_sdk::ruma::MilliSecondsSinceUnixEpoch::now()
             .get()
             .into();
+        let was_joined = |room: Room| room.state() == RoomState::Joined;
+        let anew = !self.client.get_room(&room_id).is_some_and(was_joined);
         self.note_membership_action(&room_id);
         let joined = self
             .client
@@ -1735,6 +1743,9 @@ impl Active {
             .await;
         self.note_membership_action(&room_id);
         let room = joined.context("joining")?;
+        if anew {
+            self.member_fetches.joined_anew(&room_id);
+        }
         // What the room held before the join comes through no sync, or
         // not on every homeserver: it is read once.
         self.read_after_join(room.room_id(), super::joined::Join::Local { since });
@@ -3928,6 +3939,72 @@ mod member_list_tests {
         assert_eq!(lists(), fetched, "the whole list was fetched again");
 
         stream.abort();
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Who came while the account was out of a room is in its list once the
+    /// account is back, here or by another device, however short ago the list
+    /// was fetched.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_room_joined_again_has_its_list_fetched_again() {
+        use crate::account::members_told::tests::sync_now;
+        const ME: &str = "@me:example.org";
+        let here = Arc::new(Mutex::new(vec![member_event(ME, "Me", "join", 1)]));
+        let list = here.clone();
+        let (account, active, dir, _) = crate::account::auth::tests::signed_in(move |received| {
+            if received.method == "POST" && received.path.contains("/join") {
+                Some((200, json!({ "room_id": HALL })))
+            } else if received.method == "POST" && received.path.ends_with("/leave") {
+                Some((200, json!({})))
+            } else if received.path.ends_with("/members") {
+                Some((200, json!({ "chunk": *list.lock().unwrap() })))
+            } else {
+                None
+            }
+        })
+        .await;
+        let join = async || {
+            let params = JoinParams {
+                id_or_alias: HALL.to_owned(),
+                via: Vec::new(),
+            };
+            active.join(params).await.expect("joined");
+        };
+        let hall = RoomId::parse(HALL).unwrap();
+        join().await;
+        let room = active.client.get_room(&hall).unwrap();
+        assert!(active.fetch_members(&room, MembersFor::Lacking).await);
+        let listed = async |user: &str| {
+            let (stream, mut messages) = open_list(&active);
+            told(&mut messages, user, |row| row["membership"] == "joined").await;
+            stream.abort();
+        };
+
+        // Here.
+        let leave = RoomParams {
+            room_id: HALL.to_owned(),
+        };
+        active.leave(leave).await.expect("left");
+        assert_eq!(room.state(), RoomState::Left);
+        here.lock()
+            .unwrap()
+            .push(member_event(ANN, "Ann", "join", 2));
+        join().await;
+        listed(ANN).await;
+
+        // Taken out by someone, and back by another device.
+        const BOB: &str = "@bob:example.org";
+        sync_now(&active, &[], &[member_event(ME, "Me", "leave", 3)]).await;
+        assert_eq!(room.state(), RoomState::Left);
+        here.lock()
+            .unwrap()
+            .push(member_event(BOB, "Bob", "join", 4));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        sync_now(&active, &[], &[member_event(ME, "Me", "join", 5)]).await;
+        assert_eq!(room.state(), RoomState::Joined);
+        listed(BOB).await;
+
         account.shutdown().await;
         let _ = std::fs::remove_dir_all(dir);
     }
