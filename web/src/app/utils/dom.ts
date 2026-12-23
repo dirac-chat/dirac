@@ -23,6 +23,12 @@ const EDITABLE = 'input, textarea, [contenteditable="true"], [role="input"], [ro
 export const editableActiveElement = (): boolean =>
   document.activeElement?.matches(EDITABLE) ?? false;
 
+/** Whether nothing has the focus, as after what had it went from the page. */
+export const focusLost = (): boolean => {
+  const { activeElement } = document;
+  return !activeElement || activeElement === document.body;
+};
+
 const isTooltip = (element: Element): boolean =>
   element.getAttribute('role') === 'tooltip' ||
   (element.childElementCount === 1 &&

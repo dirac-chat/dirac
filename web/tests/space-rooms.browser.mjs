@@ -812,6 +812,48 @@ check(
   }
 );
 
+check('the keyboard goes on where Arrange, Done or the list of members was', async (view) => {
+  const at = await open(view, 'admin=1');
+  const { main, page, phone } = at;
+  const focused = () =>
+    page.evaluate(() => {
+      const { activeElement } = document;
+      return activeElement?.getAttribute('aria-label') ?? activeElement?.innerText;
+    });
+  // In a menu the three dots have the focus, and keep it.
+  const way = phone
+    ? main.getByRole('button', { name: 'More options' })
+    : main.getByRole('button', { name: 'Arrange', exact: true });
+  await way.focus();
+  await page.keyboard.press('Enter');
+  if (phone) await page.getByRole('menuitem', { name: 'Arrange rooms' }).press('Enter');
+  await done(at).waitFor();
+  assert.equal(await focused(), phone ? 'More options' : 'Done');
+  await done(at).press('Enter');
+  await done(at).waitFor({ state: 'detached' });
+  assert.equal(await focused(), phone ? 'More options' : 'Arrange');
+
+  // A move that is refused takes the row back, and its arrow with it.
+  await arrange(at);
+  await at.world(() => {
+    window.spacePage.world.failing['m.space.child'] = 'The homeserver said no.';
+  });
+  const up = main.getByRole('button', { name: 'Move Harbor Town up', exact: true });
+  await up.focus();
+  await page.keyboard.press('Enter');
+  await main.locator('[data-move-problem]').waitFor();
+  await eventually(() => at.rows(LOCAL), ['harbor', 'north']);
+  await eventually(focused, 'Move Harbor Town up');
+
+  const close = page.getByRole('button', { name: 'Close members' });
+  if (view === 'wide') {
+    await close.press('Enter');
+    await close.waitFor({ state: 'detached' });
+    assert.equal(await focused(), 'Members');
+  }
+  await at.done();
+});
+
 check('the way to arranging and adding is only for those who may', async (view) => {
   const at = await open(view);
   assert.equal(await at.main.getByRole('button', { name: 'Arrange' }).count(), 0);
