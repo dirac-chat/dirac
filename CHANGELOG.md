@@ -32,6 +32,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - A message's text or link that could not be copied says so.
 - A picture or file whose message names no address says that it cannot be downloaded. The button did nothing.
 - A picture, video or sticker whose message gives a size that makes no sense is shown in a square. Some had no height at all and could not be seen.
+- When your system is set to reduce motion, GIFs and short videos in messages no longer start by themselves. A GIF moves in the picture viewer, and a video when you press Watch.
 - The Download button of a file whose size is not known no longer says "0KB".
 - An audio message that cannot be loaded or played says so and offers Retry. Its Play button did nothing.
 - In the picture viewer, an enlarged picture moves exactly as far as your pointer or finger. It moved further the more it was enlarged, and stuck to the pointer after a right click.

@@ -49,6 +49,7 @@ import { useMediaShownFor, useShownMediaUrls } from '../../../hooks/useMediaShow
 import { useMediaClient } from '../../../hooks/useMediaClient';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
 import { playAlone } from '../../../hooks/media';
+import { useReducedMotion } from '../../../hooks/useCachedMediaSrc';
 import { bytesToSize, millisecondsToMinutesAndSeconds } from '../../../utils/common';
 import {
   decryptFile,
@@ -104,7 +105,7 @@ export const VideoContent = as<'div', VideoContentProps>(
       url,
       info,
       encInfo,
-      autoPlay,
+      autoPlay: startsByItself,
       markedAsSpoiler,
       spoilerReason,
       senderId,
@@ -114,6 +115,8 @@ export const VideoContent = as<'div', VideoContentProps>(
     },
     ref
   ) => {
+    // Nothing moves by itself for someone who asked for less motion.
+    const autoPlay = !useReducedMotion() && startsByItself;
     const VIDEO_LOOP_LIMIT_MS = 5 * 60 * 1000;
     const loops = typeof info.duration === 'number' ? info.duration <= VIDEO_LOOP_LIMIT_MS : true;
     const mx = useMediaClient();
