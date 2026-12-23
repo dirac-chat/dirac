@@ -166,6 +166,32 @@ await mainViewSuite((check) => {
     await view.button('Close reactions').waitFor({ state: 'detached' });
   });
 
+  check('the emoji picker is whole in the window, the first time too', { at }, async (view) => {
+    const { page, over } = view;
+    const search = over.getByRole('textbox', { name: 'Search or Text Reaction' });
+    const opens = async () => {
+      await view.act(PIER, 'Add Reaction');
+      await search.waitFor();
+      // What stands around the search field and is as tall as the picker.
+      const box = await search.evaluate((field) => {
+        let around = field.getBoundingClientRect();
+        for (let at = field; around.height < 400; at = at.parentElement) {
+          around = at.getBoundingClientRect();
+        }
+        const { top, left, right, bottom } = around;
+        return { top, left, right, bottom };
+      });
+      const { width, height } = page.viewportSize();
+      const inside = box.top >= 0 && box.left >= 0 && box.right <= width && box.bottom <= height;
+      assert.ok(inside, `out of the window: ${JSON.stringify(box)}`);
+      return box;
+    };
+    const first = await opens();
+    await page.keyboard.press('Escape');
+    await search.waitFor({ state: 'detached' });
+    assert.deepEqual(await opens(), first, 'the same place each time');
+  });
+
   check('any emoji can be found and reacted with', { at }, async (view) => {
     const { page } = view;
     await view.act(PIER, 'Add Reaction');
