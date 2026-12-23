@@ -1628,6 +1628,23 @@ impl AccountBackend {
         }
     }
 
+    /// The first `bytes` of a file, as [`crate::Backend::media_head`] says.
+    #[cfg(not(target_family = "wasm"))]
+    pub fn media_head<'a>(
+        &'a self,
+        request: &'a matrix_sdk::media::MediaRequestParameters,
+        bytes: usize,
+    ) -> impl std::future::Future<Output = Result<Vec<u8>>> + 'a {
+        let bound = self.inner.bind(None);
+        async move {
+            self.inner
+                .bound(&bound)
+                .await?
+                .media_head(request, bytes)
+                .await
+        }
+    }
+
     /// The account's session, when it is logged in now.
     #[cfg(not(target_family = "wasm"))]
     pub fn session(&self) -> Option<download::Session> {
