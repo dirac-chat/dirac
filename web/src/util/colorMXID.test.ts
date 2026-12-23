@@ -18,6 +18,20 @@ test('an ID always has the same one of the eight name colors', () => {
   });
 });
 
+test('an ID of any script, and none at all, keeps its color', () => {
+  const colors: [string | undefined, number][] = [
+    [undefined, 1],
+    // Counted by hand: 97 is a 2, and 31 times 97 with 98 is 3105, a 2 too.
+    ['a', 2],
+    ['ab', 2],
+    // An emoji counts as its two halves: 55357 times 31 and 56832.
+    ['\u{1F600}', 4],
+    // Long enough for the number to pass 32 bits many times.
+    ['@somebody.with.a.long.name:chat.example.org', 5],
+  ];
+  colors.forEach(([id, color]) => assert.equal(cssColorMXID(id as string), `--mx-uc-${color}`, id));
+});
+
 test('names spread over all eight colors and no other', () => {
   const seen = new Set(
     Array.from({ length: 400 }, (_, i) => cssColorMXID(`@person${i}:example.org`))

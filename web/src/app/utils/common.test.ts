@@ -17,6 +17,7 @@ import {
   suffixRename,
   trimLeadingSlash,
   trimTrailingSlash,
+  waitInWords,
 } from './common';
 
 test('a size is shown in decimal units with one digit after the point', () => {
@@ -175,4 +176,88 @@ test('the words after a command are split at each space', () => {
   assert.deepEqual(splitWithSpace('one'), ['one']);
   assert.deepEqual(splitWithSpace(''), []);
   assert.deepEqual(splitWithSpace(' \n '), []);
+});
+
+test('a size that rounds up to the next unit is written in it', () => {
+  assert.equal(bytesToSize(999_949), '999.9 KB');
+  assert.equal(bytesToSize(999_999), '1.0 MB');
+  assert.equal(bytesToSize(999_999_999), '1.0 GB');
+  // There is no unit after the last.
+  assert.equal(bytesToSize(5_000_000_000_000_000), '5000.0 TB');
+});
+
+test('a size that makes no sense is none', () => {
+  [-1, -1_000_000, NaN, Infinity, undefined as unknown as number].forEach((size) =>
+    assert.equal(bytesToSize(size), '0KB', String(size))
+  );
+});
+
+test('seconds are rounded before they are parted from the minutes', () => {
+  assert.equal(secondsToMinutesAndSeconds(59.4), '0:59');
+  assert.equal(secondsToMinutesAndSeconds(59.5), '1:00');
+  assert.equal(secondsToMinutesAndSeconds(119.9), '2:00');
+});
+
+test('a length that is not known is said to be so', () => {
+  [NaN, Infinity, -5].forEach((length) => {
+    assert.equal(secondsToMinutesAndSeconds(length), '-:--', String(length));
+    assert.equal(millisecondsToMinutesAndSeconds(length * 1000), '-:--', String(length));
+  });
+});
+
+test('a wait is told in seconds or minutes, and never as none', () => {
+  const cases: [number | undefined, string][] = [
+    [undefined, 'a moment'],
+    [0, 'a moment'],
+    [999, 'a moment'],
+    [NaN, 'a moment'],
+    [1000, '1 second'],
+    [1001, '2 seconds'],
+    [20_000, '20 seconds'],
+    [59_000, '59 seconds'],
+    [60_000, '1 minute'],
+    [119_000, '1 minute'],
+    [180_000, '3 minutes'],
+  ];
+  cases.forEach(([ms, words]) => assert.equal(waitInWords(ms), words, String(ms)));
+});
+
+test('a place without a latitude or a longitude is none', () => {
+  ['geo:,', 'geo:,;u=35', 'geo:51.5008,', 'geo:,-0.1247', 'geo: , '].forEach((location) =>
+    assert.equal(parseGeoUri(location), undefined, location)
+  );
+});
+
+test('a flag, a family or an accent is one letter of a name', () => {
+  const flag = '\u{1F1EB}\u{1F1F7}';
+  const family = '\u{1F469}\u200D\u{1F467}\u200D\u{1F466}';
+  assert.equal(nameInitials(`${flag} Paris`), flag);
+  assert.equal(nameInitials(`${family}${flag} home`, 2), `${family}${flag}`);
+  assert.equal(nameInitials('E\u0301mile'), 'E\u0301');
+  // The longest there is: two people of a skin tone each, and a kiss.
+  const kiss = '\u{1F469}\u{1F3FB}\u200D\u2764\uFE0F\u200D\u{1F48B}\u200D\u{1F469}\u{1F3FF}';
+  assert.equal(nameInitials(`${kiss}${kiss}${kiss}`, 2), `${kiss}${kiss}`);
+});
+
+test('blanks before a name are not its first letter', () => {
+  assert.equal(nameInitials('  Alice'), 'A');
+  assert.equal(nameInitials('\n\u00A0bo', 2), 'bo');
+  assert.equal(nameInitials('   '), '\uFFFD');
+});
+
+test('long texts of strangers are read at once', () => {
+  const size = 64 * 1024;
+  const slashes = '/'.repeat(size);
+  const start = performance.now();
+  assert.equal(trimTrailingSlash(`${slashes}a`).length, size + 1);
+  assert.equal(trimLeadingSlash(`a${slashes}`).length, size + 1);
+  assert.equal(parseGeoUri(`geo:${','.repeat(size)}`), undefined);
+  assert.equal(parseGeoUri(`geo:${';'.repeat(size)}`), undefined);
+  assert.equal(getFileTypeIcon({} as Record<IconName, IconSrc>, 'a/'.repeat(size)), undefined);
+  assert.equal(splitWithSpace(`a${' '.repeat(size)}b`).length, size + 1);
+  assert.equal(replaceSpaceWithDash(' '.repeat(size)).length, size);
+  // One letter with accents without end is cut short, not drawn whole.
+  assert.ok(nameInitials(`a${'\u0301'.repeat(size)}`).length < 100);
+  assert.equal(nameInitials(' '.repeat(size)), '\uFFFD');
+  assert.ok(performance.now() - start < 200);
 });

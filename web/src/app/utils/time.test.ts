@@ -324,3 +324,69 @@ test('a date and time as a person enters it may have seconds or no time', () => 
   assert.equal(formatDateTimeLocal(0, 'UTC'), '1970-01-01T00:00');
   assert.equal(parseDateTimeLocal('1970-01-01T00:00', 'UTC'), 0);
 });
+
+test('a day or a time that does not exist is not taken for another', () => {
+  [
+    '2026-02-31',
+    '2026-02-29T10:00',
+    '2026-04-31',
+    '2026-13-01',
+    '2026-00-10',
+    '2026-01-00',
+    '2026-01-01T24:00',
+    '2026-01-01T10:60',
+    '2026-01-01T10:00:60',
+  ].forEach((value) =>
+    [undefined, KATHMANDU].forEach((zone) =>
+      assert.equal(parseDateTimeLocal(value, zone), undefined, value)
+    )
+  );
+  assert.equal(parseDateTimeLocal('2024-02-29', 'UTC'), utc('2024-02-29T00:00'));
+});
+
+test('a year before 100 is that year, not one of the last century', () => {
+  ['0000-02-29T00:00', '0001-01-01T12:30', '0050-06-01T00:00', '0099-12-31T23:59'].forEach(
+    (value) => {
+      const ts = parseDateTimeLocal(value, 'UTC');
+      assert.equal(ts, utc(value), value);
+      assert.equal(formatDateTimeLocal(ts, 'UTC'), value);
+      const local = new Date(parseDateTimeLocal(value, undefined) ?? 0);
+      assert.equal(local.getFullYear(), Number(value.slice(0, 4)));
+    }
+  );
+});
+
+test('half a minute is rounded the same whichever moment is first', () => {
+  const ts = utc('2026-03-04T15:07');
+  [30_000, 90_000, 150_000].forEach((more, i) => {
+    assert.equal(minuteDifference(ts, ts + more), i + 1);
+    assert.equal(minuteDifference(ts + more, ts), i + 1);
+  });
+});
+
+test('a clock that changed a minute after midnight is read to the minute', () => {
+  // St. John's went back at 00:01 on 1 November 2009, which is 02:31 UTC.
+  const ST_JOHNS = 'America/St_Johns';
+  assert.equal(zoneOffsetMinutes(utc('2009-11-01T02:30:59'), ST_JOHNS), -150);
+  assert.equal(zoneOffsetMinutes(utc('2009-11-01T02:31'), ST_JOHNS), -210);
+  assert.equal(inSameDay(utc('2009-11-01T02:30'), utc('2009-11-01T02:31'), ST_JOHNS), false);
+});
+
+test('a day that the clocks begin at one o’clock begins then', () => {
+  // Cairo went from midnight to 01:00 on 24 April 2026.
+  assert.equal(dateFor(2026, 4, 24, 'Africa/Cairo'), utc('2026-04-23T22:00'));
+  assert.equal(timeHourMinute(dateFor(2026, 4, 24, 'Africa/Cairo'), true, 'Africa/Cairo'), '01:00');
+});
+
+test('a time beyond what a clock can show stops nothing', () => {
+  // Another homeserver can date an event as it likes.
+  [NaN, 1e300, -1e300, 8.64e15, -8.64e15].forEach((ts) =>
+    [undefined, 'UTC', KATHMANDU].forEach((zone) => {
+      assert.equal(typeof timeDateAndTime(ts, 'D MMM YYYY', true, zone), 'string');
+      assert.equal(typeof timeShortDate(ts, zone), 'string');
+      assert.equal(typeof timeLocaleClock(ts, zone), 'string');
+      assert.equal(inSameDay(ts, 0, zone), false);
+      assert.equal(today(ts, zone), false);
+    })
+  );
+});

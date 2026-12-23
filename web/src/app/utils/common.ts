@@ -1,149 +1,121 @@
-import { IconName, IconSrc } from 'folds';
+import type { IconName, IconSrc } from 'folds';
 
+const SIZE_UNITS = ['KB', 'MB', 'GB', 'TB'];
+
+/** A size as people read it, such as "1.5 MB". One that makes no sense is none. */
 export const bytesToSize = (bytes: number): string => {
-  const sizes = ['Bytes', 'KB', 'MB', 'GB', 'TB'];
-  if (bytes === 0) return '0KB';
-
-  let sizeIndex = Math.floor(Math.log(bytes) / Math.log(1000));
-
-  if (sizeIndex === 0) sizeIndex = 1;
-
-  return `${(bytes / 1000 ** sizeIndex).toFixed(1)} ${sizes[sizeIndex]}`;
+  if (!(bytes > 0 && bytes < Infinity)) return '0KB';
+  let size = bytes / 1000;
+  let unit = 0;
+  // What would be written as 1000.0 is 1.0 of the next unit.
+  while (Number(size.toFixed(1)) >= 1000 && unit < SIZE_UNITS.length - 1) {
+    size /= 1000;
+    unit += 1;
+  }
+  return `${size.toFixed(1)} ${SIZE_UNITS[unit]}`;
 };
 
-export const millisecondsToMinutesAndSeconds = (milliseconds: number): string => {
-  const seconds = Math.floor(milliseconds / 1000);
-  const mm = Math.floor(seconds / 60);
-  const ss = Math.round(seconds % 60);
-  return `${mm}:${ss < 10 ? '0' : ''}${ss}`;
+/** Whole seconds as "1:05"; a length that is not known is "-:--". */
+const minutesAndSeconds = (seconds: number): string => {
+  if (!(seconds >= 0 && seconds < Infinity)) return '-:--';
+  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
 };
 
-export const millisecondsToMinutes = (milliseconds: number): string => {
-  const seconds = Math.floor(milliseconds / 1000);
-  const mm = Math.floor(seconds / 60);
+export const millisecondsToMinutesAndSeconds = (milliseconds: number): string =>
+  minutesAndSeconds(Math.floor(milliseconds / 1000));
 
-  return mm.toString();
+export const secondsToMinutesAndSeconds = (seconds: number): string =>
+  minutesAndSeconds(Math.round(seconds));
+
+/** Whole minutes, never rounded up. */
+export const millisecondsToMinutes = (milliseconds: number): string =>
+  String(Math.floor(milliseconds / 60_000));
+
+/** How long to wait, in words: "a moment", "20 seconds" or "3 minutes". */
+export const waitInWords = (milliseconds: number | undefined): string => {
+  if (!milliseconds || !(milliseconds >= 1000)) return 'a moment';
+  const [count, unit] =
+    milliseconds < 60_000
+      ? [String(Math.ceil(milliseconds / 1000)), 'second']
+      : [millisecondsToMinutes(milliseconds), 'minute'];
+  return `${count} ${unit}${count === '1' ? '' : 's'}`;
 };
 
-export const secondsToMinutesAndSeconds = (seconds: number): string => {
-  const mm = Math.floor(seconds / 60);
-  const ss = Math.round(seconds % 60);
-  return `${mm}:${ss < 10 ? '0' : ''}${ss}`;
-};
-
+/** The icon of a file, by the first part of its media type. */
 export const getFileTypeIcon = (icons: Record<IconName, IconSrc>, fileType: string): IconSrc => {
   const type = fileType.toLowerCase();
-  if (type.startsWith('audio')) {
-    return icons.Play;
-  }
-  if (type.startsWith('video')) {
-    return icons.Vlc;
-  }
-  if (type.startsWith('image')) {
-    return icons.Photo;
-  }
+  if (type.startsWith('audio')) return icons.Play;
+  if (type.startsWith('video')) return icons.Vlc;
+  if (type.startsWith('image')) return icons.Photo;
   return icons.File;
 };
 
-export const fulfilledPromiseSettledResult = <T>(prs: PromiseSettledResult<T>[]): T[] =>
-  prs.reduce<T[]>((values, pr) => {
-    if (pr.status === 'fulfilled') values.push(pr.value);
-    return values;
-  }, []);
+/** A random whole number from `min` to `max`, both included. */
+export const randomNumberBetween = (min: number, max: number): number =>
+  min + Math.floor(Math.random() * (max - min + 1));
 
-export const promiseFulfilledResult = <T>(
-  settledResult: PromiseSettledResult<T>
-): T | undefined => {
-  if (settledResult.status === 'fulfilled') return settledResult.value;
-  return undefined;
-};
-export const promiseRejectedResult = <T>(settledResult: PromiseSettledResult<T>): any => {
-  if (settledResult.status === 'rejected') return settledResult.reason;
-  return undefined;
-};
+/** The height that goes with the width `scaledX` where `y` goes with `x`. */
+export const scaleYDimension = (x: number, scaledX: number, y: number): number => (scaledX / x) * y;
 
-export const binarySearch = <T>(items: T[], match: (item: T) => -1 | 0 | 1): T | undefined => {
-  const search = (start: number, end: number): T | undefined => {
-    if (start > end) return undefined;
-
-    const mid = Math.floor((start + end) / 2);
-
-    const result = match(items[mid]);
-    if (result === 0) return items[mid];
-
-    if (result === 1) return search(start, mid - 1);
-    return search(mid + 1, end);
-  };
-
-  return search(0, items.length - 1);
+/** The place a `geo:` address names; undefined where it names none. */
+export const parseGeoUri = (
+  location: string
+): { latitude: string; longitude: string } | undefined => {
+  if (typeof location !== 'string' || !/^geo:/i.test(location)) return undefined;
+  const [place] = location.slice('geo:'.length).split(';', 1);
+  const [latitude, longitude] = place.split(',', 2);
+  if (!latitude?.trim() || !longitude?.trim()) return undefined;
+  return { latitude, longitude };
 };
 
-export const randomNumberBetween = (min: number, max: number) =>
-  Math.floor(Math.random() * (max - min + 1)) + min;
-
-export const scaleYDimension = (x: number, scaledX: number, y: number): number => {
-  const scaleFactor = scaledX / x;
-  return scaleFactor * y;
+// Counted by hand: a pattern for slashes at the end of a text reads a long
+// row of them in the middle again and again.
+export const trimLeadingSlash = (str: string): string => {
+  let start = 0;
+  while (str[start] === '/') start += 1;
+  return str.slice(start);
 };
 
-export const parseGeoUri = (location: string) => {
-  try {
-    const [, data] = location.split(':');
-    const [cords] = data.split(';');
-    const [latitude, longitude] = cords.split(',');
-
-    if (typeof latitude === 'string' && typeof longitude === 'string') {
-      return {
-        latitude,
-        longitude,
-      };
-    }
-
-    return undefined;
-  } catch {
-    return undefined;
-  }
+export const trimTrailingSlash = (str: string): string => {
+  let end = str.length;
+  while (str[end - 1] === '/') end -= 1;
+  return str.slice(0, end);
 };
 
-const START_SLASHES_REG = /^\/+/g;
-const END_SLASHES_REG = /\/+$/g;
-export const trimLeadingSlash = (str: string): string => str.replace(START_SLASHES_REG, '');
-export const trimTrailingSlash = (str: string): string => str.replace(END_SLASHES_REG, '');
+/** The longest emoji are under half as many characters. */
+const LETTER_LENGTH = 32;
 
-export const trimSlash = (str: string): string => trimLeadingSlash(trimTrailingSlash(str));
+const letters =
+  typeof Intl !== 'undefined' && 'Segmenter' in Intl ? new Intl.Segmenter() : undefined;
 
+/**
+ * The first letters of a name, for an avatar without a picture. An emoji or
+ * a flag is one letter, however many characters it is made of.
+ */
 export const nameInitials = (str: string | undefined | null, len = 1): string => {
-  if (!str) return '�';
-  return [...str].slice(0, len).join('') || '�';
+  // One "letter" can go on without end: only so much of a name is looked at.
+  const start = (str ?? '').trimStart().slice(0, len * LETTER_LENGTH);
+  const parts = letters
+    ? Array.from(letters.segment(start), ({ segment }) => segment)
+    : Array.from(start);
+  return parts.slice(0, len).join('') || '\uFFFD';
 };
 
-export const randomStr = (len = 12): string => {
-  let str = '';
-  const minCode = 'A'.charCodeAt(0);
-  const maxCode = 'Z'.charCodeAt(0);
+/** Random capital letters, to tell local things apart: no secret. */
+export const randomStr = (len = 12): string =>
+  Array.from({ length: len }, () => String.fromCharCode(randomNumberBetween(65, 90))).join('');
 
-  for (let i = 0; i < len; i += 1) {
-    const code = Math.floor(Math.random() * (maxCode - minCode + 1) + minCode);
-    str += String.fromCharCode(code);
-  }
-  return str;
-};
-
+/** `name` with the first number after it that `validator` does not call taken. */
 export const suffixRename = (name: string, validator: (newName: string) => boolean): string => {
   let suffix = 1;
-  let newName = name;
-  do {
-    newName = name + suffix;
-    suffix += 1;
-  } while (validator(newName));
-
-  return newName;
+  while (validator(`${name}${suffix}`)) suffix += 1;
+  return `${name}${suffix}`;
 };
 
 export const replaceSpaceWithDash = (str: string): string => str.replace(/ /g, '-');
 
+/** The words after a slash command. */
 export const splitWithSpace = (content: string): string[] => {
-  const trimmedContent = content.trim();
-  if (trimmedContent === '') return [];
-  return trimmedContent.split(' ');
+  const words = content.trim();
+  return words ? words.split(' ') : [];
 };

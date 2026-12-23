@@ -52,6 +52,21 @@ test('storage that opens is there, and what was made to find out is deleted', as
   assert.deepEqual(deleted, opened);
 });
 
+test('what was opened is closed before it is deleted, or it would stay', async (t) => {
+  page(t, 'success');
+  const storage = (globalThis as unknown as { indexedDB: Record<string, unknown> }).indexedDB;
+  const done: string[] = [];
+  const opening = { result: { close: () => done.push('closed') }, onsuccess: () => undefined };
+  storage.open = () => {
+    setTimeout(() => opening.onsuccess(), 0);
+    return opening;
+  };
+  storage.deleteDatabase = () => done.push('deleted');
+  assert.equal(await checkIndexedDBSupport(), true);
+  await later();
+  assert.deepEqual(done, ['closed', 'deleted']);
+});
+
 test('storage that refuses to open is not there', async (t) => {
   page(t, 'error');
   assert.equal(await checkIndexedDBSupport(), false);

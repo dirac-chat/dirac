@@ -110,6 +110,25 @@ test('the same place takes many items before the others must change', () => {
   }
 });
 
+test('every key of a table is given out, in order, before there are none left', () => {
+  const small = new ASCIILexicalTable('a'.charCodeAt(0), 'c'.charCodeAt(0), 3);
+  // 3 of one character, 9 of two and 27 of three.
+  const all = orderKeys(small, new Array(39).fill(undefined));
+  assert.equal(new Set(all).size, 39);
+  assertAscending(all ?? []);
+  assert.deepEqual(all?.slice(0, 5), ['a', 'aa', 'aaa', 'aab', 'aac']);
+  assert.equal(all?.[38], 'ccc');
+  assert.equal(orderKeys(small, new Array(40).fill(undefined)), undefined);
+  // A given key keeps its place among them.
+  assert.deepEqual(orderKeys(small, ['a', undefined, 'aaa']), ['a', 'aa', 'aaa']);
+});
+
+test('given keys out of order are all replaced once one is missing', () => {
+  const filled = orderKeys(table(), ['b', 'a', undefined]);
+  assert.equal(filled?.length, 3);
+  assertAscending(filled ?? []);
+});
+
 test('the same list gets the same keys', () => {
   const keys = [undefined, 'g', undefined, undefined];
   assert.deepEqual(orderKeys(table(), keys), orderKeys(table(), keys));

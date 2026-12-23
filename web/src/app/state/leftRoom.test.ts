@@ -3,7 +3,7 @@ import test from 'node:test';
 
 // The page, as far as the module looks at it.
 const listeners = new Map<string, Set<(evt: unknown) => void>>();
-const body = { nodeName: 'BODY', getAttribute: () => null };
+const body = { nodeName: 'BODY', getAttribute: () => null, matches: () => false };
 const page = {
   activeElement: body as unknown,
   getElementById: () => null,
@@ -17,6 +17,9 @@ class FakeElement {
 
   // eslint-disable-next-line class-methods-use-this
   getAttribute = () => null;
+
+  // eslint-disable-next-line class-methods-use-this
+  matches = () => false;
 
   contains = (other: unknown) => other === this;
 

@@ -410,6 +410,49 @@ test('a batch goes in order, one at a time, and pauses only after a rate limit',
   assert.deepEqual(await rateLimitedActions([], assert.fail), []);
 });
 
+test('an address or an ID with a server in it is no server name', () => {
+  [
+    'https://example.org/x',
+    'https://example.org',
+    'example.org/x',
+    '@me:example.org',
+    '#hall:example.org',
+    'me@example.org',
+    'example.org:port',
+    'example.org,example.com',
+    'example..org',
+  ].forEach((name) => assert.equal(isServerName(name), false, name));
+  ['example.org.', 'xn--e1afmkfd.xn--p1ai', 'evil*.example.org', 'my-server.example.org'].forEach(
+    (name) => assert.equal(isServerName(name), true, name)
+  );
+});
+
+test('a video that cannot say how long it is says nothing', () => {
+  const recorded = { videoWidth: 1, videoHeight: 1, duration: Infinity } as HTMLVideoElement;
+  assert.equal(getVideoInfo(recorded, new Blob()).duration, undefined);
+});
+
+test('two addresses without an origin are not of the same one', () => {
+  assert.equal(isSameOrigin('data:,a', 'data:,b'), false);
+  assert.equal(tokenForSameOrigin('dirac-media://localhost/a', 'x-other://a', 'secret'), undefined);
+});
+
+test('awkward IDs take no longer than others of their length', () => {
+  const size = 64 * 1024;
+  const start = performance.now();
+  ['a', '.', ':', '-', 'a.', 'a:', ' ', '[', '*'].forEach((part) => {
+    const text = part.repeat(size);
+    [text, `@${text}`, `@a:${text} `, `${text}!`].forEach((id) => {
+      isServerName(id);
+      isUserId(id);
+      isRoomAlias(id);
+      getMxIdServer(id);
+      getMxIdLocalPart(id);
+    });
+  });
+  assert.ok(performance.now() - start < 500);
+});
+
 test('a failure names the item, its place and what went wrong', async () => {
   const error = new Error('forbidden');
   const failures = await rateLimitedActions(['a', 'b'], async (item) => {

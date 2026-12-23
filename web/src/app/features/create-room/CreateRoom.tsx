@@ -32,7 +32,7 @@ import {
 } from '../../utils/matrix';
 import { useAccount, useCommand, useSignIn } from '../../../backend/hooks';
 import { BackendError } from '../../../backend/client';
-import { millisecondsToMinutes, replaceSpaceWithDash } from '../../utils/common';
+import { replaceSpaceWithDash, waitInWords } from '../../utils/common';
 import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
 import { useCapabilities } from '../../hooks/useCapabilities';
 import { useAlive } from '../../hooks/useAlive';
@@ -448,9 +448,7 @@ export function CreateRoomForm({
           <Text size="T300" style={{ color: color.Critical.Main }}>
             <b>
               {error instanceof BackendError && error.errcode === ErrorCode.M_LIMIT_EXCEEDED
-                ? `Server rate-limited your request for ${millisecondsToMinutes(
-                    error.matrix?.retryAfterMs ?? 0
-                  )} minutes!`
+                ? `Server rate-limited your request for ${waitInWords(error.matrix?.retryAfterMs)}!`
                 : error.message}
             </b>
           </Text>

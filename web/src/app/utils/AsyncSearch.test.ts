@@ -201,6 +201,21 @@ test('a kept search that is stopped or reset midway shows nothing late', async (
   assert.deepEqual(shown, [undefined, undefined]);
 });
 
+test('awkward names take no longer than others of their length', () => {
+  const size = 64 * 1024;
+  const start = performance.now();
+  // Blanks, the letter that becomes eighteen, and accents that must change
+  // places, some of which only become accents.
+  [' ', ' a', 'e\u0301', '\uFDFA', '\uFF21', '\u0301\u0316', '\u0301\uFF9E'].forEach((part) => {
+    const text = normalize(part.repeat(size));
+    matchQuery(text, 'query', { contain: true });
+  });
+  assert.ok(performance.now() - start < 1000);
+  // As many accents as any language puts on a letter are all compared.
+  const accents = `a${'\u0301'.repeat(29)}`;
+  assert.equal(normalize(`${accents}b`), `${accents}b`.normalize('NFKC'));
+});
+
 test('a list replaced while it is searched is not answered for', async () => {
   const shown: unknown[] = [];
   const kept = new KeptSearch<string, unknown>((result) => shown.push(result));

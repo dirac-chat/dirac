@@ -107,7 +107,7 @@ export function SendRoomEvent({ type, stateKey, onSent, requestClose }: SendRoom
 
   useEffect(() => {
     if (jsonError) {
-      const errorPosition = syntaxErrorPosition(jsonError) ?? 0;
+      const errorPosition = syntaxErrorPosition(jsonError, getTarget().value) ?? 0;
       const cursor = new Cursor(errorPosition, errorPosition, 'none');
       operations.select(cursor);
       getTarget()?.focus();

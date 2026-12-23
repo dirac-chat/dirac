@@ -190,3 +190,38 @@ test('mentions name the people and the room only where there are any', () => {
     room: true,
   });
 });
+
+test('a space that lists itself does not get lost inside itself', () => {
+  const map = places();
+  mapParentWithChildren(map, '!town', ['!town', '!hall']);
+  assert.equal(map.has('!town'), false);
+  assert.deepEqual(getOrphanParents(map, '!hall'), ['!town']);
+});
+
+test('what only looks like the quote of a reply stays', () => {
+  [
+    '> <> hi\n\nhello',
+    '> <@alice:example.org>hi\n\nhello',
+    '> * <@alice:example.org> waves\n\nhello',
+    ' > <@alice:example.org> hi\n\nhello',
+    '> <@alice:example.org\n> hi\n\nhello',
+    '> <@alice:example.org> hi\n> there',
+  ].forEach((text) => assert.equal(trimReplyFromBody(text), text));
+});
+
+test('awkward texts take no longer than others of their length', () => {
+  const size = 64 * 1024;
+  const start = performance.now();
+  const whole = [
+    `> <${'>'.repeat(size)}`,
+    `> <${'<'.repeat(size)}\n\nhello`,
+    `> <a> b\n${'>\n'.repeat(size)}c`,
+    `> <a> ${'> '.repeat(size)}`,
+    '\n'.repeat(size),
+  ];
+  whole.forEach((text) => assert.equal(trimReplyFromBody(text), text));
+  assert.equal(trimReplyFromBody(`> <a> b\n${'>\n'.repeat(size)}\nc`), 'c');
+  trimReplyFromFormattedBody('</mx-reply'.repeat(size));
+  trimReplyFromFormattedBody('<mx-reply>'.repeat(size));
+  assert.ok(performance.now() - start < 200);
+});

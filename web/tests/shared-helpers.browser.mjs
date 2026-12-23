@@ -1100,6 +1100,142 @@ check('the set of joined rooms is the same until the rooms change', async (page)
   ]);
 });
 
+// Edge cases
+
+check('a file picker closed without a file says so', async (page) => {
+  for (const many of [false, true]) {
+    const opened = page.waitForEvent('filechooser');
+    const picked = page.evaluate(
+      async (multiple) => (await window.sharedHelperTests.dom.selectFile('', multiple)) ?? 'none',
+      many
+    );
+    const chooser = await opened;
+    // The browser tells the input of it by this event.
+    await chooser.element().evaluate((input) => input.dispatchEvent(new Event('cancel')));
+    assert.equal(await picked, 'none');
+  }
+});
+
+check('a thumbnail taken as soon as the video is given has its picture', async (page) => {
+  const reds = await page.evaluate(async () => {
+    const { loadVideoElement, getThumbnail } = window.sharedHelperTests.dom;
+    const url = URL.createObjectURL(await window.sharedHelperTests.makeVideo());
+    const seen = [];
+    for (let i = 0; i < 15; i += 1) {
+      const thumbnail = await getThumbnail(await loadVideoElement(url), 32, 24);
+      const bitmap = thumbnail && (await createImageBitmap(thumbnail));
+      const context = document.createElement('canvas').getContext('2d');
+      if (bitmap) context?.drawImage(bitmap, 0, 0);
+      seen.push((context?.getImageData(16, 12, 1, 1).data[0] ?? 0) > 200);
+    }
+    return seen;
+  });
+  assert.deepEqual(reds, new Array(15).fill(true));
+});
+
+check('a video whose picture never comes has a size, and no black thumbnail', async (page) => {
+  const seen = await page.evaluate(async () => {
+    const { loadVideoElement, getThumbnail } = window.sharedHelperTests.dom;
+    const { drawImage } = CanvasRenderingContext2D.prototype;
+    const url = URL.createObjectURL(await window.sharedHelperTests.makeVideo());
+    // A video without a frame draws nothing.
+    CanvasRenderingContext2D.prototype.drawImage = function draw(/** @type {any[]} */ ...given) {
+      if (!(given[0] instanceof HTMLVideoElement)) Reflect.apply(drawImage, this, given);
+    };
+    const video = await loadVideoElement(url);
+    const none = (await getThumbnail(video, 32, 24)) === undefined;
+    const unloaded = (await getThumbnail(document.createElement('video'), 8, 8)) === undefined;
+    return { size: [video.videoWidth, video.videoHeight], none, unloaded };
+  });
+  assert.deepEqual(seen, { size: [64, 48], none: true, unloaded: true });
+});
+
+/**
+ * Copies the older way from a click on `#copy`, with the browser's own
+ * command, and gives the answer and what is on the clipboard then.
+ *
+ * @param {Page} page
+ * @param {string} text
+ */
+const copyTheOlderWay = async (page, text) => {
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+  await page.evaluate(async (given) => {
+    const real = navigator.clipboard;
+    await real.writeText('from before');
+    window.lookup = () => real.readText();
+    window.done = [];
+    Object.defineProperty(navigator, 'clipboard', { value: undefined, configurable: true });
+    document.getElementById('copy')?.addEventListener('click', async () => {
+      window.done.push(await window.sharedHelperTests.dom.copyToClipboard(given));
+    });
+  }, text);
+  await page.click('#copy');
+  await page.waitForFunction(() => window.done.length === 1);
+  return page.evaluate(async () => {
+    const answer = window.done[0];
+    const field = document.querySelectorAll('textarea').length;
+    return { answer, copied: await window.lookup(), left: field };
+  });
+};
+
+check('the older way of copying keeps lines, and texts of any length', async (page) => {
+  await stage(page, '<button id="copy">Copy</button>');
+  const text = `first line\n\n\tthird line\n${'long '.repeat(30_000)}end`;
+  const seen = await copyTheOlderWay(page, text);
+  assert.equal(seen.answer, true);
+  assert.equal(seen.copied.replaceAll('\r\n', '\n') === text, true, 'another text');
+  assert.equal(seen.left, 0);
+});
+
+check('the older way does not say that no text was copied', async (page) => {
+  await stage(page, '<button id="copy">Copy</button>');
+  assert.deepEqual(await copyTheOlderWay(page, ''), {
+    answer: false,
+    copied: 'from before',
+    left: 0,
+  });
+});
+
+check('the older way leaves the focus and the selection where they were', async (page) => {
+  await stage(page, '<p id="words">some words</p><button id="copy">Copy</button>');
+  await page.evaluate(() => {
+    const button = document.getElementById('copy');
+    // As the app's buttons in a menu do, so that the selection stays.
+    button?.addEventListener('mousedown', (evt) => evt.preventDefault());
+    button?.focus();
+    const words = document.getElementById('words')?.firstChild;
+    if (words) document.getSelection()?.setBaseAndExtent(words, 0, words, 4);
+  });
+  assert.equal((await copyTheOlderWay(page, 'a link')).copied, 'a link');
+  assert.deepEqual(
+    await page.evaluate(() => [document.activeElement?.id, document.getSelection()?.toString()]),
+    ['copy', 'some']
+  );
+});
+
+check('the older way copies in a dialog that holds the focus', async (page) => {
+  await stage(page, '<div id="dialog" role="dialog"><button id="copy">Copy</button></div>');
+  await page.evaluate(() => {
+    const dialog = document.getElementById('dialog');
+    document.addEventListener('focusin', (evt) => {
+      if (evt.target instanceof Node && dialog?.contains(evt.target)) return;
+      document.getElementById('copy')?.focus();
+    });
+  });
+  const seen = await copyTheOlderWay(page, 'a key');
+  assert.deepEqual(seen, { answer: true, copied: 'a key', left: 0 });
+});
+
+check('a search for blanks alone is none, and shows the whole list again', async (page) => {
+  const seen = await page.evaluate((names) => {
+    const { search } = window.sharedHelperTests;
+    search.mount({ list: names });
+    const words = search.ask('garden')?.items.length;
+    return { words, blanks: search.ask(' \u3000 ') ?? null, again: search.ask('kit')?.items };
+  }, NAMES);
+  assert.deepEqual(seen, { words: 3, blanks: null, again: ['Kitchen'] });
+});
+
 /** @type {string[]} */
 const failed = [];
 try {

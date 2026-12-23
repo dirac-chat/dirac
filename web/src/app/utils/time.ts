@@ -1,110 +1,119 @@
 import dayjs, { Dayjs } from 'dayjs';
-import utc from 'dayjs/plugin/utc';
+import utcPlugin from 'dayjs/plugin/utc';
 
-dayjs.extend(utc);
+dayjs.extend(utcPlugin);
 
 /**
- * The time zone every time the app shows is in: an IANA name such as
- * `Asia/Kolkata`, or `undefined` for the system's own zone (the default).
- * Chosen in Settings > General (`timeZone`), on this device only. Every
- * function here that turns a timestamp into a date or a time, or a date into
- * a timestamp, takes it, so that no caller can leave it out.
+ * The IANA name of a zone; undefined for the system's own. An empty name, or
+ * one the browser does not know, also means the system's.
  */
 export type TimeZone = string | undefined;
 
-/** The zone's wall-clock fields for a timestamp, from one cached formatter. */
-const formatters = new Map<string, Intl.DateTimeFormat>();
-const formatterFor = (zone: string): Intl.DateTimeFormat => {
-  let formatter = formatters.get(zone);
-  if (!formatter) {
-    formatter = new Intl.DateTimeFormat('en-US', {
-      timeZone: zone,
-      hourCycle: 'h23',
-      year: 'numeric',
-      month: 'numeric',
-      day: 'numeric',
-      hour: 'numeric',
-      minute: 'numeric',
-      second: 'numeric',
-      era: 'short',
-    });
-    formatters.set(zone, formatter);
-  }
-  return formatter;
+const SECOND = 1000;
+const MINUTE = 60 * SECOND;
+const HOUR = 60 * MINUTE;
+const DAY = 24 * HOUR;
+
+export const minutesToMs = (minutes: number): number => minutes * MINUTE;
+export const hoursToMs = (hour: number): number => hour * HOUR;
+export const daysToMs = (days: number): number => days * DAY;
+
+/** A wall clock: a year, a month from 1, a day, and a time. */
+type Wall = [year: number, month: number, day: number, hour: number, minute: number];
+
+/** A wall clock counted as if it were UTC's. */
+const wallToMs = ([year, month, day, hour, minute]: Wall): number =>
+  // Unlike `Date.UTC`, this takes the years before 100 for themselves.
+  new Date(0).setUTCFullYear(year, month - 1, day) + hour * HOUR + minute * MINUTE;
+
+/** Reads the clocks of a zone, and remembers its offset on the days asked about. */
+type ZoneClock = {
+  format: Intl.DateTimeFormat;
+  /** By day of UTC; undefined on the days it changes. */
+  offsets: Map<number, number | undefined>;
 };
 
-/**
- * Whether this engine knows the zone. A name it does not know (a zone removed
- * from its data, or a hand-edited setting) falls back to the system's zone.
- */
-export const isKnownTimeZone = (zone: string): boolean => {
-  try {
-    formatterFor(zone);
-    return true;
-  } catch {
-    return false;
+const clocks = new Map<string, ZoneClock | undefined>();
+
+/** The clock of a zone; undefined for one the browser does not know. */
+const clockOf = (zone: string): ZoneClock | undefined => {
+  if (!clocks.has(zone)) {
+    let clock: ZoneClock | undefined;
+    try {
+      const format = new Intl.DateTimeFormat('en-US', {
+        timeZone: zone,
+        hourCycle: 'h23',
+        era: 'short',
+        year: 'numeric',
+        month: 'numeric',
+        day: 'numeric',
+        hour: 'numeric',
+        minute: 'numeric',
+      });
+      clock = { format, offsets: new Map() };
+    } catch {
+      clock = undefined;
+    }
+    clocks.set(zone, clock);
   }
+  return clocks.get(zone);
 };
 
-const MINUTE = 60_000;
+export const isKnownTimeZone = (zone: string): boolean => clockOf(zone) !== undefined;
 
-/**
- * The zone's offset from UTC at a moment, in minutes (east positive), as the
- * zone's own rules give it, daylight saving included.
- */
+const known = (zone: TimeZone): string | undefined =>
+  zone && isKnownTimeZone(zone) ? zone : undefined;
+
+/** A zone's distance from UTC at a moment, as its clock shows it. */
+const readOffset = ({ format }: ZoneClock, ts: number): number => {
+  const parts = new Map(format.formatToParts(ts).map(({ type, value }) => [type, value]));
+  const number = (type: Intl.DateTimeFormatPartTypes) => Number(parts.get(type));
+  const year = parts.get('era') === 'BC' ? 1 - number('year') : number('year');
+  const wall = wallToMs([year, number('month'), number('day'), number('hour'), number('minute')]);
+  return Math.round((wall - Math.floor(ts / MINUTE) * MINUTE) / MINUTE);
+};
+
+/** How far a zone is ahead of UTC at a moment, in minutes. */
 export const zoneOffsetMinutes = (ts: number, zone: string): number => {
-  const parts = formatterFor(zone).formatToParts(new Date(ts));
-  const field = (type: Intl.DateTimeFormatPartTypes): number =>
-    Number(parts.find((part) => part.type === type)?.value ?? 0);
-  let year = field('year');
-  // Years before the common era come as 1, 2, … with the era beside them.
-  if (parts.find((part) => part.type === 'era')?.value.startsWith('B')) year = 1 - year;
-  const wall = Date.UTC(
-    year,
-    field('month') - 1,
-    field('day'),
-    // Older engines say 24 for midnight even with `h23`.
-    field('hour') % 24,
-    field('minute'),
-    field('second')
-  );
-  const second = ts - (((ts % 1000) + 1000) % 1000);
-  return Math.round((wall - second) / MINUTE);
+  const clock = clockOf(zone);
+  // A time no clock can show has no offset: events carry any number at all.
+  if (!clock || Number.isNaN(new Date(ts).getTime())) return 0;
+  const day = Math.floor(ts / DAY);
+  if (!clock.offsets.has(day)) {
+    // Reading a clock is slow, and a timeline asks for every message: a day
+    // that begins and ends with the same offset has it all along.
+    const [first, last] = [day, day + 1].map((of) => {
+      const edge = Math.min(Math.max(of * DAY, -8.64e15), 8.64e15);
+      return readOffset(clock, edge);
+    });
+    clock.offsets.set(day, first === last ? first : undefined);
+  }
+  return clock.offsets.get(day) ?? readOffset(clock, ts);
 };
 
-/** "UTC+05:30", "UTC−03:00", "UTC" for a zone at a moment. */
+/** A zone's offset as text: "UTC", "UTC+05:30", "UTC−03:00". */
 export const utcOffsetLabel = (ts: number, zone: string): string => {
-  const minutes = zoneOffsetMinutes(ts, zone);
-  if (minutes === 0) return 'UTC';
-  const abs = Math.abs(minutes);
-  const hh = String(Math.floor(abs / 60)).padStart(2, '0');
-  const mm = String(abs % 60).padStart(2, '0');
-  return `UTC${minutes < 0 ? '−' : '+'}${hh}:${mm}`;
+  const offset = zoneOffsetMinutes(ts, zone);
+  if (offset === 0) return 'UTC';
+  const pad = (count: number) => String(count).padStart(2, '0');
+  const minutes = Math.abs(offset);
+  return `UTC${offset < 0 ? '\u2212' : '+'}${pad(Math.floor(minutes / 60))}:${pad(minutes % 60)}`;
 };
 
 /**
- * A timestamp as a dayjs whose fields (`hour()`, `date()`, `format()`) are the
- * zone's wall clock: for reading and formatting those fields and for calendar
- * arithmetic on them, not for its `valueOf()`, which is shifted by the offset.
- * With no zone it is plain `dayjs(ts)`: the system's zone, exactly as before
- * the setting existed.
- *
- * Built in UTC from the zone's offset rather than with the utc plugin's
- * `utcOffset`, which shifts through the system's zone and is off by an hour
- * when the system's zone changes its clocks in between.
+ * A moment as the clock of the zone shows it, to read, format, and count
+ * days with. With a zone set it is that clock written as UTC, so its own
+ * timestamp is not the moment.
  */
 export const inZone = (ts: number, zone: TimeZone): Dayjs => {
-  if (!zone || !isKnownTimeZone(zone)) return dayjs(ts);
-  return dayjs.utc(ts + zoneOffsetMinutes(ts, zone) * MINUTE);
+  const name = known(zone);
+  return name ? dayjs.utc(ts + minutesToMs(zoneOffsetMinutes(ts, name))) : dayjs(ts);
 };
 
-const DAY = 86_400_000;
-
 /**
- * The moment a wall-clock time in the zone means. A time the zone skips (the
- * hour lost when daylight saving starts) is read with the offset from before
- * the change, so it lands that far after it, as clocks do; a time the zone
- * has twice (the hour repeated when it ends) is its first occurrence.
+ * The moment the clock of the zone shows a time, with months from 1. A time
+ * the clocks skip lands as much after the change, and one they show twice is
+ * the first.
  */
 export const zonedWallTime = (
   zone: TimeZone,
@@ -114,44 +123,76 @@ export const zonedWallTime = (
   hour = 0,
   minute = 0
 ): number => {
-  if (!zone || !isKnownTimeZone(zone)) {
-    return new Date(year, month - 1, day, hour, minute).getTime();
+  const name = known(zone);
+  if (!name) {
+    const date = new Date(2000, 0, 1);
+    date.setFullYear(year, month - 1, day);
+    return date.setHours(hour, minute);
   }
-  const wall = Date.UTC(year, month - 1, day, hour, minute);
-  const before = zoneOffsetMinutes(wall - DAY, zone);
-  const after = zoneOffsetMinutes(wall + DAY, zone);
-  const fits = [before, after]
-    .map((offset) => wall - offset * MINUTE)
-    .filter((ts) => wall - zoneOffsetMinutes(ts, zone) * MINUTE === ts);
-  if (fits.length > 0) return Math.min(...fits);
-  return wall - before * MINUTE;
+  const wall = wallToMs([year, month, day, hour, minute]);
+  // The clock had one of these offsets then: they differ around a change.
+  const before = zoneOffsetMinutes(wall - DAY, name);
+  const after = zoneOffsetMinutes(wall + DAY, name);
+  const early = wall - minutesToMs(before);
+  const late = wall - minutesToMs(after);
+  const isLate =
+    zoneOffsetMinutes(early, name) !== before && zoneOffsetMinutes(late, name) === after;
+  return isLate ? late : early;
 };
 
-/** The zone's calendar day of a timestamp, as `YYYY-MM-DD`. */
-const dayKey = (ts: number, zone: TimeZone): string => inZone(ts, zone).format('YYYY-MM-DD');
+/** The start of a day in the zone, with months from 1. */
+export const dateFor = (year: number, month: number, day: number, zone: TimeZone): number =>
+  zonedWallTime(zone, year, month, day);
 
-export const today = (ts: number, zone: TimeZone): boolean =>
-  dayKey(ts, zone) === dayKey(Date.now(), zone);
+const startOfDay = (day: Dayjs, zone: TimeZone): number =>
+  dateFor(day.year(), day.month() + 1, day.date(), zone);
+
+/** When today started in the zone. */
+export const getToday = (zone: TimeZone): number => startOfDay(inZone(Date.now(), zone), zone);
+
+/** When yesterday started in the zone. */
+export const getYesterday = (zone: TimeZone): number =>
+  startOfDay(inZone(Date.now(), zone).subtract(1, 'day'), zone);
+
+/** Whether two moments are on one day of the zone's calendar. */
+export const inSameDay = (ts1: number, ts2: number, zone: TimeZone): boolean => {
+  const name = known(zone);
+  if (!name) {
+    // Asked anew each time: the system's zone can change while the app runs.
+    const [a, b] = [new Date(ts1), new Date(ts2)];
+    return (
+      a.getDate() === b.getDate() &&
+      a.getMonth() === b.getMonth() &&
+      a.getFullYear() === b.getFullYear()
+    );
+  }
+  const [a, b] = [ts1, ts2].map((ts) =>
+    Math.floor((ts + minutesToMs(zoneOffsetMinutes(ts, name))) / DAY)
+  );
+  return a === b;
+};
+
+export const today = (ts: number, zone: TimeZone): boolean => inSameDay(ts, Date.now(), zone);
 
 export const yesterday = (ts: number, zone: TimeZone): boolean =>
-  dayKey(ts, zone) === inZone(Date.now(), zone).subtract(1, 'day').format('YYYY-MM-DD');
+  inSameDay(ts, getYesterday(zone), zone);
 
-export const timeHour = (ts: number, hour24Clock: boolean, zone: TimeZone): string =>
-  inZone(ts, zone).format(hour24Clock ? 'HH' : 'hh');
-export const timeMinute = (ts: number, zone: TimeZone): string => inZone(ts, zone).format('mm');
-export const timeAmPm = (ts: number, zone: TimeZone): string => inZone(ts, zone).format('A');
-export const timeDay = (ts: number, zone: TimeZone): string => inZone(ts, zone).format('D');
-export const timeMon = (ts: number, zone: TimeZone): string => inZone(ts, zone).format('MMM');
-export const timeMonth = (ts: number, zone: TimeZone): string => inZone(ts, zone).format('MMMM');
-export const timeYear = (ts: number, zone: TimeZone): string => inZone(ts, zone).format('YYYY');
+/** The minutes between two moments, whichever is first. */
+export const minuteDifference = (ts1: number, ts2: number): number =>
+  Math.round(Math.abs(ts1 - ts2) / MINUTE);
 
+/** The days of a month, counted from 1. */
+export const daysInMonth = (month: number, year: number): number =>
+  new Date(wallToMs([year, month + 1, 0, 0, 0])).getUTCDate();
+
+/** "15:04", or "03:04 PM". */
 export const timeHourMinute = (ts: number, hour24Clock: boolean, zone: TimeZone): string =>
   inZone(ts, zone).format(hour24Clock ? 'HH:mm' : 'hh:mm A');
 
+/** The date in the format chosen in the settings. */
 export const timeDayMonYear = (ts: number, dateFormatString: string, zone: TimeZone): string =>
   inZone(ts, zone).format(dateFormatString);
 
-/** A date and its time, in the formats chosen in Settings > General. */
 export const timeDateAndTime = (
   ts: number,
   dateFormatString: string,
@@ -160,135 +201,58 @@ export const timeDateAndTime = (
 ): string =>
   `${timeDayMonYear(ts, dateFormatString, zone)} ${timeHourMinute(ts, hour24Clock, zone)}`;
 
-/** A short date, "Mar 8", in the zone. */
+/** "Mar 8", in the browser's language. */
 export const timeShortDate = (ts: number, zone: TimeZone): string =>
   new Date(ts).toLocaleDateString(undefined, {
     month: 'short',
     day: 'numeric',
-    ...(zone && isKnownTimeZone(zone) ? { timeZone: zone } : {}),
+    timeZone: known(zone),
   });
 
-/**
- * A time of day in the locale's own form ("3:04:05 PM", "15:04:05"), in the
- * zone: for the times a retry is due.
- */
+/** A time with its seconds, in the browser's language. */
 export const timeLocaleClock = (ts: number, zone: TimeZone): string =>
-  new Date(ts).toLocaleTimeString([], {
-    hour: 'numeric',
-    minute: '2-digit',
-    second: '2-digit',
-    ...(zone && isKnownTimeZone(zone) ? { timeZone: zone } : {}),
-  });
+  new Date(ts).toLocaleTimeString(undefined, { timeZone: known(zone) });
 
-export const daysInMonth = (month: number, year: number): number =>
-  dayjs(`${year}-${month}-1`).daysInMonth();
-
-/** The start of a calendar day in the zone. */
-export const dateFor = (year: number, month: number, day: number, zone: TimeZone): number =>
-  zonedWallTime(zone, year, month, day);
-
-/**
- * The day keys of timestamps already asked about, by zone and timestamp: a
- * timeline's rows compare the day of every message with the one before each
- * time they are built. The device's own zone is keyed by its offset at the
- * timestamp, so that a change of the system's zone asks again.
- */
-const knownDayKeys = new Map<string, string>();
-const KNOWN_DAY_KEYS_MAX = 20_000;
-
-const knownDayKey = (ts: number, zone: TimeZone): string => {
-  const key = `${zone ?? `local${new Date(ts).getTimezoneOffset()}`} ${ts}`;
-  let day = knownDayKeys.get(key);
-  if (day === undefined) {
-    day = dayKey(ts, zone);
-    if (knownDayKeys.size >= KNOWN_DAY_KEYS_MAX) knownDayKeys.clear();
-    knownDayKeys.set(key, day);
-  }
-  return day;
+/** A duration in its two largest units: "45s", "3m 20s", "4h", "3d 2h". */
+export const formatDurationShort = (ms: number): string => {
+  const units: [string, number][] = [
+    ['d', DAY],
+    ['h', HOUR],
+    ['m', MINUTE],
+    ['s', SECOND],
+  ];
+  const largest = units.findIndex(([, length]) => ms >= length);
+  if (largest === -1) return '0s';
+  const [name, length] = units[largest];
+  const first = `${Math.floor(ms / length)}${name}`;
+  const smaller = units[largest + 1];
+  const rest = smaller ? Math.floor((ms % length) / smaller[1]) : 0;
+  return rest > 0 ? `${first} ${rest}${smaller[0]}` : first;
 };
 
-export const inSameDay = (ts1: number, ts2: number, zone: TimeZone): boolean =>
-  knownDayKey(ts1, zone) === knownDayKey(ts2, zone);
+/** A moment as an `<input type="datetime-local">` writes it. */
+export const formatDateTimeLocal = (timestamp: number | undefined, zone: TimeZone): string =>
+  timestamp === undefined ? '' : inZone(timestamp, zone).format('YYYY-MM-DDTHH:mm');
+
+const DATE_TIME_LOCAL =
+  /^(\d{4})-(\d\d)-(\d\d)(?:T([01]\d|2[0-3]):([0-5]\d)(?::([0-5]\d)(?:\.\d+)?)?)?$/;
 
 /**
- * A timestamp as a `datetime-local` input shows it (`YYYY-MM-DDTHH:mm`), the
- * wall clock of the zone.
- */
-export const formatDateTimeLocal = (timestamp: number | undefined, zone: TimeZone): string => {
-  if (typeof timestamp !== 'number') return '';
-  return inZone(timestamp, zone).format('YYYY-MM-DDTHH:mm');
-};
-
-const DATE_TIME_LOCAL = /^(\d{4,})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?)?$/;
-
-/**
- * What a date and time a person entered (`YYYY-MM-DDTHH:mm`, as a
- * `datetime-local` input gives it) means as a moment: the wall clock of the
- * zone. Nothing for anything else.
+ * The moment a date and time mean on the zone's clock, midnight where the
+ * time is missing. Undefined for any other text, and for a day the calendar
+ * does not have.
  */
 export const parseDateTimeLocal = (value: string, zone: TimeZone): number | undefined => {
   const match = DATE_TIME_LOCAL.exec(value.trim());
   if (!match) return undefined;
-  const [, y, mo, d, h, mi, s] = match;
-  const ts =
-    zonedWallTime(zone, Number(y), Number(mo), Number(d), Number(h ?? 0), Number(mi ?? 0)) +
-    Number(s ?? 0) * 1000;
-  return Number.isNaN(ts) ? undefined : ts;
+  const [year, month, day, hour, minute, second] = match
+    .slice(1)
+    .map((digits: string | undefined) => Number(digits ?? 0));
+  if (month < 1 || month > 12 || day < 1 || day > daysInMonth(month, year)) return undefined;
+  return zonedWallTime(zone, year, month, day, hour, minute) + second * SECOND;
 };
 
-export const minuteDifference = (ts1: number, ts2: number): number => {
-  const dt1 = new Date(ts1);
-  const dt2 = new Date(ts2);
+/** The hour of a 12-hour clock: midnight and noon are 12. */
+export const hour24to12 = (hour24: number): number => hour24 % 12 || 12;
 
-  let diff = (dt2.getTime() - dt1.getTime()) / 1000;
-  diff /= 60;
-  return Math.abs(Math.round(diff));
-};
-
-export const hour24to12 = (hour24: number): number => {
-  const h = hour24 % 12;
-
-  if (h === 0) return 12;
-  return h;
-};
-
-export const hour12to24 = (hour: number, pm: boolean): number => {
-  if (hour === 12) {
-    return pm ? 12 : 0;
-  }
-  return pm ? hour + 12 : hour;
-};
-
-export const secondsToMs = (seconds: number) => seconds * 1000;
-
-export const minutesToMs = (minutes: number) => minutes * secondsToMs(60);
-
-export const hoursToMs = (hour: number) => hour * minutesToMs(60);
-
-export const daysToMs = (days: number) => days * hoursToMs(24);
-
-/** The start of today in the zone. */
-export const getToday = (zone: TimeZone) => {
-  const date = inZone(Date.now(), zone);
-  return dateFor(date.year(), date.month() + 1, date.date(), zone);
-};
-
-/** The start of yesterday in the zone. */
-export const getYesterday = (zone: TimeZone) => {
-  const date = inZone(Date.now(), zone).subtract(1, 'day');
-  return dateFor(date.year(), date.month() + 1, date.date(), zone);
-};
-
-// Compact, coarse duration used by the mentions scanner depth readout, e.g.
-// "4h 15m", "3d 2h", "45s". Shows at most the two largest non-zero units.
-export const formatDurationShort = (ms: number): string => {
-  const total = Math.max(0, Math.floor(ms / 1000));
-  const sec = total % 60;
-  const min = Math.floor(total / 60) % 60;
-  const hr = Math.floor(total / 3600) % 24;
-  const day = Math.floor(total / 86400);
-  if (day > 0) return hr ? `${day}d ${hr}h` : `${day}d`;
-  if (hr > 0) return min ? `${hr}h ${min}m` : `${hr}h`;
-  if (min > 0) return sec ? `${min}m ${sec}s` : `${min}m`;
-  return `${sec}s`;
-};
+export const hour12to24 = (hour: number, pm: boolean): number => (hour % 12) + (pm ? 12 : 0);
