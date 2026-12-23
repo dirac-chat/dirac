@@ -31,9 +31,9 @@ export declare const Chip: import("@vanilla-extract/recipes").RuntimeFn<{
         };
     };
     fill: {
-        Soft: {
+        Soft: (string | {
             backgroundColor: `var(--${string})`;
-        };
+        })[];
         None: {
             backgroundColor: "transparent";
         };

@@ -5,7 +5,7 @@ import { color } from "../../theme/color.css";
 import { config } from "../../theme/config.css";
 import { toRem } from "../../theme/util";
 import { DefaultReset } from "../reset.css";
-import { Disabled, FocusOutline } from "../selectorPreset.css";
+import { ContrastEdge, Disabled, FocusOutline } from "../selectorPreset.css";
 import { ContainerColor } from "../types";
 import { RadiiVariant } from "../variant.css";
 import { softColor } from "../softColor";
@@ -91,9 +91,7 @@ export const IconButton = recipe({
       Critical: getVariant("Critical"),
     },
     fill: {
-      Soft: {
-        backgroundColor: Container,
-      },
+      Soft: [ContrastEdge, { backgroundColor: Container }],
       None: {
         backgroundColor: "transparent",
       },

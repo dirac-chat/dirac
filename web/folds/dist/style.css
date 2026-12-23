@@ -285,9 +285,18 @@
   outline: var(--dw378b1);
   outline-offset: 0;
 }
-._1bugis91[disabled], ._1bugis91[aria-disabled=true] {
+._1bugis92[disabled], ._1bugis92[aria-disabled=true] {
   opacity: var(--_164xfge33) !important;
   cursor: not-allowed;
+}
+@media (forced-colors: active) {
+  ._1bugis90:focus-visible {
+    outline: 3px solid Highlight;
+  }
+  ._1bugis91 {
+    outline: 1px solid ButtonText;
+    outline-offset: -1px;
+  }
 }.cpipac0 {
   border-radius: inherit;
 }

@@ -120,6 +120,32 @@ mainViewSuite((check) => {
   });
 
   check(
+    'a contrast theme gives buttons an edge, and another one with the focus',
+    { ...contrast, at: '/home/search/?term=the' },
+    async (view) => {
+      if (!(await hasContrast(view))) return;
+      const { page } = view;
+      const last = view.button('Filters');
+      // A chip, and a button.
+      for (const name of ['Clear', 'Filters']) {
+        const button = view.button(name);
+        await button.waitFor();
+        await page.evaluate(() => document.activeElement?.blur());
+        const plain = await outlineOf(button);
+        assert.match(plain, /^solid .* 1px$/, name);
+        await page.keyboard.press('Shift');
+        await button.focus();
+        const focused = await outlineOf(button);
+        assert.match(focused, /^solid .* 3px$/, `${name} with the focus`);
+      }
+      // Only there: nothing is drawn around them in the app's own themes.
+      await last.blur();
+      await page.emulateMedia({ forcedColors: 'none' });
+      assert.equal(await outlineOf(last), 'none');
+    }
+  );
+
+  check(
     'with large letters nothing of Notifications is squeezed or cut off',
     { ...LARGE, at: '/home/notifications/' },
     async (view) => {
