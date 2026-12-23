@@ -6,10 +6,13 @@
 //   node tests/harness-suites.mjs [suite...]
 //
 // HARNESS_BROWSER is the browser channel for every suite (default `msedge`;
-// `chrome`, or `chromium` for Playwright's own build). HARNESS_PORT is the dev
+// `chrome`, or `chromium`, `firefox` and `webkit` for Playwright's own builds;
+// in the last two the few steps that need Chromium's protocol are left out,
+// each with a SKIP line). HARNESS_PORT is the dev
 // server's port (default 8099). HARNESS_CONCURRENCY sets how many suites run
 // concurrently (default min(4, CPUs)). HARNESS_SUITE_SECONDS is how long one
-// suite may run before it is stopped and failed (default 300). Exits non-zero
+// suite may run before it is stopped and failed (default 300, in Firefox and
+// WebKit 900). Exits non-zero
 // when a suite fails.
 
 import { spawn } from 'node:child_process';
@@ -163,7 +166,9 @@ const concurrency = Math.max(
   Number(process.env.HARNESS_CONCURRENCY ?? Math.min(4, os.availableParallelism()))
 );
 /** How long one suite may run before it is stopped and counted as failed. */
-const deadline = Number(process.env.HARNESS_SUITE_SECONDS ?? 300) * 1000;
+const deadline =
+  Number(process.env.HARNESS_SUITE_SECONDS ?? (/^(firefox|webkit)$/.test(browser) ? 900 : 300)) *
+  1000;
 const asked = process.argv.slice(2);
 const unknown = asked.filter((name) => !Object.hasOwn(SUITES, name));
 if (unknown.length > 0) {
