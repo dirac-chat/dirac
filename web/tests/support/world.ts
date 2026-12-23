@@ -1315,6 +1315,19 @@ export class World {
       if (event) return this.raw(decodeURIComponent(event[1]), decodeURIComponent(event[2]));
       const space = /^\/_matrix\/client\/v1\/rooms\/([^/]+)\/hierarchy$/.exec(path);
       if (space) return this.hierarchy(decodeURIComponent(space[1]));
+      const given = /\/rooms\/([^/]+)\/relations\/([^/]+)\/m\.annotation\/m\.reaction$/.exec(path);
+      if (given) {
+        const { reactions } = this.find(decodeURIComponent(given[1]), decodeURIComponent(given[2]));
+        const chunk = reactions.flatMap(({ key, senders }) =>
+          senders.map(({ userId, ts }) => ({
+            type: 'm.reaction',
+            sender: userId,
+            origin_server_ts: ts,
+            content: { 'm.relates_to': { rel_type: 'm.annotation', key } },
+          }))
+        );
+        return { chunk };
+      }
       // No emoji packs and no earlier versions kept on the homeserver.
       if (/\/(account_data|state|relations|room_summary)\//.test(path)) {
         throw backendError('matrix', 'Not found', { errcode: 'M_NOT_FOUND', status: 404 });

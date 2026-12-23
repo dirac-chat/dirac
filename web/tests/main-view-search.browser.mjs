@@ -615,6 +615,70 @@ await mainViewSuite((check) => {
     await eventually(async () => (await askedServer(view)).at(-1).order_by, 'rank');
   });
 
+  check('all filters: a kind, a site, a reaction and dates', { at }, async (view) => {
+    const { page, over } = view;
+    const image = {
+      t: 'message',
+      eventType: 'm.room.message',
+      content: { msgtype: 'm.image', body: 'Trail note 75.png', url: 'mxc://example.org/75' },
+    };
+    const liked = [{ key: '👍', senders: [{ userId: ADA, ts: 0, pending: false }] }];
+    await view.world('patch', TRAIL, '$note-75', { body: image });
+    await view.world('patch', TRAIL, '$note-76', { reactions: liked });
+    await view.world('patch', TRAIL, '$note-77', {
+      body: words('Trail note 77: https://charts.example.org/tides'),
+    });
+    await search(view, 'note 7');
+    await count(view, '11 results');
+    await column(view)
+      .getByRole('button', { name: /^Filters/ })
+      .click();
+    const filters = over.getByTestId('side-search-filters');
+    const box = over.getByTestId('search-pick');
+    const open = (name) => filters.getByRole('button', { name, exact: true }).click();
+    const holds = (ids) => eventually(() => shown(view), ids);
+    /** Takes a filter off again: all are there as before. */
+    const off = async (name) => {
+      await filters.getByRole('button', { name }).click();
+      await holds([...notes(79, 70), 'note-7']);
+    };
+
+    await open('Has a picture, file, link…');
+    await box.getByRole('checkbox', { name: 'Picture' }).click();
+    await page.keyboard.press('Escape');
+    await holds(['note-75']);
+    await off(/^Remove .*Picture/i);
+
+    await open('Links to a site');
+    await box.getByRole('textbox').fill('charts.example.org');
+    await box.getByRole('checkbox', { name: /charts\.example\.org/ }).click();
+    await page.keyboard.press('Escape');
+    await holds(['note-77']);
+    await off(/charts\.example\.org/);
+
+    await open('Reactions');
+    await box.getByRole('textbox', { name: 'Emoji' }).fill('thumbsup');
+    await box.getByRole('checkbox').first().click();
+    await box.getByRole('button', { name: 'Add' }).click();
+    await holds(['note-76']);
+    // Read out with its emoji, which else is only seen.
+    await off(/^Remove :\S+: by anyone$/);
+
+    // Both moments count: from the one to the other.
+    const events = await view.world('eventsOf', TRAIL);
+    const moment = (id) =>
+      new Date(events.find((event) => event.eventId === id).ts).toISOString().slice(0, 16);
+    const date = async (name, id) => {
+      await open(name);
+      await box.getByLabel(name).fill(moment(id));
+      await box.getByRole('button', { name: 'Save' }).click();
+    };
+    await date('After a date', '$note-73');
+    await holds(notes(79, 73));
+    await date('Before a date', '$note-76');
+    await holds(notes(76, 73));
+  });
+
   check('a click in the field shows its menu again after Escape', { at }, async (view) => {
     const menu = view.over.getByText('Search in', { exact: true });
     await field(view).click();

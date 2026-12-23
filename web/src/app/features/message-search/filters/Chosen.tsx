@@ -7,11 +7,14 @@ export function Chosen({
   children,
   picture,
   title,
+  name,
   onOff,
 }: {
   children: string;
   picture?: ReactNode;
   title?: string;
+  /** Read out in place of the words, where the picture says a part of it. */
+  name?: string;
   onOff: () => void;
 }) {
   return (
@@ -20,7 +23,7 @@ export function Chosen({
       className={css.Chosen}
       data-plain={!picture}
       title={title}
-      aria-label={`Remove ${children}`}
+      aria-label={`Remove ${name ?? children}`}
       onClick={onOff}
     >
       {picture}

@@ -193,12 +193,13 @@ export function ColumnFilters({
             const by = predicate.sender ? personOf(predicate.sender) : undefined;
             const emoji = predicate.reactions ?? [];
             const rest = reactions.filter((one) => reactionFilterKey(one) !== key);
+            const says = `by ${by ? by.name : 'anyone'}`;
+            const signs = emoji.map((one) => `:${one.shortcode ?? ''}:`);
             return (
               <Chosen
                 key={key}
-                title={[...emoji.map((one) => `:${one.shortcode ?? ''}:`), by?.userId]
-                  .filter(Boolean)
-                  .join(' ')}
+                title={[...signs, by?.userId].filter(Boolean).join(' ')}
+                name={emoji.length > 0 ? `${signs.join(' ')} ${says}` : undefined}
                 picture={
                   emoji.length > 0
                     ? emoji
@@ -208,7 +209,7 @@ export function ColumnFilters({
                 }
                 onOff={() => set('reactions', stringifyReactionSearchParam({ predicates: rest }))}
               >
-                {`${emoji.length > 0 ? '' : 'Any emoji '}by ${by ? by.name : 'anyone'}`}
+                {emoji.length > 0 ? says : `Any emoji ${says}`}
               </Chosen>
             );
           })}
