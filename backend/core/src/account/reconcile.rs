@@ -984,8 +984,9 @@ fn counted_here(active: &Active) -> usize {
 /// left unsettled (`Pass::deferred`), and an urgent pass that could not
 /// compare (`Pass::held_back`) or was ended by the homeserver, are compared
 /// again `DEFERRED` later, urgently, or once the homeserver's limit is over
-/// (`limited_for`). Otherwise the next pass is the ordinary one, `INTERVAL`
-/// on, or later if the homeserver asked for longer.
+/// (`limited_for`), and later each time they stay so ([`Unsettled`]).
+/// Otherwise the next pass is the ordinary one, `INTERVAL` on, or later if
+/// the homeserver asked for longer.
 fn after_pass(pass: &Result<Pass>, was_urgent: bool, limited_for: Duration) -> (Duration, bool) {
     let soon = DEFERRED.max(limited_for);
     match pass {
@@ -1004,6 +1005,41 @@ fn after_pass(pass: &Result<Pass>, was_urgent: bool, limited_for: Duration) -> (
                 (INTERVAL.max(asked), false)
             }
         }
+    }
+}
+
+/// How many passes in a row asked the homeserver and left something
+/// unsettled. Each has the next one wait twice as long, up to `INTERVAL`: a
+/// homeserver that never answers a question about a room, or gives no list of
+/// rooms, is not asked every few seconds for as long as the app runs.
+#[derive(Default)]
+struct Unsettled(u32);
+
+impl Unsettled {
+    /// [`after_pass`], by how the passes before it went.
+    fn after(
+        &mut self,
+        pass: &Result<Pass>,
+        was_urgent: bool,
+        limited_for: Duration,
+    ) -> (Duration, bool) {
+        let (wait, again) = after_pass(pass, was_urgent, limited_for);
+        if !again {
+            self.0 = 0;
+            return (wait, again);
+        }
+        // Nothing was asked: the next pass is as soon as it can be.
+        if pass.as_ref().is_ok_and(|pass| pass.held_back) {
+            return (wait, again);
+        }
+        let longer = DEFERRED.saturating_mul(1 << self.0.min(16));
+        self.0 += 1;
+        (wait.max(longer.min(INTERVAL)), again)
+    }
+
+    /// Something changed: what was left unsettled may have an answer now.
+    fn look_anew(&mut self) {
+        self.0 = 0;
     }
 }
 
@@ -1045,6 +1081,7 @@ pub(super) async fn reconcile_task(active: Arc<Active>) {
     active.witness_now().await;
     let mut urgent = rooms_missing(&active, count, None);
     let mut next = Instant::now() + if urgent { NUDGE } else { SETTLE };
+    let mut unsettled = Unsettled::default();
     loop {
         let wait = next.saturating_duration_since(Instant::now());
         tokio::select! {
@@ -1065,7 +1102,7 @@ pub(super) async fn reconcile_task(active: Arc<Active>) {
                     }
                 }
                 let limited_for = active.checks().limited_for();
-                let (wait, again) = after_pass(&pass, was_urgent, limited_for);
+                let (wait, again) = unsettled.after(&pass, was_urgent, limited_for);
                 urgent = again;
                 next = Instant::now() + wait;
             }
@@ -1080,6 +1117,7 @@ pub(super) async fn reconcile_task(active: Arc<Active>) {
                 if rooms_missing(&active, count, before) {
                     tracing::debug!(?before, ?count, "the room list's count says that rooms are missing");
                     urgent = true;
+                    unsettled.look_anew();
                     // A homeserver that limited the last pass asked to be
                     // left alone until then: the pass waits that long.
                     let limited_for = active.checks().limited_for();
@@ -1095,6 +1133,7 @@ pub(super) async fn reconcile_task(active: Arc<Active>) {
                     return;
                 };
                 if back_online(&mut offline, &state) {
+                    unsettled.look_anew();
                     let limited_for = active.checks().limited_for();
                     next = next.min(Instant::now() + SETTLE.max(limited_for));
                 }
@@ -1104,6 +1143,7 @@ pub(super) async fn reconcile_task(active: Arc<Active>) {
                     return;
                 };
                 if answered_again(&mut unanswered, reach) {
+                    unsettled.look_anew();
                     let limited_for = active.checks().limited_for();
                     next = next.min(Instant::now() + SETTLE.max(limited_for));
                 }
@@ -2088,6 +2128,43 @@ mod tests {
                 "{pass:?} {urgent}"
             );
         }
+    }
+
+    /// A homeserver that serves a room and says neither that the account is in
+    /// it nor that it is not: the room stays as it is, and the homeserver is
+    /// asked again, but not every two seconds from then on.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_room_that_is_never_settled_is_asked_about_less_and_less() {
+        let unclear = |_: &str| {
+            answer(json!({ "join": { HALL: { "state": { "events": [{
+                "type": "m.room.name", "state_key": "", "sender": "@boss:example.org",
+                "event_id": "$name", "origin_server_ts": 5, "content": { "name": "Hall" },
+            }] } } } }))
+        };
+        let f = account_in(&[HALL], unclear, |_| listing(&[])).await;
+        let mut unsettled = Unsettled::default();
+        let hour = Duration::from_secs(60 * 60);
+        let (mut passed, mut passes, mut urgent) = (Duration::ZERO, 0, true);
+        while passed < hour {
+            let pass = f.active.compare_joined_rooms(urgent).await;
+            assert_eq!(pass.as_ref().unwrap(), &deferred(1));
+            let (wait, again) = unsettled.after(&pass, urgent, Duration::ZERO);
+            assert!(again && wait <= INTERVAL, "{wait:?}");
+            if passes == 0 {
+                assert_eq!(wait, DEFERRED);
+            }
+            (passed, passes, urgent) = (passed + wait, passes + 1, again);
+            assert!(passes < 20, "{passes} passes in {passed:?}");
+        }
+        assert_eq!(f.room(HALL).state(), RoomState::Joined);
+        // Once something changed, the next is as soon as the first.
+        unsettled.look_anew();
+        let pass = f.active.compare_joined_rooms(true).await;
+        assert_eq!(
+            unsettled.after(&pass, true, Duration::ZERO),
+            (DEFERRED, true)
+        );
+        f.end().await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
