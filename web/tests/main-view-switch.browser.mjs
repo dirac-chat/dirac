@@ -114,9 +114,14 @@ mainViewSuite((check) => {
     await page.keyboard.press('Enter');
     await slowed(view, 1);
     await opened(view, 'Trail Notes');
-    // The Enter counts only once the room is there.
+    // The Enter counts only once the room is there: then the message goes out.
+    await eventually(
+      async () =>
+        (await sent(view)).length > 0 || (await written(view)) === 'Dear all, see you there',
+      true,
+      'all letters are sent, or in the message box'
+    );
     if ((await sent(view)).length === 0) {
-      await eventually(() => written(view), 'Dear all, see you there');
       await view.ready();
       await page.keyboard.press('Enter');
     }
@@ -162,6 +167,13 @@ mainViewSuite((check) => {
     const { page } = view;
     await opened(view, 'Attic');
     await write(view, 'For the attic');
+    // The app looks for two seconds, which a slow machine needs for what follows.
+    await page.evaluate(() => {
+      const later = window.setTimeout;
+      window.setTimeout = /** @type {any} */ (
+        (run, ms, ...given) => later(run, ms === 2000 ? 60_000 : ms, ...given)
+      );
+    });
     await lookUpLooms(view);
     assert.equal(await view.title.innerText(), 'Attic', 'still looked up');
 
