@@ -61,6 +61,9 @@ const inView = (view) =>
     return seen;
   });
 
+/** The words of what has the focus. */
+const focused = (page) => page.evaluate(() => document.activeElement.innerText.trim());
+
 /** Scrolls the whole list down, and says what was seen in it on the way. */
 const readThrough = async (view) => {
   const { x, y, width } = await listOf(view).boundingBox();
@@ -100,6 +103,26 @@ await mainViewSuite((check) => {
         'MUTED',
         ...MUTES,
       ]);
+    }
+  );
+
+  check(
+    'a menu and the focus stay with their room while others come and go',
+    { at: inSpace(GUILD), world: fullSpace.slice(0, 2) },
+    async (view) => {
+      const { page, over } = view;
+      const leave = over.getByRole('button', { name: 'Leave Room' });
+      await view.row('Quay 05').click({ button: 'right' });
+      await leave.waitFor();
+      await view.world('forget', idOf('Quay 00'));
+      await view.row('Quay 00').waitFor({ state: 'detached' });
+      await view.choose('Copy Link');
+      await view.copies(`https://matrix.to/#/${idOf('Quay 05')}?via=example.org`);
+
+      await view.row('Quay 07').focus();
+      await view.world('forget', idOf('Quay 01'));
+      await view.row('Quay 01').waitFor({ state: 'detached' });
+      await eventually(() => focused(page), 'Quay 07');
     }
   );
 });

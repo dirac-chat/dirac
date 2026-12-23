@@ -475,6 +475,12 @@ export function Space() {
     estimateSize: () => 38,
     overscan: 10,
     scrollMargin: roomsOrigin,
+    // By room and section, a room being in several: a row that moves keeps
+    // its focus and its menu, and none gets those of another.
+    getItemKey: (index) => {
+      const { parentId, roomId } = visibleUnpinnedHierarchy[index];
+      return `${parentId ?? ''}|${roomId}`;
+    },
   });
   const mutedVirtualizer = useVirtualizer({
     count: visibleMutedRooms.length,
@@ -482,6 +488,7 @@ export function Space() {
     estimateSize: () => 38,
     overscan: 10,
     scrollMargin: mutedOrigin,
+    getItemKey: (index) => visibleMutedRooms[index],
   });
   const tileTop = (start: number, origin: number) => ({ top: start - origin });
 
@@ -576,7 +583,7 @@ export function Space() {
                 return (
                   <VirtualTile
                     virtualItem={vItem}
-                    key={vItem.index}
+                    key={vItem.key}
                     ref={virtualizer.measureElement}
                     style={tileTop(vItem.start, roomsOrigin)}
                   >
@@ -598,7 +605,7 @@ export function Space() {
               return (
                 <VirtualTile
                   virtualItem={vItem}
-                  key={vItem.index}
+                  key={vItem.key}
                   ref={virtualizer.measureElement}
                   style={tileTop(vItem.start, roomsOrigin)}
                 >
@@ -638,7 +645,7 @@ export function Space() {
                   return (
                     <VirtualTile
                       virtualItem={vItem}
-                      key={vItem.index}
+                      key={vItem.key}
                       ref={mutedVirtualizer.measureElement}
                       style={tileTop(vItem.start, mutedOrigin)}
                     >

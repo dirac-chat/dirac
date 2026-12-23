@@ -38,6 +38,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 ### Rooms and spaces
 
 - In a space with many pinned or muted rooms, every room is in the list. Some of them left an empty gap instead, wherever you scrolled.
+- In the list of a space, an open room menu stays with its room when other rooms come, go or change places. It went over to the next room, so that Leave Room or Copy Link meant a room you had not chosen.
 
 ## [v2.0.0-alpha.18] - 2026-12-23
 

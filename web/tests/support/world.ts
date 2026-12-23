@@ -1302,6 +1302,18 @@ export class World {
     this.lists().forEach((fixture) => fixture?.resume());
   }
 
+  /**
+   * Sends every list of rooms, spaces and accounts again as it is, in
+   * another order: they are kept by their IDs, and come in none.
+   */
+  resendLists() {
+    [this.roomList, this.spaces, ...Array.from(this.others.values(), Object.values).flat()].forEach(
+      (list) => list.reset(list.all().reverse())
+    );
+    const accounts = this.backend.fixture('accounts', {}, null);
+    accounts?.reset(accounts.all().reverse());
+  }
+
   private lists() {
     const types = ['in.cinny.spaces', 'chat.dirac.pinned_rooms', 'chat.dirac.pinned_spaces'];
     return [
@@ -1427,6 +1439,7 @@ export type WorldControl = Pick<
   | 'addAccount'
   | 'interruptLists'
   | 'resumeLists'
+  | 'resendLists'
   | 'forget'
   | 'setPresence'
   | 'setAccountData'
@@ -1464,6 +1477,7 @@ export const controlOf = (world: World): WorldControl => ({
   addAccount: world.addAccount.bind(world),
   interruptLists: world.interruptLists.bind(world),
   resumeLists: world.resumeLists.bind(world),
+  resendLists: world.resendLists.bind(world),
   forget: world.forget.bind(world),
   setPresence: world.setPresence.bind(world),
   setAccountData: world.setAccountData.bind(world),
