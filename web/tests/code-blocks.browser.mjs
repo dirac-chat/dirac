@@ -354,6 +354,24 @@ try {
     assert.equal(await page.locator('#m code').textContent(), text);
   }
 
+  // Many blocks in one message take the time of as many paragraphs, not that
+  // of laying the page out once for each.
+  const many = (count) => ({ id: 'm', html: '<pre>x</pre>'.repeat(count) });
+  const timeOf = (count) =>
+    page.evaluate((shown) => window.codeBlocks.show({ messages: [shown] }), many(count));
+  await timeOf(100);
+  const few = await timeOf(500);
+  const eightfold = await timeOf(4000);
+  assert.ok(eightfold < 8 * few + 1500, `500 blocks: ${few} ms, 4000 blocks: ${eightfold} ms`);
+  const widths = await page
+    .locator('#m [data-code-scroll]')
+    .evaluateAll((all) => [
+      ...new Set(all.map((one) => `${one.offsetHeight - one.clientHeight}`)),
+      ...new Set(all.map((one) => one.getAttribute('data-x-scrollbar-width'))),
+    ]);
+  assert.equal(widths.length, 2);
+  assert.equal(widths[0], widths[1], 'every block knows how wide its scroll bar is');
+
   // Each theme has colors of its own.
   const colors = {};
   for (const theme of /** @type {const} */ (['light', 'dark'])) {

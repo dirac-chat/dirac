@@ -2300,6 +2300,20 @@ var Scroll$1 = createRuntimeFn({
 	]
 });
 // src/components/scroll/Scroll.tsx
+var measured = /* @__PURE__ */ new Map();
+var barsOf = ($scroll) => {
+	const known = measured.get($scroll.className);
+	if (known) return known;
+	const bars = {
+		x: $scroll.offsetHeight - $scroll.clientHeight,
+		y: $scroll.offsetWidth - $scroll.clientWidth
+	};
+	if ($scroll.offsetWidth > 0) {
+		if (measured.size === 0) queueMicrotask(() => measured.clear());
+		measured.set($scroll.className, bars);
+	}
+	return bars;
+};
 var Scroll = as(({ as: AsScroll = "div", className, variant, visibility, hideTrack, size, direction, ...props }, ref) => {
 	const scrollLocalRef = useRef(null);
 	useLayoutEffect(() => {
@@ -2309,10 +2323,9 @@ var Scroll = as(({ as: AsScroll = "div", className, variant, visibility, hideTra
 				$scroll.setAttribute("data-x-scrollbar-width", "0");
 				$scroll.setAttribute("data-y-scrollbar-width", "0");
 			} else {
-				const xScrollbarWidth = $scroll.offsetHeight - $scroll.clientHeight;
-				const yScrollbarWidth = $scroll.offsetWidth - $scroll.clientWidth;
-				$scroll.setAttribute("data-x-scrollbar-width", `${xScrollbarWidth}`);
-				$scroll.setAttribute("data-y-scrollbar-width", `${yScrollbarWidth}`);
+				const bars = barsOf($scroll);
+				$scroll.setAttribute("data-x-scrollbar-width", `${bars.x}`);
+				$scroll.setAttribute("data-y-scrollbar-width", `${bars.y}`);
 			}
 		}
 	}, [size]);
