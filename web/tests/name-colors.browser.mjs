@@ -10,7 +10,7 @@ import assert from 'node:assert/strict';
 import { chromium, firefox, webkit } from 'playwright-core';
 import { device, eventually, goOnUnverified, png } from './support/homeserver.mjs';
 import { openRoomSearchPage } from './support/searchResults.mjs';
-import { openSettings, settingRow } from './support/openSettings.mjs';
+import { closeSettings, openSettings, settingRow } from './support/openSettings.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
@@ -209,12 +209,11 @@ const run = async (page) => {
     await toggle.waitFor(PATIENCE);
     if ((await toggle.getAttribute('aria-checked')) !== String(on)) await toggle.click();
     assert.equal(await toggle.getAttribute('aria-checked'), String(on));
-    await page.keyboard.press('Escape');
-    await toggle.waitFor({ state: 'detached' });
+    await closeSettings(page, PATIENCE);
   };
   await openSettings(page, 'Appearance');
   assert.equal(await toggle.getAttribute('aria-checked'), 'false');
-  await page.keyboard.press('Escape');
+  await closeSettings(page, PATIENCE);
   await setSwitch(true);
 
   // Switch on: each name takes its picture's hue; the one without keeps its color.
