@@ -21,14 +21,7 @@ export const usePowerTags = (roomId: string, powerLevels: IPowerLevels): PowerLe
     ''
   );
   const content = event?.content;
-  return useMemo(
-    () =>
-      makePowerLevelTags(
-        content && typeof content === 'object' ? (content as PowerLevelTags) : undefined,
-        powerLevels
-      ),
-    [content, powerLevels]
-  );
+  return useMemo(() => makePowerLevelTags(content, powerLevels), [content, powerLevels]);
 };
 
 /** Finds the tag of a user in a room: the creators' own, or their level's. */
