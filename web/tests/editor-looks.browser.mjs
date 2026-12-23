@@ -437,8 +437,10 @@ await textEditorSuite((check) => {
         );
         // Few suggestions make a short list, still 8 px over the box.
         await editor.fill([['p', '']]);
-        await editor.type(':hallw');
+        await editor.type(':');
         await editor.offers('Emojis');
+        await editor.type('hallw');
+        await eventually(async () => (await editor.rows()).length, 1, 'one emoji is offered');
         const short = await box(editor.menu.locator('header').locator('xpath=..'));
         assert.equal(short.height, 98);
         assert.equal(frame.top - short.bottom, 8);

@@ -172,10 +172,11 @@ await textEditorSuite((check) => {
     ]);
   });
 
-  // Escape does one thing a press, the innermost first: it closes what lies
-  // over the page, then the suggestions, takes the formats off, takes the
-  // line out of its block, and only then drops the reply or ends the edit.
-  // A press that found nothing of these reads the room.
+  // Escape does one thing a press, the innermost first: it closes the menu of
+  // the headings, then the suggestions. In a new message it then takes the
+  // formats off, takes the line out of its block, and only then drops the
+  // reply; an edit it cancels at once, whatever the text ends in. A press
+  // that found nothing of these reads the room.
   const free = (editor, count, what) =>
     eventually(() => editor.call('freeEscapes'), count, `presses that read the room: ${what}`);
 
@@ -265,46 +266,109 @@ await textEditorSuite((check) => {
   );
 
   check(
-    'Escape leaves a block in the box before it ends an edit there',
+    'one Escape cancels an edit in the room’s box, whatever the text ends in',
     { device: 'phone' },
     async (editor) => {
-      await editor.page.evaluate(() => window.startEdit());
       const cancel = editor.button('Cancel editing');
-      await cancel.waitFor();
-      await editor.has([['ul', 'one', 'two']]);
-      await editor.field.getByText('two').click();
-      await editor.focused();
-      await editor.press('Escape');
+      const edit = async () => {
+        await editor.page.evaluate(() => window.startEdit());
+        await cancel.waitFor();
+        await editor.has([['ul', 'one', 'two']]);
+        await editor.field.getByText('two').click();
+        await editor.focused();
+      };
+      const canceled = async () => {
+        await editor.press('Escape');
+        await cancel.waitFor({ state: 'detached' });
+      };
+      await edit();
+      await canceled();
+      await edit();
+      await editor.fill([['quote', 'one']]);
+      await canceled();
+      await edit();
+      await editor.fill([['p', 'one ']]);
+      await editor.press('Control+b');
+      await editor.type('two');
+      assert.deepEqual(await editor.call('marks'), ['bold']);
+      await canceled();
+      // Ctrl+E is the way out of the block.
+      await edit();
+      await editor.fill([['ul', 'one', 'two']]);
+      await editor.press('Control+e');
       await editor.has([
         ['ul', 'one'],
         ['p', 'two'],
       ]);
-      assert.equal(await cancel.count(), 1);
+      // The suggestions close first.
+      await editor.type(' @bra');
+      await editor.offers('Mentions');
       await editor.press('Escape');
-      await cancel.waitFor({ state: 'detached' });
+      await editor.offersNothing();
+      assert.equal(await cancel.count(), 1);
+      await canceled();
       await free(editor, 0, 'none');
     }
   );
 
-  check('Escape in the edit box: suggestions, block, edit', { view: 'edit' }, async (editor) => {
-    const items = editor.field.locator('li');
-    const ended = editor.page.getByText('No edit is open');
-    await editor.focused();
-    await eventually(() => items.count(), 2, 'the list of the message');
-    await editor.type(' @bra');
-    await editor.offers('Mentions');
-    await editor.press('Escape');
-    await editor.offersNothing();
-    await editor.focused();
-    assert.equal(await items.count(), 2);
-    await editor.press('Escape');
-    await eventually(() => items.count(), 1, 'the line left the list');
-    assert.match(await editor.field.innerText(), /^one\s+two @bra$/);
-    assert.equal(await ended.count(), 0);
-    await editor.press('Escape');
-    await ended.waitFor();
-    await free(editor, 0, 'none');
-  });
+  check(
+    'one Escape cancels an edit in the edit box, after the suggestions',
+    { view: 'edit' },
+    async (editor) => {
+      const items = editor.field.locator('li');
+      const ended = editor.page.getByText('No edit is open');
+      /** Opens the message anew, with the caret at the end of its list. */
+      const edit = async () => {
+        await editor.page.reload();
+        await editor.focused();
+        await eventually(() => items.count(), 2, 'the list of the message');
+      };
+      const canceled = async () => {
+        await editor.press('Escape');
+        await ended.waitFor();
+        await free(editor, 0, 'none');
+      };
+      await edit();
+      await canceled();
+      await edit();
+      await editor.press("Control+'");
+      await editor.field.locator('blockquote').waitFor();
+      await canceled();
+      await edit();
+      await editor.press('Control+b');
+      await editor.type(' three');
+      await editor.field.locator('strong', { hasText: 'three' }).waitFor();
+      await canceled();
+      await edit();
+      await editor.type(' @bra');
+      await editor.offers('Mentions');
+      await editor.press('Escape');
+      await editor.offersNothing();
+      await editor.focused();
+      assert.equal(await items.count(), 2);
+      await editor.type(' ');
+      await editor.press('Control+e');
+      await eventually(() => items.count(), 1, 'Ctrl+E leaves the list');
+      assert.equal(await ended.count(), 0);
+      await canceled();
+    }
+  );
+
+  check(
+    'Escape closes the menu of the headings before it cancels an edit',
+    { view: 'edit', settings: { editorToolbar: true } },
+    async (editor) => {
+      const choice = editor.over.getByRole('button', { name: 'Heading 2' });
+      await editor.focused();
+      await editor.button('Heading').click();
+      await choice.waitFor();
+      await editor.press('Escape');
+      await choice.waitFor({ state: 'detached' });
+      assert.equal(await editor.field.locator('li').count(), 2);
+      await editor.press('Escape');
+      await editor.page.getByText('No edit is open').waitFor();
+    }
+  );
 
   check('Backspace at the start of a block leaves it', {}, async (editor) => {
     for (const kind of ['ol', 'ul', 'quote', 'code']) {
