@@ -42,6 +42,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Many more kinds of text files open in Dirac, among them `.toml`, `.yml`, `.patch`, `.ps1`, `.vue` and files without an ending such as `Dockerfile`, each with the colors of its language.
 - Code sent without a language has colors when it is plainly JSON, a diff, a web page or a script that starts with `#!`.
 - A code block names its language in full (`TypeScript` for `ts`), and a folded one says how many lines it has. Screen readers are told whether it is folded.
+- Tabs in code blocks are four characters wide instead of eight, so that more of the code fits on a phone.
 - Opened text files have line numbers, which are not copied with the text, and the Copy All button says when it has copied.
 - Long messages with your name or one of your keywords in them show faster.
 
