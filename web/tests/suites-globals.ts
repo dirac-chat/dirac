@@ -70,7 +70,33 @@ declare global {
     click(): void;
   }
 
+  /** How WebKit makes touches: not by their constructor. */
+  interface Document {
+    createTouch(
+      view: Window,
+      target: EventTarget,
+      identifier: number,
+      pageX: number,
+      pageY: number,
+      screenX: number,
+      screenY: number
+    ): Touch;
+    createTouchList(...touches: Touch[]): Touch[];
+  }
+
   interface Window {
+    /** `support/touch.mjs`: the fingers on the page, and what makes their touches. */
+    testFingers?: { target: Element; x: number; y: number }[];
+    moveFingers: (move: { type: string; names: string[]; points: number[][] }) => void;
+    makeTouch: (
+      finger: { target: EventTarget; x: number; y: number; id?: number },
+      index?: number
+    ) => Touch;
+    touchList: (touches: Touch[]) => Touch[];
+    /** The emoji board suite's: what the line at the bottom of the board shows. */
+    shownLine: () => string | undefined;
+    /** And after how many ms a button at its side said its name. */
+    tipAfter: Promise<number>;
     /**
      * The switch action of a development build (`useSwitchAccount`), for
      * the account-switch suite.
@@ -97,11 +123,16 @@ declare global {
      */
     calledFrames: boolean[];
     contextHits: (string | null)[];
+    /** What `support/controls.mjs` puts in the pages it looks at. */
+    controlsOf: any;
+    tabWalk: any;
+    said: { text: string; live: string }[];
     clipboardAsked: string[];
     copies: any;
     copied: any;
     composerCopy: any;
     deletionWaits: any;
+    deleteMention: any;
     done: any;
     /**
      * When the open room's first rows showed and when it was placed, for
@@ -111,8 +142,13 @@ declare global {
     /** What the first-paint suite saw on each frame. */
     firstPaintFrames: { time: number; corner: string; center: string }[];
     editorTests: any;
+    /** The fewest rows of a list beside a room, frame by frame (`BesideList.watch`). */
+    fewestSaid: number;
+    fewestShown: number;
     fingers: any;
     firstNameColors: any;
+    /** What had the focus as a list beside a room came and went (main-view-pins). */
+    focusSeen: string[];
     freeValues: any;
     heard: any;
     heldDatabase: any;
@@ -173,5 +209,6 @@ declare global {
     timelineTests: any;
     tokenTapFocuses: any;
     unloadReplyOf: any;
+    watching: number;
   }
 }

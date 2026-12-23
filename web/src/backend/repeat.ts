@@ -144,6 +144,7 @@ export const REPEAT: { [M in keyof Commands]: Rule<M> } = {
   'settings.offer': 'repeat',
   'settings.choose': 'repeat',
   'account.setData': 'repeat',
+  'account.arrange': 'repeat',
   'account.listData': 'read',
   // Asked again, it finishes a clear that stopped part way.
   'account.clearCache': 'repeat',

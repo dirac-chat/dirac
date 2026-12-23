@@ -84,9 +84,10 @@ pub(super) fn announces(state: &RoomListState) -> bool {
 }
 
 impl Active {
-    /// Whether what the sync brings now is news (`announces`).
+    /// Whether what the sync brings now is news (`announces`), and for the
+    /// sync to tell: in the background, the pushes tell it.
     pub(super) fn announcing(&self) -> bool {
-        announces(&self.sync.room_list_service().state().get())
+        announces(&self.sync.room_list_service().state().get()) && !*self.background_now.borrow()
     }
 
     /// Waits until the first sync response of this run has been applied,
@@ -104,13 +105,17 @@ impl Active {
         }
     }
 
-    /// Waits until this run's syncs have brought every room.
+    /// Waits until this run's syncs have brought every room, with the app in
+    /// front: what is asked of the homeserver or written to it then is not
+    /// for a sync that runs briefly in the background (`brief`), which ends
+    /// at any moment and shows nobody the user as active.
     pub(super) async fn whole_list(&self) {
         use matrix_sdk_ui::room_list_service::State;
         let service = self.sync.room_list_service();
         // It starts over with its first rooms after an absence, and is whole
         // for a moment then.
         loop {
+            self.until_in_front().await;
             let mut states = service.state();
             while !matches!(states.get(), State::Running) {
                 if states.next().await.is_none() {
@@ -118,7 +123,7 @@ impl Active {
                 }
             }
             service.wait_until_all_rooms_fully_loaded().await;
-            if matches!(service.state().get(), State::Running) {
+            if matches!(service.state().get(), State::Running) && !*self.background_now.borrow() {
                 return;
             }
         }
@@ -213,20 +218,27 @@ impl Active {
     }
 
     /// Whether the syncs are answered ([`Reach::Well`]): as it is now, then at
-    /// each change. Also false through troubles the session does not show.
+    /// each change. Also false through troubles the session does not show,
+    /// and in the background: what waits for it is for the open app.
     pub(super) fn reached(&self) -> crate::util::BoxStream<bool> {
         let sync = self.sync.clone();
         let (ended, reach) = (self.ended.clone(), self.reach.clone());
+        let background = self.background_now.clone();
+        let came_or_went = futures_util::stream::unfold(background.clone(), async |mut away| {
+            away.changed().await.ok().map(|()| ((), away))
+        });
         let changes = select_all([
             boxed(sync.state().map(|_| ())),
             boxed(ended.subscribe().map(|_| ())),
             boxed(reach.subscribe().map(|_| ())),
+            boxed(came_or_went),
         ]);
         boxed(
             futures_util::stream::once(std::future::ready(()))
                 .chain(changes)
                 .map(move |()| {
                     matches!(sync.state().get(), State::Running)
+                        && !*background.borrow()
                         && !ended.get()
                         && reach.get() == Reach::Well
                 }),
@@ -853,7 +865,8 @@ pub(super) async fn summary_task(inner: Arc<Inner>, active: Arc<Active>) {
 
     // While the sync is offline or failing, the homeserver is asked why,
     // as the SDK's client would meet it, at once and then every minute: a
-    // refused certificate is said as such instead of "reconnecting".
+    // refused certificate is said as such instead of "reconnecting". Not
+    // for a sync in the background, whose failure nobody sees.
     #[cfg(not(target_family = "wasm"))]
     let diagnosis = {
         let active = active.clone();
@@ -861,7 +874,10 @@ pub(super) async fn summary_task(inner: Arc<Inner>, active: Arc<Active>) {
             let mut states = active.sync.state();
             loop {
                 let state = states.get();
-                if matches!(state, State::Offline | State::Error(_)) && !active.ended.get() {
+                if matches!(state, State::Offline | State::Error(_))
+                    && !active.ended.get()
+                    && !*active.background_now.borrow()
+                {
                     let base = active.client.homeserver().to_string();
                     let why = crate::transport::why_unreachable(
                         &active.client.http_client().raw(),

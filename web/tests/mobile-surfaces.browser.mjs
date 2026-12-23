@@ -127,6 +127,21 @@ try {
       .waitFor({ state: 'detached' });
   }
 
+  // A slow device takes its time over the step back that the menu leaves with:
+  // what was opened from the menu stays once it has landed.
+  await page.evaluate(() => {
+    window.history.go = (entries) => {
+      delete window.history.go;
+      setTimeout(() => window.history.go(entries), 2000);
+    };
+  });
+  await page.getByRole('button', { name: 'menu', exact: true }).click();
+  await page.getByRole('button', { name: 'View Source', exact: true }).click();
+  await page.waitForTimeout(3000);
+  await fullScreen('Source Code');
+  await page.evaluate(() => history.back());
+  await page.getByText('Source Code', { exact: true }).last().waitFor({ state: 'detached' });
+
   await page.getByRole('button', { name: 'settings', exact: true }).click();
   await page.getByRole('button', { name: 'Open nested confirmation' }).click();
   await page.getByRole('textbox', { name: 'Nested input' }).click();

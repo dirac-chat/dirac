@@ -25,7 +25,6 @@ import {
   useAccount,
   useCommand,
   useStreamItems,
-  useStreamValue,
 } from '../../../../backend/hooks';
 import { accountOpening, loggedInAccounts } from '../../../state/backend';
 import {
@@ -47,12 +46,7 @@ import {
   reportSwitchFailure,
   subscribeSwitchFailure,
 } from '../../../state/accountSwitch';
-import { AccountDataEvent } from '../../../../types/matrix/accountData';
-import {
-  InCinnySpacesContent,
-  sidebarContent,
-  sidebarItemWithout,
-} from '../../../hooks/useSidebarItems';
+import { useSpacesArrangement } from '../../../hooks/useSidebarItems';
 import { useOpenSettings } from '../../../features/preferences/useSettingsPlace';
 import { spaceInviteAtom } from '../../../state/spaceInvite';
 import { InvitePeople } from '../../../features/invite-people';
@@ -63,6 +57,7 @@ import { AccountShieldMark, UnverifiedTab } from './UnverifiedTab';
 import { AccountOverview, accountOverview, keptSpacesOf } from './accountOverview';
 import { RailGroupProvider, RailSlot } from './RailSlot';
 import { useRailPins } from '../../../hooks/useRailPins';
+import { nameWithUnread } from '../../../components/unread-badge';
 import {
   OtherFolder,
   OtherSpaceTile,
@@ -294,13 +289,10 @@ function AccountGroup({
 const useAccountCounts = (account: string) => {
   const rooms = useStreamItems('rooms', {}, account);
   const spaces = useStreamItems('spaces', {}, account);
-  const content = useStreamValue('accountData', { type: AccountDataEvent.CinnySpaces }, account) as
-    | InCinnySpacesContent
-    | null
-    | undefined;
+  const { content, known } = useSpacesArrangement(account);
   return useMemo(
-    () => accountOverview(rooms, spaces, content ?? undefined),
-    [rooms, spaces, content]
+    () => accountOverview(rooms, spaces, content, known),
+    [rooms, spaces, content, known]
   );
 };
 
@@ -400,23 +392,10 @@ function OtherAccountGroup({ onReorderAccounts, withAdd, ...props }: ListedGroup
   const switchTo = useSwitchAccount();
   const rooms = useStreamItems('rooms', {}, account);
   const spaces = useStreamItems('spaces', {}, account);
-  const streamed = useStreamValue(
-    'accountData',
-    { type: AccountDataEvent.CinnySpaces },
-    account
-  ) as InCinnySpacesContent | null | undefined;
-  // The order written here (Unpin), shown at once and built on by the next
-  // change while the account's own copy catches up with every write.
-  const [written, setWritten] = useState<InCinnySpacesContent>();
-  const writes = useRef(0);
-  const writeChain = useRef<Promise<unknown>>(Promise.resolve());
-  useEffect(() => {
-    if (writes.current === 0) setWritten(undefined);
-  }, [streamed]);
-  const content = written ?? streamed ?? undefined;
+  const { content, known } = useSpacesArrangement(account);
   const overview = useMemo(
-    () => accountOverview(rooms, spaces, content ?? undefined),
-    [rooms, spaces, content]
+    () => accountOverview(rooms, spaces, content, known),
+    [rooms, spaces, content, known]
   );
   const byId = useMemo(() => new Map(rooms.map((room) => [room.roomId, room])), [rooms]);
   const { pins, togglePin } = useRailPins(account);
@@ -464,18 +443,8 @@ function OtherAccountGroup({ onReorderAccounts, withAdd, ...props }: ListedGroup
     unpin: overview.isOrphan(spaceId)
       ? undefined
       : () => {
-          const next = sidebarContent(content, sidebarItemWithout(overview.items, spaceId));
-          setWritten(next);
-          writes.current += 1;
-          // One save at a time for this account, in the order of the clicks:
-          // two saves on their way at once can reach the homeserver in the
-          // other order, and the earlier order would bring a space back.
-          writeChain.current = writeChain.current.then(() =>
-            command('account.setData', { type: AccountDataEvent.CinnySpaces, content: next })
-              .catch(() => setWritten(undefined))
-              .finally(() => {
-                writes.current -= 1;
-              })
+          command('account.arrange', { list: 'spaces', item: spaceId, to: { t: 'out' } }).catch(
+            () => undefined
           );
         },
     pinned: pins.has(spaceId),
@@ -509,6 +478,8 @@ function OtherAccountGroup({ onReorderAccounts, withAdd, ...props }: ListedGroup
     );
   };
 
+  const homeUnread = collapsed ? overview.allBut(kept) : overview.home;
+
   return (
     <AccountGroup
       {...props}
@@ -526,7 +497,7 @@ function OtherAccountGroup({ onReorderAccounts, withAdd, ...props }: ListedGroup
             onContextMenu={homeMenu.onContextMenu}
             data-touch-menu
             data-testid="account-home"
-            aria-label={`${name}: Home`}
+            aria-label={nameWithUnread(`${name}: Home`, homeUnread)}
           >
             <SidebarItemTooltip tooltip={name}>
               {(triggerRef) => (
@@ -535,7 +506,7 @@ function OtherAccountGroup({ onReorderAccounts, withAdd, ...props }: ListedGroup
                 </SidebarAvatar>
               )}
             </SidebarItemTooltip>
-            <UnreadMark unread={collapsed ? overview.allBut(kept) : overview.home} />
+            <UnreadMark unread={homeUnread} />
           </SidebarItem>
           {/* Beside the avatar, not in it: a click in the menu must not open
               the account. */}

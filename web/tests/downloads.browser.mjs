@@ -176,7 +176,8 @@ const main = async () => {
       ...content,
     });
   };
-  const downloadOf = (name) => message(name).getByRole('button', { name: /^Download \(/ });
+  // It says the size, where the file has one.
+  const downloadOf = (name) => message(name).getByRole('button', { name: /^Download( \(|$)/ });
 
   await openRoom(plain, 'Files');
 
@@ -370,10 +371,7 @@ const main = async () => {
     const pdf = onePage();
     await send('m.file', 'paper.pdf', 'application/pdf', pdf, false);
     await message('paper.pdf').getByRole('button', { name: 'Open PDF' }).click(PATIENCE);
-    // The buttons of the messages under it show an icon alone.
-    const viewer = page
-      .getByRole('button', { name: 'Download', exact: true })
-      .filter({ hasText: 'Download' });
+    const viewer = page.locator('#portalContainer').getByRole('button', { name: 'Download' });
     await saves(viewer, pdf, 'paper.pdf');
     await page.keyboard.press('Escape');
   });

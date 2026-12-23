@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { answerPictures } from './support/answeredPictures.mjs';
-import { openHarnessBrowser } from './support/harnessBrowser.mjs';
+import { isChromium, openHarnessBrowser } from './support/harnessBrowser.mjs';
 
 const browser = await openHarnessBrowser(process.env.NEAR_VIEWPORT_TEST_BROWSER ?? 'msedge');
 const page = await browser.newPage({ viewport: { width: 1000, height: 800 } });
@@ -120,7 +120,7 @@ try {
   await quiet();
   assert.deepEqual(asked, []);
   // What a person sees, where the browser hands out the frames it draws.
-  if (browser.browserType().name() === 'chromium') {
+  if (isChromium(browser)) {
     const drawn = await drawnAfterRemounts('kept');
     assert.ok(
       drawn.every((colors) => colors !== undefined && colors > 1),

@@ -22,10 +22,8 @@ export function FileDownloadButton({ filename, url, mimeType, encInfo }: FileDow
   const startDownload = useMediaDownload();
 
   const handleDownload = () => {
-    const mediaUrl = mxcUrlToHttp(mx, url, useAuthentication);
-    if (!mediaUrl) return;
     startDownload({
-      src: mediaUrl,
+      src: mxcUrlToHttp(mx, url, useAuthentication),
       encInfo,
       mimeType,
       filename,

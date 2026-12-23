@@ -349,7 +349,10 @@ const run = async () => {
     await message.hover();
     await message.getByRole('button', { name: 'Message options' }).click();
   };
-  const octopus = second.getByRole('button', { name: 'octopus', exact: true });
+  // In the open menu, apart from the quick reactions on the message itself.
+  const octopus = second
+    .locator('#portalContainer')
+    .getByRole('button', { name: 'React with octopus', exact: true });
   const addReaction = second.getByText('Add Reaction', { exact: true });
   await openMessageMenu();
   await addReaction.waitFor(PATIENCE);
@@ -375,7 +378,7 @@ const run = async () => {
   await timeline
     .getByTestId('image-group')
     .locator('[data-image-tile]')
-    .filter({ has: second.getByRole('img', { name: 'dock.png', exact: true }) })
+    .filter({ has: second.getByRole('button', { name: 'dock.png', exact: true }) })
     .getByRole('button', { name: 'Image options' })
     .click();
   await octopus.waitFor(PATIENCE);

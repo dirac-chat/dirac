@@ -1,0 +1,132 @@
+diff --git a/node_modules/@atlaskit/pragmatic-drag-and-drop/dist/cjs/util/changing-window/count-events-for-safari.js b/node_modules/@atlaskit/pragmatic-drag-and-drop/dist/cjs/util/changing-window/count-events-for-safari.js
+index af905fb..c1e5d65 100644
+--- a/node_modules/@atlaskit/pragmatic-drag-and-drop/dist/cjs/util/changing-window/count-events-for-safari.js
++++ b/node_modules/@atlaskit/pragmatic-drag-and-drop/dist/cjs/util/changing-window/count-events-for-safari.js
+@@ -35,6 +35,8 @@ var symbols = exports.symbols = {
+   function getInitialState() {
+     return {
+       enterCount: 0,
++      // Dirac patch: see "dragleave"
++      entered: new Set(),
+       isOverWindow: false
+     };
+   }
+@@ -68,6 +70,7 @@ var symbols = exports.symbols = {
+     type: 'dragstart',
+     listener: function listener() {
+       state.enterCount = 0;
++      state.entered.clear();
+       // drag start occurs in the source window
+       state.isOverWindow = true;
+       // When a drag first starts it will also trigger a "dragenter" on the draggable element
+@@ -88,16 +91,22 @@ var symbols = exports.symbols = {
+       }
+       state.isOverWindow = true;
+       state.enterCount++;
++      state.entered.add(event.target);
+     }
+   }, {
+     type: 'dragleave',
+     listener: function listener(event) {
++      // Dirac patch: after a drag released over no drop target, the next one
++      // starts with a "dragleave" of the element that one was released over.
++      // Counted, it would make each later step a leaving of the window.
++      if (!state.entered.has(event.target)) return;
+       state.enterCount--;
+       if (state.isOverWindow && state.enterCount === 0) {
+         // Patching the `event` object as it is shared with all event listeners
+         // The `event` object is shared with all event listeners for the event
+         event[symbols.isLeavingWindow] = true;
+         state.isOverWindow = false;
++        state.entered.clear();
+       }
+     }
+   }],
+diff --git a/node_modules/@atlaskit/pragmatic-drag-and-drop/dist/es2019/util/changing-window/count-events-for-safari.js b/node_modules/@atlaskit/pragmatic-drag-and-drop/dist/es2019/util/changing-window/count-events-for-safari.js
+index 8c22295..a15def7 100644
+--- a/node_modules/@atlaskit/pragmatic-drag-and-drop/dist/es2019/util/changing-window/count-events-for-safari.js
++++ b/node_modules/@atlaskit/pragmatic-drag-and-drop/dist/es2019/util/changing-window/count-events-for-safari.js
+@@ -30,6 +30,8 @@ export const symbols = {
+   function getInitialState() {
+     return {
+       enterCount: 0,
++      // Dirac patch: see "dragleave"
++      entered: new Set(),
+       isOverWindow: false
+     };
+   }
+@@ -63,6 +65,7 @@ export const symbols = {
+     type: 'dragstart',
+     listener: () => {
+       state.enterCount = 0;
++      state.entered.clear();
+       // drag start occurs in the source window
+       state.isOverWindow = true;
+       // When a drag first starts it will also trigger a "dragenter" on the draggable element
+@@ -83,16 +86,22 @@ export const symbols = {
+       }
+       state.isOverWindow = true;
+       state.enterCount++;
++      state.entered.add(event.target);
+     }
+   }, {
+     type: 'dragleave',
+     listener: event => {
++      // Dirac patch: after a drag released over no drop target, the next one
++      // starts with a "dragleave" of the element that one was released over.
++      // Counted, it would make each later step a leaving of the window.
++      if (!state.entered.has(event.target)) return;
+       state.enterCount--;
+       if (state.isOverWindow && state.enterCount === 0) {
+         // Patching the `event` object as it is shared with all event listeners
+         // The `event` object is shared with all event listeners for the event
+         event[symbols.isLeavingWindow] = true;
+         state.isOverWindow = false;
++        state.entered.clear();
+       }
+     }
+   }],
+diff --git a/node_modules/@atlaskit/pragmatic-drag-and-drop/dist/esm/util/changing-window/count-events-for-safari.js b/node_modules/@atlaskit/pragmatic-drag-and-drop/dist/esm/util/changing-window/count-events-for-safari.js
+index 5d3f646..122780c 100644
+--- a/node_modules/@atlaskit/pragmatic-drag-and-drop/dist/esm/util/changing-window/count-events-for-safari.js
++++ b/node_modules/@atlaskit/pragmatic-drag-and-drop/dist/esm/util/changing-window/count-events-for-safari.js
+@@ -30,6 +30,8 @@ export var symbols = {
+   function getInitialState() {
+     return {
+       enterCount: 0,
++      // Dirac patch: see "dragleave"
++      entered: new Set(),
+       isOverWindow: false
+     };
+   }
+@@ -63,6 +65,7 @@ export var symbols = {
+     type: 'dragstart',
+     listener: function listener() {
+       state.enterCount = 0;
++      state.entered.clear();
+       // drag start occurs in the source window
+       state.isOverWindow = true;
+       // When a drag first starts it will also trigger a "dragenter" on the draggable element
+@@ -83,16 +86,22 @@ export var symbols = {
+       }
+       state.isOverWindow = true;
+       state.enterCount++;
++      state.entered.add(event.target);
+     }
+   }, {
+     type: 'dragleave',
+     listener: function listener(event) {
++      // Dirac patch: after a drag released over no drop target, the next one
++      // starts with a "dragleave" of the element that one was released over.
++      // Counted, it would make each later step a leaving of the window.
++      if (!state.entered.has(event.target)) return;
+       state.enterCount--;
+       if (state.isOverWindow && state.enterCount === 0) {
+         // Patching the `event` object as it is shared with all event listeners
+         // The `event` object is shared with all event listeners for the event
+         event[symbols.isLeavingWindow] = true;
+         state.isOverWindow = false;
++        state.entered.clear();
+       }
+     }
+   }],

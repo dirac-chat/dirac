@@ -19,6 +19,7 @@ import {
   recoveryNeed,
   unverifiedOtherDevices,
 } from '../../../features/recovery/recoveryNeed';
+import { signInAsked } from '../../../features/recovery/signInVerificationState';
 import { openVerificationAtom, signInRequest } from '../../../state/verificationRequest';
 import { useMessageKeys } from '../../../features/recovery/MessageKeysProvider';
 import type { AccountSummary } from '../../../../backend/protocol.gen';
@@ -134,6 +135,12 @@ export function UnverifiedTab() {
     setSettingUp(false);
   };
 
+  const openNeed = (kind: RecoveryNeed | 'keys') => {
+    // The question of a new sign-in, which can still wait to open, is this one.
+    if (kind !== 'setup' && kind !== 'keys') signInAsked(account);
+    setDialog(kind);
+  };
+
   const critical = need !== 'setup' && need !== 'keys';
   let label = need && need !== 'keys' ? TOOLTIP[need] : undefined;
   if (need === 'keys') {
@@ -158,7 +165,7 @@ export function UnverifiedTab() {
           data-variant="shield"
           data-need={need}
           data-keys={keys}
-          onClick={() => setDialog(need)}
+          onClick={() => openNeed(need)}
         >
           <Icon size="50" src={Icons.ShieldUser} filled />
         </button>
@@ -170,11 +177,13 @@ export function UnverifiedTab() {
           as="button"
           type="button"
           aria-label={label}
+          // A dialog over the page, as Settings.
+          aria-current={undefined}
           data-testid="recovery-tab"
           data-variant="tile"
           data-need={need}
           data-keys={keys}
-          onClick={() => setDialog(need)}
+          onClick={() => openNeed(need)}
         >
           <SidebarItemTooltip tooltip={label}>
             {(triggerRef) => (

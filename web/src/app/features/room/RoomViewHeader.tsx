@@ -48,8 +48,6 @@ import {
   getRoomNotificationModeIcon,
   useRoomsNotificationPreferencesContext,
 } from '../../hooks/useRoomsNotificationPreferences';
-import { RoomPinMenu } from './room-pin-menu';
-import { RoomMentionsMenu } from './room-mentions-menu/RoomMentionsMenu';
 import { JumpToTime } from './jump-to-time';
 import { useOpenSettings } from '../preferences/useSettingsPlace';
 import { useRoomNavigate } from '../../hooks/useRoomNavigate';
@@ -71,6 +69,7 @@ import { useRooms } from '../../hooks/useRooms';
 import { useSpaceIdOptionally } from '../../hooks/useSpaceRooms';
 import { getHomeSearchPath, getSpaceSearchPath, withSearchParam } from '../../pages/pathUtils';
 import { _SearchPathSearchParams } from '../../pages/paths';
+import type { BesideState } from './beside';
 import { HeaderSearchBar } from './side-search/HeaderSearchBar';
 import {
   COMPACT_HEADER_BELOW,
@@ -94,6 +93,8 @@ type RoomDialog = 'invite' | 'jump' | 'leave';
  */
 type PhoneMenuItems = {
   membersOpen: boolean;
+  pinsOpen: boolean;
+  mentionsOpen: boolean;
   pinCount: number;
   onMembers: () => void;
   onPinned: () => void;
@@ -166,6 +167,7 @@ const RoomMenu = forwardRef<HTMLDivElement, RoomMenuProps>(
                 size="300"
                 after={<Icon size="100" src={Icons.User} filled={phoneItems.membersOpen} />}
                 radii="300"
+                aria-pressed={phoneItems.membersOpen}
                 data-testid="room-menu-members"
               >
                 <Text style={{ flexGrow: 1 }} as="span" size="T300" truncate>
@@ -175,8 +177,9 @@ const RoomMenu = forwardRef<HTMLDivElement, RoomMenuProps>(
               <MenuItem
                 onClick={thenOpen(phoneItems.onPinned)}
                 size="300"
-                after={<Icon size="100" src={Icons.Pin} />}
+                after={<Icon size="100" src={Icons.Pin} filled={phoneItems.pinsOpen} />}
                 radii="300"
+                aria-pressed={phoneItems.pinsOpen}
                 data-testid="room-menu-pinned"
               >
                 <Text style={{ flexGrow: 1 }} as="span" size="T300" truncate>
@@ -193,8 +196,11 @@ const RoomMenu = forwardRef<HTMLDivElement, RoomMenuProps>(
               <MenuItem
                 onClick={thenOpen(phoneItems.onMentions)}
                 size="300"
-                after={<Icon size="100" src={Icons.MessageUnread} />}
+                after={
+                  <Icon size="100" src={Icons.MessageUnread} filled={phoneItems.mentionsOpen} />
+                }
                 radii="300"
+                aria-pressed={phoneItems.mentionsOpen}
                 data-testid="room-menu-mentions"
               >
                 <Text style={{ flexGrow: 1 }} as="span" size="T300" truncate>
@@ -310,10 +316,11 @@ type RoomViewHeaderProps = {
   callView?: boolean;
   /** The room's pinned events, the one pinned first first. */
   pinnedEventIds?: string[];
-  canPinEvent: boolean;
   /** Whether the member list is showing, where it has a place of its own. */
   membersOpen: boolean;
   onMembersToggle: () => void;
+  /** The mentions or pins beside the room, and their switches. */
+  beside: BesideState;
 };
 const NO_PINS: string[] = [];
 /**
@@ -330,9 +337,9 @@ export function RoomViewHeader({
   canCall,
   callView,
   pinnedEventIds = NO_PINS,
-  canPinEvent,
   membersOpen,
   onMembersToggle,
+  beside,
 }: RoomViewHeaderProps) {
   const [chatOpen, setChatOpen] = useAtom(callChatAtom);
   const mediaUrl = useMediaUrl();
@@ -348,16 +355,11 @@ export function RoomViewHeader({
       setMenuAnchor(undefined);
       setDialog(next);
     });
-  const [pinMenuAnchor, setPinMenuAnchor] = useState<RectCords>();
-  const [mentionsMenuAnchor, setMentionsMenuAnchor] = useState<RectCords>();
-
   const [menuRoom, setMenuRoom] = useState(room.roomId);
   if (menuRoom !== room.roomId) {
     setMenuRoom(room.roomId);
     setMenuAnchor(undefined);
     setDialog(undefined);
-    setPinMenuAnchor(undefined);
-    setMentionsMenuAnchor(undefined);
   }
   const name = room.name || room.canonicalAlias || room.roomId;
   const { topic } = room;
@@ -379,6 +381,11 @@ export function RoomViewHeader({
   const location = useLocation();
   const sideSearch = useSideSearch();
   const roomWidth = useRoomWidth();
+  // One place, one button lit: a search under the mentions or pins is not.
+  const searchShown = sideSearch.shown && !beside.what;
+  const pinsOpen = beside.what === 'pins';
+  const mentionsOpen = beside.what === 'mentions';
+  const chatShown = chatOpen && !beside.what;
   const onPhone = screenSize === ScreenSize.Mobile;
   const barInHeader = !onPhone && roomWidth >= HEADER_BAR_MIN;
   const sideFits = !onPhone && roomWidth >= SIDE_SEARCH_MIN;
@@ -399,7 +406,7 @@ export function RoomViewHeader({
   const openSideSearch = () => {
     const next = withoutSideSearch(sideSearch.params);
     // Pressed again, the button closes the column.
-    if (!sideSearch.shown) next.set(SIDE_PARAM, '1');
+    if (!searchShown) next.set(SIDE_PARAM, '1');
     navigate({ pathname: location.pathname, search: `?${next.toString()}` }, { replace: true });
   };
 
@@ -441,21 +448,19 @@ export function RoomViewHeader({
     : 0;
   const narrowHeader = roomWidth > 0 && roomWidth - besideWidth < COMPACT_HEADER_BELOW;
   const phone = screenSize === ScreenSize.Mobile || narrowHeader;
-  const menuButtonRef = useRef<HTMLButtonElement | null>(null);
-  const menuButtonRect = (): RectCords | undefined =>
-    menuButtonRef.current?.getBoundingClientRect();
   const phoneItems: PhoneMenuItems | undefined = phone
     ? {
         membersOpen,
+        pinsOpen,
+        mentionsOpen,
         pinCount: pinnedEventIds.length,
         onMembers: onMembersToggle,
-        onPinned: () => setPinMenuAnchor(menuButtonRect()),
-        onMentions: () => setMentionsMenuAnchor(menuButtonRect()),
+        onPinned: () => beside.toggle('pins'),
+        onMentions: () => beside.toggle('mentions'),
       }
     : undefined;
 
   const handleOpenMenu: MouseEventHandler<HTMLButtonElement> = (evt) => {
-    menuButtonRef.current = evt.currentTarget;
     setMenuAnchor(evt.currentTarget.getBoundingClientRect());
     if (!canonicalAlias) lookUpVia().catch(() => undefined);
   };
@@ -555,7 +560,7 @@ export function RoomViewHeader({
               offset={4}
               tooltip={
                 <Tooltip>
-                  <Text>{chatOpen ? 'Close Chat' : 'Open Chat'}</Text>
+                  <Text>{chatShown ? 'Close Chat' : 'Open Chat'}</Text>
                 </Tooltip>
               }
             >
@@ -563,11 +568,15 @@ export function RoomViewHeader({
                 <IconButton
                   fill="None"
                   ref={triggerRef}
-                  onClick={() => setChatOpen((open) => !open)}
+                  onClick={() => {
+                    // Under the mentions or pins, the chat shows once they close.
+                    if (chatOpen && beside.what) beside.close();
+                    else setChatOpen(!chatOpen);
+                  }}
                   aria-label="Chat"
-                  aria-pressed={chatOpen}
+                  aria-pressed={chatShown}
                 >
-                  <Icon size="400" src={Icons.Message} filled={chatOpen} />
+                  <Icon size="400" src={Icons.Message} filled={chatShown} />
                 </IconButton>
               )}
             </TooltipProvider>
@@ -578,7 +587,7 @@ export function RoomViewHeader({
               offset={4}
               tooltip={
                 <Tooltip>
-                  <Text>Pinned Messages</Text>
+                  <Text>{pinsOpen ? 'Hide' : 'Show'} Pinned Messages</Text>
                 </Tooltip>
               }
             >
@@ -586,12 +595,14 @@ export function RoomViewHeader({
                 <IconButton
                   fill="None"
                   style={{ position: 'relative' }}
-                  onClick={(evt: React.MouseEvent<HTMLButtonElement>) =>
-                    setPinMenuAnchor(evt.currentTarget.getBoundingClientRect())
-                  }
+                  onClick={() => beside.toggle('pins')}
                   ref={triggerRef}
-                  aria-label="Pinned messages"
-                  aria-pressed={!!pinMenuAnchor}
+                  aria-label={
+                    pinnedEventIds.length > 0
+                      ? `Pinned messages, ${pinnedEventIds.length}`
+                      : 'Pinned messages'
+                  }
+                  aria-pressed={pinsOpen}
                 >
                   {pinnedEventIds.length > 0 && (
                     <Badge
@@ -610,86 +621,34 @@ export function RoomViewHeader({
                       </Text>
                     </Badge>
                   )}
-                  <Icon size="400" src={Icons.Pin} filled={!!pinMenuAnchor} />
+                  <Icon size="400" src={Icons.Pin} filled={pinsOpen} />
                 </IconButton>
               )}
             </TooltipProvider>
           )}
-          <PopOut
-            anchor={pinMenuAnchor}
-            position="Bottom"
-            content={
-              <FocusTrap
-                focusTrapOptions={{
-                  initialFocus: false,
-                  returnFocusOnDeactivate: false,
-                  onDeactivate: () => setPinMenuAnchor(undefined),
-                  clickOutsideDeactivates: drawerAwareClickOutsideDeactivates,
-                  allowOutsideClick: drawerAwareAllowOutsideClick,
-                  isKeyForward: (evt: KeyboardEvent) => evt.key === 'ArrowDown',
-                  isKeyBackward: (evt: KeyboardEvent) => evt.key === 'ArrowUp',
-                  escapeDeactivates: stopPropagation,
-                }}
-              >
-                <RoomPinMenu
-                  roomId={room.roomId}
-                  pinnedEventIds={pinnedEventIds}
-                  canPinEvent={canPinEvent}
-                  direct={direct}
-                  requestClose={() => setPinMenuAnchor(undefined)}
-                />
-              </FocusTrap>
-            }
-          />
           {!phone && (
             <TooltipProvider
               position="Bottom"
               offset={4}
               tooltip={
                 <Tooltip>
-                  <Text>Recent Mentions</Text>
+                  <Text>{mentionsOpen ? 'Hide' : 'Show'} Recent Mentions</Text>
                 </Tooltip>
               }
             >
               {(triggerRef) => (
                 <IconButton
                   fill="None"
-                  onClick={(evt: React.MouseEvent<HTMLButtonElement>) =>
-                    setMentionsMenuAnchor(evt.currentTarget.getBoundingClientRect())
-                  }
+                  onClick={() => beside.toggle('mentions')}
                   ref={triggerRef}
                   aria-label="Recent mentions"
-                  aria-pressed={!!mentionsMenuAnchor}
+                  aria-pressed={mentionsOpen}
                 >
-                  <Icon size="400" src={Icons.MessageUnread} filled={!!mentionsMenuAnchor} />
+                  <Icon size="400" src={Icons.MessageUnread} filled={mentionsOpen} />
                 </IconButton>
               )}
             </TooltipProvider>
           )}
-          <PopOut
-            anchor={mentionsMenuAnchor}
-            position="Bottom"
-            content={
-              <FocusTrap
-                focusTrapOptions={{
-                  initialFocus: false,
-                  returnFocusOnDeactivate: false,
-                  onDeactivate: () => setMentionsMenuAnchor(undefined),
-                  clickOutsideDeactivates: drawerAwareClickOutsideDeactivates,
-                  allowOutsideClick: drawerAwareAllowOutsideClick,
-                  isKeyForward: (evt: KeyboardEvent) => evt.key === 'ArrowDown',
-                  isKeyBackward: (evt: KeyboardEvent) => evt.key === 'ArrowUp',
-                  escapeDeactivates: stopPropagation,
-                }}
-              >
-                <RoomMentionsMenu
-                  room={room}
-                  direct={direct}
-                  requestClose={() => setMentionsMenuAnchor(undefined)}
-                />
-              </FocusTrap>
-            }
-          />
           {!barInHeader && (
             <TooltipProvider
               position="Bottom"
@@ -706,9 +665,9 @@ export function RoomViewHeader({
                   ref={triggerRef}
                   onClick={sideFits ? openSideSearch : handleSearchClick}
                   aria-label="Search in this room"
-                  aria-pressed={sideSearch.shown}
+                  aria-pressed={searchShown}
                 >
-                  <Icon size="400" src={Icons.MessageSearch} filled={sideSearch.shown} />
+                  <Icon size="400" src={Icons.MessageSearch} filled={searchShown} />
                 </IconButton>
               )}
             </TooltipProvider>
@@ -752,6 +711,7 @@ export function RoomViewHeader({
                 onClick={handleOpenMenu}
                 ref={triggerRef}
                 aria-label="More options"
+                data-room-menu
                 aria-pressed={!!menuAnchor}
               >
                 <Icon size="400" src={Icons.VerticalDots} filled={!!menuAnchor} />

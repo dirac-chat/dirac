@@ -373,7 +373,7 @@ enum FetchOutcome {
 pub(super) fn has_no_list(error: &matrix_sdk::HttpError) -> bool {
     error.as_client_api_error().is_some_and(|e| {
         let kind = e.error_kind();
-        e.status_code.as_u16() == 404
+        e.status_code.as_u16() == 404 && crate::error::by_homeserver(e)
             || matches!(
                 kind,
                 Some(matrix_sdk::ruma::api::error::ErrorKind::Unrecognized)

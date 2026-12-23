@@ -199,7 +199,10 @@ const checkReceivedDocuments = async (page, friend, roomId, message) => {
       thumbnail_url: pictureUrl,
     },
   });
-  const inlineImage = page.getByTestId('timeline').getByRole('img', { name: imageName });
+  // It opens large when pressed, so it is a button.
+  const inlineImage = page
+    .getByTestId('timeline')
+    .getByRole('button', { name: imageName, exact: true });
   await inlineImage.waitFor(PATIENCE);
 
   const assertRaster = async (image) => {
@@ -254,7 +257,7 @@ const checkReceivedDocuments = async (page, friend, roomId, message) => {
   const vector = message(vectorName);
   const vectorDownload = vector.getByRole('button', { name: /^Download / });
   await vectorDownload.waitFor(PATIENCE);
-  assert.equal(await vector.getByRole('img', { name: vectorName }).count(), 0);
+  assert.equal(await vector.locator(`img[alt="${vectorName}"]`).count(), 0);
   await save(vectorDownload, svg);
 
   const fileName = 'vector-attachment.svg';

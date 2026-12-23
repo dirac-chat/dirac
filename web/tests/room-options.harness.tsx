@@ -51,6 +51,7 @@ import {
   exposeMockBackend,
   fixtureMediaClient,
 } from './support/mockBackend';
+import { arrangedContent, arrangedType } from './support/arrange';
 import { member, roomDetails, roomSummary } from './support/fixtures';
 
 type Json = Record<string, JsonValue>;
@@ -246,6 +247,12 @@ class World {
       await this.gate(`account.setData ${type}`);
       if (room) this.roomAccountData.upsert({ type, content });
       else this.setAccount(type, content);
+      return null;
+    });
+    backend.handle('account.arrange', async (asked) => {
+      const type = arrangedType(asked);
+      await this.gate(`account.arrange ${type}`);
+      this.setAccount(type, arrangedContent(this.accountData.get(type), asked));
       return null;
     });
   }

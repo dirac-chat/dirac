@@ -111,6 +111,7 @@ import { buildStickerSend } from '../../state/outbox/sends';
 import { RoomOutboxTray } from '../outbox';
 import { textToDraft } from '../share/stageShare';
 import { previewOfRawEvent } from '../../components/message/eventPreviewText';
+import { getFileName } from '../../utils/fileName';
 import { useMediaConfig } from '../../hooks/useMediaConfig';
 import { RoomInputAddButton } from './RoomInputAddButton';
 import { CommandAutocomplete } from './CommandAutocomplete';
@@ -401,7 +402,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       },
       [jotaiStore, roomId, threadRootId, threadFor, showHidden, setOutbox, onSent, editing]
     );
-    // Same limit (and same `>=` comparison) the upload card uses for its
+    // Same limit (and same comparison) the upload card uses for its
     // `fileSizeExceeded` error and "Compress to send" rescue.
     const mediaConfig = useMediaConfig();
     const maxUploadSize = mediaConfig['m.upload.size'] || Infinity;
@@ -455,22 +456,49 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       removeItem: removeUploadItem,
     });
 
+    // How many times files given to a draft are still being read, and the
+    // message that was sent meanwhile: it goes once they are on the board.
+    const readingRef = useRef(new Map<string, number>());
+    const sendWhenReadRef = useRef<{ draftId: string; children: Descendant[] }>(undefined);
+    const handedAtom = roomIdToHandedFilesAtomFamily(draftId);
     const handleFiles = useCallback(
-      async (files: File[]) => {
-        if (!canSend) return;
+      async (files: File[], folders: string[] = []) => {
+        const sayRefused = (names: string[]) => {
+          if (names.length === 0) return;
+          pushNotice(
+            `Not attached, as it is a folder or cannot be read: ${names.join(', ')}`,
+            'error'
+          );
+        };
+        // Until the room lets the account send, they wait as a share does.
+        if (!canSend) {
+          jotaiStore.set(handedAtom, [...jotaiStore.get(handedAtom), ...files]);
+          sayRefused(folders);
+          return;
+        }
         setUploadBoard(true);
-        const fileItems = await buildUploadItems(files);
+        const reading = readingRef.current;
+        reading.set(draftId, (reading.get(draftId) ?? 0) + 1);
+        const built = await buildUploadItems(files);
+        reading.set(draftId, (reading.get(draftId) ?? 1) - 1);
+        const fileItems = built.filter((item) => item !== undefined);
+        // The message was to go with a file that it does not get.
+        if (fileItems.length === 0) sendWhenReadRef.current = undefined;
         fileItems.forEach((item) => uploadDraftsRef.current.set(item.id, draftId));
         setSelectedFiles({
           type: 'PUT',
           item: fileItems,
         });
+        sayRefused([
+          ...folders,
+          ...files.filter((_, index) => !built[index]).map((file) => getFileName(file)),
+        ]);
       },
-      [canSend, draftId, setSelectedFiles, buildUploadItems]
+      [canSend, draftId, handedAtom, jotaiStore, setSelectedFiles, buildUploadItems, pushNotice]
     );
-    // Files handed to this draft from outside (a share) are taken in as if
-    // they were picked here, once the room lets the account send.
-    const handedAtom = roomIdToHandedFilesAtomFamily(draftId);
+    // Files handed to this draft from outside (a share) or while the room was
+    // loading are taken in as if they were picked here, once the room lets
+    // the account send.
     const handedFiles = useAtomValue(handedAtom);
     useEffect(() => {
       // Read from the store, not the render: each file is taken once.
@@ -486,11 +514,13 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
         if (!carried.length) return;
         setUploadBoard(true);
         const built = await buildUploadItems(carried.map(({ file }) => file));
-        const fileItems = built.map((item, index) =>
-          carried[index]?.spoiler
-            ? { ...item, metadata: { ...item.metadata, markedAsSpoiler: true } }
-            : item
-        );
+        const fileItems = built
+          .map((item, index) =>
+            item && carried[index]?.spoiler
+              ? { ...item, metadata: { ...item.metadata, markedAsSpoiler: true } }
+              : item
+          )
+          .filter((item) => item !== undefined);
         fileItems.forEach((item) => uploadDraftsRef.current.set(item.id, draftId));
         setSelectedFiles({ type: 'PUT', item: fileItems });
       });
@@ -713,13 +743,28 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
           : undefined;
         const fragment =
           entry.draftFragment ?? (entry.caption?.body ? textToDraft(entry.caption.body) : []);
+        // The files the backend does not have yet, as new ones: what was
+        // prepared of them went with the entry.
+        const files = entry.items.slice(entry.issued).map(
+          (item): TUploadItem => ({
+            ...item,
+            id: window.crypto.randomUUID(),
+            animatedImage: undefined,
+            animatedThumbnail: { status: 'idle' },
+          })
+        );
+        // Without words the first file takes the reply, and it has gone.
+        const replied = entry.issued > 0 && !entry.caption;
         const restored = jotaiStore.set(
           restoreRoomInputDraftAtom,
           key,
           fragment,
-          entry.replyTo ?? legacyReply
+          replied ? undefined : entry.replyTo ?? legacyReply,
+          files
         );
-        if (!restored || !legacyReply) return;
+        if (!restored) return;
+        if (key === draftId && files.length > 0) setUploadBoard(true);
+        if (!legacyReply) return;
 
         // Keep the explicit relation even if the original event is unavailable.
         const replyAtom = roomIdToReplyDraftAtomFamily(key);
@@ -779,23 +824,38 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
     useLayoutEffect(() => {
       const live = liveDraft.current;
       live.key = draftId;
-      return () => {
-        live.key = undefined;
-        window.clearTimeout(live.timer);
+      /** The draft with what the composer holds of it; undefined when that is nothing. */
+      const parked = (): Descendant[] | undefined => {
         const state = editStateRef.current;
         const value = state.editKey === undefined ? editor.children : state.stashed;
-        const draft =
-          value && (state.editKey !== undefined || !isEmptyEditor(editor))
-            ? (JSON.parse(JSON.stringify(value)) as Descendant[])
-            : [];
-        // Unmounted because its sign-in ended: nothing of it is kept.
-        if (
-          draft.length > 0 &&
-          !isSignInRetired(signIn) &&
-          textDraftAtom === roomIdToMsgDraftAtomFamily(draftId)
-        ) {
-          jotaiStore.set(textDraftAtom, [...draft, ...jotaiStore.get(textDraftAtom)]);
+        if (!value?.length || (state.editKey === undefined && isEmptyEditor(editor))) {
+          return undefined;
         }
+        // Its sign-in ended: nothing of it is kept.
+        if (isSignInRetired(signIn) || textDraftAtom !== roomIdToMsgDraftAtomFamily(draftId)) {
+          return undefined;
+        }
+        const draft = JSON.parse(JSON.stringify(value)) as Descendant[];
+        return [...draft, ...jotaiStore.get(textDraftAtom)];
+      };
+      // The page is loaded again or closed with the composer still there.
+      const onPageHide = () => {
+        const draft = parked();
+        if (draft) keepLiveMsgDraft(draftId, draft);
+      };
+      // The browser brought the page back as it was, the composer with it.
+      const onPageShow = ({ persisted }: PageTransitionEvent) => {
+        if (persisted) keepLiveMsgDraft(draftId, jotaiStore.get(textDraftAtom));
+      };
+      window.addEventListener('pagehide', onPageHide);
+      window.addEventListener('pageshow', onPageShow);
+      return () => {
+        window.removeEventListener('pagehide', onPageHide);
+        window.removeEventListener('pageshow', onPageShow);
+        live.key = undefined;
+        window.clearTimeout(live.timer);
+        const draft = parked();
+        if (draft) jotaiStore.set(textDraftAtom, draft);
         editStateRef.current = { stashed: null };
         resetEditor(editor);
         resetEditorHistory(editor);
@@ -979,6 +1039,11 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
         return;
       }
 
+      if (readingRef.current.get(draftId)) {
+        sendWhenReadRef.current = { draftId, children: editor.children };
+        return;
+      }
+
       const commandName = getBeginCommand(editor);
       let plainText = toPlainText(editor.children, isMarkdown).trim();
       let customHtml = trimCustomHtml(
@@ -1003,9 +1068,11 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       if (
         hasFiles &&
         selectedFilesRef.current.some(
-          (item) => item.compression?.held === true || item.file.size >= maxUploadSize
+          (item) => item.compression?.held === true || item.file.size > maxUploadSize
         )
       ) {
+        // The card says why, so it has to be on screen.
+        setUploadBoard(true);
         return;
       }
 
@@ -1014,7 +1081,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       // send queue. Everything below is synchronous, so the composer is free
       // the instant the user hits send.
       const threadId = threadFor(replyDraft);
-      const enqueueAttachments = (caption?: TUploadCaption) => {
+      const enqueueAttachments = (caption?: TUploadCaption, replyTo?: IReplyDraft) => {
         const items = selectedFilesRef.current;
         if (items.length === 0) return;
         const entry = createOutboxEntry({
@@ -1025,7 +1092,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
           items,
           caption,
           draftFragment: caption ? editor.children : undefined,
-          replyTo: replyDraft,
+          replyTo,
         });
         registerOutboxThumbnailClient(entry.id, animatedThumbnailClientRef.current);
         setOutbox({ type: 'ADD', entry });
@@ -1048,18 +1115,23 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
         return;
       }
 
-      // A slash command is text-shaped and never folds into an attachment: send
-      // any attached files as bare media and let the command run on its own.
-      if (commandName && hasFiles) {
-        enqueueAttachments();
-        // The reply relation left with the files.
-        setReplyDraft(undefined);
-      }
-
       if (commandName) {
         plainText = trimCommand(commandName, plainText);
         customHtml = trimCommand(commandName, customHtml);
       }
+      if (commandName && hasFiles) {
+        // A slash command is text-shaped and never folds into an attachment:
+        // send any attached files as bare media and let the command run on its
+        // own. One that writes a message takes the reply, as words do; with any
+        // other the reply leaves with the files.
+        const writes =
+          commandName === TextCommand.Me || commandName === TextCommand.Notice
+            ? plainText !== ''
+            : Object.values<string>(TextCommand).includes(commandName);
+        enqueueAttachments(undefined, writes ? undefined : replyDraft);
+        if (!writes) setReplyDraft(undefined);
+      }
+
       if (commandName === TextCommand.Me) {
         msgType = 'm.emote';
       } else if (commandName === TextCommand.Notice) {
@@ -1116,7 +1188,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
             mentions: getMentionContent(Array.from(captionMentions.users), captionMentions.room),
           };
         }
-        enqueueAttachments(caption);
+        enqueueAttachments(caption, replyDraft);
         composerSent(ownUserId, movedTextsRoom, plainText);
         resetEditor(editor);
         resetEditorHistory(editor);
@@ -1161,6 +1233,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       sendTypingStatus(false);
     }, [
       canSend,
+      draftId,
       ownUserId,
       roomId,
       movedTextsRoom,
@@ -1188,6 +1261,14 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       canPoll,
       maxUploadSize,
     ]);
+
+    // Not when the person left, or wrote on: then it waits for the next Enter.
+    useEffect(() => {
+      const waiting = sendWhenReadRef.current;
+      if (!waiting || readingRef.current.get(waiting.draftId)) return;
+      sendWhenReadRef.current = undefined;
+      if (waiting.draftId === draftId && waiting.children === editor.children) submit();
+    }, [selectedFiles, draftId, editor, submit]);
 
     const handleKeyDown: KeyboardEventHandler = useCallback(
       (evt) => {
@@ -1598,7 +1679,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
           </UploadBoard>
         )}
         <Overlay
-          open={canSend && dropZoneVisible}
+          open={dropZoneVisible}
           backdrop={<OverlayBackdrop />}
           style={{ pointerEvents: 'none' }}
         >
@@ -1778,6 +1859,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
                 size="300"
                 radii="300"
                 aria-label="Formatting"
+                aria-expanded={toolbar}
                 // Keep the soft keyboard up when toggling the formatting bar:
                 // cancel the default focus shift so the Slate input never blurs
                 // (same trick as the toolbar's own buttons in Toolbar.tsx).

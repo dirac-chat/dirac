@@ -3,8 +3,10 @@ import React, {
   ReactElement,
   Ref,
   cloneElement,
+  useEffect,
   useLayoutEffect,
   useRef,
+  useState,
 } from 'react';
 import { FocusTrap } from 'focus-trap-react';
 import { stopPropagation } from '../utils/keyboard';
@@ -12,12 +14,21 @@ import {
   DIALOG_FRAME_ATTRIBUTE,
   dialogOpened,
   dialogStart,
+  inTheMiddleOfWriting,
+  letWritingGoOn,
   returnPlace,
 } from '../utils/dialogFocus';
 
 type FrameProps = { ref?: Ref<HTMLElement> };
 
 export type DialogTrapOptions = NonNullable<ComponentProps<typeof FocusTrap>['focusTrapOptions']>;
+
+/** Whether what the user writes still goes into its field (`letWritingGoOn`). */
+const useWritingGoesOn = (lets: boolean): boolean => {
+  const [goesOn, setGoesOn] = useState(() => lets && inTheMiddleOfWriting());
+  useEffect(() => (goesOn ? letWritingGoOn(() => setGoesOn(false)) : undefined), [goesOn]);
+  return goesOn;
+};
 
 type DialogTrapProps = {
   /** Closes the dialog: on Escape and on a press beside it. */
@@ -27,6 +38,11 @@ type DialogTrapProps = {
    * is not opened to fill something in, such as Settings or a viewer.
    */
   startAtFrame?: boolean;
+  /**
+   * For one that opens by itself and cannot wait: what the user is writing
+   * goes on into its field, and the dialog takes the focus at the first pause.
+   */
+  letsWritingGoOn?: boolean;
   paused?: boolean;
   focusTrapOptions?: DialogTrapOptions;
   /** The dialog's frame. */
@@ -41,6 +57,7 @@ type DialogTrapProps = {
 export function DialogTrap({
   requestClose,
   startAtFrame = false,
+  letsWritingGoOn = false,
   paused,
   focusTrapOptions,
   children,
@@ -55,9 +72,12 @@ export function DialogTrap({
     []
   );
 
+  const writingGoesOn = useWritingGoesOn(letsWritingGoOn);
+
   const { ref } = (children as ReactElement<FrameProps>).props;
   return (
     <FocusTrap
+      active={!writingGoesOn}
       paused={paused}
       focusTrapOptions={{
         onDeactivate: requestClose,

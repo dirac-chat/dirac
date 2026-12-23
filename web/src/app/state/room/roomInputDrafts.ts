@@ -119,6 +119,15 @@ export const roomIdToHandedFilesAtomFamily = atomFamily<string, PrimitiveAtom<Fi
   atom<File[]>([])
 );
 
+/** Whether files wait in any draft to be sent. Unlike its words they are only in memory. */
+export const anyFilesWaiting = (store: ReturnType<typeof createStore>): boolean =>
+  Array.from(roomIdToUploadItemsAtomFamily.getParams()).some(
+    (key) => store.get(roomIdToUploadItemsAtomFamily(key)).length > 0
+  ) ||
+  Array.from(roomIdToHandedFilesAtomFamily.getParams()).some(
+    (key) => store.get(roomIdToHandedFilesAtomFamily(key)).length > 0
+  );
+
 export const roomUploadAtomFamily = createUploadAtomFamily();
 
 export type RoomIdToMsgAction =
@@ -203,7 +212,14 @@ export const roomIdToReplyDraftAtomFamily = atomFamily<string, TReplyDraftAtom>(
 /** Restore a canceled submission only to a completely empty parked draft. */
 export const restoreRoomInputDraftAtom = atom(
   null,
-  (get, set, key: string, text: Descendant[], reply?: IReplyDraft): boolean => {
+  (
+    get,
+    set,
+    key: string,
+    text: Descendant[],
+    reply?: IReplyDraft,
+    files: TUploadItem[] = []
+  ): boolean => {
     const textAtom = roomIdToMsgDraftAtomFamily(key);
     const replyAtom = roomIdToReplyDraftAtomFamily(key);
     if (get(textAtom).length || get(replyAtom) || get(roomIdToUploadItemsAtomFamily(key)).length) {
@@ -211,6 +227,7 @@ export const restoreRoomInputDraftAtom = atom(
     }
     set(replyAtom, reply);
     set(textAtom, text);
+    if (files.length > 0) set(roomIdToUploadItemsAtomFamily(key), { type: 'PUT', item: files });
     return true;
   }
 );

@@ -412,6 +412,88 @@ await mainViewSuite((check) => {
     );
   }
 
+  // Nothing typed as it opens is lost: the field keeps the focus until the
+  // user pauses, also under the page that it is on the phone.
+  for (const [name, options] of Object.entries(SCREENS)) {
+    check(
+      `what is typed as a request to verify opens is all there: ${name}`,
+      { at, ...options },
+      async (view) => {
+        const { page } = view;
+        const verification = page.locator('[data-phase="requested"]');
+        const answers = async () =>
+          (await page.evaluate(() => window.mockBackend.calls()))
+            .map(({ method }) => method)
+            .filter((method) => /^verification\./.test(method));
+        await view.message(PIER).waitFor();
+        await (options.phone ? view.composer.tap() : view.composer.click());
+        await page.keyboard.type('Dear a');
+        await view.world('verify', true);
+        await page.keyboard.type('ll of you at the harbor', { delay: 60 });
+        assert.ok(await verification.isVisible(), 'it is shown at once');
+        assert.equal(await view.composer.innerText(), 'Dear all of you at the harbor');
+        await eventually(() => focused(view), ITSELF, 'at the first pause it has the focus');
+        await page.keyboard.type('x ');
+        await page.keyboard.press('Enter');
+        assert.ok(await verification.isVisible(), 'no key answers it');
+        assert.deepEqual(await answers(), []);
+        assert.equal(await view.composer.innerText(), 'Dear all of you at the harbor');
+
+        // Closed and asked again: Escape is for the dialog, not for the field.
+        await view.world('verify', false);
+        await verification.waitFor({ state: 'detached' });
+        await eventually(() => focused(view), 'the message box');
+        await page.keyboard.type('!');
+        await view.world('verify', true);
+        await verification.waitFor();
+        await page.keyboard.type('!');
+        await page.keyboard.press('Escape');
+        await eventually(() => focused(view), ITSELF);
+        assert.ok(await verification.isVisible());
+        assert.equal(await view.composer.innerText(), 'Dear all of you at the harbor!!');
+      }
+    );
+  }
+
+  check('a press answers a request to verify also while writing', { at }, async (view) => {
+    const { page } = view;
+    const verification = page.locator('[data-phase="requested"]');
+    await view.message(PIER).waitFor();
+    await view.composer.click();
+    await page.keyboard.type('Dear a');
+    await view.world('verify', true);
+    await verification.waitFor();
+    await page.keyboard.type('ll');
+    await verification.getByRole('button', { name: 'Close' }).click();
+    await verification.waitFor({ state: 'detached' });
+    await eventually(() => focused(view), 'the message box');
+    assert.equal(await view.composer.innerText(), 'Dear all');
+  });
+
+  check('a question that can wait opens once nobody types', { at }, async (view) => {
+    const { page, over } = view;
+    const question = over.getByText('Show link previews here?');
+    const compose = (type) =>
+      view.composer.evaluate((box, name) => {
+        box.dispatchEvent(new CompositionEvent(name, { bubbles: true }));
+      }, type);
+    await view.message(PIER).waitFor();
+    await view.composer.click();
+    await page.keyboard.type('Dear a');
+    await view.world('change', HARBOR, { encrypted: true });
+    // Longer than the pause it waits for, a letter now and then.
+    await page.keyboard.type('ll of you', { delay: 500 });
+    assert.equal(await question.count(), 0);
+    assert.equal(await view.composer.innerText(), 'Dear all of you');
+    // A word being composed has no keys for a while.
+    await compose('compositionstart');
+    await page.waitForTimeout(4000);
+    assert.equal(await question.count(), 0);
+    await compose('compositionend');
+    await question.waitFor();
+    assert.equal(await view.composer.innerText(), 'Dear all of you');
+  });
+
   for (const name of ['desktop', 'narrow window']) {
     check(
       `writing goes on after a dialog that a press opened: ${name}`,

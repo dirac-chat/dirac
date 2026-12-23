@@ -95,7 +95,7 @@ import {
 import { usePinnedRoomIds, usePinnedRooms } from '../../../hooks/usePinnedRooms';
 import { PopOut } from '../../../components/popout';
 import { TouchReach } from '../../../styles/TouchReach.css';
-import { UnreadBadge } from '../../../components/unread-badge';
+import { UnreadBadge, unreadWords } from '../../../components/unread-badge';
 import { WarmInviteSenders } from '../inbox/useInvitations';
 import { waysToBeginAtom } from '../../../state/waysToBegin';
 
@@ -252,7 +252,17 @@ function InvitesNavItem() {
                 Invites
               </Text>
             </Box>
-            {inviteCount > 0 && <UnreadBadge highlight count={inviteCount} />}
+            {inviteCount > 0 && (
+              <UnreadBadge
+                highlight
+                count={inviteCount}
+                label={unreadWords({
+                  total: inviteCount,
+                  highlight: inviteCount,
+                  invites: inviteCount,
+                })}
+              />
+            )}
           </Box>
         </NavItemContent>
       </NavLink>
@@ -690,7 +700,6 @@ export function Home() {
           {(!noRooms || (!waysBeside && inviteCount > 0)) && (
             <>
               <PinnedRoomsCategory
-                allPinnedRoomIds={pinnedRoomIds}
                 roomIds={sortedPinnedRooms}
                 visibleRoomIds={visiblePinnedRooms}
                 selectedRoomId={selectedRoomId ?? undefined}

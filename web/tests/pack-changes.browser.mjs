@@ -12,6 +12,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { openHarnessBrowser } from './support/harnessBrowser.mjs';
+import { eventually } from './support/homeserver.mjs';
 import { PLACED_PHOTO, uploadsTell } from './support/placedPicture.mjs';
 
 const base = process.env.PACK_TEST_URL ?? 'http://127.0.0.1:8082';
@@ -313,7 +314,8 @@ const CHECKS = {
     await ui.uploadAvatar('Animals', { ...PLACED_PHOTO, mimeType: '' });
     await ui.avatarThere('Animals');
     // The picture in the pack goes with a smaller one for the lists.
-    assert.equal((await run('uploads')).length, 3);
+    // They show as soon as they are picked, and go to the server after.
+    await eventually(async () => (await run('uploads')).length === 3);
     assert.deepEqual(
       (await uploadsTell(page)).map(({ place }) => place),
       [false, false, false]

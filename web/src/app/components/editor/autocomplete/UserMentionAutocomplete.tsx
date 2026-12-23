@@ -194,7 +194,7 @@ export function UserMentionAutocomplete({
                 </Text>
               }
               before={
-                <Avatar size="200">
+                <Avatar size="200" aria-hidden>
                   <UserAvatar
                     userId={roomMember.userId}
                     src={avatarUrl ?? undefined}

@@ -46,7 +46,7 @@ const forgetPageData = (retired: Retired, accountGone: boolean) => {
   const { account, signIn } = retired;
   // Its last address, not one a later sign-in of the same user left.
   deleteLastActivePath(account, signIn);
-  // Decrypted text the Recent Mentions menu kept for it.
+  // Where the mentions of the user are, kept for the lists of them.
   forgetMentionScans(account, signIn);
   // The hues it read from profile pictures.
   if (signIn !== undefined) forgetNameHues(signIn);

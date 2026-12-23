@@ -31,6 +31,7 @@ import { useVirtualizer } from '@tanstack/react-virtual';
 import classNames from 'classnames';
 
 import * as css from './MembersDrawer.css';
+import { Announced } from '../../components/Announced';
 import { UseStateProvider } from '../../components/UseStateProvider';
 import { UseAsyncSearchOptions, useAsyncSearch } from '../../hooks/useAsyncSearch';
 import { useDebounce } from '../../hooks/useDebounce';
@@ -139,7 +140,7 @@ function MemberItem({ member, presence, onClick, pressed, typing }: MemberItemPr
       onClick={onClick}
       before={
         <WithPresence presence={offline ? undefined : presence} size="Small" behind="Background">
-          <Avatar size="200">
+          <Avatar size="200" aria-hidden>
             <UserAvatar
               userId={member.userId}
               src={member.avatarUrl}
@@ -400,40 +401,46 @@ function MemberList({
                   radii="400"
                   before={<Icon size="50" src={Icons.Search} />}
                   after={
-                    countLabel !== undefined && !result ? (
-                      <IconButton
-                        size="300"
-                        radii="300"
-                        variant="Surface"
-                        aria-label="Show the member count"
-                        onClick={() => {
-                          resetSearch();
-                          setFindingMember(false);
-                        }}
-                      >
-                        <Icon size="50" src={Icons.Cross} />
-                      </IconButton>
-                    ) : (
-                      result && (
-                        <Chip
-                          variant={result.items.length > 0 ? 'Success' : 'Critical'}
-                          size="400"
-                          radii="Pill"
-                          aria-pressed
-                          onClick={() => {
-                            if (searchInputRef.current) {
-                              searchInputRef.current.value = '';
-                              searchInputRef.current.focus();
-                            }
-                            resetSearch();
-                          }}
-                          after={<Icon size="50" src={Icons.Cross} />}
-                        >
-                          <Text size="B300">{`${result.items.length || 'No'} ${
-                            result.items.length === 1 ? 'Result' : 'Results'
-                          }`}</Text>
-                        </Chip>
-                      )
+                    (countLabel !== undefined || result) && (
+                      <Announced>
+                        {countLabel !== undefined && !result ? (
+                          <IconButton
+                            size="300"
+                            radii="300"
+                            variant="Surface"
+                            aria-label="Show the member count"
+                            onClick={() => {
+                              resetSearch();
+                              setFindingMember(false);
+                            }}
+                          >
+                            <Icon size="50" src={Icons.Cross} />
+                          </IconButton>
+                        ) : (
+                          result && (
+                            <Chip
+                              variant={result.items.length > 0 ? 'Success' : 'Critical'}
+                              size="400"
+                              radii="Pill"
+                              className={
+                                css.MembersFound[result.items.length > 0 ? 'Success' : 'Critical']
+                              }
+                              onClick={() => {
+                                if (searchInputRef.current) {
+                                  searchInputRef.current.value = '';
+                                  searchInputRef.current.focus();
+                                }
+                                resetSearch();
+                              }}
+                              after={<Icon size="50" src={Icons.Cross} />}
+                            >
+                              <Text size="B300">{`${result.items.length || 'No'} ${
+                                result.items.length === 1 ? 'Result' : 'Results'
+                              }`}</Text>
+                            </Chip>
+                          )
+                        )}
+                      </Announced>
                     )
                   }
                 />
@@ -474,6 +481,7 @@ function MemberList({
                       variant="Background"
                       size="400"
                       radii="300"
+                      aria-expanded={!!anchor}
                       before={<Icon src={Icons.Filter} size="50" />}
                     >
                       <Text size="T200">{filter.name}</Text>
@@ -508,6 +516,7 @@ function MemberList({
                       variant="Background"
                       size="400"
                       radii="300"
+                      aria-expanded={!!anchor}
                       after={<Icon src={Icons.Sort} size="50" />}
                     >
                       <Text size="T200">{order.name}</Text>

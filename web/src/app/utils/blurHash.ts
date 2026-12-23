@@ -1,21 +1,23 @@
 import { encode, isBlurhashValid } from 'blurhash';
 
-export const encodeBlurHash = (
-  img: HTMLImageElement | HTMLVideoElement,
-  width?: number,
-  height?: number
-): string | undefined => {
-  const imgWidth = img instanceof HTMLVideoElement ? img.videoWidth : img.width;
-  const imgHeight = img instanceof HTMLVideoElement ? img.videoHeight : img.height;
+/**
+ * The hash says four colors in each direction and nothing of the shape, so a
+ * small square drawing gives the same one as a large, for a fraction of the
+ * work, which grows with every pixel.
+ */
+const SIDE = 64;
+
+export const encodeBlurHash = (img: HTMLImageElement): string | undefined => {
+  if (img.width === 0 || img.height === 0) return undefined;
   const canvas = document.createElement('canvas');
-  canvas.width = width || imgWidth;
-  canvas.height = height || imgHeight;
+  canvas.width = SIDE;
+  canvas.height = SIDE;
   const context = canvas.getContext('2d');
 
   if (!context) return undefined;
-  context.drawImage(img, 0, 0, canvas.width, canvas.height);
-  const data = context.getImageData(0, 0, canvas.width, canvas.height);
-  return encode(data.data, data.width, data.height, 4, 4);
+  context.imageSmoothingQuality = 'high';
+  context.drawImage(img, 0, 0, SIDE, SIDE);
+  return encode(context.getImageData(0, 0, SIDE, SIDE).data, SIDE, SIDE, 4, 4);
 };
 
 export const validBlurHash = (hash?: string): string | undefined => {

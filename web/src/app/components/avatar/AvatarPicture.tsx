@@ -20,6 +20,8 @@ export function AvatarPicture({ id, className, src, alt, renderFallback }: Avata
     return (
       <AvatarFallback
         ref={media.ref}
+        // An initial or an icon says nothing that the name does not.
+        aria-hidden
         className={className}
         style={{
           backgroundColor: colorMXID(id),

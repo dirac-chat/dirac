@@ -290,7 +290,20 @@ const tiles = async () => {
     const details = await box(page.getByTestId('tile-stack').locator('p').last());
     assert.equal(own.top, details.bottom + 12);
 
-    assert.equal((await at('tile-bare')).height, 20, 'nothing stands in for what is not given');
+    // As high as its one line of text, which each engine rounds its own way.
+    const oneLine = await page.getByTestId('tile-bare').evaluate((el) => {
+      const alone = document.body.appendChild(document.createElement('div'));
+      alone.style.font = getComputedStyle(el).font;
+      alone.textContent = el.textContent;
+      const { height } = alone.getBoundingClientRect();
+      alone.remove();
+      return height;
+    });
+    assert.equal(
+      (await at('tile-bare')).height,
+      oneLine,
+      'nothing stands in for what is not given'
+    );
     // A word longer than the tile is broken, not cut off or let out.
     const fits = await page
       .getByTestId('tile-long')

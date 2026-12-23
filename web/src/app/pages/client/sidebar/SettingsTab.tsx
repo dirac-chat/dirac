@@ -20,6 +20,8 @@ export function SettingsTab() {
       data-testid="account-tab"
       aria-label="Settings"
       aria-pressed={shown}
+      // They only lie over the page: the current tile is another.
+      aria-current={undefined}
       onClick={() => (shown ? close() : open())}
     >
       <SidebarItemTooltip tooltip="Settings">

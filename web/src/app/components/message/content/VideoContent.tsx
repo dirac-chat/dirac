@@ -48,6 +48,8 @@ import { usePictureTurn } from '../../../hooks/useNearViewport';
 import { useMediaShownFor, useShownMediaUrls } from '../../../hooks/useMediaShownFor';
 import { useMediaClient } from '../../../hooks/useMediaClient';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
+import { playAlone } from '../../../hooks/media';
+import { useReducedMotion } from '../../../hooks/useCachedMediaSrc';
 import { bytesToSize, millisecondsToMinutesAndSeconds } from '../../../utils/common';
 import {
   decryptFile,
@@ -103,7 +105,7 @@ export const VideoContent = as<'div', VideoContentProps>(
       url,
       info,
       encInfo,
-      autoPlay,
+      autoPlay: startsByItself,
       markedAsSpoiler,
       spoilerReason,
       senderId,
@@ -113,6 +115,8 @@ export const VideoContent = as<'div', VideoContentProps>(
     },
     ref
   ) => {
+    // Nothing moves by itself for someone who asked for less motion.
+    const autoPlay = !useReducedMotion() && startsByItself;
     const VIDEO_LOOP_LIMIT_MS = 5 * 60 * 1000;
     const loops = typeof info.duration === 'number' ? info.duration <= VIDEO_LOOP_LIMIT_MS : true;
     const mx = useMediaClient();
@@ -266,6 +270,8 @@ export const VideoContent = as<'div', VideoContentProps>(
 
     const handleRetry = () => {
       setError(false);
+      // The file that could not be played is not tried once more.
+      setResolved(undefined);
       setPendingKey(requestKey);
       loadSrc().catch(() => undefined);
     };
@@ -423,7 +429,7 @@ export const VideoContent = as<'div', VideoContentProps>(
             </Button>
           </Box>
         )}
-        {typeof srcForCurrent === 'string' && (
+        {typeof srcForCurrent === 'string' && !error && (
           <Box className={classNames(css.AbsoluteContainer, blurred && css.Blur)}>
             {renderVideo({
               title: body,
@@ -443,6 +449,7 @@ export const VideoContent = as<'div', VideoContentProps>(
               muted: autoPlayMuted,
               onVolumeChange: (evt) => {
                 const element = evt.currentTarget;
+                playAlone(element);
                 if (autoPlayMuted && !element.muted) {
                   setAutoPlayMuted(false);
                 }
@@ -460,7 +467,10 @@ export const VideoContent = as<'div', VideoContentProps>(
                 loops && loopsByRestart() ? (evt) => restartVideo(evt.currentTarget) : undefined,
               onPause:
                 loops && loopsByRestart() ? (evt) => notePause(evt.currentTarget) : undefined,
-              onPlay: loops && loopsByRestart() ? (evt) => notePlay(evt.currentTarget) : undefined,
+              onPlay: (evt) => {
+                playAlone(evt.currentTarget);
+                if (loops && loopsByRestart()) notePlay(evt.currentTarget);
+              },
               // A play before the metadata has loaded is what it must not
               // get there, so its controls show once it has.
               controls: !afterMetadata || load,
@@ -507,7 +517,7 @@ export const VideoContent = as<'div', VideoContentProps>(
             <Text size="T300">Too large to play here</Text>
           </Box>
         )}
-        {(error || requestFailed) && !tooLargeToPlay && !srcForCurrent && (
+        {(error || (requestFailed && !srcForCurrent)) && !tooLargeToPlay && (
           <Box className={css.AbsoluteContainer} alignItems="Center" justifyContent="Center">
             <TooltipProvider
               tooltip={

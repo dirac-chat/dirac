@@ -314,7 +314,10 @@ try {
     const picked = await page.evaluate(() => {
       const selection = window.getSelection();
       selection.selectAllChildren(document.querySelector('pre code'));
-      return selection.toString();
+      const text = selection.toString();
+      // WebKit keeps it when the next file is shown, whose lines would wait for it to go.
+      selection.removeAllRanges();
+      return text;
     });
     assert.equal(picked.trimEnd(), wrapping.trimEnd());
     assert.equal(await page.locator('pre code').textContent(), wrapping);

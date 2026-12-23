@@ -157,7 +157,7 @@ await mainViewSuite((check) => {
     await members.click();
     await page.getByText('5 Members').waitFor({ state: 'detached' });
     assert.equal(await members.getAttribute('aria-pressed'), 'false');
-    await view.openRoom('Ledger 4');
+    await view.openRoom('Ledger 4 unread messages, 1 mention');
     await view.message('The audit is done').waitFor();
     assert.equal(await page.getByText('4 Members').count(), 0, 'in the next room too');
     await members.focus();

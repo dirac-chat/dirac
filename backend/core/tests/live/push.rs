@@ -47,7 +47,7 @@ fn token_to(token: Option<&str>, gateway: &str) -> SetPushTokenParams {
 /// Sets the token, and returns the gateway the pushers carry; None where
 /// the homeserver refused them, as it must show in the account's push
 /// state (Continuwuity without the rig's gateway).
-async fn set_token(ui: &mut Ui, account: &str, key: &str) -> Option<String> {
+pub(super) async fn set_token(ui: &mut Ui, account: &str, key: &str) -> Option<String> {
     let gw = gateway();
     ui.request::<p::PushSetToken>(None, token_to(Some(key), &gw))
         .await;
@@ -79,7 +79,7 @@ fn enc(id: &str) -> String {
 }
 
 /// The tag the account keeps, set or not on the homeserver.
-async fn kept_tag(ui: &mut Ui, host: &DirHost, account: &str) -> String {
+pub(super) async fn kept_tag(ui: &mut Ui, host: &DirHost, account: &str) -> String {
     let accounts = ui.subscribe::<p::Accounts>(None, Empty {}).await;
     let slot = ui.replica(accounts).keyed[account]["slot"]
         .as_str()
@@ -319,7 +319,7 @@ async fn a_token_that_cannot_be_used_is_refused() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-fn pushed(tag: &str, room_id: &str, event_id: &str) -> Push {
+pub(super) fn pushed(tag: &str, room_id: &str, event_id: &str) -> Push {
     Push {
         tag: tag.to_owned(),
         room_id: Some(room_id.to_owned()),
@@ -329,7 +329,7 @@ fn pushed(tag: &str, room_id: &str, event_id: &str) -> Push {
     }
 }
 
-fn encrypted() -> Value {
+pub(super) fn encrypted() -> Value {
     json!({
         "initial_state": [{
             "type": "m.room.encryption",
@@ -340,7 +340,7 @@ fn encrypted() -> Value {
 }
 
 /// Sends a message and returns its event ID once the homeserver took it.
-async fn send(ui: &mut Ui, account: &str, room_id: &str, content: Value) -> String {
+pub(super) async fn send(ui: &mut Ui, account: &str, room_id: &str, content: Value) -> String {
     send_in(ui, account, room_id, Focus::Live, content).await
 }
 
@@ -465,7 +465,7 @@ fn mention(body: &str, user_id: &str) -> Value {
     json!({ "msgtype": "m.text", "body": body, "m.mentions": { "user_ids": [user_id] } })
 }
 
-async fn until_sync(ui: &mut Ui, account: &str, state: &'static str) {
+pub(super) async fn until_sync(ui: &mut Ui, account: &str, state: &'static str) {
     let session = ui
         .subscribe::<p::SessionStream>(Some(account), Empty {})
         .await;
@@ -479,15 +479,15 @@ async fn until_sync(ui: &mut Ui, account: &str, state: &'static str) {
 /// A notifier as the app's: subscribed to an account's notifications and
 /// clears, acknowledging what it takes, as its record of what it showed
 /// would.
-struct Notifier {
+pub(super) struct Notifier {
     account: String,
-    told: u32,
-    clears: u32,
+    pub(super) told: u32,
+    pub(super) clears: u32,
     acked: usize,
     acked_clears: usize,
 }
 
-async fn notifier(ui: &mut Ui, account: &str) -> Notifier {
+pub(super) async fn notifier(ui: &mut Ui, account: &str) -> Notifier {
     let told = ui
         .subscribe::<p::Notifications>(
             Some(account),
@@ -544,7 +544,7 @@ impl Notifier {
 
 /// Hands a push over as the app's push service does, while the notifiers
 /// acknowledge as the app's would, and returns what it came to.
-async fn push_through(
+pub(super) async fn push_through(
     backend: &Backend,
     ui: &mut Ui,
     notifiers: &mut [&mut Notifier],
@@ -575,7 +575,7 @@ fn shows(n: &Value, body: &str) -> bool {
 
 /// The event IDs of the notifications a replica of `notifications` got in
 /// `rooms`: the test's own, since other tests write to the same accounts.
-fn told(replica: &Replica, rooms: &[&str]) -> Vec<String> {
+pub(super) fn told(replica: &Replica, rooms: &[&str]) -> Vec<String> {
     let ours = |v: &&Value| v["roomId"].as_str().is_some_and(|r| rooms.contains(&r));
     for v in replica.values.iter().filter(ours) {
         eprintln!(
@@ -932,7 +932,7 @@ async fn a_push_is_told_by_the_device_s_rules_while_the_sync_is_stopped() {
     let _ = std::fs::remove_dir_all(&bob_dir);
 }
 
-async fn join(ui: &mut Ui, joiner: &str, room_id: &str) {
+pub(super) async fn join(ui: &mut Ui, joiner: &str, room_id: &str) {
     let rooms = ui.subscribe::<p::Rooms>(Some(joiner), Empty {}).await;
     ui.wait(rooms, "the invitation", |r| {
         r.keyed.get(room_id).map(|_| ())
@@ -1356,14 +1356,14 @@ async fn what_the_homeserver_pushes_is_told() {
 }
 
 /// Rules where every message of a room notifies.
-fn every_message() -> p::notifications::UnreadRules {
+pub(super) fn every_message() -> p::notifications::UnreadRules {
     let mut rules = p::notifications::UnreadRules::default();
     rules.defaults.room = p::notifications::MessageLevel::NotifyLoud;
     rules.defaults.encrypted_room = p::notifications::MessageLevel::NotifyLoud;
     rules
 }
 
-async fn until_sync_state(ui: &mut Ui, account: &str, state: &'static str) {
+pub(super) async fn until_sync_state(ui: &mut Ui, account: &str, state: &'static str) {
     let session = ui
         .subscribe::<p::SessionStream>(Some(account), Empty {})
         .await;

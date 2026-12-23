@@ -272,10 +272,9 @@ async fn sent_at(client: &Client, room_id: &RoomId, id: &EventId) -> Asked {
         }
         Err(error) => {
             tracing::debug!(%error, "could not read the message of a receipt");
-            let status = error.as_client_api_error().map(|e| e.status_code.as_u16());
-            match status {
-                Some(403 | 404) => Asked::Once,
-                _ => Asked::Failed(now_ms()),
+            match crate::error::refused_with(error.as_client_api_error(), &[403, 404]) {
+                true => Asked::Once,
+                false => Asked::Failed(now_ms()),
             }
         }
     }

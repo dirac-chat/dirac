@@ -143,6 +143,37 @@ object DiracBackend {
     }
   }
 
+  // Every push so far is handled: has the account \`tag\` sync for a
+  // moment, at most \`budgetMs\`, so that what the pushes told of is there
+  // when the app opens (Backend::sync_briefly_within). \`done\` hears true
+  // once there is nothing more to do for it, also when nothing was or could
+  // be done, and false when a newer push cut it short.
+  @JvmStatic
+  fun syncBriefly(context: Context, tag: String, done: PushDone, budgetMs: Long) {
+    val once = OncePushDone(done)
+    try {
+      if (!start(context)) {
+        once.done(true)
+        return
+      }
+      nativeSyncBriefly(tag, once, budgetMs)
+    } catch (error: Throwable) {
+      Log.e(TAG, "a brief sync could not be handed to the backend", error)
+      once.done(true)
+    }
+  }
+
+  // Ends the brief syncs under way: the caller's time for them is over.
+  @JvmStatic
+  fun endBriefSyncs() {
+    if (!loaded) return
+    try {
+      nativeEndBriefSyncs()
+    } catch (error: Throwable) {
+      Log.e(TAG, "the backend could not end its brief syncs", error)
+    }
+  }
+
   // This install's push token for \`platform\` ("fcm"), or null when the
   // platform took it back. Every signed-in account's pusher follows it.
   @JvmStatic
@@ -213,6 +244,10 @@ object DiracBackend {
   )
 
   @JvmStatic private external fun nativeCatchUp(tag: String, rooms: String, done: PushDone?, budgetMs: Long)
+
+  @JvmStatic private external fun nativeSyncBriefly(tag: String, done: PushDone?, budgetMs: Long)
+
+  @JvmStatic private external fun nativeEndBriefSyncs()
 
   @JvmStatic private external fun nativeSetPushToken(platform: String, appId: String, token: String?, order: Long)
 }

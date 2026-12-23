@@ -993,9 +993,7 @@ impl Inner {
                     let client = self.qr_client(&discovered).await?;
                     let oauth = client.oauth();
                     let mut login = oauth.login_with_qr_code(Some(&registration)).generate();
-                    if version == CodeVersion::Msc4388 {
-                        login.with_msc4388_support();
-                    }
+                    login.with_msc4388(version == CodeVersion::Msc4388);
                     login.cancelled_by(code.cancel.clone());
                     let progress = login.subscribe_to_progress();
                     let lifetime = login.code_lifetime();
@@ -1157,9 +1155,7 @@ impl Active {
             version.shown_for(),
             async |code: Code<'_>| {
                 let mut grant = oauth.grant_login_with_qr_code().generate();
-                if version == CodeVersion::Msc4388 {
-                    grant.with_msc4388_support();
-                }
+                grant.with_msc4388(version == CodeVersion::Msc4388);
                 grant.cancelled_by(code.cancel.clone());
                 let progress = grant.subscribe_to_progress();
                 let lifetime = grant.code_lifetime();

@@ -28,6 +28,7 @@ export const SidebarItem = as<'div', css.SidebarItemVariants>(
     <AsSidebarAvatarBox
       className={classNames(css.SidebarItem({ active }), className)}
       data-selected={active ? 'true' : undefined}
+      aria-current={active && (AsSidebarAvatarBox as string) === 'button' ? 'true' : undefined}
       {...props}
       ref={ref}
     >

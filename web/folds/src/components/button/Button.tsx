@@ -1,6 +1,7 @@
 import React, { ReactNode } from "react";
 import classNames from "classnames";
 import { as } from "../as";
+import { busyWith } from "../spinner/Spinner";
 import * as css from "./Button.css";
 
 type ButtonProps = {
@@ -29,6 +30,7 @@ export const Button = as<"button", css.ButtonVariants & ButtonProps>(
       className={classNames(css.Button({ size, variant, fill, outlined, radii }), className)}
       data-ui-before={before ? true : undefined}
       data-ui-after={after ? true : undefined}
+      aria-busy={busyWith(before, after)}
       {...props}
       ref={ref}
     >

@@ -168,7 +168,9 @@ function DesktopRecoveryDialog({
       backdrop={<OverlayBackdrop />}
     >
       <OverlayCenter>
-        <DialogTrap focusTrapOptions={focusTrapOptions}>{dialog}</DialogTrap>
+        <DialogTrap letsWritingGoOn={aboveClient} focusTrapOptions={focusTrapOptions}>
+          {dialog}
+        </DialogTrap>
       </OverlayCenter>
     </Overlay>
   );

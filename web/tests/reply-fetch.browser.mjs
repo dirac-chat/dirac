@@ -209,6 +209,7 @@ const run = async () => {
   await page.locator(`[data-room-id="${room}"]`).first().waitFor(PATIENCE);
 
   const timeline = page.getByTestId('timeline');
+  const pinsList = page.getByRole('complementary', { name: 'Pinned Messages' });
   const row = (text) =>
     timeline.locator('[data-item-id]').filter({ has: page.getByText(text, { exact: true }) });
   const line = (index) =>
@@ -304,21 +305,23 @@ const run = async () => {
 
   if (runs('competing')) {
     // Two views show a reply to one message: the timeline, and the pinned
-    // answer's card. The fetch they share goes on when one of them closes,
+    // answer's row. The fetch they share goes on when one of them closes,
     // and is not made again.
     const sharedLine = row('Shared answer').locator(`button[data-event-id="${shared}"]`);
     await eventually(async () => requestsFor(shared).length >= 1, PATIENCE);
     await page.getByRole('button', { name: 'Pinned messages' }).click();
-    const card = page.getByTestId('pin-menu').locator(`button[data-event-id="${shared}"]`);
+    const card = pinsList.locator(`button[data-event-id="${shared}"]`);
     await card.waitFor(PATIENCE);
-    assert.equal((await text(card)).trim(), '', 'the card waits for the same fetch');
+    assert.equal((await text(card)).trim(), '', 'the row waits for the same fetch');
     await page.keyboard.press('Escape');
+    await pinsList.waitFor({ state: 'detached', ...PATIENCE });
     sharedHold.release();
     await sharedLine.getByText('Shared question').waitFor(PATIENCE);
     assert.equal(requestsFor(shared).length, 1, 'the shared message was fetched once');
     await page.getByRole('button', { name: 'Pinned messages' }).click();
     await card.getByText('Shared question').waitFor(PATIENCE);
     await page.keyboard.press('Escape');
+    await pinsList.waitFor({ state: 'detached', ...PATIENCE });
   } else sharedHold.release();
 
   if (runs('missing')) {
@@ -330,10 +333,10 @@ const run = async () => {
   }
 
   if (runs('pinned')) {
-    // A pinned reply's card shows its question, and its deletion.
+    // A pinned reply's row shows its question, and its deletion.
     await friend.setState(room, 'm.room.pinned_events', '', { pinned: [answers[9]] });
     await page.getByRole('button', { name: 'Pinned messages' }).click();
-    const pinned = page.getByTestId('pin-menu').locator(`button[data-event-id="${question(10)}"]`);
+    const pinned = pinsList.locator(`button[data-event-id="${question(10)}"]`);
     await pinned.getByText('Old question 10').waitFor(PATIENCE);
     await friend.put(
       `/rooms/${encodeURIComponent(room)}/redact/${encodeURIComponent(question(10))}/${Date.now()}`,
@@ -341,6 +344,7 @@ const run = async () => {
     );
     await pinned.getByText(DELETED).waitFor(PATIENCE);
     await page.keyboard.press('Escape');
+    await pinsList.waitFor({ state: 'detached', ...PATIENCE });
   }
 
   if (runs('pinned-old')) {
@@ -352,11 +356,10 @@ const run = async () => {
       pinned: [oldPin, ...fillers.slice(-PINNED_LOADED)],
     });
     await page.getByRole('button', { name: 'Pinned messages' }).click();
-    const menu = page.getByTestId('pin-menu');
-    await menu.getByText(`filler ${FILLERS}`, { exact: true }).waitFor(PATIENCE);
-    // The oldest pin is the last card: scrolled to until it is asked for.
+    await pinsList.getByText(`filler ${FILLERS}`, { exact: true }).waitFor(PATIENCE);
+    // The oldest pin is the last row: scrolled to until it is asked for.
     await eventually(async () => {
-      await menu.hover();
+      await pinsList.hover();
       await page.mouse.wheel(0, 4000);
       return requestsFor(oldPin).length >= 1;
     }, PATIENCE);
@@ -369,13 +372,13 @@ const run = async () => {
     held.release();
     await eventually(async () => {
       await page.mouse.wheel(0, 4000);
-      return (await menu.getByText(DELETED).count()) > 0;
+      return (await pinsList.getByText(DELETED).count()) > 0;
     }, PATIENCE);
     for (let look = 0; look < 15; look += 1) {
       // eslint-disable-next-line no-await-in-loop
       assert.equal(
         // eslint-disable-next-line no-await-in-loop
-        await menu.getByText('Old pinned words', { exact: true }).count(),
+        await pinsList.getByText('Old pinned words', { exact: true }).count(),
         0,
         'a pinned message deleted while it was read never shows its words'
       );
@@ -383,6 +386,7 @@ const run = async () => {
       await delay(200);
     }
     await page.keyboard.press('Escape');
+    await pinsList.waitFor({ state: 'detached', ...PATIENCE });
   }
 
   if (runs('reload')) {

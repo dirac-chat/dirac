@@ -133,7 +133,9 @@ const open = async ({ query = '', camera = false } = {}) => {
   const page = await browser.newPage({ viewport: { width: 1000, height: 1000 } });
   page.on('pageerror', (error) => errors.push(error.message));
   await page.addInitScript((has) => {
-    Object.defineProperty(navigator.mediaDevices, 'enumerateDevices', {
+    // Of the kind, not of this one: WebKit forgets what is set on it alone.
+    Object.defineProperty(Object.getPrototypeOf(navigator.mediaDevices), 'enumerateDevices', {
+      configurable: true,
       value: async () => (has ? [{ kind: 'videoinput' }] : [{ kind: 'audioinput' }]),
     });
   }, camera);

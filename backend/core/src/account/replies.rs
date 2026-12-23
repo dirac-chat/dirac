@@ -1282,9 +1282,7 @@ async fn load_from(
 
 /// Whether the homeserver refused the event: unknown or not to be seen.
 pub(super) fn refused(error: &matrix_sdk::Error) -> bool {
-    error
-        .as_client_api_error()
-        .is_some_and(|error| matches!(error.status_code.as_u16(), 403 | 404))
+    crate::error::refused_with(error.as_client_api_error(), &[403, 404])
 }
 
 /// What a failed load comes to.
@@ -1301,6 +1299,10 @@ pub(super) fn failure(error: &matrix_sdk::Error) -> Outcome {
                 local: false,
             },
             408 | 500..=599 => Outcome::Retry {
+                after: None,
+                local: false,
+            },
+            _ if !crate::error::by_homeserver(api) => Outcome::Retry {
                 after: None,
                 local: false,
             },
@@ -1342,8 +1344,12 @@ pub(super) mod tests {
         status: u16,
         body: serde_json::Value,
     ) -> matrix_sdk::Error {
+        answered_with(status, &body.to_string())
+    }
+
+    /// What the SDK says of a request answered with `status` and `body`.
+    fn answered_with(status: u16, body: &str) -> matrix_sdk::Error {
         use matrix_sdk::ruma::api::{EndpointError as _, error::FromHttpResponseError};
-        let body = body.to_string();
         let response = matrix_sdk::ruma::exports::http::Response::builder()
             .status(status)
             .body(body.as_bytes())
@@ -2272,5 +2278,14 @@ pub(super) mod tests {
         assert!(refused(&error(404, "M_UNKNOWN")));
         assert!(refused(&error(403, "M_FORBIDDEN")));
         assert!(!refused(&error(429, "M_LIMIT_EXCEEDED")));
+        // A network that wants a sign-in first answers for the homeserver.
+        for status in [401, 403, 404, 511] {
+            let page = answered_with(status, "<!DOCTYPE html><html>Sign in</html>");
+            assert!(!refused(&page));
+            assert!(matches!(
+                failure(&page),
+                Outcome::Retry { local: false, .. }
+            ));
+        }
     }
 }

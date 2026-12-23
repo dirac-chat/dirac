@@ -828,7 +828,9 @@ const run = async (context, page) => {
     const spaceShown = () =>
       spaceTile.evaluate((element) => !element.closest('[inert]') && element.offsetHeight > 0);
     await otherToggle.click();
-    await page.locator(`${other} [aria-expanded="false"]`).waitFor(PATIENCE);
+    await page
+      .locator(`${other} [data-testid="account-toggle"][aria-expanded="false"]`)
+      .waitFor(PATIENCE);
     await page.waitForTimeout(400);
     assert.ok(await spaceShown(), 'the space with a mention went with the collapsed group');
     await picture.click({ button: 'right' });
@@ -860,7 +862,9 @@ const run = async (context, page) => {
     });
     await until(async () => assert.ok(await spaceShown(), 'a new mention did not bring it back'));
     await otherToggle.click();
-    await page.locator(`${other} [aria-expanded="true"]`).waitFor(PATIENCE);
+    await page
+      .locator(`${other} [data-testid="account-toggle"][aria-expanded="true"]`)
+      .waitFor(PATIENCE);
     await picture.click({ button: 'right' });
     await page.getByTestId('mark-everything-read').click();
     await spaceBadge.waitFor({ state: 'detached', ...PATIENCE });
@@ -1142,7 +1146,9 @@ const run = async (context, page) => {
     });
     const toggle = page.locator(`${group(b)} [data-testid="account-toggle"]`);
     await toggle.click();
-    await page.locator(`${group(b)} [aria-expanded="false"]`).waitFor(PATIENCE);
+    await page
+      .locator(`${group(b)} [data-testid="account-toggle"][aria-expanded="false"]`)
+      .waitFor(PATIENCE);
     // Its spaces slide shut and can no longer be reached.
     await page.waitForFunction(
       (selector) => {
@@ -1169,7 +1175,9 @@ const run = async (context, page) => {
       element.dataset.sameTile = 'yes';
     });
     await toggle.click();
-    await page.locator(`${group(b)} [aria-expanded="false"]`).waitFor(PATIENCE);
+    await page
+      .locator(`${group(b)} [data-testid="account-toggle"][aria-expanded="false"]`)
+      .waitFor(PATIENCE);
     await page.waitForTimeout(400);
     assert.ok(await shownTile(), 'the pinned space went with the collapsed group');
     assert.equal(await tile.getAttribute('data-same-tile'), 'yes', 'the pinned tile was remounted');
@@ -1183,11 +1191,15 @@ const run = async (context, page) => {
       'the add button stayed on the collapsed group'
     );
     await page.reload();
-    await page.locator(`${group(b)} [aria-expanded="false"]`).waitFor(PATIENCE);
+    await page
+      .locator(`${group(b)} [data-testid="account-toggle"][aria-expanded="false"]`)
+      .waitFor(PATIENCE);
     await tile.waitFor(PATIENCE);
     assert.ok(await shownTile(), 'the pin was lost on reload');
     await until(() => open(b, { kind: 'home' }));
-    await page.locator(`${group(b)} [aria-expanded="false"]`).waitFor(PATIENCE);
+    await page
+      .locator(`${group(b)} [data-testid="account-toggle"][aria-expanded="false"]`)
+      .waitFor(PATIENCE);
     await tile.waitFor(PATIENCE);
     assert.ok(await shownTile(), 'the pin was lost with the account open');
     await until(() => open(a, { kind: 'home' }));
@@ -1248,13 +1260,17 @@ const run = async (context, page) => {
       element.dataset.sameTile = 'open';
     });
     await toggle.click();
-    await page.locator(`${group(b)} [aria-expanded="false"]`).waitFor(PATIENCE);
+    await page
+      .locator(`${group(b)} [data-testid="account-toggle"][aria-expanded="false"]`)
+      .waitFor(PATIENCE);
     await page.waitForTimeout(400);
     assert.ok(await shownTile(), 'the open space went with the collapsed group');
     assert.equal(await tile.getAttribute('data-same-tile'), 'open', 'the open tile was remounted');
     assert.ok(await selectedMark(), 'the open space lost its selected mark');
     await page.reload();
-    await page.locator(`${group(b)} [aria-expanded="false"]`).waitFor(PATIENCE);
+    await page
+      .locator(`${group(b)} [data-testid="account-toggle"][aria-expanded="false"]`)
+      .waitFor(PATIENCE);
     await tile.waitFor(PATIENCE);
     await until(async () => assert.ok(await shownTile(), 'the open space went after a reload'));
     assert.ok(await selectedMark(), 'the open space lost its selected mark after a reload');
@@ -1264,7 +1280,12 @@ const run = async (context, page) => {
       window.location.hash = `#/${encodeURIComponent(spaceId)}/`;
     }, b.space);
     await until(async () => assert.ok(await shownTile(), 'a link to the space did not show it'));
-    assert.equal(await page.locator(`${group(b)} [aria-expanded="false"]`).count(), 1);
+    assert.equal(
+      await page
+        .locator(`${group(b)} [data-testid="account-toggle"][aria-expanded="false"]`)
+        .count(),
+      1
+    );
     await tile.click({ button: 'right' });
     await pinEntry('Pin').click(PATIENCE);
     await pinEntry('Pin').waitFor({ state: 'detached', ...PATIENCE });

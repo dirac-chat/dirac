@@ -2368,6 +2368,7 @@ impl Inner {
     async fn client_on(&self, homeserver: &str, location: &str, exclusive: bool) -> Result<Client> {
         let builder = Client::builder()
             .homeserver_url(homeserver)
+            .media_fetcher(Arc::new(super::web_page::FilesOnly))
             // The backend requires simplified sliding sync; asking for it
             // outright keeps a restart from needing the network. Unstable
             // is the only version the SDK's sync loop speaks; see
@@ -2405,7 +2406,12 @@ impl Inner {
         #[cfg(not(target_family = "wasm"))]
         let builder = {
             crate::transport::check(homeserver)?;
-            crate::transport::configure(builder, self.host.proxy())?
+            crate::transport::configure_with(
+                crate::transport::HTTPS_ONLY,
+                builder,
+                self.host.proxy(),
+                self.connected.clone(),
+            )?
         };
         // With the host's store key, the stores' files are encrypted whole
         // (SQLCipher), as a folder kept in the clear is once converted
@@ -3895,6 +3901,7 @@ impl Inner {
             dropped: eyeball::SharedObservable::new(Vec::new()),
             kept: Default::default(),
             pins: Default::default(),
+            arranged: Default::default(),
             served_own_keys: Default::default(),
             served_own_keys_answers: eyeball::SharedObservable::new(0),
             key_looks: eyeball::SharedObservable::new(0),
@@ -3939,6 +3946,7 @@ impl Inner {
             emoji: Default::default(),
             settings,
             recency: Default::default(),
+            people: Default::default(),
             own_typing: Default::default(),
             elsewhere: Arc::new(super::elsewhere::Elsewhere::new(
                 self.host.clone(),
@@ -3954,6 +3962,7 @@ impl Inner {
             keeping_ready: Default::default(),
             preparations: Arc::new(tokio::sync::RwLock::new(true)),
             background_now: self.background.subscribe(),
+            briefly: Arc::new(super::brief::Briefly::new(*self.background.borrow())),
             in_view: Default::default(),
             foreground: Default::default(),
             media_waiting: tokio::sync::watch::channel(Default::default()).0,
@@ -4015,6 +4024,7 @@ impl Inner {
         // homeserver has not taken: nothing waits for them, and a room counted
         // first keeps its count. Records are kept only where no other
         // backend can write them meanwhile.
+        active.follow_arranged();
         if self.host.fences_store_writers() {
             active.take_up_kept().await;
             active.book.keep_records(&client);
@@ -4042,6 +4052,7 @@ impl Inner {
             active.joins.newest.clone(),
             active.told.clone(),
             active.elsewhere.clone(),
+            active.background_now.clone(),
         );
         active.keep(spawn(notifications::announce_task(
             active.clone(),
@@ -4078,7 +4089,7 @@ impl Inner {
         if !*background.borrow_and_update() {
             active.sync.start().await;
         }
-        active.keep(spawn(super::follow_background(active.clone(), background)));
+        active.keep(spawn(super::brief::follow(active.clone(), background)));
         #[cfg(not(target_family = "wasm"))]
         active.keep(spawn(super::pushers::pusher_task(
             active.clone(),
@@ -4287,6 +4298,12 @@ impl Inner {
             active.clone(),
             self.host.clone(),
             self.slot.clone(),
+        )));
+        #[cfg(not(target_family = "wasm"))]
+        active.keep(spawn(super::back::watch(
+            active.clone(),
+            self.host.clone(),
+            self.connected.clone(),
         )));
         active.keep(spawn(super::session::summary_task(
             self.clone(),
@@ -5791,11 +5808,21 @@ pub(super) mod tests {
         account: AccountBackend,
         dir: &std::path::Path,
     ) -> (AccountBackend, Arc<Active>) {
+        restarted_in(account, dir, false).await
+    }
+
+    /// [`restarted`], in the `background`: a push starts the app.
+    pub(in crate::account) async fn restarted_in(
+        account: AccountBackend,
+        dir: &std::path::Path,
+        background: bool,
+    ) -> (AccountBackend, Arc<Active>) {
         account.shutdown().await;
         drop(account);
         let host = Arc::new(DirHost::new(dir, "Dirac test"));
         // It restores its stored session on its own.
-        let account = AccountBackend::new(host, "slot", Arc::new(Recorded::default()));
+        let claims = Arc::new(Recorded::default());
+        let account = AccountBackend::new_with(host, "slot", claims, background);
         let mut phase = account.inner.phase.subscribe();
         let started = tokio::time::timeout(
             WAIT,

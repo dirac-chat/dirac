@@ -21,7 +21,6 @@ import {
 import { getImageInfo, getVideoInfo } from '../../utils/matrix';
 import { TUploadItem } from '../../state/room/roomInputDrafts';
 import { encodeBlurHash } from '../../utils/blurHash';
-import { scaleYDimension } from '../../utils/common';
 import { getFileName } from '../../utils/fileName';
 import { AnimatedThumbnailWorkerClient } from '../../workers/AnimatedThumbnailWorkerClient';
 import { inspectAnimatedImageFile } from '../../utils/media/animatedImage';
@@ -175,7 +174,7 @@ export const getImageMsgContent = async (
   let thumbnail: PreparedThumbnail | undefined;
   try {
     if (imgEl) {
-      const blurHash = encodeBlurHash(imgEl, 512, scaleYDimension(imgEl.width, 512, imgEl.height));
+      const blurHash = encodeBlurHash(imgEl);
       const thumbnailType = getImageThumbnailMimeType(originalFile.type);
       const thumbnailDimensions = getElementThumbnailDimensions(imgEl.width, imgEl.height);
       const inspection: AnimatedImageInspection =
@@ -234,7 +233,8 @@ export const getImageMsgContent = async (
 export const getVideoMsgContent = async (item: TUploadItem): Promise<PreparedAttachment> => {
   const { file, originalFile, metadata } = item;
 
-  const [videoError, videoEl] = await to(loadVideoElement(getVideoFileUrl(originalFile)));
+  const videoUrl = getVideoFileUrl(originalFile);
+  const [videoError, videoEl] = await to(loadVideoElement(videoUrl));
   if (videoError) console.warn(videoError);
 
   const content: MsgContent = {
@@ -260,17 +260,12 @@ export const getVideoMsgContent = async (item: TUploadItem): Promise<PreparedAtt
       content.info = {
         ...(content.info as MsgContent),
         thumbnail_info: {
-          [MATRIX_BLUR_HASH_PROPERTY_NAME]:
-            picture &&
-            encodeBlurHash(
-              picture,
-              512,
-              scaleYDimension(videoEl.videoWidth, 512, videoEl.videoHeight)
-            ),
+          [MATRIX_BLUR_HASH_PROPERTY_NAME]: picture && encodeBlurHash(picture),
         },
       };
     }
   }
+  URL.revokeObjectURL(videoUrl);
   return { content, thumbnail };
 };
 

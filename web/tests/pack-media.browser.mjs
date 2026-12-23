@@ -259,9 +259,12 @@ try {
   await run('reset');
   requests = [];
   await run('setting', 'mediaAutoLoad', 'always');
+  const asked = Date.now();
   await run('mountMedia', 400);
   await page.waitForFunction(() => document.querySelectorAll('img').length > 0);
+  const took = Date.now() - asked;
   // No pack metadata: one bounded original request establishes animation status.
+  // Only an original that takes a second has a still thumbnail asked for beside it.
   // Wait for the deferred display-size reduction so the src is final.
   await page.waitForFunction(
     () =>
@@ -269,7 +272,10 @@ try {
       window.packTests.resourceStats().reducing === 0
   );
   const firstStaticSrc = await page.locator('#root img').first().getAttribute('src');
-  assert.equal(requests.length, 1);
+  const thumbnails = requests.filter(({ url }) => new URL(url).searchParams.get('width')).length;
+  assert.equal(requests.length - thumbnails, 1);
+  assert.ok(thumbnails <= (took < 1000 ? 0 : 1), `${thumbnails} thumbnails after ${took} ms`);
+  const loaded = requests.length;
   await page.evaluate(() => window.scrollTo(0, 15000));
   await page.waitForTimeout(100);
   assert.equal(
@@ -280,7 +286,11 @@ try {
   await run('setting', 'mediaAutoLoad', 'never');
   await page.evaluate(() => window.scrollTo(0, 0));
   await page.waitForFunction(() => document.querySelectorAll('img').length > 0);
-  assert.equal(requests.length, 1, 'cached media should remain available with auto-load disabled');
+  assert.equal(
+    requests.length,
+    loaded,
+    'cached media should remain available with auto-load disabled'
+  );
   await run('reset');
   requests = [];
   await run('mountMedia');

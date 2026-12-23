@@ -1,26 +1,19 @@
 import { useCallback } from 'react';
 import { useAtomValue } from 'jotai';
-import { AccountDataEvent } from '../../../types/matrix/accountData';
-import { useCommand } from '../../../backend/hooks';
-import { useAccountDataContent, useRooms } from '../../hooks/useRooms';
-import {
-  InCinnySpacesContent,
-  sidebarContent,
-  sidebarItemWithout,
-  useSidebarItems,
-} from '../../hooks/useSidebarItems';
+import { useArrangeSpaces } from '../../hooks/useArrangeSpaces';
+import { useRooms } from '../../hooks/useRooms';
+import { sidebarItemWithout, useSidebarItems } from '../../hooks/useSidebarItems';
 import { useOrphanSpaces } from '../../state/hooks/roomSelectors';
 import { allRoomsAtom } from '../../state/room-list/roomList';
 import { roomToParentsAtom } from '../../state/room/roomToParents';
 
 /**
  * Which spaces stand in the sidebar, and putting one there or taking it out.
- * A change shows at once and is stored in the account.
+ * A change shows at once; the backend keeps it until the account has it.
  */
 export const useSidebarPlace = () => {
-  const command = useCommand();
   const orphans = useOrphanSpaces(useRooms(), allRoomsAtom, useAtomValue(roomToParentsAtom));
-  const content = useAccountDataContent<InCinnySpacesContent>(AccountDataEvent.CinnySpaces);
+  const arrange = useArrangeSpaces(orphans);
   const [items, showItems] = useSidebarItems(orphans);
 
   const has = useCallback(
@@ -33,19 +26,12 @@ export const useSidebarPlace = () => {
   const put = useCallback(
     async (spaceId: string, inside: boolean) => {
       const without = sidebarItemWithout(items, spaceId);
-      const next = inside ? [...without, spaceId] : without;
-      showItems(next);
-      try {
-        await command('account.setData', {
-          type: AccountDataEvent.CinnySpaces,
-          content: sidebarContent(content, next),
-        });
-      } catch (error) {
-        showItems(items);
-        throw error;
-      }
+      // One in no other space always shows: behind the others.
+      showItems(inside || orphans.includes(spaceId) ? [...without, spaceId] : without);
+      const made = await arrange(spaceId, { t: inside ? 'on' : 'out' });
+      if (!made) showItems(items);
     },
-    [command, content, items, showItems]
+    [arrange, items, orphans, showItems]
   );
   return { has, put };
 };

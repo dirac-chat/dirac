@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { openHarnessBrowser } from './support/harnessBrowser.mjs';
+import { isChromium, openHarnessBrowser } from './support/harnessBrowser.mjs';
 import { assertStyles, box, paintedOn, styles } from './support/seen.mjs';
 
 const browser = await openHarnessBrowser(process.env.PAGE_PARTS_TEST_BROWSER ?? 'msedge');
@@ -632,7 +632,8 @@ const baseStyles = async () => {
   await assertStyles('sound without controls', page.getByTestId('audio-bare'), { display: 'none' });
   assert.equal(await page.getByTestId('audio-controls').isVisible(), true);
   await assertStyles('a touched element', page.locator('a').first(), {
-    webkitTapHighlightColor: NONE,
+    // Firefox has no such highlight.
+    ...(browser.browserType().name() === 'firefox' ? {} : { webkitTapHighlightColor: NONE }),
   });
   // The app's own emoji font, not the system's.
   await assertStyles('emoji', page.getByTestId('emoji'), { fontFamily: 'Twemoji' });
@@ -673,24 +674,31 @@ const edges = async () => {
       );
     }, sides);
 
+  // Playwright gives a page a display with a cutout in Chromium only.
+  const cutouts = isChromium(browser);
+  if (!cutouts) console.log('SKIP the insets of the display: they need Chromium');
   const plain = await open('view=base');
   assert.deepEqual(await insets(plain), { safe: '0px', window: '0px', root: '0px' });
-  await display(plain, { top: 40, right: 10, bottom: 20, left: 12 });
-  // The root element keeps clear of every edge, as on an iPad.
-  assert.deepEqual(await insets(plain), {
-    safe: '40px 10px 20px 12px',
-    window: '40px',
-    root: '40px 10px 20px 12px',
-  });
-  await bars(plain, { 'inset-top': '90px' });
-  assert.equal((await insets(plain)).window, '40px', 'the bars are the Android app’s alone');
+  if (cutouts) {
+    await display(plain, { top: 40, right: 10, bottom: 20, left: 12 });
+    // The root element keeps clear of every edge, as on an iPad.
+    assert.deepEqual(await insets(plain), {
+      safe: '40px 10px 20px 12px',
+      window: '40px',
+      root: '40px 10px 20px 12px',
+    });
+    await bars(plain, { 'inset-top': '90px' });
+    assert.equal((await insets(plain)).window, '40px', 'the bars are the Android app’s alone');
+  }
   await plain.close();
 
-  // Around columns side by side it leaves the edge below to them.
-  const columns = await open('view=frame');
-  await display(columns, { top: 40, right: 10, bottom: 20, left: 12 });
-  assert.equal((await insets(columns)).root, '40px 10px 0px 12px');
-  await columns.close();
+  if (cutouts) {
+    // Around columns side by side it leaves the edge below to them.
+    const columns = await open('view=frame');
+    await display(columns, { top: 40, right: 10, bottom: 20, left: 12 });
+    assert.equal((await insets(columns)).root, '40px 10px 0px 12px');
+    await columns.close();
+  }
 
   const android = await open('view=base', { userAgent: ANDROID });
   assert.deepEqual(await insets(android), { safe: '0px', window: '0px', root: '0px' });
@@ -705,17 +713,19 @@ const edges = async () => {
     window: '24px',
     root: '24px 48px 16px 2px',
   });
-  // The larger of the bars and the display cutout, side by side.
-  await display(android, { top: 40, right: 10, bottom: 20, left: 12 });
-  assert.equal((await insets(android)).safe, '40px 48px 20px 12px');
-  // With the keyboard open nothing is left of the cutout below.
-  await bars(android, { 'cutout-bottom-scale': '0', 'inset-bottom': '0px' });
-  assert.equal((await insets(android)).safe, '40px 48px 0px 12px');
+  if (cutouts) {
+    // The larger of the bars and the display cutout, side by side.
+    await display(android, { top: 40, right: 10, bottom: 20, left: 12 });
+    assert.equal((await insets(android)).safe, '40px 48px 20px 12px');
+    // With the keyboard open nothing is left of the cutout below.
+    await bars(android, { 'cutout-bottom-scale': '0', 'inset-bottom': '0px' });
+    assert.equal((await insets(android)).safe, '40px 48px 0px 12px');
+  }
   // Locking the page's scroll writes a padding on the body, not on the root.
   await android.evaluate(() => {
     document.body.style.paddingTop = '0px';
   });
-  assert.equal((await insets(android)).root, '40px 48px 0px 12px');
+  assert.equal((await insets(android)).root, cutouts ? '40px 48px 0px 12px' : '24px 48px 16px 2px');
   await assertStyles('the root element', android.locator('#root'), {
     width: '1280px',
     height: '900px',
@@ -735,6 +745,10 @@ const stripColor = async () => {
   assert.equal(await paintedOn(android.locator('body')), await theme(android, 'Surface.Container'));
   await android.evaluate(() => window.pageParts.showPage(false));
   await android.getByTestId('page').waitFor({ state: 'detached' });
+  // The strip's color is taken back once React is done with the page.
+  await android.waitForFunction(
+    () => !document.body.style.getPropertyValue('--app-android-safe-area-background')
+  );
   assert.equal(await strip(android), '', 'nothing is left of a page that is gone');
   assert.equal(
     await paintedOn(android.locator('body')),

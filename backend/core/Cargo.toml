@@ -62,7 +62,7 @@ zeroize = "1.9.2"
 # The media pre-fetch's bookkeeping (`prefetch::store`) and the conversion
 # of a data folder kept in the clear (`store_conversion`): the version the
 # search index and the SDK's stores use, so that one SQLite is linked.
-rusqlite = { version = "0.41", default-features = false }
+rusqlite = { version = "0.43", default-features = false }
 # The pre-fetch's network limit counts by the machine's local calendar
 # (`prefetch::meter`): the version the SDK's dependencies already bring.
 chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }

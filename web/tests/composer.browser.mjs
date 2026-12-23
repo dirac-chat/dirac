@@ -299,6 +299,13 @@ const toDeviceUntil = async (dev, check, timeout, from) => {
  */
 let phonePage;
 
+/** Typed: what Playwright fills in at once stays empty in this dialog in Firefox. */
+const writePoll = async (page, question, first, second) => {
+  await page.getByPlaceholder('Ask a question…').pressSequentially(question);
+  await page.getByPlaceholder('Option 1').pressSequentially(first);
+  await page.getByPlaceholder('Option 2').pressSequentially(second);
+};
+
 const run = async (page) => {
   const me = await device(homeserver, accounts[0]);
   const friend = await device(homeserver, accounts[1]);
@@ -768,9 +775,7 @@ const run = async (page) => {
   // On a wide window the composer has a button that makes a poll, as the
   // add menu does on a phone.
   await page.getByRole('button', { name: 'Poll', exact: true }).click();
-  await page.getByPlaceholder('Ask a question…').fill('Which wood?');
-  await page.getByPlaceholder('Option 1').fill('Oak');
-  await page.getByPlaceholder('Option 2').fill('Pine');
+  await writePoll(page, 'Which wood?', 'Oak', 'Pine');
   await page.getByRole('button', { name: 'Create poll', exact: true }).click();
   await timeline.getByTestId('poll').getByText('Which wood?').waitFor(PATIENCE);
   done.pollButton = true;
@@ -1338,9 +1343,7 @@ const run = async (page) => {
     `the measured timeline includes the thread's header: ${JSON.stringify(measured)}`
   );
   await page.getByRole('button', { name: 'Poll', exact: true }).click();
-  await page.getByPlaceholder('Ask a question…').fill('Which glue?');
-  await page.getByPlaceholder('Option 1').fill('Hide');
-  await page.getByPlaceholder('Option 2').fill('Epoxy');
+  await writePoll(page, 'Which glue?', 'Hide', 'Epoxy');
   await page.getByRole('button', { name: 'Create poll', exact: true }).click();
   const threadPoll = await eventually(async () =>
     (
@@ -1450,9 +1453,7 @@ const run = async (page) => {
   // A dialog that is open when the right is taken away refuses to create.
   await friend.put(levelsPath, pollAt('m.poll.start', 50));
   await pollButton.click(PATIENCE);
-  await page.getByPlaceholder('Ask a question…').fill('Which frame?');
-  await page.getByPlaceholder('Option 1').fill('Oak');
-  await page.getByPlaceholder('Option 2').fill('Walnut');
+  await writePoll(page, 'Which frame?', 'Oak', 'Walnut');
   const create = page.getByRole('button', { name: 'Create poll', exact: true });
   assert.ok(await create.isEnabled());
   await friend.put(levelsPath, pollAt(POLL_TYPE, 50));
@@ -1507,9 +1508,7 @@ const run = async (page) => {
   });
   await pollButton.waitFor(PATIENCE);
   await pollButton.click();
-  await page.getByPlaceholder('Ask a question…').fill('Which color?');
-  await page.getByPlaceholder('Option 1').fill('Blue');
-  await page.getByPlaceholder('Option 2').fill('Green');
+  await writePoll(page, 'Which color?', 'Blue', 'Green');
   await eventually(async () => create.isEnabled());
   await page.getByRole('button', { name: 'Cancel', exact: true }).click();
   await openMain();

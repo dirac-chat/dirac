@@ -213,6 +213,9 @@ pub(crate) struct Timelines {
     /// The rooms about to get a timeline, one after another: subscribed to
     /// with the first. See [`Timelines::expect_rooms`].
     expected: Mutex<Vec<OwnedRoomId>>,
+    /// The rooms subscribed to without a timeline, for a brief sync. See
+    /// [`Timelines::subscribe_also`].
+    also: Mutex<Vec<OwnedRoomId>>,
     /// Distinguishes item IDs from different builds of a timeline.
     next_instance: AtomicU64,
     /// The JSON of events this device sent, by transaction ID, for showing
@@ -477,18 +480,39 @@ impl Timelines {
         self.expected.lock().unwrap().retain(|room| room != room_id);
     }
 
+    /// Subscribes to `rooms` as well, in place of those of the last call,
+    /// for a sync in the background (`brief`): their newest messages come
+    /// whole, not the last one only.
+    #[cfg(not(target_family = "wasm"))]
+    pub(super) async fn subscribe_also(
+        &self,
+        rooms: Vec<OwnedRoomId>,
+        subscriptions: &dyn Subscriptions,
+    ) {
+        let built = self.built.lock().await;
+        *self.also.lock().unwrap() = rooms;
+        self.update_room_subscriptions(&built, subscriptions).await;
+    }
+
+    /// The app is in front: those subscriptions go with the next change of
+    /// the set. Not at once, which would end the sync request under way.
+    pub(super) fn subscribe_also_no_more(&self) {
+        self.also.lock().unwrap().clear();
+    }
+
     /// Replaces the room subscriptions with the rooms that still have a built
-    /// timeline and those about to get one.
+    /// timeline, those about to get one, and those of a brief sync.
     async fn update_room_subscriptions(
         &self,
         built: &VecDeque<Built>,
         subscriptions: &dyn Subscriptions,
     ) {
         let expected = self.expected.lock().unwrap().clone();
+        let also = self.also.lock().unwrap().clone();
         let mut rooms: Vec<&RoomId> = built
             .iter()
             .map(|(key, ..)| &*key.room_id)
-            .chain(expected.iter().map(|room| &**room))
+            .chain(expected.iter().chain(&also).map(|room| &**room))
             .collect();
         rooms.sort();
         rooms.dedup();

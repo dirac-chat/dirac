@@ -8,7 +8,7 @@ import React, {
   useRef,
   useSyncExternalStore,
 } from 'react';
-import { BackendClient, RequestOptions, StreamName } from './client';
+import { BackendClient, BackendError, RequestOptions, StreamName } from './client';
 import { Commands, Streams } from './protocol.gen';
 import { freshSessionVerification, shownSession } from './sessionTrust';
 import {
@@ -429,6 +429,17 @@ export const useStreamStatus = <S extends StreamName>(
 ): StreamStatus => {
   const store: StreamStore = useStore(stream, params, account);
   const get = useCallback(() => store.status, [store]);
+  return useSyncExternalStore(store.subscribe, get);
+};
+
+/** Why a stream has ended, until it is there again. */
+export const useStreamError = <S extends StreamName>(
+  stream: S,
+  params: Streams[S]['params'],
+  account: string | undefined
+): BackendError | undefined => {
+  const store: StreamStore = useStore(stream, params, account);
+  const get = useCallback(() => store.error, [store]);
   return useSyncExternalStore(store.subscribe, get);
 };
 

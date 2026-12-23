@@ -1,3 +1,4 @@
+export * from './playAlone';
 export * from './useMediaPlay';
 export * from './useMediaPlayTimeCallback';
 export * from './useMediaSeek';

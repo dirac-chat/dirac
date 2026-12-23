@@ -6,10 +6,13 @@
 //   node tests/harness-suites.mjs [suite...]
 //
 // HARNESS_BROWSER is the browser channel for every suite (default `msedge`;
-// `chrome`, or `chromium` for Playwright's own build). HARNESS_PORT is the dev
+// `chrome`, or `chromium`, `firefox` and `webkit` for Playwright's own builds;
+// in the last two the few steps that need Chromium's protocol are left out,
+// each with a SKIP line). HARNESS_PORT is the dev
 // server's port (default 8099). HARNESS_CONCURRENCY sets how many suites run
 // concurrently (default min(4, CPUs)). HARNESS_SUITE_SECONDS is how long one
-// suite may run before it is stopped and failed (default 300). Exits non-zero
+// suite may run before it is stopped and failed (default 300, in Firefox and
+// WebKit 900). Exits non-zero
 // when a suite fails.
 
 import { spawn } from 'node:child_process';
@@ -44,9 +47,18 @@ const SUITES = {
   'main-view-timeline': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'main-view-phone': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'main-view-messages': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
+  'main-view-refusals': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
+  'main-view-polls': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
+  'main-view-media': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
+  'main-view-sound': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
+  'main-view-viewer': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
+  'main-view-previews': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
+  'main-view-pdf': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'main-view-rooms': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'main-view-switch': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'main-view-header': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
+  'main-view-mentions': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
+  'main-view-pins': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'main-view-dialogs': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'main-view-members': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'notifications-page': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
@@ -54,6 +66,10 @@ const SUITES = {
   'profile-card': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'new-chat': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'start-page': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
+  'composer-drafts': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
+  'composer-files': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
+  'composer-looks': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
+  'composer-sends': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   christmas: { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'settings-ways': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'settings-layout': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
@@ -72,12 +88,17 @@ const SUITES = {
       'tests/sign-out.html',
       'tests/room-dialogs.html',
       'tests/preferences.html',
+      'tests/main-view.html',
+      'tests/client-pages.html',
+      'tests/qr-sign-in.html',
+      'tests/top-banner.html',
     ],
   },
   'device-settings': { prefix: 'DEVICE_SETTINGS', html: ['tests/device-settings.html'] },
   'mobile-surfaces': { prefix: 'MOBILE_SURFACES', html: ['tests/mobile-surfaces.html'] },
   'explore-rooms': { prefix: 'EXPLORE_ROOMS', html: ['tests/explore-rooms.html'] },
   'search-filters': { prefix: 'WHOLE_APP', html: ['tests/whole-app.html'] },
+  'search-pick': { prefix: 'WHOLE_APP', html: ['tests/whole-app.html'] },
   'settings-questions': { prefix: 'SETTINGS_VALUES', html: ['tests/settings-values.html'] },
   'pack-media': { prefix: 'PACK', html: ['tests/pack-media.html'] },
   'call-layers': { prefix: 'CLIENT_PAGES', html: ['tests/client-pages.html'] },
@@ -97,6 +118,7 @@ const SUITES = {
   'emoji-board-looks': { prefix: 'EMOJI_BOARD', html: ['tests/emoji-board.html'] },
   'quick-switcher': { prefix: 'QUICK_SWITCHER', html: ['tests/quick-switcher.html'] },
   editor: { prefix: 'EDITOR', html: ['tests/editor.html'] },
+  'editor-caret': { prefix: 'EDITOR', html: ['tests/editor.html'] },
   'shared-helpers': { prefix: 'SHARED_HELPERS', html: ['tests/shared-helpers.html'] },
   'received-pictures': { prefix: 'RECEIVED_PICTURES', html: ['tests/received-pictures.html'] },
   'message-edit': { prefix: 'EDITOR', html: ['tests/message-edit.html'] },
@@ -153,7 +175,9 @@ const concurrency = Math.max(
   Number(process.env.HARNESS_CONCURRENCY ?? Math.min(4, os.availableParallelism()))
 );
 /** How long one suite may run before it is stopped and counted as failed. */
-const deadline = Number(process.env.HARNESS_SUITE_SECONDS ?? 300) * 1000;
+const deadline =
+  Number(process.env.HARNESS_SUITE_SECONDS ?? (/^(firefox|webkit)$/.test(browser) ? 900 : 300)) *
+  1000;
 const asked = process.argv.slice(2);
 const unknown = asked.filter((name) => !Object.hasOwn(SUITES, name));
 if (unknown.length > 0) {

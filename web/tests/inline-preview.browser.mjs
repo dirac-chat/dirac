@@ -5,7 +5,7 @@
 // Once reduced, the tile never draws the original again.
 import assert from 'node:assert/strict';
 import { answerPictures } from './support/answeredPictures.mjs';
-import { openHarnessBrowser } from './support/harnessBrowser.mjs';
+import { isChromium, openHarnessBrowser } from './support/harnessBrowser.mjs';
 
 const browser = await openHarnessBrowser(process.env.INLINE_PREVIEW_TEST_BROWSER ?? 'msedge');
 const base = process.env.INLINE_PREVIEW_TEST_URL ?? 'http://127.0.0.1:8082';
@@ -84,19 +84,23 @@ try {
   // A denser screen: the same tile, of the same CSS size, needs twice the
   // pixels. (Headless Chromium reports a ratio emulated alone only once the
   // window changes too, as a window moved to another screen does.)
-  await run('watch');
-  const cdp = await page.context().newCDPSession(page);
-  await cdp.send('Emulation.setDeviceMetricsOverride', {
-    width: viewport.width + 20,
-    height: viewport.height,
-    deviceScaleFactor: 2,
-    mobile: false,
-  });
-  await drawnAt(608, 'reduced again for the denser screen');
-  await page.waitForTimeout(600);
-  watch = await run('unwatch');
-  steady(watch, 'denser screen');
-  assert.equal(watch.srcs.length, 2, `one new picture for the screen: ${watch.srcs.length - 1}`);
+  // Playwright gives other browsers no way to move a page to another screen.
+  const denser = isChromium(browser);
+  if (denser) {
+    await run('watch');
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send('Emulation.setDeviceMetricsOverride', {
+      width: viewport.width + 20,
+      height: viewport.height,
+      deviceScaleFactor: 2,
+      mobile: false,
+    });
+    await drawnAt(608, 'reduced again for the denser screen');
+    await page.waitForTimeout(600);
+    watch = await run('unwatch');
+    steady(watch, 'denser screen');
+    assert.equal(watch.srcs.length, 2, `one new picture for the screen: ${watch.srcs.length - 1}`);
+  } else console.log('SKIP the denser screen: it needs Chromium');
 
   // Smaller again: the sharper picture stays, and nothing is made.
   await run('watch');
@@ -105,7 +109,7 @@ try {
   watch = await run('unwatch');
   steady(watch, 'shrinking');
   assert.equal(watch.srcs.length, 1, 'a smaller tile made a new picture');
-  assert.equal((await run('drawn'))?.width, 608);
+  assert.equal((await run('drawn'))?.width, denser ? 608 : 304);
 
   assert.equal(fetched, 1, 'the original was fetched again');
   assert.deepEqual(errors, []);

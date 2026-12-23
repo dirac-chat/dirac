@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import { FILTER_PARAMS } from '../../message-search/filterValues';
 import {
   SIDE_SEARCH_MIN,
+  addressParams,
   chipsFitting,
+  coverRoom,
   fullPageSearch,
   searchScopeId,
   sideSearchCarried,
@@ -85,4 +87,37 @@ test('a list of results is the same one while a thread opens beside it', () => {
   ['rooms', 'global', ...FILTER_PARAMS].forEach((key) => {
     assert.notEqual(searchScopeId(`search=1&${key}=x`), searchScopeId('search=1'), key);
   });
+});
+
+test('mentions and pins beside the room stay for a jump within it, a page over it does not', () => {
+  const isRoom = (idOrAlias: string) => idOrAlias === '!deck:example.org';
+  const room = 'https://app.example.org/#/home/!deck%3Aexample.org/';
+  assert.equal(
+    sideSearchKept(`${room}?beside=mentions&thread=%24root`, isRoom),
+    '?beside=mentions'
+  );
+  // Over a search, both stay.
+  const both = '?beside=pins&search=1&mode=encrypted&term=lantern&at=%24row';
+  assert.equal(sideSearchKept(`${room}${both}`, isRoom), both);
+  assert.equal(sideSearchKept(`${room}?beside=else`, isRoom), '');
+  const uncover = coverRoom();
+  assert.equal(sideSearchKept(`${room}?beside=mentions`, isRoom), '');
+  uncover();
+  assert.equal(sideSearchKept(`${room}?beside=mentions`, isRoom), '?beside=mentions');
+});
+
+test('mentions and pins are no part of the search they lie over', () => {
+  const search = '?search=1&mode=encrypted&term=lantern&rooms=%21a';
+  assert.equal(sideSearchId(`${search}&beside=mentions`), sideSearchId(search));
+  assert.equal(searchScopeId(`${search}&beside=pins`), searchScopeId(search));
+  assert.equal(sideSearchId('?beside=mentions'), '');
+  const params = new URLSearchParams(`${search}&beside=pins`);
+  assert.equal(fullPageSearch(params), 'mode=encrypted&term=lantern&rooms=%21a');
+  assert.equal(withoutSideSearch(params).toString(), '');
+});
+
+test('the address is read from the hash or the path', () => {
+  assert.equal(addressParams('https://app.example.org/#/home/a/?at=%24b').get('at'), '$b');
+  assert.equal(addressParams('https://app.example.org/home/a/?at=%24b').get('at'), '$b');
+  assert.equal(addressParams('https://app.example.org/#/home/a/').toString(), '');
 });

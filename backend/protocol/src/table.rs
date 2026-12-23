@@ -530,6 +530,12 @@ commands! {
     /// the account's settings cannot be read.
     "settings.choose" => SettingsChoose(ChooseSettingsParams) -> (), Account;
     "account.setData" => AccountSetData(SetAccountDataParams) -> (), Account;
+    /// Moves one item of a list the user arranges. Answers once it shows in
+    /// `accountData`; it is made to the list the homeserver has, for as long
+    /// as that takes, and over a close of Dirac. `Session.dropped` tells of
+    /// one that is refused. Fails `not_found` for a move that says nothing
+    /// for the list as it is.
+    "account.arrange" => AccountArrange(ArrangeParams) -> (), Account;
     /// Every account data event this device holds, of the account or of one
     /// room or space, as the running sync stored it: read from the device's
     /// store, never asked of the homeserver. Fails `not_found` for a room the

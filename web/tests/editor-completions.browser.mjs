@@ -101,6 +101,12 @@ await textEditorSuite((check) => {
 
   check('a list that is open keeps its place while the room changes', {}, async (editor) => {
     await write(editor, '@guest1', 'Mentions');
+    // The list opens at the sign and follows the letters after it.
+    await eventually(
+      async () => (await editor.names()).every((name) => name.startsWith('Guest 1')),
+      true,
+      'the list is that of the whole word'
+    );
     const before = await editor.names();
     await editor.page.evaluate(() => {
       Object.assign(window, { menusGone: 0 });
@@ -404,6 +410,29 @@ await textEditorSuite((check) => {
       await editor.offersNothing();
       await editor.focused();
       await editor.has([['p', '@guest']]);
+    }
+  );
+
+  check(
+    'a press beside the box while it is drawn does not keep the focus away',
+    {},
+    async (editor) => {
+      await editor.fill([['p', 'one']]);
+      // The press comes between the box setting the caret and being done with it.
+      await editor.page.evaluate(() => {
+        const { setBaseAndExtent } = Selection.prototype;
+        Selection.prototype.setBaseAndExtent = function setAndPress(...range) {
+          Selection.prototype.setBaseAndExtent = setBaseAndExtent;
+          setBaseAndExtent.apply(this, range);
+          /** @type {HTMLElement} */ (document.activeElement).blur();
+        };
+      });
+      const start = { path: [0, 0], offset: 1 };
+      await editor.call('select', start, start);
+      await eventually(() => editor.hasFocus(), false, 'the press took the focus');
+      await editor.drawn();
+      await editor.call('focus');
+      await editor.focused();
     }
   );
 

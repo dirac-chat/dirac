@@ -21,6 +21,7 @@ export const enc = encodeURIComponent;
 const WRITES = new Set([
   'room.setState',
   'timeline.sendConfirmed',
+  'account.arrange',
   'account.setData',
   'prefetch.setRoomChoice',
   'search.pickRoom',

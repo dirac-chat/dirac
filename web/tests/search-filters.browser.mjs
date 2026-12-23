@@ -17,6 +17,7 @@ const tablet = {
 const desktop = { viewport: { width: 1300, height: 900 } };
 
 const HERE = '!here:example.org';
+const ELSEWHERE = '!elsewhere:example.org';
 const ALICE = '@alice:example.org';
 const BOB = '@bob:example.org';
 
@@ -83,11 +84,9 @@ const openSearch = async () => {
   await open('/home/search/');
   await page.getByTestId('search-page-filters').waitFor();
 };
-const person = (userId) => page.locator(`[data-sender="${userId}"]`);
-const pressed = (userId, on = true) => {
-  const picked = '[aria-pressed="true"]';
-  return page.locator(`[data-sender="${userId}"]${on ? picked : `:not(${picked})`}`).waitFor();
-};
+const person = (userId) => page.locator(`[data-pick-row="${userId}"]`);
+const ticked = (userId, on = true) =>
+  page.locator(`[data-pick-row="${userId}"][aria-checked="${on}"]`).waitFor();
 const setDate = async (label, value) => {
   await button(label).click();
   await page.locator('input[type="datetime-local"]').fill(value);
@@ -135,16 +134,19 @@ await check('the rooms are listed on a phone, and one can be picked', async () =
   // Once the page is quiet: nothing else then draws the list a second time.
   await page.waitForTimeout(1500);
   await button('In rooms').click();
-  await button('Harbor').waitFor();
-  await button('Lighthouse').click();
-  await searches({ rooms: 'elsewhere' }, 'the room is in the address');
+  await person(HERE).waitFor();
+  await person(ELSEWHERE).click();
+  await ticked(ELSEWHERE);
   await settled();
   await sheetsOpen(1, 'the rooms stay open');
   await back();
   await sheetsOpen(0, 'they close');
+  await searches({ rooms: 'elsewhere' }, 'the room is in the address');
   await settled();
+  await searches({ rooms: 'elsewhere' }, 'and stays there');
   await button('In rooms').click();
-  await button('Harbor').waitFor();
+  await person(HERE).waitFor();
+  await ticked(ELSEWHERE);
 });
 
 const pickPeople = (name, close) =>
@@ -152,14 +154,15 @@ const pickPeople = (name, close) =>
     await openSearch();
     await button('From a person').click();
     await person(ALICE).click();
-    await pressed(ALICE);
+    await ticked(ALICE);
     await person(BOB).click();
-    await pressed(BOB);
-    await searches({ senders: BOB }, 'both are in the address');
+    await ticked(BOB);
     await settled();
     await sheetsOpen(1, 'the people stay open');
+    await searches({ senders: undefined }, 'nothing is searched yet');
     await close();
     await sheetsOpen(0, 'they close');
+    await searches({ senders: BOB }, 'both are in the address');
     await settled();
     const both = await searches({ senders: BOB }, 'the people stay picked');
     assert.ok(both.includes(encodeURIComponent(ALICE)), both);
@@ -167,24 +170,23 @@ const pickPeople = (name, close) =>
     await filters().click();
     await sheets().getByRole('button', { name: 'From a person', exact: true }).click();
     await person(BOB).click();
-    await pressed(BOB, false);
+    await ticked(BOB, false);
     await settled();
     await sheetsOpen(2, 'the people are open over the filters');
     await close();
     await sheetsOpen(1, 'the people close');
+    await searches({ senders: ALICE }, 'one of them is left');
     await settled();
     await sheetsOpen(1, 'the filters stay');
     await close();
     await sheetsOpen(0, 'the filters close');
     await settled();
-    await searches({ senders: ALICE }, 'the search stays');
-    // Each choice is one step back.
+    assert.ok(!(await search()).includes('bob'), 'the search stays');
+    // What was picked in one go is one step back.
     await back();
     await searches({ senders: BOB }, 'one step back');
     await back();
-    await until(search, (got) => got.includes('alice') && !got.includes('bob'), 'two steps');
-    await back();
-    await searches({ senders: undefined }, 'three steps');
+    await searches({ senders: undefined }, 'two steps');
   });
 await pickPeople('Back', back);
 await pickPeople('Escape', () => page.keyboard.press('Escape'));
@@ -199,18 +201,21 @@ await check('the last filter taken off in the window leaves it open', async () =
   await openSearch();
   await button('From a person').click();
   await person(ALICE).click();
-  await pressed(ALICE);
+  await ticked(ALICE);
   await settled();
   await back();
   await sheetsOpen(0, 'the people close');
   await filters().click();
   await sheets().getByRole('button', { name: 'From a person', exact: true }).click();
   await person(ALICE).click();
-  await pressed(ALICE, false);
+  await ticked(ALICE, false);
   await settled();
   await sheetsOpen(2, 'both sheets stay');
   await back();
   await sheetsOpen(1, 'the filters stay open');
+  await searches({ senders: undefined }, 'nobody is picked');
+  await settled();
+  await sheetsOpen(1, 'and stay so');
   await button('Done').click();
   await sheetsOpen(0, 'they close');
   await page.getByTestId('search-page-filters').waitFor();
@@ -289,7 +294,6 @@ await check('a search of this room suggests the people of this room', async () =
   await person(ALICE).waitFor();
   const first = await until(asked, (got) => got.length > 0, 'people are asked for');
   assert.deepEqual(first.at(-1), { kind: 'senders', rooms: [HERE] });
-  await page.locator('input[placeholder="From a person"]').click();
   await page.keyboard.press('Escape');
   await person(ALICE).waitFor({ state: 'detached' });
   await menu.getByRole('button', { name: 'All of Home' }).click();

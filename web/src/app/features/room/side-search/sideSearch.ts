@@ -3,6 +3,7 @@
 // Forward, a reload and a link all keep it, and a result opened from it
 // keeps the column open beside the room it opens.
 import { createContext, useContext, useMemo } from 'react';
+import { toRem } from 'folds';
 import { useAtomValue } from 'jotai';
 import { useLocation, useSearchParams } from 'react-router-dom';
 import { useRooms } from '../../../hooks/useRooms';
@@ -12,12 +13,21 @@ import { allRoomsAtom } from '../../../state/room-list/roomList';
 import { mDirectAtom } from '../../../state/mDirectList';
 import { roomToParentsAtom } from '../../../state/room/roomToParents';
 import { useHomeRooms } from '../../../pages/client/home/useHomeRooms';
+import { BESIDE_PARAM, besideOf, withBeside } from '../beside/besideAddress';
 
 /** The results column's width: its widest, and its least, at which a result still reads well. */
 export const SEARCH_COLUMN_MAX = 420;
 export const SEARCH_COLUMN_MIN = 300;
 /** The least the timeline goes down to beside the column, its composer still usable. */
 export const TIMELINE_MIN = 380;
+/**
+ * Wider than the member list, whose place it takes: results need the room.
+ * It narrows before the timeline does, down to its least, and the timeline
+ * then down to its own.
+ */
+export const SEARCH_COLUMN_WIDTH = `clamp(${toRem(SEARCH_COLUMN_MIN)}, calc(100% - ${toRem(
+  TIMELINE_MIN
+)}), ${toRem(SEARCH_COLUMN_MAX)})`;
 /** A timeline narrower than this has a phone's header: members, pins and mentions in its menu. */
 export const COMPACT_HEADER_BELOW = 520;
 /** The room's width (timeline and column) from which the column is offered beside it. */
@@ -59,8 +69,12 @@ export const SIDE_PARAM = 'search';
 /** Set to open the column with its full filters showing. */
 export const FILTERS_PARAM = 'filters';
 
-/** Every address parameter of a search, the column's own included. */
+/**
+ * Every address parameter of what stands beside the room: a search with the
+ * column's own, and the mentions or pins that may lie over it.
+ */
 const SEARCH_PARAMS = [
+  BESIDE_PARAM,
   SIDE_PARAM,
   FILTERS_PARAM,
   'global',
@@ -90,12 +104,12 @@ export const searchScopeId = (search: string): string => {
   const own = new URLSearchParams();
   const params = new URLSearchParams(search);
   SEARCH_PARAMS.filter(
-    (key) => ![SIDE_PARAM, FILTERS_PARAM, 'mode', 'term', 'order', 'at'].includes(key)
+    (key) => ![BESIDE_PARAM, SIDE_PARAM, FILTERS_PARAM, 'mode', 'term', 'order', 'at'].includes(key)
   ).forEach((key) => params.getAll(key).forEach((value) => own.append(key, value)));
   return own.toString();
 };
 
-/** The room's address without the search beside it. */
+/** The room's address without the search, mentions or pins beside it. */
 export const withoutSideSearch = (params: URLSearchParams): URLSearchParams => {
   const next = new URLSearchParams(params);
   SEARCH_PARAMS.forEach((key) => next.delete(key));
@@ -119,21 +133,45 @@ export const sideSearchCarried = (search: string, opened?: string): string => {
   return carried ? `?${carried}` : '';
 };
 
+/** The path and the query of a page's address, which the hash router keeps in the hash. */
+const addressOf = (href: string): string => {
+  const url = new URL(href);
+  return url.hash.startsWith('#/') ? url.hash.slice(1) : `${url.pathname}${url.search}`;
+};
+
+/** The parameters of the address as it is now: the cursor is written there without the router. */
+export const addressParams = (href = window.location.href): URLSearchParams => {
+  const address = addressOf(href);
+  const queryAt = address.indexOf('?');
+  return new URLSearchParams(queryAt < 0 ? '' : address.slice(queryAt));
+};
+
+// Mentions or pins shown as a page over the room, not beside it.
+let covers = 0;
+/** Says that the room is covered by its mentions or pins, until the result is called. */
+export const coverRoom = (): (() => void) => {
+  covers += 1;
+  return () => {
+    covers -= 1;
+  };
+};
+
 /**
  * The query of a room's new address when that room is the one already open:
- * the search open beside it, as the address `href` holds it now (its cursor
- * is written there without the router), and nothing while none is open. Only
- * closing a search, or leaving the room, ends it: a message sent, a thread
- * left or a jump within the room does not.
+ * what is open beside it, as the address `href` holds it now (the cursor of
+ * a search is written there without the router), and nothing while nothing
+ * is. Only closing it, or leaving the room, ends it: a message sent, a thread
+ * left or a jump within the room does not. A page over the room is not
+ * beside it, and goes for the message jumped to.
  */
 export const sideSearchKept = (href: string, isRoom: (idOrAlias: string) => boolean): string => {
-  const url = new URL(href);
-  // The hash router keeps the address in the hash.
-  const address = url.hash.startsWith('#/') ? url.hash.slice(1) : `${url.pathname}${url.search}`;
+  const address = addressOf(href);
   const queryAt = address.indexOf('?');
   if (queryAt < 0) return '';
-  const query = address.slice(queryAt);
-  if (new URLSearchParams(query).get(SIDE_PARAM) !== '1') return '';
+  let params = addressParams(href);
+  if (covers > 0) params = withBeside(params);
+  if (params.get(SIDE_PARAM) !== '1' && !besideOf(params)) return '';
+  const query = `?${params.toString()}`;
   const open = address
     .slice(0, queryAt)
     .split('/')
@@ -156,6 +194,7 @@ export const sideSearchId = (search: string): string => {
   const params = new URLSearchParams(sideSearchCarried(search));
   if (params.get(SIDE_PARAM) !== '1') return '';
   params.delete('at');
+  params.delete(BESIDE_PARAM);
   params.sort();
   return params.toString();
 };
@@ -166,7 +205,7 @@ export const sideSearchId = (search: string): string => {
  */
 export const fullPageSearch = (params: URLSearchParams): string => {
   const next = new URLSearchParams(params);
-  [SIDE_PARAM, FILTERS_PARAM, 'thread', 'via'].forEach((key) => next.delete(key));
+  [BESIDE_PARAM, SIDE_PARAM, FILTERS_PARAM, 'thread', 'via'].forEach((key) => next.delete(key));
   return next.toString();
 };
 

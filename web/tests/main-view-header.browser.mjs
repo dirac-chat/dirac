@@ -1,6 +1,5 @@
 // What stands around a room's messages in the whole app, on the mock backend:
-// its header with the menu, pinned messages, recent mentions, search and Jump
-// to Time, and below the messages who writes, who has read, and what a room
+// its header with the menu, search and Jump to Time, and below the messages who writes, who has read, and what a room
 // that is closed or to be read only says.
 import assert from 'node:assert/strict';
 import { NOW, eventually, mainViewSuite } from './support/mainView.mjs';
@@ -115,50 +114,6 @@ await mainViewSuite((check) => {
     await view.sees(view.message('Trail note 1'), 'the first of all');
     const first = MIDNIGHT - DAY + 12 * 60 * 60 * 1000 - 260 * 60 * 60 * 1000;
     await view.askedFor('room.eventAt', yesterday, yesterday, { roomId: TRAIL, ts: first, rows });
-  });
-
-  check('pinned messages are listed, opened and unpinned', { at }, async (view) => {
-    const { page, over } = view;
-    await view.message(PIER).waitFor();
-    await view.button('Pinned messages').click();
-    await over.getByText('No Pinned Messages').waitFor();
-    await view.choose('Close');
-    await over.getByText('No Pinned Messages').waitFor({ state: 'detached' });
-
-    await view.world('change', HARBOR, {}, { pinnedEventIds: ['$survey', '$tides'] });
-    const pins = page.getByRole('button', { name: 'Pinned messages' });
-    await eventually(() => pins.innerText(), '2');
-    await pins.click();
-    const survey = over.getByText('The dock survey is back');
-    const tides = over.getByText('High tide is at noon');
-    await survey.waitFor();
-    await tides.waitFor();
-    const tops = [(await tides.boundingBox()).y, (await survey.boundingBox()).y];
-    assert.ok(tops[0] < tops[1], 'the one pinned last comes first');
-
-    await over.getByRole('button', { name: 'Unpin' }).first().click();
-    await view.askedFor('room.setPinned', { roomId: HARBOR, eventId: '$tides', pinned: false });
-    await tides.waitFor({ state: 'detached' });
-    await over.getByRole('button', { name: 'Open', exact: true }).click();
-    await survey.waitFor({ state: 'detached' });
-    await view.sees(view.message('The dock survey is back'));
-    await eventually(() => page.url().endsWith('/%24survey'), true, 'the address is the message');
-  });
-
-  check('recent mentions are listed and opened', { at }, async (view) => {
-    const { page, over } = view;
-    await view.message(PIER).waitFor();
-    await view.button('Recent mentions').click();
-    await over.getByText('Recent Mentions').waitFor();
-    await view.choose('Close');
-    await over.getByText('Recent Mentions').waitFor({ state: 'detached' });
-
-    await view.openRoom('Ledger 4');
-    await view.message('The audit is done').waitFor();
-    await view.button('Recent mentions').click();
-    await over.getByText('please sign').waitFor();
-    await over.getByRole('button', { name: 'Open', exact: true }).click();
-    await eventually(() => page.url().endsWith('/%24sign'), true, 'the address is the message');
   });
 
   check('the room is searched, and a result opened', { at: `/home/${TRAIL}` }, async (view) => {

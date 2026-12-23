@@ -231,11 +231,12 @@ try {
     results[name] = hasField ? 'closed from its field' : 'closed';
   }
 
-  // The header's menus close on Escape, with the focus still on the button
-  // that opened them (its tooltip takes Escape too) and after a click inside;
-  // at phone width they are sheets.
+  // The room's menu closes on Escape, with the focus still on the button that
+  // opened it (its tooltip takes Escape too) and after a click inside; at
+  // phone width it is a sheet. So do the pinned messages and the mentions,
+  // which stand beside the room or, at phone width, over it.
   const headerMenus = {
-    'Pinned Messages': /^Pinned messages$/i,
+    'Pinned Messages': /^Pinned messages(, \d+)?$/i,
     'Recent Mentions': /^Recent Mentions$/i,
     'More options': /^More options$/,
   };
@@ -252,6 +253,8 @@ try {
         // On a phone, Pinned Messages and Recent Mentions are the first
         // entries of the room's menu, which gives way to them.
         const fromPhoneMenu = width < 750 && menu !== 'More options';
+        const list = page.getByRole('complementary', { name: menu });
+        const shown = menu === 'More options' ? overlays : () => list.count();
         // eslint-disable-next-line no-await-in-loop
         await header
           .getByRole('button', { name: fromPhoneMenu ? /^More options$/ : button })
@@ -266,7 +269,7 @@ try {
           await page.getByText('Mark as Read', { exact: true }).waitFor({ state: 'detached' });
         }
         // eslint-disable-next-line no-await-in-loop
-        await eventually(async () => (await overlays()) > 0, `${label} opens`);
+        await eventually(async () => (await shown()) > 0, `${label} opens`);
         if (inside) {
           const menuSurface = page.locator(
             width === 390 ? '[data-vaul-drawer][data-state="open"]' : '#portalContainer'
@@ -277,19 +280,18 @@ try {
             // eslint-disable-next-line no-await-in-loop
             await markAsRead.locator('..').click({ position: { x: 2, y: 2 }, ...PATIENCE });
           } else {
-            // The actual heading also lets Playwright wait for the sheet to settle.
             // eslint-disable-next-line no-await-in-loop
-            await menuSurface.locator('header').getByText(menu, { exact: true }).click(PATIENCE);
+            await list.getByRole('heading', { name: menu }).click(PATIENCE);
           }
           // eslint-disable-next-line no-await-in-loop
           await pause(300);
           // eslint-disable-next-line no-await-in-loop
-          assert.ok((await overlays()) > 0, `${label}: the click inside left it open`);
+          assert.ok((await shown()) > 0, `${label}: the click inside left it open`);
         }
         // eslint-disable-next-line no-await-in-loop
         await page.keyboard.press('Escape');
         // eslint-disable-next-line no-await-in-loop
-        await eventually(async () => (await overlays()) === 0, `${label} closes on Escape`);
+        await eventually(async () => (await shown()) === 0, `${label} closes on Escape`);
         // eslint-disable-next-line no-await-in-loop
         await pause(SETTLE);
         // eslint-disable-next-line no-await-in-loop
