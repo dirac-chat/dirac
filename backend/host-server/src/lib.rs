@@ -442,21 +442,20 @@ impl Server {
             .trusted_proxies
             .iter()
             .any(|net| net.contains(peer_ip));
+        // The proxy's own word is the last one, whether it adds a line of
+        // its own, adds to the line that came, or replaces it.
         let forwarded = |name: &str| {
-            headers
-                .get(name)
-                .and_then(|v| v.to_str().ok())
-                .map(str::to_owned)
+            let line = headers.get_all(name).iter().next_back()?;
+            line.to_str().ok()?.rsplit(',').next().map(str::trim)
         };
         if proxied && let Some(proto) = forwarded("x-forwarded-proto") {
             let client = forwarded("x-forwarded-for")
-                .and_then(|list| list.rsplit(',').next().map(|s| s.trim().to_owned()))
                 .and_then(|ip| ip.parse().ok())
                 .map(config::canonical)
                 .unwrap_or(peer_ip);
             return Reached {
                 client,
-                https: proto.trim().eq_ignore_ascii_case("https"),
+                https: proto.eq_ignore_ascii_case("https"),
                 loopback: false,
             };
         }

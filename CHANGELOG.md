@@ -11,6 +11,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - A Dirac server stops its accounts in order also while a browser holds a paused video or download open. It waited for the browser until Docker ended it by force.
 - `DIRAC_SERVER_ORIGIN` may name the usual port, as in `https://dirac.example.org:443`. The server started with it, but refused every sign-in.
 - A Dirac server whose very first start was cut off, by a full disk or a crash, starts the next time. So do the desktop app's browser tabs.
+- A Dirac server knows a browser by the last address its proxy gives, also when the proxy adds a line of its own, as HAProxy does. The server's README says what a proxy has to do.
 
 ### Everything else
 

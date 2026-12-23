@@ -40,6 +40,18 @@ The server itself speaks plain HTTP and refuses it from other machines: a browse
 - For a public name with a certificate from Let's Encrypt, drop `tls internal`, use the name without `:8443` as the site address, and publish ports 80 and 443 instead of 8443: Caddy then gets and renews the certificate itself.
 - Any other proxy works the same way: TLS outside, `http://<server>:8787` inside, WebSocket upgrades passed on for `/_dirac/ws`, and `DIRAC_SERVER_ORIGIN` set to the address browsers use if the proxy does not pass on the `Host` header.
 
+The proxy has to tell the server two things with every request:
+
+- `X-Forwarded-Proto`: `https` when the browser came over HTTPS. Without it the server takes the request for plain HTTP.
+- `X-Forwarded-For`: the address the browser came from, which wrong tries at the secret count for. Without it every browser counts as one, by the proxy's address.
+
+The server takes the last value of each, over all the lines of that name. So the proxy may put its value in place of what the browser sent, add it at the end of the same line, or add a line of its own after it; it must do one of these with every request, never pass on what came unchanged. Caddy does it by itself. The others are told to:
+
+- nginx: `proxy_set_header X-Forwarded-Proto $scheme;` and `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;` (or `$remote_addr`).
+- HAProxy: `option forwardfor` and `http-request set-header X-Forwarded-Proto https`, in a frontend that takes HTTPS only.
+
+With two proxies in a row the last one speaks to the server: have it give the address the first one saw, not the first one's own. Name in `DIRAC_SERVER_TRUSTED_PROXIES` only what is a proxy: with `private`, every machine of your network that reaches the server's port directly is taken at its word.
+
 ## The store key
 
 Without a store key, whoever can read the data folder can read every account's messages. With one, the accounts' stores, their search indexes and their saved sign-ins are encrypted with it. Make one before the first start, since data is never encrypted afterwards:

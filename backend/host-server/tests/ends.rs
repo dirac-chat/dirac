@@ -10,7 +10,12 @@ use std::{
 };
 
 use dirac_core::{Backend, host::native::DirHost};
-use dirac_host_server::{Server, serve, serve_tabs, web::Assets};
+use dirac_host_server::{
+    Config, Server,
+    config::{Calls, Net},
+    serve, serve_tabs,
+    web::Assets,
+};
 use futures_util::{SinkExt, StreamExt};
 use tokio::{io::AsyncWriteExt, net::TcpStream};
 use tokio_tungstenite::{
@@ -246,6 +251,87 @@ async fn the_apps_notices_end_with_the_tabs() {
         .await
         .expect("the notices went on")
         .unwrap();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Behind a proxy a browser is known by the address the proxy gives: the
+/// last one, whether the proxy adds a line of its own, adds to the line that
+/// came, or puts its own in its place.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_browser_is_known_by_the_address_its_proxy_gives() {
+    const ORIGIN: &str = "https://dirac.example.org";
+    let dir = temp("proxy");
+    std::fs::create_dir(dir.join("web")).unwrap();
+    std::fs::write(dir.join("web/index.html"), "<html><head></head></html>").unwrap();
+    std::fs::write(dir.join("secret"), "the right secret here").unwrap();
+    let server = Server::start(Config {
+        listen: "127.0.0.1:0".parse().unwrap(),
+        data_dir: dir.join("data"),
+        web_dir: dir.join("web"),
+        secret_file: dir.join("secret"),
+        origin: Some(ORIGIN.to_owned()),
+        trusted_proxies: Net::parse("private").unwrap(),
+        allow_http: false,
+        device_name: "Dirac test".to_owned(),
+        proxy: None,
+        store_key_file: None,
+        calls: Calls::Off,
+        turn_listen: "127.0.0.1:0".parse().unwrap(),
+        turn_host: None,
+        turn_relay_ip: None,
+        relay_private: false,
+    })
+    .await
+    .unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let done = tokio::spawn(serve(server, listener, async move {
+        let _ = stopped.await;
+    }));
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    let guess = async |secret: &str, protos: &[&str], addresses: &[&str]| {
+        let mut request = client
+            .post(format!("http://{addr}/_dirac/signin"))
+            .header("origin", ORIGIN)
+            .form(&[("secret", secret)]);
+        for proto in protos {
+            request = request.header("x-forwarded-proto", *proto);
+        }
+        for address in addresses {
+            request = request.header("x-forwarded-for", *address);
+        }
+        request.send().await.unwrap().status().as_u16()
+    };
+    // The way each proxy gives `of`, for a browser that names `named`.
+    type Way = fn(&str, &str) -> Vec<String>;
+    let ways: [(&str, Way); 3] = [
+        ("198.51.100.1", |named, of| vec![named.into(), of.into()]),
+        ("198.51.100.2", |named, of| vec![format!("{named}, {of}")]),
+        ("198.51.100.3", |_, of| vec![of.into()]),
+    ];
+    for (of, way) in ways {
+        let tries = async |secret: &str, n: usize| {
+            let lines = way(&format!("203.0.113.{n}"), of);
+            let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+            guess(secret, &["https"], &lines).await
+        };
+        for n in 0..5 {
+            assert_eq!(tries("wrong", n).await, 401, "{of}");
+        }
+        assert_eq!(tries("wrong", 5).await, 429, "{of}");
+        // Nobody else waits for it, the one it named included.
+        let another = guess("the right secret here", &["https"], &["203.0.113.5"]).await;
+        assert_eq!(another, 303, "{of}");
+    }
+    // The way the browser came is the proxy's word as well.
+    let plain = guess("wrong", &["https", "http"], &["198.51.100.4"]).await;
+    assert_eq!(plain, 403);
+    let _ = stop.send(());
+    done.await.unwrap().unwrap();
     let _ = std::fs::remove_dir_all(dir);
 }
 

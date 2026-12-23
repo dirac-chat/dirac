@@ -56,7 +56,7 @@ Without a store key, whoever can read the data directory can read every account'
 | `DIRAC_SERVER_WEB` | `web` | The built web client (`web/dist`). |
 | `DIRAC_SERVER_SECRET_FILE` | `$DIRAC_SERVER_DATA/sign-in-secret` | Made at first start if missing; at least 16 characters if given. |
 | `DIRAC_SERVER_ORIGIN` | from `Host` | The origin browsers use, such as `https://dirac.example.org`. |
-| `DIRAC_SERVER_TRUSTED_PROXIES` | none | Peers whose `X-Forwarded-Proto` and `X-Forwarded-For` count: addresses, ranges such as `10.0.0.0/8`, or `private` for any private or loopback address. |
+| `DIRAC_SERVER_TRUSTED_PROXIES` | none | Peers whose `X-Forwarded-Proto` and `X-Forwarded-For` count, the last value of each (`host-server/README.md` says what a proxy has to do): addresses, ranges such as `10.0.0.0/8`, or `private` for any private or loopback address. |
 | `DIRAC_SERVER_ALLOW_HTTP` | off | Serves plain HTTP to other machines. |
 | `DIRAC_SERVER_DEVICE_NAME` | `Dirac server` | The name new sessions give their device. |
 | `DIRAC_SERVER_PROXY` | none | A proxy for the homeservers and the push gateway. |
