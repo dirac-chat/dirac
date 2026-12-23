@@ -119,7 +119,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - The dialog that asks where to save a file opens in your Downloads folder the first time, and after that where you saved last.
 - On a Mac, Dirac says menu bar where it said tray.
 - Where calls are turned off, Dirac names the page of the settings that turns them on again.
-- On Windows and macOS, scroll bars are thin everywhere, and a list that fits its place shows none.
+- On Windows and macOS, scroll bars are thin everywhere, and a list or a code block that fits its place shows none.
 
 ### On a bad network
 
