@@ -2,6 +2,9 @@ import { globalStyle, style } from '@vanilla-extract/css';
 import { color, config, toRem } from 'folds';
 import { hairline, step } from './tints';
 
+// Not there for the layout: what is in it stands where it would without it.
+export const FocusStays = style({ display: 'contents' });
+
 // Two or three choices side by side.
 export const Segments = style({
   display: 'inline-flex',

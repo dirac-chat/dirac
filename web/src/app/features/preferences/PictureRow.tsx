@@ -3,6 +3,7 @@ import { Icons, Text } from 'folds';
 import type { SettingId } from './catalogue';
 import { Act } from './controls';
 import { useEditable } from './editable';
+import { FocusStays } from './FocusStays';
 import { Row } from './rows';
 import { useSay } from './said';
 import { Problem, useAct } from './useAct';
@@ -58,33 +59,35 @@ export function PictureRow({
       }
       under={problem && <Problem>{problem}</Problem>}
     >
-      {editable && step && step !== 'Saving…' && <Act onClick={upload.cancel}>Cancel</Act>}
-      {editable && !step && (
-        <>
-          {upload.problem && (
-            <Act icon={Icons.Reload} onClick={() => upload.retry()}>
-              Try again
-            </Act>
-          )}
-          <Act
-            icon={Icons.Photo}
-            label={`Change the picture of ${of}`}
-            disabled={removing.busy}
-            onClick={() => upload.choose().catch(() => undefined)}
-          >
-            Change
-          </Act>
-          {has && (
+      <FocusStays>
+        {editable && step && step !== 'Saving…' && <Act onClick={upload.cancel}>Cancel</Act>}
+        {editable && !step && (
+          <>
+            {upload.problem && (
+              <Act icon={Icons.Reload} onClick={() => upload.retry()}>
+                Try again
+              </Act>
+            )}
             <Act
-              label={`Remove the picture of ${of}`}
-              busy={removing.busy}
-              onClick={() => removing.run(() => keep())}
+              icon={Icons.Photo}
+              label={`Change the picture of ${of}`}
+              disabled={removing.busy}
+              onClick={() => upload.choose().catch(() => undefined)}
             >
-              Remove
+              Change
             </Act>
-          )}
-        </>
-      )}
+            {has && (
+              <Act
+                label={`Remove the picture of ${of}`}
+                busy={removing.busy}
+                onClick={() => removing.run(() => keep())}
+              >
+                Remove
+              </Act>
+            )}
+          </>
+        )}
+      </FocusStays>
     </Row>
   );
 }
