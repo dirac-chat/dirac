@@ -135,6 +135,7 @@ const endCanceled = async (backend: AppBackend, key: string): Promise<void> => {
 
 /** The attempt that took `key` is over: its sign-in opened, nothing is left to end. */
 export const releaseClaim = (key: string): void => {
+  madeHere.delete(key);
   writeClaim(key, undefined);
 };
 
@@ -190,9 +191,10 @@ export const runOnSlot = async <T>(
     throw error;
   }
   done();
+  const session = made(result);
+  // Known until its account is opened: it may still be given up.
+  if (session && (isCanceled(key) || isClaimed(key))) recordMade(key, session);
   if (isCanceled(key)) {
-    const session = made(result);
-    if (session) recordMade(key, session);
     await endCanceled(backend, key);
     throw new CanceledSignIn();
   }

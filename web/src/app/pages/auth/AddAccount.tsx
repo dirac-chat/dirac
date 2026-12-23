@@ -197,8 +197,17 @@ function AddAccountDialog({ view, backend, shown: stillShown }: DialogProps) {
     current.cancel();
     ended.add(current.id);
   }, []);
+  const opening = useRef(false);
+  // The account that signed in and is about to be opened.
+  const openingFor = useRef<string | undefined>(undefined);
+  /** Whether a sign-in is on its way: sent, or answered with its account still starting. */
+  const underWay = useCallback(
+    () => attempt.current?.busy() || (openingFor.current !== undefined && !opening.current),
+    []
+  );
   const renew = useCallback(() => {
     giveUp();
+    openingFor.current = undefined;
     attempt.current = new AddAccountAttempt(
       backend,
       addAccountRecovery(latestLocation.current.search)
@@ -221,7 +230,6 @@ function AddAccountDialog({ view, backend, shown: stillShown }: DialogProps) {
 
   // Closed without an account opened (Back, a route change, the client
   // leaving): the attempt is given up.
-  const opening = useRef(false);
   useEffect(
     () => () => {
       leaveAuthFlow();
@@ -236,8 +244,8 @@ function AddAccountDialog({ view, backend, shown: stillShown }: DialogProps) {
   useEffect(() => {
     if (shownView.current === view) return;
     shownView.current = view;
-    if (attempt.current?.busy()) renew();
-  }, [view, renew]);
+    if (underWay()) renew();
+  }, [view, renew, underWay]);
 
   const maxHeight = useAuthKeyboard();
   const defaultServer = clientDefaultServer(clientConfig);
@@ -260,10 +268,10 @@ function AddAccountDialog({ view, backend, shown: stillShown }: DialogProps) {
         setLookup((n) => n + 1);
         return;
       }
-      if (attempt.current?.busy()) renew();
+      if (underWay()) renew();
       navigate(getAddAccountViewPath(location, view, next), { replace: true });
     },
-    [navigate, location, view, server, renew]
+    [navigate, location, view, server, renew, underWay]
   );
 
   useEffect(() => {
@@ -336,13 +344,13 @@ function AddAccountDialog({ view, backend, shown: stillShown }: DialogProps) {
   // the account opens.
   const latest = useRef({ switchTo, navigate });
   latest.current = { switchTo, navigate };
-  const openingFor = useRef<string | undefined>(undefined);
   const openAccount = useCallback(
     ({ account, switched, sessionLeft, recovery }: SignedIn) => {
       const mine = attempt.current;
       if (!mine || mine.canceled || openingFor.current === account) return;
       openingFor.current = account;
       setFailure(undefined);
+      const givenUp = () => mine.canceled || attempt.current !== mine;
       const run = async () => {
         let restored: string | undefined;
         if (recovery) {
@@ -356,6 +364,7 @@ function AddAccountDialog({ view, backend, shown: stillShown }: DialogProps) {
           // comes from another): waited for, never taken for a sign-in of
           // someone else's.
           await waitForAccount(backend, account);
+          if (givenUp()) return;
           // A sign-in of an attempt given up is not this one's to open (its
           // own end signs it out again).
           if (`pending:${backend.accounts.get(account)?.slot}` !== mine.taken) {
@@ -364,7 +373,7 @@ function AddAccountDialog({ view, backend, shown: stillShown }: DialogProps) {
           }
         }
         // Given up while the account started: signed out again by that.
-        if (mine.canceled || attempt.current !== mine) return;
+        if (givenUp()) return;
         opening.current = true;
         mine.finish();
         ended.add(mine.id);
@@ -399,6 +408,8 @@ function AddAccountDialog({ view, backend, shown: stillShown }: DialogProps) {
         if (switched && outcome.status === 'opened') tellAlreadySignedIn({ account, sessionLeft });
       };
       run().catch((error: unknown) => {
+        // What came of one given up is nothing to the one after it.
+        if (givenUp()) return;
         openingFor.current = undefined;
         opening.current = false;
         setFailure(error instanceof Error ? error.message : String(error));

@@ -167,6 +167,50 @@ await signInSuite((check) => {
   );
 
   check(
+    'an account that still starts is given up by another homeserver or page',
+    { at: HARBOR, start: withRobin },
+    async (view) => {
+      const { page } = view;
+      const other = async () => {
+        await view.server.fill('other.example');
+        await view.server.press('Enter');
+      };
+      await title(view).waitFor();
+      for (const leave of [other, () => view.link('Register').click()]) {
+        await view.open(adding);
+        await view.username.waitFor();
+        await view.play('hold', 'started');
+        const before = (await view.asked('accounts.remove')).length;
+        await view.logIn('wren');
+        await page.getByRole('status', { name: 'Signing in' }).waitFor();
+        await page.waitForTimeout(200);
+        await leave();
+        await eventually(async () => (await view.asked('accounts.remove')).length, before + 1);
+        await view.play('release', 'started');
+        await page.waitForTimeout(300);
+        assert.deepEqual(await signedIn(view), [ROBIN]);
+        assert.deepEqual(await view.alerts(), []);
+        await dialog(view).waitFor();
+        await view.button('Cancel').click();
+        await closed(view);
+      }
+      // The next one, of the same account, opens.
+      await view.open(adding);
+      await view.username.waitFor();
+      await view.play('hold', 'started');
+      await view.logIn('wren');
+      await page.waitForTimeout(200);
+      await other();
+      await eventually(() => view.button('Login').isEnabled(), true);
+      await view.play('release', 'started');
+      await view.logIn('wren');
+      await closed(view);
+      await eventually(() => signedIn(view), [ROBIN, WREN]);
+      await eventually(() => view.at(), '/home/');
+    }
+  );
+
+  check(
     'a single sign-on or a QR code on its way is given up with the mouse too',
     {
       at: HARBOR,
