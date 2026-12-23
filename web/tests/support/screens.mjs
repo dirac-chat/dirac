@@ -195,15 +195,15 @@ export const SCREENS = [
     path: GENERAL,
     open: openMembers,
     states: {
-      'sort menu': press('A to Z'),
-      'filter menu': then(press('Joined')),
+      'sort menu': press('Sort: A to Z'),
+      'filter menu': then(press('Filter: Joined')),
       searched: async (app) => {
         if (app.desktop) {
           await close(app);
           await app.press('Find a member');
         } else {
           // Escape would close the list itself here.
-          await app.press(app.item('Joined'));
+          await app.press(app.item('Filter: Joined'));
           await app.press('Type name...', 'textbox');
         }
         await app.type('fin');

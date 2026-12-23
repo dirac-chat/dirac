@@ -602,6 +602,7 @@ function MemberList({
                       variant="Background"
                       size="400"
                       radii="300"
+                      aria-label={`Filter: ${filter.name}`}
                       aria-expanded={!!anchor}
                       before={<Icon src={Icons.Filter} size="50" />}
                     >
@@ -637,6 +638,7 @@ function MemberList({
                       variant="Background"
                       size="400"
                       radii="300"
+                      aria-label={`Sort: ${order.name}`}
                       aria-expanded={!!anchor}
                       after={<Icon src={Icons.Sort} size="50" />}
                     >

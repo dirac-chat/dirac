@@ -83,7 +83,7 @@ await mainViewSuite((check) => {
     await reads(view, ['5 Members', 'Joined', 'A to Z', ...STAFF, ...REST], 'once they are back');
     const stayed = await Promise.all(rows.map((one) => one.evaluate((had) => had.isConnected)));
     assert.deepEqual(stayed, [true, true, true, true, true], 'the same rows');
-    await view.button('Joined').click();
+    await view.button('Filter: Joined').click();
     await view.choose('Banned');
     await page.getByText('No "Banned" Members').waitFor();
   });
@@ -155,22 +155,22 @@ await mainViewSuite((check) => {
   });
 
   check('the list is narrowed to a membership, and sorted', { at }, async (view) => {
-    await view.button('Joined').click();
+    await view.button('Filter: Joined').click();
     await eventually(() => view.offered(), MEMBERSHIPS);
     await view.choose('Invited');
     await reads(view, ['5 Members', 'Invited', 'A to Z', 'Member — 1', 'Edda Finch']);
-    await view.button('Invited').click();
+    await view.button('Filter: Invited').click();
     await view.choose('Banned');
     await eventually(async () => (await view.beside()).includes('Edda Finch'), false, 'nobody');
-    await view.button('Banned').click();
+    await view.button('Filter: Banned').click();
     await view.choose('Asked to join');
     await view.page.getByText('No "Asked to join" Members').waitFor();
     await view.world('changeMember', HARBOR, FERN, { membership: 'knocked' });
     await reads(view, ['5 Members', 'Asked to join', 'A to Z', 'Member — 1', 'fern']);
-    await view.button('Asked to join').click();
+    await view.button('Filter: Asked to join').click();
     await view.choose('Joined');
 
-    await view.button('A to Z').click();
+    await view.button('Sort: A to Z').click();
     await eventually(() => view.offered(), ['A to Z', 'Z to A', 'Newest', 'Oldest']);
     await view.choose('Z to A');
     await reads(view, [
@@ -259,12 +259,12 @@ await mainViewSuite((check) => {
     await over.getByText(DOV, { exact: true }).waitFor({ state: 'detached' });
     const rest = ['Member — 2', 'Bram Tenfold', 'Cleo Marsh'];
     await reads(view, ['4 Members', 'Joined', 'A to Z', ...STAFF, ...rest]);
-    await view.button('Joined').click();
+    await view.button('Filter: Joined').click();
     await view.choose('Kicked');
     await reads(view, ['4 Members', 'Kicked', 'A to Z', 'Member — 1', 'Dov Ashby']);
 
     // Nobody removes someone who stands above them.
-    await view.button('Kicked').click();
+    await view.button('Filter: Kicked').click();
     await view.choose('Joined');
     await view.button('Ada Quill').last().click();
     await over.getByText(ADA, { exact: true }).waitFor();
@@ -354,7 +354,7 @@ await mainViewSuite((check) => {
         await pressTwice();
       };
       await view.world('changeMember', HARBOR, DOV, { membership: 'left' });
-      await view.button('Joined').click();
+      await view.button('Filter: Joined').click();
       await view.choose('Left');
       await row(view, 'Dov Ashby').click();
       await twice('Invite');
@@ -510,9 +510,9 @@ await mainViewSuite((check) => {
     let order = 'A to Z';
     for (const next of ['A to Z', 'Z to A', 'Newest', 'Oldest']) {
       if (next !== order) {
-        await view.button(order).click();
+        await view.button(`Sort: ${order}`).click();
         await view.choose(next);
-        await view.button(next).waitFor();
+        await view.button(`Sort: ${next}`).waitFor();
         order = next;
       }
       const before = await ids();
