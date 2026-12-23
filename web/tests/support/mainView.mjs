@@ -301,6 +301,24 @@ class MainView {
     }, find);
   }
 
+  /** What the column to the right of the messages reads, line by line. */
+  async beside() {
+    const box = await this.timeline.boundingBox();
+    if (!box) return [];
+    return this.page.evaluate((edge) => {
+      const lines = [];
+      const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+      while (walker.nextNode()) {
+        const { parentElement, nodeValue } = walker.currentNode;
+        const place = parentElement.getBoundingClientRect();
+        const line = nodeValue.trim();
+        // The header's buttons stand over the column.
+        if (line && place.left >= edge && place.height > 0 && place.top > 50) lines.push(line);
+      }
+      return lines;
+    }, box.x + box.width);
+  }
+
   /** Turns the wheel over the timeline. */
   async wheel(deltaY) {
     const box = await this.timeline.boundingBox();
