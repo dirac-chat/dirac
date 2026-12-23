@@ -23,8 +23,12 @@ const TIDES = 'High tide is at noon';
 /** A window that shows many messages at once. */
 const tall = { viewport: { width: 1280, height: 4200 } };
 
-/** A picture that moves, small enough to do so in a message. */
+/**
+ * A picture that moves, small enough to do so in a message. The file ends after
+ * 0.9 seconds; here it goes on, or a slow machine looks when it has stopped.
+ */
 const MOVING = readFileSync(new URL('./fixtures/pack-media/animation.gif', import.meta.url));
+MOVING.writeUInt16LE(0, MOVING.indexOf('NETSCAPE2.0') + 13);
 const MOVING_INFO = { w: 768, h: 512, size: MOVING.length };
 
 const film = (name, info = {}) => ({
