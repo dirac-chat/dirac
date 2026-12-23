@@ -19,6 +19,7 @@ import React, {
   KeyboardEventHandler,
   MouseEventHandler,
   useCallback,
+  useContext,
   useMemo,
   useRef,
   useState,
@@ -43,6 +44,7 @@ import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
 import { useAlive } from '../../hooks/useAlive';
 import { useAccount, useCommand } from '../../../backend/hooks';
 import { getMxIdServer } from '../../utils/matrix';
+import { ReadFailuresContext } from '../room/NoticeToasts';
 import { useSpaceChildState } from '../space-rooms/spaceChildren';
 import { addChildren } from './addChildren';
 import { RoomSummary } from '../../../backend/protocol.gen';
@@ -69,6 +71,7 @@ export function AddExistingModal({ parentId, space, requestClose }: AddExistingM
   const { io } = useSpaceChildState();
   const ownUserId = useAccount();
   const alive = useAlive();
+  const reportFailure = useContext(ReadFailuresContext);
 
   const mDirects = useAtomValue(mDirectAtom);
   const rooms = useRooms();
@@ -127,28 +130,45 @@ export function AddExistingModal({ parentId, space, requestClose }: AddExistingM
     searchRoom(value);
   };
 
+  const spaceName = rooms.get(parentId)?.name;
   const [applyState, applyChanges] = useAsyncCallback<undefined, Error, [RoomSummary[]]>(
     useCallback(
       async (selectedRooms) => {
-        const failures = await addChildren(
-          {
-            readChild: (roomId) => io.read(parentId, roomId),
-            via: (roomId) => command('room.via', { roomId }),
-            writeChild: (roomId, content) => io.write(parentId, roomId, content),
-          },
-          selectedRooms,
-          getMxIdServer(ownUserId)
-        );
-        if (failures.length > 0) {
-          // What was added is done; what failed stays selected to try again.
-          setSelected(failures.map(({ room }) => room.roomId));
-          const names = failures.map(({ room }) => room.name).join(', ');
-          throw new Error(
-            `${failures.length} of ${selectedRooms.length} could not be added: ${names}.`
+        const add = (those: RoomSummary[]) =>
+          addChildren(
+            {
+              readChild: (roomId) => io.read(parentId, roomId),
+              via: (roomId) => command('room.via', { roomId }),
+              writeChild: (roomId, content) => io.write(parentId, roomId, content),
+            },
+            those,
+            getMxIdServer(ownUserId)
           );
+        const failures = await add(selectedRooms);
+        if (failures.length === 0) return;
+        const namesOf = (failed: typeof failures) => failed.map(({ room }) => room.name).join(', ');
+        if (!alive()) {
+          // The box is closed: it is told outside of it.
+          const key = JSON.stringify(['add', parentId, ...selectedRooms.map((one) => one.roomId)]);
+          const tell = (failed: typeof failures) =>
+            reportFailure(key, {
+              message: `Not added to ${spaceName ?? 'the space'}: ${namesOf(failed)}.`,
+              retry: async () => {
+                reportFailure(key);
+                const again = await add(failed.map(({ room }) => room));
+                if (again.length > 0) tell(again);
+              },
+            });
+          tell(failures);
+          return;
         }
+        // What was added is done; what failed stays selected to try again.
+        setSelected(failures.map(({ room }) => room.roomId));
+        throw new Error(
+          `${failures.length} of ${selectedRooms.length} could not be added: ${namesOf(failures)}.`
+        );
       },
-      [command, parentId, io, ownUserId]
+      [command, parentId, io, ownUserId, alive, reportFailure, spaceName]
     )
   );
   const applyingChanges = applyState.status === AsyncStatus.Loading;

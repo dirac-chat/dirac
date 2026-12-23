@@ -329,6 +329,32 @@ await mainViewSuite((check) => {
     });
   });
 
+  check('a room not added to a space is told after the box is closed', { at }, async (view) => {
+    const { page, over } = view;
+    await view.message(PIER).waitFor();
+    await page
+      .getByRole('button', { name: /^Makers Guild/ })
+      .first()
+      .click();
+    await view.link('Browse Rooms').click();
+    await view.button('Add to Makers Guild').click();
+    await page.getByRole('menuitem', { name: 'Existing room', exact: true }).click();
+    await over.getByRole('button', { name: /Garden Club$/ }).click();
+    await over.getByRole('button', { name: /Trail Notes$/ }).click();
+    await view.world('hold', 'room.setState');
+    const refusal = { message: 'The homeserver is away' };
+    await view.world('fail', 'room.setState', refusal);
+    await over.getByRole('button', { name: 'Apply Changes' }).click();
+    await over.getByRole('button', { name: 'Close' }).click();
+    await over.getByText('Add Existing').waitFor({ state: 'detached' });
+    await view.world('release', 'room.setState');
+    await page.getByText('Not added to Makers Guild: Garden Club.').last().waitFor();
+    await page.getByRole('button', { name: 'Retry' }).click();
+    await eventually(async () => (await view.asked('room.setState')).length, 3);
+    await page.waitForTimeout(200);
+    assert.equal(await page.getByText('Not added').count(), 0);
+  });
+
   check('a dialog that opens by itself gives no answer', { at }, async (view) => {
     const { page, over } = view;
     await view.message(PIER).waitFor();

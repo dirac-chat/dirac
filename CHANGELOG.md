@@ -12,6 +12,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - A room of the space you cannot see is listed only for those who manage the space, who can remove it.
 - An empty space offers right there to create or add its first room.
 - When a space cannot be added to the sidebar or removed from it, the page says so.
+- If you close the box while existing rooms are being added to a space, Dirac tells you which could not be, and lets you try again.
 
 ### Creating rooms and spaces
 
