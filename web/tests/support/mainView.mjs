@@ -123,7 +123,7 @@ class MainView {
   }
 
   /** Presses a button of the toolbar that a message shows under the pointer. */
-  async press(text, name) {
+  async press(text, name, tries = 3) {
     const message = this.message(text).last();
     await message.hover();
     // Another message can still have its own: the one meant stands beside it.
@@ -141,7 +141,14 @@ class MainView {
       true,
       `${name} beside ${text}`
     );
-    await buttons.nth(index).click();
+    try {
+      await buttons.nth(index).click(tries > 1 ? { timeout: 2000 } : {});
+    } catch (error) {
+      if (tries <= 1) throw error;
+      // The timeline moved the message from under the pointer, and nothing was pressed.
+      await this.page.mouse.move(0, 0);
+      await this.press(text, name, tries - 1);
+    }
   }
 
   /** Waits until what is typed goes into the message box. */
