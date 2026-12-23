@@ -50,6 +50,7 @@ const SUITES = {
   'calls-phone': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'main-view-timeline': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'main-view-timeline-kept': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
+  'main-view-timeline-keys': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'main-view-timeline-place': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'main-view-phone': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'main-view-messages': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },

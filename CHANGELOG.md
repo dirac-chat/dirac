@@ -84,6 +84,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - When the message at the top of what you read is deleted, the others stay where they are. All of them jumped.
 - An edit you have begun keeps what you typed while you scroll far away from it to look something up. It started over from the message.
 - A voice message or film goes on playing while you scroll far away from it. It stopped once its message was a few screens off.
+- With the keyboard alone, Page Up goes on through the whole history of a room. A few screens up, the keys did nothing any more.
 
 ### Messages and pictures
 

@@ -147,6 +147,7 @@ import {
   withRows,
 } from './timelineRows';
 import { OwnReads, onlyOwnSince } from './ownReads';
+import { useFocusStays } from './useFocusStays';
 import { usePlayingRow } from './usePlayingRow';
 import { PollView } from './message/PollView';
 import { RoomIntro } from '../../components/room-intro';
@@ -2281,6 +2282,8 @@ export function RoomTimeline({
     place.release();
     place.settle();
   }, [place, rows, allRows.length, range.end]);
+  // Once the view is back in its place.
+  useFocusStays(contentRef, rows, () => anchorRef.current?.id);
 
   // The handoff captures only the already positioned viewport. Keyed
   // teardown cancels this room's listeners, timers and pending UI actions.
