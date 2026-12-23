@@ -61,15 +61,11 @@ composerSuite((check) => {
       assert.ok(send.bottom <= full.bottom, 'its foot stays');
     });
 
-    if (device === 'small phone') continue;
     check(`cards of what is on its way fit: ${device}`, options, async (composer, view) => {
       const { page } = composer;
       await view.button('Attach').and(page.locator(':enabled')).waitFor();
-      await view.world(
-        'refuse',
-        'timeline.sendAttachment',
-        'The server said a great deal about it'
-      );
+      const reason = 'You may not post here since the room was replaced by another one last week';
+      await view.world('refuse', 'timeline.sendAttachment', reason);
       await composer.paste(Array.from({ length: 6 }, (_, index) => picture(`roof-${index}.png`)));
       await eventually(async () => (await composer.staged()).length, 6);
       await composer.write(LONG.trim());
@@ -86,6 +82,14 @@ composerSuite((check) => {
         assert.ok(button.x >= card.x && button.right <= card.right, label);
         assert.ok(await view.inSight(view.button(label)), label);
       }
+      // The words are cut short, but some of them show; the reason shows whole.
+      const caption = await boxOf(composer.cards.getByText(LONG.trim(), { exact: true }));
+      assert.ok(caption.width >= 60 && caption.height < 30, `${caption.width} for the words`);
+      // The button that cancels stands behind them, on the same line.
+      const cross = await boxOf(view.button('Cancel message'));
+      assert.ok(cross.x >= caption.right - 1 && cross.y < caption.bottom, 'beside the words');
+      const why = await boxOf(composer.cards.getByText(`Failed — ${reason}`));
+      assert.ok(why.x >= card.x && why.right <= card.right, 'the reason');
       assert.equal(
         await page.evaluate(() => document.documentElement.scrollWidth),
         page.viewportSize().width

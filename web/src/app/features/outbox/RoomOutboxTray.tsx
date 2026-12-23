@@ -137,31 +137,33 @@ function OutboxEntryCard({ entry, waiting, threadBadge, onDiscard }: OutboxEntry
             </Box>
           )}
         </Box>
-        <Box className={css.OutboxCaption} direction="Column">
-          <Text size="T200" truncate>
-            {entry.caption?.body || entry.items.map((item) => fileName(item.file)).join(', ')}
-          </Text>
-        </Box>
-        {threadBadge && (
-          <Badge variant="Secondary" fill="Soft" radii="Pill">
-            <Text size="L400">{threadBadge}</Text>
-          </Badge>
-        )}
-        <IconButton
-          onClick={handleDiscard}
-          aria-label="Cancel message"
-          variant="SurfaceVariant"
-          radii="Pill"
-          size="300"
-        >
-          <Icon src={Icons.Cross} size="100" />
-        </IconButton>
+        <div className={css.OutboxWords}>
+          <Box className={css.OutboxCaption} direction="Column">
+            <Text size="T200" truncate>
+              {entry.caption?.body || entry.items.map((item) => fileName(item.file)).join(', ')}
+            </Text>
+          </Box>
+          {threadBadge && (
+            <Badge variant="Secondary" fill="Soft" radii="Pill">
+              <Text size="L400">{threadBadge}</Text>
+            </Badge>
+          )}
+          <IconButton
+            onClick={handleDiscard}
+            aria-label="Cancel message"
+            variant="SurfaceVariant"
+            radii="Pill"
+            size="300"
+          >
+            <Icon src={Icons.Cross} size="100" />
+          </IconButton>
+        </div>
       </div>
       {failed && (
         <div className={classNames(css.OutboxStatus, css.OutboxFailedStatus)}>
-          <Box alignItems="Center" gap="100" shrink="No">
+          <Box alignItems="Center" gap="100">
             <Icon size="50" src={Icons.Warning} />
-            <Text as="span" size="T200">
+            <Text as="span" size="T200" className={css.OutboxFailureText}>
               {failureText()}
             </Text>
           </Box>
