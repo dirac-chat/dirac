@@ -900,6 +900,7 @@ const profileCalls = async (page) =>
 const PHOTO = 'tests/fixtures/pack-media/photo.jpg';
 const UNSTABLE = 'chat.commet.profile_banner';
 const NEW_PICTURE = 'mxc://harbor.example/new-picture';
+const shownBanner = (row) => row.getByTestId('profile-banner').locator('img').last();
 
 check('Account: a banner is cut out of a picture, kept and removed', async (view) => {
   const { page, row, done } = await open(view, { at: 'settings=account' });
@@ -937,21 +938,18 @@ check('Account: a banner is cut out of a picture, kept and removed', async (view
   // What is sent is the cut, drawn anew.
   const [{ mimeType }] = await asked(page, 'media.upload');
   assert.match(mimeType, /^image\/(jpeg|webp)$/);
-  await banner.locator('[data-banner]').waitFor();
+  await shownBanner(banner).waitFor();
   await eventually(
-    () =>
-      banner
-        .locator('[data-banner]')
-        .evaluate((image) => [image.naturalWidth, image.naturalHeight]),
+    () => shownBanner(banner).evaluate((image) => [image.naturalWidth, image.naturalHeight]),
     [768, 256]
   );
   await banner.getByRole('button', { name: 'Remove the banner of Mika Arai' }).click();
-  await banner.locator('[data-banner]').waitFor({ state: 'detached' });
+  await shownBanner(banner).waitFor({ state: 'detached' });
   assert.deepEqual((await profileCalls(page)).at(-1), ['DELETE', UNSTABLE, undefined]);
   await done();
 });
 
-check('Account: a moving banner is not cut, and is kept under every name it has', async (view) => {
+check('Account: a moving banner is kept under every name it has', async (view) => {
   const { page, row, done } = await open(view, {
     at: 'settings=account',
     before: () => {
@@ -967,7 +965,7 @@ check('Account: a moving banner is not cut, and is kept under every name it has'
     },
   });
   const banner = row('banner');
-  await banner.locator('[data-banner]').waitFor();
+  await shownBanner(banner).waitFor();
   // One size for every width, and still with reduced motion, as the suites ask for.
   assert.deepEqual(
     (await page.evaluate(() => window.preferences.mediaAsked)).filter((at) =>
@@ -980,8 +978,8 @@ check('Account: a moving banner is not cut, and is kept under every name it has'
     'tests/fixtures/pack-media/animation.gif',
   ]);
   const box = page.getByTestId('banner-box');
-  // There is nothing to choose of it.
-  await box.getByRole('slider').waitFor({ state: 'detached' });
+  // It is moved and made larger as any other.
+  await box.getByRole('slider', { name: 'Zoom' }).waitFor();
   await box.getByRole('button', { name: 'Save' }).click();
   await box.getByText('Your profile is full. Your homeserver takes no more.').waitFor();
   await inWorld(page, `delete world.refusedFields['chat.commet.profile_banner']`);
