@@ -1,8 +1,11 @@
 // Received pictures are told by their bytes, not by the type they came with:
 // pictures made of pixels show, also under a wrong type; an SVG is offered as
 // a file to download and never handed to the browser to decode, wherever it
-// would have shown.
+// would have shown. A picture of more pixels than the page may decode is refused
+// before it is decoded.
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { crc32, deflateSync } from 'node:zlib';
 import { openHarnessBrowser } from './support/harnessBrowser.mjs';
 
 const browser = await openHarnessBrowser(process.env.RECEIVED_PICTURES_TEST_BROWSER ?? 'msedge');
@@ -10,6 +13,36 @@ const base = process.env.RECEIVED_PICTURES_TEST_URL ?? 'http://127.0.0.1:8082';
 
 const SVG =
   '<svg xmlns="http://www.w3.org/2000/svg" width="37" height="23"><rect width="37" height="23"/></svg>';
+/** A black PNG of the given size. */
+const blackPng = (width, height) => {
+  const chunk = (name, data) => {
+    const body = Buffer.concat([Buffer.from(name), data]);
+    const [size, sum] = [Buffer.alloc(4), Buffer.alloc(4)];
+    size.writeUInt32BE(data.length);
+    sum.writeUInt32BE(crc32(body));
+    return Buffer.concat([size, body, sum]);
+  };
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(width, 0);
+  header.writeUInt32BE(height, 4);
+  header[8] = 1;
+  return Buffer.concat([
+    Buffer.from('89504e470d0a1a0a', 'hex'),
+    chunk('IHDR', header),
+    chunk('IDAT', deflateSync(Buffer.alloc((Math.ceil(width / 8) + 1) * height))),
+    chunk('IEND', Buffer.alloc(0)),
+  ]);
+};
+const heic = await readFile(new URL('./fixtures/share/gradient.heic', import.meta.url));
+/** The HEIC with another size stated in it, of the pictures it holds. */
+const statedHeic = (width, height) => {
+  const bytes = Buffer.from(heic);
+  for (let at = bytes.indexOf('ispe'); at >= 0; at = bytes.indexOf('ispe', at + 4)) {
+    bytes.writeUInt32BE(width, at + 8);
+    bytes.writeUInt32BE(height, at + 12);
+  }
+  return bytes;
+};
 const LATE_SVG = `<?xml version="1.0"?><!-- ${'a picture '.repeat(100)} -->${SVG}`;
 
 try {
@@ -39,6 +72,10 @@ try {
     png: ['image/png', png],
     'png-as-html': ['text/html', png],
     'png-as-svg': ['image/svg+xml', png],
+    'png-large': ['image/png', blackPng(12_000, 10_000)],
+    'png-too-large': ['image/png', blackPng(16_000, 8_001)],
+    heic: ['image/heic', heic],
+    'heic-too-large': ['image/heic', statedHeic(8_001, 8_000)],
   };
   await page.route('**/_matrix/client/v1/media/**', async (route) => {
     const [contentType, body] = files[new URL(route.request().url()).pathname.split('/').pop()];
@@ -111,6 +148,23 @@ try {
   await until('an SVG with a thumbnail', ({ pictures }) => pictures[0] === 48);
   await message('png', 'image/png', 'svg-thumb');
   await until('a thumbnail that is no picture', ({ pictures }) => pictures[0] === 48);
+
+  // By the size its file states, whatever its message says of it.
+  for (const [id, mimetype] of [
+    ['png-too-large', 'image/png'],
+    ['heic-too-large', 'image/heic'],
+  ]) {
+    await message(id, mimetype);
+    const refused = await until(id, ({ text }) => /Too large to preview/.test(text));
+    assert.deepEqual(refused.pictures, [], id);
+  }
+  await message('heic', 'image/heic');
+  await until('a HEIC after one too large', ({ pictures }) => pictures[0] > 0);
+  await message('png-large', 'image/png');
+  await until('a large picture', ({ pictures }) => pictures[0] > 0);
+  await page.evaluate(() => window.receivedPictureTests.emoji('mxc://fixture/png-large'));
+  await page.waitForTimeout(1500);
+  assert.deepEqual((await seen()).pictures, [], 'an emoji of too many pixels');
 
   // Custom emoji and avatars: the name or the letter stays.
   for (const id of ['svg', 'svg-as-png']) {

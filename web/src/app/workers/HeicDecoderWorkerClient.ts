@@ -1,5 +1,6 @@
 import { HeicDecodeRequest, HeicDecodeResponse } from './heicDecoder.types';
 import { noteWebReloadRequired } from '../state/webUpdate';
+import { MediaTooLargeError } from '../utils/media/mediaTooLarge';
 
 export const HEIC_WORKER_IDLE_MS = 30_000;
 
@@ -10,7 +11,18 @@ export type DecodedHeic = {
   rgba: Uint8ClampedArray<ArrayBuffer>;
 };
 
-type Pending = {
+export type HeicDecodeOptions = {
+  /** The most pixels the picture may have; one with more is refused undecoded. */
+  maxPixels: number;
+  /** How long the decoding of this file may take, once it has started. */
+  timeLimitMs: number;
+  /** Shrinks the picture in the worker to fit that square. */
+  maxSize?: number;
+};
+
+type Job = HeicDecodeOptions & {
+  id: string;
+  bytes: ArrayBuffer;
   resolve: (value: DecodedHeic) => void;
   reject: (reason: Error) => void;
 };
@@ -20,18 +32,25 @@ export type HeicDecoderWorkerClientOptions = {
   createWorker?: () => Worker;
 };
 
-// Thin wrapper around the HEIC decode worker: one message in, one result out,
-// correlated by id. The worker (and its ~1.5 MB wasm) is created lazily on the
-// first decode and terminated after an idle period so Emscripten's unshrinkable
-// WASM linear memory is reclaimed by the OS.
+// Thin wrapper around the HEIC decode worker: one file at a time, in the order
+// asked for, so that the pixels of one picture only are held there. The worker
+// (and its ~1.5 MB wasm) is created lazily on the first decode and terminated
+// after an idle period so Emscripten's unshrinkable WASM linear memory is
+// reclaimed by the OS. A file that takes longer than its time limit is given
+// up by ending the worker; the next one gets a new worker.
 export class HeicDecoderWorkerClient {
   private worker?: Worker;
 
-  private pending = new Map<string, Pending>();
+  private readonly queue: Job[] = [];
+
+  /** The file the worker has. */
+  private current?: Job;
 
   private seq = 0;
 
   private idleTimer?: ReturnType<typeof setTimeout>;
+
+  private limitTimer?: ReturnType<typeof setTimeout>;
 
   private readonly idleTimeoutMs: number;
 
@@ -47,78 +66,94 @@ export class HeicDecoderWorkerClient {
         }));
   }
 
-  private clearIdleTimer(): void {
-    if (this.idleTimer !== undefined) {
-      clearTimeout(this.idleTimer);
-      this.idleTimer = undefined;
-    }
+  private stopWorker(): void {
+    clearTimeout(this.idleTimer);
+    clearTimeout(this.limitTimer);
+    this.worker?.terminate();
+    this.worker = undefined;
   }
 
-  private scheduleIdleTermination(): void {
-    this.clearIdleTimer();
-    if (!this.worker || this.pending.size > 0) return;
-    this.idleTimer = setTimeout(() => {
-      this.idleTimer = undefined;
-      if (this.pending.size === 0 && this.worker) {
-        this.worker.terminate();
-        this.worker = undefined;
-      }
-    }, this.idleTimeoutMs);
+  /** Takes the worker's file off it, to be answered. */
+  private finish(): Job | undefined {
+    clearTimeout(this.limitTimer);
+    const job = this.current;
+    this.current = undefined;
+    return job;
+  }
+
+  private next(): void {
+    if (this.current) return;
+    clearTimeout(this.idleTimer);
+    const job = this.queue.shift();
+    if (!job) {
+      this.idleTimer = setTimeout(() => this.stopWorker(), this.idleTimeoutMs);
+      return;
+    }
+    this.current = job;
+    const request: HeicDecodeRequest = {
+      id: job.id,
+      bytes: job.bytes,
+      maxPixels: job.maxPixels,
+      maxSize: job.maxSize,
+    };
+    // Transfer the input bytes into the worker to avoid a copy.
+    this.getWorker().postMessage(request, [job.bytes]);
+  }
+
+  private onAnswer(res: HeicDecodeResponse): void {
+    if (this.current?.id !== res.id) return;
+    if ('started' in res) {
+      // Counted from here: until then the decoder itself was being loaded.
+      clearTimeout(this.limitTimer);
+      this.limitTimer = setTimeout(() => {
+        this.stopWorker();
+        this.finish()?.reject(new MediaTooLargeError());
+        this.next();
+      }, this.current.timeLimitMs);
+      return;
+    }
+    const job = this.finish();
+    if (res.ok) {
+      job?.resolve({
+        width: res.width,
+        height: res.height,
+        rgba: new Uint8ClampedArray(res.rgba),
+      });
+    } else {
+      job?.reject(res.tooLarge ? new MediaTooLargeError() : new Error(res.error));
+    }
+    this.next();
   }
 
   private getWorker(): Worker {
     if (!this.worker) {
       this.worker = this.workerFactory();
-      this.worker.onmessage = (event: MessageEvent<HeicDecodeResponse>) => {
-        const res = event.data;
-        const job = this.pending.get(res.id);
-        if (!job) return;
-        this.pending.delete(res.id);
-        if (res.ok) {
-          job.resolve({
-            width: res.width,
-            height: res.height,
-            rgba: new Uint8ClampedArray(res.rgba),
-          });
-        } else {
-          job.reject(new Error(res.error));
-        }
-        if (this.pending.size === 0) this.scheduleIdleTermination();
-      };
+      this.worker.onmessage = (event: MessageEvent<HeicDecodeResponse>) =>
+        this.onAnswer(event.data);
       this.worker.onerror = (event) => {
-        // A worker-level failure invalidates every in-flight job.
         noteWebReloadRequired();
-        this.clearIdleTimer();
-        const reason = new Error(event.message || 'HEIC decode worker crashed');
-        this.pending.forEach((job) => job.reject(reason));
-        this.pending.clear();
-        this.worker?.terminate();
-        this.worker = undefined;
+        this.stopWorker();
+        this.finish()?.reject(new Error(event.message || 'HEIC decode worker crashed'));
+        this.next();
       };
     }
     return this.worker;
   }
 
-  /** `maxSize` shrinks the picture in the worker to fit that square. */
-  async decode(bytes: ArrayBuffer, maxSize?: number): Promise<DecodedHeic> {
-    this.clearIdleTimer();
-    const worker = this.getWorker();
+  async decode(bytes: ArrayBuffer, options: HeicDecodeOptions): Promise<DecodedHeic> {
     this.seq += 1;
     const id = `heic-${this.seq}`;
     return new Promise<DecodedHeic>((resolve, reject) => {
-      this.pending.set(id, { resolve, reject });
-      const request: HeicDecodeRequest = { id, bytes, maxSize };
-      // Transfer the input bytes into the worker to avoid a copy.
-      worker.postMessage(request, [bytes]);
+      this.queue.push({ ...options, id, bytes, resolve, reject });
+      this.next();
     });
   }
 
   terminate(): void {
-    this.clearIdleTimer();
-    this.worker?.terminate();
-    this.worker = undefined;
-    this.pending.forEach((job) => job.reject(new Error('HEIC decoder terminated')));
-    this.pending.clear();
+    this.stopWorker();
+    const current = this.finish();
+    const jobs = [...(current ? [current] : []), ...this.queue.splice(0)];
+    jobs.forEach((job) => job.reject(new Error('HEIC decoder terminated')));
   }
 }
 

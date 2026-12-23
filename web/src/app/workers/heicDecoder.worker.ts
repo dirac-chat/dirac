@@ -9,27 +9,12 @@
 // The wasm binary is inlined into the bundle (base64), so there is no separate
 // `.wasm` asset to serve — important for the Tauri webview and the PWA build.
 
-import type {
-  HeicDecodeRequest,
-  HeicDecodeResponse,
-} from './heicDecoder.types';
+import type { HeicDecodeRequest, HeicDecodeResponse } from './heicDecoder.types';
 import { reportWorkerAssetLoadFailure } from '../state/webUpdateChannel';
+import { decodeHeif, type LibheifModule } from '../utils/media/codecs/decodeHeif';
 import { downscaleRgba } from '../utils/media/codecs/downscaleRgba';
+import { MediaTooLargeError } from '../utils/media/mediaTooLarge';
 
-// libheif-js ships no usable types for its high-level HeifDecoder API (the
-// bundled .d.ts only covers the low-level embind module), so type the slice we
-// use by hand.
-type HeifImage = {
-  get_width(): number;
-  get_height(): number;
-  display(
-    imageData: { data: Uint8ClampedArray; width: number; height: number },
-    cb: (result: { data: Uint8ClampedArray; width: number; height: number } | null) => void
-  ): void;
-  free?(): void;
-};
-type HeifDecoder = { decode(data: Uint8Array): HeifImage[] };
-type LibheifModule = { HeifDecoder: new () => HeifDecoder };
 type LibheifFactory = (options?: Record<string, unknown>) => LibheifModule | Promise<LibheifModule>;
 
 let modulePromise: Promise<LibheifModule> | undefined;
@@ -50,68 +35,30 @@ const loadModule = async (): Promise<LibheifModule> => {
   return modulePromise;
 };
 
-const decode = async (bytes: Uint8Array): Promise<{ width: number; height: number; rgba: Uint8ClampedArray }> => {
-  const libheif = await loadModule();
-  const decoder = new libheif.HeifDecoder();
-  const images = decoder.decode(bytes);
-  if (!images || images.length === 0) {
-    throw new Error('No image found in HEIC container');
-  }
-  // images[0] is the primary/main image of the container.
-  const [image, ...rest] = images;
-  try {
-    const width = image.get_width();
-    const height = image.get_height();
-    if (!width || !height) throw new Error('HEIC image has zero dimensions');
-    const imageData = {
-      data: new Uint8ClampedArray(width * height * 4),
-      width,
-      height,
-    };
-    await new Promise<void>((resolve, reject) => {
-      image.display(imageData, (result) => {
-        if (!result) reject(new Error('HEIC decode failed'));
-        else resolve();
-      });
-    });
-    return { width, height, rgba: imageData.data };
-  } finally {
-    image.free?.();
-    rest.forEach((img) => img.free?.());
-  }
-};
-
 const worker = self as DedicatedWorkerGlobalScope;
 
 worker.onmessage = async (event: MessageEvent<HeicDecodeRequest>) => {
-  const { id, bytes, maxSize } = event.data;
+  const { id, bytes, maxPixels, maxSize } = event.data;
+  const answer = (response: HeicDecodeResponse, transfer: Transferable[] = []) =>
+    worker.postMessage(response, transfer);
   try {
-    const full = await decode(new Uint8Array(bytes));
-    const small =
+    const libheif = await loadModule();
+    answer({ id, started: true });
+    const full = await decodeHeif(libheif, new Uint8Array(bytes), maxPixels);
+    const { width, height, data } =
       maxSize && maxSize > 0
-        ? downscaleRgba(
-            { width: full.width, height: full.height, data: full.rgba as Uint8ClampedArray<ArrayBuffer> },
-            maxSize
-          )
+        ? downscaleRgba({ width: full.width, height: full.height, data: full.rgba }, maxSize)
         : { width: full.width, height: full.height, data: full.rgba };
-    const { width, height } = small;
-    const rgba = small.data;
-    const response: HeicDecodeResponse = {
-      id,
-      ok: true,
-      width,
-      height,
-      // The buffer was freshly allocated here, so it is a real ArrayBuffer.
-      rgba: rgba.buffer as ArrayBuffer,
-    };
+    // The buffer was freshly allocated here, so it is a real ArrayBuffer.
+    const rgba = data.buffer as ArrayBuffer;
     // Transfer the pixel buffer to avoid a copy.
-    worker.postMessage(response, [rgba.buffer]);
+    answer({ id, ok: true, width, height, rgba }, [rgba]);
   } catch (error) {
-    const response: HeicDecodeResponse = {
+    answer({
       id,
       ok: false,
       error: error instanceof Error ? error.message : 'HEIC decode failed',
-    };
-    worker.postMessage(response);
+      tooLarge: error instanceof MediaTooLargeError,
+    });
   }
 };

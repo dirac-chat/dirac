@@ -1,7 +1,10 @@
+import { MediaTooLargeError } from './mediaTooLarge';
 import { receivedBlob } from './receivedMedia';
 import { objectUrlFor } from './objectUrls';
 import { withMediaOwner } from '../../../sw-local';
 import { SERVER_BASE, serverHostAvailable } from '../../../backend/serverHost';
+
+export { MediaTooLargeError };
 
 /**
  * What the media loaders need to know about the account they load for. The
@@ -151,18 +154,6 @@ export const ASSEMBLE_LIMIT = 64 * 1024 * 1024;
 
 /** The status of a file too large to be read whole in the page. */
 export const MEDIA_TOO_LARGE = 413;
-
-/**
- * A file too large to be read whole in the page (see `ASSEMBLE_LIMIT`), or
- * to be played where the app's memory is short: it can be saved, not
- * previewed.
- */
-export class MediaTooLargeError extends Error {
-  constructor() {
-    super('Too large to preview');
-    this.name = 'MediaTooLargeError';
-  }
-}
 
 /**
  * The query parameter with which the page asks the apps' backend to read no

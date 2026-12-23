@@ -1,8 +1,15 @@
 import { sniffImageFormat } from './compression/classifyImage';
 import { inspectAnimatedImageBytes } from './animatedImage';
+import { loadPictureWithin } from './loadPictureWithin';
+import { MediaTooLargeError } from './mediaTooLarge';
 
 const BINARY = 'application/octet-stream';
 const MAX_RASTER_SIDE = 4096;
+/**
+ * The most pixels a received picture may have to be decoded in the page:
+ * each takes four bytes of memory.
+ */
+export const RECEIVED_MAX_PIXELS = 128_000_000;
 
 const rasterTypes: Partial<Record<ReturnType<typeof sniffImageFormat>, string>> = {
   avif: 'image/avif',
@@ -140,9 +147,8 @@ async function rasterize(blob: Blob): Promise<Blob> {
   const canvas = document.createElement('canvas');
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    image.src = url;
     await Promise.race([
-      image.decode(),
+      loadPictureWithin(image, url, RECEIVED_MAX_PIXELS).then(() => image.decode()),
       new Promise<never>((_, reject) => {
         timer = setTimeout(() => reject(new Error('Image decode timed out')), 10_000);
       }),
@@ -171,8 +177,32 @@ async function rasterize(blob: Blob): Promise<Blob> {
 /** The types every browser Dirac runs in shows as they are. */
 const RASTER_TYPES = new Set(Object.values(rasterTypes));
 
-/** `blob` as a picture the page can show; rejects as {@link asPicture} does. */
+/**
+ * Refuses a picture too large to be decoded, from the size its file states.
+ * One that does not load at all is left to the view that decodes it.
+ */
+const refuseTooLarge = async (picture: Blob): Promise<void> => {
+  if (typeof Image === 'undefined') return;
+  const image = new Image();
+  const url = URL.createObjectURL(picture);
+  try {
+    await loadPictureWithin(image, url, RECEIVED_MAX_PIXELS);
+  } catch (error) {
+    if (error instanceof MediaTooLargeError) throw error;
+  } finally {
+    image.removeAttribute('src');
+    URL.revokeObjectURL(url);
+  }
+};
+
+/**
+ * `blob` as a picture the page can show. Rejects as {@link asPicture} does,
+ * and with {@link MediaTooLargeError} when it has more than
+ * {@link RECEIVED_MAX_PIXELS}.
+ */
 export async function receivedImage(blob: Blob): Promise<Blob> {
   const picture = await asPicture(blob);
-  return RASTER_TYPES.has(picture.type) ? picture : rasterize(picture);
+  if (!RASTER_TYPES.has(picture.type)) return rasterize(picture);
+  await refuseTooLarge(picture);
+  return picture;
 }

@@ -59,16 +59,27 @@ export const sniffIsHeicFile = async (file: Blob): Promise<boolean> => {
   return isHeicBytes(head);
 };
 
-const decodeToImageData = async (file: Blob): Promise<ImageData> => {
+/**
+ * How large a HEIC may be and how long it may take: one received, which
+ * decodes by itself as its message is shown, and one of this person's own,
+ * on its way out. Phones make them of up to 50 megapixels, some of 200.
+ */
+const RECEIVED_LIMITS = { maxPixels: 64_000_000, timeLimitMs: 30_000 };
+const OWN_LIMITS = { maxPixels: 256_000_000, timeLimitMs: 120_000 };
+
+const decodeToImageData = async (
+  file: Blob,
+  limits: typeof RECEIVED_LIMITS
+): Promise<ImageData> => {
   const buffer = await file.arrayBuffer();
-  const { width, height, rgba } = await getHeicDecoderClient().decode(buffer);
+  const { width, height, rgba } = await getHeicDecoderClient().decode(buffer, limits);
   return new ImageData(rgba, width, height);
 };
 
 // Decode a HEIC into an ImageBitmap the existing canvas compression path can
 // consume exactly like a `createImageBitmap(file)` result.
 export const decodeHeicToImageBitmap = async (file: Blob): Promise<ImageBitmap> => {
-  const imageData = await decodeToImageData(file);
+  const imageData = await decodeToImageData(file, OWN_LIMITS);
   return createImageBitmap(imageData);
 };
 
@@ -83,9 +94,10 @@ const canvasToBlob = (canvas: HTMLCanvasElement, type: string, quality?: number)
 
 // Decode a HEIC to a browser-displayable blob (JPEG) for inline rendering on the
 // receive side, where the webview can't show image/heic itself. Full resolution
-// is preserved; the caller owns the returned object URL.
+// is preserved; the caller owns the returned object URL. Rejects with
+// `MediaTooLargeError` when it is too large to be decoded here.
 export const decodeHeicToDisplayBlob = async (file: Blob): Promise<Blob> => {
-  const imageData = await decodeToImageData(file);
+  const imageData = await decodeToImageData(file, RECEIVED_LIMITS);
   const canvas = document.createElement('canvas');
   canvas.width = imageData.width;
   canvas.height = imageData.height;
@@ -101,7 +113,10 @@ export const decodeHeicToDisplayBlob = async (file: Blob): Promise<Blob> => {
  */
 export const decodeHeicPreview = async (file: Blob, maxSize: number): Promise<Blob> => {
   const buffer = await file.arrayBuffer();
-  const { width, height, rgba } = await getHeicDecoderClient().decode(buffer, maxSize);
+  const { width, height, rgba } = await getHeicDecoderClient().decode(buffer, {
+    ...OWN_LIMITS,
+    maxSize,
+  });
   const canvas = document.createElement('canvas');
   canvas.width = width;
   canvas.height = height;
