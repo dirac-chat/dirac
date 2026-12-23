@@ -1,0 +1,307 @@
+// What waits in a message box and is not sent yet, in the whole app on the
+// mock backend: its words, its reply and its files stay with the room, the
+// thread and the account they are for, through every way of leaving, and go
+// nowhere else.
+import assert from 'node:assert/strict';
+import {
+  ATTIC,
+  HARBOR,
+  TRAIL,
+  composerSuite,
+  eventually,
+  inHarbor,
+  picture,
+  words,
+} from './support/composer.mjs';
+
+const quote = (view) => view.button('Cancel reply');
+/** The other account of the same person, which is in the same rooms. */
+const other = { start: { secondAccount: true } };
+
+/** Goes to an account by its picture in the rail, and to a room of it. */
+const toAccount = async (composer, view, name, room) => {
+  await view.page
+    .getByTestId('account-home')
+    .and(view.page.getByLabel(`${name}: Home`))
+    .click();
+  await view.row(room).waitFor();
+  await composer.open(room);
+};
+
+/** Who sent what, and where to. */
+const senders = async (composer) =>
+  (await composer.calls()).map(({ account, params }) => [
+    account,
+    params.roomId,
+    params.filename ?? params.content.body,
+  ]);
+
+composerSuite((check) => {
+  check('words, reply and files wait in their room', inHarbor, async (composer, view) => {
+    await composer.open('Harbor Plans');
+    await view.press('High tide is at noon', 'Reply');
+    await quote(view).waitFor();
+    await composer.write('For the harbor');
+    await composer.attach(words('harbor.txt'), picture('dock.png'));
+    await composer.has('harbor.txt', 'dock.png');
+    await composer.card('dock.png').getByRole('button', { name: 'Spoiler' }).click();
+
+    await composer.open('Attic');
+    await composer.holds('');
+    assert.equal(await composer.board.count(), 0);
+    assert.equal(await quote(view).count(), 0);
+    await composer.write('For the attic');
+    await composer.attach(words('attic.txt'));
+    await composer.has('attic.txt');
+
+    await composer.open('Harbor Plans');
+    await composer.holds('For the harbor');
+    await composer.has('harbor.txt', 'dock.png');
+    await quote(view).waitFor();
+    const spoiler = composer.card('dock.png').getByRole('button', { name: 'Spoiler' });
+    assert.equal(await spoiler.getAttribute('aria-pressed'), 'true');
+    await composer.send();
+    await composer.sent([HARBOR, 'harbor.txt'], [HARBOR, 'dock.png'], [HARBOR, 'For the harbor']);
+    await composer.open('Attic');
+    await composer.holds('For the attic');
+    await composer.has('attic.txt');
+    await composer.send();
+    await eventually(async () => (await composer.went()).slice(3), [[ATTIC, 'attic.txt']]);
+    assert.equal((await composer.files())[2].content.body, 'For the attic');
+  });
+
+  check('a thread and its room have their own', inHarbor, async (composer, view) => {
+    await composer.open('Harbor Plans');
+    await composer.write('In the room');
+    await composer.attach(words('room.txt'));
+    await composer.has('room.txt');
+    const thread = '$tides';
+    const address = (path) =>
+      composer.page.evaluate((hash) => {
+        window.location.hash = hash;
+      }, path);
+    const opened = await (async () => {
+      // A message sent into the thread first, so that it is there to open.
+      await view.world('push', HARBOR, {
+        id: '$in-thread',
+        sender: '@ada:example.org',
+        text: 'And low at six',
+        threadRoot: thread,
+      });
+      const before = composer.page.url();
+      await view.page.getByText('And low at six').first().click();
+      await eventually(() => composer.page.url() !== before, true, 'the thread has an address');
+      return composer.page.url();
+    })();
+    await composer.holds('');
+    assert.equal(await composer.board.count(), 0);
+    await composer.write('In the thread');
+    await composer.attach(words('thread.txt'));
+    await composer.has('thread.txt');
+    await address(`#/home/${HARBOR}/`);
+    await composer.holds('In the room');
+    await composer.has('room.txt');
+    await address(new URL(opened).hash);
+    await composer.holds('In the thread');
+    await composer.has('thread.txt');
+    await composer.send();
+    await composer.sent([HARBOR, 'thread.txt']);
+    assert.equal((await composer.files())[0].threadRoot, thread);
+    await address(`#/home/${HARBOR}/`);
+    await composer.holds('In the room');
+    await composer.send();
+    await eventually(async () => (await composer.files()).length, 2);
+    assert.equal((await composer.files())[1].threadRoot, undefined);
+  });
+
+  check('two accounts in one room share nothing', other, async (composer, view) => {
+    await composer.open('Attic');
+    await composer.write('From Robin');
+    await composer.attach(words('robin.txt'));
+    await composer.has('robin.txt');
+    await toAccount(composer, view, 'Wren Vale', 'Attic');
+    await composer.holds('');
+    assert.equal(await composer.board.count(), 0);
+    await composer.write('From Wren');
+    await composer.attach(words('wren.txt'));
+    await composer.has('wren.txt');
+    await toAccount(composer, view, 'Robin Vale', 'Attic');
+    await composer.holds('From Robin');
+    await composer.has('robin.txt');
+    await composer.send();
+    await eventually(() => senders(composer), [['@robin:example.org', ATTIC, 'robin.txt']]);
+    await toAccount(composer, view, 'Wren Vale', 'Attic');
+    await composer.holds('From Wren');
+    await composer.has('wren.txt');
+    await composer.send();
+    await eventually(
+      () => senders(composer),
+      [
+        ['@robin:example.org', ATTIC, 'robin.txt'],
+        ['@wren:example.org', ATTIC, 'wren.txt'],
+      ]
+    );
+  });
+
+  check('a message on its way stays with its account', other, async (composer, view) => {
+    await composer.open('Attic');
+    await view.world('hold', 'timeline.sendAttachment');
+    await composer.attach(words('a.txt'), words('b.txt'));
+    await composer.has('a.txt', 'b.txt');
+    await composer.write('From Robin');
+    await composer.send();
+    await eventually(async () => (await senders(composer)).length, 1);
+    await toAccount(composer, view, 'Wren Vale', 'Attic');
+    assert.deepEqual(await composer.waiting(), []);
+    await composer.write('From Wren');
+    await composer.send();
+    await eventually(
+      async () => (await senders(composer)).at(-1),
+      ['@wren:example.org', ATTIC, 'From Wren']
+    );
+    await view.world('release', 'timeline.sendAttachment');
+    // What was not handed over goes on once its account is shown again.
+    await toAccount(composer, view, 'Robin Vale', 'Attic');
+    const [first, , ...rest] = await eventuallyLast(
+      () => senders(composer),
+      ([, , text]) => text === 'From Robin'
+    );
+    const robin = '@robin:example.org';
+    assert.deepEqual(first, [robin, ATTIC, 'a.txt']);
+    // Under the ID it had: the send queue takes the first one only once.
+    assert.deepEqual(rest, [
+      [robin, ATTIC, 'a.txt'],
+      [robin, ATTIC, 'b.txt'],
+      [robin, ATTIC, 'From Robin'],
+    ]);
+    const asked = await view.asked('timeline.sendAttachment');
+    assert.equal(asked[0].txnId, asked[1].txnId);
+  });
+
+  check('files read slowly go to the room they were given to', {}, async (composer, view) => {
+    await composer.open('Attic');
+    await composer.holdReading();
+    await composer.attach(words('attic.txt'));
+    await view.openRoom('Trail Notes');
+    await composer.open('Trail Notes');
+    await composer.letRead();
+    await composer.page.waitForTimeout(300);
+    assert.equal(await composer.board.count(), 0);
+    await composer.write('For the trail');
+    await composer.send();
+    await composer.sent([TRAIL, 'For the trail']);
+    await composer.open('Attic');
+    await composer.has('attic.txt');
+    await composer.send();
+    await composer.sent([TRAIL, 'For the trail'], [ATTIC, 'attic.txt']);
+  });
+
+  check(
+    'a picture is compressed on while its room is left',
+    {
+      settings: {
+        imageCompression: {
+          categories: { lossless: { enabled: true, askAboveMib: 0.05, autoAboveMib: 0.1 } },
+        },
+      },
+    },
+    async (composer, view) => {
+      await composer.open('Attic');
+      await composer.attach(
+        picture('large.png', 700, 500, (x, y) => {
+          const mixed = Math.imul(x * 7919 + y * 104729 + 13, 2654435761) >>> 0;
+          return [mixed & 255, (mixed >>> 8) & 255, (mixed >>> 16) & 255];
+        })
+      );
+      await composer.board.waitFor();
+      await view.openRoom('Trail Notes');
+      await composer.open('Trail Notes');
+      assert.equal(await composer.board.count(), 0);
+      await composer.page.waitForTimeout(500);
+      await composer.open('Attic');
+      await composer
+        .card('large.jpg')
+        .getByText(/^Compressed · /)
+        .waitFor();
+      await composer.send();
+      await composer.sent([ATTIC, 'large.jpg']);
+    }
+  );
+
+  check('a reload keeps what waits in other rooms', inHarbor, async (composer, view) => {
+    await composer.open('Harbor Plans');
+    await view.press('High tide is at noon', 'Reply');
+    await quote(view).waitFor();
+    await composer.write('For the harbor');
+    await composer.open('Attic');
+    await composer.page.reload();
+    await composer.open('Attic');
+    await composer.holds('');
+    await composer.open('Harbor Plans');
+    await composer.holds('For the harbor');
+    await quote(view).waitFor();
+    await composer.send();
+    await eventually(
+      async () => (await composer.texts()).map(({ replyTo }) => replyTo),
+      ['$tides']
+    );
+    // Sent, it does not come back.
+    await composer.page.reload();
+    await composer.open('Harbor Plans');
+    await composer.holds('');
+    assert.equal(await quote(view).count(), 0);
+  });
+
+  check('a room whose permissions take long takes words', {}, async (composer, view) => {
+    await composer.open('Attic');
+    await view.world('holdRoom', TRAIL);
+    await view.openRoom('Trail Notes');
+    await eventually(() => view.title.innerText(), 'Trail Notes');
+    await composer.page.getByText('Write a draft...').waitFor();
+    assert.ok(await view.button('Attach').isDisabled());
+    await composer.write('Already here');
+    await composer.keys.press('Enter');
+    await composer.page.waitForTimeout(200);
+    assert.deepEqual(await composer.went(), []);
+    await composer.holds('Already here');
+    await view.world('releaseRoom', TRAIL);
+    await composer.open('Trail Notes');
+    await composer.holds('Already here');
+    await composer.send();
+    await composer.sent([TRAIL, 'Already here']);
+  });
+
+  check('a room that no longer lets one write keeps the words', {}, async (composer, view) => {
+    await composer.open('Attic');
+    await composer.write('Not sent yet');
+    await composer.attach(words('a.txt'));
+    await composer.has('a.txt');
+    const level = (needed) =>
+      view.world(
+        'change',
+        ATTIC,
+        {},
+        {
+          powerLevels: { users: {}, users_default: 0, events_default: needed, state_default: 50 },
+          ownPowerLevel: 0,
+        }
+      );
+    await level(50);
+    await composer.page.getByText('You do not have permission to post in this room').waitFor();
+    assert.equal(await composer.board.count(), 0);
+    await level(0);
+    await composer.open('Attic');
+    await composer.holds('Not sent yet');
+    await composer.has('a.txt');
+  });
+});
+
+/** What `read` gives once its last entry is the one meant. */
+async function eventuallyLast(read, meant) {
+  let found = [];
+  await eventually(async () => {
+    found = await read();
+    return found.length > 0 && meant(found.at(-1));
+  }, true);
+  return found;
+}

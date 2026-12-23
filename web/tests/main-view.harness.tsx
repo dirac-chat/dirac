@@ -29,11 +29,12 @@ import { createRouter } from '../src/app/pages/Router';
 import { queryClient } from '../src/app/state/queryClient';
 import { installTouchFocusGuard } from '../src/app/utils/touchFocusGuard';
 import { exposeMockBackend } from './support/mockBackend';
-import { World, WorldControl, controlOf } from './support/world';
+import { World, WorldControl, WorldStart, controlOf } from './support/world';
 
 declare global {
   interface Window {
     world: WorldControl;
+    worldStart?: WorldStart;
   }
 }
 
@@ -42,7 +43,7 @@ const config: ClientConfig = {
   hashRouter: { enabled: true, basename: '/' },
 };
 
-const world = new World();
+const world = new World(window.worldStart);
 exposeMockBackend(world.backend);
 window.world = controlOf(world);
 

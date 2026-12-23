@@ -339,6 +339,8 @@ export class MockBackend {
   /** Streams that say nothing, or end at once with an error, whatever their fixture. */
   private readonly withheld = new Map<StreamName, BackendErrorData | 'silent'>();
 
+  private readonly mirrors = new Set<string>();
+
   private readonly latency: number;
 
   private nextFile = 1;
@@ -507,6 +509,12 @@ export class MockBackend {
     return this.lookup(stream, params, account) as FixtureOf<S> | undefined;
   }
 
+  /** Has another account see what this one does, but for the fixtures of its own. */
+  mirror(account: string): this {
+    this.mirrors.add(account);
+    return this;
+  }
+
   private lookup(
     stream: StreamName,
     params: unknown,
@@ -515,6 +523,9 @@ export class MockBackend {
     const resolved = this.accountOf(account);
     const key = this.key(stream, params, resolved);
     let fixture = this.fixtures.get(key);
+    if (!fixture && resolved !== undefined && this.mirrors.has(resolved)) {
+      return this.lookup(stream, params, this.account);
+    }
     if (!fixture) {
       fixture = this.factories.get(stream)?.(params, resolved);
       if (fixture) this.fixtures.set(key, this.checked(stream, fixture));
