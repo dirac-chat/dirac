@@ -147,7 +147,7 @@ const refreshed = {
 /** The list of a space, or Home's. */
 const listOf = (view) => view.page.getByTestId(/^(space|home)-room-list$/);
 
-/** Opens or closes a section of the list; the lobby beside it can have the same. */
+/** Opens or closes a section of the list; Browse Rooms beside it can have the same. */
 const toggle = (view, name) => listOf(view).getByRole('button', { name, exact: true }).click();
 
 /**
@@ -218,7 +218,7 @@ await mainViewSuite((check) => {
     async (view) => {
       await view.row('Pin 00').waitFor();
       assert.deepEqual(await readThrough(view), [
-        'Lobby',
+        'Browse Rooms',
         'Message Search',
         'PINNED',
         ...PINS,
@@ -272,7 +272,7 @@ await mainViewSuite((check) => {
           .evaluateAll((open) => open.map((one) => one.ariaLabel ?? one.innerText.trim()));
         return all.map(withoutUnread);
       };
-      await eventually(current, ['Makers Guild', 'Lobby']);
+      await eventually(current, ['Makers Guild', 'Browse Rooms']);
       await view.openRoom('Looms');
       await eventually(current, ['Makers Guild', 'Looms']);
       await tileOf(view, 'Robin Vale: Home').click();
@@ -307,7 +307,7 @@ await mainViewSuite((check) => {
       await eventually(address, `#/${idOf('Weavers')}/${LOOMS}`);
       await eventually(() => box.innerText(), 'Not sent yet');
       const listed = await view.listed();
-      assert.deepEqual(listed.slice(0, 4), ['Lobby', 'Message Search', 'ROOMS', 'Looms']);
+      assert.deepEqual(listed.slice(0, 4), ['Browse Rooms', 'Message Search', 'ROOMS', 'Looms']);
       // And now in none.
       await view.world('leaveSpace', idOf('Weavers'));
       await eventually(address, `#/home/${LOOMS}`);
@@ -366,37 +366,37 @@ await mainViewSuite((check) => {
 
   check('a space three deep, and a room in several of them', deep, async (view) => {
     const { page } = view;
-    const [LOBBY, SEARCH] = ['Lobby', 'Message Search'];
+    const [BROWSE, SEARCH] = ['Browse Rooms', 'Message Search'];
     const looms = page.getByTestId('space-room-list').getByRole('link', { name: 'Looms' });
     await eventually(
       () => view.listed(),
-      [LOBBY, SEARCH, 'ROOMS', 'Looms', 'CRAFTS', 'Kilns', 'Looms', 'DYES', 'Indigo', 'Looms']
+      [BROWSE, SEARCH, 'ROOMS', 'Looms', 'CRAFTS', 'Kilns', 'Looms', 'DYES', 'Indigo', 'Looms']
     );
     // Read in one place, it is the open one in all three.
     await looms.nth(1).click();
     await view.title.filter({ hasText: 'Looms' }).waitFor();
     assert.equal(await page.locator('[aria-current="page"]').count(), 3);
-    await view.link('Lobby').click();
+    await view.link('Browse Rooms').click();
     // A closed section keeps what is unread, and the space counts it once.
     await toggle(view, 'Dyes');
     await toggle(view, 'Crafts');
-    await eventually(() => view.listed(), [LOBBY, SEARCH, 'ROOMS', 'Looms', 'CRAFTS', 'DYES']);
+    await eventually(() => view.listed(), [BROWSE, SEARCH, 'ROOMS', 'Looms', 'CRAFTS', 'DYES']);
     await view.world('unread', LOOMS, { messages: 2 });
     await eventually(
       () => view.listed(),
-      [LOBBY, SEARCH, 'ROOMS', 'Looms 2', 'CRAFTS', 'Looms 2', 'DYES', 'Looms 2']
+      [BROWSE, SEARCH, 'ROOMS', 'Looms 2', 'CRAFTS', 'Looms 2', 'DYES', 'Looms 2']
     );
     await eventually(() => unreadOn(tileOf(view, 'Makers Guild')), '2 unread messages');
     // Closed sections, and the space, are as they were after a reload.
     await page.reload();
     await view.row('Looms').first().waitFor();
-    assert.deepEqual(await view.listed(), [LOBBY, SEARCH, 'ROOMS', 'Looms', 'CRAFTS', 'DYES']);
+    assert.deepEqual(await view.listed(), [BROWSE, SEARCH, 'ROOMS', 'Looms', 'CRAFTS', 'DYES']);
     // The space in the middle is left: what is below it goes with it.
     await toggle(view, 'Crafts');
     await toggle(view, 'Dyes');
     await view.row('Indigo').waitFor();
     await view.world('leaveSpace', CRAFTS);
-    await eventually(() => view.listed(), [LOBBY, SEARCH, 'ROOMS', 'Looms']);
+    await eventually(() => view.listed(), [BROWSE, SEARCH, 'ROOMS', 'Looms']);
     await tileOf(view, 'Dyes').waitFor();
   });
 
@@ -467,7 +467,7 @@ await mainViewSuite((check) => {
     const looms = page.getByTestId('space-room-list').getByRole('link');
     await eventually(
       () => view.listed(),
-      ['Lobby', 'Message Search', 'ROOMS', 'Looms', 'Stage 2 Live', 'Talk 1 Live']
+      ['Browse Rooms', 'Message Search', 'ROOMS', 'Looms', 'Stage 2 Live', 'Talk 1 Live']
     );
     const before = await looms.first().boundingBox();
     await view.world('setCall', '!talk:example.org');
@@ -475,7 +475,7 @@ await mainViewSuite((check) => {
     await view.world('setCall', LOOMS, ...five);
     await eventually(
       () => view.listed(),
-      ['Lobby', 'Message Search', 'ROOMS', 'Looms 5 Live', 'Stage 2 Live', 'Talk']
+      ['Browse Rooms', 'Message Search', 'ROOMS', 'Looms 5 Live', 'Stage 2 Live', 'Talk']
     );
     assert.deepEqual(await looms.first().boundingBox(), before);
   });
@@ -537,14 +537,17 @@ await mainViewSuite((check) => {
       await entry('Block Media');
       await entry('Mark as Read');
       await entry('Pin Room');
-      // A dialog that a menu opens has the focus, and gives it back.
+      // What a menu opens has the focus, and gives it back.
       await into();
       await over.getByRole('button', { name: 'Room Settings' }).focus();
       await keyboard.press('Enter');
-      await over.getByRole('button', { name: 'Close' }).first().waitFor();
-      await page.waitForTimeout(100);
-      assert.equal(await isFocused(view.row('Garden Club')), false, 'the settings are open');
+      const settings = page.getByTestId('settings');
+      await settings.waitFor();
+      const inside = () => settings.evaluate((element) => element.contains(document.activeElement));
+      await eventually(inside, true, 'the settings have the focus');
+      await settings.getByRole('heading', { name: 'Overview', exact: true }).waitFor();
       await keyboard.press('Escape');
+      await settings.waitFor({ state: 'detached' });
       await back(view.row('Garden Club'), 'after the settings');
       await tileOf(view, 'Makers Guild').click();
       await view.button('Space options').focus();
@@ -660,7 +663,7 @@ await mainViewSuite((check) => {
     await page.waitForTimeout(150);
     assert.deepEqual(await view.row('Trail Notes').boundingBox(), standing);
     await view.world('keepOnly', '!attic:example.org');
-    await eventually(async () => (await view.listed()).slice(3), ['PEOPLE', 'ROOMS', 'Attic']);
+    await eventually(async () => (await view.listed()).slice(4), ['PEOPLE', 'ROOMS', 'Attic']);
   });
 
   check(

@@ -132,15 +132,15 @@ await mainViewSuite((check) => {
     assert.equal(page.url(), here);
     // The picture's menu, from a page that is not Home.
     await tile(view, 'Makers Guild').click();
-    await view.link('Lobby').waitFor();
-    const lobby = page.url();
+    await view.link('Browse Rooms').waitFor();
+    const browse = page.url();
     await tile(view, 'Robin Vale: Home').click({ button: 'right' });
     await over.getByRole('button', { name: 'Mark Everything as Read' }).waitFor();
     assert.deepEqual(await view.offered(), ['Mark as Read', 'Mark Everything as Read']);
     await view.choose('Mark Everything as Read');
     await eventually(async () => (await view.asked('rooms.markRead')).length, 2);
     await page.waitForTimeout(200);
-    assert.equal(page.url(), lobby);
+    assert.equal(page.url(), browse);
   });
 
   check(
@@ -155,7 +155,7 @@ await mainViewSuite((check) => {
     async (view) => {
       const counts = (count) =>
         eventually(
-          () => view.page.getByRole('button', { name: 'Fold' }).allInnerTexts(),
+          () => view.page.getByRole('button', { name: /^Fold\b/ }).allInnerTexts(),
           [`Ma\n\nCr${count}`, `Se\n\nWe${count}`]
         );
       await counts('');
@@ -290,13 +290,13 @@ await mainViewSuite((check) => {
       await eventually(() => over.getByRole('button').count(), 0);
       await eventually(focused, 'Cedar');
       await keyboard.press('Enter');
-      await view.link('Lobby').waitFor();
+      await view.link('Browse Rooms').waitFor();
       // A whole account with its spaces, too.
       await tile(view, 'Robin at Work: Home').focus();
       await keyboard.press('Alt+ArrowUp');
       await eventually(() => groups(view), ['Robin at Work', 'Robin Vale', 'Rowing Club']);
       await eventually(focused, 'Robin at Work: Home');
-      await view.link('Lobby').waitFor();
+      await view.link('Browse Rooms').waitFor();
     }
   );
 
@@ -449,7 +449,7 @@ await mainViewSuite((check) => {
       await page.locator('[data-pinned="true"]').waitFor();
       await sheet.waitFor({ state: 'detached' });
       await tile(view, 'Cedar').tap();
-      await view.link('Lobby').waitFor();
+      await view.link('Browse Rooms').waitFor();
     }
   );
 
