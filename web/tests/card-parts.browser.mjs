@@ -400,42 +400,51 @@ const avatars = async () => {
   }
 
   const picture = await readFile(new URL('./fixtures/pack-media/small.png', import.meta.url));
+  /** A picture on the account's homeserver. */
+  const media = (name) =>
+    `https://matrix.example.org/_matrix/client/v1/media/download/example.org/${name}`;
+  /** @type {string[]} */
+  const asked = [];
   let release = () => {};
   const held = new Promise((resolve) => {
     release = () => resolve(undefined);
   });
   const page = await open('avatars', {
-    query: `&src=${encodeURIComponent('https://pictures.example.org/slow.png')}`,
-    prepare: (it) =>
-      it.route('https://pictures.example.org/**', async (route) => {
-        const url = route.request().url();
-        if (url.endsWith('broken.png')) {
-          await route.fulfill({ status: 404, body: '' });
+    query: `&src=${encodeURIComponent(media('slow'))}`,
+    prepare: async (it) => {
+      const headers = { 'access-control-allow-origin': '*' };
+      await it.route('https://matrix.example.org/**', async (route) => {
+        const { pathname } = new URL(route.request().url());
+        asked.push(pathname.split('/').pop());
+        if (pathname.endsWith('/broken')) {
+          await route.fulfill({ status: 404, headers, body: '' });
           return;
         }
-        if (url.endsWith('slow.png')) await held;
-        await route.fulfill({ contentType: 'image/png', body: picture });
-      }),
+        if (pathname.endsWith('/slow')) await held;
+        await route.fulfill({ contentType: 'image/png', headers, body: picture });
+      });
+      await it.route('https://pictures.example.org/**', async (route) => {
+        asked.push(route.request().url());
+        await route.fulfill({ contentType: 'image/png', headers, body: picture });
+      });
+    },
   });
-  for (const [id, , alt] of who) {
-    const image = page.locator(`[data-testid="${id}"] img`);
-    await image.waitFor({ state: 'attached' });
-    assert.equal(await image.getAttribute('alt'), alt);
-    assert.equal(await image.getAttribute('draggable'), 'false');
-    assert.equal(await image.getAttribute('decoding'), 'async');
-    assert.equal(
-      await background(image),
-      await theme(page, 'Secondary.Container'),
-      `${id}: a plain color while the picture is on its way`
-    );
+  // The letter stays until the picture can be drawn.
+  while (!asked.includes('slow')) await page.waitForTimeout(25);
+  for (const [id] of who) {
+    await page.getByTestId(`${id}-initial`).waitFor();
+    assert.equal(await page.locator(`[data-testid="${id}"] img`).count(), 0);
   }
   release();
-  for (const [id] of who) {
+  for (const [id, , alt] of who) {
     const image = page.locator(`[data-testid="${id}"] img`);
     await page.waitForFunction((one) => {
       const el = document.querySelector(`[data-testid="${one}"] img`);
       return el && getComputedStyle(el).backgroundColor === 'rgba(0, 0, 0, 0)';
     }, id);
+    assert.equal(await image.getAttribute('alt'), alt);
+    assert.equal(await image.getAttribute('draggable'), 'false');
+    assert.equal(await image.getAttribute('decoding'), 'async');
     await assertStyles(`${id} with a picture`, image, {
       backgroundColor: NONE,
       width: '42px',
@@ -446,11 +455,26 @@ const avatars = async () => {
   }
   assert.equal(await page.locator('[data-testid="user"] img.own').count(), 1);
   // One that cannot be shown leaves the letter in its place.
-  await change(page, { src: 'https://pictures.example.org/broken.png' });
+  const refused = page.waitForResponse((response) => /\/broken(\?|$)/.test(response.url()));
+  await change(page, { src: media('broken') });
+  await refused;
   for (const [id] of who) {
     await page.getByTestId(`${id}-initial`).waitFor();
     assert.equal(await page.locator(`[data-testid="${id}"] img`).count(), 0);
   }
+  // One of another website has no picture, and that website is not asked.
+  await change(page, { src: media('again') });
+  for (const [id] of who) await page.locator(`[data-testid="${id}"] img`).waitFor();
+  await change(page, { src: 'https://pictures.example.org/elsewhere.png' });
+  for (const [id] of who) {
+    await page.getByTestId(`${id}-initial`).waitFor();
+    assert.equal(await page.locator(`[data-testid="${id}"] img`).count(), 0);
+  }
+  await page.waitForTimeout(500);
+  assert.deepEqual(
+    asked.filter((one) => one.startsWith('https:')),
+    []
+  );
   await change(page, { src: undefined });
   await page.getByTestId('user-initial').waitFor();
 

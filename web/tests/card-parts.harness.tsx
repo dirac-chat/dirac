@@ -287,7 +287,10 @@ const mediaClient = {
   getHomeserverUrl: () => 'https://matrix.example.org',
   getUserId: () => '@me:example.org',
   getAccessToken: () => 'token',
-  mxcUrlToHttp: () => null,
+  mxcUrlToHttp: (mxc: string, width?: number) =>
+    `https://matrix.example.org/_matrix/client/v1/media/${
+      width ? 'thumbnail' : 'download'
+    }/${mxc.slice(6)}`,
 } satisfies MediaClient;
 
 const ICONS: [string, { joinRule?: string; roomType?: string }, keyof typeof Icons][] = [
