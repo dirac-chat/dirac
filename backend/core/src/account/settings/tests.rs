@@ -87,7 +87,16 @@ fn answer_keys(home: &mut Home, received: &fake::Received) -> Option<(u16, Value
             }
             Some((200, json!({ "failures": {} })))
         }
-        "query" => Some((200, home.keys.clone())),
+        "query" => {
+            // Of an account without any it says so, as a homeserver does:
+            // the setup of the identity asks once, maybe before the device
+            // sent its keys.
+            let mut keys = home.keys.clone();
+            if !keys["device_keys"][ME].is_object() {
+                keys["device_keys"][ME] = json!({});
+            }
+            Some((200, keys))
+        }
         _ => None,
     }
 }
@@ -151,14 +160,19 @@ fn change(key: &str, value: Value) -> SetSettingsParams {
     }
 }
 
-async fn until(what: &str, mut is: impl FnMut() -> bool) {
+async fn until(what: &str, is: impl FnMut() -> bool) {
+    until_or_say(what, is, String::new).await;
+}
+
+/// `until`, with what is `known` when it never is.
+async fn until_or_say(what: &str, mut is: impl FnMut() -> bool, known: impl Fn() -> String) {
     for _ in 0..1500 {
         if is() {
             return;
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    panic!("never {what}");
+    panic!("never {what}: {}", known());
 }
 
 fn value(active: &Active, name: &str) -> Option<Value> {
@@ -435,7 +449,8 @@ async fn a_private_choice_is_encrypted_and_read_again() {
         let home = home.lock().unwrap();
         home.events.get(PRIVATE).map(|(_, content)| content.clone())
     };
-    until("written", || event(&home).is_some()).await;
+    let so_far = || format!("{:?}\n{}", private(&active), log.lock().unwrap().join("\n"));
+    until_or_say("written", || event(&home).is_some(), so_far).await;
     until("done", || !private(&active).waiting).await;
     let written = event(&home).unwrap();
     let text = written.to_string();
@@ -509,7 +524,8 @@ async fn a_change_of_trust_does_not_stop_a_write_under_way() {
             active.served_own_keys_answers.set(1_000_000 + step);
         };
         tokio::join!(active.settings.flush(), trusted);
-        until("written", || !waiting()).await;
+        let which = || format!("change {step}");
+        until_or_say("written", || !waiting(), which).await;
     }
     assert_eq!(home.lock().unwrap().asked.len(), 150);
     // Nor what else needs the keys.
