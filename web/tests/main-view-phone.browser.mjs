@@ -224,6 +224,25 @@ await mainViewSuite((define) => {
     await view.button('Cancel reply').waitFor({ state: 'detached' });
   });
 
+  check('a room to read only takes no reply', {}, async (view, finger) => {
+    const gates = 'Gates close at six';
+    await finger.open('Notices', gates);
+    await finger.hold(gates);
+    const sheet = finger.sheet.getByRole('button');
+    assert.deepEqual(
+      (await sheet.allInnerTexts()).filter((name) => name.trim().startsWith('Reply')),
+      []
+    );
+    await view.page.goBack();
+    await finger.gone();
+    const box = await view.message(gates).last().boundingBox();
+    const y = box.y + box.height / 2;
+    await finger.swipe([box.x + 220, y], [box.x + 60, y]);
+    await view.page.waitForTimeout(300);
+    assert.equal(await view.button('Cancel reply').count(), 0);
+    await view.sees(view.message(gates));
+  });
+
   check('a message is edited in the message box', {}, async (view, finger) => {
     const { page } = view;
     await finger.open('Harbor Plans', PIER);

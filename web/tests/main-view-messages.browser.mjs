@@ -23,6 +23,8 @@ const sent = async (view) => {
   return rest;
 };
 
+const REPLIES = ['Reply', 'Reply in Thread'];
+
 await mainViewSuite((check) => {
   check("a message's menu offers what can be done with it", { at }, async (view) => {
     const { page } = view;
@@ -96,13 +98,44 @@ await mainViewSuite((check) => {
     async (view) => {
       await view.openMenu('Gates close at six');
       const offered = await view.offered();
-      for (const denied of [...QUICK, 'Add Reaction', 'Pin Message', 'Delete', 'Edit Message']) {
+      for (const denied of [
+        ...QUICK,
+        ...REPLIES,
+        'Add Reaction',
+        'Pin Message',
+        'Delete',
+        'Edit Message',
+      ]) {
         assert.ok(!offered.includes(denied), denied);
       }
       assert.ok(offered.includes('Report'));
       await view.page.keyboard.press('Escape');
       await view.page.getByText('You do not have permission to post in this room').waitFor();
       assert.equal(await view.button('Send').count(), 0);
+
+      // The toolbar under the pointer offers no answer either.
+      await view.message('Gates close at six').hover();
+      await view.page.waitForTimeout(150);
+      assert.equal(await view.timeline.getByRole('button', { name: /^Reply/ }).count(), 0);
+
+      // Nor does a picture that stands with others.
+      const picture = (id) => ({
+        id,
+        sender: '@ada:example.org',
+        body: {
+          t: 'message',
+          eventType: 'm.room.message',
+          content: { msgtype: 'm.image', body: `${id}.png`, info: { w: 80, h: 60 } },
+        },
+      });
+      await view.world('push', '!notices:example.org', picture('$gate'), picture('$fence'));
+      const options = view.timeline.getByRole('button', { name: 'Image options' });
+      await eventually(() => options.count(), 2);
+      await view.timeline.locator('[data-image-tile]').last().hover();
+      await options.last().click();
+      await view.over.getByRole('button', { name: 'Report' }).waitFor();
+      const forPicture = await view.offered();
+      REPLIES.forEach((denied) => assert.ok(!forPicture.includes(denied), denied));
     }
   );
 
