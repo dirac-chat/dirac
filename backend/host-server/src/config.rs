@@ -256,6 +256,13 @@ fn check_origin(origin: &str) -> Result<String, String> {
                 .into(),
         );
     }
+    // Browsers leave out the port that is the scheme's own.
+    let own = if origin.starts_with("https:") {
+        ":443"
+    } else {
+        ":80"
+    };
+    let origin = origin.strip_suffix(own).unwrap_or(origin);
     Ok(origin.to_ascii_lowercase())
 }
 
@@ -336,6 +343,22 @@ mod tests {
             check_origin("https://Dirac.Example.org/").unwrap(),
             "https://dirac.example.org"
         );
+        // As browsers write it: without the scheme's own port.
+        for (given, origin) in [
+            ("https://dirac.example.org:443", "https://dirac.example.org"),
+            ("http://dirac.example.org:80/", "http://dirac.example.org"),
+            ("https://[2001:db8::1]:443", "https://[2001:db8::1]"),
+            (
+                "https://dirac.example.org:8443",
+                "https://dirac.example.org:8443",
+            ),
+            (
+                "https://dirac.example.org:80",
+                "https://dirac.example.org:80",
+            ),
+        ] {
+            assert_eq!(check_origin(given).unwrap(), origin);
+        }
         assert!(check_origin("dirac.example.org").is_err());
         assert!(check_origin("https://dirac.example.org/app").is_err());
     }
