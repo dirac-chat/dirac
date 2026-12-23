@@ -2588,6 +2588,8 @@ const run = async () => {
     // What one that was killed left is closed at the next start.
     session = await startSession();
     await waitFor(`[data-room-id="${talk}"]`);
+    await js("location.hash = '#/home/'");
+    await waitFor(`[data-room-id="${talk}"]`);
     before = daemon.notifications.length;
     await mentionMe('left on the screen');
     const leftOver = await newNotification(before);
