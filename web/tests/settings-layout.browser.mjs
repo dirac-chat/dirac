@@ -211,6 +211,7 @@ await mainViewSuite((check) => {
         window.location.hash = hash;
       }, at);
       await view.sees(view.title);
+      await view.settled('Trail note');
       await remember(view);
       await scrollBoth(view);
       const reading = await parts(view);
