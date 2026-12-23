@@ -3,6 +3,7 @@
 
 #![allow(dead_code)]
 
+pub mod link;
 pub mod stack;
 pub mod tokio;
 

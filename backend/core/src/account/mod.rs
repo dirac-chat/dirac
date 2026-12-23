@@ -6,6 +6,8 @@ mod arranged;
 mod auth;
 #[cfg(all(test, not(target_family = "wasm")))]
 pub(crate) use auth::store_config;
+#[cfg(not(target_family = "wasm"))]
+mod back;
 mod backup;
 mod blocked_mentions;
 mod cache;
@@ -728,6 +730,9 @@ pub(crate) struct Inner {
     closing: watch::Sender<Closing>,
     /// Drained before another worker can restore the stored session.
     refresh_gate: matrix_sdk::authentication::RefreshGate,
+    /// See `back`.
+    #[cfg(not(target_family = "wasm"))]
+    connected: crate::transport::Connected,
     /// What `auth.discover` found, by server, kept for the login that
     /// follows. Lookups of several servers can be in flight at once and
     /// finish in any order, so a login names the server it is for.
@@ -1103,6 +1108,8 @@ impl AccountBackend {
             lifecycle,
             closing: watch::channel(Closing::Open).0,
             refresh_gate: Default::default(),
+            #[cfg(not(target_family = "wasm"))]
+            connected: Default::default(),
             discovered: Mutex::new(Vec::new()),
             summary: SharedObservable::new(summary),
             sso_waiting: Mutex::new(None),

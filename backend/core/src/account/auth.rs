@@ -2403,7 +2403,12 @@ impl Inner {
         #[cfg(not(target_family = "wasm"))]
         let builder = {
             crate::transport::check(homeserver)?;
-            crate::transport::configure(builder, self.host.proxy())?
+            crate::transport::configure_with(
+                crate::transport::HTTPS_ONLY,
+                builder,
+                self.host.proxy(),
+                self.connected.clone(),
+            )?
         };
         // With the host's store key, the stores' files are encrypted whole
         // (SQLCipher), as a folder kept in the clear is once converted
@@ -4283,6 +4288,12 @@ impl Inner {
             active.clone(),
             self.host.clone(),
             self.slot.clone(),
+        )));
+        #[cfg(not(target_family = "wasm"))]
+        active.keep(spawn(super::back::watch(
+            active.clone(),
+            self.host.clone(),
+            self.connected.clone(),
         )));
         active.keep(spawn(super::session::summary_task(
             self.clone(),

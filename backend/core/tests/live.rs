@@ -64,6 +64,9 @@ mod kept;
 
 #[path = "live/offline.rs"]
 mod offline;
+
+#[path = "live/bad_network.rs"]
+mod bad_network;
 // Deleting an account on its homeserver.
 #[path = "live/deactivate.rs"]
 mod deactivate;

@@ -27,6 +27,7 @@ use crate::support::{Proxy, start};
 /// two, then the friend's, which no other test uses where there are enough
 /// of them (README).
 const OFFLINE_ACCOUNTS: std::ops::Range<usize> = 87..90;
+pub(super) const FLIGHT_ACCOUNTS: std::ops::Range<usize> = 90..93;
 /// The tests that share some: one at a time.
 static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
@@ -583,6 +584,119 @@ async fn what_was_written_without_a_network_goes_out_once() {
     assert_eq!(
         read_by_the_friend(&mut there, &friend, &sealed, &second, 3).await,
         ["start 0", "start 1", "picture.png"]
+    );
+
+    drop(ui);
+    backend.shutdown().await;
+    drop(there);
+    friend_backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&friend_dir);
+}
+
+/// A message that failed for want of a connection goes as soon as sync is
+/// answered again, and not once its pause is over: each room's in order, and
+/// each message in one request. On a connection that comes and goes every few
+/// seconds and lets the syncs through but no message, it is not tried each
+/// time.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_waiting_message_goes_at_once_when_the_connection_is_back() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    let _one = ONE.lock().await;
+    let (mine_account, _, friend_account) = ours(&accounts, OFFLINE_ACCOUNTS);
+    let friend_dir = data_dir("back-friend");
+    let friend_backend = start(&friend_dir).await;
+    let mut there = Ui::connect(&friend_backend);
+    let friend = login(&mut there, &homeserver, friend_account).await;
+    let cut = Arc::new(AtomicUsize::new(0));
+    let proxy = Proxy::start(&homeserver, {
+        let cut = cut.clone();
+        move |seen| match cut.load(SeqCst) == 1 && seen.path.contains("/send/") {
+            true => Verdict::Drop,
+            false => Verdict::Forward,
+        }
+    })
+    .await;
+    let dir = data_dir("back");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let me = login(&mut ui, &proxy.url, mine_account).await;
+    ui.window_in_use(&me).await;
+    ui.subscribe::<p::InViewStream>(Some(&me), Empty {}).await;
+    let mut rooms = Vec::new();
+    for (name, encrypted) in [("Plain", false), ("Sealed", true)] {
+        let room_id = shared_room(&mut there, &friend, &mut ui, &me, name, encrypted).await;
+        let timeline = shows(&mut ui, &me, &room_id, name, &[]).await;
+        ui.request::<p::TimelineSend>(Some(&me), text(&room_id, "before"))
+            .await;
+        all_sent(&mut ui, timeline, "before", Duration::from_secs(30)).await;
+        rooms.push((room_id, timeline));
+    }
+
+    // Long enough for the pause to be 10 seconds or more.
+    proxy.plug(false);
+    for body in ["one", "two"] {
+        for (room_id, _) in &rooms {
+            ui.request::<p::TimelineSend>(Some(&me), text(room_id, body))
+                .await;
+        }
+    }
+    ui.pump_for(Duration::from_secs(19)).await;
+    let back = Instant::now();
+    proxy.plug(true);
+    for (_, timeline) in &rooms {
+        all_sent(&mut ui, *timeline, "two", Duration::from_secs(60)).await;
+    }
+    let since = |part: &str| -> Vec<(Instant, String)> {
+        let mut lines = proxy.lines(part);
+        lines.retain(|(at, _)| *at > back);
+        lines
+    };
+    let answered = since("/sync?").first().expect("a sync").0;
+    let sent = since("/send/");
+    eprintln!(
+        "sync asked {:.1?} after the return, the messages {:?}",
+        answered - back,
+        sent.iter()
+            .map(|(at, _)| at.duration_since(answered))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(sent.len(), 4, "one request for each message: {sent:?}");
+    for (at, line) in &sent {
+        let after = at.duration_since(answered);
+        assert!(after < Duration::from_secs(4), "{line}: {after:.1?}");
+    }
+
+    // The syncs get through every few seconds, a message never does.
+    cut.store(1, SeqCst);
+    let (plain, timeline) = rooms[0].clone();
+    ui.request::<p::TimelineSend>(Some(&me), text(&plain, "three"))
+        .await;
+    let began = Instant::now();
+    let mut here = true;
+    while began.elapsed() < Duration::from_secs(45) {
+        ui.pump_for(Duration::from_secs(3)).await;
+        here = !here;
+        proxy.plug(here);
+    }
+    proxy.plug(true);
+    let mut tried = proxy.lines("/send/");
+    tried.retain(|(at, _)| *at > began);
+    eprintln!("tried {} times in 45 seconds", tried.len());
+    assert!(tried.len() <= 6, "{tried:?}");
+    none_failed(&ui, timeline, "on a connection that comes and goes");
+    cut.store(0, SeqCst);
+    all_sent(&mut ui, timeline, "three", Duration::from_secs(90)).await;
+    assert_eq!(
+        read_by_the_friend(&mut there, &friend, &plain, &me, 4).await,
+        ["before", "one", "two", "three"]
+    );
+    assert_eq!(
+        read_by_the_friend(&mut there, &friend, &rooms[1].0, &me, 3).await,
+        ["before", "one", "two"]
     );
 
     drop(ui);
