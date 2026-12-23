@@ -712,6 +712,30 @@ export class World {
     };
   }
 
+  /** The homeserver's search for words in the rooms the filter names. */
+  private search(body: JsonValue | undefined): JsonValue {
+    const { search_term: term, filter } = (
+      body as {
+        search_categories: { room_events: { search_term: string; filter: { rooms: string[] } } };
+      }
+    ).search_categories.room_events;
+    const results = filter.rooms.flatMap((roomId) =>
+      this.room(roomId)
+        .events.filter(({ body: said }) => {
+          const { body: text = '' } =
+            said.t === 'message' ? (said.content as { body?: string }) : {};
+          return text.toLowerCase().includes(term.toLowerCase());
+        })
+        .reverse()
+        .map(({ id }) => ({ rank: 1, result: this.raw(roomId, id) }))
+    );
+    return {
+      search_categories: {
+        room_events: { count: results.length, results, highlights: [term] },
+      },
+    };
+  }
+
   private roomsWith(userId: string): UserRooms {
     return {
       shared: Array.from(this.rooms.values())
@@ -907,12 +931,18 @@ export class World {
     this.on('room.mentions', ({ roomId }) => mentions(roomId));
     this.on('room.mentionsLoaded', ({ roomId }) => mentions(roomId));
     this.on('room.stopMentions', done);
+    this.on('room.mention', ({ roomId, eventId }) => ({
+      item: this.find(roomId, eventId),
+      stamp: { revision: 1, session: 'index-1' },
+      withheld: false,
+    }));
     this.on('user.rooms', ({ userId }) => this.roomsWith(userId));
     this.on('threads.more', () => ({ reachedEnd: true }));
     this.on('call.transports', () => ({ transports: [], livekit: false }));
     this.on('search.setIndexing', done);
-    this.on('raw.request', ({ method, path }) => {
+    this.on('raw.request', ({ method, path, body }) => {
       if (method === 'POST' && path.includes('/report/')) return {};
+      if (method === 'POST' && path === '/_matrix/client/v3/search') return this.search(body);
       if (method !== 'GET') throw this.backend.unsupported(`raw.request ${method} ${path}`);
       if (path === '/_matrix/client/v3/capabilities') return { capabilities: {} };
       if (path === '/_matrix/client/v1/media/config') return {};
@@ -924,7 +954,7 @@ export class World {
       const space = /^\/_matrix\/client\/v1\/rooms\/([^/]+)\/hierarchy$/.exec(path);
       if (space) return this.hierarchy(decodeURIComponent(space[1]));
       // No emoji packs and no earlier versions kept on the homeserver.
-      if (/\/(account_data|state|relations)\//.test(path)) {
+      if (/\/(account_data|state|relations|room_summary)\//.test(path)) {
         throw backendError('matrix', 'Not found', { errcode: 'M_NOT_FOUND', status: 404 });
       }
       throw this.backend.unsupported(`raw.request ${method} ${path}`);
@@ -1047,9 +1077,14 @@ export class World {
     const room = this.room(roomId);
     room.members = members.map((fields) => person(fields.userId, fields));
     this.backend.fixture('members', { roomId })?.reset(room.members);
-    this.change(roomId, {
-      joinedCount: room.members.filter(({ membership }) => membership === 'joined').length,
-    });
+    const users = Object.fromEntries(
+      room.members.flatMap(({ userId, powerLevel }) => (powerLevel ? [[userId, powerLevel]] : []))
+    );
+    this.change(
+      roomId,
+      { joinedCount: room.members.filter(({ membership }) => membership === 'joined').length },
+      { powerLevels: { ...(room.details.powerLevels as object), users } }
+    );
   }
 
   /** Adds a room to the world, as when the account joins it elsewhere. */

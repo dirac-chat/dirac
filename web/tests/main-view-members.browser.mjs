@@ -1,0 +1,206 @@
+// The member list of the whole app, on the mock backend: who is in a room and
+// in which group, finding, filtering and sorting them, who is there, a
+// member's profile and removal, and where the list stands in a narrow window.
+import assert from 'node:assert/strict';
+import { eventually, mainViewSuite } from './support/mainView.mjs';
+
+const ADA = '@ada:example.org';
+const BRAM = '@bram:example.org';
+const CLEO = '@cleo:example.org';
+const DOV = '@dov:example.org';
+const EDDA = '@edda:example.org';
+const ROBIN = '@robin:example.org';
+const HARBOR = '!harbor:example.org';
+const at = `/home/${HARBOR}`;
+const STAFF = ['Admin — 1', 'Ada Quill', 'Moderator — 1', 'Robin Vale'];
+const REST = ['Member — 3', 'Bram Tenfold', 'Cleo Marsh', 'Dov Ashby'];
+
+/** Waits until the list beside the messages reads exactly this. */
+const reads = (view, lines, what = 'the member list') =>
+  eventually(() => view.beside(), lines, what);
+
+/** Takes the pointer off the list: it regroups nobody under it. */
+const away = (view) => view.page.mouse.move(700, 5);
+
+await mainViewSuite((check) => {
+  check('members stand under their roles, and follow what changes', { at }, async (view) => {
+    await reads(view, ['5 Members', 'Joined', 'A to Z', ...STAFF, ...REST]);
+
+    // One joins, one leaves, one gets a new name, one a new role.
+    await view.world('setMembers', HARBOR, [
+      { userId: ROBIN, powerLevel: 50 },
+      { userId: ADA, powerLevel: 100 },
+      { userId: BRAM, powerLevel: 50 },
+      { userId: CLEO, displayName: 'Marsh' },
+      { userId: DOV, membership: 'left' },
+      { userId: EDDA },
+    ]);
+    await reads(view, [
+      '5 Members',
+      'Joined',
+      'A to Z',
+      'Admin — 1',
+      'Ada Quill',
+      'Moderator — 2',
+      'Bram Tenfold',
+      'Robin Vale',
+      'Member — 2',
+      'Edda Finch',
+      'Marsh',
+    ]);
+  });
+
+  check('a member is found by a part of their name', { at }, async (view) => {
+    const { page } = view;
+    await view.button('Find a member').click();
+    // It is ready to be typed into.
+    await page.getByPlaceholder('Type name...').waitFor();
+    await page.keyboard.type('ash');
+    await reads(view, ['1 Result', 'Joined', 'A to Z', 'Member — 1', 'Dov Ashby']);
+    await page.getByPlaceholder('Type name...').fill('zither');
+    await eventually(async () => (await view.beside()).includes('No Results'), true, 'nobody');
+    await view.button('No Results').click();
+    await reads(view, ['Joined', 'A to Z', ...STAFF, ...REST], 'everyone again');
+    await view.button('Show the member count').click();
+    await reads(view, ['5 Members', 'Joined', 'A to Z', ...STAFF, ...REST]);
+  });
+
+  check('the list is narrowed to a membership, and sorted', { at }, async (view) => {
+    await view.button('Joined').click();
+    await eventually(() => view.offered(), ['Joined', 'Invited', 'Left', 'Kicked', 'Banned']);
+    await view.choose('Invited');
+    await reads(view, ['5 Members', 'Invited', 'A to Z', 'Member — 1', 'Edda Finch']);
+    await view.button('Invited').click();
+    await view.choose('Banned');
+    await eventually(async () => (await view.beside()).includes('Edda Finch'), false, 'nobody');
+    await view.button('Banned').click();
+    await view.choose('Joined');
+
+    await view.button('A to Z').click();
+    await eventually(() => view.offered(), ['A to Z', 'Z to A', 'Newest', 'Oldest']);
+    await view.choose('Z to A');
+    await reads(view, [
+      '5 Members',
+      'Joined',
+      'Z to A',
+      ...STAFF,
+      'Member — 3',
+      'Dov Ashby',
+      'Cleo Marsh',
+      'Bram Tenfold',
+    ]);
+  });
+
+  check('who is offline stands apart', { at }, async (view) => {
+    await reads(view, ['5 Members', 'Joined', 'A to Z', ...STAFF, ...REST]);
+    await away(view);
+    const there = { [ROBIN]: 'online', [ADA]: 'online', [CLEO]: 'unavailable' };
+    await view.world('setPresence', { ...there, [BRAM]: 'offline', [DOV]: 'offline' });
+    await reads(view, [
+      '5 Members',
+      'Joined',
+      'A to Z',
+      ...STAFF,
+      'Member — 1',
+      'Cleo Marsh',
+      'Offline — 2',
+      'Bram Tenfold',
+      'Dov Ashby',
+    ]);
+    await view.world('setPresence', { ...there, [BRAM]: 'online', [DOV]: 'offline' });
+    await reads(view, [
+      '5 Members',
+      'Joined',
+      'A to Z',
+      ...STAFF,
+      'Member — 2',
+      'Bram Tenfold',
+      'Cleo Marsh',
+      'Offline — 1',
+      'Dov Ashby',
+    ]);
+  });
+
+  check("a member's profile opens, and removes them", { at }, async (view) => {
+    const { page, over } = view;
+    await view.button('Dov Ashby').click();
+    await over.getByText('@dov', { exact: true }).waitFor();
+    await over.getByRole('button', { name: 'Message', exact: true }).waitFor();
+    await over.getByRole('textbox', { name: 'Reason' }).fill('Too loud');
+    await view.choose('Kick');
+    await view.askedFor('room.kick', { roomId: HARBOR, userId: DOV, reason: 'Too loud' });
+    await page.keyboard.press('Escape');
+    await over.getByText('@dov', { exact: true }).waitFor({ state: 'detached' });
+    const rest = ['Member — 2', 'Bram Tenfold', 'Cleo Marsh'];
+    await reads(view, ['4 Members', 'Joined', 'A to Z', ...STAFF, ...rest]);
+    await view.button('Joined').click();
+    await view.choose('Kicked');
+    await reads(view, ['4 Members', 'Kicked', 'A to Z', 'Member — 1', 'Dov Ashby']);
+
+    // Nobody removes someone who stands above them.
+    await view.button('Kicked').click();
+    await view.choose('Joined');
+    await view.button('Ada Quill').last().click();
+    await over.getByText('@ada', { exact: true }).waitFor();
+    assert.equal(await over.getByRole('button', { name: 'Kick', exact: true }).count(), 0);
+    assert.equal(await over.getByRole('button', { name: 'Ban', exact: true }).count(), 0);
+  });
+
+  check('the list is put away and stays away', { at }, async (view) => {
+    const { page } = view;
+    const members = view.button('Members');
+    await eventually(() => members.getAttribute('aria-pressed'), 'true');
+    await reads(view, ['5 Members', 'Joined', 'A to Z', ...STAFF, ...REST]);
+    await members.click();
+    await page.getByText('5 Members').waitFor({ state: 'detached' });
+    assert.equal(await members.getAttribute('aria-pressed'), 'false');
+    await view.openRoom('Ledger 4');
+    await view.message('The audit is done').waitFor();
+    assert.equal(await page.getByText('4 Members').count(), 0, 'in the next room too');
+    await members.focus();
+    await page.keyboard.press('Enter');
+    await page.getByText('4 Members').waitFor();
+  });
+
+  check(
+    'in a narrow window the list lies over the room',
+    { at, screen: { viewport: { width: 900, height: 800 } } },
+    async (view) => {
+      const { page } = view;
+      await view.message('See you at the pier').waitFor();
+      assert.equal(await page.getByText('5 Members').count(), 0);
+      await view.button('Members').click();
+      await view.sees(page.getByText('5 Members'));
+      await view.sees(view.button('Dov Ashby'));
+      await view.button('Close members').click();
+      await page.getByText('5 Members').waitFor({ state: 'detached' });
+      await view.sees(view.message('See you at the pier'));
+    }
+  );
+
+  check(
+    'a long list scrolls, and goes back to its top',
+    { at: '/home/!attic:example.org' },
+    async (view) => {
+      const { page } = view;
+      await view.message('Boxes are upstairs').waitFor();
+      const crowd = Array.from({ length: 300 }, (_, index) => ({
+        userId: `@guest-${index + 1}:example.org`,
+        displayName: `Guest ${String(index + 1).padStart(3, '0')}`,
+      }));
+      await view.world('setMembers', '!attic:example.org', [
+        { userId: ROBIN, powerLevel: 50 },
+        { userId: ADA, powerLevel: 100 },
+        ...crowd,
+      ]);
+      await page.getByText('302 Members').waitFor();
+      await view.sees(page.getByText('Guest 001', { exact: true }));
+      const box = await view.button('Guest 001').boundingBox();
+      await page.mouse.move(box.x + 20, box.y + 10);
+      await page.mouse.wheel(0, 20_000);
+      await view.sees(page.getByText('Guest 300', { exact: true }));
+      await view.button('Scroll to Top').click();
+      await view.sees(page.getByText('Guest 001', { exact: true }));
+    }
+  );
+});
