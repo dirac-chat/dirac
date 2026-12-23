@@ -4,6 +4,7 @@
 // (`declare global`), and these imports bring those declarations in, from
 // the harness project's output (`tsconfig.harness.json`): a suite calling a
 // helper that is gone, or with the wrong arguments, fails the check.
+import type {} from './app-screens.harness';
 import type {} from './backend.harness';
 import type {} from './call-share.harness';
 import type {} from './client-pages.harness';
