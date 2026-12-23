@@ -13,6 +13,7 @@ import {
 } from './colored';
 import { findLanguage, languageNames, startOf } from './registry';
 import { Scanner } from './scanner';
+import { surelyIn } from './surely';
 
 const scan = (code: string, name: string): Scanner => {
   const language = findLanguage(name);
@@ -336,6 +337,39 @@ test('a text shown again is not read again, and the oldest are forgotten', () =>
   forgetColoredCode();
   assert.deepEqual(keptColoredCode(), { entries: 0, length: 0 });
   assert.notEqual(colorCode(code, 'ts'), first);
+});
+
+test('code that names no language has colors only when there is no doubt', () => {
+  const sure: Record<string, string> = {
+    '#!/bin/sh\nls': 'sh',
+    '#!/usr/bin/env python3\nprint(1)': 'python',
+    '#!/usr/bin/env fish\nls': 'fish',
+    '<?php echo 1;': 'php',
+    '<?xml version="1.0"?>\n<a/>': 'xml',
+    '<!DOCTYPE html>\n<p>': 'html',
+    'diff --git a/a b/a\nindex 1..2': 'diff',
+    '--- a\n+++ b\n@@ -1 +1 @@\n-c\n+d': 'diff',
+    '{ "a": [1, 2] }\n': 'json',
+    '[{ "a": 1 }]': 'json',
+  };
+  Object.entries(sure).forEach(([code, name]) => {
+    assert.equal(surelyIn(code), name, code);
+    assert.equal(colorCode(code).colorful, true, code);
+    assert.equal(colorCode(code, 'text').colorful, false);
+  });
+  [
+    '',
+    'hello there',
+    '[1]',
+    '{}',
+    '{ "a": 1, }',
+    'if (a) return 1;',
+    '--- a line ---',
+    '$ ls',
+    '#!/opt/tool\nls',
+    'a <?php b',
+    'Total: 3\n- one\n+ two',
+  ].forEach((code) => assert.equal(surelyIn(code), undefined, code));
 });
 
 test('lines are counted only as far as needed', () => {
