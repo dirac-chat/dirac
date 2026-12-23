@@ -753,6 +753,82 @@ check('a pack is shown by its picture', {}, async (board, page) => {
   assert.equal(await board.button('Mine').getByRole('img').getAttribute('alt'), 'Mine');
 });
 
+check('a pack without a picture has its own first one', {}, async (board) => {
+  // The first in the pack, whatever order the board shows them in.
+  await eventually(
+    async () => (await board.groups())[1],
+    [OWN, 'acorn', 'zebra'],
+    'in the order of their names'
+  );
+  assert.equal(
+    await board.button(OWN).getByRole('img').getAttribute('data-mxc'),
+    'mxc://example.org/zebra'
+  );
+});
+
+check('a pack without a name has its room’s, as that is now', {}, async (board, page) => {
+  await board.item('teapot').scrollIntoViewIfNeeded();
+  await page.evaluate(() => window.emojiBoard.renameRoom('!club:example.org', 'Coffee Club'));
+  await board.button('Coffee Club').waitFor();
+  assert.equal((await board.groups())[3][0], 'Coffee Club');
+  assert.equal(await board.group('Tea Club').count(), 0);
+  // A pack with a name of its own keeps it.
+  await page.evaluate(() => window.emojiBoard.renameRoom('!shed:example.org', 'Barn'));
+  await board.quiet();
+  assert.equal(await board.group('Tools').count(), 1);
+});
+
+check('of thousands of emoji those near are drawn', {}, async (board, page) => {
+  await page.evaluate(() => window.emojiBoard.setManyEmoji(5000));
+  await eventually(async () => (await board.groups(1))[1], [OWN, 'many_0001']);
+  const drawn = () => page.locator('[data-emoji-data]').count();
+  assert.ok((await drawn()) < 400, `${await drawn()} drawn at the top`);
+  /** Scrolls there, and says whether an item is drawn at every place of the first row in sight. */
+  const filled = (part) =>
+    page.locator('[data-group-id]').evaluateAll(async ([group], share) => {
+      let view = group.parentElement;
+      while (!/auto|scroll/.test(getComputedStyle(view).overflowY)) view = view.parentElement;
+      view.scrollTop = view.scrollHeight * share;
+      await new Promise((resolve) => {
+        requestAnimationFrame(() => requestAnimationFrame(resolve));
+      });
+      const { left, top, width, height } = view.getBoundingClientRect();
+      return [0.2, 0.4, 0.6, 0.8].every((down) =>
+        document
+          .elementFromPoint(left + width / 2, top + height * down)
+          ?.closest('button[data-emoji-data]')
+      );
+    }, part);
+  for (const part of [0.3, 0.6, 0.45]) {
+    assert.equal(await filled(part), true, `at ${part}`);
+    assert.ok((await drawn()) < 400, `${await drawn()} drawn at ${part}`);
+  }
+  // The column at the side still leads to every group.
+  await board.button('Flags').click();
+  await board.item('chequered flag').waitFor();
+  assert.deepEqual(await board.marked(), ['Flags']);
+  await board.search.fill('many_4321');
+  await board.finds('many_4321');
+});
+
+check('an emoji with the focus keeps it while the board is scrolled', {}, async (board, page) => {
+  await page.evaluate(() => window.emojiBoard.setManyEmoji(5000));
+  await board.item('many_0003').focus();
+  await page.mouse.move(150, 300);
+  await page.mouse.wheel(0, 9000);
+  await board.quiet();
+  assert.equal(await board.focus(), 'many_0003 emoji');
+  await page.keyboard.press('ArrowLeft');
+  assert.notEqual(await board.focus(), 'nothing');
+  await board.item('many_0003').focus();
+  await page.keyboard.press('Enter');
+  assert.deepEqual((await board.told())[0], [
+    'onCustomEmojiSelect',
+    'mxc://example.org/many_0003',
+    'many_0003',
+  ]);
+});
+
 check(
   'the pictures show also where media does not load by itself',
   { open: false },

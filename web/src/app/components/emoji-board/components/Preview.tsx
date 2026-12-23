@@ -1,44 +1,29 @@
-import { Box, Text } from 'folds';
 import React from 'react';
-import { Atom, atom, useAtomValue } from 'jotai';
-import { PackMedia } from '../../PackMedia';
+import { PrimitiveAtom, atom, useAtomValue } from 'jotai';
+import { Text } from 'folds';
+import { EmojiItemInfo, EmojiType } from '../types';
+import { PackPicture } from './Item';
 import * as css from './styles.css';
 
-export type PreviewData = {
-  key: string;
-  shortcode: string;
-};
+export type PreviewData = Pick<EmojiItemInfo, 'type' | 'data' | 'shortcode'>;
 
 export const createPreviewDataAtom = (initial?: PreviewData) =>
   atom<PreviewData | undefined>(initial);
 
-type PreviewProps = {
-  previewAtom: Atom<PreviewData | undefined>;
-};
+type PreviewProps = { previewAtom: PrimitiveAtom<PreviewData | undefined> };
+/** The line at the bottom: the item pointed at, with its shortcode. */
 export function Preview({ previewAtom }: PreviewProps) {
-  const { key, shortcode } = useAtomValue(previewAtom) ?? {};
-
-  if (!shortcode) return null;
-
+  const shown = useAtomValue(previewAtom);
+  if (!shown) return null;
+  const { type, data, shortcode } = shown;
   return (
-    <Box shrink="No" className={css.Preview} gap="300" alignItems="Center">
-      {key && (
-        <Box
-          display="InlineFlex"
-          className={css.PreviewEmoji}
-          alignItems="Center"
-          justifyContent="Center"
-        >
-          {key.startsWith('mxc://') ? (
-            <PackMedia asked className={css.PreviewImg} mxc={key} size={32} alt={shortcode} />
-          ) : (
-            key
-          )}
-        </Box>
-      )}
+    <div className={css.Preview}>
+      <div className={css.PreviewEmoji}>
+        {type === EmojiType.Emoji ? data : <PackPicture mxc={data} alt={shortcode} size={32} />}
+      </div>
       <Text size="H5" truncate>
         :{shortcode}:
       </Text>
-    </Box>
+    </div>
   );
 }

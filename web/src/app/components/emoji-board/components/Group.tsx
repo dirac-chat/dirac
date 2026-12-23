@@ -1,34 +1,37 @@
-import { as, Box, Text } from 'folds';
-import React, { ReactNode } from 'react';
+import React, { CSSProperties, HTMLAttributes } from 'react';
 import classNames from 'classnames';
+import { Text } from 'folds';
 import * as css from './styles.css';
 
-export const getDOMGroupId = (id: string): string => `EmojiBoardGroup-${id}`;
-
-export const EmojiGroup = as<
-  'div',
-  {
-    id: string;
-    label: string;
-    children: ReactNode;
-  }
->(({ className, id, label, children, ...props }, ref) => (
-  <Box
-    id={getDOMGroupId(id)}
-    data-group-id={id}
-    className={classNames(css.EmojiGroup, className)}
-    direction="Column"
-    gap="200"
-    {...props}
-    ref={ref}
-  >
-    <Text id={`EmojiGroup-${id}-label`} as="label" className={css.EmojiGroupLabel} size="O400">
-      {label}
-    </Text>
-    <div aria-labelledby={`EmojiGroup-${id}-label`} className={css.EmojiGroupContent}>
-      <Box wrap="Wrap" justifyContent="Center">
+type EmojiGroupProps = HTMLAttributes<HTMLDivElement> & {
+  id: string;
+  label: string;
+  /** Holds the place of the items that are not drawn. */
+  itemsStyle?: CSSProperties;
+};
+/** A group of items with its name over them. */
+export function EmojiGroup({
+  id,
+  label,
+  itemsStyle,
+  className,
+  children,
+  ...props
+}: EmojiGroupProps) {
+  return (
+    <div
+      {...props}
+      data-group-id={id}
+      role="group"
+      aria-label={label}
+      className={classNames(css.Group, className)}
+    >
+      <Text as="label" size="O400" truncate className={css.GroupName}>
+        {label}
+      </Text>
+      <div className={css.GroupItems} style={itemsStyle}>
         {children}
-      </Box>
+      </div>
     </div>
-  </Box>
-));
+  );
+}

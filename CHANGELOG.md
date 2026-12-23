@@ -109,6 +109,13 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Keys that a text expander, a password manager or a similar tool types into the message box arrive in order and in the right place. A selection it made could be missed, and Delete then took one letter instead of the line.
 - What you dictate, or write with an input method, right after you select something in the message box replaces the selection. In Firefox, the message box could disappear with the text when the selection held an emoji.
 
+### Emoji board and finding a room
+
+- With thousands of custom emoji and stickers, the emoji board opens, searches and scrolls without a pause. It drew all of them at once.
+- Find Rooms is as quick with thousands of rooms.
+- An emoji pack without a name of its own is called after its room, and follows when the room is renamed while the emoji board is open.
+- When rooms at the end of the list go away while you find a room, one that is left stays chosen, and Enter opens it.
+
 ### Everything else
 
 - Turning a tablet, or making the window narrower or wider, no longer starts the room list and the open page over when Dirac changes between its phone layout and the one with everything side by side: where you had scrolled to and what you were typing stay.

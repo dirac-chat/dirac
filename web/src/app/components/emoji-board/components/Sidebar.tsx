@@ -1,139 +1,65 @@
-import React, { ReactNode } from 'react';
-import {
-  Box,
-  Scroll,
-  Line,
-  as,
-  TooltipProvider,
-  Tooltip,
-  Text,
-  IconButton,
-  Icon,
-  IconSrc,
-  Icons,
-} from 'folds';
-import classNames from 'classnames';
-import { PackMedia } from '../../PackMedia';
+import React, { ReactNode, memo } from 'react';
+import { Icon, IconButton, IconSrc, Line, Scroll, Text, Tooltip, TooltipProvider } from 'folds';
+import { PackPicture } from './Item';
 import * as css from './styles.css';
 
-export function Sidebar({ children }: { children: ReactNode }) {
+type ChildrenProps = { children: ReactNode };
+
+export function Sidebar({ children }: ChildrenProps) {
   return (
-    <Box className={css.Sidebar} shrink="No">
-      <Scroll size="0">
-        <Box className={css.SidebarContent} direction="Column" alignItems="Center" gap="100">
-          {children}
-        </Box>
-      </Scroll>
-    </Box>
+    <Scroll size="0">
+      <div className={css.SidebarContent}>{children}</div>
+    </Scroll>
   );
 }
 
-export const SidebarStack = as<'div'>(({ className, children, ...props }, ref) => (
-  <Box
-    className={classNames(css.SidebarStack, className)}
-    direction="Column"
-    alignItems="Center"
-    gap="100"
-    {...props}
-    ref={ref}
-  >
-    {children}
-  </Box>
-));
+/** The short line between two parts of the column. */
 export function SidebarDivider() {
-  return <Line className={css.SidebarDivider} size="300" variant="Surface" />;
+  return <Line className={css.SidebarDivider} variant="Surface" size="300" />;
 }
 
-function SidebarBtn<T extends string>({
-  active,
-  label,
-  id,
-  onClick,
-  children,
-}: {
-  active?: boolean;
+/** The kinds of ordinary emoji: some of them are in sight however many packs there are. */
+export function SidebarKinds({ children }: ChildrenProps) {
+  return <div className={css.SidebarKinds}>{children}</div>;
+}
+
+type GroupButtonProps = {
+  id: string;
   label: string;
-  id: T;
-  onClick: (id: T) => void;
-  children: ReactNode;
-}) {
-  return (
-    <TooltipProvider
-      delay={500}
-      position="Left"
-      tooltip={
-        <Tooltip>
-          <Text size="T300">{label}</Text>
-        </Tooltip>
-      }
-    >
-      {(ref) => (
-        <IconButton
-          aria-pressed={active}
-          aria-label={label}
-          ref={ref}
-          onClick={() => onClick(id)}
-          size="400"
-          radii="300"
-          variant="Surface"
-        >
-          {children}
-        </IconButton>
-      )}
-    </TooltipProvider>
-  );
-}
-
-type GroupIconProps<T extends string> = {
+  /** The list stands at this group. */
   active: boolean;
-  id: T;
-  label: string;
-  icon: IconSrc;
-  onClick: (id: T) => void;
+  onSelect: (id: string) => void;
+  /** An icon, or the `mxc://` address of a picture. */
+  image: IconSrc | string | undefined;
 };
-export function GroupIcon<T extends string>({
-  active,
-  id,
-  label,
-  icon,
-  onClick,
-}: GroupIconProps<T>) {
-  return (
-    <SidebarBtn active={active} id={id} label={label} onClick={onClick}>
-      <Icon src={icon} filled={active} />
-    </SidebarBtn>
-  );
-}
-
-type ImageGroupIconProps<T extends string> = {
-  active: boolean;
-  id: T;
-  label: string;
-  mxc?: string;
-  onClick: (id: T) => void;
-};
-export function ImageGroupIcon<T extends string>({
-  active,
-  id,
-  label,
-  mxc,
-  onClick,
-}: ImageGroupIconProps<T>) {
-  return (
-    <SidebarBtn active={active} id={id} label={label} onClick={onClick}>
-      {mxc ? (
-        <PackMedia
-          asked
-          interactive={false}
-          className={css.SidebarBtnImg}
-          mxc={mxc}
-          persist
-          size={24}
-          alt={label}
-        />
-      ) : (
-        <Icon src={Icons.Photo} filled={active} />
-      )}
-    </SidebarBtn>
-  );
-}
+/** Brings a group of the list to the top. */
+export const GroupButton = memo(({ id, label, active, onSelect, image }: GroupButtonProps) => (
+  <TooltipProvider
+    position="Left"
+    delay={500}
+    tooltip={
+      <Tooltip>
+        <Text size="T300">{label}</Text>
+      </Tooltip>
+    }
+  >
+    {(triggerRef) => (
+      <IconButton
+        ref={triggerRef}
+        type="button"
+        variant="Surface"
+        size="400"
+        radii="300"
+        aria-label={label}
+        aria-pressed={active}
+        onClick={() => onSelect(id)}
+      >
+        {typeof image === 'string' ? (
+          <PackPicture mxc={image} alt={label} size={24} />
+        ) : (
+          image && <Icon size="400" src={image} filled={active} />
+        )}
+      </IconButton>
+    )}
+  </TooltipProvider>
+));

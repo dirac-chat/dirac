@@ -1,0 +1,149 @@
+import type { IEmoji } from '../../plugins/emoji';
+import type { PackImageReader } from '../../plugins/custom-emoji';
+
+// Where everything in the board's list stands. It has names and items of one
+// size each, so all of it is known without measuring, and only what is near
+// the part in sight is drawn. All measures are in px at the default text size.
+
+export type BoardItem = IEmoji | PackImageReader;
+
+export type BoardGroup = {
+  id: string;
+  name: string;
+  items: readonly BoardItem[];
+  /** The items' own keys, in the same order. */
+  keys: readonly string[];
+  /** What a search found: it stands right under the upper edge. */
+  first?: boolean;
+};
+
+/** Over a group, the space to the one before it. */
+const GROUP_DISTANCE = 8;
+/** Over a group's name and under its items. */
+export const GROUP_PADDING = 12;
+export const NAME_HEIGHT = 24;
+/** Between a group's name and its items. */
+export const NAME_DISTANCE = 8;
+export const EMOJI_SIZE = 48;
+export const STICKER_SIZE = 112;
+
+/** How far beyond the part in sight items are drawn; their pictures load at 600. */
+const DRAWN_BEYOND = 800;
+
+type GroupPlace = {
+  group: BoardGroup;
+  /** Where its part of the list begins, with the distance over it. */
+  top: number;
+  /** Where its own box begins. */
+  boxTop: number;
+  itemsTop: number;
+  rows: number;
+  end: number;
+};
+
+export type BoardLayout = {
+  places: GroupPlace[];
+  itemSize: number;
+  perRow: number;
+  height: number;
+};
+
+const dataOf = (item: BoardItem) => ('url' in item ? item.url : item.unicode);
+
+export const itemKey = (data: string, shortcode: string): string => `${data} ${shortcode}`;
+
+/** A key for each item; one that is there twice, as in two packs, gets two. */
+export const itemKeys = (items: readonly BoardItem[]): string[] => {
+  const seen = new Map<string, number>();
+  return items.map((item) => {
+    const key = itemKey(dataOf(item), item.shortcode);
+    const before = seen.get(key) ?? 0;
+    seen.set(key, before + 1);
+    return before === 0 ? key : `${key} ${before}`;
+  });
+};
+
+export const layoutOf = (
+  groups: readonly BoardGroup[],
+  width: number,
+  itemSize: number
+): BoardLayout => {
+  // The width may be a hair less than what it stands for.
+  const perRow = Math.max(1, Math.floor((width + 0.1) / itemSize));
+  let height = 0;
+  const places = groups.map((group) => {
+    const top = height;
+    const boxTop = top + (group.first ? 0 : GROUP_DISTANCE);
+    const itemsTop = boxTop + GROUP_PADDING + NAME_HEIGHT + NAME_DISTANCE;
+    const rows = Math.ceil(group.items.length / perRow);
+    height = itemsTop + rows * itemSize + GROUP_PADDING;
+    return { group, top, boxTop, itemsTop, rows, end: height };
+  });
+  return { places, itemSize, perRow, height };
+};
+
+/** The group the list stands at: the first that goes on below the upper edge. */
+export const groupAt = ({ places }: BoardLayout, scrolled: number): string | undefined =>
+  // Half a pixel is lost where the browser rounds.
+  (places.find(({ end }) => end > scrolled + 0.5) ?? places[places.length - 1])?.group.id;
+
+export type DrawnGroup = {
+  place: GroupPlace;
+  /** The rows left out above the drawn ones. */
+  rowsBefore: number;
+  /** The items drawn, by their index. */
+  items: number[];
+  /** One of them that stands apart, as it has the focus. */
+  held?: number;
+};
+
+/** The groups and items to draw while `scrolled` is at the upper edge, and `held` wherever it is. */
+export const drawnGroups = (
+  { places, itemSize, perRow }: BoardLayout,
+  scrolled: number,
+  viewHeight: number,
+  held?: { group: string; key: string }
+): DrawnGroup[] =>
+  places.flatMap((place) => {
+    const { group, itemsTop, rows } = place;
+    // What a search found is never much, and always whole.
+    const from = group.first ? 0 : scrolled - DRAWN_BEYOND;
+    const to = group.first ? place.end : scrolled + viewHeight + DRAWN_BEYOND;
+    const near = place.end > from && place.top < to;
+    const rowAt = (y: number) => Math.min(rows, Math.max(0, Math.floor((y - itemsTop) / itemSize)));
+    const rowsBefore = near ? rowAt(from) : 0;
+    const start = rowsBefore * perRow;
+    const end = near ? Math.min(group.items.length, (rowAt(to) + 1) * perRow) : 0;
+    const items = Array.from({ length: Math.max(0, end - start) }, (_, index) => start + index);
+    const at = held?.group === group.id ? group.keys.indexOf(held.key) : -1;
+    if (at === -1 || (at >= start && at < end)) return near ? [{ place, rowsBefore, items }] : [];
+    return [{ place, rowsBefore, items: [at, ...items].sort((a, b) => a - b), held: at }];
+  });
+
+/**
+ * How far to scroll for what is at the upper edge to stay there when the list
+ * becomes another: the first item in sight, or the next one that is left. At
+ * its top the list stays at its top.
+ */
+export const keptScroll = (before: BoardLayout, after: BoardLayout, scrolled: number): number => {
+  if (scrolled <= 0) return 0;
+  const placesAfter = new Map(after.places.map((place) => [place.group.id, place]));
+  const inSight = before.places.filter(({ end }) => end > scrolled);
+  for (let at = 0; at < inSight.length; at += 1) {
+    const { group, itemsTop } = inSight[at];
+    const now = placesAfter.get(group.id);
+    if (now) {
+      const indexes = new Map(now.group.keys.map((key, index) => [key, index]));
+      const row = Math.max(0, Math.floor((scrolled - itemsTop) / before.itemSize));
+      for (let index = row * before.perRow; index < group.keys.length; index += 1) {
+        const next = indexes.get(group.keys[index]);
+        if (next !== undefined) {
+          const y = itemsTop + Math.floor(index / before.perRow) * before.itemSize;
+          const nextY = now.itemsTop + Math.floor(next / after.perRow) * after.itemSize;
+          return Math.max(0, scrolled + nextY - y);
+        }
+      }
+    }
+  }
+  return scrolled;
+};

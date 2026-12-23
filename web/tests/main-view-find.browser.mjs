@@ -365,6 +365,50 @@ await mainViewSuite((define) => {
     }
   );
 
+  check('of thousands of rooms those near are drawn', {}, async (find, view) => {
+    const { page } = view;
+    await find.open();
+    const shelves = Array.from({ length: 3000 }, (_, index) => {
+      const number = String(index).padStart(4, '0');
+      return { roomId: `!shelf${number}:example.org`, name: `Shelf ${number}` };
+    });
+    await view.world('addRooms', shelves);
+    await find.box.fill('shelf');
+    await eventually(async () => (await find.offered())[0], 'Shelf 0000');
+    const drawn = () => find.rows.count();
+    assert.ok((await drawn()) < 80, `${await drawn()} drawn at the top`);
+    // The arrows lead to the last of them, the middle, and back to the first.
+    await page.keyboard.press('ArrowUp');
+    await find.rows.filter({ hasText: 'Shelf 2999' }).waitFor();
+    const mark = () => page.locator('button[data-room-id][aria-pressed="true"]').innerText();
+    assert.equal(await mark(), 'Shelf 2999');
+    assert.ok((await drawn()) < 80, `${await drawn()} drawn at the end`);
+    await page.keyboard.press('ArrowDown');
+    await eventually(async () => (await find.offered())[0], 'Shelf 0000');
+    // Another query starts at the top again.
+    await page.keyboard.press('ArrowUp');
+    await find.box.fill('shelf 12');
+    await eventually(async () => (await find.offered())[0], 'Shelf 1200');
+    await eventually(mark, 'Shelf 1200');
+  });
+
+  check('the mark stays in the list when its rooms go', {}, async (find, view) => {
+    await find.open();
+    await find.offers(LATEST);
+    await view.page.keyboard.press('ArrowUp');
+    await eventually(() => find.marked(), [LATEST.length - 1]);
+    await view.world('forget', '!notices:example.org');
+    await view.world('forget', '!attic:example.org');
+    await find.offers(LATEST.slice(0, -2));
+    await eventually(() => find.marked(), [LATEST.length - 3], 'the last one that is left');
+    await view.page.keyboard.press('ArrowUp');
+    await eventually(() => find.marked(), [LATEST.length - 4]);
+    await view.page.keyboard.press('ArrowDown');
+    await view.page.keyboard.press('Enter');
+    await find.closed();
+    await eventually(() => view.page.url().endsWith('/home/!dov%3Aexample.org'), true, 'Dov');
+  });
+
   check('an account without rooms is told so', {}, async (find, view) => {
     const ids = await view.page.evaluate(() => [
       'ada',
