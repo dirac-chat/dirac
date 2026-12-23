@@ -227,7 +227,8 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
     const command = useCommand();
     const focus = sendFocus;
     const commands = useCommands(roomId);
-    const [pollDialog, setPollDialog] = useState(false);
+    // What the poll being made asked at first; undefined while none is made.
+    const [pollDialog, setPollDialog] = useState<string>();
     // On a phone, polls are made from the add menu instead.
     const mobileScreen = useScreenSizeContext() === ScreenSize.Mobile;
     const [enterForNewline] = useSetting(settingsAtom, 'enterForNewline');
@@ -1164,7 +1165,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
         plainText = `${UNFLIP} ${plainText}`;
         customHtml = `${UNFLIP} ${customHtml}`;
       } else if (commandName === Command.Poll) {
-        setPollDialog(true);
+        setPollDialog(plainText.replace(/\s*\n\s*/g, ' ').trim());
         composerSent(ownUserId, movedTextsRoom, plainText);
         resetEditor(editor);
         resetEditorHistory(editor);
@@ -1749,12 +1750,13 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
             requestClose={handleCloseAutocomplete}
           />
         )}
-        {pollDialog && (
+        {pollDialog !== undefined && (
           <PollCreateDialog
             roomId={roomId}
             focus={focus}
             showHidden={showHidden}
-            onClose={() => setPollDialog(false)}
+            question={pollDialog}
+            onClose={() => setPollDialog(undefined)}
             // A poll made in a thread goes to the room, not to what is shown.
             onSent={focus.t === 'thread' ? undefined : () => onSent?.()}
           />
@@ -1790,7 +1792,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
               disabled={!canSend || editing}
               onPickFile={() => pickFile('*')}
               onPickPhoto={() => pickFile('image/*,video/*')}
-              onCreatePoll={canPoll ? () => setPollDialog(true) : undefined}
+              onCreatePoll={canPoll ? () => setPollDialog('') : undefined}
             />
           }
           top={
@@ -1881,7 +1883,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
                   // Same keyboard/focus preservation as the other composer
                   // buttons: don't let the trigger blur the Slate input.
                   onMouseDown={(evt: React.MouseEvent) => evt.preventDefault()}
-                  onClick={() => setPollDialog(true)}
+                  onClick={() => setPollDialog('')}
                 >
                   <Icon src={Icons.OrderList} />
                 </IconButton>

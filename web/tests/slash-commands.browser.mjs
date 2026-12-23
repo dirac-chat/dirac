@@ -483,9 +483,17 @@ await check('a command names what it cannot take, and does the rest', async () =
 });
 
 await check('/poll opens the poll dialog, and is not offered without the power', async () => {
+  const question = page.getByPlaceholder('Ask a question…');
   await type('poll');
   await page.keyboard.press('Enter');
   await page.getByText('Add option', { exact: true }).waitFor();
+  assert.equal(await question.inputValue(), '');
+  await open();
+  // The words after it are the question.
+  await type('poll', 'Tea or coffee?');
+  await page.keyboard.press('Enter');
+  await question.waitFor();
+  assert.equal(await question.inputValue(), 'Tea or coffee?');
   await open();
   await app('power', 0, { events: { 'org.matrix.msc3381.poll.start': 50 } });
   await composer.click();

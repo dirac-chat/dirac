@@ -30,6 +30,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Code on one line can stand between three backticks, or any number of them, and then hold fewer. Three backticks on one line went out as code that said only "`".
 - Editing a message that you sent from another app keeps its lines, paragraphs, nested lists and table cells apart. Words ran into each other, and lists got empty items.
 - A bold or otherwise formatted word that holds a sign, such as **snake_case**, does not get a backslash when you edit its message.
+- What you type after `/poll` is the question of the new poll. It was lost.
 - A line that starts with a backslash and a sign, such as `\#`, keeps the backslash when you edit the message.
 - A long text with thousands of signs such as `*`, `_` or `|`, for example a pasted log or table, can be sent, and changed later. Pressing Enter did nothing.
 - Lines that start with `-` make a bulleted list. They went out as a numbered one.

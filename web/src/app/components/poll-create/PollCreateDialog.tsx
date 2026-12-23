@@ -176,6 +176,8 @@ type PollCreateDialogProps = {
   onClose: () => void;
   /** A new poll was sent (not a change of one). */
   onSent?: () => void;
+  /** What a new poll asks at first. */
+  question?: string;
   /**
    * When set, the dialog changes this poll that was sent, showing what it
    * asks now: the content of its latest edit. The backend refuses the
@@ -193,6 +195,7 @@ export function PollCreateDialog({
   showHidden,
   onClose,
   onSent,
+  question: firstQuestion = '',
   edit,
 }: PollCreateDialogProps) {
   const labelId = useId();
@@ -208,7 +211,7 @@ export function PollCreateDialog({
     () => {
       if (!edit) {
         return {
-          question: '',
+          question: firstQuestion,
           options: [makeOption(), makeOption()],
           answerIds: [] as string[],
           multiAnswer: false,
