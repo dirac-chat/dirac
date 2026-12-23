@@ -115,6 +115,14 @@ export class WorkerYield<Port> {
  * `WorkerYield.left`, would wait for it for good. Taking the lock from the
  * tabs lets the older worker have it next, and stop. A tab with something in
  * hand asks for the lock again (`updateHold.ts`).
+ *
+ * Every other request that waits for the lock gets its turn as well before
+ * the tabs have it again: a tab about to reload for the update
+ * (`noSendsInAnyTab`) may do so while another tab has something in hand. It
+ * waits for its own all the same (`anySendsInHand`), and the other tab holds
+ * the lock again for the next worker to stop. Only a tab of a build that does
+ * not ask again may have an upload cut off by that one, which then starts
+ * over under the same transaction ID.
  */
 export const letOlderWorkerStop = (locks: LockManager | undefined): void => {
   locks?.request(SENDING_LOCK, { steal: true }, () => undefined).catch(() => undefined);
