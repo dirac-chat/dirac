@@ -431,7 +431,9 @@ pub async fn route(
     let answer = match request.send().await {
         Ok(answer) => answer,
         Err(error) => {
-            tracing::info!(%error, "a call request could not be sent on");
+            // The log names the server; the rest of the address is the call's.
+            let error = error.without_url();
+            tracing::info!(%error, %origin, "a call request could not be sent on");
             return web::status(StatusCode::BAD_GATEWAY, "the call service did not answer");
         }
     };

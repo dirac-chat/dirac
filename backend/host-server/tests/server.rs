@@ -253,3 +253,64 @@ async fn wrong_secrets_count_for_the_address_the_proxy_names() {
         }
     }
 }
+
+/// Requests as the script of Element Call's frame sends them.
+fn from_the_frame(running: &Running, cookie: &str) -> reqwest::header::HeaderMap {
+    let origin = format!("http://{}", running.addr);
+    [
+        ("cookie", cookie),
+        ("origin", origin.as_str()),
+        ("sec-fetch-site", "same-origin"),
+        ("sec-fetch-mode", "cors"),
+        ("sec-fetch-dest", "empty"),
+    ]
+    .into_iter()
+    .map(|(name, value)| (name.parse().unwrap(), value.parse().unwrap()))
+    .collect()
+}
+
+/// The server's address that sends a call's request on to `to`.
+fn relayed(running: &Running, route: &str, to: &str) -> String {
+    let to: String = url::form_urlencoded::byte_serialize(to.as_bytes()).collect();
+    running.url(&format!("{route}?to={to}"))
+}
+
+/// Has `running` learn of a call's server at `sfu`, from a call service of
+/// this test's.
+async fn learn_sfu(running: &Running, cookie: &str, sfu: SocketAddr) {
+    let service = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = service.local_addr().unwrap();
+    let answer = serde_json::json!({ "url": format!("ws://{sfu}"), "jwt": "a" }).to_string();
+    let app = axum::Router::new().fallback(move || async move { answer });
+    tokio::spawn(async move { axum::serve(service, app).await.unwrap() });
+    let to = relayed(
+        running,
+        "/_dirac/relay",
+        &format!("http://{address}/sfu/get"),
+    );
+    let headers = from_the_frame(running, cookie);
+    let asked = client().post(to).headers(headers).body("{}").send().await;
+    assert_eq!(asked.unwrap().status(), 200);
+}
+
+/// A call's request that cannot be sent on is logged with the server it was
+/// for, and nothing else of its address.
+#[tokio::test]
+async fn the_log_names_a_calls_server_alone() {
+    let running = Running::start("address").await;
+    let (_, cookie) = sign_in(&running, SECRET, &[]).await;
+    let nobody = free_port();
+    learn_sfu(&running, &cookie, nobody).await;
+    let to = format!("http://{nobody}/rtc/validate?access_token=not-for-the-log");
+    let answer = client()
+        .get(relayed(&running, "/_dirac/relay", &to))
+        .headers(from_the_frame(&running, &cookie))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(answer.status(), 502);
+    let log = running.log();
+    assert!(log.contains("a call request could not be sent on"), "{log}");
+    assert!(log.contains(&nobody.to_string()), "{log}");
+    assert!(!log.contains("not-for-the-log"), "{log}");
+}
