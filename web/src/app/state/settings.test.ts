@@ -21,7 +21,8 @@ const loadSettings = async (stored?: Record<string, unknown>): Promise<Settings>
   const { settings } = await import('./preferences/store');
   store.clear();
   if (stored) store.set('settings', JSON.stringify(stored));
-  settings.reload();
+  // As at a start: nothing is left of what this page showed before.
+  settings.device.forget();
   return mod.getSettings();
 };
 

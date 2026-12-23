@@ -179,9 +179,13 @@ export const watchRetired = (
       .map((summary) => `${summary.account}\n${summary.signIn ?? ''}`)
       .sort()
       .join('\n\n');
+  // In every tab, not only the one that empties the storage.
+  const tellSettings = () => settings.someoneIsIn(backend.accounts.all().length > 0);
   let listed = new Set(key().split('\n\n'));
+  tellSettings();
   sweepRetired(backend);
   backend.accounts.subscribe(() => {
+    tellSettings();
     const now = new Set(key().split('\n\n'));
     const left = [...listed].some((one) => !now.has(one));
     listed = now;

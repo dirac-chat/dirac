@@ -87,7 +87,7 @@ const keywords = (page) => ({
 
 // --- What the settings hold. ---
 
-/** Every setting as stored by the first change, with nothing chosen. */
+/** Every setting by its name in the storage, with nothing chosen. */
 const DEFAULTS = {
   useSystemTheme: true,
   monochromeMode: false,
@@ -283,6 +283,61 @@ const having = (settings, path, value) => {
   return { ...settings, [key]: rest.length > 0 ? having(settings[key], rest, value) : value };
 };
 
+/** Those that are stored together, as one choice. */
+const TOGETHER = [
+  ['compactImageAttachmentMessages', 'wrapCompactImageAttachmentMessages'],
+  ['mediaAutoLoad', 'mediaAutoLoadDecided'],
+];
+
+const isGroup = (value) => typeof value === 'object' && value !== null && !Array.isArray(value);
+
+/** `settings`, with what they do not say from `usual`. */
+const filled = (settings, usual = DEFAULTS) =>
+  Object.fromEntries(
+    [...new Set([...Object.keys(usual), ...Object.keys(settings)])].map((key) => [
+      key,
+      isGroup(usual[key]) ? filled(settings[key] ?? {}, usual[key]) : settings[key] ?? usual[key],
+    ])
+  );
+
+/** Each single value in `settings`, by its path. */
+const values = (settings, path = '') =>
+  Object.entries(settings).flatMap(([key, value]) =>
+    isGroup(value) ? values(value, `${path}${key}.`) : [[`${path}${key}`, value]]
+  );
+
+/**
+ * Checks what a page stored, change after change: it reads as `expected`,
+ * and nothing is stored that nobody changed, also not as its default. What
+ * has a value of its own for each kind of picture is stored a kind at a time.
+ */
+const checkStored = (page) => {
+  const changed = new Set();
+  let before = DEFAULTS;
+  const was = (path) => new Map(values(before)).get(path);
+  return async (expected, message, more = []) => {
+    for (const [path, value] of values(expected)) {
+      if (JSON.stringify(value) !== JSON.stringify(was(path))) {
+        const kind = /^imageCompression\.categories\.\w+\./.exec(path)?.[0];
+        const others = kind
+          ? values(DEFAULTS).flatMap(([one]) => (one.startsWith(kind) ? [one] : []))
+          : TOGETHER.find((one) => one.includes(path)) ?? [];
+        [path, ...others].forEach((one) => changed.add(one));
+      }
+    }
+    more.forEach((path) => changed.add(path));
+    before = expected;
+    // The theme goes by its name, checked where it is chosen.
+    const { themeId, ...stored } = await storedSettings(page);
+    assert.deepEqual(filled(stored), expected, message);
+    assert.deepEqual(
+      values(stored).flatMap(([path]) => (changed.has(path) ? [] : [path])),
+      [],
+      `${message}: stored, although nobody changed it`
+    );
+  };
+};
+
 const browser = await openHarnessBrowser(process.env.SETTINGS_VALUES_TEST_BROWSER ?? 'msedge');
 const open = (options) => openValues(browser, origin, options);
 /** A browser that lets the page notify, so that the switch for it is there. */
@@ -291,26 +346,24 @@ const isOn = (control) => control.getAttribute('aria-checked');
 
 try {
   // --- Nothing is stored by looking; each switch stores its own value, and
-  // the first change stores every other setting as it is by default.
+  // leaves every other setting unsaid.
   let switches = 0;
   for (const mobile of [false, true]) {
     for (const [settingsPage, rows] of Object.entries(SWITCHES)) {
       const { page, done } = await open({ page: settingsPage, mobile, ...NOTIFY });
       await switchOf(page, rows[0][0]).waitFor();
       assert.equal(await storedSettings(page), null, `${settingsPage} stored something unasked`);
+      const holds = checkStored(page);
       for (const [title, key] of rows) {
         const control = switchOf(page, title);
         const byDefault = DEFAULTS[key];
         assert.equal(await isOn(control), String(byDefault), `${title} by default`);
         await control.click();
         assert.equal(await isOn(control), String(!byDefault), `${title} after a press`);
-        assert.deepEqual(
-          await storedSettings(page),
-          { ...DEFAULTS, [key]: !byDefault },
-          `${title} changed`
-        );
+        await holds({ ...DEFAULTS, [key]: !byDefault }, `${title} changed`);
         await control.click();
-        assert.deepEqual(await storedSettings(page), DEFAULTS, `${title} changed back`);
+        await holds(DEFAULTS, `${title} changed back`);
+        assert.equal((await storedSettings(page))[key], byDefault, `${title} is a choice now`);
         switches += 1;
       }
       await done();
@@ -321,25 +374,22 @@ try {
   let options = 0;
   for (const [settingsPage, rows] of Object.entries(CHOICES)) {
     const { page, done } = await open({ page: settingsPage });
-    for (const [title, path, values] of rows) {
+    const holds = checkStored(page);
+    for (const [title, path, offered] of rows) {
       await choiceOf(page, title).waitFor();
-      const byDefault = values.find(([, value]) => value === at(DEFAULTS, path));
+      const byDefault = offered.find(([, value]) => value === at(DEFAULTS, path));
       assert.equal(await choiceOf(page, title).textContent(), byDefault[0], `${title} by default`);
       assert.deepEqual(
         await optionsOf(page, title),
-        values.map(([name]) => name),
+        offered.map(([name]) => name),
         `${title}'s options`
       );
       // The default last, so that every one is a change, and the next setting
       // starts from the defaults again.
-      for (const [name, value] of [...values.filter((one) => one !== byDefault), byDefault]) {
+      for (const [name, value] of [...offered.filter((one) => one !== byDefault), byDefault]) {
         await choose(page, title, name);
         assert.equal(await choiceOf(page, title).textContent(), name);
-        assert.deepEqual(
-          await storedSettings(page),
-          having(DEFAULTS, path, value),
-          `${title}: ${name}`
-        );
+        await holds(having(DEFAULTS, path, value), `${title}: ${name}`);
         options += 1;
       }
     }
@@ -354,9 +404,9 @@ try {
     assert.ok(await theme.isDisabled(), 'a theme cannot be chosen while the system chooses');
     await switchOf(page, 'System Theme').click();
     await choose(page, 'Theme', 'Dark');
-    const { themeId, ...rest } = await storedSettings(page);
+    const { themeId } = await storedSettings(page);
     assert.ok(themeId, 'the theme is stored');
-    assert.deepEqual(rest, { ...DEFAULTS, useSystemTheme: false });
+    await checkStored(page)({ ...DEFAULTS, useSystemTheme: false }, 'a theme');
     await page.reload();
     await choiceOf(page, 'Theme').waitFor();
     assert.equal(await choiceOf(page, 'Theme').textContent(), 'Dark');
@@ -367,6 +417,7 @@ try {
   {
     const { page, done } = await open({ page: 'GeneralPage' });
     const zoom = zoomField(page);
+    const holds = checkStored(page);
     await zoom.fill('120');
     assert.equal(await storedSettings(page), null, 'a zoom only typed is not stored');
     await zoom.press('Escape');
@@ -380,7 +431,7 @@ try {
     ]) {
       await zoom.fill(typed);
       await zoom.press('Enter');
-      assert.deepEqual(await storedSettings(page), { ...DEFAULTS, pageZoom: kept });
+      await holds({ ...DEFAULTS, pageZoom: kept }, `zoom ${typed}`);
       assert.equal(await zoom.inputValue(), String(kept));
     }
     await zoom.fill('');
@@ -398,8 +449,9 @@ try {
       String(now.getMonth() + 1).padStart(2, '0'),
       String(now.getDate()).padStart(2, '0'),
     ];
+    const holds = checkStored(page);
     await choose(page, 'Date Format', `${year}-${month}-${day}`);
-    assert.deepEqual(await storedSettings(page), { ...DEFAULTS, dateFormatString: 'YYYY-MM-DD' });
+    await holds({ ...DEFAULTS, dateFormatString: 'YYYY-MM-DD' }, 'a listed date format');
     await choose(page, 'Date Format', 'Custom');
     assert.equal((await storedSettings(page)).dateFormatString, 'YYYY-MM-DD');
     const { field, save } = dateFormat(page);
@@ -408,7 +460,7 @@ try {
     await field.fill('dddd D/M');
     assert.equal((await storedSettings(page)).dateFormatString, 'YYYY-MM-DD');
     await save.click();
-    assert.deepEqual(await storedSettings(page), { ...DEFAULTS, dateFormatString: 'dddd D/M' });
+    await holds({ ...DEFAULTS, dateFormatString: 'dddd D/M' }, "one's own date format");
     await field.fill('');
     await field.pressSequentially('12345678901234567890');
     assert.equal((await field.inputValue()).length, 16, 'at most 16 characters');
@@ -443,14 +495,14 @@ try {
   {
     const { page, done } = await open({ page: 'MessagesPage' });
     const control = switchOf(page, 'Disable Media Auto Load');
+    const holds = checkStored(page);
     await control.click();
-    assert.deepEqual(await storedSettings(page), {
-      ...DEFAULTS,
-      mediaAutoLoad: 'never',
-      mediaAutoLoadDecided: true,
-    });
+    await holds(
+      { ...DEFAULTS, mediaAutoLoad: 'never', mediaAutoLoadDecided: true },
+      'media not loaded'
+    );
     await control.click();
-    assert.deepEqual(await storedSettings(page), { ...DEFAULTS, mediaAutoLoadDecided: true });
+    await holds({ ...DEFAULTS, mediaAutoLoadDecided: true }, 'media loaded again');
     await done();
   }
 
@@ -493,8 +545,9 @@ try {
     await main.waitFor();
     assert.equal(await isOn(main), 'true');
     const start = DEFAULTS.imageCompression;
-    const holds = async (imageCompression, message) =>
-      assert.deepEqual(await storedSettings(page), { ...DEFAULTS, imageCompression }, message);
+    const check = checkStored(page);
+    const holds = (imageCompression, message, more) =>
+      check({ ...DEFAULTS, imageCompression }, message, more);
     for (const [name, quality] of [
       ['Smaller', 'smaller'],
       ['Higher quality', 'higher'],
@@ -535,11 +588,11 @@ try {
     }
     const large = switchOf(page, 'Always ask for very large resolutions');
     await large.click();
-    await holds({ ...start, resolutionRedFlag: false });
+    await holds({ ...start, resolutionRedFlag: false }, 'very large resolutions');
     await pictures(page, 'Lossy', mobile).on.click();
     await page.getByRole('button', { name: 'Smaller', exact: true }).click();
     await page.getByRole('button', { name: 'Reset', exact: true }).click();
-    await holds(start, 'Reset');
+    await holds(start, 'Reset', ['imageCompression.enabled']);
     await main.click();
     await holds({ ...start, enabled: false }, 'off');
     assert.equal(await page.getByText('Lossy images', { exact: true }).count(), 0);
@@ -562,9 +615,9 @@ try {
     assert.deepEqual(await words(), ['tea time', 'Coffee']);
     await remove('tea time').click();
     assert.deepEqual(await words(), ['Coffee']);
-    assert.deepEqual(
-      await storedSettings(page),
-      having(DEFAULTS, ['notificationSettings', 'keywords'], ['Coffee'])
+    await checkStored(page)(
+      having(DEFAULTS, ['notificationSettings', 'keywords'], ['Coffee']),
+      'keywords'
     );
     await done();
   }
@@ -578,9 +631,10 @@ try {
   }
 
   // --- What older versions stored is read as what it meant, and what nobody
-  // wrote falls back; the next change writes it all in today's form.
+  // wrote falls back; the next change writes what has a new form in that, and
+  // leaves out what is gone.
   {
-    const { page, done } = await open({
+    const { page, context, done } = await open({
       page: 'MessagesPage',
       stored: {
         settings: {
@@ -602,21 +656,35 @@ try {
     assert.equal(await choiceOf(page, 'Message Layout').textContent(), 'Modern');
     assert.equal(await isOn(switchOf(page, 'Disable Media Auto Load')), 'true');
     await switchOf(page, 'Show Hidden Events').click();
-    const { imageCompression, notificationSettings } = DEFAULTS;
     assert.deepEqual(await storedSettings(page), {
-      ...DEFAULTS,
+      messageLayout: 0,
       showHiddenEvents: true,
       mediaAutoLoad: 'never',
       mediaAutoLoadDecided: true,
-      imageCompression: {
-        ...having(imageCompression, ['categories', 'lossy', 'askAboveMib'], 9),
-        enabled: false,
-      },
+      imageCompression: { enabled: false, categories: { lossy: { askAboveMib: 9 } } },
       notificationSettings: {
-        ...having(notificationSettings, ['defaults', 'dm'], 'ignore'),
+        defaults: { dm: 'ignore' },
         keywords: ['tea'],
+        // Not known here, and maybe to another version: it shows as the default.
+        keywordMatchMode: 'fuzzy',
       },
     });
+    const other = await open({ page: 'NotificationPage', context });
+    await keywords(other.page).remove('tea').waitFor();
+    for (const [title, shown] of [
+      ['1-to-1 Chats', 'Ignore'],
+      ['Rooms', 'Show Unread'],
+      ['Keyword matching', 'Whole words'],
+    ]) {
+      assert.equal(await choiceOf(other.page, title).textContent(), shown, title);
+    }
+    await other.done();
+    const uploads = await open({ page: 'MediaUploadsPage', context });
+    const compress = switchOf(uploads.page, 'Compress images on upload');
+    assert.equal(await isOn(compress), 'false');
+    await compress.click();
+    assert.equal(await pictures(uploads.page, 'Lossy', false).askAbove.inputValue(), '9');
+    await uploads.done();
     await done();
   }
 
@@ -628,11 +696,10 @@ try {
     await switchOf(other.page, '24-Hour Time Format').click();
     await eventually(() => isOn(switchOf(page, '24-Hour Time Format')), 'true');
     await switchOf(page, 'Markdown Formatting').click();
-    assert.deepEqual(await storedSettings(page), {
-      ...DEFAULTS,
-      hour24Clock: true,
-      isMarkdown: false,
-    });
+    await checkStored(page)(
+      { ...DEFAULTS, hour24Clock: true, isMarkdown: false },
+      'a change in each tab'
+    );
     await eventually(() => isOn(switchOf(other.page, 'Markdown Formatting')), 'false');
     await other.done();
     await done();

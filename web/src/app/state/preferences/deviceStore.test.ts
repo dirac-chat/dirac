@@ -395,11 +395,55 @@ test('only what changed is told, and an equal value keeps its identity', () => {
   assert.equal(store.get('keywords'), words);
 });
 
-test('a storage that is cleared is taken in at once, and old values are not written back', () => {
+test('a storage that is lost changes nothing that shows, and old values are not written back', () => {
+  [null, '{', 'null', '[]'].forEach((left) => {
+    const { store, storage, kept } = open(CHOSEN);
+    const heard: string[] = [];
+    SETTING_NAMES.forEach((name) => {
+      store.get(name);
+      store.subscribe(name, () => heard.push(name));
+    });
+    storage.items.clear();
+    if (left !== null) storage.items.set('settings', left);
+    store.reload();
+    assert.deepEqual(heard, []);
+    assert.equal(store.get('zoom'), 125);
+    // It is not said to be chosen: no account is offered it.
+    assert.equal(store.says('zoom'), false);
+
+    store.set('markdown', (on) => !on);
+    assert.deepEqual(heard, ['markdown']);
+    assert.deepEqual(Object.keys(kept()), ['isMarkdown']);
+    assert.equal(store.get('zoom'), 125);
+
+    // What another tab stores from now on counts, the default included.
+    storage.items.set('settings', JSON.stringify({ pageZoom: 100 }));
+    store.reload();
+    assert.equal(store.get('zoom'), 100);
+  });
+});
+
+test('a storage lost without a word changes nothing that shows with the next change', () => {
+  const { store, storage, kept } = open(CHOSEN);
+  const heard: string[] = [];
+  SETTING_NAMES.forEach((name) => {
+    store.get(name);
+    store.subscribe(name, () => heard.push(name));
+  });
+  storage.items.clear();
+  store.set('markdown', (on) => !on);
+  store.set('developerTools', (on) => !on);
+  assert.deepEqual(heard, ['markdown', 'developerTools']);
+  assert.equal(store.get('zoom'), 125);
+  assert.deepEqual(Object.keys(kept()).sort(), ['developerTools', 'isMarkdown']);
+});
+
+test('what the storage lost is gone once the page is to forget it', () => {
   const { store, storage, kept } = open(CHOSEN);
   assert.equal(store.get('zoom'), 125);
   storage.items.clear();
   store.reload();
+  store.forget();
   assert.equal(store.get('zoom'), 100);
   store.set('clock24', true);
   assert.deepEqual(kept(), { hour24Clock: true });

@@ -235,6 +235,46 @@ test('a change shows at once, is asked once, and nothing said before it takes it
   assert.equal(ann.values.theme, 'light');
 });
 
+test('a storage that is lost changes nothing that shows, and no account hears of it', async () => {
+  const device = newDevice();
+  const ann = new Backend({ theme: 'dark', 'levels.dm': 'ignore' });
+  const work = new Backend({ 'levels.dm': 'showUnread' });
+  const backends = new Map([
+    [ANN, ann],
+    [WORK, work],
+  ]);
+  const { layer, show, settle } = open(device, backends);
+  layer.accountsAre([ANN, WORK]);
+  await settle();
+  const shown = () => [show('theme'), show('levels.dm', ANN), show('levels.dm', WORK)];
+  assert.deepEqual(shown(), ['dark', 'ignore', 'showUnread']);
+  backends.forEach((backend) => backend.asked.splice(0));
+
+  device.storage.items.clear();
+  const seen: unknown[] = [];
+  layer.subscribe(() => seen.push(JSON.stringify(shown())));
+  layer.reload();
+  layer.oldChanged();
+  await tick();
+  assert.deepEqual(new Set(seen), new Set(['["dark","ignore","showUnread"]']));
+  assert.equal(device.storage.items.size, 0, 'nothing is written back by itself');
+  await settle();
+  backends.forEach((backend) => assert.deepEqual(backend.asked, []));
+
+  // The next change goes up alone, and the next start finds everything again.
+  layer.set('levels.dm', 'notifyLoud', ANN);
+  await settle();
+  assert.deepEqual([ann.asked, work.asked], [['set levels.dm'], []]);
+  const next = open(device, backends);
+  assert.deepEqual(
+    [next.show('theme'), next.show('levels.dm', ANN)],
+    ['dark', 'notifyLoud'],
+    'at the first render'
+  );
+  next.layer.accountsAre([ANN, WORK]);
+  assert.equal(next.show('levels.dm', WORK), 'showUnread');
+});
+
 test('two tabs that change something at once both keep it', async () => {
   const device = newDevice();
   const ann = new Backend();
