@@ -23,7 +23,7 @@ mod pending;
 mod wake;
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     pin::pin,
     sync::{Arc, Mutex, OnceLock, Weak},
     time::Duration,
@@ -258,20 +258,33 @@ fn flow_key(request: &VerificationRequest) -> FlowKey {
 /// which name a verification by its flow ID, never act on another one that
 /// took the same ID, from another user or through another room. The other
 /// one is not followed: a flow ID is chosen at random, or is the event ID of
-/// the request, so only someone who copies one takes it.
-struct FlowIds(HashMap<String, FlowKey>);
+/// the request, so only someone who copies one takes it. The last `FLOW_IDS`
+/// of them, oldest first, and always the one under way.
+struct FlowIds(HashMap<String, FlowKey>, VecDeque<String>);
+
+/// The most flow IDs kept: far more than anyone verifies in a session.
+const FLOW_IDS: usize = 2048;
 
 impl FlowIds {
     /// Takes the flow ID of `key` for it, unless another verification has
-    /// it. Says whether it is the key's.
-    fn claim(&mut self, key: FlowKey) -> bool {
-        match self.0.get(&key.0) {
-            Some(known) => *known == key,
-            None => {
-                self.0.insert(key.0.clone(), key);
-                true
+    /// it. Says whether it is the key's. `under_way`: the flow ID of the
+    /// verification under way.
+    fn claim(&mut self, key: FlowKey, under_way: Option<&str>) -> bool {
+        if let Some(known) = self.0.get(&key.0) {
+            return *known == key;
+        }
+        while self.1.len() >= FLOW_IDS
+            && let Some(oldest) = self.1.pop_front()
+        {
+            if under_way == Some(oldest.as_str()) {
+                self.1.push_back(oldest);
+            } else {
+                self.0.remove(&oldest);
             }
         }
+        self.1.push_back(key.0.clone());
+        self.0.insert(key.0.clone(), key);
+        true
     }
 }
 
@@ -609,7 +622,7 @@ impl Verifications {
             requests_handed: Mutex::new(Remembered::new()),
             look_again: Mutex::new(Remembered::new()),
             shown: Mutex::new(Shown(Remembered::new())),
-            flow_ids: Mutex::new(FlowIds(HashMap::new())),
+            flow_ids: Mutex::new(FlowIds(HashMap::new(), VecDeque::new())),
             answers_read: Mutex::new(Remembered::new()),
             pending: Mutex::new(None),
         })
@@ -1252,7 +1265,9 @@ impl Verifications {
                 return false;
             }
             // A flow ID another verification has is not taken for this one.
-            if !self.flow_ids.lock().unwrap().claim(flow_key(&request)) {
+            let under_way = flow.as_ref().map(|flow| flow.request.flow_id());
+            let mine = (self.flow_ids.lock().unwrap()).claim(flow_key(&request), under_way);
+            if !mine {
                 tracing::warn!(
                     flow_id = request.flow_id(),
                     "a verification came with the flow ID of another one; ignoring it"
@@ -3057,33 +3072,39 @@ mod tests {
     #[test]
     fn a_flow_id_names_one_verification_for_the_session() {
         let bob = user_id!("@bob:example.org").to_owned();
-        let mut ids = FlowIds(HashMap::new());
+        let mut ids = FlowIds(HashMap::new(), VecDeque::new());
         let first: FlowKey = (
             "$first".to_owned(),
             bob.clone(),
             Some(room_id!("!dm:example.org").to_owned()),
         );
-        assert!(ids.claim(first.clone()));
+        assert!(ids.claim(first.clone(), None));
         for n in 0..REMEMBERED + 10 {
-            assert!(ids.claim((
-                format!("flow{n}"),
-                user_id!("@carol:example.org").to_owned(),
-                None
-            )));
+            let carol = user_id!("@carol:example.org").to_owned();
+            assert!(ids.claim((format!("flow{n}"), carol, None), None));
         }
-        assert!(ids.claim(first), "the same verification keeps its ID");
         assert!(
-            !ids.claim((
-                "$first".to_owned(),
-                user_id!("@eve:example.org").to_owned(),
-                None
-            )),
+            ids.claim(first.clone(), None),
+            "the same verification keeps its ID"
+        );
+        let eve = user_id!("@eve:example.org").to_owned();
+        assert!(
+            !ids.claim(("$first".to_owned(), eve.clone(), None), None),
             "another user does not take it"
         );
         assert!(
-            !ids.claim(("$first".to_owned(), bob, None)),
+            !ids.claim(("$first".to_owned(), bob, None), None),
             "nor the same user from device to device"
         );
+        // However many come, no more than so many are kept, the one under
+        // way among them.
+        for n in 0..2 * FLOW_IDS {
+            let carol = user_id!("@carol:example.org").to_owned();
+            assert!(ids.claim((format!("later{n}"), carol, None), Some("$first")));
+        }
+        assert_eq!((ids.0.len(), ids.1.len()), (FLOW_IDS, FLOW_IDS));
+        assert!(ids.claim(first, None));
+        assert!(!ids.claim(("$first".to_owned(), eve, None), None));
     }
 
     /// Asking again waits on the network. A request from another device that
