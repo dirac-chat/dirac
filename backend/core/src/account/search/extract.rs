@@ -4,7 +4,7 @@
 use dirac_index::model::{Body, Change, Edit, Message, MessageKind, Reaction, Sealed};
 use matrix_sdk::ruma::UserId;
 use serde_json::Value;
-use unicode_normalization::UnicodeNormalization;
+use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 
 use crate::account::matching::{formatted_body, mentions_user, text_of, without_reply_quote};
 
@@ -96,8 +96,17 @@ fn poll_texts(content: &Value) -> Vec<String> {
     texts
 }
 
+/// The words of a text as the index has them: what is between them (spaces,
+/// punctuation, Markdown's signs) and their case say nothing.
+fn words(text: &str) -> impl Iterator<Item = String> + '_ {
+    text.split(|c: char| !c.is_alphanumeric() && !is_combining_mark(c))
+        .filter(|word| !word.is_empty())
+        .map(|word| word.nfc().flat_map(char::to_lowercase).nfc().collect())
+}
+
 /// The web addresses in a text: each `http://` or `https://` up to white
-/// space or a character an address does not end in where it is written.
+/// space or a character an address does not end in where it is written. In
+/// scripts written without spaces it can follow a letter.
 fn links_in(text: &str) -> Vec<url::Url> {
     let mut links = Vec::new();
     let mut rest = text;
@@ -143,10 +152,13 @@ fn body_of(content: &Value, poll: bool, me: &UserId) -> Body {
         parts.push(shown.clone());
     }
     // The plain body too where it says something else (a client can put
-    // different text in each).
+    // different text in each), not the same words again: they would take
+    // their room twice, and the last with the first read as a word that
+    // nobody wrote.
     if formatted_body(content).is_some()
         && let Some(plain) = plain
         && !plain.trim().is_empty()
+        && !words(plain).eq(words(&shown))
     {
         parts.push(plain.to_owned());
     }
@@ -470,5 +482,31 @@ mod tests {
         assert_eq!(hosts("(see https://a.org/x)."), ["a.org"]);
         assert_eq!(hosts("xhttps://b.org http://c.org"), ["c.org"]);
         assert!(hosts("https:// nothing").is_empty());
+    }
+
+    /// What a message says is in the index once, whether or not it has a
+    /// formatted body: twice in a row, "好你" would be found in "你好".
+    #[test]
+    fn a_formatted_message_is_not_indexed_twice() {
+        let text = |plain: &str, html: &str| {
+            let content = json!({
+                "msgtype": "m.text", "body": plain,
+                "format": "org.matrix.custom.html", "formatted_body": html,
+            });
+            body_of(&content, false, me()).text
+        };
+        assert_eq!(text("**你好**", "<strong>你好</strong>"), "你好");
+        assert_eq!(
+            text("Hello *World*!", "<p>Hello <em>World</em>!</p>"),
+            "hello world!"
+        );
+        // Something else in it is found too.
+        assert_eq!(
+            text(
+                "see [here](https://a.org)",
+                "see <a href=\"https://a.org\">here</a>"
+            ),
+            "see here\nsee [here](https://a.org)"
+        );
     }
 }
