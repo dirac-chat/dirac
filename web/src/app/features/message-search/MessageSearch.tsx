@@ -11,6 +11,7 @@ import {
   pickedFilters,
 } from '../room/side-search/MergedSearch';
 import { OrderButton } from './SearchFilters';
+import { FilterBoxProvider, useFilterBoxes } from './filterBoxes';
 import { DrawerOrModal } from '../../components/drawer/DrawerOrModal';
 import * as css from './MessageSearch.css';
 import { ColumnFilters } from '../room/side-search/ColumnFilters';
@@ -99,21 +100,28 @@ export function MessageSearch({
 
   const asked = !!term || filtered;
   const [filtersOpen, setFiltersOpen] = React.useState(false);
+  // The filters move between the page and their window only while none is
+  // being chosen: its box would close at the first choice, or the last undone.
+  const [choosing, boxOpened] = useFilterBoxes();
+  const [folded, setFolded] = React.useState(asked);
+  if (folded !== asked && !choosing && (asked || !filtersOpen)) setFolded(asked);
   const rankNote = someEncrypted && someOther ? RANK_NOTE : undefined;
   const oldestNote = someOther ? HOMESERVER_NO_OLDEST : undefined;
   const filterChoices = (inWindow: boolean) => (
     <div className={css.FilterChoices}>
-      <ColumnFilters
-        params={params}
-        onChange={changeSearch}
-        roomList={scope}
-        defaultRoomsFilterName={defaultRoomsFilterName}
-        allowOldest={someEncrypted}
-        rankNote={rankNote}
-        oldestNote={oldestNote}
-        // The folded row above the results has the order's own button.
-        showOrder={!inWindow}
-      />
+      <FilterBoxProvider value={boxOpened}>
+        <ColumnFilters
+          params={params}
+          onChange={changeSearch}
+          roomList={scope}
+          defaultRoomsFilterName={defaultRoomsFilterName}
+          allowOldest={someEncrypted}
+          rankNote={rankNote}
+          oldestNote={oldestNote}
+          // The folded row above the results has the order's own button.
+          showOrder={!inWindow}
+        />
+      </FilterBoxProvider>
     </div>
   );
 
@@ -127,7 +135,7 @@ export function MessageSearch({
         onSearch={(next) => setTerm(next)}
         onReset={() => setTerm(undefined)}
       />
-      {asked ? (
+      {folded ? (
         // Once a search is asked its results come first, on a phone too: the
         // filters fold into one row, as beside a room.
         <Box alignItems="Center" gap="200" wrap="Wrap" data-testid="search-page-controls">
@@ -147,7 +155,7 @@ export function MessageSearch({
         </Box>
       )}
       <DrawerOrModal
-        open={asked && filtersOpen}
+        open={folded && filtersOpen}
         requestClose={() => setFiltersOpen(false)}
         scope="search-filters"
         label="Search filters"

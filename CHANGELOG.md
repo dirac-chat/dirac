@@ -8,6 +8,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 - On a phone or tablet, what you choose in a sheet from the bottom stays when it changes the page behind it: a date or the order of a message search was lost as the sheet closed. After it, one press of Back is enough again.
 - On a phone, the filter "In rooms" of a message search lists your rooms. It could stay empty.
+- On the page of a message search, you can choose several people, sites or kinds of messages one after the other. The list closed after the first.
 
 ### Messages and pictures
 

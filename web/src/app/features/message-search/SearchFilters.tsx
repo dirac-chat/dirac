@@ -25,7 +25,6 @@ import {
   Scroll,
   Input,
   Badge,
-  RectCords,
   Button,
   Spinner,
 } from 'folds';
@@ -66,6 +65,7 @@ import { useSetting, useTimeZone } from '../../state/hooks/settings';
 import { settingsAtom } from '../../state/settings';
 import { PopOut } from '../../components/popout';
 import { FILTER_NAMES, HAS_OPTIONS } from './filterValues';
+import { useBoxAnchor } from './filterBoxes';
 import { SearchFieldText } from './searchField.css';
 import { userIdName } from '../../hooks/useMembers';
 
@@ -148,7 +148,7 @@ export function OrderButton({
   oldestNote,
   asButton,
 }: OrderButtonProps) {
-  const [menuAnchor, setMenuAnchor] = useState<RectCords>();
+  const [menuAnchor, setMenuAnchor] = useBoxAnchor();
   const rankOrder = order === SearchOrderBy.Rank;
   const oldestOrder = order === SearchOrderOldest;
   let orderLabel = 'Newest';
@@ -391,7 +391,7 @@ export function SelectRoomButton({
   // State, not a ref: a sheet may draw its content after this has rendered, and
   // the list then has to render again to fill it.
   const [scroller, setScroller] = useState<HTMLDivElement | null>(null);
-  const [menuAnchor, setMenuAnchor] = useState<RectCords>();
+  const [menuAnchor, setMenuAnchor] = useBoxAnchor();
 
   const getRoomNameStr: SearchItemStrGetter<string> = useCallback(
     (rId) => roomStore.get(rId)?.name ?? rId,
@@ -576,7 +576,7 @@ export function SelectAuthorButton({
 }: SelectAuthorButtonProps) {
   const command = useCommand();
   const [scroller, setScroller] = useState<HTMLDivElement | null>(null);
-  const [menuAnchor, setMenuAnchor] = useState<RectCords>();
+  const [menuAnchor, setMenuAnchor] = useBoxAnchor();
   const [query, setQuery] = useState('');
   const [foundAuthors, setAuthors, stamp, failAuthors, authorsFailed] = useStampedState<string[]>(
     []
@@ -768,7 +768,7 @@ export function SelectMentionButton({
 }: SelectMentionButtonProps) {
   const command = useCommand();
   const [scroller, setScroller] = useState<HTMLDivElement | null>(null);
-  const [menuAnchor, setMenuAnchor] = useState<RectCords>();
+  const [menuAnchor, setMenuAnchor] = useBoxAnchor();
   const [query, setQuery] = useState('');
   const [foundMentioned, setMentionedUsers, stamp, failMentioned, mentionedFailed] =
     useStampedState<string[]>([]);
@@ -959,7 +959,7 @@ export function SelectDomainButton({
 }: SelectDomainButtonProps) {
   const command = useCommand();
   const [scroller, setScroller] = useState<HTMLDivElement | null>(null);
-  const [menuAnchor, setMenuAnchor] = useState<RectCords>();
+  const [menuAnchor, setMenuAnchor] = useBoxAnchor();
   const [query, setQuery] = useState('');
   const [foundDomains, setDomains, stamp, failDomains, domainsFailed] = useStampedState<string[]>(
     []
@@ -1139,7 +1139,7 @@ export function ReactionFilterButton({
   const command = useCommand();
   const media = useMediaClient();
   const scrollRef = useRef<HTMLDivElement>(null);
-  const [menuAnchor, setMenuAnchor] = useState<RectCords>();
+  const [menuAnchor, setMenuAnchor] = useBoxAnchor();
   const emojiCatalog = useEmojiCatalog(!!menuAnchor);
   const [reactionQuery, setReactionQuery] = useState('');
   const [reactorQuery, setReactorQuery] = useState('');
@@ -1624,7 +1624,7 @@ type HasButtonProps = {
   trigger?: PickerTrigger;
 };
 export function HasButton({ selectedHasTypes, onChange, trigger }: HasButtonProps) {
-  const [menuAnchor, setMenuAnchor] = useState<RectCords>();
+  const [menuAnchor, setMenuAnchor] = useBoxAnchor();
 
   const handleOpenMenu: MouseEventHandler<HTMLButtonElement> = (evt) => {
     setMenuAnchor(evt.currentTarget.getBoundingClientRect());
@@ -1727,7 +1727,7 @@ export function DateFilterButton({
   trigger,
 }: DateFilterButtonProps) {
   const id = useId();
-  const [menuAnchor, setMenuAnchor] = useState<RectCords>();
+  const [menuAnchor, setMenuAnchor] = useBoxAnchor();
   const [draftValue, setDraftValue] = useState(value ?? '');
   const [dateFormatString] = useSetting(settingsAtom, 'dateFormatString');
   const [hour24Clock] = useSetting(settingsAtom, 'hour24Clock');

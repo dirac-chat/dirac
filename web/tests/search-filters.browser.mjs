@@ -147,6 +147,75 @@ await check('the rooms are listed on a phone, and one can be picked', async () =
   await button('Harbor').waitFor();
 });
 
+const pickPeople = (name, close) =>
+  check(`two people are picked in one go, and ${name} closes one sheet`, async () => {
+    await openSearch();
+    await button('From a person').click();
+    await person(ALICE).click();
+    await pressed(ALICE);
+    await person(BOB).click();
+    await pressed(BOB);
+    await searches({ senders: BOB }, 'both are in the address');
+    await settled();
+    await sheetsOpen(1, 'the people stay open');
+    await close();
+    await sheetsOpen(0, 'they close');
+    await settled();
+    const both = await searches({ senders: BOB }, 'the people stay picked');
+    assert.ok(both.includes(encodeURIComponent(ALICE)), both);
+    // The same from the filters' own window: the topmost sheet goes first.
+    await filters().click();
+    await sheets().getByRole('button', { name: 'From a person', exact: true }).click();
+    await person(BOB).click();
+    await pressed(BOB, false);
+    await settled();
+    await sheetsOpen(2, 'the people are open over the filters');
+    await close();
+    await sheetsOpen(1, 'the people close');
+    await settled();
+    await sheetsOpen(1, 'the filters stay');
+    await close();
+    await sheetsOpen(0, 'the filters close');
+    await settled();
+    await searches({ senders: ALICE }, 'the search stays');
+    // Each choice is one step back.
+    await back();
+    await searches({ senders: BOB }, 'one step back');
+    await back();
+    await until(search, (got) => got.includes('alice') && !got.includes('bob'), 'two steps');
+    await back();
+    await searches({ senders: undefined }, 'three steps');
+  });
+await pickPeople('Back', back);
+await pickPeople('Escape', () => page.keyboard.press('Escape'));
+await pickPeople('a tap beside it', () =>
+  page
+    .locator('[data-vaul-overlay]')
+    .last()
+    .click({ position: { x: 200, y: 20 } })
+);
+
+await check('the last filter taken off in the window leaves it open', async () => {
+  await openSearch();
+  await button('From a person').click();
+  await person(ALICE).click();
+  await pressed(ALICE);
+  await settled();
+  await back();
+  await sheetsOpen(0, 'the people close');
+  await filters().click();
+  await sheets().getByRole('button', { name: 'From a person', exact: true }).click();
+  await person(ALICE).click();
+  await pressed(ALICE, false);
+  await settled();
+  await sheetsOpen(2, 'both sheets stay');
+  await back();
+  await sheetsOpen(1, 'the filters stay open');
+  await button('Done').click();
+  await sheetsOpen(0, 'they close');
+  await page.getByTestId('search-page-filters').waitFor();
+});
+
 await check('the order picked on a phone stays', async () => {
   await openSearch();
   await button('Newest').click();
