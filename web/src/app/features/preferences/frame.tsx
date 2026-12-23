@@ -291,7 +291,7 @@ export function SettingsPage({
               <Icon src={Icons.ArrowLeft} />
             </IconButton>
           )}
-          <Box grow="Yes" style={{ minWidth: 0 }}>
+          <div className={css.PageName}>
             <Text
               as="h1"
               ref={heading}
@@ -302,7 +302,7 @@ export function SettingsPage({
             >
               {name}
             </Text>
-          </Box>
+          </div>
           {whose}
           {!phone && (
             <IconButton
