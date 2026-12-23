@@ -429,6 +429,7 @@ fn an_event_that_cannot_be_read_is_left_alone_until_the_user_says_so() {
     assert!(shown.waiting);
     assert_eq!(shown.values["theme"], json!("dark"));
     assert_eq!(device.due(T0 + 2 * DAY), None);
+    assert!(device.keeper.shown().you.waiting);
     device
         .keeper
         .choose(SettingsPart::You, SettingsChoice::Overwrite, T0 + 2 * DAY);
