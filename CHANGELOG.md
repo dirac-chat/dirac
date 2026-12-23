@@ -7,6 +7,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 ### Calls
 
 - A microphone you muted while a call was still connecting stays muted when the call is tried again, by itself or with Retry. It came back on.
+- A call in a direct chat that did not connect rings the other person when you try it again. They never heard of it.
 
 ## [v2.0.0-alpha.18] - 2026-12-23
 

@@ -294,6 +294,24 @@ await callSuite((check) => {
     await view.sees(view.button('Turn On Microphone').first());
   });
 
+  check('a call to a person rings them also when it is tried again', inChat, async (view, call) => {
+    // Element Call rings for a call that is started, never for one that is joined.
+    const intent = () => call.on((screen) => screen.intent);
+    await call.plan({ failures: 3 });
+    await view.button('Start Call').click();
+    await view.sees(call.bar.getByText(/^Call failed after 3 attempts/));
+    await view.page.getByRole('button', { name: 'Retry' }).first().click();
+    await call.joined();
+    assert.equal(await intent(), 'start_call_dm_voice');
+    // Once they are in it together, it is that call that goes on.
+    await eventually(() => call.calls('memberships'), [true]);
+    await call.on((screen) => screen.fail('Connection lost'));
+    await (await call.screen()).getByRole('button', { name: 'Reconnect' }).click();
+    await eventually(async () => (await call.calls('starts')).length, 5, 'a new call');
+    await call.joined();
+    assert.equal(await intent(), 'join_existing_dm_voice');
+  });
+
   check('Cancel stops the tries for good', inHarbor, async (view, call) => {
     await call.plan({ failures: 9 });
     await view.button('Start Call').click();
