@@ -147,7 +147,11 @@ export function SearchColumn({ room }: SearchColumnProps) {
       ref={columnRef}
       onKeyDownCapture={noteOverlay}
       onKeyDown={onKeyDown}
-      style={{ width: SEARCH_COLUMN_WIDTH, height: '100%' }}
+      style={{
+        width: SEARCH_COLUMN_WIDTH,
+        height: '100%',
+        paddingBottom: 'var(--column-inset-bottom, 0px)',
+      }}
     >
       <Box grow="Yes" style={{ position: 'relative', minHeight: 0 }}>
         {/* A thin scrollbar in the right margin: with the 4px beside it the

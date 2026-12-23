@@ -7,6 +7,7 @@ import React, {
   useRef,
   useState,
 } from 'react';
+import classNames from 'classnames';
 import { Box, color } from 'folds';
 import { useStore } from 'jotai';
 import { useNavigate } from 'react-router-dom';
@@ -23,6 +24,7 @@ import { setClientBackHandler } from './androidBack';
 import { getHomePath } from '../pathUtils';
 import { useAndroidSafeAreaBackground } from '../../hooks/useAndroidSafeAreaBackground';
 import * as css from './MobileLayout.css';
+import * as wideCss from './WideLayout.css';
 
 /**
  * Context that provides a DOM node for page-level nav (channel list)
@@ -143,14 +145,17 @@ export function ClientLayout({ nav, children, call }: ClientLayoutProps) {
     <MobileNavPortalContext.Provider value={phone ? pageNavPortal : null}>
       <div
         ref={phone ? rootRef : undefined}
-        className={phone ? css.mobileLayoutRoot : css.wideLayoutRoot}
+        className={phone ? css.mobileLayoutRoot : classNames(css.wideLayoutRoot, wideCss.wideLayout)}
         data-testid="client-layout"
       >
         {/* Nav layer: SidebarNav + page nav portal target */}
         {/* Whichever layer is out of sight takes no focus and no input: a
             hidden list cannot be tabbed into, and a room slid aside lets go
             of the keyboard. */}
-        <div className={phone ? css.mobileNavLayer : css.wideRail} inert={phone && !isNavOpen}>
+        <div
+          className={phone ? css.mobileNavLayer : classNames(css.wideRail, wideCss.wideRail)}
+          inert={phone && !isNavOpen}
+        >
           <Box shrink="No" className={phone ? css.mobileRail : undefined} data-testid="client-rail">
             {nav}
           </Box>

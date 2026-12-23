@@ -73,17 +73,11 @@ body {
   display: flex;
   flex-direction: column;
   --root-inset-top: var(--safe-area-top);
-  --root-inset-right: 0px;
-  --root-inset-bottom: 0px;
-  --root-inset-left: 0px;
-  padding: var(--root-inset-top) var(--root-inset-right) var(--root-inset-bottom)
-    var(--root-inset-left);
-}
-
-body[data-platform='android'] > #root {
   --root-inset-right: var(--safe-area-right);
   --root-inset-bottom: var(--safe-area-bottom);
   --root-inset-left: var(--safe-area-left);
+  padding: var(--root-inset-top) var(--root-inset-right) var(--root-inset-bottom)
+    var(--root-inset-left);
 }
 
 *,

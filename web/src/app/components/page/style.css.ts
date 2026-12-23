@@ -3,7 +3,13 @@ import { recipe, RecipeVariants } from '@vanilla-extract/recipes';
 import { DefaultReset, color, config, toRem } from 'folds';
 import { diracColor } from '../../../colors.css';
 
+// Beside other columns, clear of the window's lower edge (WideLayout.css.ts).
+export const Column = style({
+  paddingBottom: 'var(--column-inset-bottom, 0px)',
+});
+
 export const PageNav = recipe({
+  base: Column,
   variants: {
     size: {
       '400': {

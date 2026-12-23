@@ -3,6 +3,7 @@ import { config, toRem } from 'folds';
 
 export const MembersDrawer = style({
   width: toRem(266),
+  paddingBottom: 'var(--column-inset-bottom, 0px)',
 });
 
 export const MembersDrawerHeader = style({
