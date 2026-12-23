@@ -57,6 +57,37 @@ check('the room under the settings stays as it was', async (view) => {
 });
 
 check(
+  'what comes late in settings that were left does not open them again',
+  async (view) => {
+    const { page, settings, address, done } = await open(view);
+    const gear = page.getByRole('button', { name: 'Settings', exact: true });
+    const leaves = async (late) => {
+      await gear.click();
+      await eventually(address, 'settings=account');
+      await late();
+      await page.waitForTimeout(300);
+      assert.equal(await address(), '');
+      assert.equal(await settings.count(), 0);
+    };
+    // Named while the step back is on its way, and once it is taken: a page
+    // that has just loaded names itself in the address.
+    await leaves(() =>
+      page.evaluate(() => {
+        window.preferences.late.close();
+        window.preferences.late.replace({ page: 'about' });
+      })
+    );
+    await leaves(async () => {
+      await page.keyboard.press('Escape');
+      await settings.waitFor({ state: 'detached' });
+      await page.evaluate(() => window.preferences.late.replace({ page: 'about' }));
+    });
+    await done();
+  },
+  ['wide', 'tablet']
+);
+
+check(
   'Escape and the cross leave, and the focus comes back',
   async (view) => {
     const { page, settings, address, done } = await open(view);

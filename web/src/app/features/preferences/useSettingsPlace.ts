@@ -24,8 +24,13 @@ const entryOf = (state: unknown): SettingsEntry | undefined =>
  * shows.
  */
 const entryNow = (drawn: Location): { ahead: boolean; entry?: SettingsEntry } => {
-  const { key, usr } = (window.history.state ?? {}) as { key?: unknown; usr?: unknown };
-  const ahead = key !== undefined && key !== drawn.key;
+  // The entry a tab starts with has no key, which the router calls this.
+  const {
+    idx,
+    key = 'default',
+    usr,
+  } = (window.history.state ?? {}) as { idx?: unknown; key?: unknown; usr?: unknown };
+  const ahead = typeof idx === 'number' && key !== drawn.key;
   return { ahead, entry: entryOf(ahead ? usr : drawn.state) };
 };
 
@@ -100,6 +105,9 @@ export const useSettingsPlace = (): SettingsPlaceControl => {
       navigateAfterModalHistory(() => {
         const at = latest.current;
         const now = entryNow(at);
+        // They are being left, or were: a page that names itself in the address
+        // only now would take the place of the one under them.
+        if (replace && (steppingBack || (now.ahead && !now.entry))) return;
         // Pressed again, or something else, before the page opened shows: that
         // one's entry is used, or leaving would lead back to it.
         const instead = replace || (now.ahead && !!now.entry);

@@ -40,6 +40,7 @@ import { SettingsNews } from '../src/app/features/preferences/SettingsNews';
 import { SettingsLayer } from '../src/app/features/preferences/SettingsLayer';
 import { Platform, PlatformProvider } from '../src/app/features/preferences/platform';
 import {
+  type SettingsPlaceControl,
   useSettingsAddress,
   useSettingsPlace,
 } from '../src/app/features/preferences/useSettingsPlace';
@@ -132,6 +133,15 @@ function Room() {
   );
 }
 
+/** What of the settings was drawn last while they showed, and acts later. */
+function Late() {
+  window.preferences.late = useSettingsPlace();
+  return null;
+}
+function WhileShown() {
+  return useSettingsAddress() && <Late />;
+}
+
 function RoomList() {
   return (
     <PageNav size="400">
@@ -152,6 +162,7 @@ const router = createHashRouter(
           </ClientLayout>
           <PersonCardRenderer />
           <SettingsNews />
+          <WhileShown />
         </>
       }
     >
@@ -203,6 +214,8 @@ declare global {
       mediaAsked: string[];
       /** What the accounts' homeservers hold. */
       world: SettingsWorld;
+      /** The way through the settings, as a part of them had it that is gone now. */
+      late?: SettingsPlaceControl;
     };
   }
 }
