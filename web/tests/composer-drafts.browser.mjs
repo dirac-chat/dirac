@@ -22,7 +22,9 @@ const other = { start: { secondAccount: true } };
 const NOISE = () =>
   picture('large.png', 700, 500, (x, y) => {
     const mixed = Math.imul(x * 7919 + y * 104729 + 13, 2654435761) >>> 0;
-    return [mixed & 255, (mixed >>> 8) & 255, (mixed >>> 16) & 255];
+    // Gray: Firefox keeps every color of a JPEG of this quality, and saves little.
+    const light = Math.imul(mixed ^ (mixed >>> 15), 2246822519) >>> 24;
+    return [light, light, light];
   });
 const COMPRESSING = {
   settings: {

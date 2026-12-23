@@ -456,11 +456,10 @@ composerSuite((check) => {
     await composer.page.evaluate(() => {
       const data = new DataTransfer();
       data.items.add(new File([new Uint8Array(101 * 1024 * 1024)], 'film.bin'));
-      document
-        .querySelector('[data-editable-name="RoomInput"]')
-        .dispatchEvent(
-          new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true })
-        );
+      const pasted = new ClipboardEvent('paste', { bubbles: true, cancelable: true });
+      // Firefox leaves out what a page gives it when it makes one.
+      Object.defineProperty(pasted, 'clipboardData', { value: data });
+      document.querySelector('[data-editable-name="RoomInput"]').dispatchEvent(pasted);
     });
     await composer.has('film.bin');
   };

@@ -12,7 +12,9 @@ import { TRAIL, composerSuite, eventually, picture, words } from './support/comp
 const noise = (name, width, height) =>
   picture(name, width, height, (x, y) => {
     const mixed = Math.imul(x * 7919 + y * 104729 + 13, 2654435761) >>> 0;
-    return [mixed & 255, (mixed >>> 8) & 255, (mixed >>> 16) & 255];
+    // Gray: Firefox keeps every color of a JPEG of this quality, and saves little.
+    const light = Math.imul(mixed ^ (mixed >>> 15), 2246822519) >>> 24;
+    return [light, light, light];
   });
 
 /** Pictures are asked about from 50 KB on, or compressed unasked from `auto` MiB on. */
@@ -615,7 +617,7 @@ composerSuite((check) => {
 
   check(
     'a picture over the limit can be compressed to fit',
-    { ...compressing(), start: { uploadLimit: 900_000 } },
+    { ...compressing(), start: { uploadLimit: 800_000 } },
     async (composer, view) => {
       await composer.open('Attic');
       await composer.attach(LARGE());
@@ -633,7 +635,7 @@ composerSuite((check) => {
       assert.equal(await composer.board.getByText(/exceeds the limit/).count(), 0);
       await composer.send();
       await eventually(async () => (await composer.files()).length, 1);
-      assert.ok((await composer.files())[0].size < 900_000);
+      assert.ok((await composer.files())[0].size < 800_000);
     }
   );
 
