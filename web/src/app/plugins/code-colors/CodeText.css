@@ -8,6 +8,7 @@
   --code-name: #6b5b00;
   --code-keyword: #00677d;
   --code-regex: #80521f;
+  --code-line-number: #6a6a6a;
 }
 
 .dark-theme {
@@ -18,6 +19,7 @@
   --code-name: #e6db74;
   --code-keyword: #66d9ef;
   --code-regex: #fd971f;
+  --code-line-number: #8f8f8f;
 }
 
 /* Some lines of a long text, a block of their own: when they get their colors,
@@ -34,6 +36,23 @@
 /* Where long lines wrap they go on as one text. */
 .code-wraps .code-line-part {
   display: inline;
+}
+
+/* The number of a line, beside the text in the room `--code-gutter` leaves for
+   it. It takes no place in the line, is not selected and not read aloud. */
+.code-line-number {
+  position: absolute;
+  left: 0;
+  width: var(--code-gutter);
+  text-align: right;
+  user-select: none;
+  pointer-events: none;
+  color: var(--code-line-number);
+}
+
+.code-line-number::before {
+  content: attr(data-line);
+  content: attr(data-line) / '';
 }
 
 code .token.comment {

@@ -244,12 +244,46 @@ try {
     return document.querySelectorAll('pre .token').length;
   }, file);
   assert.ok(first > 100, 'the file has its colors at once');
+  /** The numbers of the lines in view, by where the lines stand. */
+  const numbersInView = () =>
+    page.evaluate(() => {
+      const code = document.querySelector('pre code');
+      const text = code.textContent;
+      const numbers = [...document.querySelectorAll('.code-line-number')].filter((number) => {
+        const { top } = number.getBoundingClientRect();
+        return top > 60 && top < window.innerHeight;
+      });
+      return numbers.map((number) => {
+        const range = document.createRange();
+        range.setStart(code, 0);
+        range.setEndBefore(number);
+        const at = range.toString().length;
+        const after = document.createRange();
+        after.setStartAfter(number);
+        after.setEnd(code, code.childNodes.length);
+        return {
+          says: Number(number.getAttribute('data-line')),
+          is: text.slice(0, at).split('\n').length,
+          level: Math.abs(number.getBoundingClientRect().top - after.getClientRects()[0].top),
+        };
+      });
+    });
+  const checkNumbers = async () => {
+    const numbers = await numbersInView();
+    assert.ok(numbers.length > 5, 'the lines have numbers');
+    numbers.forEach(({ says, is, level }) => {
+      assert.equal(says, is);
+      assert.ok(level < 6, `the number ${says} stands ${level} px off its line`);
+    });
+  };
+  await checkNumbers();
   for (const share of [0.03, 0.06, 0.1]) {
     const jumped = await bareAfter((part) => {
       const scroll = document.querySelector('pre').parentElement;
       scroll.scrollTop = scroll.scrollHeight * part;
     }, share);
     assert.deepEqual(jumped, { bare: [], grown: 0 }, `after a jump to ${share} of the file`);
+    await checkNumbers();
   }
   // Far beyond what was read, colors come as soon as there is time.
   await page.evaluate(() => {
@@ -260,6 +294,39 @@ try {
     () => document.querySelector('pre code').lastElementChild.querySelector('.token') !== null
   );
   assert.equal(await page.locator('pre code').textContent(), file.text);
+
+  // Numbers are no part of the text: neither selected nor copied. Lines that
+  // wrap have one, and so do files without colors.
+  const wrapping = `short\n${'word '.repeat(2000)}\n\n/* a\nb */\nlast\n`;
+  for (const langName of ['ts', '']) {
+    await page.evaluate((shown) => window.codeBlocks.show({ file: shown }), {
+      name: 'w',
+      langName,
+      text: wrapping,
+    });
+    const numbers = page.locator('.code-line-number');
+    assert.deepEqual(
+      await numbers.evaluateAll((all) => all.map((one) => one.getAttribute('data-line'))),
+      ['1', '2', '3', '4', '5', '6']
+    );
+    const picked = await page.evaluate(() => {
+      const selection = window.getSelection();
+      selection.selectAllChildren(document.querySelector('pre code'));
+      return selection.toString();
+    });
+    assert.equal(picked.trimEnd(), wrapping.trimEnd());
+    assert.equal(await page.locator('pre code').textContent(), wrapping);
+  }
+  // The file can be scrolled with the keyboard.
+  await page.locator('pre').focus();
+  await page.keyboard.press('PageDown');
+  await page.waitForFunction(() => document.querySelector('pre').parentElement.scrollTop > 0);
+  await page.evaluate(() => {
+    window.copied = [];
+  });
+  await page.getByRole('button', { name: 'Copy All' }).click();
+  await page.getByRole('button', { name: 'Copied' }).waitFor();
+  assert.deepEqual(await page.evaluate(() => window.copied), [wrapping]);
 
   // The longest messages take no time that one feels.
   const LONGEST = 64_000;

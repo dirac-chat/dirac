@@ -6,6 +6,7 @@ import { createRoot } from 'react-dom/client';
 import { flushSync } from 'react-dom';
 import { Provider, createStore } from 'jotai';
 import { configClass, varsClass } from 'folds';
+import '@fontsource/inter/variable.css';
 import 'folds/dist/style.css';
 import { RoomNotificationOverridesProvider } from '../src/app/state/hooks/roomNotificationOverrides';
 import { makeRoomNotificationOverridesAtom } from '../src/app/state/roomNotificationOverrides';
