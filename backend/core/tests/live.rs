@@ -26543,7 +26543,7 @@ fn index_page(query: &str) -> Option<u32> {
 
 /// The app stops, at moments the test does not choose, while the search
 /// index fetches the history of a large encrypted room from a homeserver
-/// that takes a while over each page, longer over every second one, so that
+/// that takes a while over each page, longer over a large one, so that
 /// pages of both sizes come, and starts again: a page of history is often
 /// on its way then. Each start keeps
 /// everything the index held of the room, and fetching goes on from where
@@ -26628,15 +26628,17 @@ async fn stopping_while_history_is_fetched_keeps_the_room_index() {
         futures_util::future::join_all((first..(first + 25).min(TOTAL + 1)).map(&send)).await;
     }
 
-    // A page that takes more than a second is followed by a short one.
-    let pages = std::sync::atomic::AtomicUsize::new(0);
+    // A page that takes more than a second is followed by a small one, and a
+    // quick one by a large one. How long one takes goes by its size, not by
+    // the count of pages: what a sync skipped comes in small pages only, and
+    // a stop can end what is known of the homeserver, so that every quick
+    // page could be followed by one of these, and a large one never come.
     let proxy = Proxy::start(&homeserver, move |request| {
-        if request.method == "GET"
-            && request.path.ends_with("/messages")
-            && index_page(request.query).is_some()
-        {
-            let page = pages.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            let held = if page.is_multiple_of(2) { 300 } else { 1100 };
+        let page = (request.method == "GET" && request.path.ends_with("/messages"))
+            .then(|| index_page(request.query))
+            .flatten();
+        if let Some(size) = page {
+            let held = if size == 100 { 300 } else { 1100 };
             Verdict::Hold(std::time::Duration::from_millis(held))
         } else {
             Verdict::Forward
