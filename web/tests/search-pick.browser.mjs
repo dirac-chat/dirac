@@ -700,7 +700,7 @@ await check('rows are high enough for a finger, reactions fit a phone', async ()
   );
   await settled();
   await page.getByRole('button', { name: /^Filters/ }).tap();
-  await page.getByRole('button', { name: 'Remove by Alice' }).waitFor();
+  await page.getByRole('button', { name: /^Remove :\S+: by Alice$/ }).waitFor();
 });
 
 // ---- The search itself goes ----
