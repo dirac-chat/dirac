@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!--
+	  Tauri merges this file, after Info.plist (the camera and microphone
+	  texts), into the Info.plist of the generated iOS project.
+
+	  An app built with the iOS 27 SDK does not launch without UIKit's scene
+	  life cycle. Tao names the delegate itself; Dirac has one window, whose
+	  size the user chooses on an iPad.
+	-->
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>Dirac adds a picture to your photos when you save it there.</string>
+	<key>UIApplicationSceneManifest</key>
+	<dict>
+		<key>UIApplicationSupportsMultipleScenes</key>
+		<false/>
+		<key>UISceneConfigurations</key>
+		<dict/>
+	</dict>
+</dict>
+</plist>

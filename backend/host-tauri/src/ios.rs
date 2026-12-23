@@ -1,0 +1,415 @@
+//! What iOS does to an app, and what the backend does about it.
+//!
+//! iOS suspends an app a moment after it leaves the screen and may end it at
+//! any time from then on, without a word. So the app asks for a little time
+//! when it goes ([`left`]): the accounts go on for a moment, so that what was
+//! just written still goes out and a short look at another app interrupts
+//! nothing, then their syncs stop, and only then does it say it is done.
+//! Suspended in the middle of a request, a sync would find a dead connection
+//! on its return and wait for it.
+//!
+//! The stores need no closing for this: iOS ends a suspended app for the
+//! locks it holds only on files in a container several apps share, and the
+//! backend's folder is the app's own.
+//!
+//! The page has a process of its own, which iOS may end while the app stays:
+//! the page is then loaded again ([`page_ended`]).
+
+use std::{
+    path::Path,
+    sync::{
+        Arc, Mutex, OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+
+use block2::RcBlock;
+use dispatch2::DispatchQueue;
+use objc2::{
+    MainThreadMarker, MainThreadOnly as _, msg_send,
+    rc::Retained,
+    runtime::{AnyClass, AnyObject, Bool},
+};
+use objc2_foundation::{
+    NSArray, NSBundle, NSError, NSNotificationCenter, NSNotificationName, NSNumber, NSString,
+    NSURL, NSURLIsExcludedFromBackupKey,
+};
+use objc2_ui_kit::{
+    UIActivityType, UIActivityViewController, UIApplication,
+    UIApplicationDidEnterBackgroundNotification, UIApplicationDidReceiveMemoryWarningNotification,
+    UIApplicationWillEnterForegroundNotification, UIBackgroundTaskInvalid, UIPopoverArrowDirection,
+    UIViewController,
+};
+use tauri::{Runtime, Webview};
+
+use crate::process::Process;
+
+/// How long the accounts go on once the app has left the screen. iOS gives an
+/// app about 30 seconds in all; the rest is for the syncs to stop.
+const GRACE: Duration = Duration::from_secs(12);
+
+/// How long the syncs may take to stop.
+const STOP_PATIENCE: Duration = Duration::from_secs(8);
+
+/// What was being written when the syncs stopped gets this long.
+const LAST_WRITES: Duration = Duration::from_millis(500);
+
+/// The app's stay off the screen, if it is off it.
+#[derive(Default)]
+struct Away {
+    /// Counts the times the app left or came back, so that what one of them
+    /// set off does nothing once the next has come.
+    turn: u64,
+    /// The time asked of iOS, by its number.
+    time: Option<usize>,
+}
+
+static AWAY: Mutex<Away> = Mutex::new(Away {
+    turn: 0,
+    time: None,
+});
+
+/// Whether the app is off the screen.
+static OFF_SCREEN: AtomicBool = AtomicBool::new(false);
+
+/// Loads the page again, once it is known whose it is and that its process
+/// ended off the screen.
+static RELOAD: Mutex<Option<Box<dyn FnOnce() + Send>>> = Mutex::new(None);
+
+/// Follows the app off the screen and back from now on. Called on the main
+/// thread, as the app is set up.
+pub(crate) fn follow(process: Arc<Process>) {
+    static FOLLOWING: OnceLock<()> = OnceLock::new();
+    if FOLLOWING.set(()).is_err() {
+        return;
+    }
+    let on =
+        |name: &NSNotificationName, act: Box<dyn Fn()>| {
+            let block = RcBlock::new(move |_| act());
+            // SAFETY: the block takes the notification iOS gives it and is called
+            // on the thread the notification is posted on, the main one.
+            let observer =
+                unsafe {
+                    NSNotificationCenter::defaultCenter()
+                        .addObserverForName_object_queue_usingBlock(Some(name), None, None, &block)
+                };
+            // For as long as the app runs.
+            std::mem::forget(observer);
+        };
+    // SAFETY: names UIKit defines.
+    let (leaving, returning, pressure) = unsafe {
+        (
+            UIApplicationDidEnterBackgroundNotification,
+            UIApplicationWillEnterForegroundNotification,
+            UIApplicationDidReceiveMemoryWarningNotification,
+        )
+    };
+    on(leaving, {
+        let process = process.clone();
+        Box::new(move || left(&process))
+    });
+    on(returning, {
+        let process = process.clone();
+        Box::new(move || came_back(&process))
+    });
+    on(
+        pressure,
+        Box::new(move || {
+            tracing::warn!(memory_left = memory_left(), "iOS is short of memory");
+            process.release_under_pressure();
+        }),
+    );
+}
+
+/// How many more megabytes iOS lets the app use before it ends it.
+fn memory_left() -> usize {
+    unsafe extern "C" {
+        safe fn os_proc_available_memory() -> usize;
+    }
+    os_proc_available_memory() >> 20
+}
+
+/// The app left the screen.
+fn left(process: &Arc<Process>) {
+    tracing::info!(memory_left = memory_left(), "the app left the screen");
+    OFF_SCREEN.store(true, Ordering::SeqCst);
+    say_in_background(process, true);
+    let turn = {
+        let mut away = AWAY.lock().unwrap();
+        away.turn += 1;
+        away.turn
+    };
+    ask_for_time(process.clone());
+    let process = process.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(GRACE).await;
+        if !stop(&process, turn) {
+            return;
+        }
+        if let Some(backend) = process.started()
+            && !backend.syncs_stopped(STOP_PATIENCE).await
+        {
+            tracing::warn!("a sync had not stopped as the app was suspended");
+        }
+        tokio::time::sleep(LAST_WRITES).await;
+        tracing::info!("the app is ready to be suspended");
+        give_time_back(Some(turn));
+    });
+}
+
+/// Stops the syncs, unless the app has come back since `turn`.
+fn stop(process: &Process, turn: u64) -> bool {
+    // Held meanwhile, so that a return cannot start them in between.
+    let away = AWAY.lock().unwrap();
+    if away.turn != turn {
+        return false;
+    }
+    process.pause_now();
+    true
+}
+
+/// The app is on its way back to the screen.
+fn came_back(process: &Arc<Process>) {
+    tracing::info!("the app is back on the screen");
+    OFF_SCREEN.store(false, Ordering::SeqCst);
+    {
+        let mut away = AWAY.lock().unwrap();
+        away.turn += 1;
+        process.came_back();
+    }
+    give_time_back(None);
+    say_in_background(process, false);
+    if let Some(reload) = RELOAD.lock().unwrap().take() {
+        reload();
+    }
+}
+
+/// Tells presence.
+fn say_in_background(process: &Process, background: bool) {
+    match process.started() {
+        Some(backend) => backend.set_in_background(background),
+        None => dirac_core::set_in_background(background),
+    }
+}
+
+/// Asks iOS not to suspend the app yet. On the main thread.
+fn ask_for_time(process: Arc<Process>) {
+    let Some(main) = MainThreadMarker::new() else {
+        return;
+    };
+    // The time is up before the syncs stopped: they are told now, and the
+    // time is given back at once, or iOS ends the app.
+    let up = RcBlock::new(move || {
+        tracing::warn!("iOS gives the app no more time");
+        let turn = AWAY.lock().unwrap().turn;
+        stop(&process, turn);
+        give_time_back(None);
+    });
+    let time = UIApplication::sharedApplication(main)
+        .beginBackgroundTaskWithName_expirationHandler(
+            Some(&NSString::from_str("leaving")),
+            Some(&up),
+        );
+    // SAFETY: a constant UIKit defines.
+    if time == unsafe { UIBackgroundTaskInvalid } {
+        tracing::warn!("iOS gives the app no time");
+        return;
+    }
+    let before = AWAY.lock().unwrap().time.replace(time);
+    if let Some(before) = before {
+        UIApplication::sharedApplication(main).endBackgroundTask(before);
+    }
+}
+
+/// Tells iOS that the app needs no more time: for the stay off the screen
+/// that began with `turn`, or whichever it is.
+fn give_time_back(turn: Option<u64>) {
+    let time = {
+        let mut away = AWAY.lock().unwrap();
+        if turn.is_some_and(|turn| turn != away.turn) {
+            return;
+        }
+        away.time.take()
+    };
+    let Some(time) = time else { return };
+    on_main(move |main| UIApplication::sharedApplication(main).endBackgroundTask(time));
+}
+
+/// Runs `act` on the main thread: now if this is it.
+fn on_main(act: impl FnOnce(MainThreadMarker) + Send + 'static) {
+    match MainThreadMarker::new() {
+        Some(main) => act(main),
+        None => DispatchQueue::main().exec_async(move || {
+            act(MainThreadMarker::new().expect("the main queue runs on the main thread"));
+        }),
+    }
+}
+
+/// iOS ended the page's process, which leaves the window blank: loads the
+/// page again, at once or, off the screen, where iOS would only end it again,
+/// when the app comes back.
+pub fn page_ended<R: Runtime>(webview: &Webview<R>) {
+    tracing::warn!("iOS ended the page's process");
+    let webview = webview.clone();
+    let reload = move || {
+        if let Err(error) = webview.reload() {
+            tracing::error!(%error, "the page could not be loaded again");
+        }
+    };
+    if OFF_SCREEN.load(Ordering::SeqCst) {
+        *RELOAD.lock().unwrap() = Some(Box::new(reload));
+    } else {
+        reload();
+    }
+}
+
+/// Keeps the folder out of the device's backups: a login restored on another
+/// device would be two devices with one set of keys.
+pub(crate) fn keep_out_of_backups(folder: &Path) {
+    let Some(path) = folder.to_str() else { return };
+    let url = NSURL::fileURLWithPath_isDirectory(&NSString::from_str(path), true);
+    // SAFETY: the value of this key is a boolean number.
+    let set = unsafe {
+        url.setResourceValue_forKey_error(
+            Some(&NSNumber::new_bool(true)),
+            NSURLIsExcludedFromBackupKey,
+        )
+    };
+    if let Err(error) = set {
+        tracing::warn!(%error, "the data could not be kept out of backups");
+    }
+}
+
+/// The browser sheet a sign-in is shown in, while it is up.
+struct Sheet(Retained<UIViewController>);
+
+// SAFETY: only touched on the main thread (`on_main`).
+unsafe impl Send for Sheet {}
+
+static SHEET: Mutex<Option<Sheet>> = Mutex::new(None);
+
+/// Opens an address in Safari's sheet over the app, for single sign-on: it
+/// comes back to the app on a loopback address, which the app only answers
+/// while it is on the screen.
+pub(crate) fn open_sheet(address: &str) -> Result<(), String> {
+    // The sheet takes nothing else, and ends the app for it.
+    if !address.starts_with("https://") && !address.starts_with("http://") {
+        return Err("not a web address".to_owned());
+    }
+    let url = NSURL::URLWithString(&NSString::from_str(address)).ok_or("not an address")?;
+    let safari = safari_sheet().ok_or("Safari's sheet is not available")?;
+    let url = SendUrl(url);
+    on_main(move |main| {
+        let url = url;
+        // SAFETY: `initWithURL:` of `SFSafariViewController`, a view
+        // controller, with a web address, on the main thread.
+        let sheet: Option<Retained<UIViewController>> = unsafe {
+            let sheet: *mut AnyObject = msg_send![safari, alloc];
+            Retained::from_raw(msg_send![sheet, initWithURL: &*url.0])
+        };
+        let (Some(sheet), Some(top)) = (sheet, top_controller(main)) else {
+            tracing::error!("there is no window to show the sign-in in");
+            return;
+        };
+        top.presentViewController_animated_completion(&sheet, true, None);
+        *SHEET.lock().unwrap() = Some(Sheet(sheet));
+    });
+    Ok(())
+}
+
+/// Closes the sign-in's sheet, if it is still up.
+pub(crate) fn close_sheet() {
+    on_main(|_| {
+        if let Some(Sheet(sheet)) = SHEET.lock().unwrap().take()
+            && sheet.presentingViewController().is_some()
+        {
+            sheet.dismissViewControllerAnimated_completion(true, None);
+        }
+    });
+}
+
+/// An address on its way to the main thread. It never changes.
+struct SendUrl(Retained<NSURL>);
+
+// SAFETY: `NSURL` is immutable and safe to use from any thread.
+unsafe impl Send for SendUrl {}
+
+/// Shows the system's sheet for the file at `path`: save it among the photos
+/// or in Files, or give it to another app. Says whether the user did.
+pub(crate) async fn share(path: &Path) -> Result<bool, String> {
+    let path = path.to_str().ok_or("the file has no name")?.to_owned();
+    let (done, answer) = tokio::sync::oneshot::channel();
+    on_main(move |main| {
+        let done = Mutex::new(Some(done));
+        let finish = move |result: Result<bool, String>| {
+            if let Some(done) = done.lock().unwrap().take() {
+                let _ = done.send(result);
+            }
+        };
+        let Some(top) = top_controller(main) else {
+            return finish(Err("there is no window to ask in".to_owned()));
+        };
+        let file = NSURL::fileURLWithPath(&NSString::from_str(&path));
+        let items = NSArray::from_retained_slice(&[file]);
+        // SAFETY: file addresses are items the sheet takes.
+        let sheet = unsafe {
+            UIActivityViewController::initWithActivityItems_applicationActivities(
+                UIActivityViewController::alloc(main),
+                Retained::cast_unchecked::<NSArray>(items).as_ref(),
+                None,
+            )
+        };
+        let ended = RcBlock::new(
+            move |_: *mut UIActivityType, completed: Bool, _: *mut NSArray, error: *mut NSError| {
+                // SAFETY: null or an error, for the time of the call.
+                finish(match unsafe { error.as_ref() } {
+                    Some(error) => Err(error.localizedDescription().to_string()),
+                    None => Ok(completed.as_bool()),
+                });
+            },
+        );
+        // SAFETY: the sheet copies the block.
+        unsafe { sheet.setCompletionWithItemsHandler(RcBlock::as_ptr(&ended)) };
+        // On an iPad it is a popover, which needs a place to come from: the
+        // middle of the window, as a dialog.
+        if let (Some(popover), Some(view)) = (sheet.popoverPresentationController(), top.view()) {
+            let mut middle = view.bounds();
+            middle.origin.x += middle.size.width / 2.0;
+            middle.origin.y += middle.size.height / 2.0;
+            middle.size.width = 1.0;
+            middle.size.height = 1.0;
+            popover.setSourceView(Some(&view));
+            popover.setSourceRect(middle);
+            popover.setPermittedArrowDirections(UIPopoverArrowDirection::empty());
+        }
+        top.presentViewController_animated_completion(&sheet, true, None);
+    });
+    answer.await.map_err(|_| "the sheet went away".to_owned())?
+}
+
+/// `SFSafariViewController`, with its framework loaded.
+fn safari_sheet() -> Option<&'static AnyClass> {
+    let framework = NSBundle::bundleWithPath(&NSString::from_str(
+        "/System/Library/Frameworks/SafariServices.framework",
+    ))?;
+    // SAFETY: a framework of the system's own.
+    unsafe { framework.load() }
+        .then(|| AnyClass::get(c"SFSafariViewController"))
+        .flatten()
+}
+
+/// The controller on top of the app's window.
+fn top_controller(main: MainThreadMarker) -> Option<Retained<UIViewController>> {
+    #[allow(deprecated)]
+    let windows = UIApplication::sharedApplication(main).windows();
+    let window = windows
+        .iter()
+        .find(|window| window.isKeyWindow())
+        .or_else(|| windows.firstObject())?;
+    let mut top = window.rootViewController()?;
+    while let Some(over) = top.presentedViewController() {
+        top = over;
+    }
+    Some(top)
+}

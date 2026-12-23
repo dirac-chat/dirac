@@ -36,10 +36,19 @@ test('an Android build without a generated project stops before building', () =>
   assert.deepEqual(done, []);
 });
 
+test('an iOS build prepares the Xcode project before the web client, and leaves Android alone', () => {
+  const { done, prepare, buildWeb, startWeb } = steps();
+  const prepareApple = () => done.push(['prepare apple']);
+  beforeBuild({ platform: 'ios', genDir: '/nowhere', prepare, prepareApple, buildWeb });
+  beforeDev({ platform: 'ios', genDir: '/nowhere', prepare, prepareApple, startWeb });
+  assert.deepEqual(done, [['prepare apple'], ['web'], ['prepare apple'], ['serve']]);
+});
+
 test('other builds only build the web client', () => {
   ['linux', 'windows', 'darwin', undefined].forEach((platform) => {
     const { done, prepare, buildWeb } = steps();
-    beforeBuild({ platform, genDir: '/nowhere', prepare, buildWeb });
+    const prepareApple = () => done.push(['prepare apple']);
+    beforeBuild({ platform, genDir: '/nowhere', prepare, prepareApple, buildWeb });
     assert.deepEqual(done, [['web']]);
   });
 });
