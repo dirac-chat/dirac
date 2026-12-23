@@ -13,6 +13,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Closing the emoji board no longer holds up Dirac for seconds when you have thousands of custom emoji.
 - The emoji board stays where you scrolled to when an emoji pack changes. It jumped back to the top.
 - With more than a thousand custom emoji that match, a search in the emoji board finds the ordinary emoji as well.
+- Screen readers are told which tab of the emoji board is chosen.
 
 ## [v2.0.0-alpha.17] - 2026-12-22
 
