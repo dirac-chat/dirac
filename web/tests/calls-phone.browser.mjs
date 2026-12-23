@@ -89,7 +89,17 @@ await callSuite((check) => {
     await eventually(() => view.title.innerText(), 'Ada Quill');
   });
 
-  check('a voice room is joined by its button', inDeck, async (view, call) => {
+  check('a voice room is joined by its button alone', inDeck, async (view, call) => {
+    // The list lies over the room; its row leads back, and starts nothing.
+    await view.sees(view.button('Join'));
+    await view.button('Back').tap();
+    await view.sees(view.row('Voice Deck'));
+    await view.seesNot(view.button('Join'));
+    await view.page.waitForTimeout(350);
+    await view.row('Voice Deck').tap();
+    await view.sees(view.button('Join'));
+    assert.deepEqual(await call.calls('starts'), []);
+
     await call.join();
     await call.sees(true);
     await view.button('End').tap();

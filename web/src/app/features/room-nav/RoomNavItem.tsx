@@ -437,8 +437,10 @@ function RoomNavRow({
   const callsDisabled = desktopSettings ? desktopSettings.callsDisabled : areCallsDisabled();
   // Joining writes the account's call membership: only with the level for it.
   const [canCall, setCanCall] = useState(false);
-  // A call room's row, clicked again once the room is open, joins its call.
+  // A call room's row, clicked again once the room is open, joins its call. Not on a phone:
+  // there the list lies over the open room, and its row is the way back to it.
   const handleStartCall: MouseEventHandler<HTMLAnchorElement> = (evt) => {
+    if (screenSize === ScreenSize.Mobile) return;
     // Falls through to plain navigation; the call view then says why there
     // is no call instead of silently doing nothing.
     if (callsDisabled || webrtcMissing()) return;

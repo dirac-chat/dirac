@@ -11,6 +11,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Starting a call in a room, or answering one, while you are in a call in another window says so there too. Only voice rooms did; elsewhere nothing happened.
 - A call that cannot start, or that is cut off because Dirac lost its side of it, says so on whatever page you are. It went away without a word, and you could go on talking to nobody.
 - On a phone, the call bar shows under the chat of a running call. While you wrote there nothing told you that the others still heard you, and there was no way to end the call.
+- On a phone, tapping the open voice room in the list only brings it back. It joined the room's call at once, with your microphone on; Join does that.
 
 ## [v2.0.0-alpha.18] - 2026-12-23
 
