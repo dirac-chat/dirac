@@ -20,6 +20,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - "Back to the room" in a thread puts the keyboard in the room's message box.
 - A thread names its room by the address where the room has no name, as the room's own header does.
 - When somebody or a room gets a new picture, the one before stays until the new one has loaded. It gave way to a letter or an icon for that time.
+- A screen reader says "1 more filter", not "1 more filters", in the search bar.
 
 ### Recent mentions and pinned messages
 

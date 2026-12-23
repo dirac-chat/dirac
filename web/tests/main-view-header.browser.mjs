@@ -367,6 +367,15 @@ await mainViewSuite((check) => {
     await view.sees(view.message('Trail note 79'));
   });
 
+  check(
+    'the filters the search bar has no room for are counted',
+    { at: `/home/${TRAIL}?search=1&mode=unencrypted&rooms=${TRAIL}&senders=${ADA}` },
+    async (view) => {
+      await view.message('Trail note 260').waitFor();
+      await view.button('1 more filter').waitFor();
+    }
+  );
+
   check('who is writing shows below the messages', { at }, async (view) => {
     const { page } = view;
     await view.message(PIER).waitFor();
