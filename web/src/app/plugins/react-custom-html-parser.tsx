@@ -3,6 +3,7 @@ import React, {
   ComponentPropsWithoutRef,
   ReactEventHandler,
   ReactNode,
+  useId,
   useMemo,
   useState,
 } from 'react';
@@ -39,7 +40,8 @@ import { onEnterOrSpace } from '../utils/keyboard';
 import { copyToClipboard, tryDecodeURIComponent } from '../utils/dom';
 import { useTimeoutToggle } from '../hooks/useTimeoutToggle';
 import { CodeText } from './code-colors/CodeText';
-import { countLines } from './code-colors/colored';
+import { countLines, languageTitle } from './code-colors/colored';
+import { surelyIn } from './code-colors/surely';
 
 export const LINKIFY_OPTS: LinkifyOpts = {
   attributes: {
@@ -297,12 +299,20 @@ export function CodeBlock({ children, content }: { children: ChildNode[]; conten
   const attribs = codeBlockAttribs(children);
   const customLabel = attribs?.['data-label'];
   const language = languageOfClass(attribs?.class);
+  const contentId = useId();
 
   const LINE_LIMIT = 14;
-  const largeCodeBlock = useMemo(
-    () => countLines(extractTextFromChildren(children), LINE_LIMIT + 1) > LINE_LIMIT,
-    [children]
-  );
+  const [largeCodeBlock, lines, title] = useMemo(() => {
+    const code = extractTextFromChildren(children);
+    const name = language ?? surelyIn(code);
+    const count = countLines(code);
+    return [
+      count > LINE_LIMIT,
+      // The end of the last line starts no other.
+      code.endsWith('\n') ? count - 1 : count,
+      name && (languageTitle(name) ?? name),
+    ];
+  }, [children, language]);
 
   const [expanded, setExpand] = useState(false);
   const [copied, setCopied] = useTimeoutToggle();
@@ -319,12 +329,17 @@ export function CodeBlock({ children, content }: { children: ChildNode[]; conten
   return (
     <Text size="T300" as="pre" className={css.CodeBlock}>
       <Header data-copy="skip" variant="Surface" size="400" className={css.CodeBlockHeader}>
-        <Box grow="Yes">
+        <Box grow="Yes" alignItems="Center" gap="200">
           <Text size="L400" truncate>
-            {customLabel ?? language ?? 'Code'}
+            {customLabel ?? title ?? 'Code'}
           </Text>
+          {largeCodeBlock && (
+            <Text className={css.CodeBlockLines} size="T200" priority="300">
+              {`${lines} lines`}
+            </Text>
+          )}
         </Box>
-        <Box shrink="No" gap="200">
+        <Box shrink="No" alignItems="Center" gap="200">
           <Chip
             variant={copied ? 'Success' : 'Surface'}
             fill="None"
@@ -341,7 +356,9 @@ export function CodeBlock({ children, content }: { children: ChildNode[]; conten
               outlined
               radii="300"
               onClick={toggleExpand}
-              aria-label={expanded ? 'Collapse' : 'Expand'}
+              aria-label="Show all lines"
+              aria-expanded={expanded}
+              aria-controls={contentId}
             >
               <Icon size="50" src={expanded ? Icons.ChevronTop : Icons.ChevronBottom} />
             </IconButton>
@@ -360,7 +377,7 @@ export function CodeBlock({ children, content }: { children: ChildNode[]; conten
         visibility="Hover"
         hideTrack
       >
-        <div id="code-block-content" className={css.CodeBlockInternal}>
+        <div id={contentId} className={css.CodeBlockInternal}>
           {content}
         </div>
       </Scroll>

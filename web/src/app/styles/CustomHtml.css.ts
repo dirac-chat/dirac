@@ -102,6 +102,9 @@ export const CodeBlockHeader = style([
     gap: config.space.S200,
   },
 ]);
+export const CodeBlockLines = style({
+  flexShrink: 0,
+});
 export const CodeBlockInternal = style([
   CodeFont,
   {

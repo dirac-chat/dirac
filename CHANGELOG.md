@@ -8,6 +8,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - More languages have colors, among them Vue, Svelte, Astro, Prisma, Thrift, Starlark, Blade and Typst, and all are found by the short names people write, such as `jsonc`, `console`, `ps1`, `bat`, `c++`, `golang`, `proto`, `tf` or `psql`.
 - Many more kinds of text files open in Dirac, among them `.toml`, `.yml`, `.patch`, `.ps1`, `.vue` and files without an ending such as `Dockerfile`, each with the colors of its language.
 - Code sent without a language has colors when it is plainly JSON, a diff, a web page or a script that starts with `#!`.
+- A code block names its language in full (`TypeScript` for `ts`), and a folded one says how many lines it has. Screen readers are told whether it is folded.
 - Long messages with your name or one of your keywords in them show faster.
 
 ## [v2.0.0-alpha.16] - 2026-12-22
