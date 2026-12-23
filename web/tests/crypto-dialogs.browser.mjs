@@ -423,13 +423,14 @@ try {
   );
   await show(settling, { ...otherFlow, phase: 'done' });
   await settling.getByText('is verified…', { exact: false }).waitFor(PATIENCE);
-  await settling.clock.runFor(29_000);
+  // The time that really passes counts as well: well before the 30 seconds.
+  await settling.clock.runFor(24_000);
   assert.equal(
     await settling.getByText('Could not check whether', { exact: false }).count(),
     0,
     'still checking before the settling time'
   );
-  await settling.clock.runFor(2_000);
+  await settling.clock.runFor(7_000);
   await settling.getByText('Could not check whether', { exact: false }).waitFor(PATIENCE);
   await settling.evaluate(() =>
     window.cryptoDialogs.device('OTHERDEVICE', { verified: true, ed25519Key: 'OTHERKEY' })

@@ -77,6 +77,13 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - A reload, or clearing the cache, leaves the settings open where they were.
 - On a computer, choosing something in the menu of a space on the rail no longer opens the space as well.
 
+### Everything else
+
+- Turning a tablet, or making the window narrower or wider, no longer starts the room list and the open page over when Dirac changes between its phone layout and the one with everything side by side: where you had scrolled to and what you were typing stay.
+- When someone changes their avatar, or a room its picture, the old one stays until the new one has loaded. Before, initials showed in between.
+
+## [v2.0.0-alpha.18] - 2026-12-23
+
 ### Phones and tablets
 
 - On an iPad or iPhone, the message field stands above the keyboard, and the page no longer jumps with every key you type. With a keyboard attached to an iPad, Dirac keeps its full height, and the message field stands above the system's bar.
@@ -111,7 +118,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ### Rooms and search
 
-- A pinned room dragged to another place stays there when you let go. Before, it could vanish from the list, and its new place was not saved, until you moved the mouse again. Let go outside the list, it returns to where it was.
+- A pinned room dragged to another place stays there when you let go. Before, it could vanish from the list, and its new place was not saved, until you moved the mouse again. Let go outside the list, it returns to where it was. A space dragged a long way in a lobby no longer keeps all rooms folded after you let go.
 - Invite Member at the beginning of a room is disabled when you may not invite, as in the room's menu.
 - In the room switcher (Ctrl+K), pressing the up arrow before anything is listed no longer leaves the results without a chosen room.
 - Typing only spaces in the member filter or the emoji search shows the whole list instead of nothing.
@@ -119,7 +126,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - A name made of nothing but accents can no longer make a search stall.
 - A date that does not exist, such as February 31, is refused in the search filters instead of being taken for another day.
 - A flag, a family or a letter with an accent in front of a name is shown whole in an avatar without a picture, and spaces before a name no longer leave it blank.
-- Block all, for likely spam in Invites, also blocks senders with a space in their user ID.
+- Block All in the spam invites also blocks senders with a space in their user ID.
 - Commands that take server names, such as `/kick` and `/ban`, also take `localhost` and IP addresses.
 - A message search in one room suggests the people, sites and reactions of that room, no longer those of the whole space.
 - In rooms whose permissions do not spell out the level of ordinary members, they are called Member and stand in one group. Each stood alone as "Team 0". Levels a room leaves at their usual value can now be chosen on the permissions page and in a profile.
@@ -129,9 +136,9 @@ This file lists the user-visible changes in every Dirac release, with the newest
 ### Everything else
 
 - A page lists every library, font and sound Dirac includes, with its license: open `/licenses.html` on the web client or your Dirac server. You can filter it by name.
-- With Dirac open in several tabs or windows, one no longer undoes what another stored while it did not show it, such as a group closed in Browse Rooms or a folder opened on the rail.
+- With Dirac open in several tabs or windows, one no longer undoes what another stored while it did not show it, such as a section closed in a space's lobby or a folder opened on the rail.
 - When the browser loses what it stored for Dirac while a tab is open, the people and rooms whose media you hide and your room notification settings are no longer emptied in your account, and so on all your devices.
-- When a homeserver asks you to wait before you create another chat, room or space, Dirac says for how long, in seconds where it is less than a minute, instead of "0 minutes".
+- When a homeserver asks you to wait before you create another chat, room or space, Dirac says for how many seconds instead of "0 minutes".
 - In the developer tools, the cursor goes to the mistake in the JSON in every browser.
 - Lists in Developer Tools stay on screen when reading them again fails. The error shows beside them instead of in their place.
 - A reason after `-r` in `/kick`, `/ban` and other commands may hold words that start with a hyphen. It was cut off there.
@@ -141,8 +148,6 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - `/kick` and `/ban` with the name of your own server leave you out.
 - `/delete` deletes only what people sent, such as messages, stickers, polls and reactions. The name, topic and permissions they set for the room stay, unless you name their type with `-t`.
 - Calls work through a Dirac server and in the desktop app's browser tabs also where a homeserver's call server is under a path of its address, such as `example.org/livekit/sfu`.
-- Turning a tablet, or making the window narrower or wider, no longer starts the room list and the open page over when Dirac changes between its phone layout and the one with everything side by side: where you had scrolled to and what you were typing stay.
-- When someone changes their avatar, or a room its picture, the old one stays until the new one has loaded. Before, initials showed in between.
 
 ### Writing messages
 
