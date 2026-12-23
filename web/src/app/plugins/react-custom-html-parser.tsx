@@ -268,8 +268,10 @@ export const scaleSystemEmojiWithSpoilers = (formattedBody: string): ReactNode =
   return parse(onlySpoilers, opts);
 };
 
+/** Matches any of these texts, each taken literally; an empty one matches nothing. */
 export const makeHighlightRegex = (highlights: string[]): RegExp | undefined => {
-  const pattern = highlights.map(sanitizeForRegex).join('|');
+  // An empty alternative would match everywhere without getting ahead: endlessly.
+  const pattern = highlights.filter(Boolean).map(sanitizeForRegex).join('|');
   if (!pattern) return undefined;
   return new RegExp(pattern, 'gi');
 };

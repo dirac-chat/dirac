@@ -72,6 +72,9 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Backspace right after an emoji or a mention deletes it in headings, lists and quotes too, instead of ending the heading, the list or the quote.
 - Taking a suggestion for a person, a room, an emoji or a command no longer deletes an emoji or a mention that stands right before the word you typed.
 - When you write a new message, Escape ends formatting and leaves a list, a quote, a code block or a heading, as the Exit button says, before it drops a reply. When you edit a message, Escape closes open suggestions first, and otherwise cancels the edit at once, as before.
+### Fixed
+
+- Dirac no longer freezes when you find a room, or choose rooms to add to a space, and type a space before, after or twice between words, such as `# n`.
 
 ## [v2.0.0-alpha.17] - 2026-12-22
 

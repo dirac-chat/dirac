@@ -1,7 +1,8 @@
 // The room search on its own, as a host opens it that takes the pick itself (a
 // share), over the main view's invented world. `?theme=` is `dark` or `light`.
 // With `?other=1` the page's room lists belong to another account than the one
-// searched. With `?late=1` the rooms come only once the suite lets them.
+// searched. With `?late=1` the rooms come only once the suite lets them. With
+// `?existing=1` it is the list of rooms to add to a space instead.
 
 import React, { ReactNode, useSyncExternalStore } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -12,6 +13,7 @@ import '@fontsource/inter/variable.css';
 import 'folds/dist/style.css';
 import '../src/index.css';
 import '../src/colors.css';
+import { AddExistingModal } from '../src/app/features/add-existing';
 import { Search } from '../src/app/features/search';
 import { ScreenSizeProvider, useScreenSize } from '../src/app/hooks/useScreenSize';
 import { ThemeKind, getTheme } from '../src/app/hooks/useTheme';
@@ -66,6 +68,15 @@ function HoldSpaces({ children }: { children: ReactNode }) {
 function Harness() {
   const screenSize = useScreenSize();
   const props = useSyncExternalStore(subscribe, () => shown);
+  if (params.has('existing')) {
+    return (
+      <ScreenSizeProvider value={screenSize}>
+        {props && (
+          <AddExistingModal parentId="!guild:example.org" requestClose={() => publish(undefined)} />
+        )}
+      </ScreenSizeProvider>
+    );
+  }
   return (
     <ScreenSizeProvider value={screenSize}>
       {props && (
