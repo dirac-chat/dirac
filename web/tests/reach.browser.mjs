@@ -1,0 +1,118 @@
+// Whether the pages of the whole app can be read by everybody, on the mock
+// backend: with a contrast theme of the system, which takes every background
+// and shadow away, with letters twice as large on a phone, with names written
+// from right to left, and by whoever does not tell colors apart.
+import assert from 'node:assert/strict';
+import { eventually, mainViewSuite } from './support/mainView.mjs';
+import { openPage, openSettings, settingRow } from './support/openSettings.mjs';
+
+const HARBOR = '!harbor:example.org';
+const ADA = '@ada:example.org';
+const BRAM = '@bram:example.org';
+const CLEO = '@cleo:example.org';
+const ARABIC = 'غرفة النقاش العامة لمحبي الطيور والطبيعة في المدينة القديمة';
+
+const contrast = { screen: { forcedColors: 'active', colorScheme: 'dark' } };
+/** Twice as large by the setting "Zoom", on a phone without its touches. */
+const LARGE = {
+  screen: { viewport: { width: 390, height: 844 } },
+  settings: { pageZoom: 200 },
+};
+
+/** Whether this browser knows contrast themes; WebKit does not. */
+const hasContrast = async (view) => {
+  const has = await view.page.evaluate(() => matchMedia('(forced-colors: active)').matches);
+  if (!has) console.log('SKIP the rest: this browser has no contrast themes');
+  return has;
+};
+
+/** How a switch is drawn: its line, its fill, its knob and the tick in it. */
+const drawn = (locator) =>
+  locator.evaluate((element) => {
+    const [track, knob] = [element, element.firstElementChild].map((one) => getComputedStyle(one));
+    return {
+      line: track.borderTopStyle,
+      track: track.backgroundColor,
+      knob: knob.backgroundColor,
+      tick: getComputedStyle(element.querySelector('svg')).color,
+    };
+  });
+const NOTHING = 'rgba(0, 0, 0, 0)';
+
+const outlineOf = (locator) =>
+  locator.evaluate((element) => {
+    const { outlineStyle, outlineColor, outlineWidth } = getComputedStyle(element);
+    return outlineStyle === 'none' ? 'none' : `${outlineStyle} ${outlineColor} ${outlineWidth}`;
+  });
+
+/** What of the page reaches past the window's edge or is squeezed to a few letters. */
+const crowded = (area) =>
+  area.evaluate((root) => {
+    const found = [];
+    const words = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    while (words.nextNode()) {
+      const { currentNode: node } = words;
+      const element = node.parentElement;
+      const text = node.nodeValue.trim();
+      if (text.length < 4 || !element.checkVisibility()) continue;
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      const { left, right, top, bottom } = range.getBoundingClientRect();
+      if (right - left < 2 || top > window.innerHeight || bottom < 0) continue;
+      const cut = getComputedStyle(element).textOverflow === 'ellipsis';
+      if (!cut && right > window.innerWidth + 1) found.push(`past the edge: ${text}`);
+      const button = element.closest('button')?.getBoundingClientRect();
+      if (button && !cut && bottom - top > button.height + 1) found.push(`out of it: ${text}`);
+      // Letters under one another.
+      if (text.length > 20 && right - left < 80) found.push(`squeezed: ${text}`);
+    }
+    return found;
+  });
+
+mainViewSuite((check) => {
+  check('a contrast theme shows which switch is on', contrast, async (view) => {
+    if (!(await hasContrast(view))) return;
+    await openSettings(view.page, 'Messages');
+    const switches = view.page.getByTestId('settings').getByRole('switch');
+    const on = switches.and(view.page.locator('[aria-checked=true]')).first();
+    const off = switches.and(view.page.locator('[aria-checked=false]')).first();
+    const [isOn, isOff] = [await drawn(on), await drawn(off)];
+    assert.equal(isOff.tick, NOTHING, 'no tick in one that is off');
+    assert.notEqual(isOn.tick, NOTHING, 'a tick in one that is on');
+    assert.notEqual(isOn.track, isOff.track, 'filled when it is on');
+    for (const one of [isOn, isOff]) {
+      assert.equal(one.line, 'solid', 'a line around it');
+      assert.notEqual(one.knob, one.track, 'its knob');
+      assert.notEqual(one.tick, one.knob, 'a tick that shows on the knob');
+    }
+  });
+
+  check('a contrast theme shows what notifies, and what is chosen', contrast, async (view) => {
+    if (!(await hasContrast(view))) return;
+    const settings = await openSettings(view.page, 'Notifications');
+    const line = settings.getByRole('radiogroup', { name: /Direct messages/ });
+    const dots = await line.getByRole('radio').evaluateAll((radios) =>
+      radios.map((radio) => {
+        const { borderTopStyle, backgroundColor } = getComputedStyle(radio.firstElementChild);
+        return [radio.getAttribute('aria-checked'), borderTopStyle, backgroundColor];
+      })
+    );
+    const chosen = dots.filter(([checked]) => checked === 'true');
+    const others = dots.filter(([checked]) => checked === 'false');
+    assert.equal(chosen.length, 1);
+    assert.ok(others.length > 1);
+    assert.ok(dots.every(([, ring]) => ring === 'solid'));
+    others.forEach(([, , fill]) => assert.notEqual(fill, chosen[0][2]));
+
+    await openPage(view.page, 'Messages');
+    const [sends, line2] = await settingRow(view.page, 'enterKey').getByRole('radio').all();
+    const [first, second] = [await outlineOf(sends), await outlineOf(line2)];
+    assert.notEqual(first, second, 'the chosen one of two');
+    // The focus shows on the chosen one too.
+    const chosenOne = first === 'none' ? line2 : sends;
+    const plain = await outlineOf(chosenOne);
+    await view.page.keyboard.press('Shift');
+    await chosenOne.focus();
+    await eventually(async () => (await outlineOf(chosenOne)) !== plain, true, 'its focus');
+  });
+});

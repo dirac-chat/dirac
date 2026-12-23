@@ -113,4 +113,15 @@ export const Dot = style({
       )}, transparent ${toRem(4.6)})`,
     },
   },
+  '@media': {
+    // A contrast theme takes the shadows that the rings are drawn with.
+    '(forced-colors: active)': {
+      border: `${toRem(1.5)} solid ButtonText`,
+      selectors: {
+        '[aria-checked=true] > &': { backgroundColor: 'Highlight' },
+        '[data-half=true] > &': { borderLeft: `${toRem(9)} solid Highlight` },
+        '[data-usual=true] > &': { borderStyle: 'double', borderWidth: toRem(4) },
+      },
+    },
+  },
 });

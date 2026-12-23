@@ -163,6 +163,66 @@ audio:not([controls]) {
   display: none !important;
 }
 
+/*
+ * With a contrast theme of the system (Windows) the browser takes away every
+ * background and shadow and gives all letters and icons one color, also those
+ * that were transparent. What is told by these alone gets the system's own
+ * colors for it here.
+ */
+@media (forced-colors: active) {
+  /* The chosen one of several, and what is turned on; two lines with the focus on it. */
+  :root
+    :is(
+      [aria-checked='true']:not([role='switch']),
+      [aria-selected='true'],
+      [aria-pressed='true'],
+      [aria-current]:not([aria-current='false'], [aria-selected='true'] *)
+    ) {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+  :root
+    :is(
+      [aria-checked='true']:not([role='switch']),
+      [aria-selected='true'],
+      [aria-pressed='true'],
+      [aria-current]:not([aria-current='false'], [aria-selected='true'] *)
+    ):focus-visible {
+    outline: 6px double Highlight;
+    outline-offset: -3px;
+  }
+
+  /* A switch: a track with a line around it, filled when it is on, and its knob. */
+  :root [role='switch'] {
+    border: 1px solid ButtonText;
+  }
+  :root [role='switch'] > * {
+    forced-color-adjust: none;
+    background-color: ButtonText;
+    color: transparent;
+  }
+  :root [role='switch'][aria-checked='true'] {
+    background-color: Highlight;
+  }
+  :root [role='switch'][aria-checked='true'] > * {
+    background-color: HighlightText;
+    color: Highlight;
+  }
+
+  /* Where one writes: the line at its foot, and its focus. */
+  :root :is(input:not([type='checkbox'], [type='radio'], [type='range']), textarea) {
+    border-bottom: 1px solid ButtonText;
+  }
+  :root :is(input, textarea):focus-visible {
+    outline: 2px solid Highlight;
+  }
+
+  /* A dialog has an edge. */
+  :root [role='dialog'] {
+    outline: 1px solid CanvasText;
+  }
+}
+
 /* An open dialog holds the focus itself where none of its answers should. */
 [data-dialog-frame]:focus {
   outline: none;
