@@ -45,9 +45,9 @@ await withRoomOptions(async (harness) => {
     },
     closed: () => profile.name().waitFor({ state: 'detached' }),
   };
-  /** Picks one of a setting's choices, by the words on the choice now taken. */
+  /** Picks one of a setting's choices; its button is named by the setting and the choice now taken. */
   const choose = async (title, now, choice) => {
-    await button(now, setting(title)).click();
+    await button(`${title} ${now}`, setting(title)).click();
     await button(choice).last().click();
   };
   const access = (now, choice, title = 'Room Access') => choose(title, now, choice);
@@ -72,7 +72,7 @@ await withRoomOptions(async (harness) => {
   const upgrade = {
     open: () => button('Upgrade').click(),
     version: async (now, version) => {
-      await button(now).click();
+      await button(`Version ${now}`).click();
       await button(version).click();
     },
     confirm: (kind = 'Room') => button(`Upgrade ${kind}`).click(),
@@ -203,8 +203,8 @@ await withRoomOptions(async (harness) => {
       ],
     });
     assert.equal(await button('Edit').count(), 0);
-    assert.ok(await button('Public', setting('Room Access')).isDisabled());
-    assert.ok(await button('All Messages', setting('Message History Visibility')).isDisabled());
+    assert.ok(await button('Room Access Public').isDisabled());
+    assert.ok(await button('Message History Visibility All Messages').isDisabled());
     assert.ok(await button('Enable', setting('Room Encryption')).isDisabled());
     assert.ok(await directory().isDisabled());
     assert.ok(await button('Upgrade').isDisabled());
@@ -307,7 +307,7 @@ await withRoomOptions(async (harness) => {
   await check('The rules on offer follow the room version and the space', async () => {
     const offered = async (options) => {
       await opened(options);
-      await button('Invite Only', setting('Room Access')).click();
+      await button('Room Access Invite Only').click();
       await button('Public').waitFor();
       const names = [];
       for (const name of ['Knock & Invite', 'Space Members', 'Space Members or Knock']) {

@@ -36,10 +36,10 @@ const controls = (page) => {
       .filter({ has: page.getByText(text, { exact: true }) })
       .last();
   const field = (name) => page.locator(`[name="${name}"]`);
-  const pickUsage = async (within, usage) => {
+  /** The drop-down is named by what it sets, then the value it shows. */
+  const pickUsage = async (within, title, usage) => {
     await within
-      .getByRole('button', { name: /^(.*Usage )?(Emoji|Sticker|Both)$/ })
-      .last()
+      .getByRole('button', { name: new RegExp(`^${title} (Emoji|Sticker|Both)$`) })
       .click(PATIENCE);
     await button(page, usage).last().click(PATIENCE);
   };
@@ -69,19 +69,19 @@ const controls = (page) => {
     uploadAvatar: (file) => choose(() => press(page, 'Upload'), file),
     avatarThere: () => button(page, 'Upload').waitFor(PATIENCE),
     saveProfile: () => press(page, 'Save'),
-    packUsage: (usage) => pickUsage(card('Images Usage'), usage),
+    packUsage: (usage) => pickUsage(card('Images Usage'), 'Images Usage', usage),
     openImage: (shortcode) => press(card(shortcode), 'Edit'),
     /** @param {{ shortcode?: string, body?: string, usage?: string }} typed */
     typeImage: async ({ shortcode, body, usage }) => {
       const form = page.locator('form').filter({ has: field('shortcodeInput') });
       if (shortcode !== undefined) await field('shortcodeInput').fill(shortcode, PATIENCE);
       if (body !== undefined) await field('bodyInput').fill(body, PATIENCE);
-      if (usage !== undefined) await pickUsage(form, usage);
+      if (usage !== undefined) await pickUsage(form, 'Usage', usage);
     },
     saveImage: () => press(page, 'Save'),
-    /** Marks an image for deletion: the one button of its card without a word. */
+    /** Marks an image for deletion. */
     deleteImage: async (shortcode) => {
-      await card(shortcode).getByRole('button').filter({ hasNotText: /\S/ }).click(PATIENCE);
+      await press(card(shortcode), 'Delete');
       await button(card(shortcode), 'Undo').waitFor(PATIENCE);
     },
     keepImage: (shortcode) => press(card(shortcode), 'Undo'),

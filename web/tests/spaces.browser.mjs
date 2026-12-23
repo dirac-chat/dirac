@@ -304,7 +304,7 @@ const run = async (page) => {
   await button('Room options', navRow(hold).first()).click();
   await menuItem('Room Settings').click();
   await page.getByText('Room Access', { exact: true }).waitFor(PATIENCE);
-  await button('Invite Only').click();
+  await button('Room Access Invite Only').click();
   await menuItem('Space Members').click();
   const rules = await eventually(async () => {
     const found = await stateOf(hold, 'm.room.join_rules');
@@ -341,7 +341,7 @@ const run = async (page) => {
   await button('Room options', navRow(keel).first()).click();
   await menuItem('Room Settings').click();
   await page.getByText('Room Access', { exact: true }).waitFor(PATIENCE);
-  await button('Invite Only').click();
+  await button('Room Access Invite Only').click();
   await menuItem('Space Members').click();
   await page
     .getByTestId('room-access-spaces')
