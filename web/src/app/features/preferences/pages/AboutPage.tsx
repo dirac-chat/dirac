@@ -3,6 +3,7 @@ import { Icons, Text } from 'folds';
 import { DiracMark } from '../../../components/dirac-mark';
 import { UpdatesItem, chooseUpdates, followUpdates, openExternalUrl } from '../../../utils/desktop';
 import { Act } from '../controls';
+import { WebLink } from '../links';
 import { Row, Section, Toggle } from '../rows';
 import { useSetting } from '../store';
 import { Problem, useAct } from '../useAct';
@@ -11,22 +12,6 @@ import * as css from './about.css';
 const SOURCE = 'https://github.com/dirac-chat/dirac';
 const CINNY = 'https://github.com/cinnyapp/cinny';
 const SDK = 'https://github.com/matrix-org/matrix-rust-sdk';
-
-function Link({ to, children }: { to: string; children: string }) {
-  return (
-    <a
-      href={to}
-      target="_blank"
-      rel="noreferrer noopener"
-      onClick={(evt) => {
-        evt.preventDefault();
-        openExternalUrl(to).catch(() => undefined);
-      }}
-    >
-      {children}
-    </a>
-  );
-}
 
 /** The desktop app's own updater, as its tray menu has it. */
 function Updates() {
@@ -77,9 +62,9 @@ export function AboutPage() {
       <Section title="Credits">
         <Text as="p" size="T300" className={css.Credits}>
           Published by Marduk Institute, LLC and licensed under AGPL-3.0-only. The web client
-          includes code from <Link to={CINNY}>Cinny</Link>, © Ajay Bura and contributors, licensed
-          under AGPL-3.0-only. The backend is built on <Link to={SDK}>matrix-rust-sdk</Link>,
-          licensed under Apache-2.0.
+          includes code from <WebLink to={CINNY}>Cinny</WebLink>, © Ajay Bura and contributors,
+          licensed under AGPL-3.0-only. The backend is built on{' '}
+          <WebLink to={SDK}>matrix-rust-sdk</WebLink>, licensed under Apache-2.0.
         </Text>
       </Section>
       <Section title="For developers">

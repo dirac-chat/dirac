@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Text } from 'folds';
 import type { DateFormat } from '../../../state/settings';
 import { inZone, utcOffsetLabel } from '../../../utils/time';
@@ -36,8 +36,11 @@ export function DatesSetting({ now }: { now: number }) {
   const [format, setFormat] = useSetting('dateFormat');
   const [timeZone] = useSetting('timeZone');
   const usual = (FORMATS as string[]).includes(format);
-  const [own, setOwn] = useState(!usual);
+  const [choseOwn, setOwn] = useState(false);
+  const own = choseOwn || !usual;
   const [typed, setTyped] = useState(format);
+  // Another window may change it while this page is open.
+  useEffect(() => setTyped(format), [format]);
   const show = (pattern: string) => inZone(now, timeZone || undefined).format(pattern);
   return (
     <Row

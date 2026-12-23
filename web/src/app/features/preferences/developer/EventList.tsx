@@ -20,6 +20,7 @@ export function EventList({
   title,
   names,
   maySave = () => true,
+  riskOf,
   onSave,
 }: {
   entries: readonly ListedEvent[];
@@ -30,6 +31,8 @@ export function EventList({
   /** What a new one is named by. */
   names: (keyof Named)[];
   maySave?: (type: string) => boolean;
+  /** What saving a type can do; asked about before it is done. */
+  riskOf?: (type: string) => string | undefined;
   onSave: (event: ListedEvent) => Promise<unknown>;
 }) {
   const [query, setQuery] = useState('');
@@ -78,6 +81,7 @@ export function EventList({
           title={title}
           named={now}
           content={now.content}
+          riskOf={riskOf}
           onSave={maySave(now.type) ? onSave : undefined}
           onClose={() => setOpen(undefined)}
         />
@@ -88,6 +92,7 @@ export function EventList({
           named={unnamed}
           names={names}
           content={{}}
+          riskOf={riskOf}
           onSave={onSave}
           onClose={() => setAdding(false)}
         />

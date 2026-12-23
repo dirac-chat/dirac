@@ -517,13 +517,22 @@ check('the desktop app’s own settings', async (view) => {
   await eventually(async () => (await desktopApp(page)).settings.proxyUrl, null);
   await settings.getByRole('button', { name: 'Restart now' }).waitFor({ state: 'detached' });
 
-  await flip('askWhere')(at);
-  await row('askWhere').getByText('They go to your downloads folder.').waitFor();
+  // This is one of its browser tabs, where a download is the browser's.
+  await row('askWhere').getByText('As your browser does').waitFor();
   await pick(at, 'uniqueNames', /Every file/);
   await eventually(async () => {
-    const { downloadSaveMode, downloadFilenameSuffix } = await kept();
-    return [downloadSaveMode, downloadFilenameSuffix];
-  }, ['default', 'all']);
+    const { downloadFilenameSuffix } = await kept();
+    return downloadFilenameSuffix;
+  }, 'all');
+  await done();
+});
+
+check('the desktop app’s window asks where to save, or does not', async (view) => {
+  const at = await open(view, { at: 'settings=app', query: 'app=desktop' });
+  const { row, kept, done } = at;
+  await flip('askWhere')(at);
+  await row('askWhere').getByText('They go to your downloads folder.').waitFor();
+  await eventually(async () => (await kept()).downloadSaveMode, 'default');
   await done();
 });
 
@@ -1334,6 +1343,160 @@ check('the menu logs out the account chosen in it', async (view) => {
   await done();
 });
 
+/** Goes to the deletion's window, from the Account page. */
+const deleting = async (view, options = {}) => {
+  const at = await open(view, { at: 'settings=account', ...options });
+  const window_ = at.page.getByTestId('delete-account');
+  await at.row('deleteAccount').getByRole('button', { name: 'Delete…' }).click();
+  await window_.waitFor();
+  const press = (name) => window_.getByRole('button', { name, exact: true }).click();
+  const confirm = async (password = 'open sesame') => {
+    await window_.locator('input[type=password], input[name=passwordInput]').first().fill(password);
+    await press('Delete Account');
+  };
+  return { ...at, window_, press, confirm };
+};
+const answers = (page, answer, look = 'open') =>
+  inWorld(page, 'Object.assign(world.deletion, value)', { answer, look });
+
+check('Account: it is deleted once the homeserver knows who asks', async (view) => {
+  const { page, window_, press, confirm, done } = await deleting(view);
+  assert.deepEqual(await asked(page, 'account.deactivate'), []);
+  assert.deepEqual(await unevenButtons(page), []);
+  await window_.getByRole('checkbox', { name: 'Also ask to erase my messages' }).click();
+  await press('Delete account');
+  await window_.getByText('asks for your password', { exact: false }).waitFor();
+  // Giving up there leaves everything as it was, the box among it.
+  await page.keyboard.press('Escape');
+  await window_.getByText('leaves all its rooms', { exact: false }).waitFor();
+  assert.equal(await window_.getByRole('checkbox').isChecked(), true);
+  assert.equal(await window_.getByRole('alert').count(), 0);
+  await press('Delete account');
+  await confirm('nonsense');
+  await window_.getByText('That is not your password.').waitFor();
+  await confirm();
+  await window_
+    .getByText('Your homeserver deleted @mika:harbor.example. Removing it from this device…')
+    .waitFor();
+  // Nothing is left to choose: it cannot be closed any more.
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(200);
+  assert.equal(await window_.isVisible(), true);
+  assert.equal(await window_.getByRole('button').count(), 0);
+  assert.deepEqual(await asked(page, 'account.deactivate'), [{ erase: true }, { erase: true }]);
+  await done();
+});
+
+check('Account: a refused deletion says why and can be asked for again', async (view) => {
+  const { page, window_, press, confirm, done } = await deleting(view);
+  await answers(page, { t: 'refused', reason: 'Not on a Sunday' });
+  await press('Delete account');
+  await confirm();
+  await window_.getByText('refused to delete the account: Not on a Sunday').waitFor();
+  await press('Ask again');
+  await window_.getByText('leaves all its rooms', { exact: false }).waitFor();
+  await done();
+});
+
+check('Account: without a clear answer nothing is said to be deleted', async (view) => {
+  const { page, window_, press, confirm, done } = await deleting(view);
+  await answers(page, { t: 'unknown', look: 'unreachable' });
+  await press('Delete account');
+  await confirm();
+  await window_.getByText('Dirac does not know whether', { exact: false }).waitFor();
+  await window_.getByText('could not reach your homeserver', { exact: false }).waitFor();
+  await press('Check again');
+  await window_.getByText('the account was still there', { exact: false }).waitFor();
+  // Opened again it goes on from there, and a look that settles it ends it.
+  await page.keyboard.press('Escape');
+  await window_.waitFor({ state: 'detached' });
+  await page.getByRole('button', { name: 'Delete…' }).click();
+  await window_.getByText('Nothing was removed from this device.').waitFor();
+  await inWorld(page, 'world.profile({ deletion: undefined })');
+  await window_.getByText('leaves all its rooms', { exact: false }).waitFor();
+  // A failure nobody understands is no answer either.
+  await inWorld(page, `world.refuse('account.deactivate', 'The connection broke')`);
+  await press('Delete account');
+  await window_.getByText('Dirac does not know whether', { exact: false }).waitFor();
+  await answers(page, { t: 'unknown', look: 'sessionEnded' }, 'sessionEnded');
+  await press('Check again');
+  await window_.getByText('this device has since been signed out', { exact: false }).waitFor();
+  await done();
+});
+
+check('Account: a deletion this device could not note is finished from here', async (view) => {
+  const { page, window_, press, confirm, done } = await deleting(view);
+  await answers(page, { t: 'closed', recorded: false, removed: false, error: 'the disk is full' });
+  await press('Delete account');
+  await confirm();
+  await window_
+    .getByText('Dirac could not note this (the disk is full)', { exact: false })
+    .waitFor();
+  await answers(page, { t: 'closed', recorded: true, removed: true });
+  await press('Try again');
+  await window_.getByText('Removing it from this device…', { exact: false }).waitFor();
+  await done();
+});
+
+check('Account: a deletion in another window is told, and what came of it', async (view) => {
+  const { page, window_, done } = await deleting(view);
+  await inWorld(page, `world.profile({ deletion: 'underWay' })`);
+  await window_.getByText('in another window of Dirac', { exact: false }).waitFor();
+  await inWorld(page, `world.profile({ deletion: 'notKnown' })`);
+  await window_.getByText('Dirac does not know whether', { exact: false }).waitFor();
+  await done();
+});
+
+check("Account: a provider's page deletes it where the homeserver does not", async (view) => {
+  const { page, window_, press, confirm, done } = await deleting(view, {
+    before: () => {
+      window.opened = [];
+      /** @type {any} */ (window).open = () => ({
+        closed: false,
+        close: () => window.opened.push('closed'),
+        location: { replace: (to) => window.opened.push(to) },
+      });
+    },
+  });
+  await answers(page, { t: 'notOffered' });
+  await inWorld(page, 'world.provider[value] = { unreachable: true }', MIKA);
+  await press('Delete account');
+  await confirm();
+  await window_.getByText('could not reach it', { exact: false }).waitFor();
+  await inWorld(page, 'world.provider[value] = {}', MIKA);
+  await press('Try again');
+  await window_.getByText('names no page that does', { exact: false }).waitFor();
+  await page.keyboard.press('Escape');
+  await window_.waitFor({ state: 'detached' });
+
+  const url = 'https://accounts.harbor.example/delete';
+  await inWorld(page, 'world.provider[value[0]] = { deactivate: value[1] }', [MIKA, url]);
+  await page.getByRole('button', { name: 'Delete…' }).click();
+  await press('Delete account');
+  await confirm();
+  // Noted before the page opens, and not opened where that fails.
+  await inWorld(page, `world.refuse('account.notePageDeletion', 'The disk is full')`);
+  await press('Continue on accounts.harbor.example');
+  await window_.getByRole('alert').getByText('The disk is full').waitFor();
+  assert.deepEqual(await page.evaluate(() => window.opened), ['closed']);
+  await inWorld(
+    page,
+    `world.backend.handle('account.notePageDeletion', ({ opening }) => {
+       world.profile({ deletion: opening ? 'onProviderPage' : undefined });
+       return null;
+     })`
+  );
+  await press('Continue on accounts.harbor.example');
+  await window_.getByText('It cannot confirm a deletion made there.', { exact: false }).waitFor();
+  assert.deepEqual(await page.evaluate(() => window.opened), ['closed', url]);
+  assert.deepEqual((await asked(page, 'account.notePageDeletion')).at(-1), {
+    signIn: 'sign-in-0',
+    opening: true,
+  });
+  await window_.getByRole('button', { name: 'Open again' }).waitFor();
+  await done();
+});
+
 // Emojis & Stickers.
 
 const OWN_PACK = 'im.ponies.user_emotes';
@@ -1509,9 +1672,81 @@ check('Indexed rooms: with the index off the page leads to its switch', async (v
   const at = await open(view, {
     at: `settings=indexedRooms&settingsAccount=${encodeURIComponent(OWL)}`,
   });
-  const { settings, heading, done } = at;
+  const { page, settings, heading, done } = at;
+  // What is indexed can still be seen and deleted, but nothing is added to it.
+  await inWorld(page, `world.indexed('!owls:sky.example', { messages: 7 }, value)`, OWL);
+  await settings.getByText('!owls:sky.example').waitFor();
+  assert.equal(await settings.getByRole('switch').isDisabled(), true);
+  assert.equal(await settings.getByRole('button', { name: 'Index another room' }).count(), 0);
+  await settings.getByRole('button', { name: 'Delete the index of !owls:sky.example' }).click();
+  await page.getByRole('button', { name: 'Delete', exact: true }).click();
+  await settings.getByText('!owls:sky.example').waitFor({ state: 'detached' });
   await settings.getByRole('button', { name: /The search index is off/ }).click();
   await heading('Storage').waitFor();
+  await done();
+});
+
+check('Storage: an index that cannot be read is made again once asked', async (view) => {
+  const { page, row, settings, done } = await open(view, { at: 'settings=storage' });
+  const again = settings.getByText('Delete this index and make it again');
+  // One that only did not open is kept.
+  await inWorld(page, `world.index({ unavailable: 'failed' })`);
+  await row('index').getByText('It is kept: reload Dirac', { exact: false }).waitFor();
+  assert.equal(await again.count(), 0);
+  await inWorld(page, `world.index({ unavailable: 'unreadable' })`);
+  await again.waitFor();
+  await row('index').getByRole('button', { name: 'Delete…' }).click();
+  const question = page.getByTestId('settings-question');
+  await question.getByRole('button', { name: 'Cancel' }).click();
+  assert.deepEqual(await asked(page, 'search.reset'), []);
+  await row('index').getByRole('button', { name: 'Delete…' }).click();
+  await question.getByRole('button', { name: 'Delete', exact: true }).click();
+  await again.waitFor({ state: 'detached' });
+  assert.deepEqual(await asked(page, 'search.reset'), [{ keepPicks: true }]);
+  await done();
+});
+
+check('Storage: a change of fetching goes onto what the app has then', async (view) => {
+  const { page, settings, done } = await open(view, {
+    at: 'settings=storage',
+    query: 'host=server',
+  });
+  const kept_ = () => page.evaluate(() => window.preferences.prefetch().settings);
+  const large = settings.getByRole('switch', { name: 'Large public rooms too' });
+  await large.waitFor();
+  const before = await kept_();
+  // Another window of the app has just changed something else.
+  await page.evaluate(() => {
+    window.preferences.prefetch().settings.pictureLimit = 12_345_678;
+  });
+  await large.click();
+  await eventually(kept_, {
+    ...before,
+    pictureLimit: 12_345_678,
+    largePublicRooms: !before.largePublicRooms,
+  });
+  await done();
+});
+
+check('Appearance: a date pattern set elsewhere shows as one of its own', async (view) => {
+  const { page, settings, row, done } = await open(view, { at: 'settings=appearance' });
+  await row('dates')
+    .getByRole('button', { name: /^Dates/ })
+    .waitFor();
+  await page.evaluate(() => {
+    const kept = { ...window.preferences.settings(), dateFormatString: 'YYYY [and] M' };
+    localStorage.setItem('settings', JSON.stringify(kept));
+    window.dispatchEvent(
+      new StorageEvent('storage', {
+        key: 'settings',
+        newValue: JSON.stringify(kept),
+        storageArea: localStorage,
+      })
+    );
+  });
+  const field = settings.getByRole('textbox', { name: 'Your own pattern' });
+  await field.waitFor();
+  assert.equal(await field.inputValue(), 'YYYY [and] M');
   await done();
 });
 
@@ -1559,6 +1794,27 @@ check('Developer tools: account data is read, changed and added', async (view) =
   await json.getByRole('button', { name: 'Save' }).click();
   await json.waitFor({ state: 'detached' });
   assert.deepEqual(await held(page, 'org.example.new'), {});
+  // What encryption keeps there is not overwritten at the first press.
+  await settings.getByRole('button', { name: 'Add account data' }).click();
+  await json.getByRole('textbox', { name: 'Type' }).fill('m.secret_storage.default_key');
+  await json.getByRole('button', { name: 'Save' }).click();
+  await json.getByText('can lock you out of your encrypted messages', { exact: false }).waitFor();
+  assert.equal(await held(page, 'm.secret_storage.default_key'), null);
+  await json.getByRole('button', { name: 'Overwrite' }).click();
+  await json.waitFor({ state: 'detached' });
+  assert.deepEqual(await held(page, 'm.secret_storage.default_key'), {});
+  // The whole index goes from its page.
+  await page.evaluate(() => {
+    window.location.hash = window.location.hash.replace(
+      'settings=developer',
+      'settings=indexedRooms'
+    );
+  });
+  await settings.getByRole('button', { name: 'Make the whole index again' }).waitFor();
+  await settings.getByRole('button', { name: 'Delete the whole index' }).click();
+  await page.getByRole('button', { name: 'Delete', exact: true }).click();
+  await settings.getByText('None yet').waitFor();
+  assert.deepEqual(await asked(page, 'search.reset'), [{ keepPicks: false }]);
   await done();
 });
 

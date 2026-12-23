@@ -1,7 +1,6 @@
 import React, { useState } from 'react';
 import type { IndexedRoom, RoomPrefetch } from '../../../../../backend/protocol.gen';
 import { useCommand, useStreamValue } from '../../../../../backend/hooks';
-import { backendRuns } from '../../../../host/ways';
 import { useTimeoutToggle } from '../../../../hooks/useTimeoutToggle';
 import { hiddenRoomMediaKey } from '../../../../state/hiddenMedia';
 import { useIsMediaHidden, useSetMediaHidden } from '../../../../state/hooks/hiddenMedia';
@@ -10,10 +9,9 @@ import {
   useHiddenMediaSyncController,
 } from '../../../../state/hooks/hiddenMediaSync';
 import { copyText } from '../../../../utils/dom';
-import { indexUnavailableReason } from '../../../message-search/searchIndex';
 import { JoinList } from '../../JoinList';
 import { Act, Option, Segments } from '../../controls';
-import { ForgetIndex, useIndexWords } from '../../indexed';
+import { ForgetIndex, indexProblem, useIndexWords } from '../../indexed';
 import { useFollow } from '../../links';
 import { LinkRow, Mark, Row, Section, Toggle } from '../../rows';
 import { useSetting } from '../../store';
@@ -76,7 +74,7 @@ function SearchIndex() {
   const [copied, setCopied] = useTimeoutToggle();
   const { account } = who;
   const status: IndexedRoom | undefined = index?.rooms.find((one) => one.roomId === roomId);
-  const unavailable = indexUnavailableReason(index?.unavailable, backendRuns() === 'app');
+  const unavailable = indexProblem(index?.unavailable);
   const pick = (picked: boolean) =>
     picking.run(() => command('search.pickRoom', { roomId, picked }));
 

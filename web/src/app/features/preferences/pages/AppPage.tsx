@@ -2,12 +2,14 @@ import React from 'react';
 import { Icons } from 'folds';
 import { useSetAtom } from 'jotai';
 import { SERVER_BASE } from '../../../../backend/serverHost';
+import { backendRuns } from '../../../host/ways';
 import { useDesktopSettings } from '../../../hooks/useDesktopSettings';
 import { useLaunchProxy } from '../../../hooks/useLaunchProxy';
 import { usePWAInstallState } from '../../../hooks/usePWAInstall';
 import { pwaInstallAtom } from '../../../state/pwaInstall';
 import { DesktopSettings, setCloseToTrayEnabled } from '../../../utils/desktop';
-import { Act, Pick } from '../controls';
+import { isMacOS } from '../../../utils/user-agent';
+import { Act, Pick, PlainValue } from '../controls';
 import { usePlatform } from '../platform';
 import { Row, Section, Toggle } from '../rows';
 import { useSetting } from '../store';
@@ -97,11 +99,19 @@ function ServerSection() {
 
 function DownloadSettings() {
   const desktop = usePlatform() === 'desktop';
+  // Where the choice is not Dirac's.
+  let decides = backendRuns() === 'server' ? 'As your browser does' : undefined;
+  if (!decides && isMacOS()) decides = 'Always';
   const [ask, setAsk] = useSetting('downloadAsk');
   const [names, setNames] = useSetting('downloadNames');
   return (
     <Section title="Downloads">
-      {desktop && (
+      {desktop && decides && (
+        <Row s="askWhere">
+          <PlainValue>{decides}</PlainValue>
+        </Row>
+      )}
+      {desktop && !decides && (
         <Toggle
           s="askWhere"
           value={ask}

@@ -3,8 +3,11 @@
 // so that a page that writes something reads it back.
 import type { CommandName } from '../../src/backend/client';
 import type {
+  AccountManagement,
   AccountSummary,
   BackupInfo,
+  Deactivated,
+  DeletionLook,
   Device,
   IndexedRoom,
   JsonValue,
@@ -157,14 +160,23 @@ export class SettingsWorld {
     ])
   );
 
-  /** Where each account's identity provider ends sessions, if it has one. */
-  readonly provider: Record<string, { devices?: string; remove: Record<string, string> }> = {};
+  /** Where each account's identity provider ends sessions and accounts, if it has one. */
+  readonly provider: Record<string, Partial<AccountManagement>> = {};
+
+  /** How each homeserver answers when an account is to be deleted, and what is seen after. */
+  deletion: { answer: Deactivated; look: DeletionLook } = {
+    answer: { t: 'closed', recorded: true, removed: true },
+    look: 'open',
+  };
 
   /** The password the homeserver asks for before it logs devices out. */
   password = 'open sesame';
 
   /** The largest file the homeservers take. */
   uploadLimit = 50e6;
+
+  /** The sign-in of the account that is open in the app. */
+  readonly signIn = 'sign-in-0';
 
   readonly rooms: SettingsRooms;
 
@@ -283,6 +295,12 @@ export class SettingsWorld {
       ...now,
       rooms: fields ? [...others, { ...(was ?? indexedRoom(roomId, {})), ...fields }] : others,
     });
+  }
+
+  /** Changes how an account's whole index stands. */
+  index(fields: object, id = MIKA) {
+    const fixture = this.backend.fixture('searchIndex', {}, id);
+    fixture?.set({ ...fixture.get(), ...fields });
   }
 
   /** Mutes a room as every Matrix client does, with a push rule. */
@@ -424,9 +442,31 @@ export class SettingsWorld {
         return null;
       })
       .handle('devices.accountManagement', (_, id = MIKA) => ({
-        ...(this.provider[id] ?? { remove: {} }),
+        remove: {},
         unreachable: false,
+        ...this.provider[id],
       }))
+      .handle('account.deactivate', async (_, id = MIKA, requestId = 0) => {
+        // Noted before the request goes out, as the backend does.
+        this.profile({ deletion: 'underWay' }, id);
+        try {
+          await this.confirm(requestId);
+        } catch (error) {
+          this.profile({ deletion: undefined }, id);
+          throw error;
+        }
+        const { answer } = this.deletion;
+        if (answer.t === 'unknown') this.profile({ deletion: 'notKnown' }, id);
+        else if (answer.t !== 'closed') this.profile({ deletion: undefined }, id);
+        else if (!answer.recorded) this.profile({ deletion: 'confirmed' }, id);
+        return answer;
+      })
+      .handle('account.deletionCheck', () => this.deletion.look)
+      .handle('account.finishDeletion', () => this.deletion.answer)
+      .handle('account.notePageDeletion', ({ opening }, id = MIKA) => {
+        this.profile({ deletion: opening ? 'onProviderPage' : undefined }, id);
+        return null;
+      })
       .handle('devices.delete', async ({ deviceIds }, id = MIKA, requestId = 0) => {
         await this.confirm(requestId);
         this.devices((all) => all.filter((one) => !deviceIds.includes(one.deviceId)), id);
@@ -434,6 +474,18 @@ export class SettingsWorld {
       })
       .handle('search.pickRoom', ({ roomId, picked }, id = MIKA) => {
         this.indexed(roomId, { picked, history: picked ? 'fetching' : 'notPicked' }, id);
+        return null;
+      })
+      .handle('search.reset', ({ keepPicks }, id = MIKA) => {
+        const index = this.backend.fixture('searchIndex', {}, id);
+        if (!index) return null;
+        const now = index.get();
+        const again = (one: IndexedRoom) => indexedRoom(one.roomId, { ...one, messages: 0 });
+        index.set({
+          ...now,
+          unavailable: undefined,
+          rooms: keepPicks ? now.rooms.filter((one) => one.picked).map(again) : [],
+        });
         return null;
       })
       .handle('search.forgetRoom', ({ roomId }, id = MIKA) => {

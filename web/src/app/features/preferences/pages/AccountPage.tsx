@@ -10,6 +10,7 @@ import { nameOf } from '../../../pages/client/sidebar/AccountRail';
 import { copyToClipboard } from '../../../utils/dom';
 import { getMxIdLocalPart } from '../../../utils/matrix';
 import type { PageProps } from '../SettingsPlace';
+import { DeleteAccount } from '../account/DeleteAccount';
 import { EditableProvider } from '../editable';
 import { useAllowed } from '../homeserver';
 import { PictureRow } from '../PictureRow';
@@ -133,6 +134,7 @@ export function LogOut({ onClose }: { onClose: () => void }) {
 
 function LeavingSection() {
   const [leaving, setLeaving] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   return (
     <Section title="Leaving">
       <Row s="logOut">
@@ -140,7 +142,13 @@ function LeavingSection() {
           Log out
         </Act>
       </Row>
+      <Row s="deleteAccount">
+        <Act tone="Critical" icon={Icons.Delete} onClick={() => setDeleting(true)}>
+          Delete…
+        </Act>
+      </Row>
       {leaving && <LogOut onClose={() => setLeaving(false)} />}
+      {deleting && <DeleteAccount onClose={() => setDeleting(false)} />}
     </Section>
   );
 }

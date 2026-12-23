@@ -1,4 +1,5 @@
 import React, { ReactNode, createContext, useContext, useMemo } from 'react';
+import { openExternalUrl } from '../../utils/desktop';
 import type { SettingsAddress } from './address';
 import type { SettingId } from './catalogue';
 import { useSettingsPlace } from './useSettingsPlace';
@@ -21,3 +22,20 @@ export const useFollow = (): ((address: SettingsAddress, row?: SettingId) => voi
   const { follow } = useSettingsPlace();
   return useMemo(() => (address, row) => follow(address, { ...here, at: row }), [here, follow]);
 };
+
+/** A page of the web, which opens outside of Dirac. */
+export function WebLink({ to, children }: { to: string; children: string }) {
+  return (
+    <a
+      href={to}
+      target="_blank"
+      rel="noreferrer noopener"
+      onClick={(evt) => {
+        evt.preventDefault();
+        openExternalUrl(to).catch(() => undefined);
+      }}
+    >
+      {children}
+    </a>
+  );
+}

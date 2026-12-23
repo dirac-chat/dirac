@@ -1,0 +1,73 @@
+import React from 'react';
+import { Box, Text } from 'folds';
+import { Problem } from '../useAct';
+
+export { unresolvedDeletion } from './deletion';
+
+/** How this device's session stands since the deletion was asked for. */
+export type SessionSince = 'working' | 'ended' | 'expired' | 'startFailed';
+
+const SINCE: Record<SessionSince, string> = {
+  working: 'the account still works on this device for now',
+  ended: 'this device has since been signed out',
+  expired: "this device's session has since expired",
+  startFailed: 'Dirac has since been unable to start the account on this device',
+};
+
+/**
+ * Said wherever an account can be removed from this device while nobody
+ * knows whether its homeserver deleted it. `page`: it was to be deleted on
+ * its provider's page.
+ */
+export function DeletionNotKnown({
+  who,
+  page,
+  since,
+}: {
+  who: string;
+  page: boolean;
+  since: SessionSince;
+}) {
+  return (
+    <Box direction="Column" gap="300" data-testid="deletion-not-known">
+      <Text size="H5">{`Dirac does not know whether ${who} was deleted.`}</Text>
+      <Text size="T300">
+        {page
+          ? `You opened your account provider's page to delete it, and ${SINCE[since]}. Dirac cannot confirm a deletion made there.`
+          : `The answer got lost, and ${SINCE[since]}.`}
+      </Text>
+      <Text size="T300">
+        If you can log in again, the account still exists. A refusal may not say whether it was
+        deleted.
+      </Text>
+      <Problem>
+        If you remove it from this device, you may lose encrypted messages whose keys are only here,
+        even if the account still exists.
+      </Problem>
+    </Box>
+  );
+}
+
+/** Says that a deleted account is still on this device, and why. */
+export function RemoveFailedText({
+  who,
+  error,
+  unrecorded,
+}: {
+  who: string;
+  error?: { message: string };
+  /** The deletion is not noted here either: a restart would not know of it. */
+  unrecorded: boolean;
+}) {
+  const why = error ? ` (${error.message})` : '';
+  return (
+    <Box direction="Column" gap="200">
+      <Text>{`Your homeserver deleted ${who}.`}</Text>
+      <Text size="T300">
+        {unrecorded
+          ? `Dirac could not note this${why}, so everything of the account is still on this device. Try again before you close Dirac: after that it only knows that it asked.`
+          : `Dirac could not finish removing it from this device${why}. It tries again when it starts.`}
+      </Text>
+    </Box>
+  );
+}

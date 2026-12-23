@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import type { PrefetchSettings, PrefetchState } from '../../../backend/protocol.gen';
 import { useBackend } from '../../../backend/hooks';
 import { useHostCapability } from '../../components/BackendLoader';
@@ -33,15 +33,23 @@ export const usePrefetch = (): Prefetch => {
   const [chosen, setChosen] = useState<PrefetchSettings>();
   const [failed, setFailed] = useState<string>();
   const now = data && chosen ? { ...data, settings: chosen } : data;
+  /** The change being kept; the next one waits for it. */
+  const last = useRef<Promise<unknown>>(Promise.resolve());
 
   const change = (patch: Partial<PrefetchSettings>) => {
     if (!now) return;
     const next = { ...now.settings, ...patch };
     setChosen(next);
     setFailed(undefined);
-    backend
-      .request('prefetch.setSettings', next)
-      .then(refetch)
+    // The app takes all of them at once: this goes onto what it has then, which
+    // another window may have changed since the last look.
+    const keep = async () => {
+      const { settings } = await backend.request('prefetch.state', {});
+      await backend.request('prefetch.setSettings', { ...settings, ...patch });
+      await refetch();
+    };
+    last.current = last.current
+      .then(keep)
       .catch((err: unknown) => setFailed(reason(err)))
       // A later choice is on its way and shows until its own answer.
       .finally(() => setChosen((latest) => (latest === next ? undefined : latest)));

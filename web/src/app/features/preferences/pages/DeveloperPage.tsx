@@ -2,7 +2,7 @@ import React from 'react';
 import { useAccount, useCommand, useStreamItems } from '../../../../backend/hooks';
 import { useMediaClient } from '../../../hooks/useMediaClient';
 import { useTimeoutToggle } from '../../../hooks/useTimeoutToggle';
-import { copyToClipboard } from '../../../utils/dom';
+import { copyText } from '../../../utils/dom';
 import type { PageProps } from '../SettingsPlace';
 import { AsWithLists } from '../As';
 import { Act } from '../controls';
@@ -11,26 +11,39 @@ import { EventList } from '../developer/EventList';
 import { WhoseAccount } from '../frame';
 import { Row, Section, Spot, Toggle } from '../rows';
 import { useSetting } from '../store';
+import { Problem, useAct } from '../useAct';
 import { useSettingsPlace, useSettingsAddress } from '../useSettingsPlace';
 
 function AccessToken() {
   const media = useMediaClient();
   const [copied, setCopied] = useTimeoutToggle();
+  const copying = useAct();
+  const token = media.getAccessToken();
+  // A Dirac server keeps it to itself.
+  if (!token) return null;
+  const copy = async () => {
+    if (!(await copyText(token))) throw new Error('It could not be copied.');
+    setCopied();
+  };
   return (
-    <Row s="token" note="Whoever has it can act as you until you log out here.">
-      <Act
-        label="Copy the access token"
-        disabled={!media.getAccessToken()}
-        onClick={() => {
-          copyToClipboard(media.getAccessToken() ?? '');
-          setCopied();
-        }}
-      >
+    <Row
+      s="token"
+      note="Whoever has it can act as you until you log out here."
+      under={copying.problem && <Problem>{copying.problem}</Problem>}
+    >
+      <Act label="Copy the access token" busy={copying.busy} onClick={() => copying.run(copy)}>
         {copied ? 'Copied' : 'Copy'}
       </Act>
     </Row>
   );
 }
+
+/** What encryption keeps in the account's data. */
+const KEEPS_KEYS = /^m\.(secret_storage|cross_signing|megolm_backup)\./;
+const riskOfData = (type: string): string | undefined =>
+  KEEPS_KEYS.test(type)
+    ? 'A wrong value here can lock you out of your encrypted messages.'
+    : undefined;
 
 function AccountData() {
   const command = useCommand();
@@ -43,6 +56,7 @@ function AccountData() {
           what="account data"
           title="Account Data"
           names={['type']}
+          riskOf={riskOfData}
           onSave={({ type, content }) => command('account.setData', { type, content })}
         />
       </Spot>

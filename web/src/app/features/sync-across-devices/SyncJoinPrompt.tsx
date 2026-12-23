@@ -48,6 +48,8 @@ export function SyncJoinPrompt() {
       modalFlexHeight
     >
       <SyncJoinPromptContent
+        // The next question is not done with the answer to this one.
+        key={entry.feature}
         controller={entry.controller}
         copy={entry.copy}
         lead={entry.copy.joinLead}

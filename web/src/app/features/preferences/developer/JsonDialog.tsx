@@ -31,6 +31,7 @@ export function JsonDialog({
   names = [],
   content,
   save = 'Save',
+  riskOf,
   onSave,
   onClose,
 }: {
@@ -39,6 +40,8 @@ export function JsonDialog({
   names?: (keyof Named)[];
   content: JsonValue;
   save?: string;
+  /** What saving a type can do; said before it is done. */
+  riskOf?: (type: string) => string | undefined;
   onSave?: (event: Named & { content: JsonValue }) => Promise<unknown>;
   onClose: () => void;
 }) {
@@ -49,6 +52,8 @@ export function JsonDialog({
   const [asked, setAsked] = useState(false);
   const [copied, setCopied] = useTimeoutToggle();
   const saving = useAct();
+  const [told, setTold] = useState(false);
+  const risk = riskOf?.(name.type.trim());
   const text = typed ?? now;
   const { content: next, problem } = parsed(text);
   const nameless = names.includes('type') && !name.type.trim();
@@ -56,6 +61,10 @@ export function JsonDialog({
     evt.preventDefault();
     setAsked(true);
     if (!onSave || nameless || next === undefined) return;
+    if (risk && !told) {
+      setTold(true);
+      return;
+    }
     if (await saving.run(() => onSave({ ...name, type: name.type.trim(), content: next }))) {
       onClose();
     }
@@ -104,6 +113,7 @@ export function JsonDialog({
           }}
         />
         <Problem>{asked ? problem : undefined}</Problem>
+        <Problem>{told ? risk : undefined}</Problem>
         <Problem>{saving.problem}</Problem>
         <Box gap="200" justifyContent="End" wrap="Wrap">
           <Act
@@ -115,8 +125,8 @@ export function JsonDialog({
             {copied ? 'Copied' : 'Copy'}
           </Act>
           {onSave && (
-            <Act submit tone="Primary" busy={saving.busy}>
-              {save}
+            <Act submit tone={told && risk ? 'Critical' : 'Primary'} busy={saving.busy}>
+              {told && risk ? 'Overwrite' : save}
             </Act>
           )}
         </Box>

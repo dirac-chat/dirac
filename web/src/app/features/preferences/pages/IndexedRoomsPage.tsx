@@ -1,20 +1,36 @@
 import React, { useMemo, useState } from 'react';
 import { Icon, IconButton, Icons, Input, Switch } from 'folds';
 import type { IndexedRoom, RoomSummary } from '../../../../backend/protocol.gen';
-import { useCommand, useStreamItems, useStreamValue } from '../../../../backend/hooks';
+import {
+  useCommand,
+  useStreamItems,
+  useStreamStatus,
+  useStreamValue,
+} from '../../../../backend/hooks';
 import type { PageProps } from '../SettingsPlace';
-import { Option, PickFromMany } from '../controls';
+import { Act, Option, PickFromMany } from '../controls';
 import { RoomFace } from '../faces';
-import { ForgetIndex, useIndexWords } from '../indexed';
+import { ForgetIndex, ResetIndex, useIndexWords } from '../indexed';
 import { useFollow } from '../links';
 import { LinkRow, Row, Section } from '../rows';
+import { useSetting } from '../store';
 import { Problem, useAct } from '../useAct';
 import * as css from '../controls.css';
 
 /** From how many rooms on a field to find one by its name helps. */
 const MANY = 12;
 
-function IndexedRoomRow({ room, status }: { room: RoomSummary; status: IndexedRoom }) {
+type Indexed = Pick<RoomSummary, 'roomId' | 'name' | 'avatarUrl'>;
+
+function IndexedRoomRow({
+  room,
+  status,
+  indexing,
+}: {
+  room: Indexed;
+  status: IndexedRoom;
+  indexing: boolean;
+}) {
   const command = useCommand();
   const words = useIndexWords();
   const picking = useAct();
@@ -33,7 +49,7 @@ function IndexedRoomRow({ room, status }: { room: RoomSummary; status: IndexedRo
           variant="Primary"
           aria-label={`Fetch all messages of ${name}`}
           value={picked}
-          disabled={picking.busy}
+          disabled={picking.busy || !indexing}
           onChange={(next) =>
             picking.run(() => command('search.pickRoom', { roomId, picked: next }))
           }
@@ -64,19 +80,25 @@ export function IndexedRoomsPage({ who }: PageProps) {
   const { account } = who;
   const index = useStreamValue('searchIndex', {}, account);
   const rooms = useStreamItems('rooms', {}, account);
+  const roomsRead = useStreamStatus('rooms', {}, account) === 'ready';
   const adding = useAct();
   const [query, setQuery] = useState('');
+  const [developer] = useSetting('developerTools');
+  const [resetting, setResetting] = useState<'all' | 'again'>();
   const [indexed, others] = useMemo(() => {
     const joined = new Map(
       rooms.filter((room) => room.membership === 'joined').map((room) => [room.roomId, room])
     );
     const known = new Set(index?.rooms.map(({ roomId }) => roomId));
-    const byName = (a: RoomSummary, b: RoomSummary) =>
+    const byName = (a: Indexed, b: Indexed) =>
       a.name.localeCompare(b.name) || a.roomId.localeCompare(b.roomId);
     return [
       (index?.rooms ?? [])
         .flatMap((status) => {
-          const room = joined.get(status.roomId);
+          // One of a room the account left is there to delete, by its ID.
+          const { roomId } = status;
+          const gone = roomsRead ? { roomId, name: roomId } : undefined;
+          const room: Indexed | undefined = joined.get(roomId) ?? gone;
           return room ? [{ room, status }] : [];
         })
         .sort((a, b) => byName(a.room, b.room)),
@@ -84,23 +106,21 @@ export function IndexedRoomsPage({ who }: PageProps) {
         .filter((room) => room.encrypted && !room.isSpace && !known.has(room.roomId))
         .sort(byName),
     ];
-  }, [rooms, index]);
+  }, [rooms, roomsRead, index]);
   const wanted = query.trim().toLowerCase();
   const shown = indexed.filter(({ room }) => room.name.toLowerCase().includes(wanted));
 
-  if (index && !index.enabled) {
-    return (
-      <Section title="Rooms">
+  // What is indexed can be seen and deleted while nothing is added to it.
+  const off = !!index && !index.enabled;
+  return (
+    <Section title="Rooms" note="Switched on, a room's older messages are fetched too.">
+      {off && (
         <LinkRow
           title="The search index is off for this account"
           onClick={() => follow({ page: 'storage', at: 'index', account })}
         />
-      </Section>
-    );
-  }
-  return (
-    <Section title="Rooms" note="Switched on, a room's older messages are fetched too.">
-      {others.length > 0 && (
+      )}
+      {!off && others.length > 0 && (
         <Row
           title="Index another room"
           note="Fetching all its messages can take a while."
@@ -134,12 +154,25 @@ export function IndexedRoomsPage({ who }: PageProps) {
         </div>
       )}
       {shown.map(({ room, status }) => (
-        <IndexedRoomRow key={room.roomId} room={room} status={status} />
+        <IndexedRoomRow key={room.roomId} room={room} status={status} indexing={!off} />
       ))}
-      {index?.roomsKnown && indexed.length === 0 && (
+      {!off && index?.roomsKnown && indexed.length === 0 && (
         <Row title="None yet" note="Encrypted rooms appear here once messages arrive in them." />
       )}
       {indexed.length > 0 && shown.length === 0 && <Row title="No indexed room is called that" />}
+      {developer && !!index && !index.unavailable && (
+        <Row title="The whole index">
+          <Act label="Delete the whole index" tone="Critical" onClick={() => setResetting('all')}>
+            Delete…
+          </Act>
+          <Act label="Make the whole index again" onClick={() => setResetting('again')}>
+            Make again…
+          </Act>
+        </Row>
+      )}
+      {resetting && (
+        <ResetIndex keepPicks={resetting === 'again'} onClose={() => setResetting(undefined)} />
+      )}
     </Section>
   );
 }

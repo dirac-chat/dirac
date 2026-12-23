@@ -11,12 +11,12 @@ import { backendRuns } from '../../../host/ways';
 import { useMediaClient } from '../../../hooks/useMediaClient';
 import { nameOf } from '../../../pages/client/sidebar/AccountRail';
 import { clearCacheAndReload } from '../../../utils/clearCache';
-import { indexUnavailableReason } from '../../message-search/searchIndex';
 import type { PageProps } from '../SettingsPlace';
 import { As } from '../As';
 import { settingInfo } from '../catalogue';
 import { Act, Choice, Opens, PlainValue } from '../controls';
 import { AccountFace } from '../faces';
+import { ResetIndex, canRemake, indexProblem } from '../indexed';
 import { useFollow } from '../links';
 import { usePlatform } from '../platform';
 import { LinkRow, Row, Section, Spot, Toggle } from '../rows';
@@ -146,12 +146,13 @@ function IndexSwitch({ who, alone }: { who: AccountSummary; alone: boolean }) {
   const index = useStreamValue('searchIndex', {}, who.account);
   const command = useCommand();
   const setting = useAct();
-  const unavailable = indexUnavailableReason(index?.unavailable, backendRuns() === 'app');
+  const unavailable = indexProblem(index?.unavailable);
   const rooms = index?.rooms.length ?? 0;
   const indexed = rooms === 1 ? '1 room indexed' : `${rooms} rooms indexed`;
   let note: string | undefined;
   if (index) note = index.enabled ? indexed : 'No index';
-  return (
+  const [resetting, setResetting] = useState(false);
+  const toggle = (
     <Toggle
       before={alone ? undefined : <AccountFace who={who} size={32} />}
       title={alone ? 'Search index' : nameOf(who)}
@@ -165,6 +166,19 @@ function IndexSwitch({ who, alone }: { who: AccountSummary; alone: boolean }) {
         (setting.problem ?? unavailable) && <Problem>{setting.problem ?? unavailable}</Problem>
       }
     />
+  );
+  return (
+    <>
+      {toggle}
+      {canRemake(index?.unavailable) && (
+        <Row title="Delete this index and make it again">
+          <Act tone="Critical" onClick={() => setResetting(true)}>
+            Delete…
+          </Act>
+        </Row>
+      )}
+      {resetting && <ResetIndex keepPicks onClose={() => setResetting(false)} />}
+    </>
   );
 }
 

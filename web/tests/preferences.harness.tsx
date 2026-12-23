@@ -45,6 +45,7 @@ import { MessageKeysProvider } from '../src/app/features/recovery/MessageKeysPro
 import { settingsAtom } from '../src/app/state/settings';
 import { pageCovered } from '../src/app/utils/pageCover';
 import { ClientInitStorageAtom } from '../src/app/pages/client/ClientInitStorageAtom';
+import { AccountProvider } from '../src/backend/hooks';
 import type { PrefetchState } from '../src/backend/protocol.gen';
 import { MockBackendProvider, exposeMockBackend, fixtureMediaClient } from './support/mockBackend';
 import { MIKA, SettingsWorld } from './support/settingsWorld';
@@ -211,15 +212,17 @@ createRoot(document.getElementById('root')!).render(
       <OverlayContainerProvider value={portal}>
         <Provider store={store}>
           <MockBackendProvider backend={backend} media={media}>
-            <PlatformProvider value={(params.get('app') as Platform) ?? undefined}>
-              <ClientInitStorageAtom>
-                <AuthRouteThemeManager>
-                  <MessageKeysProvider>
-                    <Harness />
-                  </MessageKeysProvider>
-                </AuthRouteThemeManager>
-              </ClientInitStorageAtom>
-            </PlatformProvider>
+            <AccountProvider account={backend.account} signIn={world.signIn}>
+              <PlatformProvider value={(params.get('app') as Platform) ?? undefined}>
+                <ClientInitStorageAtom>
+                  <AuthRouteThemeManager>
+                    <MessageKeysProvider>
+                      <Harness />
+                    </MessageKeysProvider>
+                  </AuthRouteThemeManager>
+                </ClientInitStorageAtom>
+              </PlatformProvider>
+            </AccountProvider>
           </MockBackendProvider>
         </Provider>
       </OverlayContainerProvider>

@@ -1,6 +1,7 @@
 import React, { useCallback } from 'react';
-import type { IndexedRoom } from '../../../backend/protocol.gen';
+import type { IndexUnavailable, IndexedRoom } from '../../../backend/protocol.gen';
 import { useCommand } from '../../../backend/hooks';
+import { backendRuns } from '../../host/ways';
 import { Question } from './Question';
 import { useAct } from './useAct';
 import { useDates } from './useDates';
@@ -49,6 +50,55 @@ export const useIndexWords = (): ((status: IndexedRoom) => string) => {
     [day]
   );
 };
+
+/** Why an index is not used, where it is not for a moment only. */
+export const indexProblem = (unavailable: IndexUnavailable | undefined): string | undefined => {
+  const again = backendRuns() === 'page' ? 'Reload' : 'Restart';
+  switch (unavailable) {
+    case 'noStorage':
+      return 'This window gives Dirac no place to keep an index, as private windows do.';
+    case 'failed':
+      return `The index could not be opened. It is kept: ${again.toLowerCase()} Dirac to try again.`;
+    case 'unreadable':
+      return `The index could not be read. ${again} Dirac to try again, or delete it.`;
+    case 'newer':
+      return 'A newer version of Dirac made this index. Update Dirac, or delete the index.';
+    default:
+      return undefined;
+  }
+};
+
+/** Whether deleting an index is a way out: never where it may only not have opened. */
+export const canRemake = (unavailable: IndexUnavailable | undefined): boolean =>
+  unavailable === 'unreadable' || unavailable === 'newer';
+
+/** Asks before the whole index of the account goes. */
+export function ResetIndex({
+  /** Its rooms stay chosen, and their messages are fetched again. */
+  keepPicks,
+  onClose,
+}: {
+  keepPicks: boolean;
+  onClose: () => void;
+}) {
+  const command = useCommand();
+  const resetting = useAct();
+  return (
+    <Question
+      title="Delete the Search Index?"
+      act="Delete"
+      doing={resetting}
+      onAct={async () => {
+        if (await resetting.run(() => command('search.reset', { keepPicks }))) onClose();
+      }}
+      onClose={onClose}
+    >
+      {keepPicks
+        ? 'Dirac makes it again, and fetches the messages of the rooms you chose once more.'
+        : 'Only messages that arrive from then on are found, until you choose rooms again.'}
+    </Question>
+  );
+}
 
 /** Asks before the index of one room goes. */
 export function ForgetIndex({
