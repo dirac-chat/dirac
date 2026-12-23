@@ -335,6 +335,7 @@ await mainViewSuite((check) => {
     await page.waitForTimeout(200);
     await view.world('release', 'notifications.list');
     await says(view, 'No new notifications').waitFor();
+    await page.waitForFunction(() => Reflect.get(window, 'seen').length > 3);
     assert.deepEqual(await seen(), ['waiting', 'none', 'rows', 'none']);
   });
 

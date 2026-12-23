@@ -224,6 +224,11 @@ check('opening a page asks once for what it shows, and no more', async (view) =>
     await page.evaluate((to) => {
       window.location.hash = `#/home/!room:harbor.example?${to}`;
     }, at(ASTRO, name));
+    // What it asks for comes in its own time, and nothing more after it.
+    const wanted = seen + pages[name].length;
+    await page
+      .waitForFunction((count) => window.mockBackend.calls().length >= count, wanted)
+      .catch(() => {});
     await page.waitForTimeout(250);
     const all = await page.evaluate(() =>
       window.mockBackend.calls().map(({ method, params }) => [method, params])
