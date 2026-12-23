@@ -551,9 +551,6 @@ function AddAccountDialog({ view, backend, shown: stillShown }: DialogProps) {
 export function AddAccount() {
   const backend = useAppBackend();
   const { search } = useLocation();
-  const dbgLocation = useLocation();
-  const dbgType = useNavigationType();
-  useEffect(() => {}, [dbgLocation, dbgType]);
   useEffect(() => {
     settleClaims(backend);
     return backend.accounts.subscribe(() => settleClaims(backend));
