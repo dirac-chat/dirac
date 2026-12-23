@@ -280,7 +280,8 @@ const run = async () => {
   await current.getByRole('button', { name: /^Name and details of / }).click();
   await current.getByRole('textbox', { name: /^Name of / }).fill('Harbor laptop');
   await current.getByRole('button', { name: 'Save', exact: true }).click();
-  await current.getByText('Harbor laptop', { exact: true }).waitFor(PATIENCE);
+  // Its row says beside the name which device this is.
+  await current.getByText(/^Harbor laptop\b/).waitFor(PATIENCE);
   const listed = await outside.get('/devices');
   assert.ok(listed.devices.some((entry) => entry.display_name === 'Harbor laptop'));
 
