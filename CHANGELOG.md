@@ -80,6 +80,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Two quick changes to the addresses of a room are both kept. The second could undo the first.
 - A new emoji pack for a room never replaces one of the same name that somebody else has just made there.
 - What you change on an emoji pack while it is being saved stays, for the next save.
+- A keyword or a date pattern that is too long says so, and stays in its field to be shortened.
 
 ### Messages and pictures
 

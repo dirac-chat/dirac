@@ -2,9 +2,11 @@ import React, { FormEventHandler, useRef, useState } from 'react';
 import { Icon, Icons, Input, Text } from 'folds';
 import type { AccountSummary } from '../../../../backend/protocol.gen';
 import { useSetting } from '../../../state/preferences';
+import { MAX_TEXT } from '../../../state/preferences/table';
 import { SealedMark, WhyLocked } from '../Kept';
 import { Act, Segments } from '../controls';
 import { Row, Section } from '../rows';
+import { Problem } from '../useAct';
 import * as controls from '../controls.css';
 import * as css from '../rows.css';
 
@@ -13,6 +15,7 @@ export function KeywordSettings({ who }: { who: AccountSummary }) {
   const [words, setWords] = useSetting('keywords', who.account);
   const [match, setMatch] = useSetting('keywordMatch', who.account);
   const [typed, setTyped] = useState('');
+  const [tooLong, setTooLong] = useState(false);
   const field = useRef<HTMLInputElement>(null);
   const list = useRef<HTMLDivElement>(null);
   const shown = [...new Set(words)];
@@ -20,6 +23,10 @@ export function KeywordSettings({ who }: { who: AccountSummary }) {
   const add: FormEventHandler = (evt) => {
     evt.preventDefault();
     const word = typed.trim();
+    if (word.length > MAX_TEXT) {
+      setTooLong(true);
+      return;
+    }
     if (word && !words.includes(word)) setWords([...words, word]);
     setTyped('');
     field.current?.focus();
@@ -69,11 +76,13 @@ export function KeywordSettings({ who }: { who: AccountSummary }) {
                   radii="400"
                   placeholder="Add a word"
                   aria-label="Add a word"
+                  aria-invalid={tooLong || undefined}
                   autoComplete="off"
                   value={typed}
-                  onChange={(evt: React.ChangeEvent<HTMLInputElement>) =>
-                    setTyped(evt.target.value)
-                  }
+                  onChange={(evt: React.ChangeEvent<HTMLInputElement>) => {
+                    setTyped(evt.target.value);
+                    setTooLong(false);
+                  }}
                 />
               </div>
               {typed.trim() && (
@@ -81,6 +90,7 @@ export function KeywordSettings({ who }: { who: AccountSummary }) {
                   Add
                 </Act>
               )}
+              {tooLong && <Problem>{`A keyword has at most ${MAX_TEXT} characters.`}</Problem>}
             </form>
           </>
         }

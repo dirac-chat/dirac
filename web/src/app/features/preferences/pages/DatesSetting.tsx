@@ -11,6 +11,7 @@ import {
 import { Option, Pick, PickFromMany, TextValue } from '../controls';
 import { Row } from '../rows';
 import { useSetting } from '../../../state/preferences';
+import { MAX_TEXT } from '../../../state/preferences/table';
 import * as css from './appearance.css';
 
 const FORMATS: DateFormat[] = [
@@ -42,6 +43,10 @@ export function DatesSetting({ now }: { now: number }) {
   // Another window may change it while this page is open.
   useEffect(() => setTyped(format), [format]);
   const show = (pattern: string) => inZone(now, timeZone || undefined).format(pattern);
+  const wanted = typed.trim();
+  let problem: string | undefined;
+  if (!wanted) problem = 'Write a pattern, or choose one of the usual ones.';
+  else if (wanted.length > MAX_TEXT) problem = `A pattern has at most ${MAX_TEXT} characters.`;
   return (
     <Row
       s="dates"
@@ -52,12 +57,10 @@ export function DatesSetting({ now }: { now: number }) {
               label="Your own pattern"
               value={format}
               placeholder="D MMM YYYY"
-              problem={
-                typed.trim() ? undefined : 'Write a pattern, or choose one of the usual ones.'
-              }
-              note={typed.trim() && `Shows as ${show(typed.trim())}`}
+              problem={problem}
+              note={!problem && `Shows as ${show(wanted)}`}
               onChange={setTyped}
-              onSave={(pattern) => pattern && setFormat(pattern)}
+              onSave={(pattern) => !problem && setFormat(pattern)}
             />
             <dl className={css.Tokens}>
               {PARTS.map(([token, words]) => (

@@ -255,6 +255,23 @@ check('keywords are added, removed and matched as chosen', async (view) => {
   await done();
 });
 
+check('a keyword that is too long to keep is said, and stays to be shortened', async (view) => {
+  const { row, kept, done } = await open(view, { at: 'settings=notifications' });
+  const words = async () => (await kept()).notificationSettings.keywords;
+  const field = row('keywords').getByRole('textbox', { name: 'Add a word' });
+  await field.fill('x'.repeat(201));
+  await field.press('Enter');
+  await row('keywords').getByRole('alert').getByText('at most 200 characters').waitFor();
+  assert.equal((await field.inputValue()).length, 201);
+  assert.deepEqual(await words(), []);
+  await field.fill('x'.repeat(200));
+  await row('keywords').getByRole('alert').waitFor({ state: 'detached' });
+  await field.press('Enter');
+  await eventually(words, ['x'.repeat(200)]);
+  assert.equal(await field.inputValue(), '');
+  await done();
+});
+
 check('rooms with their own setting lead to it', async (view) => {
   const { row, address, done } = await open(view, { at: 'settings=notifications' });
   const rooms = row('ownRooms').getByRole('button');

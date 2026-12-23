@@ -1030,6 +1030,22 @@ check('Appearance: a date pattern set elsewhere shows as one of its own', async 
   await done();
 });
 
+check('Appearance: a date pattern that is too long to keep is said', async (view) => {
+  const at = await open(view, { at: 'settings=appearance' });
+  const { row, kept, done } = at;
+  await pick(at, 'dates', 'Your own pattern');
+  const field = row('dates').getByRole('textbox', { name: 'Your own pattern' });
+  await field.fill(`[${'x'.repeat(200)}] D`);
+  await row('dates').getByRole('alert').getByText('at most 200 characters').waitFor();
+  await field.press('Enter');
+  assert.equal((await kept()).dateFormatString, 'D MMM YYYY');
+  await field.fill('[day] D');
+  await row('dates').getByRole('alert').waitFor({ state: 'detached' });
+  await field.press('Enter');
+  await eventually(async () => (await kept()).dateFormatString, '[day] D');
+  await done();
+});
+
 check('About: the developer tools come and go with their switch', async (view) => {
   const at = await open(view, { at: 'settings=about' });
   const { page, settings, heading, kept, done } = at;
