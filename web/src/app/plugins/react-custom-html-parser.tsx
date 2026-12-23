@@ -405,6 +405,13 @@ const HEADINGS: Partial<
   h6: { as: 'h6', size: 'H6' },
 };
 
+const isWithin = (node: DOMNode, name: string): boolean => {
+  for (let up = node.parent; up; up = up.parent) {
+    if ('name' in up && up.name === name) return true;
+  }
+  return false;
+};
+
 type HtmlParserParams = {
   linkifyOpts: LinkifyOpts;
   highlightRegex?: RegExp;
@@ -564,9 +571,8 @@ export const getHtmlParser = (
       }
 
       if (domNode instanceof DOMText) {
-        const linkify =
-          !(domNode.parent && 'name' in domNode.parent && domNode.parent.name === 'code') &&
-          !(domNode.parent && 'name' in domNode.parent && domNode.parent.name === 'a');
+        // An address in a link is a part of it, however far within.
+        const linkify = !isWithin(domNode, 'a') && !isWithin(domNode, 'code');
 
         const jsx = (
           <NotificationText

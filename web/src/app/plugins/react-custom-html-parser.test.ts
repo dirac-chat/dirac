@@ -76,6 +76,12 @@ test('addresses in the text are links, those in code and in links are not', () =
     shown('<a href="https://example.org">https://b.example</a>'),
     '<a href="https://example.org">https://b.example</a>'
   );
+  assert.equal(
+    shown(
+      '<a href="https://example.org"><b>https://b.example</b> <u><i>http://c.example</i></u></a>'
+    ),
+    '<a href="https://example.org"><b>https://b.example</b> <u><i>http://c.example</i></u></a>'
+  );
 });
 
 test('a link to a person, a room or a message is a mention', () => {
