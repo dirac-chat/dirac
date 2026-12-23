@@ -25,6 +25,7 @@ mod redact;
 pub mod rooms;
 pub mod search;
 pub mod session;
+pub mod settings;
 pub mod table;
 pub mod timeline;
 #[cfg(feature = "ts")]

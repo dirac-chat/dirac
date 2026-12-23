@@ -11,6 +11,7 @@ use ts_rs::{Config, TS, TypeVisitor};
 use crate::{
     PROTOCOL_VERSION,
     envelope::ENVELOPE_TS,
+    settings::{KEYWORD, SettingKey},
     table::{Scope, Shape, command_table, stream_table},
 };
 
@@ -78,6 +79,13 @@ pub fn generate() -> String {
     collector.visit::<crate::media::UploadProgress>();
     collector.visit::<crate::ListOp<()>>();
     collector.visit::<crate::KeyedOp<()>>();
+    // Named by `SETTINGS` below; what is sent has the name as text.
+    collector.visit::<SettingKey>();
+    collector.visit::<crate::settings::AccountSettings>();
+    collector.visit::<crate::settings::SetSettingsParams>();
+    collector.visit::<crate::settings::OfferSettingsParams>();
+    collector.visit::<crate::settings::SettingsOffered>();
+    collector.visit::<crate::settings::ChooseSettingsParams>();
 
     let cfg = &collector.cfg;
     let mut out = String::new();
@@ -152,7 +160,26 @@ pub fn generate() -> String {
         )
         .unwrap();
     }
-    out.push_str("} as const;\n");
+    out.push_str("} as const;\n\n/** Where each setting is kept in the account, and the careful side of the private ones that have one. */\nexport const SETTINGS = {\n");
+    for key in SettingKey::ALL {
+        let part = serde_json::to_value(key.part()).expect("a part has a name");
+        let careful = key
+            .careful()
+            .map(|careful| format!(", careful: {careful}"))
+            .unwrap_or_default();
+        writeln!(
+            out,
+            "  '{}': {{ part: '{}'{careful} }},",
+            key.name(),
+            part.as_str().expect("a part's name is text"),
+        )
+        .unwrap();
+    }
+    writeln!(
+        out,
+        "}} as const satisfies Record<SettingKey, {{ part: SettingsPart; careful?: boolean }}>;\n\n/** What the name of a keyword's entry starts with. */\nexport const KEYWORD_PREFIX = '{KEYWORD}';"
+    )
+    .unwrap();
     // ts-rs leaves a space after a field followed by its doc comment.
     out.lines()
         .map(|line| format!("{}\n", line.trim_end()))
