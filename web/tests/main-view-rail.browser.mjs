@@ -1,8 +1,12 @@
 // The rail at the left edge, in the whole app on the mock backend: accounts
 // with their spaces and folders, what is unread in them, their menus, and
 // what is dragged there.
-import { mainViewSuite } from './support/mainView.mjs';
-import { GUILD, threeAccounts } from './support/spaceTree.mjs';
+import assert from 'node:assert/strict';
+import { eventually, mainViewSuite } from './support/mainView.mjs';
+import { GUILD, KILNS, LOOMS, threeAccounts } from './support/spaceTree.mjs';
+
+const at = '/home/!harbor:example.org';
+const TIDES = 'High tide is at noon';
 
 /** A button of the rail, by its whole name. */
 const tile = (view, name) =>
@@ -22,6 +26,43 @@ const refuseCopies = (view) =>
   });
 
 await mainViewSuite((check) => {
+  check('the menu of a tile does what it says, and opens nothing', { at }, async (view) => {
+    const { page, over } = view;
+    await view.message(TIDES).waitFor();
+    const here = page.url();
+    await view.world('unread', LOOMS, { messages: 2 });
+    await tile(view, 'Makers Guild').click({ button: 'right' });
+    await over.getByRole('button', { name: 'Space Settings' }).waitFor();
+    assert.deepEqual(await view.offered(), [
+      'Mark as Read',
+      'Pin',
+      'Invite',
+      'Copy Link',
+      'Space Settings',
+    ]);
+    await view.choose('Mark as Read');
+    await view.askedFor('rooms.markRead', { roomIds: [LOOMS, KILNS], private: false });
+    await choose(view, 'Makers Guild', 'Pin');
+    await page.locator('[data-pinned="true"]').waitFor();
+    await choose(view, 'Makers Guild', 'Unpin');
+    await page.locator('[data-pinned="true"]').waitFor({ state: 'detached' });
+    await choose(view, 'Makers Guild', 'Copy Link');
+    await view.copies(`https://matrix.to/#/${GUILD}?via=example.org`);
+    await view.sees(view.message(TIDES), 'the room that was open');
+    assert.equal(page.url(), here);
+    // The picture's menu, from a page that is not Home.
+    await tile(view, 'Makers Guild').click();
+    await view.link('Lobby').waitFor();
+    const lobby = page.url();
+    await tile(view, 'Robin Vale: Home').click({ button: 'right' });
+    await over.getByRole('button', { name: 'Mark Everything as Read' }).waitFor();
+    assert.deepEqual(await view.offered(), ['Mark as Read', 'Mark Everything as Read']);
+    await view.choose('Mark Everything as Read');
+    await eventually(async () => (await view.asked('rooms.markRead')).length, 2);
+    await page.waitForTimeout(200);
+    assert.equal(page.url(), lobby);
+  });
+
   check(
     'the link to a space is copied, or it says that it was not',
     { at: `/${encodeURIComponent(GUILD)}/lobby/`, world: threeAccounts },

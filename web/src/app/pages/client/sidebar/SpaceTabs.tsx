@@ -493,47 +493,52 @@ function SpaceTabView({
     });
   };
 
+  // The menu is beside the tile, not in it: a click in it must not reach the
+  // tile, which would open the space (React passes events up through the
+  // menu's portal).
   return (
-    <SidebarItem
-      as="button"
-      type="button"
-      active={selected}
-      data-id={space.roomId}
-      ref={(node) => {
-        targetRef.current = node;
-      }}
-      aria-label={space.name}
-      aria-disabled={disabled || touch.lifted}
-      data-drag-source={dragging || touch.lifted}
-      {...(still ? {} : touchItem(TOUCH_SCOPE, touchKey))}
-      data-drop-child={dropType === 'make-child'}
-      data-drop-above={dropType === 'reorder-above'}
-      data-drop-below={dropType === 'reorder-below'}
-      data-inside-folder={!!folder}
-      data-pinned-stand-in={standIn || undefined}
-      data-pinned={railGroup.pinned.has(space.roomId) || undefined}
-      onClick={disabled ? undefined : onClick}
-      onContextMenu={handleContextMenu}
-    >
-      <SidebarItemTooltip tooltip={disabled ? undefined : space.name}>
-        {(triggerRef) => (
-          <SidebarAvatar ref={triggerRef} size={folder ? '300' : '400'}>
-            <RoomAvatar
-              roomId={space.roomId}
-              src={space.avatarUrl}
-              alt={space.name}
-              renderFallback={() => (
-                <Text size={folder ? 'H6' : 'H4'}>{nameInitials(space.name, 2)}</Text>
-              )}
-            />
-          </SidebarAvatar>
+    <>
+      <SidebarItem
+        as="button"
+        type="button"
+        active={selected}
+        data-id={space.roomId}
+        ref={(node) => {
+          targetRef.current = node;
+        }}
+        aria-label={space.name}
+        aria-disabled={disabled || touch.lifted}
+        data-drag-source={dragging || touch.lifted}
+        {...(still ? {} : touchItem(TOUCH_SCOPE, touchKey))}
+        data-drop-child={dropType === 'make-child'}
+        data-drop-above={dropType === 'reorder-above'}
+        data-drop-below={dropType === 'reorder-below'}
+        data-inside-folder={!!folder}
+        data-pinned-stand-in={standIn || undefined}
+        data-pinned={railGroup.pinned.has(space.roomId) || undefined}
+        onClick={disabled ? undefined : onClick}
+        onContextMenu={handleContextMenu}
+      >
+        <SidebarItemTooltip tooltip={disabled ? undefined : space.name}>
+          {(triggerRef) => (
+            <SidebarAvatar ref={triggerRef} size={folder ? '300' : '400'}>
+              <RoomAvatar
+                roomId={space.roomId}
+                src={space.avatarUrl}
+                alt={space.name}
+                renderFallback={() => (
+                  <Text size={folder ? 'H6' : 'H4'}>{nameInitials(space.name, 2)}</Text>
+                )}
+              />
+            </SidebarAvatar>
+          )}
+        </SidebarItemTooltip>
+        {unread && (
+          <SidebarItemBadge hasCount={unread.total > 0}>
+            <UnreadBadge highlight={unread.highlight > 0} count={unread.total} />
+          </SidebarItemBadge>
         )}
-      </SidebarItemTooltip>
-      {unread && (
-        <SidebarItemBadge hasCount={unread.total > 0}>
-          <UnreadBadge highlight={unread.highlight > 0} count={unread.total} />
-        </SidebarItemBadge>
-      )}
+      </SidebarItem>
       {menuAnchor && mobileMenu && (
         <MobileActionMenu open requestClose={() => setMenuAnchor(undefined)}>
           <SpaceMenu
@@ -571,7 +576,7 @@ function SpaceTabView({
           }
         />
       )}
-    </SidebarItem>
+    </>
   );
 }
 
