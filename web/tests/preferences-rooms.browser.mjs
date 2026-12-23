@@ -1033,6 +1033,31 @@ check('Emojis of a room: a pack is made, changed and deleted', async (view) => {
   await done();
 });
 
+check('Emojis of a room: a new pack takes the place of none that somebody made', async (view) => {
+  const { page, settings, address, done } = await open(view, { at: at(ASTRO, 'emojis') });
+  await settings.getByRole('heading', { name: 'Sky watchers' }).waitFor();
+  // Somebody else makes one of that name, and this page has not heard of it.
+  const theirs = {
+    pack: { display_name: 'Comets' },
+    images: { tail: { url: 'mxc://harbor.example/tail' } },
+  };
+  await inWorld(
+    page,
+    `const [room, content] = value;
+     world.rooms.set(room, 'im.ponies.room_emotes', content, 'Comets', true);`,
+    [ASTRO, theirs]
+  );
+  const name = settings.getByRole('textbox', { name: 'Name of the new pack' });
+  await name.fill('Comets');
+  await name.press('Enter');
+  await eventually(() => state(page, ASTRO, PACK, 'Comets1'), {
+    pack: { display_name: 'Comets' },
+  });
+  assert.deepEqual(await state(page, ASTRO, PACK, 'Comets'), theirs);
+  await eventually(async () => /settingsPack=Comets1/.test(await address()), true);
+  await done();
+});
+
 check('Emojis of a room: a right that is lost keeps what was typed from going', async (view) => {
   const { page, settings, done } = await open(view, {
     at: at(ASTRO, 'emojis', '&settingsPack=sky'),

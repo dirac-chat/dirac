@@ -94,6 +94,7 @@ function PackOfRoom({ pack, may }: { pack: RoomPack; may: boolean }) {
 function NewPack({ used }: { used: string[] }) {
   const { room } = useRoomHere();
   const command = useCommand();
+  const read = useReadState();
   const openPack = useOpenPack();
   const adding = useAct();
   const [typed, setTyped] = useState('');
@@ -102,14 +103,21 @@ function NewPack({ used }: { used: string[] }) {
   const add = async () => {
     setAsked(true);
     if (!name) return;
-    const stateKey = newPackKey(name, used);
     const content: JsonValue = { pack: { display_name: name } };
     const { roomId } = room;
-    if (
-      await adding.run(() => command('room.setState', { roomId, type: TYPE, stateKey, content }))
-    ) {
-      openPack(stateKey);
-    }
+    let stateKey = newPackKey(name, used);
+    const made = await adding.run(async () => {
+      // One that this page has not heard of would be written over, pictures and all.
+      const taken = [...used];
+      // One that was removed has left nothing but its name.
+      // eslint-disable-next-line no-await-in-loop
+      while (Object.keys((await read(roomId, TYPE, stateKey)) ?? {}).length > 0) {
+        taken.push(stateKey);
+        stateKey = newPackKey(name, taken);
+      }
+      await command('room.setState', { roomId, type: TYPE, stateKey, content });
+    });
+    if (made) openPack(stateKey);
   };
   return (
     <Section title="New pack">
