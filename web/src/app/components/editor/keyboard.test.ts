@@ -184,6 +184,5 @@ test('Backspace in an empty editor changes nothing', () => {
 test('Backspace right after a piece in a line deletes what is before the caret', () => {
   const editor = editorWith(line('Hi ', createEmoticonElement('🙂', 'smile')));
   assert.equal(press(editor, 'Backspace').taken, true);
-  assert.equal(outline(editor).length, 1);
-  assert.deepEqual(outline(editor), ['paragraph: Hi ']);
+  assert.deepEqual(editor.children, [line('Hi ')]);
 });

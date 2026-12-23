@@ -293,6 +293,11 @@ test('with words selected, or no caret, there is no word before the caret', () =
   const editor = editorWith(line('Hello'));
   selectAll(editor);
   assert.equal(getPrevWorldRange(editor), undefined);
+  Transforms.select(editor, {
+    anchor: { path: [0, 0], offset: 2 },
+    focus: { path: [0, 0], offset: 4 },
+  });
+  assert.equal(getPrevWorldRange(editor), undefined);
   editor.selection = null;
   assert.equal(getPrevWorldRange(editor), undefined);
 });
