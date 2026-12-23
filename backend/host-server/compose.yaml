@@ -26,6 +26,10 @@ services:
   dirac:
     image: dirac-server
     restart: unless-stopped
+    # The newest 50 MB of its log are kept.
+    logging:
+      driver: json-file
+      options: { max-size: 10m, max-file: "5" }
     environment:
       # Caddy, on this network, says how browsers reached it.
       DIRAC_SERVER_TRUSTED_PROXIES: private
@@ -47,6 +51,10 @@ services:
   caddy:
     image: caddy:2
     restart: unless-stopped
+    # The newest 50 MB of its log are kept.
+    logging:
+      driver: json-file
+      options: { max-size: 10m, max-file: "5" }
     depends_on: [dirac]
     environment:
       DIRAC_HOST: ${DIRAC_HOST:?the address or name browsers use}

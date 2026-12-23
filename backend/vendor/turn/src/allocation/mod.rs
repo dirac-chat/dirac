@@ -418,7 +418,7 @@ impl Allocation {
                         .send_to(&channel_data.raw, five_tuple.src_addr)
                         .await
                     {
-                        log::error!("Failed to send ChannelData from allocation {src_addr} {err}");
+                        log::debug!("Failed to send ChannelData from allocation {src_addr} {err}");
                     }
                 } else {
                     let exist = {
@@ -441,7 +441,7 @@ impl Allocation {
                                 Box::new(peer_address_attr),
                                 Box::new(data_attr),
                             ]) {
-                                log::error!(
+                                log::debug!(
                                     "Failed to send DataIndication from allocation {src_addr} {err}"
                                 );
                                 None
@@ -459,13 +459,13 @@ impl Allocation {
                             if let Err(err) =
                                 turn_socket.send_to(&msg.raw, five_tuple.src_addr).await
                             {
-                                log::error!(
+                                log::debug!(
                                     "Failed to send DataIndication from allocation {src_addr} {err}"
                                 );
                             }
                         }
                     } else {
-                        log::info!(
+                        log::debug!(
                             "No Permission or Channel exists for {src_addr} on allocation {relay_addr}"
                         );
                     }

@@ -227,7 +227,7 @@ impl Server {
             };
 
             if let Err(err) = r.handle_request().await {
-                log::error!("error when handling datagram: {err}");
+                log::debug!("error when handling datagram: {err}");
             }
         }
 
