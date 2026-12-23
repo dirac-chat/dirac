@@ -16,6 +16,7 @@ const removed = (member: Member) => member.changedBy !== undefined;
 export const MEMBER_FILTERS: MemberFilter[] = [
   { name: 'Joined', matches: (member) => member.membership === 'joined' },
   { name: 'Invited', matches: (member) => member.membership === 'invited' },
+  { name: 'Asked to join', matches: (member) => member.membership === 'knocked' },
   { name: 'Left', matches: (member) => member.membership === 'left' && !removed(member) },
   { name: 'Kicked', matches: (member) => member.membership === 'left' && removed(member) },
   { name: 'Banned', matches: (member) => member.membership === 'banned' },

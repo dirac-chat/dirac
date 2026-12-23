@@ -17,6 +17,7 @@ const ATTIC = '!attic:example.org';
 const at = `/home/${HARBOR}`;
 const PIER = 'See you at the pier';
 const STAFF = ['Admin — 1', 'Ada Quill', 'Moderator — 1', 'Robin Vale'];
+const MEMBERSHIPS = ['Joined', 'Invited', 'Asked to join', 'Left', 'Kicked', 'Banned'];
 const REST = ['Member — 3', 'Bram Tenfold', 'Cleo Marsh', 'Dov Ashby'];
 
 /** Waits until the list beside the messages reads exactly this. */
@@ -155,13 +156,18 @@ await mainViewSuite((check) => {
 
   check('the list is narrowed to a membership, and sorted', { at }, async (view) => {
     await view.button('Joined').click();
-    await eventually(() => view.offered(), ['Joined', 'Invited', 'Left', 'Kicked', 'Banned']);
+    await eventually(() => view.offered(), MEMBERSHIPS);
     await view.choose('Invited');
     await reads(view, ['5 Members', 'Invited', 'A to Z', 'Member — 1', 'Edda Finch']);
     await view.button('Invited').click();
     await view.choose('Banned');
     await eventually(async () => (await view.beside()).includes('Edda Finch'), false, 'nobody');
     await view.button('Banned').click();
+    await view.choose('Asked to join');
+    await view.page.getByText('No "Asked to join" Members').waitFor();
+    await view.world('changeMember', HARBOR, FERN, { membership: 'knocked' });
+    await reads(view, ['5 Members', 'Asked to join', 'A to Z', 'Member — 1', 'fern']);
+    await view.button('Asked to join').click();
     await view.choose('Joined');
 
     await view.button('A to Z').click();
