@@ -54,6 +54,8 @@ type VirtualPaginatorOptions<TScrollElement extends HTMLElement> = {
   getScrollElement: () => TScrollElement | null;
   getItemElement: (index: number) => HTMLElement | undefined;
   onEnd?: (back: boolean) => void;
+  /** `false` where the caller keeps the view in its place by itself. */
+  restoresScroll?: boolean;
 };
 
 type VirtualPaginator = {
@@ -86,10 +88,14 @@ const getDropIndex = (
   const { viewHeight, top, height } = getScrollInfo(scrollEl);
   const { offsetTop: sOffsetTop } = scrollEl;
   const bottom = top + viewHeight;
+  // Laid out from the bottom, positions count from there, and are negative.
+  const reversed = getComputedStyle(scrollEl).flexDirection === 'column-reverse';
+  const first = reversed ? viewHeight - height : 0;
+  const last = first + height;
   const dropEdgePx = fromBackward
-    ? Math.max(top - viewHeight * pageThreshold, 0)
-    : Math.min(bottom + viewHeight * pageThreshold, height);
-  if (dropEdgePx === 0 || dropEdgePx === height) return undefined;
+    ? Math.max(top - viewHeight * pageThreshold, first)
+    : Math.min(bottom + viewHeight * pageThreshold, last);
+  if (dropEdgePx === first || dropEdgePx === last) return undefined;
 
   let dropIndex: number | undefined;
 
@@ -166,6 +172,7 @@ export const useVirtualPaginator = <TScrollElement extends HTMLElement>(
   options: VirtualPaginatorOptions<TScrollElement>
 ): VirtualPaginator => {
   const { count, limit, range, onRangeChange, getScrollElement, getItemElement, onEnd } = options;
+  const { restoresScroll = true } = options;
 
   const initialRenderRef = useRef(true);
 
@@ -279,7 +286,7 @@ export const useVirtualPaginator = <TScrollElement extends HTMLElement>(
           onEnd?.(true);
           return;
         }
-        if (scrollEl) {
+        if (scrollEl && restoresScroll) {
           restoreScrollRef.current = getRestoreScrollData(
             scrollEl.scrollTop,
             getRestoreAnchor({ start, end }, getItemElement, Direction.Backward)
@@ -297,7 +304,7 @@ export const useVirtualPaginator = <TScrollElement extends HTMLElement>(
           onEnd?.(false);
           return;
         }
-        if (scrollEl) {
+        if (scrollEl && restoresScroll) {
           restoreScrollRef.current = getRestoreScrollData(
             scrollEl.scrollTop,
             getRestoreAnchor({ start, end }, getItemElement, Direction.Forward)
@@ -315,7 +322,7 @@ export const useVirtualPaginator = <TScrollElement extends HTMLElement>(
         end,
       });
     },
-    [getScrollElement, getItemElement, onEnd, onRangeChange]
+    [getScrollElement, getItemElement, onEnd, onRangeChange, restoresScroll]
   );
 
   const handlePaginatorElIntersection: OnIntersectionCallback = useCallback(

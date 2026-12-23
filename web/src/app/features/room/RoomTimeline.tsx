@@ -8,6 +8,7 @@ import React, {
   useContext,
   useEffect,
   useImperativeHandle,
+  useInsertionEffect,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -34,7 +35,6 @@ import {
   toRem,
 } from 'folds';
 import { Opts as LinkifyOpts } from 'linkifyjs';
-import { scrollToBottom } from '../../utils/dom';
 import {
   DefaultPlaceholder,
   CompactPlaceholder,
@@ -60,7 +60,7 @@ import { carriedEditIn, onUpdateReload, takeCarriedPosition } from '../../state/
 import { MessageLayout, MessageSpacing, settingsAtom } from '../../state/settings';
 import { Reactions, Message, Event } from './message';
 import { MessageViewerRenderer } from './message/MessageViewerRenderer';
-import { mobileOrTablet } from '../../utils/user-agent';
+import { mobileOrTablet, onTouchWebKit } from '../../utils/user-agent';
 import { replyDraftOf } from './message/replyDraft';
 import { useEditNewestOnUp } from './editNewestOnUp';
 import { makeStateEventParser, humanizeEventType, StateEventLike } from './stateEventParser';
@@ -86,6 +86,7 @@ import { ImageViewer } from '../../components/image-viewer';
 import { TimelineEventErrorBoundary } from '../../components/error-boundary';
 import { ItemRange, useVirtualPaginator } from '../../hooks/useVirtualPaginator';
 import { timelineJump, watchTimelineScrollInput } from './timelineJump';
+import { RowPlace, TimelinePlace } from './timelinePlace';
 import {
   coverProbes,
   rowEndInView,
@@ -1416,26 +1417,32 @@ export function RoomTimeline({
   // ---- scrolling
 
   const scrollRef = useRef<HTMLDivElement>(null);
+  const [place] = useState(() => new TimelinePlace(onTouchWebKit()));
   // Opening rows that do not fill the view: twice as many, before it is drawn.
   useLayoutEffect(() => {
     const scroll = scrollRef.current;
     if (!scroll || !live || !following || latestRows >= LATEST_ROWS) return;
     if (rows.length < latestRows) return;
     const older = scroll.querySelector<HTMLElement>('[data-older-placeholders]');
+    place.release();
     if (scroll.scrollHeight - (older?.offsetHeight ?? 0) > scroll.clientHeight) return;
     setOpeningFill({ params, rows: Math.min(LATEST_ROWS, latestRows * 2) });
-  }, [rows, latestRows, live, following, params]);
+  }, [rows, latestRows, live, following, params, place]);
   const contentRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (!scrollRef.current || !contentRef.current) return undefined;
+    return place.attach(scrollRef.current, contentRef.current);
+  }, [place]);
   // The row at the top of the view and where it sits, kept so the view can be
   // put back after rows were added above it or changed their height.
-  const anchorRef = useRef<{ id: string; top: number }>(undefined);
+  const anchorRef = useRef<{ id: string } & RowPlace>(undefined);
   const positionedRef = useRef(false);
   // The same, for what waits for the view to be placed: a room held back
   // while its count is decided (`holdOpening`) is placed later than it
   // rendered, and what asked for older events meanwhile was not heard.
   const [positioned, setPositioned] = useState(false);
   const placedLinkRef = useRef<string>(undefined);
-  const eventAnchorRef = useRef<{ id: string; top: number; scrollTop: number }>(undefined);
+  const eventAnchorRef = useRef<{ id: string; scrollTop: number } & RowPlace>(undefined);
   // The message a jump went to, highlighted for a moment. Each jump is a new
   // value, so that its highlight lasts its own full time.
   const [highlight, setHighlight] = useState<{ id: string; until: number }>();
@@ -1523,10 +1530,10 @@ export function RoomTimeline({
   }, []);
   const pinToBottom = useCallback(
     (scroll: HTMLElement) => {
-      scrollToBottom(scroll, 'instant');
+      place.toEnd();
       notePinned(scroll);
     },
-    [notePinned]
+    [notePinned, place]
   );
 
   // The address that named an event names the room alone again (the room's
@@ -1569,15 +1576,17 @@ export function RoomTimeline({
     }
     const element = elements[found];
     const id = element.getAttribute('data-item-id');
-    anchorRef.current = id ? { id, top: element.getBoundingClientRect().top - top } : undefined;
-  }, []);
+    anchorRef.current = id ? { id, ...place.of(element) } : undefined;
+  }, [place]);
 
   const restorePosition = useCallback(() => {
     const scroll = scrollRef.current;
     const content = contentRef.current;
     if (!scroll || !content) return;
     if (followingRef.current) {
-      pinToBottom(scroll);
+      // Counted from the bottom the view stays there by itself, and a finger
+      // that begins to move it is not to be held up.
+      if (!(place.fromBottom && place.moving)) pinToBottom(scroll);
       return;
     }
     const eventAnchor = eventAnchorRef.current;
@@ -1585,15 +1594,17 @@ export function RoomTimeline({
     if (!anchor) return;
     const element = content.querySelector<HTMLElement>(`[data-item-id="${CSS.escape(anchor.id)}"]`);
     if (!element) return;
-    const top = element.getBoundingClientRect().top - scroll.getBoundingClientRect().top;
     // A resize can make the original offset fall below the viewport.
     const desiredTop = eventAnchor
       ? Math.min(anchor.top, Math.max(0, scroll.clientHeight - element.offsetHeight))
       : anchor.top;
-    const shift = top - desiredTop;
-    if (Math.abs(shift) >= 1) scroll.scrollTop += shift;
-    if (eventAnchor) eventAnchor.scrollTop = scroll.scrollTop;
-  }, [pinToBottom]);
+    const shift = place.movedSince(anchor, element) + anchor.top - desiredTop;
+    if (Math.abs(shift) >= 1) place.moveBack(shift);
+    if (eventAnchor) {
+      eventAnchor.scrollTop = scroll.scrollTop;
+      eventAnchor.laid = place.of(element).laid + anchor.top - desiredTop;
+    }
+  }, [pinToBottom, place]);
 
   // Older events, once the window is within a page of the oldest loaded row:
   // a request for more, so that they are there before the view needs them.
@@ -1795,10 +1806,9 @@ export function RoomTimeline({
   const checkLoadOlder = useCallback(() => {
     const scroll = scrollRef.current;
     if (!scroll || !positionedRef.current) return;
-    if (scroll.scrollTop < LOAD_MORE_DISTANCE) loadOlder();
-    const below = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight;
-    if (below < LOAD_NEWER_DISTANCE) loadNewer();
-  }, [loadOlder, loadNewer]);
+    if (place.belowStart() < LOAD_MORE_DISTANCE) loadOlder();
+    if (place.aboveEnd() < LOAD_NEWER_DISTANCE) loadNewer();
+  }, [loadOlder, loadNewer, place]);
 
   const checkLoadOlderRef = useRef(checkLoadOlder);
   checkLoadOlderRef.current = checkLoadOlder;
@@ -1823,15 +1833,15 @@ export function RoomTimeline({
       // asks again for what failed to load.
       if (backFailureRef.current || forwardFailureRef.current) checkLoadOlderRef.current();
     });
-  }, []);
+  }, [place]);
 
   const atMountedEnd = useCallback(
     (scroll: HTMLElement, slack: number) =>
       atEnd &&
       scroll.clientHeight > 0 &&
       rangeRef.current.end === allRowsRef.current.length &&
-      scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < slack,
-    [atEnd]
+      place.aboveEnd() < slack,
+    [atEnd, place]
   );
 
   // The live timeline takes the place of this one, so a message being
@@ -1979,10 +1989,11 @@ export function RoomTimeline({
     // Partly above the view, as the user left it, or within it.
     if (carriedTop !== undefined)
       top = Math.min(Math.max(-box.height, carriedTop), viewport.height - 1);
+    place.halt();
     scroll.scrollTop += box.top - viewport.top - top;
     eventAnchorRef.current = {
       id,
-      top: element.getBoundingClientRect().top - viewport.top,
+      ...place.of(element),
       scrollTop: scroll.scrollTop,
     };
     positionedRef.current = true;
@@ -2013,6 +2024,7 @@ export function RoomTimeline({
     showRowsAround,
     account,
     roomId,
+    place,
   ]);
 
   // The window's edges: a placeholder above and below the mounted rows while
@@ -2062,7 +2074,13 @@ export function RoomTimeline({
       },
       [loadOlder, loadNewer]
     ),
+    restoresScroll: !place.fromBottom,
   });
+
+  useInsertionEffect(() => {
+    place.rowsBelow = allRows.length - range.end;
+    place.brace();
+  }, [place, rows, allRows.length, range.end]);
 
   const [painted, setPainted] = useState(false);
   useEffect(() => {
@@ -2175,6 +2193,11 @@ export function RoomTimeline({
     visit,
   ]);
 
+  useLayoutEffect(() => {
+    place.release();
+    place.settle();
+  }, [place, rows, allRows.length, range.end]);
+
   // The handoff captures only the already positioned viewport. Keyed
   // teardown cancels this room's listeners, timers and pending UI actions.
   useLayoutEffect(() => {
@@ -2256,12 +2279,13 @@ export function RoomTimeline({
     lineOwedRef.current = undefined;
     setFollowingState(true);
     setHighlight(undefined);
+    place.halt();
     if (scroll) pinToBottom(scroll);
     // The event the address named has been left behind: also when this live
     // timeline took over from one around it (`liveHandoff`), which kept the
     // address while it was only scrolled to the newest messages.
     if (eventId || liveHandoff) onJump(undefined);
-  }, [live, onJump, setFollowingState, pinToBottom, eventId, liveHandoff]);
+  }, [live, onJump, setFollowingState, pinToBottom, eventId, liveHandoff, place]);
   useImperativeHandle(ref, () => ({ restoreAfterResize, showSent: handleJumpToLatest }), [
     restoreAfterResize,
     handleJumpToLatest,
@@ -2470,7 +2494,7 @@ export function RoomTimeline({
     const all = allRowsRef.current;
     if (!scroll || !content || all.length === 0) return unseen('empty');
     if (rangeRef.current.end !== all.length) return unseen('scrolled');
-    if (scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight >= BOTTOM_SLACK) {
+    if (place.aboveEnd() >= BOTTOM_SLACK) {
       return unseen('scrolled');
     }
     // The newest row that shows anything: a row can render nothing (a call
@@ -2500,7 +2524,7 @@ export function RoomTimeline({
     // other devices go on telling of what comes.
     if (!userAtWindow()) return unseen('away');
     return 'seen';
-  }, []);
+  }, [place]);
   newestSeenRef.current = () => lookAtNewest() === 'seen';
 
   // Whether this view of the room is still up.
@@ -3321,6 +3345,8 @@ export function RoomTimeline({
   const showPlaceholders = status !== 'ready' || range.start > 0 || !atStart;
   const showNewerPlaceholder = status === 'ready' && (range.end < allRows.length || !atEnd);
 
+  const spaceBelow = place.fromBottom && <div ref={place.spaceRef} data-space-below />;
+
   return (
     <ShownEventsContext.Provider value={shownEvents}>
       <Box grow="Yes" style={{ position: 'relative', minHeight: 0 }}>
@@ -3329,7 +3355,10 @@ export function RoomTimeline({
           className={css.TimelineScroll}
           visibility="Hover"
           onScroll={handleScroll}
-          style={{ overflowAnchor: 'none' }}
+          style={{
+            overflowAnchor: 'none',
+            ...(place.fromBottom && { display: 'flex', flexDirection: 'column-reverse' }),
+          }}
           data-testid="timeline"
           data-timeline-loading={status !== 'ready' || undefined}
           data-timeline-placed={positioned || undefined}
@@ -3339,6 +3368,7 @@ export function RoomTimeline({
             ref={contentRef}
             direction="Column"
             justifyContent="End"
+            shrink="No"
             style={{ minHeight: '100%', padding: `${config.space.S600} 0` }}
           >
             {!showPlaceholders && atRoomStart && !inThread && (
@@ -3414,8 +3444,10 @@ export function RoomTimeline({
                     <DefaultPlaceholder />
                   )}
                 </MessageBase>
+                {spaceBelow}
               </div>
             )}
+            {!showNewerPlaceholder && spaceBelow}
           </Box>
         </Scroll>
         {unreadTarget && focus.t === 'live' && (

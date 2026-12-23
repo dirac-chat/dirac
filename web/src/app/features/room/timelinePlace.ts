@@ -1,0 +1,268 @@
+import { scrollToBottom } from '../../utils/dom';
+
+/**
+ * Where a timeline's view is, and how it keeps its place while rows join,
+ * leave or change their height around it.
+ *
+ * Usually that is a matter of the scroll position: it is moved by as much as
+ * the row being read has moved. On an iPhone or iPad this cannot be done while
+ * a flick runs on. The system moves the view along a track of its own then, and
+ * one frame after the page has set a position, or WebKit's own scroll
+ * anchoring has, the view is back on that track: it jumps by all that was
+ * added above it, reaches the top again, more is added, and so on.
+ *
+ * There the timeline is laid out from its bottom (`column-reverse`, with the
+ * rows in their usual order in the one child it has): the position counts from
+ * the bottom, and rows above can come and grow without any change to it. What
+ * changes below the row being read is taken up by the space under the rows
+ * instead (`space`), and turned into a scroll position once the view rests.
+ */
+
+/** Some browsers do not say when a scroll has ended: it has after this long. */
+const REST_MS = 150;
+/** The same where they do, should that be missed. */
+const REST_MISSED_MS = 1500;
+/** How many rows not mounted, at most, get their room below the mounted ones. */
+const ROOM_ROWS = 160;
+/** Taller than all rows: keeps the scroll range while rows are exchanged. */
+const BRACE = '1000000px';
+
+export type RowPlace = {
+  /** From the top of the view to the top of the row. */
+  top: number;
+  /**
+   * Where the row would be with the view at the end of the rows and no space
+   * below them (only from the bottom): changed by the rows alone, not by
+   * scrolling, nor as the space becomes a scroll position.
+   */
+  laid: number;
+};
+
+/**
+ * The height for the space below the rows once the view rests. With no rows
+ * left out below there is none. Else it stays as it is, the height of the rows
+ * that left; if there is less than half of what they need, it is estimated.
+ */
+export const spaceAtRest = (space: number, rowsBelow: number, rowHeight: number): number => {
+  if (rowsBelow <= 0) return 0;
+  const needed = Math.round(Math.min(rowsBelow, ROOM_ROWS) * rowHeight);
+  return space < needed / 2 ? needed : space;
+};
+
+export class TimelinePlace {
+  /** Rows loaded but not mounted below the mounted ones. */
+  rowsBelow = 0;
+
+  private scroll?: HTMLElement;
+
+  private content?: HTMLElement;
+
+  private spaceElement?: HTMLElement;
+
+  /** Below the rows; negative: how much of them is out of reach at the bottom. */
+  private space = 0;
+
+  private finger = false;
+
+  private scrolling = false;
+
+  private restTimer?: number;
+
+  private restFrame?: number;
+
+  private haltFrame?: number;
+
+  /** Whether the position counts from the bottom. */
+  readonly fromBottom: boolean;
+
+  constructor(fromBottom: boolean) {
+    this.fromBottom = fromBottom;
+  }
+
+  /** Follows the scroller until the returned function is called. */
+  attach(scroll: HTMLElement, content: HTMLElement): () => void {
+    this.scroll = scroll;
+    this.content = content;
+    if (!this.fromBottom) return () => undefined;
+    const onTouch = (event: TouchEvent) => {
+      this.finger = event.touches.length > 0;
+      if (!this.finger) this.waitForRest();
+    };
+    // A row can leave the timeline under the finger. The end of the touch is
+    // told to that row alone then.
+    const onTouchStart = (event: TouchEvent) => {
+      onTouch(event);
+      event.target?.addEventListener('touchend', onTouch as EventListener, { once: true });
+      event.target?.addEventListener('touchcancel', onTouch as EventListener, { once: true });
+    };
+    const onScroll = () => {
+      this.scrolling = true;
+      this.waitForRest();
+    };
+    const onEnd = () => this.restSoon();
+    scroll.addEventListener('touchstart', onTouchStart, { passive: true });
+    scroll.addEventListener('touchend', onTouch, { passive: true });
+    scroll.addEventListener('touchcancel', onTouch, { passive: true });
+    scroll.addEventListener('scroll', onScroll, { passive: true });
+    scroll.addEventListener('scrollend', onEnd);
+    return () => {
+      scroll.removeEventListener('touchstart', onTouchStart);
+      scroll.removeEventListener('touchend', onTouch);
+      scroll.removeEventListener('touchcancel', onTouch);
+      scroll.removeEventListener('scroll', onScroll);
+      scroll.removeEventListener('scrollend', onEnd);
+      window.clearTimeout(this.restTimer);
+      if (this.restFrame !== undefined) cancelAnimationFrame(this.restFrame);
+      if (this.haltFrame !== undefined) cancelAnimationFrame(this.haltFrame);
+      this.goOn();
+      this.finger = false;
+      this.scrolling = false;
+    };
+  }
+
+  /**
+   * Ends a flick that still runs on, for the view to go somewhere else: what
+   * cannot be scrolled has no momentum.
+   */
+  halt() {
+    const { scroll } = this;
+    if (!this.fromBottom || !scroll || !this.scrolling || this.haltFrame !== undefined) return;
+    scroll.style.overflowY = 'hidden';
+    this.haltFrame = requestAnimationFrame(() => {
+      this.haltFrame = requestAnimationFrame(() => {
+        this.goOn();
+      });
+    });
+  }
+
+  private goOn() {
+    this.haltFrame = undefined;
+    if (this.scroll) this.scroll.style.overflowY = '';
+  }
+
+  /** The element that is the space below the rows. */
+  readonly spaceRef = (element: HTMLElement | null) => {
+    this.spaceElement = element ?? undefined;
+    this.showSpace();
+  };
+
+  /** Whether the user has the view in motion, by finger or by a flick. */
+  get moving(): boolean {
+    return this.finger || this.scrolling;
+  }
+
+  /** From the top of the mounted rows to the top of the view. */
+  belowStart(): number {
+    const { scroll } = this;
+    if (!scroll) return 0;
+    if (!this.fromBottom) return scroll.scrollTop;
+    return scroll.scrollHeight - scroll.clientHeight + scroll.scrollTop;
+  }
+
+  /** From the bottom of the view to the end of the mounted rows. */
+  aboveEnd(): number {
+    const { scroll } = this;
+    if (!scroll) return 0;
+    if (!this.fromBottom) return scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight;
+    return -scroll.scrollTop - this.space;
+  }
+
+  toEnd() {
+    const { scroll } = this;
+    if (!scroll) return;
+    if (!this.fromBottom) {
+      scrollToBottom(scroll, 'instant');
+      return;
+    }
+    this.setSpace(0);
+    if (scroll.scrollTop !== 0) scroll.scrollTop = 0;
+  }
+
+  of(row: HTMLElement): RowPlace {
+    const { scroll, content } = this;
+    if (!scroll || !content) return { top: 0, laid: 0 };
+    const box = row.getBoundingClientRect();
+    const top = box.top - scroll.getBoundingClientRect().top;
+    if (!this.fromBottom) return { top, laid: 0 };
+    const toEnd = content.getBoundingClientRect().bottom - box.top;
+    return { top, laid: scroll.clientHeight - toEnd + Math.max(0, this.space) };
+  }
+
+  /** How far the row was moved since `then` by anything but scrolling. */
+  movedSince(then: RowPlace, row: HTMLElement): number {
+    const now = this.of(row);
+    return this.fromBottom ? now.laid - then.laid : now.top - then.top;
+  }
+
+  /** Brings the rows back up by `by` px (down if negative), as they were. */
+  moveBack(by: number) {
+    const { scroll } = this;
+    if (!scroll) return;
+    if (this.fromBottom && (this.moving || (this.rowsBelow > 0 && this.space + by >= 0))) {
+      this.setSpace(this.space + by);
+      return;
+    }
+    scroll.scrollTop += by;
+  }
+
+  /**
+   * Before rows are exchanged: the range that can be scrolled does not get
+   * shorter meanwhile, which would move the view. Until `release`.
+   */
+  brace() {
+    if (this.fromBottom && this.content) this.content.style.minHeight = BRACE;
+  }
+
+  release() {
+    if (this.fromBottom && this.content) this.content.style.minHeight = '100%';
+  }
+
+  /** At rest, the space below the rows is what it should be again. */
+  settle() {
+    const { scroll, content } = this;
+    if (!this.fromBottom || this.moving || !scroll || !content) return;
+    const rows = content.querySelectorAll('[data-item-id]').length;
+    const height = rows ? (content.offsetHeight - Math.max(0, this.space)) / rows : 0;
+    const space = spaceAtRest(this.space, this.rowsBelow, height);
+    const by = space - this.space;
+    if (Math.abs(by) < 1) return;
+    const to = scroll.scrollTop - by;
+    this.setSpace(space);
+    scroll.scrollTop = to;
+  }
+
+  private setSpace(space: number) {
+    if (space === this.space) return;
+    this.space = space;
+    this.showSpace();
+    if (this.content) this.content.style.marginBottom = space < 0 ? `${space}px` : '';
+  }
+
+  private showSpace() {
+    if (this.spaceElement) this.spaceElement.style.height = `${Math.max(0, this.space)}px`;
+  }
+
+  private waitForRest() {
+    window.clearTimeout(this.restTimer);
+    const says = 'onscrollend' in window && this.scrolling;
+    this.restTimer = window.setTimeout(() => this.restSoon(), says ? REST_MISSED_MS : REST_MS);
+  }
+
+  /** At rest, unless the view still moves in the next two frames. */
+  private restSoon() {
+    if (this.restFrame !== undefined) cancelAnimationFrame(this.restFrame);
+    const at = this.scroll?.scrollTop;
+    this.restFrame = requestAnimationFrame(() => {
+      this.restFrame = requestAnimationFrame(() => {
+        this.restFrame = undefined;
+        if (this.scroll?.scrollTop !== at) {
+          this.waitForRest();
+          return;
+        }
+        this.scrolling = false;
+        window.clearTimeout(this.restTimer);
+        this.settle();
+      });
+    });
+  }
+}

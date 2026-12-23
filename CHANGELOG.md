@@ -21,6 +21,9 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 - The order and folders of your spaces, and the rooms you pin in your lists, are no longer lost when your homeserver refuses requests or cannot be reached and you close Dirac. What you move or pin there shows at once, and it is added to what you changed on another device meanwhile instead of replacing it.
 - When Dirac starts, your spaces stand in your own order from the first moment. They could show in another order for a blink.
+### Phones and tablets
+
+- On an iPad or iPhone, a flick through a room's history runs on to its end, back and forward. When older or newer messages were added on the way, the view jumped away, at times past hundreds of messages at once.
 
 ## [v2.0.0-alpha.18] - 2026-12-23
 
