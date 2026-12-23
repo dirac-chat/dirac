@@ -28,6 +28,233 @@ await mainViewSuite((check) => {
     await view.button('Berths first').waitFor();
   });
 
+  check('a long topic is read in full, its links open, and it stays', { at }, async (view) => {
+    const { page, over } = view;
+    const words = 'berths '.repeat(280);
+    const topic = `See https://example.org/plans or write to <b>Ada</b>.\n${words}`;
+    await view.world('change', HARBOR, { name: `Harbor ${'Plans '.repeat(60)}`, topic });
+    const line = page.locator('header').getByRole('button', { name: /^See https/ });
+    await line.waitFor();
+    assert.ok((await line.boundingBox()).height < 24, 'one line in the header');
+    await line.focus();
+    await page.keyboard.press('Enter');
+    const dialog = over.getByRole('dialog');
+    const link = dialog.getByRole('link', { name: 'https://example.org/plans' });
+    await link.waitFor();
+    assert.deepEqual(
+      [await link.getAttribute('href'), await link.getAttribute('target')],
+      ['https://example.org/plans', '_blank']
+    );
+    assert.match(await link.getAttribute('rel'), /noreferrer/);
+    await dialog.getByText('<b>Ada</b>', { exact: false }).waitFor();
+    const box = await dialog.boundingBox();
+    assert.ok(box.y >= 0 && box.y + box.height <= 800, 'within the window');
+    // It scrolls to its end.
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.wheel(0, 5000);
+    // Written anew meanwhile, it says so where it is.
+    await view.world('change', HARBOR, { topic: 'Berths first' });
+    await dialog.getByText('Berths first', { exact: true }).waitFor();
+    await view.world('unread', HARBOR, { messages: 1 });
+    await page.waitForTimeout(150);
+    assert.equal(await dialog.count(), 1, 'still open');
+    await page.keyboard.press('Escape');
+    await dialog.waitFor({ state: 'detached' });
+    const text = () => page.evaluate(() => document.activeElement?.textContent);
+    await eventually(text, 'Berths first', 'the focus');
+  });
+
+  for (const theme of ['light', 'dark']) {
+    check(
+      `the header has room for its buttons at every width (${theme})`,
+      { at, screen: { colorScheme: theme, viewport: { width: 1920, height: 800 } } },
+      async (view) => {
+        const { page } = view;
+        await view.message(PIER).waitFor();
+        await view.world('change', HARBOR, {
+          name: `Harbor ${'Plans '.repeat(30)}`,
+          topic: 'Repairs '.repeat(60),
+        });
+        const bar = page.locator('header').filter({ has: view.title });
+        const read = () =>
+          bar.evaluate((header) => {
+            const boxes = [...header.querySelectorAll('button, input')]
+              .filter((one) => !one.closest('[data-testid="header-search-bar"] *'))
+              .map((one) => ({
+                name: one.getAttribute('aria-label') ?? one.innerText.slice(0, 7),
+                box: one.getBoundingClientRect(),
+              }))
+              .filter(({ box }) => box.width > 0)
+              .sort((a, b) => a.box.left - b.box.left);
+            const over = boxes.filter(
+              ({ box }, index) => index > 0 && box.left < boxes[index - 1].box.right - 1
+            );
+            return {
+              names: boxes.map(({ name }) => name).filter((name) => name !== 'Repairs'),
+              over: over.map(({ name }) => name),
+              out: boxes
+                .filter(({ box }) => box.left < 0 || box.right > window.innerWidth + 0.5)
+                .map(({ name }) => name),
+            };
+          });
+        const wide = ['Start Call', 'Pinned messages', 'Recent mentions', 'Members'];
+        for (const width of [1920, 1440, 1280, 1124, 1000, 900, 800, 700, 600, 480, 390, 320]) {
+          await page.setViewportSize({ width, height: 800 });
+          await page.waitForTimeout(120);
+          const { names, over, out } = await read();
+          assert.deepEqual({ over, out }, { over: [], out: [] }, `at ${width}`);
+          assert.ok(names.includes('More options'), `a menu at ${width}`);
+          assert.ok((await view.title.boundingBox()).width > 40, `a name at ${width}`);
+          if (width >= 1000) {
+            assert.deepEqual(
+              wide.filter((name) => !names.includes(name)),
+              [],
+              `at ${width}`
+            );
+          }
+          if (width <= 700) assert.deepEqual(names.slice(0, 1), ['Back'], `at ${width}`);
+        }
+        // What has no room is in the menu.
+        await view.button('More options').first().click();
+        for (const item of ['room-menu-members', 'room-menu-pinned', 'room-menu-mentions']) {
+          await page.getByTestId(item).waitFor();
+        }
+      }
+    );
+  }
+
+  check('an encrypted room is searched by its own index', { at, phone: true }, async (view) => {
+    const { page } = view;
+    await view.world('change', HARBOR, { encrypted: true });
+    await view.message(PIER).waitFor();
+    // Asked once, when an encrypted room opens.
+    await view.button('Keep off').tap();
+    await view.button('Search in this room').tap();
+    await eventually(() => /mode=encrypted&rooms=/.test(page.url()), true, 'its own search');
+  });
+
+  check(
+    'a chat of two names the other, and says why they cannot be called',
+    { at: '/direct/!ada:example.org' },
+    async (view) => {
+      const { page } = view;
+      await view.message('Hello Robin').waitFor();
+      await eventually(() => view.title.innerText(), 'Ada Quill');
+      // Without a picture, their icon; no topic, no empty line.
+      const bar = page.locator('header').filter({ has: view.title });
+      assert.equal(await bar.locator('img').count(), 0);
+      // A call that cannot be made says why.
+      const call = page.getByTestId('room-call');
+      const says = async (why) => {
+        await eventually(() => call.isDisabled(), true, why);
+        await page.mouse.move(700, 400);
+        await call.hover({ force: true });
+        await page.getByText(why, { exact: true }).waitFor();
+      };
+      await says('Your homeserver does not support calling');
+      await view.world('setPowers', '!ada:example.org', {
+        ban: 50,
+        invite: 0,
+        kick: 50,
+        redact: 50,
+        state_default: 50,
+        events_default: 0,
+        users_default: 0,
+        events: { 'org.matrix.msc3401.call.member': 50 },
+        users: { [ADA]: 100 },
+      });
+      await says("You don't have permission to call here");
+    }
+  );
+
+  check('the buttons of the header are worked with keys', { at }, async (view) => {
+    const { page, over } = view;
+    const { keyboard } = page;
+    await view.message(PIER).waitFor();
+    const members = view.button('Members');
+    assert.equal(await members.getAttribute('aria-pressed'), 'true');
+    await members.focus();
+    await keyboard.press('Enter');
+    await eventually(() => members.getAttribute('aria-pressed'), 'false');
+    await page.getByTestId('members-drawer').waitFor({ state: 'detached' });
+    await keyboard.press('Enter');
+    await page.getByTestId('members-drawer').waitFor();
+    // The menu: the arrows go through it, Escape closes it alone.
+    const more = view.button('More options').first();
+    await more.focus();
+    await keyboard.press('Enter');
+    await over.getByRole('button', { name: 'Leave Room' }).waitFor();
+    const at = () => page.evaluate(() => document.activeElement?.textContent);
+    await keyboard.press('ArrowDown');
+    const first = await at();
+    assert.ok((await view.offered()).includes(first), `in the menu: ${first}`);
+    await keyboard.press('ArrowDown');
+    assert.notEqual(await at(), first);
+    await keyboard.press('ArrowUp');
+    assert.equal(await at(), first);
+    await keyboard.press('Escape');
+    await over.getByRole('button', { name: 'Leave Room' }).waitFor({ state: 'detached' });
+    assert.deepEqual(await view.asked('room.markRead'), [], 'the room is not read for it');
+    await eventually(() => more.evaluate((one) => one === document.activeElement), true);
+  });
+
+  check('names and topics written from the right run their own way', { at }, async (view) => {
+    const { page, over } = view;
+    const members = page.getByTestId('members-drawer');
+    /** Where a character of the text stands, from the left of the box it is in. */
+    const place = (locator, character) =>
+      locator.evaluate((box, sign) => {
+        const walker = document.createTreeWalker(box, NodeFilter.SHOW_TEXT);
+        for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+          const index = (node.textContent ?? '').indexOf(sign);
+          if (index >= 0) {
+            const range = document.createRange();
+            range.setStart(node, index);
+            range.setEnd(node, index + 1);
+            const { left, right } = range.getBoundingClientRect();
+            const around = box.getBoundingClientRect();
+            return { left: left - around.left, inside: right <= around.right + 1 && left >= 0 };
+          }
+        }
+        return undefined;
+      }, character);
+    // It ends at the left, where its sign stands.
+    const endsLeft = async (locator, what) => {
+      await locator.waitFor();
+      const [first, sign] = [await place(locator, 'ש'), await place(locator, '!')];
+      assert.ok(sign.left < first.left, `${what}: "!" at ${sign.left}, "ש" at ${first.left}`);
+      assert.ok(sign.left < 24, `${what} starts at the left, as any other: ${sign.left}`);
+    };
+    const HELLO = 'שלום לכולם!';
+    await view.world('change', HARBOR, { name: HELLO, topic: 'שיפוצים!' });
+    await view.world('changeMember', HARBOR, BRAM, { displayName: 'שרה!' });
+    await eventually(() => view.title.innerText(), HELLO);
+    await endsLeft(view.title, "the room's name");
+    await endsLeft(view.button('שיפוצים!'), 'the topic');
+    const sara = members.getByText('שרה!', { exact: true });
+    await endsLeft(sara, 'a member');
+    await sara.click();
+    await endsLeft(over.getByText('שרה!', { exact: true }), 'a profile');
+    await page.keyboard.press('Escape');
+    // In the dialog each paragraph has its own direction.
+    await view.world('change', HARBOR, { topic: 'See the plans.\nשיפוצים!' });
+    await view.button('See the plans. שיפוצים!').click();
+    const text = over.getByText('See the plans.');
+    await text.waitFor();
+    assert.ok((await place(text, 'S')).left < 1);
+    assert.ok((await place(text, '!')).left < (await place(text, 'ש')).left, 'the second one');
+    await page.keyboard.press('Escape');
+    // Too long for its place, one sees how it begins.
+    await view.world('change', HARBOR, { name: `שלום ${'רחוק '.repeat(80)}`, topic: 'Berths' });
+    await eventually(async () => (await place(view.title, 'ש')).inside, true, 'its beginning');
+    await view.world('changeMember', HARBOR, BRAM, { displayName: `שרה ${'רחוקה '.repeat(20)}` });
+    await eventually(
+      async () => (await place(members.getByText('רחוקה').first(), 'ש')).inside,
+      true,
+      "a member's beginning"
+    );
+  });
+
   check(
     "the room's menu marks it as read, links to it and leaves it",
     { at: `/home/${LEDGER}` },
@@ -141,6 +368,15 @@ await mainViewSuite((check) => {
     await page.getByText('4 Members').waitFor();
     await view.sees(view.message('Trail note 79'));
   });
+
+  check(
+    'the filters the search bar has no room for are counted',
+    { at: `/home/${TRAIL}?search=1&mode=unencrypted&rooms=${TRAIL}&senders=${ADA}` },
+    async (view) => {
+      await view.message('Trail note 260').waitFor();
+      await view.button('1 more filter').waitFor();
+    }
+  );
 
   check('who is writing shows below the messages', { at }, async (view) => {
     const { page } = view;

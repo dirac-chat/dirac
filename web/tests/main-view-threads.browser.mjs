@@ -1,0 +1,236 @@
+// The threads of a room in the whole app, on the mock backend: their list under
+// the rooms, what is unread in them, more of them page by page, and a thread
+// in the room's place, with its header and the ways back.
+import assert from 'node:assert/strict';
+import { NOW, eventually, mainViewSuite } from './support/mainView.mjs';
+
+const ADA = '@ada:example.org';
+const BRAM = '@bram:example.org';
+const CLEO = '@cleo:example.org';
+const HARBOR = '!harbor:example.org';
+const TRAIL = '!trail:example.org';
+const at = `/home/${HARBOR}`;
+const PIER = 'See you at the pier';
+const ORDER = 'I can order the planks';
+
+/** The first words of the threads listed, from top to bottom. */
+const titles = (view) =>
+  view.page.locator('[data-thread-id]').evaluateAll((all) =>
+    all
+      .map((one) => ({ title: one.title, top: one.getBoundingClientRect().top }))
+      .sort((a, b) => a.top - b.top)
+      .map(({ title }) => title)
+  );
+const lists = (view, expected, what = 'the threads') =>
+  eventually(() => titles(view), expected, what);
+const thread = (view, rootId) => view.page.locator(`[data-thread-id="${rootId}"]`);
+const header = (view) => view.page.getByTestId('thread-header');
+
+const oak = { id: '$oak', sender: ADA, text: 'Oak or pine?', threadRoot: '$order' };
+const nails = { id: '$nails', sender: BRAM, text: 'Nails as well', threadRoot: '$planks' };
+const ebb = { id: '$ebb', sender: CLEO, text: 'And the ebb?', threadRoot: '$tides' };
+
+/** Harbor Plans with threads, the one written in last at the top. */
+const withThreads = async (view) => {
+  await view.message(PIER).waitFor();
+  for (const reply of [ebb, nails, oak]) await view.world('push', HARBOR, reply);
+  await lists(view, [ORDER, 'Two berths need planks', 'High tide is at noon']);
+};
+
+await mainViewSuite((check) => {
+  check('the threads of a room are listed under the rooms', { at }, async (view) => {
+    const { page } = view;
+    await view.message(PIER).waitFor();
+    await page.getByText('No threads yet', { exact: true }).waitFor();
+    await withThreads(view);
+    // A reply brings its thread to the top; it shows what was said last.
+    await view.world('push', HARBOR, { ...ebb, id: '$ebb2', text: 'At six' });
+    await lists(view, ['High tide is at noon', ORDER, 'Two berths need planks']);
+    await eventually(
+      async () => (await thread(view, '$tides').innerText()).includes('At six'),
+      true
+    );
+    // Asked for again, all of them stay.
+    const rows = await page.locator('[data-thread-id]').elementHandles();
+    await view.world('interruptThreads', HARBOR);
+    await page.waitForTimeout(300);
+    await lists(view, ['High tide is at noon', ORDER, 'Two berths need planks'], 'meanwhile');
+    await view.world('resumeThreads', HARBOR);
+    await page.waitForTimeout(200);
+    await lists(view, ['High tide is at noon', ORDER, 'Two berths need planks'], 'again');
+    const stayed = await Promise.all(rows.map((one) => one.evaluate((had) => had.isConnected)));
+    assert.deepEqual(stayed, [true, true, true], 'the same rows');
+    // Another room has its own.
+    await view.openRoom('Trail Notes');
+    await page.getByText('No threads yet', { exact: true }).waitFor();
+    await lists(view, []);
+  });
+
+  check('threads of the same moment keep their order', { at }, async (view) => {
+    await withThreads(view);
+    for (const rootId of ['$order', '$planks', '$tides']) {
+      await view.world('setThread', HARBOR, rootId, { ts: NOW });
+    }
+    await view.page.waitForTimeout(150);
+    const before = await titles(view);
+    assert.equal(before.length, 3);
+    for (let times = 0; times < 2; times += 1) {
+      await view.world('resendThreads', HARBOR);
+      await view.page.waitForTimeout(150);
+      assert.deepEqual(await titles(view), before, 'sent again');
+    }
+  });
+
+  check('a thread takes the place of the room, and leads back to it', { at }, async (view) => {
+    const { page } = view;
+    await withThreads(view);
+    await thread(view, '$order').getByRole('button').click();
+    await header(view).getByText('Harbor Plans', { exact: true }).waitFor();
+    await view.message('Oak or pine?').waitFor();
+    assert.deepEqual(await view.order(ORDER, 'Oak or pine?', PIER), [ORDER, 'Oak or pine?']);
+    assert.match(page.url(), /thread=%24order/);
+    // What comes in it shows, what comes in the room does not.
+    await view.world('push', HARBOR, { ...oak, id: '$pine', sender: BRAM, text: 'Pine will do' });
+    await view.message('Pine will do').waitFor();
+    await view.world('push', HARBOR, { id: '$gulls', sender: ADA, text: 'Mind the gulls' });
+    assert.equal(await view.message('Mind the gulls').count(), 0);
+    // An answer goes into it.
+    await view.composer.click();
+    await page.keyboard.type('Pine then');
+    await page.keyboard.press('Enter');
+    await view.message('Pine then').waitFor();
+    // Another one takes its place.
+    await thread(view, '$tides').getByRole('button').click();
+    await view.message('And the ebb?').waitFor();
+    assert.equal(await view.message('Oak or pine?').count(), 0);
+    // Back from it is the room, at the message it starts at.
+    await view.button('Back to the room').click();
+    await header(view).waitFor({ state: 'detached' });
+    await view.sees(view.message('High tide is at noon'));
+    assert.equal(await view.message('Pine then').count(), 0, 'the answer is not in the room');
+  });
+
+  check('Back leads from a thread to where one was', { at }, async (view) => {
+    const { page } = view;
+    await withThreads(view);
+    const order = thread(view, '$order').getByRole('button');
+    await order.click();
+    await view.message('Oak or pine?').waitFor();
+    // Pressed again, it is as open as before.
+    await order.click();
+    await order.click();
+    await page.waitForTimeout(200);
+    await view.message('Oak or pine?').waitFor();
+    await page.goBack();
+    await header(view).waitFor({ state: 'detached' });
+    await view.message(PIER).waitFor();
+    await page.goForward();
+    await view.message('Oak or pine?').waitFor();
+  });
+
+  check('a thread is opened and left with keys', { at }, async (view) => {
+    const { page } = view;
+    await withThreads(view);
+    await thread(view, '$order').getByRole('button').focus();
+    await page.keyboard.press('Enter');
+    await header(view).waitFor();
+    await view.message('Oak or pine?').waitFor();
+    await view.button('Back to the room').focus();
+    await page.keyboard.press('Enter');
+    await header(view).waitFor({ state: 'detached' });
+    // One writes on in the room.
+    await view.ready();
+  });
+
+  check('a thread names its room, however it is called', { at }, async (view) => {
+    await withThreads(view);
+    await thread(view, '$order').getByRole('button').click();
+    const names = async () =>
+      (await header(view).innerText()).split('\n').filter((line) => line !== '');
+    await eventually(names, ['Thread', 'Harbor Plans']);
+    await view.world('change', HARBOR, { name: 'Pier Plans' });
+    await eventually(names, ['Thread', 'Pier Plans']);
+    await view.world('change', HARBOR, { name: '' });
+    await eventually(names, ['Thread', '#harbor:example.org']);
+    await view.world('change', HARBOR, { canonicalAlias: undefined });
+    await eventually(names, ['Thread', HARBOR]);
+  });
+
+  check('what is unread in a thread is counted at it', { at }, async (view) => {
+    await withThreads(view);
+    const said = (rootId) => thread(view, rootId).getByRole('button').innerText();
+    await view.world('setThread', HARBOR, '$planks', {
+      unread: { messages: 3, notifications: 3, mentions: 0 },
+    });
+    await view.world('setThread', HARBOR, '$tides', {
+      unread: { messages: 2, notifications: 2, mentions: 1 },
+    });
+    await view.button(/Two berths need planks.*3 unread messages/).waitFor();
+    await view.button(/High tide is at noon.*mention/).waitFor();
+    assert.equal((await said('$order')).includes('unread'), false);
+    // Marks move no thread.
+    await lists(view, [ORDER, 'Two berths need planks', 'High tide is at noon']);
+    await view.world('setThread', HARBOR, '$planks', {
+      unread: { messages: 0, notifications: 0, mentions: 0 },
+    });
+    await view.button(/Two berths need planks.*unread/).waitFor({ state: 'detached' });
+  });
+
+  check(
+    'more threads come as one scrolls, and a load that failed is tried again',
+    { at: '/home/!attic:example.org' },
+    async (view) => {
+      const { page } = view;
+      await view.message('Boxes are upstairs').waitFor();
+      const replies = Array.from({ length: 60 }, (_, index) => ({
+        id: `$reply-${index + 1}`,
+        sender: BRAM,
+        text: `Reply ${index + 1}`,
+        ts: NOW - (60 - index) * 1000,
+        threadRoot: `$note-${index + 1}`,
+      }));
+      await view.world('push', TRAIL, ...replies);
+      await view.world('pageThreads', TRAIL, 20);
+      await view.world('refuse', 'threads.more', 'No connection');
+      await view.openRoom('Trail Notes');
+      const first = 'Trail note 60';
+      await view.page.locator('[data-thread-id="$note-60"]').waitFor();
+      await eventually(async () => (await titles(view))[0], first);
+      assert.equal((await titles(view)).length, 20);
+      const more = page.locator('[data-more-threads]');
+      await more.scrollIntoViewIfNeeded();
+      const again = view.button('Could not load more. Try again');
+      await again.waitFor();
+      assert.equal((await titles(view)).length, 20, 'those there stay');
+      await view.world('allow', 'threads.more');
+      await again.click();
+      await eventually(async () => (await titles(view)).length >= 40, true, 'the next page');
+      await page.locator('[data-thread-id]').last().scrollIntoViewIfNeeded();
+      await eventually(async () => (await titles(view)).length, 60, 'all of them');
+      await more.waitFor({ state: 'detached' });
+    }
+  );
+
+  check('on a phone a thread is a page of its own', { at, phone: true }, async (view) => {
+    const { page } = view;
+    await view.message(PIER).waitFor();
+    for (const reply of [ebb, nails, oak]) await view.world('push', HARBOR, reply);
+    await view.button('Back').tap();
+    await thread(view, '$order').getByRole('button').tap();
+    await view.message('Oak or pine?').waitFor();
+    await header(view).getByText('Harbor Plans', { exact: true }).waitFor();
+    await view.sees(header(view));
+    // Its own way back leads to the room, and no keyboard comes up.
+    await view.button('Back to the room').tap();
+    await header(view).waitFor({ state: 'detached' });
+    await view.sees(view.message(ORDER));
+    const writes = () => view.composer.evaluate((one) => one === document.activeElement);
+    assert.equal(await writes(), false);
+    // The phone's own Back as well.
+    await view.button('Back').tap();
+    await thread(view, '$tides').getByRole('button').tap();
+    await view.message('And the ebb?').waitFor();
+    await page.goBack();
+    await header(view).waitFor({ state: 'detached' });
+  });
+});

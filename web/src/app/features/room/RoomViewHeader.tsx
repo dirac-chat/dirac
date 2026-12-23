@@ -6,6 +6,7 @@ import React, {
   useRef,
   useState,
 } from 'react';
+import classNames from 'classnames';
 import { FocusTrap } from 'focus-trap-react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useAtom } from 'jotai';
@@ -37,6 +38,7 @@ import { RoomAvatar, RoomIcon } from '../../components/room-avatar';
 import { UseStateProvider } from '../../components/UseStateProvider';
 import { RoomTopicViewer } from '../../components/room-topic-viewer';
 import * as css from './RoomViewHeader.css';
+import { OwnDirection } from '../../styles/Text.css';
 import { copyToClipboard } from '../../utils/dom';
 import { copyRoomLinkWithVia } from '../../utils/copyRoomLink';
 import { usePushNotice } from '../../hooks/useNotice';
@@ -505,7 +507,10 @@ export function RoomViewHeader({
           )}
           <Box direction="Column">
             <Text
+              as="h2"
               size={topic ? 'H5' : 'H3'}
+              dir="auto"
+              className={OwnDirection}
               truncate
               data-testid="room-title"
               aria-live="polite"
@@ -537,7 +542,8 @@ export function RoomViewHeader({
                       as="button"
                       type="button"
                       onClick={() => setViewTopic(true)}
-                      className={css.HeaderTopic}
+                      dir="auto"
+                      className={classNames(css.HeaderTopic, OwnDirection)}
                       size="T200"
                       priority="300"
                       truncate

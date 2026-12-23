@@ -39,7 +39,8 @@ export const useRoomThreadNavigation = () => {
           pathname: location.pathname.replace(/\/(?:%24|\$)[^/]*\/?$/, '/'),
           search: `?${next.toString()}`,
         },
-        opts
+        // Pressed again it is no page of its own, which Back would stop at.
+        { replace: searchParams.get('thread') === threadRootId, ...opts }
       );
     },
     [navigate, location.pathname, searchParams]

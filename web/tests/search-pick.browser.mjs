@@ -163,7 +163,7 @@ const inBar = () =>
     [...bar.querySelectorAll('button')].reduce((sum, one) => {
       const label = one.getAttribute('aria-label') ?? '';
       if (label.startsWith('Remove ')) return sum + 1;
-      return sum + (label.endsWith(' more filters') ? parseInt(label, 10) : 0);
+      return sum + (/^(1 more filter|\d+ more filters)$/.test(label) ? parseInt(label, 10) : 0);
     }, 0)
   );
 
