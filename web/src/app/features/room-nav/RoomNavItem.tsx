@@ -5,6 +5,8 @@ import React, {
   forwardRef,
   useCallback,
   useEffect,
+  useLayoutEffect,
+  useRef,
   useState,
 } from 'react';
 import {
@@ -39,16 +41,13 @@ import {
 } from '../../components/unread-badge';
 import { RoomAvatar, RoomIcon } from '../../components/room-avatar';
 import { nameInitials } from '../../utils/common';
+import { giveFocusBack } from '../../utils/focusBack';
 import { useRoomUnread } from '../../state/hooks/unread';
 import { roomToUnreadAtom } from '../../state/room/roomToUnread';
-import { copyToClipboard } from '../../utils/dom';
-import { copyRoomLinkWithVia } from '../../utils/copyRoomLink';
-import { usePushNotice } from '../../hooks/useNotice';
+import { useCopyRoomLink } from '../../hooks/useCopyRoomLink';
 import { UseStateProvider } from '../../components/UseStateProvider';
 import { LeavePrompt } from '../../components/leave-prompt';
 import { stopPropagation } from '../../utils/keyboard';
-import { getMatrixToRoom } from '../../plugins/matrix-to';
-import { isRoomAlias } from '../../utils/matrix';
 import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
 import { useSelectedRoom } from '../../hooks/router/useSelectedRoom';
 import {
@@ -64,14 +63,14 @@ import { useOpenSettings } from '../preferences/useSettingsPlace';
 import { usePinnedRooms, usePinnedRoomsActions } from '../../hooks/usePinnedRooms';
 import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
 import { PopOut } from '../../components/popout';
-import { useAccount, useCommand, useStreamItem } from '../../../backend/hooks';
+import { useAccount, useStreamItem } from '../../../backend/hooks';
 import { TypingIndicator } from '../../components/typing-indicator';
 import { useWarmRoom } from '../../hooks/useWarmRoom';
 import { useSetting } from '../../state/preferences';
 import { RoomSummary } from '../../../backend/protocol.gen';
-import { useRoomSummary, useRooms } from '../../hooks/useRooms';
+import { useRoomSummary } from '../../hooks/useRooms';
 import { useMarkAsRead } from '../../hooks/useMarkAsRead';
-import { aliasOrRoomId, isCallRoom, roomAvatarMxc } from '../../state/rooms';
+import { isCallRoom, roomAvatarMxc } from '../../state/rooms';
 import { useEncryptedSearchAvailability } from '../message-search/searchIndex';
 import { useOwnPermissions, useRoomDetails } from '../../hooks/useRoomDetails';
 import { InvitePeople } from '../invite-people';
@@ -111,8 +110,6 @@ type RoomNavItemMenuProps = {
 };
 const RoomNavItemMenu = forwardRef<HTMLDivElement, RoomNavItemMenuProps>(
   ({ room, requestClose }, ref) => {
-    const rooms = useRooms();
-    const command = useCommand();
     const markAsRead = useMarkAsRead();
     const unread = useRoomUnread(room.roomId, roomToUnreadAtom);
     const notificationPreferences = useRoomsNotificationPreferencesContext();
@@ -154,18 +151,9 @@ const RoomNavItemMenu = forwardRef<HTMLDivElement, RoomNavItemMenuProps>(
       setInvitePrompt(true);
     };
 
-    const pushNotice = usePushNotice();
-    // Within the click, as in v1.9.3: a browser may refuse a later write. A
-    // link by room ID only works with servers to reach the room through, so
-    // the clipboard gets it once they are looked up, never without them.
+    const copyLink = useCopyRoomLink('room');
     const handleCopyLink = () => {
-      const roomIdOrAlias = aliasOrRoomId(rooms, room.roomId);
-      const copied = isRoomAlias(roomIdOrAlias)
-        ? copyToClipboard(getMatrixToRoom(roomIdOrAlias))
-        : copyRoomLinkWithVia(roomIdOrAlias, command('room.via', { roomId: room.roomId }));
-      copied.then((done) => {
-        if (!done) pushNotice('Could not copy the link to the room.', 'error');
-      });
+      copyLink(room.roomId);
       requestClose();
     };
 
@@ -398,6 +386,17 @@ function RoomNavRow({
   const [hover, setHover] = useState(false);
   const { hoverProps } = useHover({ onHoverChange: setHover });
   const { focusWithinProps } = useFocusWithin({ onFocusWithinChange: setHover });
+  // A row that goes, or moves to another section, leaves the focus in the list.
+  const rowRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const row = rowRef.current;
+    return () => {
+      const active = document.activeElement;
+      if (active && row?.contains(active) && active.matches(':focus-visible')) {
+        giveFocusBack(active);
+      }
+    };
+  }, []);
   // A room under the pointer or the focus is likely to be opened next.
   useWarmRoom(room.roomId, hover && !selected);
   const [menuAnchor, setMenuAnchor] = useState<RectCords>();
@@ -523,6 +522,7 @@ function RoomNavRow({
 
   return (
     <NavItem
+      ref={rowRef}
       variant="Background"
       radii="400"
       highlight={unread !== undefined}

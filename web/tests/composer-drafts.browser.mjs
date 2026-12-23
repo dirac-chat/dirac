@@ -40,6 +40,11 @@ const toAccount = async (composer, view, name, room) => {
     .getByTestId('account-home')
     .and(view.page.getByLabel(`${name}: Home`))
     .click();
+  // The account before it may have the same room open until this one shows.
+  await view.page
+    .getByTestId('home-tab')
+    .and(view.page.getByLabel(`${name}: Home`))
+    .waitFor();
   await view.row(room).waitFor();
   await composer.open(room);
 };

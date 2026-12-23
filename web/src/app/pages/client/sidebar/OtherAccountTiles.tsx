@@ -14,7 +14,6 @@ import {
 } from 'folds';
 import { FocusTrap } from 'focus-trap-react';
 import type { RoomSummary } from '../../../../backend/protocol.gen';
-import { useCommand } from '../../../../backend/hooks';
 import {
   SidebarAvatar,
   SidebarFolder,
@@ -32,10 +31,8 @@ import {
   drawerAwareClickOutsideDeactivates,
 } from '../../../components/drawer/focusTrap';
 import { nameInitials } from '../../../utils/common';
-import { isRoomAlias } from '../../../utils/matrix';
-import { copyToClipboard } from '../../../utils/dom';
 import { stopPropagation } from '../../../utils/keyboard';
-import { getMatrixToRoom } from '../../../plugins/matrix-to';
+import { useCopyRoomLink } from '../../../hooks/useCopyRoomLink';
 import { useMenuInDrawer } from '../../../hooks/usePointerInput';
 import type { ISidebarFolder } from '../../../hooks/useSidebarItems';
 import type { Unread } from '../../../../types/matrix/room';
@@ -270,18 +267,8 @@ export function OtherSpaceMenu({
   mobile,
   ref,
 }: SpaceMenuProps) {
-  const command = useCommand();
   const canInvite = useOwnPermissions(useRoomDetails(space.roomId)).action('invite');
-  const copyLink = async () => {
-    const alias = space.canonicalAlias && isRoomAlias(space.canonicalAlias);
-    const idOrAlias = alias && space.canonicalAlias ? space.canonicalAlias : space.roomId;
-    // A link by room ID only works with servers to reach the space through.
-    const via = alias
-      ? undefined
-      : await command('room.via', { roomId: space.roomId }).catch(() => undefined);
-    copyToClipboard(getMatrixToRoom(idOrAlias, via));
-    close();
-  };
+  const copyLink = useCopyRoomLink('space');
   const then = (action: () => void) => () => {
     close();
     action();
@@ -317,7 +304,7 @@ export function OtherSpaceMenu({
           </Text>
         </MenuItem>
         <MenuItem
-          onClick={copyLink}
+          onClick={then(() => copyLink(space.roomId))}
           size={size}
           after={<Icon size="100" src={Icons.Link} />}
           radii="300"

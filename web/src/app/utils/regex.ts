@@ -30,5 +30,5 @@ export const ADDRESS_OR_EMOJI_REG_G = new RegExp(
 // One to ten emoji, each a character or a `:shortcode:`. The lookahead takes
 // an emoji once and for all, so that a long text is read once per emoji.
 export const JUMBO_EMOJI_REG = new RegExp(
-  `^(?:(?=(?<emoji>(?:${EMOJI_PATTERN}|:.+:)(?:${VARIATION_SELECTOR_PATTERN}|\\s)*))\\k<emoji>){1,10}$`
+  `^(?:(?=(?<emoji>(?:${EMOJI_PATTERN}|:[^:\\n]+:)(?:${VARIATION_SELECTOR_PATTERN}|\\s)*))\\k<emoji>){1,10}$`
 );

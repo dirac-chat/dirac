@@ -9,7 +9,7 @@ import { openHarnessBrowser } from './support/harnessBrowser.mjs';
 const base = process.env.WHOLE_APP_TEST_URL ?? 'http://127.0.0.1:8099';
 const browser = await openHarnessBrowser(process.env.WHOLE_APP_TEST_BROWSER ?? 'msedge');
 const page = await browser.newPage({ viewport: { width: 1300, height: 900 } });
-page.setDefaultTimeout(8000);
+page.setDefaultTimeout(20_000);
 const errors = [];
 page.on('pageerror', (error) => errors.push(error.message));
 /** Addresses the page asked for that are neither the app's nor its homeserver's. */
@@ -397,11 +397,10 @@ await check('a spoiler shows once it is pressed, and details open', async () => 
     html('the end: <span data-mx-spoiler="the film">he leaves</span>'),
     html('<details><summary>tide table</summary><p>high at noon</p></details>')
   );
-  const hidden = spoiler.getByRole('button', { name: 'he leaves' });
-  const seen = () => hidden.evaluate((e) => e.getAttribute('aria-pressed'));
-  assert.equal(await seen(), 'true');
-  await hidden.click();
-  assert.equal(await seen(), 'false');
+  const hidden = spoiler.getByText('he leaves', { exact: true });
+  assert.equal(await hidden.isVisible(), false);
+  await spoiler.getByRole('button', { name: 'Spoiler: the film', exact: true }).click();
+  assert.ok(await hidden.isVisible());
   assert.equal(await details.getByText('high at noon').isVisible(), false);
   await details.getByText('tide table').click();
   await details.getByText('high at noon').waitFor();

@@ -1670,7 +1670,8 @@ const run = async (page) => {
     window.emptyVia = true;
     window.copies = [];
   });
-  const failure = page.getByText('Could not copy the link to the room.');
+  // The bar itself, after what is announced of it.
+  const failure = page.getByText('Could not copy the link to the room.').last();
   const dismissFailure = async () => {
     await failure.waitFor(PATIENCE);
     assert.ok((await page.evaluate(() => window.copies)).every((copy) => copy.text === undefined));

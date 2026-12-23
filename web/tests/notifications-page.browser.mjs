@@ -519,7 +519,10 @@ await mainViewSuite((check) => {
     check(`lines, headings and buttons keep their measure, ${name}`, { screen }, async (view) => {
       const { page } = view;
       await view.link('Notifications').waitFor({ state: 'attached' });
-      await view.world('addAccount', '@robin:other.example', 'Robin at work');
+      await view.world('addAccount', {
+        account: '@robin:other.example',
+        displayName: 'Robin at work',
+      });
       await view.world('setNotified', [LISTED]);
       await page.goto(page.url().replace(/#.*/, `#${AT}`));
       await lists(view, ['Garden Club', ...GARDEN_ROWS], ['Ledger', ...LEDGER_ROWS]);

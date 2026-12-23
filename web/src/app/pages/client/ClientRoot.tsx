@@ -37,6 +37,7 @@ import {
 } from '../../components/drawer/focusTrap';
 import { SplashLoading, SplashScreen } from '../../components/splash-screen';
 import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
+import { useListsKnown } from '../../hooks/useListsKnown';
 import { stopPropagation } from '../../utils/keyboard';
 import { sessionEndedReason } from '../../utils/sessionEndedReason';
 import { DroppedSendNotice, SyncStatus } from './SyncStatus';
@@ -638,9 +639,11 @@ function ClientSession({ children }: { children: ReactNode }) {
   const roomCount = useStreamSize('rooms', {}, account);
 
   // A room list from an earlier run is shown at once. On a first login there
-  // is nothing to show until the first sync response has been applied.
+  // is nothing to show until the first sync response has been applied. Where
+  // the rooms stand is read with them, so none moves once it is shown.
+  const listsKnown = useListsKnown(account);
   const noList = session !== undefined && !session.roomListLoaded && roomCount === 0;
-  const loading = !session || roomsStatus !== 'ready' || noList;
+  const loading = !session || roomsStatus !== 'ready' || !listsKnown || noList;
   // That view shows with the settings the account keeps.
   const [firstLogin, setFirstLogin] = useState(false);
   if (!firstLogin && noList) setFirstLogin(true);

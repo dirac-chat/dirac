@@ -248,13 +248,10 @@ const run = async () => {
   // A spoiler in the text is covered until it is clicked.
   const spoilerText = row(first, secret).locator('span[data-mx-spoiler]');
   await spoilerText.waitFor(PATIENCE);
-  assert.equal(await spoilerText.getAttribute('aria-pressed'), 'true');
-  assert.equal(await spoilerText.innerText(), 'the gardener');
+  assert.equal(await spoilerText.getAttribute('aria-label'), 'Spoiler: the ending');
+  assert.equal(await spoilerText.innerText(), '');
   await spoilerText.click();
-  await eventually(
-    async () => (await spoilerText.getAttribute('aria-pressed')) === 'false',
-    PATIENCE
-  );
+  await eventually(async () => (await spoilerText.innerText()) === 'the gardener', PATIENCE);
 
   // One picture is hidden by hand from its corner, and shown again from its
   // cover. Then hidden again from the message's menu.

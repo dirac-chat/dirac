@@ -175,12 +175,21 @@ export const sameRoomToUnread = (a: RoomToUnread, b: RoomToUnread): boolean => {
 
 export type RoomSort = (a: string, b: string) => number;
 
+/**
+ * Between rooms that are otherwise alike: the backend sends its lists in no
+ * order, so rooms left in the one they came in would change places each time.
+ */
+const byId: RoomSort = (a, b) => {
+  if (a === b) return 0;
+  return a < b ? -1 : 1;
+};
+
 /** Most recently active first. */
 export const byActivity =
   (rooms: Rooms): RoomSort =>
   (a, b) =>
     (rooms.get(b)?.recencyTs ?? Number.MIN_SAFE_INTEGER) -
-    (rooms.get(a)?.recencyTs ?? Number.MIN_SAFE_INTEGER);
+      (rooms.get(a)?.recencyTs ?? Number.MIN_SAFE_INTEGER) || byId(a, b);
 
 /** By name, ignoring case and the `#` some room names start with. */
 export const byName =
@@ -192,7 +201,7 @@ export const byName =
     const bName = nameOf(b);
     if (aName < bName) return -1;
     if (aName > bName) return 1;
-    return 0;
+    return byId(a, b);
   };
 
 /** The address the avatar of a room row loads from, as an `mxc://` URI. */

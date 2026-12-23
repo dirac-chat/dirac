@@ -20,9 +20,19 @@ export type OutputOptions = {
   allowBlockMarkdown?: boolean;
 };
 
-const textToCustomHtml = (node: Text, opts: OutputOptions): string => {
+type TextOutputOptions = OutputOptions & {
+  /** Whether formatted words have backslashes before their signs, though they are not read as Markdown. */
+  unescapeFormatted?: boolean;
+};
+
+const textToCustomHtml = (node: Text, opts: TextOutputOptions): string => {
   let string = sanitizeText(node.text);
   if (opts.allowTextFormatting) {
+    const formatted =
+      node.bold || node.italic || node.underline || node.strikeThrough || node.spoiler;
+    if (formatted && !node.code && (opts.unescapeFormatted || opts.allowInlineMarkdown)) {
+      string = unescapeMarkdownInlineSequences(string);
+    }
     if (node.bold) string = `<strong>${string}</strong>`;
     if (node.italic) string = `<i>${string}</i>`;
     if (node.underline) string = `<u>${string}</u>`;
@@ -101,7 +111,7 @@ const ignoreHTMLParseInlineMD = (text: string): string =>
 
 export const toMatrixCustomHTML = (
   node: Descendant | Descendant[],
-  opts: OutputOptions
+  opts: TextOutputOptions
 ): string => {
   let markdownLines = '';
   const parseNode = (n: Descendant, index: number, targetNodes: Descendant[]) => {
@@ -110,6 +120,7 @@ export const toMatrixCustomHTML = (
         ...opts,
         allowInlineMarkdown: false,
         allowBlockMarkdown: false,
+        unescapeFormatted: true,
       })
         .replace(/<br\/>$/, '\n')
         .replace(/^(\\*)&gt;/, '$1>');
@@ -171,7 +182,7 @@ const elementToPlainText = (node: CustomElement, children: string): string => {
 export const toPlainText = (node: Descendant | Descendant[], isMarkdown: boolean): string => {
   if (Array.isArray(node)) return node.map((n) => toPlainText(n, isMarkdown)).join('');
   if (Text.isText(node))
-    return isMarkdown
+    return isMarkdown && !node.code
       ? unescapeMarkdownBlockSequences(node.text, unescapeMarkdownInlineSequences)
       : node.text;
 

@@ -47,7 +47,6 @@ import {
   useRecursiveChildScope,
   useSpaceChildren,
 } from '../../../state/hooks/roomSelectors';
-import { useCommand } from '../../../../backend/hooks';
 import { ArrangedPlace, RoomSummary } from '../../../../backend/protocol.gen';
 import { useRoomSummary, useRooms } from '../../../hooks/useRooms';
 import { MarkAsReadMenuItem } from '../../../components/MarkAsReadMenuItem';
@@ -67,7 +66,6 @@ import {
 } from '../../../components/sidebar';
 import { useSelectedSpace } from '../../../hooks/router/useSelectedSpace';
 import { UnreadBadge, nameWithUnread } from '../../../components/unread-badge';
-import { isRoomAlias } from '../../../utils/matrix';
 import { RoomAvatar } from '../../../components/room-avatar';
 import { nameInitials, randomStr } from '../../../utils/common';
 import {
@@ -84,7 +82,7 @@ import { useNavToActivePathAtom } from '../../../state/hooks/navToActivePath';
 import { useOpenedSidebarFolderAtom } from '../../../state/hooks/openedSidebarFolder';
 import { useRoomsUnread } from '../../../state/hooks/unread';
 import { roomToUnreadAtom } from '../../../state/room/roomToUnread';
-import { copyToClipboard } from '../../../utils/dom';
+import { useCopyRoomLink } from '../../../hooks/useCopyRoomLink';
 import { stopPropagation } from '../../../utils/keyboard';
 import {
   TouchDropKind,
@@ -94,8 +92,10 @@ import {
   useTouchDrag,
   useTouchReorder,
 } from './touchReorder';
-import { getMatrixToRoom } from '../../../plugins/matrix-to';
-import { aggregateNotificationUnread } from '../../../hooks/useRoomsNotificationPreferences';
+import {
+  aggregateNotificationUnread,
+  unreadOfSpaces,
+} from '../../../hooks/useRoomsNotificationPreferences';
 import { MobileActionMenu } from '../../../components/mobile-action-menu';
 import { PopOut } from '../../../components/popout';
 import { useOwnPermissions, useRoomDetails } from '../../../hooks/useRoomDetails';
@@ -114,7 +114,6 @@ type SpaceMenuProps = {
 const SpaceMenu = forwardRef<HTMLDivElement, SpaceMenuProps>(
   ({ room, requestClose, onUnpin, mobile }, ref) => {
     const rooms = useRooms();
-    const command = useCommand();
     const roomToParents = useAtomValue(roomToParentsAtom);
     const permissions = useOwnPermissions(useRoomDetails(room.roomId));
     const canInvite = permissions.action('invite');
@@ -138,13 +137,9 @@ const SpaceMenu = forwardRef<HTMLDivElement, SpaceMenuProps>(
       requestClose();
     };
 
-    const handleCopyLink = async () => {
-      const roomIdOrAlias = aliasOrRoomId(rooms, room.roomId);
-      // A link by room ID only works with servers to reach the space through.
-      const viaServers = isRoomAlias(roomIdOrAlias)
-        ? undefined
-        : await command('room.via', { roomId: room.roomId }).catch(() => undefined);
-      copyToClipboard(getMatrixToRoom(roomIdOrAlias, viaServers));
+    const copyLink = useCopyRoomLink('space');
+    const handleCopyLink = () => {
+      copyLink(room.roomId);
       requestClose();
     };
 
@@ -510,47 +505,52 @@ function SpaceTabView({
     });
   };
 
+  // The menu is beside the tile, not in it: a click in it must not reach the
+  // tile, which would open the space (React passes events up through the
+  // menu's portal).
   return (
-    <SidebarItem
-      as="button"
-      type="button"
-      active={selected}
-      data-id={space.roomId}
-      ref={(node) => {
-        targetRef.current = node;
-      }}
-      aria-label={nameWithUnread(space.name, unread)}
-      aria-disabled={disabled || touch.lifted}
-      data-drag-source={dragging || touch.lifted}
-      {...(still ? {} : touchItem(TOUCH_SCOPE, touchKey))}
-      data-drop-child={dropType === 'make-child'}
-      data-drop-above={dropType === 'reorder-above'}
-      data-drop-below={dropType === 'reorder-below'}
-      data-inside-folder={!!folder}
-      data-pinned-stand-in={standIn || undefined}
-      data-pinned={railGroup.pinned.has(space.roomId) || undefined}
-      onClick={disabled ? undefined : onClick}
-      onContextMenu={handleContextMenu}
-    >
-      <SidebarItemTooltip tooltip={disabled ? undefined : space.name}>
-        {(triggerRef) => (
-          <SidebarAvatar ref={triggerRef} size={folder ? '300' : '400'}>
-            <RoomAvatar
-              roomId={space.roomId}
-              src={space.avatarUrl}
-              alt={space.name}
-              renderFallback={() => (
-                <Text size={folder ? 'H6' : 'H4'}>{nameInitials(space.name, 2)}</Text>
-              )}
-            />
-          </SidebarAvatar>
+    <>
+      <SidebarItem
+        as="button"
+        type="button"
+        active={selected}
+        data-id={space.roomId}
+        ref={(node) => {
+          targetRef.current = node;
+        }}
+        aria-label={nameWithUnread(space.name, unread)}
+        aria-disabled={disabled || touch.lifted}
+        data-drag-source={dragging || touch.lifted}
+        {...(still ? {} : touchItem(TOUCH_SCOPE, touchKey))}
+        data-drop-child={dropType === 'make-child'}
+        data-drop-above={dropType === 'reorder-above'}
+        data-drop-below={dropType === 'reorder-below'}
+        data-inside-folder={!!folder}
+        data-pinned-stand-in={standIn || undefined}
+        data-pinned={railGroup.pinned.has(space.roomId) || undefined}
+        onClick={disabled ? undefined : onClick}
+        onContextMenu={handleContextMenu}
+      >
+        <SidebarItemTooltip tooltip={disabled ? undefined : space.name}>
+          {(triggerRef) => (
+            <SidebarAvatar ref={triggerRef} size={folder ? '300' : '400'}>
+              <RoomAvatar
+                roomId={space.roomId}
+                src={space.avatarUrl}
+                alt={space.name}
+                renderFallback={() => (
+                  <Text size={folder ? 'H6' : 'H4'}>{nameInitials(space.name, 2)}</Text>
+                )}
+              />
+            </SidebarAvatar>
+          )}
+        </SidebarItemTooltip>
+        {unread && (
+          <SidebarItemBadge hasCount={unread.total > 0}>
+            <UnreadBadge highlight={unread.highlight > 0} count={unread.total} />
+          </SidebarItemBadge>
         )}
-      </SidebarItemTooltip>
-      {unread && (
-        <SidebarItemBadge hasCount={unread.total > 0}>
-          <UnreadBadge highlight={unread.highlight > 0} count={unread.total} />
-        </SidebarItemBadge>
-      )}
+      </SidebarItem>
       {menuAnchor && mobileMenu && (
         <MobileActionMenu open requestClose={() => setMenuAnchor(undefined)}>
           <SpaceMenu
@@ -588,7 +588,7 @@ function SpaceTabView({
           }
         />
       )}
-    </SidebarItem>
+    </>
   );
 }
 
@@ -664,7 +664,7 @@ function ClosedSpaceFolder({
   const rooms = useRooms();
   const handlerRef = useRef<HTMLButtonElement | null>(null);
   const roomToUnread = useAtomValue(roomToUnreadAtom);
-  const unread = aggregateNotificationUnread(folder.content, roomToUnread);
+  const unread = unreadOfSpaces(folder.content, roomToUnread);
 
   const spaceDraggable: FolderDraggable = useMemo(() => ({ folder }), [folder]);
   const dragging = useDraggableItem(spaceDraggable, handlerRef, onDragging);

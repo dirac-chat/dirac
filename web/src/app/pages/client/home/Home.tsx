@@ -1,14 +1,4 @@
-import React, {
-  MouseEventHandler,
-  RefObject,
-  forwardRef,
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-} from 'react';
+import React, { MouseEventHandler, RefObject, forwardRef, useMemo, useRef, useState } from 'react';
 import {
   Avatar,
   Box,
@@ -62,10 +52,11 @@ import { useRoomThreadNavigation } from '../../../hooks/router/useRoomThreadNavi
 import { ExploreEntry } from '../../../features/explore-rooms';
 import { useHomeRooms } from './useHomeRooms';
 import { useDirectRooms } from '../direct/useDirectRooms';
+import { useListOrigins } from '../../../hooks/useListOrigins';
 import { useRoomList, useRooms } from '../../../hooks/useRooms';
 import { MarkAsReadMenuItem } from '../../../components/MarkAsReadMenuItem';
 import { aliasOrRoomId, byActivity, byName } from '../../../state/rooms';
-import { VirtualTile } from '../../../components/virtualizer';
+import { VirtualTile, withHeldRows } from '../../../components/virtualizer';
 import {
   PinnedRoomsCategory,
   RoomNavCategoryButton,
@@ -439,41 +430,6 @@ function HomeEmpty() {
   );
 }
 
-/**
- * Where each list starts in the scrolling element, kept current as the
- * sections above it change height (collapsing, pinning, an invite).
- */
-const useListOrigins = (
-  scrollRef: RefObject<HTMLDivElement | null>,
-  listRefs: RefObject<HTMLDivElement | null>[]
-): number[] => {
-  const [origins, setOrigins] = useState<number[]>(() => listRefs.map(() => 0));
-  const measure = useCallback(() => {
-    const scroll = scrollRef.current;
-    if (!scroll) return;
-    const top = scroll.getBoundingClientRect().top - scroll.scrollTop;
-    const next = listRefs.map((ref) =>
-      ref.current ? Math.round(ref.current.getBoundingClientRect().top - top) : 0
-    );
-    setOrigins((current) =>
-      current.length === next.length && current.every((value, i) => value === next[i])
-        ? current
-        : next
-    );
-    // The refs are stable; the list of them is made anew on every render.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [scrollRef]);
-  useLayoutEffect(measure);
-  useEffect(() => {
-    const content = scrollRef.current?.firstElementChild;
-    if (!content) return undefined;
-    const observer = new ResizeObserver(measure);
-    observer.observe(content);
-    return () => observer.disconnect();
-  }, [scrollRef, measure]);
-  return origins;
-};
-
 type VirtualRoomListProps = {
   roomIds: string[];
   virtualizer: Virtualizer<HTMLDivElement, Element>;
@@ -636,10 +592,13 @@ export function Home() {
 
   const visiblePinnedRooms = useMemo(() => {
     if (closedCategories.has(PINNED_CATEGORY_ID)) {
-      return sortedPinnedRooms.filter((roomId) => roomId === selectedRoomId);
+      return sortedPinnedRooms.filter(
+        (roomId) =>
+          roomId === selectedRoomId || shouldShowRoomWhenSectionCollapsed(roomToUnread.get(roomId))
+      );
     }
     return sortedPinnedRooms;
-  }, [closedCategories, sortedPinnedRooms, selectedRoomId]);
+  }, [closedCategories, sortedPinnedRooms, selectedRoomId, roomToUnread]);
 
   const visibleMutedRooms = useMemo(() => {
     if (closedCategories.has(MUTED_CATEGORY_ID)) {
@@ -658,17 +617,22 @@ export function Home() {
     roomListRef,
     mutedListRef,
   ]);
-  const virtualOptions = (roomIds: string[], scrollMargin: number) => ({
+  const virtualOptions = (
+    roomIds: string[],
+    listRef: RefObject<HTMLDivElement | null>,
+    scrollMargin: number
+  ) => ({
     count: roomIds.length,
     getScrollElement: () => scrollRef.current,
     estimateSize: () => 38,
     overscan: 10,
     scrollMargin,
     getItemKey: (index: number) => roomIds[index],
+    rangeExtractor: withHeldRows(listRef, (index) => roomIds[index]),
   });
-  const peopleVirtualizer = useVirtualizer(virtualOptions(sortedDirects, people));
-  const roomVirtualizer = useVirtualizer(virtualOptions(sortedRooms, roomsOrigin));
-  const mutedVirtualizer = useVirtualizer(virtualOptions(visibleMutedRooms, muted));
+  const peopleVirtualizer = useVirtualizer(virtualOptions(sortedDirects, peopleListRef, people));
+  const roomVirtualizer = useVirtualizer(virtualOptions(sortedRooms, roomListRef, roomsOrigin));
+  const mutedVirtualizer = useVirtualizer(virtualOptions(visibleMutedRooms, mutedListRef, muted));
 
   const handleCategoryClick = useCategoryHandler(setClosedCategories, (categoryId) =>
     closedCategories.has(categoryId)

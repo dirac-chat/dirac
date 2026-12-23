@@ -1,8 +1,8 @@
 import React, { CSSProperties, ReactNode, useMemo, useState } from 'react';
 import { Box, Chip, Icon, Icons, Text, toRem } from 'folds';
-import { JUMBO_EMOJI_REG, URL_REG } from '../../utils/regex';
-import { getSpoileredUrls } from '../../utils/spoilerUrls';
-import { trimReplyFromBody, trimReplyFromFormattedBody } from '../../utils/room';
+import { JUMBO_EMOJI_REG } from '../../utils/regex';
+import { addressesOf, getSpoileredUrls } from '../../utils/spoilerUrls';
+import { plainBodyOf, trimReplyFromBody, trimReplyFromFormattedBody } from '../../utils/room';
 import { MessageTextBody } from './layout';
 import {
   DownloadFile,
@@ -118,17 +118,21 @@ const useTextBodyInfo = (
   useMemo(() => {
     if (typeof body !== 'string') return undefined;
     const trimmedBody = trimReplyFromBody(body);
-    const urlsMatch = withUrls && trimmedBody.match(URL_REG);
-    const urls = urlsMatch ? [...new Set(urlsMatch)] : undefined;
+    const found = withUrls ? addressesOf(trimmedBody, formattedBody) : [];
+    const urls = found.length > 0 ? found : undefined;
     // The quoted <mx-reply> is trimmed like the plain body, so a spoiler in
     // the message being replied to never marks the reply's own links.
     const spoileredUrls =
       urls && typeof formattedBody === 'string'
-        ? getSpoileredUrls(trimReplyFromFormattedBody(formattedBody))
+        ? getSpoileredUrls(trimReplyFromFormattedBody(formattedBody), urls)
         : undefined;
     return {
       trimmedBody,
-      jumboEmoji: JUMBO_EMOJI_REG.test(trimmedBody),
+      // Words between colons are an emoji only where the formatted body has its picture.
+      jumboEmoji:
+        JUMBO_EMOJI_REG.test(trimmedBody) &&
+        (!trimmedBody.includes(':') ||
+          (typeof formattedBody === 'string' && formattedBody.includes('data-mx-emoticon'))),
       urls,
       spoileredUrls: spoileredUrls && spoileredUrls.size > 0 ? spoileredUrls : undefined,
     };
@@ -275,7 +279,7 @@ export function MImage({ content, renderImageContent, outlined }: MImageProps) {
       <AttachmentBox style={{ height: toRem(shownHeight(imgInfo, 300)) }}>
         {renderImageContent({
           onNotAPicture: () => setNotAPicture(mxcUrl),
-          body: content.body || 'Image',
+          body: plainBodyOf({ ...content }) || 'Image',
           filename: typeof content.filename === 'string' ? content.filename : undefined,
           info: imgInfo,
           mimeType: imgInfo?.mimetype,
@@ -336,7 +340,7 @@ export function MVideo({ content, renderAsFile, renderVideoContent, outlined }: 
       </AttachmentHeader>
       <AttachmentBox style={{ height: toRem(shownHeight(videoInfo, 300)) }}>
         {renderVideoContent({
-          body: content.body || 'Video',
+          body: plainBodyOf({ ...content }) || 'Video',
           info: videoInfo,
           mimeType: safeMimeType,
           url: mxcUrl,
@@ -490,7 +494,7 @@ export function MSticker({ content, renderImageContent }: MStickerProps) {
     <AttachmentBox style={{ height: toRem(shownHeight(imgInfo, 152)), width: toRem(152) }}>
       {renderImageContent({
         packMedia: true,
-        body: content.body || 'Sticker',
+        body: plainBodyOf({ ...content }) || 'Sticker',
         info: imgInfo,
         mimeType: imgInfo?.mimetype,
         url: mxcUrl,

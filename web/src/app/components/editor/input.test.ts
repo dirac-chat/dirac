@@ -65,6 +65,60 @@ test('breaks and paragraphs make lines', () => {
   assert.deepEqual(htmlToEditorInput(''), []);
 });
 
+test('what another app wrote keeps its words apart, line by line', () => {
+  const written: [string, string[]][] = [
+    // Line breaks and indentation in the source are not the message's.
+    ['<p>one</p>\n<p>two\nthree</p>\n', ['one', 'two three']],
+    ['one\n  two <b>three</b>\n<i>four</i>', ['one two three four']],
+    ['one<br />\ntwo', ['one', 'two']],
+    ['<p>one<br>two</p>', ['one', 'two']],
+    ['<div>one</div><div>two<div>three</div></div>four', ['one', 'two', 'three', 'four']],
+    ['one<hr>two', ['one', 'two']],
+    ['<details><summary>one</summary>two</details>', ['one', 'two']],
+    [
+      '<table>\n<tr>\n<th>a</th>\n<th>b</th></tr>\n<tr><td>c</td><td>d</td></tr></table>',
+      ['a b', 'c d'],
+    ],
+    ['<code>one<br>two</code>', ['one', 'two']],
+    // An empty line stays one, and so does a space that is there to be seen.
+    ['one<br><br>two', ['one', '', 'two']],
+    ['one<p>&nbsp;</p>two', ['one', '\u00a0', 'two']],
+  ];
+  written.forEach(([html, lines]) => assert.deepEqual(typed(html), lines, html));
+
+  const list = block(BlockType.UnorderedList, BlockType.ListItem, 'one', 'two', 'three');
+  [
+    '<ul>\n  <li>one</li>\n  <li>two</li>\n  <li>three</li>\n</ul>',
+    '<ul><li>one<ul><li>two</li></ul></li><li>three</li></ul>',
+    '<ul><li>\n<p>one</p>\n<p>two</p>\n</li>\n<li>three</li></ul>',
+  ].forEach((html) => assert.deepEqual(htmlToEditorInput(html), [list], html));
+  assert.deepEqual(
+    htmlToEditorInput(
+      '<blockquote>\n<p>one</p>\n<pre><code>two\n  three</code></pre></blockquote>'
+    ),
+    [block(BlockType.BlockQuote, BlockType.QuoteLine, 'one', 'two', '  three')]
+  );
+  assert.deepEqual(htmlToEditorInput('<div><h2>one<br>two</h2><ul><li>a</li></ul></div>'), [
+    {
+      type: BlockType.Heading,
+      level: 2,
+      children: ['one', '', ' ', 'two'].map((text) => ({ text })),
+    },
+    block(BlockType.UnorderedList, BlockType.ListItem, 'a'),
+  ]);
+  assert.deepEqual(htmlToEditorInput('<strike>a</strike>'), [
+    line({ text: 'a', strikeThrough: true }),
+  ]);
+});
+
+test('text that only looks like Markdown is escaped at the start of any line', () => {
+  assert.deepEqual(typed('<p># one</p><p>two<br># three # four</p>'), [
+    '\\# one',
+    'two',
+    '\\# three # four',
+  ]);
+});
+
 test('blocks are read as blocks', () => {
   assert.deepEqual(htmlToEditorInput('<ol><li>one</li><li><p>two</p></li></ol>'), [
     block(BlockType.OrderedList, BlockType.ListItem, 'one', 'two'),

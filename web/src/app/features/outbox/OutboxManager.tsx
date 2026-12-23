@@ -20,9 +20,11 @@ import {
 } from '../../../backend/protocol.gen';
 import {
   MediaOutboxEntry,
+  OutboxEntryStatus,
   OutboxFailure,
   dropOutboxThumbnailClient,
   getOutboxThumbnailClient,
+  isToBeSent,
   outboxAtom,
 } from '../../state/outbox';
 import {
@@ -34,6 +36,7 @@ import {
   journalBytes,
   journalError,
   markJournalIssued,
+  markJournalWithdrawn,
   newJournalRecord,
   onSubmissionsAnnounced,
   otherTabsSubmissions,
@@ -124,6 +127,7 @@ const recordOf = (
 ): JournalRecord =>
   newJournalRecord(account, deviceId, entry.id, {
     signIn,
+    withdrawn: !isToBeSent(entry) || undefined,
     kind: entry.kind,
     roomId: entry.roomId,
     threadId: entry.threadId,
@@ -145,6 +149,11 @@ const recordOf = (
     text: entry.text,
   });
 
+const statusOf = (record: JournalRecord): OutboxEntryStatus => {
+  if (record.withdrawn) return 'withdrawn';
+  return record.recovered ? 'failed' : 'preparing';
+};
+
 /** An entry taken up again from its record. */
 const entryOf = (record: JournalRecord): MediaOutboxEntry => ({
   id: record.entryId,
@@ -155,7 +164,7 @@ const entryOf = (record: JournalRecord): MediaOutboxEntry => ({
   draftThreadId: record.draftThreadId,
   createdAt: record.createdAt,
   restored: true,
-  status: record.recovered ? 'failed' : 'preparing',
+  status: statusOf(record),
   issued: record.issued,
   txnIds: record.txnIds,
   journal: 'written',
@@ -224,6 +233,8 @@ export function OutboxManager() {
     const writes = new Map<string, Promise<void>>();
     // Entries whose record is not to be kept, from the moment they leave.
     const finished = new Set<string>();
+    // Entries the user took back, kept for them.
+    const takenBack = new Set<string>();
     // The progress name of each entry's direct upload under way.
     const directs = new Map<string, string>();
 
@@ -252,6 +263,11 @@ export function OutboxManager() {
 
     const current = (id: string): MediaOutboxEntry | undefined =>
       store.get(outboxAtom).find((entry) => entry.id === id);
+    /** Whether the entry is still to go: neither gone nor taken back. */
+    const going = (id: string): boolean => {
+      const entry = current(id);
+      return !!entry && isToBeSent(entry);
+    };
 
     const patchEntry = (id: string, patch: Partial<Omit<MediaOutboxEntry, 'id' | 'kind'>>) => {
       if (current(id)) store.set(outboxAtom, { type: 'PATCH', id, patch });
@@ -299,6 +315,20 @@ export function OutboxManager() {
       chain(entryId, () => deleteJournalRecord(account, entryId, signIn)).then(() =>
         announceSubmissions(account)
       );
+      const progress = directs.get(entryId);
+      if (progress) cancelUpload(progress);
+    };
+
+    /**
+     * The user took the entry back, and it waits on its card for them: it
+     * stops as when it leaves, and a restart finds it waiting.
+     */
+    const takeBack = (entryId: string) => {
+      if (takenBack.has(entryId)) return;
+      takenBack.add(entryId);
+      chain(entryId, async () => {
+        if (!finished.has(entryId)) await markJournalWithdrawn(account, entryId, signIn);
+      }).then(() => announceSubmissions(account));
       const progress = directs.get(entryId);
       if (progress) cancelUpload(progress);
     };
@@ -366,11 +396,11 @@ export function OutboxManager() {
       index: number
     ): Promise<boolean> => {
       const focus: Focus = entry.threadId ? { t: 'thread', rootId: entry.threadId } : { t: 'live' };
-      const wanted = () => !disposed && !!current(entry.id);
+      const wanted = () => !disposed && going(entry.id);
       // The user withdrew it. A manager that went (another account shown, a
       // logout) leaves what the backend has: the record stays for the next
       // start, which hands it over again under the same ID.
-      const withdrawn = () => !disposed && !current(entry.id);
+      const withdrawn = () => !disposed && !going(entry.id);
       const txnId = entry.txnIds[index];
       const { content: body, replyTo } = splitReply(content);
       const item = entry.items[index];
@@ -501,14 +531,14 @@ export function OutboxManager() {
         }
         for (let index = entry.issued; index < sends.length; index += 1) {
           // Withdrawn meanwhile: what the backend has is in the timeline.
-          if (disposed || !current(entry.id)) return;
+          if (disposed || !going(entry.id)) return;
           // Each file in its turn: many at once would keep the page busy,
           // and in memory, long before the first of them goes.
           const item = entry.items[index];
           const prepared =
             // eslint-disable-next-line no-await-in-loop
             item && (await prepareAttachment(item, getOutboxThumbnailClient(entry.id)));
-          if (disposed || !current(entry.id)) return;
+          if (disposed || !going(entry.id)) return;
           const content = { ...prepared?.content, ...sends[index] };
           // eslint-disable-next-line no-await-in-loop
           const handed = await issue(entry, content, prepared, index);
@@ -524,7 +554,7 @@ export function OutboxManager() {
           entry.onAccepted?.();
         }
       } catch (error) {
-        if (sessionRefused(error) && !disposed && current(entry.id)) {
+        if (sessionRefused(error) && !disposed && going(entry.id)) {
           // The homeserver refused the session as it went, and may take it
           // again: the entry waits as it is, and goes on from where it was
           // once the session is back. The account shows the session as
@@ -533,7 +563,7 @@ export function OutboxManager() {
           if (outcome !== 'unshown') return;
         }
         console.error('[Outbox] Could not hand a message over:', error);
-        if (!disposed && current(entry.id)) {
+        if (!disposed && going(entry.id)) {
           const failure: OutboxFailure = isTooLarge(error) ? 'tooLarge' : 'other';
           patchEntry(entry.id, {
             status: 'failed',
@@ -640,11 +670,13 @@ export function OutboxManager() {
           entry.id,
           entry.items.map((item) => ({ id: item.id, file: item.file }))
         );
+        if (!isToBeSent(entry)) takeBack(entry.id);
         if (!recovered || entry.status !== 'preparing' || running.has(entry.id)) return;
         // One entry of a room at a time, in submission order. A failed one
         // holds the ones after it: nothing overtakes what was sent first.
         const blocked = entries.some(
-          (other, otherIndex) => otherIndex < index && other.roomId === entry.roomId
+          (other, otherIndex) =>
+            otherIndex < index && other.roomId === entry.roomId && isToBeSent(other)
         );
         if (blocked || held.has(entry.id) || checking.has(entry.id)) return;
         admit(entry);

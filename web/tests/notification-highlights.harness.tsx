@@ -48,7 +48,7 @@ const highlightRegex = /release notes|see https:\/\/example.org\/release/gi;
 const pixel = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
 const nestedCodeMarkup =
   '<a href="https://matrix.to/#/@test:example.org">reference</a> ||release||<br>' +
-  '&lt;b&gt;literal&lt;/b&gt; <span data-mx-spoiler="">plain</span> https://example.org release notes Test';
+  '&lt;b&gt;literal&lt;/b&gt; <span data-mx-color="#ff0000">plain</span> https://example.org release notes Test';
 const fixtures = [
   { id: 'inline-code-plain', customBody: `<code>${nestedCodeMarkup}</code>` },
   { id: 'bare-pre-plain', customBody: `<pre>${nestedCodeMarkup}</pre>` },

@@ -288,6 +288,56 @@ mod tests {
     }
 
     #[test]
+    fn a_spoiler_reads_so_wherever_it_starts_and_ends() {
+        let text =
+            |html| message_text(&message("m.room.message", formatted("m.text", "all", html)));
+        for (html, shown) in [
+            // Over paragraphs, a rule, code, items of a list and cells.
+            (
+                "<p>So: <span data-mx-spoiler>a<p>b</p><pre>c</pre><hr>d</span> e</p>",
+                "So: Spoiler e",
+            ),
+            (
+                "<ul><li><span data-mx-spoiler>a</li><li>b</span></li><li>c</li></ul>",
+                "Spoiler\nc",
+            ),
+            (
+                "<table><tr><td><span data-mx-spoiler>a</td><td>b</span></td><td>c</td></tr></table>",
+                "Spoiler\nc",
+            ),
+            // In a link and with one in it, and in code.
+            (
+                "<a href='https://example.org'><span data-mx-spoiler>a \
+                 <a href='https://example.com'>b</a> c</span></a> d",
+                "Spoiler d",
+            ),
+            (
+                "<pre><code>a <span data-mx-spoiler>b\nc</span></code></pre>",
+                "a Spoiler",
+            ),
+            // The rest of the text as it reads.
+            (
+                "1 &lt; 2 &amp; <img src='mxc://example.org/a' alt=':cat:'> \
+                 <span data-mx-spoiler='the &quot;end&quot;'>a</span>",
+                "1 < 2 & :cat: Spoiler",
+            ),
+            // Never closed: all that follows.
+            ("<p>a <span data-mx-spoiler>b</p><p>c</p>", "a Spoiler"),
+        ] {
+            assert_eq!(text(html), shown, "{html}");
+        }
+        // Without a word on its format, and with more tags than are read.
+        let mut unnamed = formatted("m.text", "It is a", "It is <span data-mx-spoiler>a</span>");
+        unnamed.as_object_mut().unwrap().remove("format");
+        assert_eq!(
+            message_text(&message("m.room.message", unnamed)),
+            "It is Spoiler"
+        );
+        let many = format!("<span data-mx-spoiler>a</span>{}", "<b>".repeat(100_000));
+        assert_eq!(text(&many), "Spoiler");
+    }
+
+    #[test]
     fn a_spoiler_in_an_edit_or_a_reply_is_hidden() {
         let text = |content| message_text(&message("m.room.message", content));
         let new = formatted(

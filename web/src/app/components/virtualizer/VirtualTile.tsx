@@ -14,6 +14,7 @@ export const VirtualTile = as<'div', VirtualTileProps>(
       data-index={virtualItem.index}
       className={classNames(DefaultReset, className)}
       style={{ position: 'absolute', top: virtualItem.start, left: 0, width: '100%', ...style }}
+      data-key={virtualItem.key}
       {...props}
       ref={ref}
     />

@@ -116,6 +116,32 @@ class MainView {
     await this.over.getByRole('button', { name: 'Copy Text', exact: true }).waitFor();
   }
 
+  /** Goes to something with the pointer, from elsewhere also when it lies on it already. */
+  async pointAt(locator) {
+    await this.page.mouse.move(1, 1);
+    await locator.hover();
+  }
+
+  /**
+   * Opens the menu of what has the focus by the keyboard. WebKit knows no key
+   * for it, and in Firefox the tests' key makes no menu: there the page gets
+   * the event that the key makes.
+   */
+  async menuByKey() {
+    if (isChromium(this.context.browser())) {
+      await this.page.keyboard.press('Shift+F10');
+      return;
+    }
+    await this.page.evaluate(() => {
+      const place = document.activeElement;
+      const { x, y, width, height } = place.getBoundingClientRect();
+      const [clientX, clientY] = [x + width / 2, y + height / 2];
+      place.dispatchEvent(
+        new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX, clientY })
+      );
+    });
+  }
+
   /** The buttons of the menu, picker or dialog that is open, from top to bottom. */
   async offered() {
     const buttons = await this.over.getByRole('button').all();
@@ -130,7 +156,7 @@ class MainView {
   }
 
   /** Presses a button of the toolbar that a message shows under the pointer. */
-  async press(text, name) {
+  async press(text, name, tries = 3) {
     const message = this.message(text).last();
     await message.hover();
     // Another message can still have its own: the one meant stands beside it.
@@ -148,7 +174,14 @@ class MainView {
       true,
       `${name} beside ${text}`
     );
-    await buttons.nth(index).click();
+    try {
+      await buttons.nth(index).click(tries > 1 ? { timeout: 2000 } : {});
+    } catch (error) {
+      if (tries <= 1) throw error;
+      // The timeline moved the message from under the pointer, and nothing was pressed.
+      await this.page.mouse.move(0, 0);
+      await this.press(text, name, tries - 1);
+    }
   }
 
   /** Waits until what is typed goes into the message box. */
@@ -426,6 +459,7 @@ export async function mainViewSuite(define) {
         console.log(`SKIP ${name}: it needs a sound device in this browser`);
         continue;
       }
+      // `world`: calls of `window.world` made before the app starts: `['addRoom', …]`.
       const {
         at = '/home/',
         phone = false,
@@ -435,6 +469,7 @@ export async function mainViewSuite(define) {
         start = {},
         pictures = {},
         query = '',
+        world = [],
       } = options;
       const context = await browser.newContext({
         ...(phone ? PHONE : DESKTOP),
@@ -461,9 +496,9 @@ export async function mainViewSuite(define) {
           localStorage.setItem('settings', JSON.stringify(stored));
         }
       }, settings);
-      await context.addInitScript((different) => {
-        window.worldStart = different;
-      }, start);
+      await context.addInitScript((changes) => {
+        window.worldAtStart = changes;
+      }, world);
       const page = await context.newPage();
       const view = new MainView(context, page);
       await context.route('**/_matrix/client/v1/media/**', (route) => {

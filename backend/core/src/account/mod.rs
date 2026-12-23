@@ -77,6 +77,7 @@ mod send_queue;
 mod session;
 mod settings;
 mod spaces;
+mod spoilers;
 mod stall;
 mod threads;
 mod timeline;

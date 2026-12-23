@@ -1,9 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { getSpoileredUrls } from './spoilerUrls';
+import { addressesOf, getSpoileredUrls } from './spoilerUrls';
 
 test('no spoiler markup: empty, without parsing', () => {
-  assert.equal(getSpoileredUrls('<p>see <a href="https://a.example">https://a.example</a></p>').size, 0);
+  assert.equal(
+    getSpoileredUrls('<p>see <a href="https://a.example">https://a.example</a></p>').size,
+    0
+  );
   assert.equal(getSpoileredUrls(undefined).size, 0);
 });
 
@@ -48,4 +51,24 @@ test('markup left open is read once', () => {
   );
   assert.deepEqual([...urls.keys()], ['https://a.example']);
   assert.ok(performance.now() - start < 1000);
+});
+
+test('an address of the plain text that shows only in a spoiler is in it', () => {
+  const formatted =
+    'see https://a.example/x?b=1&amp;c=2 <span data-mx-spoiler="why"><p><a href="https://b.example/a%20b">it</a></p></span>';
+  const urls = getSpoileredUrls(formatted, ['https://a.example/x?b=1&c=2', 'https://b.example/a']);
+  assert.equal(urls.has('https://a.example/x?b=1&c=2'), false);
+  assert.equal(urls.has('https://b.example/a'), true);
+  assert.equal(getSpoileredUrls('<b>none</b>', ['https://b.example']).size, 0);
+});
+
+test('the signs around a spoiler are no part of the address in it', () => {
+  const body = 'see ||https://a.example/b|| and https://c.example/d||e';
+  const formatted = 'see <span data-mx-spoiler>https://a.example/b</span> and https://c.example/d';
+  const addresses = addressesOf(body, formatted);
+  assert.deepEqual(addresses, ['https://a.example/b', 'https://c.example/d']);
+  assert.deepEqual([...getSpoileredUrls(formatted, addresses).keys()], ['https://a.example/b']);
+  assert.deepEqual(addressesOf('https://c.example/d||e https://c.example/d||e', undefined), [
+    'https://c.example/d||e',
+  ]);
 });

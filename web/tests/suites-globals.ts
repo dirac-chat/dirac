@@ -152,6 +152,10 @@ declare global {
     /** What had the focus as a list beside a room came and went (main-view-pins). */
     focusSeen: string[];
     freeValues: any;
+    /** What the page took away while the lists suite looked. */
+    gone: (string | null)[];
+    /** What the rail and a room list have shown, one after the other. */
+    placesSeen: { rail: string[]; list: string[] };
     heard: any;
     heldDatabase: any;
     pruneStarted: boolean;

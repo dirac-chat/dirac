@@ -123,7 +123,7 @@ export function PageNavContent({ scrollRef, ...content }: PageNavContentProps) {
       hideTrack
       visibility="Hover"
     >
-      <div {...content} />
+      <div data-room-list {...content} />
     </Scroll>
   );
 }

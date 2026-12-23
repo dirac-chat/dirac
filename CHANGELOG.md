@@ -75,12 +75,30 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Emoji, stickers and profile pictures are made smaller before upload by themselves, where nothing is lost by it.
 - The switches of the picture viewer are only in the viewer. Dirac has one light and one dark theme, so choosing which is which is gone.
 - A reload, or clearing the cache, leaves the settings open where they were.
-- On a computer, choosing something in the menu of a space on the rail no longer opens the space as well.
 
 ### Messages and pictures
 
 - When a room opens at one of its first messages, a click goes to the message under the pointer from the start. The messages stood in another place for a moment, and a quick click could go to the wrong one.
 - In the picture viewer, a pinch on a touchpad zooms smoothly and about the pointer in the app on macOS and in Safari. The app went in steps about the middle, and Safari zoomed the whole page.
+- What you select in the message box is what the next key acts on, however fast you press it. Ctrl+A and the right arrow followed by a letter could replace all you had written.
+- "Copy All" above a text file says "Copied" only once the text is copied.
+- A GIF in an encrypted room stands still too when your system is set to reduce motion. It moves while your pointer is on it, and in the picture viewer.
+- A spoiler that goes over several paragraphs, list items, table cells or a block of code reads "Spoiler" in a notification from its start to its end.
+- A message whose formatted text is empty or cannot be shown keeps its line breaks. All of it stood in one line.
+- Words between two colons, such as `: note to self :`, are as large as any other text. They were taken for a custom emoji and shown larger.
+- A table in a message has lines between its cells, keeps its words whole and scrolls sideways when it is too wide. On a phone its columns shrank to single letters.
+- Quotes and lists many levels deep, as some bridges and mailing lists make them, stay within their message on a phone. The words ran off the screen.
+- Messages in Arabic, Hebrew and other scripts that run from the right do, line by line, with their punctuation, lists and quotes on the right side.
+- The line above a reply keeps the words of a message with a spoiler and several paragraphs apart. The last word of one ran into the first of the next.
+- A link whose words are an address in bold or italics is one link. It was two, one inside the other.
+- Code within a line looks like code also when the app it comes from names its language.
+- A closed spoiler is one plain box, also with code, colors, pictures, emoji, links or a table in it, and in the line above a reply, pinned messages and threads. A screen reader says that it is a spoiler and what it is about, and reads it once you open it.
+- A mention of a room shows the room's own name, or its address if you are not in it. A link to a room or a message with words of its own shows as a link.
+- The title of a code block is the name of its file, in the letters of code, or its language.
+- A link whose words are one address and that leads to another shows where it leads and asks before it opens.
+- Words after a link or a name that runs from the right keep their own direction.
+- Custom emoji keep the proportions of their picture, and pictures within a text are never taller than a tall phone screenshot.
+- Text that can hardly be told from the background, such as white or yellow text in the light theme, is moved just far enough from it to be read, and yellow stays yellow. All other colors stay as they are.
 
 ### Everything else
 
@@ -108,6 +126,36 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - While your call to somebody has failed and its error still shows, you hear and see it when they call you back. That ring was hidden.
 - Dirac no longer says that your homeserver does not support calling while it has not answered yet or cannot be reached.
 - Updating Dirac in one browser tab no longer ends a call in another. That tab updates once the call is over.
+
+### Writing messages
+
+- Underscores within a word stay as they are, as in `my_file_name.txt`. A part of the word went out in italics or underlined, without its underscores.
+- A row of signs such as `____` or `*****`, and a sum such as `2 * 3 * 4`, go out as you type them. Some of the signs were lost and turned the rest into italics. Bold within italics works, too: `*one **two** three*`.
+- A link you type to an address with brackets, such as `[Harbor](https://example.org/Harbor_(town))`, leads there. The address ended at the first closing bracket.
+- Bold, a spoiler, a link and other formatting can hold `code`. The signs around it went out as text, and what should have been a spoiler was open to everyone.
+- Code on one line can stand between three backticks, or any number of them, and then hold fewer. Three backticks on one line went out as code that said only "`".
+- Editing a message that you sent from another app keeps its lines, paragraphs, nested lists and table cells apart. Words ran into each other, and lists got empty items.
+- A bold or otherwise formatted word that holds a sign, such as **snake_case**, does not get a backslash when you edit its message.
+- A line that starts with a backslash and a sign, such as `\#`, keeps the backslash when you edit the message.
+- What you type after `/poll` is the question of the new poll. It was lost.
+- A long text with thousands of signs such as `*`, `_` or `|`, for example a pasted log or table, can be sent, and changed later. Pressing Enter did nothing.
+- When a command such as `/invite` fails, what you typed is back in the message box to be corrected. If you have written something else there meanwhile, the notice says what it was and stays until you close it.
+- When you cancel a message, or remove one that failed, after you have begun another one, its words and files are kept above the message box. "Put back" returns them once the box is empty, also after you close Dirac. They were lost.
+
+### Rooms and spaces
+
+- In a space with many pinned or muted rooms, every room is in the list. Some of them left an empty gap instead, wherever you scrolled.
+- In the list of a space, an open room menu stays with its room when other rooms come, go or change places. It went over to the next room, so that Leave Room or Copy Link meant a room you had not chosen.
+- The menu of a chat no longer closes because someone writes in it while the list is scrolled down, and a room keeps the keyboard's focus when it moves up in the list or is scrolled away.
+- Spaces you have never arranged, rooms with the same name and chats with the same time keep their order. They could change places when Dirac loaded its lists again.
+- Copy Link in the menu of a space says when the link could not be copied, and offers Retry. The menu of a room in the list now says it also while no room is open.
+- What you choose in the menu of a space or of your picture on the rail no longer opens that space or Home too.
+- A closed folder on the rail counts a room once that is in several of its spaces.
+- A room you read stays open when its space is left, on another device for example. A "Join" page for the space took its place.
+- When Dirac starts or you switch accounts, every room is in its place from the first moment. Home used to show the rooms of all spaces, with none pinned, until the rest had loaded.
+- Pinned rooms with something unread stay in sight when the Pinned section is closed, as in every other section.
+- After you leave a room with the keyboard, it goes on at the next one in the list, or at the page that takes the open room's place.
+- When a new order of your accounts made on the rail cannot be saved, a notice says so. The accounts only went back to where they were.
 
 ## [v2.0.0-alpha.19] - 2026-12-23
 

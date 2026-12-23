@@ -39,6 +39,7 @@ use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 
 use super::{
     members_told::MembersTold,
+    spoilers,
     unread::{RoomKind, Rules, level_of},
 };
 
@@ -541,27 +542,23 @@ pub(crate) fn text_of(content: &Value) -> String {
     normalize(without_reply_quote(body))
 }
 
-/// What stands for a hidden part of a message where nothing can uncover it.
-const SPOILER: &str = "Spoiler";
-
 /// The text of a message with something hidden in it as it reads before that
 /// is uncovered: each hidden part reads "Spoiler". `None` for a message that
 /// hides nothing: its plain body says no more than it shows. (The plain body
-/// of one that does spells the hidden part out.)
+/// of one that does spells the hidden part out, so what the formatted one
+/// hides counts whether or not `format` says what that is.)
 pub(crate) fn text_with_spoilers_hidden(content: &Value) -> Option<String> {
-    const HIDES: &str = "data-mx-spoiler";
-    let html = formatted_body(content)?;
-    if !html.to_ascii_lowercase().contains(HIDES) {
-        return None;
+    let html = spoilers::marked(content.get("formatted_body")?.as_str()?)?;
+    if !matrix_sdk_ui::html::is_parsable(&html) {
+        // Not to be read, and neither is the plain body.
+        return Some(spoilers::SPOILER.to_owned());
     }
-    let mut shown = Shown {
-        hides: Some(HIDES),
-        ..Default::default()
-    };
-    shown.read(Html::parse(html).children(), 0);
-    let lines = shown.text.lines().map(str::trim);
+    let mut shown = Shown::default();
+    shown.read(Html::parse(&html).children(), 0);
+    let text = spoilers::named(&shown.text);
     Some(
-        lines
+        text.lines()
+            .map(str::trim)
             .filter(|line| !line.is_empty())
             .collect::<Vec<_>>()
             .join("\n"),
@@ -602,12 +599,6 @@ const MAX_TAG_NESTING: usize = 100;
 #[derive(Default)]
 struct Shown {
     text: String,
-    /// The attribute of elements that read [`SPOILER`] instead of what is in
-    /// them.
-    hides: Option<&'static str>,
-    /// Where the last hidden one ended: another right after it is one with
-    /// it, as when a part of the hidden text is bold.
-    hidden_to: Option<usize>,
 }
 
 impl Shown {
@@ -630,16 +621,6 @@ impl Shown {
                 continue;
             }
             let attrs = element.attrs.borrow();
-            let hidden = self
-                .hides
-                .is_some_and(|key| attrs.iter().any(|attr| &*attr.name.local == key));
-            if hidden {
-                if self.hidden_to != Some(self.text.len()) {
-                    self.text.push_str(SPOILER);
-                    self.hidden_to = Some(self.text.len());
-                }
-                continue;
-            }
             if depth >= MAX_TAG_NESTING {
                 // Dropped by the sanitizer, its text kept.
                 self.read(node.children(), depth + 1);

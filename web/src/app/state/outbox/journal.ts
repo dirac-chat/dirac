@@ -67,6 +67,8 @@ export type JournalRecord = {
   deviceId: string;
   /** Held after a device replacement until explicitly retried. */
   recovered?: boolean;
+  /** Taken back by the user, and kept until they put it back or delete it. */
+  withdrawn?: boolean;
   /** The sign-in it was written for (`AccountSummary.signIn`). */
   signIn?: string;
   /** The tab that works on it; another takes it up once that one is gone. */
@@ -180,6 +182,19 @@ export const markJournalIssued = async (
   });
 };
 
+/** Records that the user took the submission back: no later run sends it. */
+export const markJournalWithdrawn = async (
+  account: string,
+  entryId: string,
+  signIn?: string
+): Promise<void> => {
+  await run(({ records }) => {
+    const record = records.find(({ key }) => key === recordKey(account, entryId));
+    if (!record || (signIn !== undefined && record.signIn !== signIn)) return {};
+    return { put: [{ ...record, withdrawn: true }] };
+  });
+};
+
 export const deleteJournalRecord = async (
   account: string,
   entryId: string,
@@ -276,6 +291,7 @@ export const otherTabsSubmissions = async (account: string): Promise<OtherTabSub
       if (
         record.account === account &&
         record.tabId !== TAB_ID &&
+        !record.withdrawn &&
         record.issued < record.txnIds.length
       ) {
         const { tabId, entryId, roomId, createdAt } = record;

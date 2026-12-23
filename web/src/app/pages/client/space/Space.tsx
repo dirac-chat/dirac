@@ -41,7 +41,6 @@ import {
 } from '../../../components/nav';
 import { BrowseRoomsIcon } from '../../../features/space-rooms/BrowseRoomsIcon';
 import { getSpaceLobbyPath, getSpaceRoomPath, getSpaceSearchPath } from '../../pathUtils';
-import { isRoomAlias } from '../../../utils/matrix';
 import { useSelectedRoom } from '../../../hooks/router/useSelectedRoom';
 import { useSelectedThread } from '../../../hooks/router/useSelectedThread';
 import { useRoomThreadNavigation } from '../../../hooks/router/useRoomThreadNavigation';
@@ -49,7 +48,7 @@ import {
   useSpaceLobbySelected,
   useSpaceSearchSelected,
 } from '../../../hooks/router/useSelectedSpace';
-import { VirtualTile } from '../../../components/virtualizer';
+import { VirtualTile, withHeldRows } from '../../../components/virtualizer';
 import {
   PinnedRoomsCategory,
   RoomNavCategoryButton,
@@ -68,10 +67,8 @@ import { roomToParentsAtom } from '../../../state/room/roomToParents';
 import { useRoomsUnread } from '../../../state/hooks/unread';
 import { UseStateProvider } from '../../../components/UseStateProvider';
 import { LeavePrompt } from '../../../components/leave-prompt';
-import { copyToClipboard } from '../../../utils/dom';
 import { useClosedNavCategoriesAtom } from '../../../state/hooks/closedNavCategories';
 import { stopPropagation } from '../../../utils/keyboard';
-import { getMatrixToRoom } from '../../../plugins/matrix-to';
 import {
   getRoomNotificationMode,
   shouldShowRoomWhenSectionCollapsed,
@@ -85,6 +82,8 @@ import { BreakWord } from '../../../styles/Text.css';
 import { usePinnedRoomIds, usePinnedRooms } from '../../../hooks/usePinnedRooms';
 import { PopOut } from '../../../components/popout';
 import { useCommand } from '../../../../backend/hooks';
+import { useCopyRoomLink } from '../../../hooks/useCopyRoomLink';
+import { useListOrigins } from '../../../hooks/useListOrigins';
 import { useRoomSummary, useRooms } from '../../../hooks/useRooms';
 import { useOpenSettings } from '../../../features/preferences/useSettingsPlace';
 import { MarkAsReadMenuItem } from '../../../components/MarkAsReadMenuItem';
@@ -100,7 +99,6 @@ type SpaceMenuProps = {
 };
 const SpaceMenu = forwardRef<HTMLDivElement, SpaceMenuProps>(({ spaceId, requestClose }, ref) => {
   const rooms = useRooms();
-  const command = useCommand();
   const roomToParents = useAtomValue(roomToParentsAtom);
   const [developerTools] = useSetting('developerTools');
   const permissions = useOwnPermissions(useRoomDetails(spaceId));
@@ -121,13 +119,9 @@ const SpaceMenu = forwardRef<HTMLDivElement, SpaceMenuProps>(({ spaceId, request
     requestClose();
   };
 
-  const handleCopyLink = async () => {
-    const roomIdOrAlias = aliasOrRoomId(rooms, spaceId);
-    // A link by room ID only works with servers to reach the space through.
-    const viaServers = isRoomAlias(roomIdOrAlias)
-      ? undefined
-      : await command('room.via', { roomId: spaceId }).catch(() => undefined);
-    copyToClipboard(getMatrixToRoom(roomIdOrAlias, viaServers));
+  const copyLink = useCopyRoomLink('space');
+  const handleCopyLink = () => {
+    copyLink(spaceId);
     requestClose();
   };
 
@@ -433,10 +427,13 @@ export function Space() {
   );
   const visiblePinnedRooms = useMemo(() => {
     if (closedCategories.has(pinnedCategoryId)) {
-      return pinnedSpaceRooms.filter((roomId) => roomId === selectedRoomId);
+      return pinnedSpaceRooms.filter(
+        (roomId) =>
+          roomId === selectedRoomId || shouldShowRoomWhenSectionCollapsed(roomToUnread.get(roomId))
+      );
     }
     return pinnedSpaceRooms;
-  }, [closedCategories, pinnedCategoryId, pinnedSpaceRooms, selectedRoomId]);
+  }, [closedCategories, pinnedCategoryId, pinnedSpaceRooms, selectedRoomId, roomToUnread]);
   const visibleUnpinnedHierarchy = useMemo(
     () => visibleHierarchy.filter((item) => item.space || !pinnedRooms.has(item.roomId)),
     [visibleHierarchy, pinnedRooms]
@@ -465,18 +462,35 @@ export function Space() {
     return mutedRooms;
   }, [closedCategories, mutedCategoryId, mutedRooms, selectedRoomId]);
 
+  const roomListRef = useRef<HTMLDivElement>(null);
+  const mutedListRef = useRef<HTMLDivElement>(null);
+  const [roomsOrigin, mutedOrigin] = useListOrigins(scrollRef, [roomListRef, mutedListRef]);
+  // By room and section, a room being in several: a row that moves keeps its
+  // focus and its menu, and none gets those of another.
+  const keyAt = (index: number) => {
+    const { parentId, roomId } = visibleUnpinnedHierarchy[index];
+    return `${parentId ?? ''}|${roomId}`;
+  };
+  const mutedKeyAt = (index: number) => visibleMutedRooms[index];
   const virtualizer = useVirtualizer({
     count: visibleUnpinnedHierarchy.length,
     getScrollElement: () => scrollRef.current,
-    estimateSize: () => 0,
+    estimateSize: () => 38,
     overscan: 10,
+    scrollMargin: roomsOrigin,
+    getItemKey: keyAt,
+    rangeExtractor: withHeldRows(roomListRef, keyAt),
   });
   const mutedVirtualizer = useVirtualizer({
     count: visibleMutedRooms.length,
     getScrollElement: () => scrollRef.current,
     estimateSize: () => 38,
     overscan: 10,
+    scrollMargin: mutedOrigin,
+    getItemKey: mutedKeyAt,
+    rangeExtractor: withHeldRows(mutedListRef, mutedKeyAt),
   });
+  const tileTop = (start: number, origin: number) => ({ top: start - origin });
 
   useLayoutEffect(() => {
     if (scrollRef.current) scrollRef.current.scrollTop = 0;
@@ -551,6 +565,7 @@ export function Space() {
             direct={(roomId) => mDirects.has(roomId)}
           />
           <NavCategory
+            ref={roomListRef}
             style={{
               height: virtualizer.getTotalSize(),
               position: 'relative',
@@ -567,8 +582,9 @@ export function Space() {
                 return (
                   <VirtualTile
                     virtualItem={vItem}
-                    key={vItem.index}
+                    key={vItem.key}
                     ref={virtualizer.measureElement}
+                    style={tileTop(vItem.start, roomsOrigin)}
                   >
                     <div style={{ paddingTop: vItem.index === 0 ? undefined : config.space.S400 }}>
                       <NavCategoryHeader>
@@ -586,7 +602,12 @@ export function Space() {
               }
 
               return (
-                <VirtualTile virtualItem={vItem} key={vItem.index} ref={virtualizer.measureElement}>
+                <VirtualTile
+                  virtualItem={vItem}
+                  key={vItem.key}
+                  ref={virtualizer.measureElement}
+                  style={tileTop(vItem.start, roomsOrigin)}
+                >
                   <RoomNavItem
                     roomId={roomId}
                     selected={selectedRoomId === roomId}
@@ -611,6 +632,7 @@ export function Space() {
                 </RoomNavCategoryButton>
               </NavCategoryHeader>
               <div
+                ref={mutedListRef}
                 style={{
                   position: 'relative',
                   height: mutedVirtualizer.getTotalSize(),
@@ -622,8 +644,9 @@ export function Space() {
                   return (
                     <VirtualTile
                       virtualItem={vItem}
-                      key={vItem.index}
+                      key={vItem.key}
                       ref={mutedVirtualizer.measureElement}
+                      style={tileTop(vItem.start, mutedOrigin)}
                     >
                       <RoomNavItem
                         roomId={roomId}

@@ -153,12 +153,6 @@ a:hover {
   text-decoration-line: underline;
 }
 
-/* Until a spoiler is opened, the links in it are as hidden as its words, and lead nowhere. */
-[data-mx-spoiler][aria-pressed='true'] a {
-  pointer-events: none;
-  color: transparent;
-}
-
 audio:not([controls]) {
   display: none !important;
 }

@@ -34,14 +34,8 @@ try {
   assert.equal(await page.locator('#pill [data-mention-id]').textContent(), '@test');
   assert.deepEqual(await marks('spoiler'), ['release']);
   assert.equal(
-    await page.locator('#spoiler mark').evaluate((element) => getComputedStyle(element).color),
-    'rgba(0, 0, 0, 0)'
-  );
-  assert.equal(
-    await page
-      .locator('#spoiler mark')
-      .evaluate((element) => getComputedStyle(element).backgroundColor),
-    'rgba(0, 0, 0, 0)'
+    await page.locator('#spoiler mark').evaluate((element) => getComputedStyle(element).visibility),
+    'hidden'
   );
   assert.deepEqual(await marks('code'), ['release', 'Test']);
   assert.equal(await page.locator('#code code').textContent(), 'const release = "Test";');

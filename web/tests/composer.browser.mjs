@@ -1087,6 +1087,9 @@ const run = async (page) => {
   };
   const cancelHeldAttachment = async (card) => {
     await card.getByRole('button', { name: 'Cancel message' }).click();
+    // It waits beside the newer draft instead of going back into it.
+    await card.getByRole('button', { name: 'Put back' }).waitFor(PATIENCE);
+    await card.getByRole('button', { name: 'Delete' }).click();
     await card.waitFor({ state: 'detached', ...PATIENCE });
     await page.evaluate(() => window.refuse('timeline.sendAttachment'));
   };

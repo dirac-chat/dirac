@@ -6,6 +6,7 @@ import {
 } from '../../../types/matrix/common';
 import type { StartDownloadParams } from '../../hooks/useMediaDownload';
 import { mediaStableId } from '../../utils/downloadName';
+import { plainBodyOf } from '../../utils/room';
 
 /** A picture of the timeline, as the viewer shows it. */
 export type TimelineImage = {
@@ -53,10 +54,11 @@ export const timelineImageOf = (entry: TimelineItem): TimelineImage | undefined 
   const info = asObject(content.info) as NonNullable<IImageContent['info']>;
   const thumbnailInfo = info.thumbnail_info;
 
+  const said = plainBodyOf({ ...content });
+
   return {
     eventId: entry.eventId,
-    alt:
-      typeof content.body === 'string' && content.body.trim().length > 0 ? content.body : 'Image',
+    alt: said?.trim() ? said : 'Image',
     filename: typeof content.filename === 'string' ? content.filename : undefined,
     url: mediaUrl,
     size: info.size,

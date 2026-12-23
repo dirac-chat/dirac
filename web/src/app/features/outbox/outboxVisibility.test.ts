@@ -27,6 +27,10 @@ describe('outboxEntryVisibilityDelay', () => {
     assert.equal(outboxEntryVisibilityDelay({ ...pendingMedia, status: 'failed' }, 10_000), 0);
   });
 
+  it('shows a message the user took back immediately', () => {
+    assert.equal(outboxEntryVisibilityDelay({ ...pendingText, status: 'withdrawn' }, 10_000), 0);
+  });
+
   it('shows an attachment paused for an upload retry immediately', () => {
     assert.equal(outboxEntryVisibilityDelay({ ...pendingMedia, retryAt: 12_000 }, 10_000), 0);
   });

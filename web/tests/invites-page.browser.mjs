@@ -338,7 +338,10 @@ await mainViewSuite((check) => {
       await page.getByTestId('home-invites').waitFor({ state: 'attached' });
       await view.world('setBans', WIN.userId, [LEDGER]);
       for (const one of [TIPS, ZOES, KITS, SIGNALS, QUIZ]) await view.world('addRoom', one);
-      await view.world('addAccount', '@robin:other.example', 'Robin at work');
+      await view.world('addAccount', {
+        account: '@robin:other.example',
+        displayName: 'Robin at work',
+      });
       await page.goto(page.url().replace(/#.*/, `#${AT}`));
       await fold(view).click();
       await row(view, TIPS).waitFor();

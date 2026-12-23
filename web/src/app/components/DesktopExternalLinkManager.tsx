@@ -30,13 +30,14 @@ export function DesktopExternalLinkManager() {
   const [viewportWidth, setViewportWidth] = useState(document.body.clientWidth);
 
   const [confirmExternalLinks, setConfirmExternalLinks] = useSetting('askBeforeLinks');
-  const [pendingUrl, setPendingUrl] = useState<URL>();
+  // `other`: asked because the link reads as another address.
+  const [pending, setPending] = useState<{ url: URL; other: boolean }>();
   const pendingResolveRef = useRef<((confirmed: boolean) => void) | undefined>(undefined);
 
   const resolvePending = useCallback((confirmed: boolean) => {
     const resolve = pendingResolveRef.current;
     pendingResolveRef.current = undefined;
-    setPendingUrl(undefined);
+    setPending(undefined);
     resolve?.(confirmed);
   }, []);
 
@@ -55,20 +56,19 @@ export function DesktopExternalLinkManager() {
 
   useEffect(() => {
     // The app's setting: its window and its browser tabs ask alike.
-    if (!appAnswers() || !confirmExternalLinks) {
-      if (pendingResolveRef.current) {
-        resolvePending(false);
-      }
-      return setExternalUrlConfirmationHandler(undefined);
+    const everyLink = appAnswers() && confirmExternalLinks;
+    if (!everyLink && pendingResolveRef.current) {
+      resolvePending(false);
     }
 
     return setExternalUrlConfirmationHandler(
-      (url) =>
+      (url, other) =>
         new Promise<boolean>((resolve) => {
           pendingResolveRef.current?.(false);
           pendingResolveRef.current = resolve;
-          setPendingUrl(url);
-        })
+          setPending({ url, other });
+        }),
+      everyLink
     );
   }, [confirmExternalLinks, resolvePending]);
 
@@ -88,7 +88,7 @@ export function DesktopExternalLinkManager() {
   const compactLayout =
     screenSize === ScreenSize.Mobile && viewportWidth <= COMPACT_DIALOG_BREAKPOINT;
 
-  if (!pendingUrl) return null;
+  if (!pending) return null;
 
   return (
     <Overlay open backdrop={<OverlayBackdrop />}>
@@ -114,7 +114,7 @@ export function DesktopExternalLinkManager() {
               size="500"
             >
               <Box grow="Yes">
-                <Text size="H4">Open Link in Browser?</Text>
+                <Text size="H4">{pending.other ? 'Open Link?' : 'Open Link in Browser?'}</Text>
               </Box>
               <IconButton size="300" onClick={handleCancel} radii="300" aria-label="Close">
                 <Icon src={Icons.Cross} />
@@ -122,7 +122,9 @@ export function DesktopExternalLinkManager() {
             </Header>
             <Box direction="Column" gap="400" style={{ padding: config.space.S400 }}>
               <Text size="T300" style={{ whiteSpace: compactLayout ? 'normal' : 'nowrap' }}>
-                Dirac is about to open this link in your default browser.
+                {pending.other
+                  ? 'This link leads to another address than it shows.'
+                  : 'Dirac is about to open this link in your default browser.'}
               </Text>
               <Box
                 direction="Column"
@@ -137,7 +139,7 @@ export function DesktopExternalLinkManager() {
                   Destination
                 </Text>
                 <Text size="T300" style={{ whiteSpace: 'normal', overflowWrap: 'anywhere' }}>
-                  {pendingUrl.toString()}
+                  {pending.url.toString()}
                 </Text>
               </Box>
               <Box
@@ -170,18 +172,20 @@ export function DesktopExternalLinkManager() {
                     Open Link
                   </Text>
                 </Button>
-                <Button
-                  size="300"
-                  variant="Primary"
-                  fill="Soft"
-                  radii="300"
-                  onClick={handleOpenAndDisablePrompt}
-                  style={compactLayout ? { width: '100%' } : undefined}
-                >
-                  <Text size="B300" style={compactLayout ? { whiteSpace: 'normal' } : undefined}>
-                    Open, Don&apos;t Ask Again
-                  </Text>
-                </Button>
+                {!pending.other && (
+                  <Button
+                    size="300"
+                    variant="Primary"
+                    fill="Soft"
+                    radii="300"
+                    onClick={handleOpenAndDisablePrompt}
+                    style={compactLayout ? { width: '100%' } : undefined}
+                  >
+                    <Text size="B300" style={compactLayout ? { whiteSpace: 'normal' } : undefined}>
+                      Open, Don&apos;t Ask Again
+                    </Text>
+                  </Button>
+                )}
               </Box>
             </Box>
           </Dialog>

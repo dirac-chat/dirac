@@ -90,8 +90,12 @@ export enum Command {
 export type CommandContent = {
   name: string;
   description: string;
-  exe: CommandExe;
+  /** Answers, when it failed, what to tell the user of it. */
+  exe: (payload: string) => Promise<string | undefined>;
 };
+
+/** A command's failure in words of its own. */
+class CommandFailure extends Error {}
 
 export type CommandRecord = Record<Command, CommandContent>;
 
@@ -170,8 +174,8 @@ export const useCommands = (roomId: string): CommandRecord => {
         account
       );
 
-    const fail = (what: string, error: unknown) =>
-      pushNotice(`${what}: ${error instanceof Error ? error.message : 'unknown error'}`, 'error');
+    const failure = (what: string, error: unknown) =>
+      new CommandFailure(`${what}: ${error instanceof Error ? error.message : 'unknown error'}`);
 
     /**
      * Runs a command for the users named, and for those in the room from the
@@ -236,7 +240,7 @@ export const useCommands = (roomId: string): CommandRecord => {
       navigateRoom(result.roomId);
     };
 
-    const record: CommandRecord = {
+    const record: Record<Command, Omit<CommandContent, 'exe'> & { exe: CommandExe }> = {
       [Command.Me]: {
         name: Command.Me,
         description: 'Send action message',
@@ -399,7 +403,7 @@ export const useCommands = (roomId: string): CommandRecord => {
           const nick = payload.trim();
           if (nick === '') throw new Error('it needs a nick');
           const content = await getState<Record<string, unknown>>(StateEvent.RoomMember, account);
-          if (!content) return;
+          if (!content) throw new CommandFailure('Could not read your membership in this room.');
           await setState(StateEvent.RoomMember, { ...content, displayname: nick }, account);
         },
       },
@@ -411,18 +415,13 @@ export const useCommands = (roomId: string): CommandRecord => {
           const arg = payload.trim();
           const isReset = arg === '' || arg === 'reset' || arg === 'remove';
           if (!isReset && !arg.match(/^mxc:\/\/\S+$/)) {
-            pushNotice(
-              'Usage: /myroomavatar mxc://… to set, or /myroomavatar to revert to your account avatar.',
-              'error'
+            throw new CommandFailure(
+              'Usage: /myroomavatar mxc://… to set, or /myroomavatar to revert to your account avatar.'
             );
-            return;
           }
 
           const content = await getState<Record<string, unknown>>(StateEvent.RoomMember, account);
-          if (!content) {
-            pushNotice('Could not read your membership in this room.', 'error');
-            return;
-          }
+          if (!content) throw new CommandFailure('Could not read your membership in this room.');
 
           try {
             let avatarUrl = arg;
@@ -443,7 +442,7 @@ export const useCommands = (roomId: string): CommandRecord => {
               'success'
             );
           } catch (err) {
-            fail("Couldn't update your room avatar", err);
+            throw failure("Couldn't update your room avatar", err);
           }
         },
       },
@@ -503,27 +502,25 @@ export const useCommands = (roomId: string): CommandRecord => {
               );
             };
 
-            try {
-              const { asked, failures } = await deleteMessages(
-                context.start,
-                users,
-                messageTypes,
-                async (token) =>
-                  (await raw('GET', `${roomPath}/messages`, [
-                    ['from', token],
-                    ['dir', 'f'],
-                    ['limit', '20'],
-                  ])) as MessagesPage,
-                redact
+            const { asked, failures } = await deleteMessages(
+              context.start,
+              users,
+              messageTypes,
+              async (token) =>
+                (await raw('GET', `${roomPath}/messages`, [
+                  ['from', token],
+                  ['dir', 'f'],
+                  ['limit', '20'],
+                ])) as MessagesPage,
+              redact
+            ).catch((error) => {
+              throw failure("Couldn't finish deleting messages", error);
+            });
+            if (failures.length > 0)
+              throw failure(
+                `${failures.length} of ${asked} messages could not be deleted`,
+                failures[0].error
               );
-              if (failures.length > 0)
-                fail(
-                  `${failures.length} of ${asked} messages could not be deleted`,
-                  failures[0].error
-                );
-            } catch (error) {
-              fail("Couldn't finish deleting messages", error);
-            }
           });
         },
       },
@@ -558,11 +555,21 @@ export const useCommands = (roomId: string): CommandRecord => {
     };
 
     // A command that fails says so, instead of failing where nobody looks.
-    (Object.keys(record) as Command[]).forEach((name) => {
-      const { exe } = record[name];
-      record[name].exe = (payload) => exe(payload).catch((error) => fail(`/${name} failed`, error));
-    });
-    return record;
+    return Object.fromEntries(
+      Object.entries(record).map(([name, { exe, ...rest }]) => [
+        name,
+        {
+          ...rest,
+          exe: (payload: string) =>
+            exe(payload).then(
+              () => undefined,
+              (error) =>
+                (error instanceof CommandFailure ? error : failure(`/${name} failed`, error))
+                  .message
+            ),
+        },
+      ])
+    ) as CommandRecord;
   }, [command, account, rooms, roomId, navigateRoom, pushNotice]);
 
   return commands;
