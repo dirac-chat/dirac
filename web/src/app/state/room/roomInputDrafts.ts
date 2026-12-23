@@ -219,6 +219,25 @@ export const draftHoldsSomething = (get: Getter, key: string): boolean =>
   get(roomIdToUploadItemsAtomFamily(key)).length > 0 ||
   get(roomIdToHandedFilesAtomFamily(key)).length > 0;
 
+/**
+ * Puts the words of a command that failed back into a parked draft without
+ * words or files. A reply there stays: the command had not taken it.
+ */
+export const restoreDraftWordsAtom = atom(
+  null,
+  (get, set, key: string, text: Descendant[]): boolean => {
+    if (
+      get(roomIdToMsgDraftAtomFamily(key)).length > 0 ||
+      get(roomIdToUploadItemsAtomFamily(key)).length > 0 ||
+      get(roomIdToHandedFilesAtomFamily(key)).length > 0
+    ) {
+      return false;
+    }
+    set(roomIdToMsgDraftAtomFamily(key), text);
+    return true;
+  }
+);
+
 /** Restore a canceled submission only to a completely empty parked draft. */
 export const restoreRoomInputDraftAtom = atom(
   null,

@@ -26,7 +26,9 @@ import {
   MockBackend,
   MockBackendProvider,
   backendError,
+  deferred,
   exposeMockBackend,
+  type Deferred,
 } from './support/mockBackend';
 import { eventItem, member, roomDetails, roomSummary } from './support/fixtures';
 
@@ -70,6 +72,8 @@ const timeline = backend.list(
   { roomId: HERE, focus: { t: 'live' }, showHidden: false },
   []
 );
+
+backend.list('timeline', { roomId: elsewhere.roomId, focus: { t: 'live' }, showHidden: false }, []);
 
 // What the rest of the client asks for, with nothing in it.
 backend.value(
@@ -164,8 +168,13 @@ const give = (answer: Answer): never => {
   if (answer.error) throw backendError(answer.error.code, answer.error.message);
   return answer.result as never;
 };
+/** The commands whose answers wait until the suite lets them go. */
+const held = new Map<CommandName, Deferred<void>>();
 const usually = (method: CommandName, result: unknown) =>
-  backend.handle(method, () => give(answers.get(method) ?? { result }));
+  backend.handle(method, async () => {
+    await held.get(method)?.promise;
+    return give(answers.get(method) ?? { result });
+  });
 
 let sent = 0;
 backend.handle('timeline.send', (params) => {
@@ -311,6 +320,12 @@ const api = {
   answer(method: CommandName, answer?: Answer) {
     if (answer) answers.set(method, answer);
     else answers.delete(method);
+  },
+  /** A command waits for its answer until `release`. */
+  hold: (method: CommandName) => void held.set(method, deferred<void>()),
+  release(method: CommandName) {
+    held.get(method)?.resolve();
+    held.delete(method);
   },
   /** The same for requests to the homeserver whose path has this part. */
   answerRequest: (part: string, answer: Answer) => requests.unshift({ part, answer }),

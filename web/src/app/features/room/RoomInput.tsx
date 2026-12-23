@@ -80,6 +80,7 @@ import {
   TUploadMetadata,
   draftKey,
   keepLiveMsgDraft,
+  restoreDraftWordsAtom,
   restoreRoomInputDraftAtom,
   roomIdToHandedFilesAtomFamily,
   roomIdToMsgDraftAtomFamily,
@@ -729,6 +730,12 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       handleRemoveUpload(uploads.map((upload) => upload.file));
     };
 
+    /** Whether the composer holds nothing of the draft `key` that is not in the draft itself. */
+    const boxFreeRef = useRef<(key: string) => boolean>(() => true);
+    boxFreeRef.current = (key) =>
+      !readingRef.current.get(key) &&
+      (key !== draftId || (!editing && isEmptyEditor(editor) && !isEditorLocked(editor)));
+
     // Earlier journal records only know the destination.
     const draftOfEntry = useCallback(
       (entry: MediaOutboxEntry) => {
@@ -743,10 +750,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       (entry: MediaOutboxEntry): boolean => {
         if (entry.text?.eventType) return true; // A sticker has no composer draft.
         const key = draftOfEntry(entry);
-        if (key === draftId && (editing || !isEmptyEditor(editor) || isEditorLocked(editor))) {
-          return false;
-        }
-        if (readingRef.current.get(key)) return false;
+        if (!boxFreeRef.current(key)) return false;
         const legacyId = entry.replyTo ? undefined : entry.text?.replyTo;
         const legacyReply: IReplyDraft | undefined = legacyId
           ? { eventId: legacyId, body: 'Message unavailable', threadRoot: entry.threadId }
@@ -793,7 +797,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
         );
         return true;
       },
-      [draftOfEntry, draftId, editing, editor, jotaiStore, command]
+      [draftOfEntry, draftId, jotaiStore, command]
     );
     // Whether words stand in the box: a message taken back waits for it.
     const [wordsInBox, setWordsInBox] = useState(false);
@@ -1174,7 +1178,17 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
           if (hasFiles) onSent?.(threadId);
           return;
         }
-        commandContent.exe(plainText);
+        const typed = editor.children;
+        const words = `/${commandName} ${plainText}`.trim();
+        commandContent.exe(plainText).then((failure) => {
+          if (!failure) return;
+          // Back to be corrected, unless the user wrote on: then the notice
+          // is all that is left of the words, and stays.
+          const back =
+            boxFreeRef.current(draftId) && jotaiStore.set(restoreDraftWordsAtom, draftId, typed);
+          if (back) pushNotice(failure, 'error');
+          else pushNotice(`${failure}. You typed: ${words}`, 'error', true);
+        });
         composerSent(ownUserId, movedTextsRoom, plainText);
         resetEditor(editor);
         resetEditorHistory(editor);
@@ -1249,6 +1263,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       canSend,
       draftId,
       ownUserId,
+      jotaiStore,
       roomId,
       movedTextsRoom,
       editFocus,

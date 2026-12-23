@@ -60,22 +60,52 @@ const open = async () => {
   await composer.waitFor();
 };
 
-/** Types a command, completes it with Tab, adds what follows and sends it. */
+/** What stands in the message box. */
+const written = () =>
+  composer.evaluate((box) => {
+    const copy = box.cloneNode(true);
+    copy.querySelectorAll('[data-slate-placeholder]').forEach((one) => one.remove());
+    return copy.textContent.replaceAll('\uFEFF', '').trim();
+  });
+const holds = (text) => until(written, (got) => got === text, `the box holds "${text}"`);
+
+/** Types a command into the emptied box, completes it with Tab and adds what follows. */
 const type = async (name, rest = '') => {
   await composer.click();
+  if ((await written()) !== '') {
+    await page.keyboard.press('ControlOrMeta+a');
+    await page.keyboard.press('Delete');
+    await holds('');
+  }
   await page.keyboard.type(`/${name}`);
   await page.getByRole('button', { name: new RegExp(`^/${name} `) }).waitFor();
   await page.keyboard.press('Tab');
   await menu.first().waitFor({ state: 'detached' });
   if (rest) await page.keyboard.type(rest);
 };
+/**
+ * Sends what is typed: the box is empty then, or a notice says at once why
+ * the command failed, and what was typed is back.
+ */
 const send = async () => {
   const from = await ran();
+  await page.evaluate(() => {
+    const box = Array.from(document.querySelectorAll('[role="textbox"]')).at(-1);
+    const seen = document.documentElement.dataset;
+    const notices = () => document.querySelectorAll('[aria-label="Dismiss"]').length;
+    const before = notices();
+    seen.sent = 'no';
+    new MutationObserver((_, observer) => {
+      if (!box.querySelector('[data-slate-placeholder]') && notices() <= before) return;
+      seen.sent = 'yes';
+      observer.disconnect();
+    }).observe(document.body, { childList: true, subtree: true });
+  });
   await page.keyboard.press('Enter');
   await until(
-    () => composer.innerText(),
-    (text) => /^\s*(Send a message\.\.\.)?\s*$/.test(text.replace(/\uFEFF/g, '')),
-    'the composer is empty'
+    () => page.evaluate(() => document.documentElement.dataset.sent),
+    (is) => is === 'yes',
+    'the box is empty or a notice there'
   );
   return from;
 };
@@ -493,8 +523,60 @@ for (const [name, rest, method] of [
     const from = await run(name, rest);
     await said(new RegExp(`^/${name} failed: .*not allowed to do this here`));
     await notSent(from);
+    await holds(`/${name} ${rest}`.trim());
   });
 }
+
+await check('a command that failed comes back as it was typed, to be corrected', async () => {
+  await run('invite', '-r for the *plan* bob');
+  await said('/invite failed: it needs a user ID');
+  await holds('/invite -r for the *plan* bob');
+  await run('invite', 'bob');
+  await said('/invite failed: not a user ID: bob');
+  await holds('/invite bob');
+  // It is a command still, with the caret at its end.
+  for (let step = 0; step < 'bob'.length; step += 1) {
+    // eslint-disable-next-line no-await-in-loop
+    await page.keyboard.press('Backspace');
+  }
+  await page.keyboard.type(BOB);
+  const from = await send();
+  assert.equal((await made(from, 'room.invite'))[0].userId, BOB);
+  await holds('');
+});
+
+await check('unless something else is written by then: the notice says it', async () => {
+  await app('hold', 'room.invite');
+  await run('invite', `${BOB} -r for the plan`);
+  await page.keyboard.type('Meanwhile');
+  await app('answer', 'room.invite', {
+    error: { code: 'forbidden', message: 'You are not allowed to do this here' },
+  });
+  await app('release', 'room.invite');
+  const notice = page.getByText(`You typed: /invite ${BOB} -r for the plan`);
+  await notice.waitFor();
+  await holds('Meanwhile');
+  // It is the only place that has it, so it stays until it is closed.
+  await page.waitForTimeout(4500);
+  assert.ok(await notice.isVisible());
+  await page.getByRole('button', { name: 'Dismiss' }).click();
+  await notice.waitFor({ state: 'detached' });
+});
+
+await check('and in the room it was typed in, also when another is open', async () => {
+  await app('hold', 'room.invite');
+  await run('invite', BOB);
+  await page.getByText('Lighthouse', { exact: true }).first().click();
+  await holds('');
+  await app('answer', 'room.invite', {
+    error: { code: 'forbidden', message: 'You are not allowed to do this here' },
+  });
+  await app('release', 'room.invite');
+  await said(/^\/invite failed/);
+  await holds('');
+  await page.getByText('Harbor', { exact: true }).first().click();
+  await holds(`/invite ${BOB}`);
+});
 
 const unhandled = await page.evaluate(() => window.mockBackend.unhandled());
 await browser.close();

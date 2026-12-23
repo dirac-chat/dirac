@@ -7,14 +7,20 @@ import { NoticeStatus, noticesAtom, nextNoticeId } from '../state/notices';
 const AUTO_DISMISS_MS = 4000;
 
 // Returns a stable callback that pushes a self-dismissing notice bar above the
-// composer. See `state/notices.ts`.
-export const usePushNotice = (): ((message: string, status?: NoticeStatus) => void) => {
+// composer. See `state/notices.ts`. One that `stays` waits for the user to
+// close it: it holds something that is nowhere else.
+export const usePushNotice = (): ((
+  message: string,
+  status?: NoticeStatus,
+  stays?: boolean
+) => void) => {
   const setNotices = useSetAtom(noticesAtom);
 
   return useCallback(
-    (message: string, status: NoticeStatus = 'info') => {
+    (message: string, status: NoticeStatus = 'info', stays = false) => {
       const id = nextNoticeId();
       setNotices((notices) => [{ id, message, status }, ...notices]);
+      if (stays) return;
       window.setTimeout(() => {
         setNotices((notices) => notices.filter((n) => n.id !== id));
       }, AUTO_DISMISS_MS);
