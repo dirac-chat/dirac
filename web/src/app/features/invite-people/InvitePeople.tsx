@@ -157,8 +157,12 @@ export function InvitePeople({
             {TITLE}
           </Text>
           {room && (
-            <Text size="T200" priority="300" truncate>
-              {`To ${room.name}`}
+            <Text size="T200" priority="300" className={css.To}>
+              <span>To </span>
+              {/* Of its own: a name written from right to left is cut at its end then. */}
+              <Text as="span" size="Inherit" truncate>
+                {room.name}
+              </Text>
             </Text>
           )}
         </div>

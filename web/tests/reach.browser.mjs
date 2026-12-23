@@ -201,9 +201,10 @@ mainViewSuite((check) => {
     'a name written from right to left is cut at its end',
     { world: [['addRoom', { roomId: '!birds:example.org', name: ARABIC, membership: 'joined' }]] },
     async (view) => {
-      const name = view.page.getByRole('link', { name: ARABIC }).getByText(ARABIC).first();
+      const inList = view.page.getByRole('link', { name: ARABIC });
+      const name = inList.getByText(ARABIC).first();
       await name.waitFor();
-      const seen = await name.evaluate((element) => {
+      const howCut = (element) => {
         const range = document.createRange();
         const text = element.firstChild;
         const inside = (at) => {
@@ -218,8 +219,22 @@ mainViewSuite((check) => {
           first: inside(0),
           last: inside(text.length - 1),
         };
+      };
+      const atItsEnd = { cut: true, first: true, last: false };
+      assert.deepEqual(await name.evaluate(howCut), atItsEnd);
+
+      // So is the one after "To", where one invites people to the room.
+      await inList.click();
+      await view.button('More options').first().click();
+      await view.choose('Invite');
+      const invites = view.page.getByRole('dialog', { name: 'Invite people' });
+      await view.page.setViewportSize({ width: 390, height: 844 });
+      await invites.waitFor();
+      const whereto = invites.getByText(ARABIC).last();
+      await whereto.evaluate((element) => {
+        element.closest('header').style.maxWidth = '300px';
       });
-      assert.deepEqual(seen, { cut: true, first: true, last: false });
+      assert.deepEqual(await whereto.evaluate(howCut), atItsEnd);
     }
   );
 
