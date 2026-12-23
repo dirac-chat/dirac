@@ -241,6 +241,21 @@ check(
   }
 );
 
+check('the keyboard stays at a room or a group it joined', async (view) => {
+  const at = await open(view);
+  const focused = () => at.page.evaluate(() => document.activeElement?.innerText);
+  await at.row('gear').getByRole('button', { name: 'Join: Gear' }).press('Enter');
+  await eventually(() => at.row('gear').getAttribute('data-standing'), 'joined');
+  await eventually(focused, 'Gear');
+  const steps = at.group('!steps:harbor.example');
+  const join = steps.getByRole('button', { name: 'Join: First steps' });
+  await join.press('Enter');
+  await join.waitFor({ state: 'detached' });
+  await at.page.waitForTimeout(100);
+  assert.equal(await steps.evaluate((one) => one.contains(document.activeElement)), true);
+  await at.done();
+});
+
 check('a join that fails says why beside the button, which becomes Try again', async (view) => {
   const at = await open(view);
   await at.world(() => {

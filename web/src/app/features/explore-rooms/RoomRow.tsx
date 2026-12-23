@@ -1,4 +1,4 @@
-import React, { memo, useEffect } from 'react';
+import React, { memo, useEffect, useRef } from 'react';
 import { Avatar, Icon, Icons, Text } from 'folds';
 import { Act } from '../../components/act';
 import { RoomAvatar } from '../../components/room-avatar';
@@ -6,6 +6,7 @@ import { Topic } from '../../components/topic';
 import { useRoomNavigate } from '../../hooks/useRoomNavigate';
 import { millify } from '../../plugins/millify';
 import { nameInitials } from '../../utils/common';
+import { focusLost } from '../../utils/dom';
 import { ListedRoom, nameOfListed } from './listing';
 import { Joining, Joins } from './useJoins';
 import { useRoomHere } from './useRoomHere';
@@ -45,8 +46,12 @@ export const RoomRow = memo(({ room, address, via, joining, join, done }: RoomRo
   const joined = here?.membership === 'joined' ? here : undefined;
 
   const over = joined !== undefined && joining !== undefined;
+  const nameRef = useRef<HTMLButtonElement>(null);
   useEffect(() => {
-    if (over) done(address);
+    if (!over) return;
+    // The button that joined it is gone: the keyboard goes on at the room.
+    if (focusLost()) nameRef.current?.focus({ preventScroll: true });
+    done(address);
   }, [over, done, address]);
 
   const name = joined?.name || nameOfListed(room);
@@ -80,7 +85,7 @@ export const RoomRow = memo(({ room, address, via, joining, join, done }: RoomRo
       <div className={css.RowText}>
         <div className={css.RowTitle}>
           {joined ? (
-            <button type="button" className={css.RowOpen} onClick={open}>
+            <button ref={nameRef} type="button" className={css.RowOpen} onClick={open}>
               {name}
             </button>
           ) : (

@@ -502,6 +502,27 @@ const CHECKS = {
     await at.close();
   },
 
+  'the keyboard stays at a room it joined, and an empty search is said': async () => {
+    const at = await open('wide');
+    const { page, field } = at;
+    await at.row('garden').getByRole('button', { name: /^Join/ }).press('Enter');
+    await at.row('garden').getByText('Joined', { exact: true }).waitFor();
+    await settled(page);
+    assert.equal(await focused(page), 'Garden neighbors');
+    // A screen reader says what appears in a region that is there already.
+    const said = at.main.locator('[role=status]');
+    await said.evaluateAll((all) => all.forEach((one) => one.setAttribute('data-was', '')));
+    await field.fill('zzz');
+    await page.keyboard.press('Enter');
+    const none = at.main.getByText('No rooms found', { exact: true });
+    await none.waitFor();
+    assert.equal(
+      await none.evaluate((one) => one.closest('[role=status][data-was]') !== null),
+      true
+    );
+    await at.close();
+  },
+
   'joining stays on the page, until the room is there': async () => {
     const at = await open('wide');
     const { page, tab } = at;
