@@ -382,7 +382,8 @@ const run = async (first) => {
       })),
       'three files'
     );
-    await eventually(async () => (await preparation.state()).thumbnails === 3);
+    // One is prepared after the other.
+    await eventually(async () => (await preparation.state()).thumbnails === 1);
     await sendText('right after the files');
     await card('right after the files')
       .getByText('Waiting for the message above')

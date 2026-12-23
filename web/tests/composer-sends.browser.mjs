@@ -215,6 +215,42 @@ composerSuite((check) => {
     assert.equal((await composer.files())[2].threadRoot, '$tides');
   });
 
+  check('of many pictures the first goes before all are ready', {}, async (composer, view) => {
+    const { page } = composer;
+    await composer.open('Attic');
+    const names = Array.from({ length: 6 }, (_, index) => `roof-${index}.png`);
+    await composer.attach(...names.map((name) => picture(name)));
+    await composer.has(...names);
+    // A picture is ready once its small one is drawn.
+    await page.evaluate(() => {
+      const { toBlob } = HTMLCanvasElement.prototype;
+      const count = document.documentElement.dataset;
+      count.drawn = '0';
+      HTMLCanvasElement.prototype.toBlob = function draw(...args) {
+        count.drawn = `${Number(count.drawn) + 1}`;
+        return toBlob.apply(this, args);
+      };
+    });
+    const drawn = () => page.evaluate(() => Number(document.documentElement.dataset.drawn));
+    await view.world('hold', 'timeline.sendAttachment');
+    await composer.send();
+    await composer.sent([ATTIC, 'roof-0.png']);
+    await page.waitForTimeout(300);
+    assert.ok((await drawn()) <= 2, `${await drawn()} are ready`);
+    // What is left to do counts down.
+    const left = (count) => [['+2', names.join(', '), `Preparing ${count} files…`]];
+    await eventually(() => composer.waiting(), left(6));
+    await page.evaluate(() => {
+      window.world.release('timeline.sendAttachment');
+      window.world.hold('timeline.sendAttachment');
+    });
+    await eventually(() => composer.waiting(), left(5));
+    await view.world('release', 'timeline.sendAttachment');
+    await composer.sent(...names.map((name) => [ATTIC, name]));
+    assert.equal(await drawn(), 6);
+    assert.ok((await composer.files()).every(({ content }) => content.info.w === 40));
+  });
+
   check('nothing overtakes what was sent before it', {}, async (composer, view) => {
     await composer.open('Attic');
     await view.world('hold', 'timeline.sendAttachment');
