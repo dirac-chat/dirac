@@ -403,6 +403,30 @@ test('limits each connecting address on its own with 429 and Retry-After before 
   assert.equal(ADDRESS_LIMITER.keys.length, 4);
 });
 
+test('counts an IPv6 caller by its /64 network, for pushes and for wakes', async () => {
+  const { worker } = setup();
+  const ADDRESS_LIMITER = fakeLimiter(100);
+  const WAKE_ADDRESS_LIMITER = fakeLimiter(100);
+  const limited = { ...env, ADDRESS_LIMITER, WAKE_ADDRESS_LIMITER };
+  const callers = {
+    '2001:db8:0:7::1': '2001:db8:0:7::/64',
+    '2001:db8:0:7:1:2:3:4': '2001:db8:0:7::/64',
+    '2001:0DB8:0000:0007:ffff::': '2001:db8:0:7::/64',
+    '2001:db8:0:8::1': '2001:db8:0:8::/64',
+    '2001:db8::7:0:0:0:1': '2001:db8:0:7::/64',
+    '2001:db8::1': '2001:db8:0:0::/64',
+    '::1': '0:0:0:0::/64',
+    '192.0.2.1': '192.0.2.1',
+    '::ffff:192.0.2.1': '::ffff:192.0.2.1',
+  };
+  const wake = { wake: 'verification', devices: [device] };
+  for (const address of Object.keys(callers)) {
+    assert.equal((await worker.fetch(from(address, wake), limited)).status, 200, address);
+  }
+  assert.deepEqual(ADDRESS_LIMITER.keys, Object.values(callers));
+  assert.deepEqual(WAKE_ADDRESS_LIMITER.keys, Object.values(callers));
+});
+
 test('limits each pushkey across addresses and sends nothing in a refused request', async () => {
   const { worker, messages } = setup();
   const PUSHKEY_LIMITER = fakeLimiter(2);
