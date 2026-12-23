@@ -464,7 +464,8 @@ await mainViewSuite((check) => {
     async (view) => {
       const { page } = view;
       await view.message(PIER).waitFor();
-      await fromHeader(view, 'Invite')();
+      await view.button('More options').first().tap();
+      await page.getByRole('button', { name: 'Invite', exact: true }).tap();
       await page.getByRole('combobox', { name: 'Invite to Harbor Plans' }).waitFor();
       await eventually(() => focused(view), 'field: Invite to Harbor Plans');
       await page.keyboard.type('Cleo');
