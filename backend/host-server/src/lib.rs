@@ -732,6 +732,12 @@ async fn media_route(State(server): State<Arc<Server>>, request: Request) -> Res
     .await
 }
 
+/// How long answers under way may take to end once the server stops. A
+/// browser that stopped reading one (a paused film, a download on hold)
+/// never ends it, and a container kills what does not stop in ten seconds:
+/// the accounts have to stop first.
+const LAST_ANSWERS: Duration = Duration::from_secs(3);
+
 /// Serves until `stop` resolves, then stops every account's sync.
 pub async fn serve(
     server: Arc<Server>,
@@ -748,9 +754,18 @@ pub async fn serve(
         closing.send_replace(true);
     };
     let serving = axum::serve(listener, app).with_graceful_shutdown(stop);
+    let mut closing = server.closing.subscribe();
+    let late = async {
+        let _ = closing.wait_for(|closing| *closing).await;
+        tokio::time::sleep(LAST_ANSWERS).await;
+    };
     let served = tokio::select! {
         served = serving => served,
         never = server.forget_left_files() => never,
+        () = late => {
+            tracing::info!("the server stops with answers still under way");
+            Ok(())
+        }
     };
     server.shutdown().await;
     served
