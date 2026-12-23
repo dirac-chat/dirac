@@ -63,6 +63,7 @@ import { CreateTab } from './CreateTab';
 import { AccountShieldMark, UnverifiedTab } from './UnverifiedTab';
 import { AccountOverview, accountOverview, keptSpacesOf } from './accountOverview';
 import { RailGroupProvider, RailSlot } from './RailSlot';
+import { useRailKnown } from '../../../hooks/useListsKnown';
 import { useRailPins } from '../../../hooks/useRailPins';
 import {
   OtherFolder,
@@ -415,9 +416,11 @@ function OtherAccountGroup({ onReorderAccounts, withAdd, ...props }: ListedGroup
     if (writes.current === 0) setWritten(undefined);
   }, [streamed]);
   const content = written ?? streamed ?? undefined;
+  // Nothing of it shows before it is known where it stands.
+  const known = useRailKnown(account);
   const overview = useMemo(
-    () => accountOverview(rooms, spaces, content ?? undefined),
-    [rooms, spaces, content]
+    () => accountOverview(known ? rooms : [], spaces, content ?? undefined),
+    [known, rooms, spaces, content]
   );
   const byId = useMemo(() => new Map(rooms.map((room) => [room.roomId, room])), [rooms]);
   const { pins, togglePin } = useRailPins(account);

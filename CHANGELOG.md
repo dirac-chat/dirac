@@ -48,6 +48,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Screen readers say which room, page and space is the one open.
 - Screen readers say how much is unread in a space, an account and a folder on the rail, and in the room of the list that has the focus.
 - A room you read stays open when its space is left, on another device for example. A "Join" page for the space took its place.
+- When Dirac starts or you switch accounts, rooms and spaces are in their place from the first moment. Home used to show the rooms of all spaces, with none pinned, and the rail its spaces in another order, until the rest had loaded.
 
 ## [v2.0.0-alpha.18] - 2026-12-23
 

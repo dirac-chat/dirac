@@ -9,6 +9,8 @@ import {
   GUILD,
   KILNS,
   LOOMS,
+  OFFICE,
+  ROBIN,
   idOf,
   inSpace,
   mutedRules,
@@ -49,6 +51,19 @@ const manyPals = {
     ],
   ],
 };
+
+const WING = '!wing:example.net';
+const FLOOR = '!floor:example.net';
+
+/** Two accounts with spaces in an order of their own, and a room pinned in each. */
+const arranged = [
+  ...threeAccounts,
+  ['addRooms', roomsNamed(['Anchors'], { isSpace: true })],
+  ['setAccountData', 'in.cinny.spaces', { sidebar: [GUILD, idOf('Anchors')] }, null, ROBIN],
+  ['setAccountData', 'in.cinny.spaces', { sidebar: [WING, FLOOR] }, null, OFFICE],
+  ['setAccountData', 'chat.dirac.pinned_rooms', { room_ids: ['!trail:example.org'] }, null, ROBIN],
+  ['setAccountData', 'chat.dirac.pinned_rooms', { room_ids: ['!lunch:example.net'] }, null, OFFICE],
+];
 
 /** Rooms that are alike: the same name, the same time of the last message. */
 const refreshed = {
@@ -228,6 +243,53 @@ await mainViewSuite((check) => {
       await eventually(() => box.innerText(), 'Not sent yet');
       await view.row('Looms').waitFor();
       await view.seesNot(view.button('Join', { exact: true }), 'a way into the space');
+    }
+  );
+
+  check(
+    'rooms and spaces are first shown where they belong',
+    { world: [...arranged, ['holdPlaces']] },
+    async (view) => {
+      const { page } = view;
+      // What each account shows, in every frame that shows something new.
+      await page.evaluate(() => {
+        window.placesSeen = { rail: [], list: [] };
+        const seen = window.placesSeen;
+        const look = () => {
+          const rail = Array.from(document.querySelectorAll('[data-testid="account-group"]'))
+            .flatMap((group) => Array.from(group.querySelectorAll('[data-id]')))
+            .map((tile) => tile.dataset.id);
+          const list = document.querySelector('[data-testid="home-room-list"]')?.innerText ?? '';
+          if (list && seen.list.at(-1) !== list) seen.list.push(list);
+          if (rail.length && seen.rail.at(-1) !== rail.join()) seen.rail.push(rail.join());
+          requestAnimationFrame(look);
+        };
+        look();
+      });
+      const seen = (what) => page.evaluate((key) => window.placesSeen[key], what);
+      // The rooms are there long before the rest.
+      await page.waitForTimeout(400);
+      await view.world('releasePlaces');
+      await view.row('Trail Notes').waitFor();
+      await eventually(
+        async () => (await seen('rail')).at(-1),
+        [GUILD, idOf('Anchors'), WING, FLOOR].join()
+      );
+      await page.waitForTimeout(200);
+      assert.equal((await seen('list')).length, 1, (await seen('list')).join('\n---\n'));
+      for (const rail of await seen('rail')) {
+        assert.equal([GUILD, idOf('Anchors'), WING, FLOOR].join().startsWith(rail), true, rail);
+      }
+      // The same in the account one goes to.
+      await page.evaluate(() => {
+        window.placesSeen.list.length = 0;
+      });
+      await tileOf(view, 'Robin at Work: Home').click();
+      await view.row('Lunch').waitFor();
+      await page.waitForTimeout(200);
+      const lists = (await seen('list')).filter((list) => list.includes('Lunch'));
+      assert.equal(lists.length, 1, lists.join('\n---\n'));
+      assert.match(lists[0], /PINNED\s+Lunch/);
     }
   );
 

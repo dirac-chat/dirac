@@ -1314,6 +1314,26 @@ export class World {
     accounts?.reset(accounts.all().reverse());
   }
 
+  /**
+   * Of every account, what says where its rooms and spaces stand is read
+   * only once `releasePlaces` is called: the rooms are there before it.
+   */
+  holdPlaces() {
+    this.places().forEach((fixture) => fixture?.gap());
+  }
+
+  releasePlaces() {
+    this.places().forEach((fixture) => fixture?.resume());
+  }
+
+  private places() {
+    const types = ['in.cinny.spaces', 'chat.dirac.pinned_rooms'];
+    return [ME, ...this.others.keys()].flatMap((account) => [
+      this.backend.fixture('spaces', {}, account),
+      ...types.map((type) => this.backend.fixture('accountData', { type }, account)),
+    ]);
+  }
+
   private lists() {
     const types = ['in.cinny.spaces', 'chat.dirac.pinned_rooms', 'chat.dirac.pinned_spaces'];
     return [
@@ -1447,6 +1467,8 @@ export type WorldControl = Pick<
   | 'interruptLists'
   | 'resumeLists'
   | 'leaveSpace'
+  | 'holdPlaces'
+  | 'releasePlaces'
   | 'resendLists'
   | 'forget'
   | 'setPresence'
@@ -1486,6 +1508,8 @@ export const controlOf = (world: World): WorldControl => ({
   interruptLists: world.interruptLists.bind(world),
   resumeLists: world.resumeLists.bind(world),
   leaveSpace: world.leaveSpace.bind(world),
+  holdPlaces: world.holdPlaces.bind(world),
+  releasePlaces: world.releasePlaces.bind(world),
   resendLists: world.resendLists.bind(world),
   forget: world.forget.bind(world),
   setPresence: world.setPresence.bind(world),
