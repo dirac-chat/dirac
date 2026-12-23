@@ -1,8 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { PAGES, SETTINGS, SettingId, findSettings, isPage, settingInfo } from './catalogue';
+import type { Platform } from './platform';
 
-const found = (query: string, platform: 'desktop' | 'web' = 'desktop', developer = false) =>
+const found = (query: string, platform: Platform = 'desktop', developer = false) =>
   findSettings(query, platform, developer).map(({ id }) => id);
 
 test('every setting is on a page there is', () => {
@@ -28,6 +29,9 @@ test('every word has to be found', () => {
 test('only what this kind of app has is found, and the developer page only while it shows', () => {
   assert.ok(found('tray').includes('tray'));
   assert.ok(!found('tray', 'web').includes('tray'));
+  assert.ok(!found('tray', 'ios').includes('tray'));
+  assert.ok(found('short code', 'ios').includes('uniqueNames'));
+  assert.ok(!found('short code', 'android').includes('uniqueNames'));
   assert.ok(!found('access token').includes('token'));
   assert.ok(found('access token', 'desktop', true).includes('token'));
 });
