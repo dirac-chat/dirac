@@ -1,4 +1,5 @@
 import { useCallback, useMemo } from 'react';
+import type { ArrangedPlace } from '../../backend/protocol.gen';
 import { useCommand } from '../../backend/hooks';
 import { useAccountDataContent, useRooms } from './useRooms';
 import { DiracPinnedRoomsContent, AccountDataEvent } from '../../types/matrix/accountData';
@@ -30,45 +31,17 @@ export const usePinnedRooms = (): Set<string> => {
 };
 
 export const usePinnedRoomsActions = () => {
-  const rooms = useRooms();
   const command = useCommand();
-  const content = useAccountDataContent<DiracPinnedRoomsContent>(AccountDataEvent.DiracPinnedRooms);
 
-  const setPinnedRooms = useCallback(
-    async (roomIds: Iterable<string>) => {
-      const pinnedRoomIds = Array.from(
-        new Set(Array.from(roomIds).filter((roomId) => !!rooms.get(roomId)))
-      );
-
-      await command('account.setData', {
-        type: AccountDataEvent.DiracPinnedRooms,
-        content: { ...(content ?? {}), room_ids: pinnedRoomIds },
-      });
+  /** Puts a room in its place among the pinned ones, or off them. */
+  const arrange = useCallback(
+    async (item: string, to: ArrangedPlace) => {
+      await command('account.arrange', { list: 'pinnedRooms', item, to });
     },
-    [rooms, command, content]
+    [command]
   );
+  const pinRoom = useCallback((roomId: string) => arrange(roomId, { t: 'on' }), [arrange]);
+  const unpinRoom = useCallback((roomId: string) => arrange(roomId, { t: 'out' }), [arrange]);
 
-  const pinRoom = useCallback(
-    async (roomId: string) => {
-      if (!rooms.get(roomId)) return;
-
-      const pinnedRooms = getPinnedRoomIds(rooms, content);
-      if (pinnedRooms.includes(roomId)) return;
-
-      await setPinnedRooms([...pinnedRooms, roomId]);
-    },
-    [rooms, content, setPinnedRooms]
-  );
-
-  const unpinRoom = useCallback(
-    async (roomId: string) => {
-      const pinnedRooms = getPinnedRoomIds(rooms, content);
-      if (!pinnedRooms.includes(roomId)) return;
-
-      await setPinnedRooms(pinnedRooms.filter((id) => id !== roomId));
-    },
-    [rooms, content, setPinnedRooms]
-  );
-
-  return { pinRoom, unpinRoom, setPinnedRooms };
+  return { pinRoom, unpinRoom, movePinnedRoom: arrange };
 };

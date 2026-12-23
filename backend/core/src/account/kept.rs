@@ -1,6 +1,7 @@
 //! What the user did that the homeserver has not taken yet, kept over a close
 //! of Dirac: reads, the clearing of a room's unread mark that goes with one,
-//! and pins. The next start shows them at once and finishes them.
+//! pins, and moves in the lists the user arranges. The next start shows them
+//! at once and finishes them.
 //!
 //! All of them are one record in the state store of the sign-in, and go with
 //! it. An act is in memory from the moment it is made and is written only
@@ -12,7 +13,8 @@
 //! A read finished here never moves the account's place in a room back: each
 //! read of the account the homeserver has by then is placed against it, and
 //! where that cannot be told, the kept one is given up. A pin is made to the
-//! list the homeserver has when it is sent (`pins`).
+//! list the homeserver has when it is sent (`pins`), and so is a move, of
+//! which each one is kept (`arranged`).
 //!
 //! Only a backend that runs its account alone keeps the record, as with the
 //! rooms' unread state (`Host::fences_store_writers`). A record that cannot
@@ -41,6 +43,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     Active,
+    arranged::Move,
     ledger::{self, Effect, MarkHere, MarkToClear, ReadHere, Scope},
     pins::Wish,
     send_queue::{Lost, STALE_AFTER, tell_dropped},
@@ -101,6 +104,9 @@ struct Record {
     clears: Vec<OwnedRoomId>,
     #[serde(default)]
     pins: Vec<KeptPin>,
+    /// In the order made.
+    #[serde(default)]
+    moves: Vec<Move>,
 }
 
 impl Record {
@@ -115,6 +121,7 @@ impl Record {
         reads
             .chain(clears)
             .chain(self.pins.into_iter().map(Act::Pin))
+            .chain(self.moves.into_iter().map(|made| Act::Move(0, made)))
     }
 }
 
@@ -123,6 +130,8 @@ enum Act {
     Read(KeptRead),
     Clear(OwnedRoomId),
     Pin(KeptPin),
+    /// With its place among the moves.
+    Move(u64, Move),
 }
 
 /// What there is one act of.
@@ -131,6 +140,7 @@ enum Key {
     Read(OwnedRoomId, Scope),
     Clear(OwnedRoomId),
     Pin(OwnedRoomId, OwnedEventId),
+    Move(u64),
 }
 
 impl Act {
@@ -139,6 +149,7 @@ impl Act {
             Act::Read(read) => Key::Read(read.room.clone(), read.scope.clone()),
             Act::Clear(room) => Key::Clear(room.clone()),
             Act::Pin(pin) => Key::Pin(pin.room.clone(), pin.event.clone()),
+            Act::Move(seq, _) => Key::Move(*seq),
         }
     }
 }
@@ -228,6 +239,11 @@ impl Kept {
             pinned,
             at: now_ms(),
         }))
+    }
+
+    /// Keeps a move, in place of the one it takes the place `seq` of.
+    pub(super) fn arrange(self: &Arc<Self>, seq: u64, made: Move) -> Option<KeptAct> {
+        self.put(Act::Move(seq, made))
     }
 
     /// The homeserver refuses requests or is away: what waits is written now.
@@ -453,6 +469,7 @@ impl Active {
                     Act::Read(read) => record.reads.push(read),
                     Act::Clear(room) => record.clears.push(room),
                     Act::Pin(pin) => record.pins.push(pin),
+                    Act::Move(_, made) => record.moves.push(made),
                 }
             }
             let any = state.acts.values().any(|entry| entry.saved);
@@ -499,14 +516,33 @@ impl Active {
             state.changed = stored.is_some() && record.is_none();
             state.written = stored;
         }
-        let mut waiting = Vec::new();
-        for act in record.into_iter().flat_map(Record::acts) {
-            let Some(kept) = self.kept.put(act.clone()) else {
-                break;
-            };
+        let too_old = |at: u64| now_ms().saturating_sub(at) > STALE_AFTER.as_millis() as u64;
+        // As they are in the record already.
+        let take_up = |act: Act| {
+            let kept = self.kept.put(act)?;
             if let Some(entry) = self.kept.state.lock().unwrap().acts.get_mut(&kept.key) {
                 entry.saved = true;
             }
+            Some(kept)
+        };
+        let mut waiting = Vec::new();
+        let mut old_moves: Vec<Move> = Vec::new();
+        for act in record.into_iter().flat_map(Record::acts) {
+            if let Act::Move(_, made) = act {
+                if too_old(made.at) {
+                    // One notice for each list.
+                    old_moves.retain(|old| old.list() != made.list());
+                    old_moves.push(made);
+                    self.kept.state.lock().unwrap().changed = true;
+                } else {
+                    let keep = |seq| take_up(Act::Move(seq, made.clone()));
+                    self.arranged.restore(made.clone(), keep);
+                }
+                continue;
+            }
+            let Some(kept) = take_up(act.clone()) else {
+                break;
+            };
             let shown = match act {
                 Act::Read(read) => {
                     let here = self.show_kept_read(&read).await;
@@ -519,9 +555,7 @@ impl Active {
                     });
                     Shown::Clear(room_id, shown)
                 }
-                Act::Pin(pin)
-                    if now_ms().saturating_sub(pin.at) > STALE_AFTER.as_millis() as u64 =>
-                {
+                Act::Pin(pin) if too_old(pin.at) => {
                     tell_dropped(self, lost(&pin, true));
                     kept.done();
                     continue;
@@ -532,9 +566,14 @@ impl Active {
                         .wish(&pin.room, pin.event.clone(), pin.pinned, true);
                     Shown::Pin(pin, wish)
                 }
+                Act::Move(..) => continue,
             };
             waiting.push((kept, shown));
         }
+        for made in &old_moves {
+            self.tell_lost_move(made, true);
+        }
+        self.finish_arranged();
         self.tasks.spawn_tracked(keep_writing(self.clone()));
         if !waiting.is_empty() {
             self.tasks.spawn_tracked(finish(self.clone(), waiting));

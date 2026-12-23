@@ -176,19 +176,28 @@ impl Pins {
 }
 
 /// What a try of a change failed with.
-struct PinError {
+pub(super) struct TryFailed {
     error: BackendError,
     /// The change is tried again.
     again: bool,
 }
 
-impl IntoBackendError for PinError {
+impl TryFailed {
+    /// `doubts`: how often it failed before in a way that may be final.
+    pub(super) fn of(error: impl IntoBackendError, doubts: &AtomicU32) -> Self {
+        let error = error.into_backend_error();
+        let again = again(&error, doubts);
+        Self { error, again }
+    }
+}
+
+impl IntoBackendError for TryFailed {
     fn into_backend_error(self) -> BackendError {
         self.error
     }
 }
 
-impl ReadError for PinError {
+impl ReadError for TryFailed {
     fn may_pass(&self) -> bool {
         self.again
     }
@@ -253,11 +262,7 @@ impl Active {
                 let behind = !matches!(state, State::Running);
                 let ask = tried.swap(true, Ordering::Relaxed) || ask || behind;
                 let written = self.try_pin(room, &pins, wish, ask).await;
-                written.map_err(|error| {
-                    let error = error.into_backend_error();
-                    let again = again(&error, &doubts);
-                    PinError { error, again }
-                })
+                written.map_err(|error| TryFailed::of(error, &doubts))
             })
             .await;
         drop(turn);

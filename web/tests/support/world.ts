@@ -39,6 +39,7 @@ import {
   deferred,
 } from './mockBackend';
 import type { CommandHandler, Deferred } from './mockBackend';
+import { arrangedContent, arrangedType } from './arrange';
 import { eventItem, member, noUnread, roomDetails, roomSummary, textBody } from './fixtures';
 
 export const ME = '@robin:example.org';
@@ -1127,6 +1128,12 @@ export class World {
     this.on('presence.inUse', done);
     this.on('account.setData', ({ type, content, roomId }) => {
       this.accountData(type, content, roomId);
+      return null;
+    });
+    this.on('account.arrange', (asked) => {
+      const type = arrangedType(asked);
+      const now = this.backend.fixture('accountData', { type })?.get();
+      this.accountData(type, arrangedContent(now ?? undefined, asked));
       return null;
     });
   }

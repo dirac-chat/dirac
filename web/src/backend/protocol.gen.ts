@@ -2,7 +2,7 @@
 // Do not edit: change the Rust definitions and generate again.
 /* eslint-disable */
 
-export const PROTOCOL_VERSION = 52;
+export const PROTOCOL_VERSION = 53;
 
 export type Up =
   | { t: 'req'; id: number; account?: string; signIn?: string; method: string; params: unknown }
@@ -196,6 +196,24 @@ listedUsers: Array<string>, listedSignIns: Array<string>, };
 export type ApproveAsk = { url: string, };
 
 export type Approved = Record<symbol, never>;
+
+export type ArrangeParams = { list: ArrangedList,
+/**
+ * The room, the space or the folder that is moved.
+ */
+item: string, to: ArrangedPlace,
+/**
+ * Spaces that show after those of the list without being on it, in
+ * their order. They are put on it, so that they stay where they are.
+ */
+loose?: Array<string>, };
+
+/**
+ * A list the user arranges, kept in the account data.
+ */
+export type ArrangedList = "spaces" | "pinnedRooms";
+
+export type ArrangedPlace = { "t": "out" } | { "t": "on" } | { "t": "before", other: string, } | { "t": "after", other: string, } | { "t": "into", folder: string, } | { "t": "together", other: string, folder: string, };
 
 export type AttachmentThumbnail = { file: FileRef, mimeType: string, width: number, height: number, };
 
@@ -564,7 +582,7 @@ eventId?: string,
  */
 gaveUp?: boolean, };
 
-export type DroppedSendKind = "reaction" | "deletion" | "vote" | "pollEnd" | "pin" | "unpin";
+export type DroppedSendKind = "reaction" | "deletion" | "vote" | "pollEnd" | "pin" | "unpin" | "spaceOrder" | "pinnedRooms";
 
 export type EditParams = { roomId: string, focus: Focus,
 /**
@@ -3877,6 +3895,7 @@ export interface Commands {
   'search.setIndexing': { params: SetIndexingParams; result: null };
   'room.checkMembership': { params: RoomParams; result: null };
   'account.setData': { params: SetAccountDataParams; result: null };
+  'account.arrange': { params: ArrangeParams; result: null };
   'account.listData': { params: ListAccountDataParams; result: Array<AccountDataEntry> };
   'account.clearCache': { params: Empty; result: null };
   'account.deactivate': { params: DeactivateParams; result: Deactivated };
@@ -4071,6 +4090,7 @@ export const COMMANDS = {
   'search.setIndexing': { scope: 'account' },
   'room.checkMembership': { scope: 'account' },
   'account.setData': { scope: 'account' },
+  'account.arrange': { scope: 'account' },
   'account.listData': { scope: 'account' },
   'account.clearCache': { scope: 'account' },
   'account.deactivate': { scope: 'account' },

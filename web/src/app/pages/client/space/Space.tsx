@@ -536,7 +536,6 @@ export function Space() {
             </NavItem>
           </NavCategory>
           <PinnedRoomsCategory
-            allPinnedRoomIds={pinnedRoomIds}
             roomIds={pinnedSpaceRooms}
             visibleRoomIds={visiblePinnedRooms}
             selectedRoomId={selectedRoomId ?? undefined}

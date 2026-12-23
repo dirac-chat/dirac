@@ -12,7 +12,7 @@ use super::{
     support::{Seen, tokio, wait_closed},
     *,
 };
-use dirac_protocol::rooms::SetPinnedParams;
+use dirac_protocol::rooms::{ArrangeParams, ArrangedList, ArrangedPlace, SetPinnedParams};
 use matrix_sdk::reqwest::Method;
 
 /// A room read, marked as not unread any more, and a message pinned, while
@@ -171,6 +171,163 @@ async fn what_was_not_taken_before_the_close_is_finished_at_the_next_start() {
     let marker = format!("/user/{}{path}/account_data/m.fully_read", urlencode(&me));
     let marker = raw.ask(Method::GET, &marker, json!({})).await;
     assert_eq!(marker["event_id"], *latest);
+    drop(ui);
+    backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Spaces put in another order and a room pinned while the homeserver takes
+/// neither: the next start shows both from its first moment on, and each is
+/// made, in one write, to the list another device left meanwhile.
+#[tokio::test(flavor = "multi_thread")]
+async fn moves_not_taken_before_the_close_are_made_at_the_next_start() {
+    const SPACES: &str = "in.cinny.spaces";
+    const PINNED: &str = "chat.dirac.pinned_rooms";
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    let away = Arc::new(AtomicBool::new(false));
+    // The writes the homeserver was not given, and those it was.
+    let writes = Arc::new([Mutex::new(Vec::<&str>::new()), Mutex::default()]);
+    let proxy = Proxy::start(&homeserver, {
+        let (away, writes) = (away.clone(), writes.clone());
+        move |seen: &Seen<'_>| {
+            let kind = [SPACES, PINNED].into_iter().find(|kind| {
+                seen.method == "PUT" && seen.path.ends_with(&format!("/account_data/{kind}"))
+            });
+            let Some(kind) = kind else {
+                return Verdict::Forward;
+            };
+            let refused = away.load(SeqCst);
+            writes[usize::from(!refused)].lock().unwrap().push(kind);
+            match refused {
+                true => Verdict::Answer(502, json!({})),
+                false => Verdict::Forward,
+            }
+        }
+    })
+    .await;
+    let count = |taken: bool, kind: &str| {
+        let writes = writes[usize::from(taken)].lock().unwrap();
+        writes.iter().filter(|one| **one == kind).count()
+    };
+
+    // The account's other device.
+    let other = OtherClient::login(&homeserver, &accounts[0]).await;
+    let mut ids = Vec::new();
+    for content in [
+        json!({ "name": "One", "creation_content": { "type": "m.space" } }),
+        json!({ "name": "Two", "creation_content": { "type": "m.space" } }),
+        json!({ "name": "Mine" }),
+        json!({ "name": "Theirs" }),
+    ] {
+        let made = other.ask(Method::POST, "/createRoom", content).await;
+        ids.push(made["room_id"].as_str().unwrap().to_owned());
+    }
+    let [one, two, mine, theirs] = &ids[..] else {
+        unreachable!()
+    };
+    let dir = data_dir("kept-moves");
+    let mut backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let me = login(&mut ui, &proxy.url, &accounts[0]).await;
+    let path = |kind: &str| format!("/user/{}/account_data/{kind}", urlencode(&me));
+    let order = |ids: &[&String]| json!({ "sidebar": ids });
+    let pins = |ids: &[&String]| json!({ "room_ids": ids });
+    other
+        .ask(Method::PUT, &path(SPACES), order(&[one, two]))
+        .await;
+    other.ask(Method::PUT, &path(PINNED), pins(&[])).await;
+    let params = |kind: &str| AccountDataParams {
+        event_type: kind.to_owned(),
+        room_id: None,
+        after_sync: None,
+    };
+    let spaces = ui
+        .subscribe::<p::AccountData>(Some(&me), params(SPACES))
+        .await;
+    let pinned = ui
+        .subscribe::<p::AccountData>(Some(&me), params(PINNED))
+        .await;
+    let rooms = ui.subscribe::<p::Rooms>(Some(&me), Empty {}).await;
+    ui.until("the lists and the rooms", |ui| {
+        let known = ids
+            .iter()
+            .all(|id| ui.replica(rooms).keyed.contains_key(id));
+        let lists = (&ui.replica(spaces).value, &ui.replica(pinned).value);
+        (known && lists == (&order(&[one, two]), &pins(&[]))).then_some(())
+    })
+    .await;
+
+    away.store(true, SeqCst);
+    let arrange = |list, item: &String, to| ArrangeParams {
+        list,
+        item: item.clone(),
+        to,
+        loose: Vec::new(),
+    };
+    let first = ArrangedPlace::Before { other: one.clone() };
+    let moved = arrange(ArrangedList::Spaces, two, first);
+    ui.request::<p::AccountArrange>(Some(&me), moved).await;
+    let pin = arrange(ArrangedList::PinnedRooms, mine, ArrangedPlace::On);
+    ui.request::<p::AccountArrange>(Some(&me), pin).await;
+    ui.until("both to show and to be refused", |ui| {
+        let lists = (&ui.replica(spaces).value, &ui.replica(pinned).value);
+        let shown = lists == (&order(&[two, one]), &pins(&[mine]));
+        (shown && count(false, SPACES) > 0 && count(false, PINNED) > 0).then_some(())
+    })
+    .await;
+    drop(ui);
+    backend.shutdown().await;
+    drop(backend);
+    wait_closed(&dir).await;
+
+    other.ask(Method::PUT, &path(PINNED), pins(&[theirs])).await;
+    let mut there = order(&[one, two]);
+    there["note"] = json!("kept");
+    other.ask(Method::PUT, &path(SPACES), there.clone()).await;
+    writes[1].lock().unwrap().clear();
+
+    backend = start(&dir).await;
+    ui = Ui::connect(&backend);
+    let started = Instant::now();
+    let spaces = ui
+        .subscribe::<p::AccountData>(Some(&me), params(SPACES))
+        .await;
+    let pinned = ui
+        .subscribe::<p::AccountData>(Some(&me), params(PINNED))
+        .await;
+    let mut looks = 0;
+    while started.elapsed() < Duration::from_secs(5) {
+        ui.pump(Duration::from_millis(20)).await;
+        let shown = &ui.replica(spaces).value["sidebar"];
+        if shown.is_array() {
+            looks += 1;
+            assert_eq!(*shown, json!([two, one]), "the old order is back");
+        }
+        let shown = &ui.replica(pinned).value["room_ids"];
+        if let Some(shown) = shown.as_array() {
+            assert!(shown.iter().any(|id| id == mine), "not pinned: {shown:?}");
+        }
+    }
+    assert!(looks > 0, "the spaces were not shown");
+    assert_eq!(ui.replica(pinned).value, pins(&[theirs, mine]));
+    assert_eq!((count(true, SPACES), count(true, PINNED)), (0, 0));
+
+    away.store(false, SeqCst);
+    ui.until("both to be taken", |_| {
+        (count(true, SPACES) > 0 && count(true, PINNED) > 0).then_some(())
+    })
+    .await;
+    ui.pump_for(Duration::from_secs(3)).await;
+    assert_eq!((count(true, SPACES), count(true, PINNED)), (1, 1));
+    there["sidebar"] = json!([two, one]);
+    let now = other.ask(Method::GET, &path(SPACES), json!({})).await;
+    assert_eq!(now, there);
+    let now = other.ask(Method::GET, &path(PINNED), json!({})).await;
+    assert_eq!(now, pins(&[theirs, mine]));
+    assert_eq!(ui.replica(spaces).value, there);
     drop(ui);
     backend.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);

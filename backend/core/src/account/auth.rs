@@ -3889,6 +3889,7 @@ impl Inner {
             dropped: eyeball::SharedObservable::new(Vec::new()),
             kept: Default::default(),
             pins: Default::default(),
+            arranged: Default::default(),
             served_own_keys: Default::default(),
             served_own_keys_answers: eyeball::SharedObservable::new(0),
             key_looks: eyeball::SharedObservable::new(0),
@@ -4008,6 +4009,7 @@ impl Inner {
         // homeserver has not taken: nothing waits for them, and a room counted
         // first keeps its count. Records are kept only where no other
         // backend can write them meanwhile.
+        active.follow_arranged();
         if self.host.fences_store_writers() {
             active.take_up_kept().await;
             active.book.keep_records(&client);

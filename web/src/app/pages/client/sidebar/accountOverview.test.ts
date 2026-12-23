@@ -65,6 +65,8 @@ test('spaces keep the saved order and folders, the rest after them', async () =>
   assert.equal(typeof overview.items[1], 'object');
   const unsorted = accountOverview(rooms, spaces, undefined);
   assert.deepEqual(new Set(spacesOf(unsorted.items)), new Set([club.roomId, gym.roomId]));
+  // Not in another order while the saved one is not known.
+  assert.deepEqual(accountOverview(rooms, spaces, undefined, false).items, []);
 });
 
 test('a space counts its subspaces, and a room in two spaces in each', async () => {

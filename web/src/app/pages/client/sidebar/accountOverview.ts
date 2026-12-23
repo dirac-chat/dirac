@@ -73,7 +73,9 @@ const allParentsOfEach = (
 export const accountOverview = (
   rooms: readonly RoomSummary[],
   spaces: readonly SpaceNode[],
-  content: InCinnySpacesContent | undefined
+  content: InCinnySpacesContent | undefined,
+  /** Whether that is the arrangement: no space is listed before. */
+  known = true
 ): AccountOverview => {
   const byId = new Map(rooms.map((room) => [room.roomId, room]));
   const lookup: Rooms = { get: (roomId) => byId.get(roomId), all: () => rooms };
@@ -111,7 +113,7 @@ export const accountOverview = (
         from: null,
       };
     },
-    items: parseSidebarItems(lookup, orphanSpaces, content),
+    items: known ? parseSidebarItems(lookup, orphanSpaces, content) : [],
     unreadOf: (roomId) => roomToUnread.get(roomId),
     isOrphan: (spaceId) => orphans.has(spaceId),
     home: withInvites(aggregateNotificationUnread(homeRooms, roomToUnread), invites),

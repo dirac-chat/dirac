@@ -2,6 +2,7 @@
 //! act on it. On the web each account runs in a worker of its own; on native
 //! hosts every account lives in the same process.
 
+mod arranged;
 mod auth;
 #[cfg(all(test, not(target_family = "wasm")))]
 pub(crate) use auth::store_config;
@@ -93,13 +94,13 @@ use std::{
 };
 
 use dirac_protocol::{
-    AccountDeactivate, AccountDeletionCheck, AccountFinishDeletion, AccountListData,
-    AccountNotePageDeletion, AccountSetData, AuthDiscover, AuthLoginPassword, AuthLoginQr,
-    AuthLoginSso, AuthLoginToken, AuthLogout, AuthQrCancel, AuthQrCheckCode, AuthRegister,
-    AuthRegisterFlows, AuthResetPassword, AuthSsoUrl, BackendError, CallDecline, CallFromWidget,
-    CallTransports, Command, CryptoBackupDeletionPlan, CryptoBackupInfo, CryptoCancelReset,
-    CryptoChangeRecoveryKey, CryptoDeleteBackup, CryptoDropRecoveryKey, CryptoEnableRecovery,
-    CryptoExportKeys, CryptoImportKeys, CryptoKeepRecoveryKey, CryptoRecover,
+    AccountArrange, AccountDeactivate, AccountDeletionCheck, AccountFinishDeletion,
+    AccountListData, AccountNotePageDeletion, AccountSetData, AuthDiscover, AuthLoginPassword,
+    AuthLoginQr, AuthLoginSso, AuthLoginToken, AuthLogout, AuthQrCancel, AuthQrCheckCode,
+    AuthRegister, AuthRegisterFlows, AuthResetPassword, AuthSsoUrl, BackendError, CallDecline,
+    CallFromWidget, CallTransports, Command, CryptoBackupDeletionPlan, CryptoBackupInfo,
+    CryptoCancelReset, CryptoChangeRecoveryKey, CryptoDeleteBackup, CryptoDropRecoveryKey,
+    CryptoEnableRecovery, CryptoExportKeys, CryptoImportKeys, CryptoKeepRecoveryKey, CryptoRecover,
     CryptoRequestDeviceVerification, CryptoResetIdentity, CryptoRestoreBackup, CryptoSetUpBackup,
     CryptoStagedRecoveryKey, DevicesDelete, DevicesLink, DevicesLinkCancel, DevicesLinkCheckCode,
     DevicesLinkSupport, DevicesRename, EmojiImportUsage, ErrorCode, EventDecryptionInfo,
@@ -361,6 +362,8 @@ pub(crate) struct Active {
     pub kept: Arc<kept::Kept>,
     /// The changes of the rooms' pinned messages under way.
     pub pins: pins::Pins,
+    /// The lists the user arranges, with the moves under way.
+    pub arranged: Arc<arranged::Arranged>,
     /// The last complete answer of the homeserver about the account's own
     /// keys, from any of this backend's key queries, and the ticket of the
     /// query it answered: an answer that contradicts this device's own keys
@@ -2457,6 +2460,9 @@ impl Inner {
             }),
             Request::AccountSetData(p) => op!(reply::<AccountSetData>(
                 self.bound(bound).await?.set_account_data(p).await?
+            )),
+            Request::AccountArrange(p) => op!(reply::<AccountArrange>(
+                self.bound(bound).await?.arrange(p).await?
             )),
             Request::AccountListData(p) => op!(reply::<AccountListData>(
                 self.bound(bound).await?.list_account_data(p).await?

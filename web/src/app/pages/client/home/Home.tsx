@@ -691,7 +691,6 @@ export function Home() {
           ) : (
             <>
               <PinnedRoomsCategory
-                allPinnedRoomIds={pinnedRoomIds}
                 roomIds={sortedPinnedRooms}
                 visibleRoomIds={visiblePinnedRooms}
                 selectedRoomId={selectedRoomId ?? undefined}

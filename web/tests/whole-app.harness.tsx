@@ -246,6 +246,7 @@ usually('call.transports', { transports: [] });
 (
   [
     'accounts.setActive',
+    'account.arrange',
     'account.setData',
     'crypto.recover',
     'notifications.inFront',

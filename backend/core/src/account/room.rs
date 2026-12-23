@@ -50,6 +50,7 @@ use tokio::sync::{broadcast::error::RecvError, mpsc};
 
 use super::{
     Active,
+    arranged::list_of,
     kept::Kept,
     ledger::Book,
     members_told::MembersTold,
@@ -1319,7 +1320,7 @@ impl Active {
         Ok(())
     }
 
-    async fn account_data(&self, params: &AccountDataParams) -> Result<Option<Json>> {
+    pub(super) async fn account_data(&self, params: &AccountDataParams) -> Result<Option<Json>> {
         match &params.room_id {
             None => {
                 let event_type = GlobalAccountDataEventType::from(params.event_type.as_str());
@@ -1351,6 +1352,12 @@ impl Active {
         params: AccountDataParams,
         emitter: &Emitter,
     ) -> Result<()> {
+        if params.room_id.is_none()
+            && let Some(list) = list_of(&params.event_type)
+        {
+            let after_sync = params.after_sync == Some(true);
+            return self.arranged_stream(list, after_sync, emitter).await;
+        }
         // The handlers pass on the content of each event of this type the
         // sync brings: the handler may run before the store has it, so the
         // store is read for the first answer only.
@@ -1591,6 +1598,11 @@ impl Active {
             && params.content["enabled"] == false
         {
             self.restoring.clear_recovery_error();
+        }
+        if room_id.is_none()
+            && let Some(list) = list_of(&params.event_type)
+        {
+            self.arranged.written(list, params.content.clone());
         }
         let _ = self
             .account_data_written
