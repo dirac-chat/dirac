@@ -625,7 +625,12 @@ check('every way out leaves one where one was, and what was typed is gone', asyn
   const ways = [
     () => box.getByRole('button', { name: 'Cancel' }).click(),
     () => box.getByRole('button', { name: 'Close', exact: true }).click(),
-    () => page.keyboard.press('Escape'),
+    // The first one leaves the field that was typed in.
+    async () => {
+      await page.keyboard.press('Escape');
+      assert.equal(await at.name.inputValue(), 'Typed');
+      await page.keyboard.press('Escape');
+    },
   ];
   if (at.touch) ways.push(() => page.goBack());
   for (const way of ways) {

@@ -149,7 +149,6 @@ export const getExploreServerPath = (server: string): string => {
   return generatePath(EXPLORE_SERVER_PATH, params);
 };
 
-
 /** @deprecated use getHomeNotificationsPath */
 export const getInboxPath = (): string => HOME_NOTIFICATIONS_PATH;
 /** @deprecated use getHomeNotificationsPath */

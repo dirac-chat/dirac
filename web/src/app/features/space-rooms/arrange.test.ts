@@ -130,6 +130,8 @@ test('neighbors with the same order, or none between them, are numbered anew', (
   assert.deepEqual(sorted(applied(same, 1).next), ['!a', '!x', '!b', '!c']);
   const tight = [link('!a', 'a'), link('!x', 'q'), link('!b', 'a '), link('!c', 'b')];
   assert.deepEqual(sorted(applied(tight, 1).next), ['!a', '!x', '!b', '!c']);
+  const turned = [link('!a', 'b', 1), link('!x', 'q', 9), link('!b', 'a', 2)];
+  assert.deepEqual(sorted(applied(turned, 1).next), ['!a', '!x', '!b']);
   const full = [link('!a', '~'.repeat(50)), link('!x', 'q')];
   assert.deepEqual(sorted(applied(full, 1).next), ['!a', '!x']);
 });

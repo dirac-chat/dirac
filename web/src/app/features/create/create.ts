@@ -3,6 +3,7 @@ import type { JsonValue } from '../../../backend/protocol.gen';
 import { StateEvent } from '../../../types/matrix/room';
 import { ErrorCode } from '../../cs-errorcode';
 import type { ReadHomeserverState, StateContent } from '../../utils/homeserverState';
+import { waitInWords } from '../../utils/common';
 import { isListed } from '../space-rooms/spaceChildren';
 import { Draft, Parent, createRequest } from './draft';
 
@@ -132,10 +133,7 @@ export const createProblem = (error: unknown): string => {
   if (error instanceof BackendError && error.errcode === ErrorCode.M_LIMIT_EXCEEDED) {
     const wait = error.matrix?.retryAfterMs;
     if (!wait) return 'Too many rooms in a short time. Try again later.';
-    const minutes = Math.max(1, Math.ceil(wait / 60_000));
-    return `Too many rooms in a short time. Try again in ${minutes} ${
-      minutes === 1 ? 'minute' : 'minutes'
-    }.`;
+    return `Too many rooms in a short time. Try again in ${waitInWords(wait)}.`;
   }
   if (error instanceof BackendError && error.errcode === ErrorCode.M_ROOM_IN_USE) {
     return ADDRESS_TAKEN;

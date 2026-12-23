@@ -83,6 +83,12 @@ export const useDragging = ({
       };
 
       const draw = () => {
+        // Its row was taken off the page, as when someone else removed it from
+        // the space: no event of the pointer reaches the grip any more.
+        if (!grip.isConnected) {
+          stop.current?.();
+          return;
+        }
         const { top, bottom } = area.getBoundingClientRect();
         area.scrollTop += edgeScroll(y, top, bottom);
         lifted.style.transform = `translateY(${y - startY + area.scrollTop - startScroll}px)`;

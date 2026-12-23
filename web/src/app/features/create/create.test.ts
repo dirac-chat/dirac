@@ -148,11 +148,12 @@ const failure = (status: number, errcode: string, retryAfterMs?: number) =>
     matrix: { status, errcode, retryAfterMs } as never,
   });
 
-test('why there is no room: the words of the homeserver, or the minutes to wait', () => {
+test('why there is no room: the words of the homeserver, or how long to wait', () => {
   assert.equal(createProblem(failure(403, 'M_FORBIDDEN')), 'the words of the homeserver');
   const wait = (ms?: number) => createProblem(failure(429, 'M_LIMIT_EXCEEDED', ms));
-  assert.match(wait(1000), /in 1 minute\.$/);
-  assert.match(wait(61_000), /in 2 minutes\.$/);
+  assert.match(wait(20_000), /in 20 seconds\.$/);
+  assert.match(wait(61_000), /in 1 minute\.$/);
+  assert.match(wait(95_000), /in 2 minutes\.$/);
   assert.match(wait(), /later\.$/);
 });
 

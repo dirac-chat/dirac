@@ -8,7 +8,6 @@ import { Problem, useAct } from '../../features/preferences/useAct';
 import { Reach } from '../../features/space-rooms/page.css';
 import { useRoomSummary } from '../../hooks/useRooms';
 import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
-import { stopPropagation } from '../../utils/keyboard';
 import { mobileOrTablet } from '../../utils/user-agent';
 import { DrawerOrModal } from '../drawer/DrawerOrModal';
 import * as css from './LeavePrompt.css';
@@ -31,7 +30,6 @@ export function LeavePrompt({
   if (room) known.current = room;
   const { name, joinRule, isSpace } = known.current ?? {};
   const leaving = useAct();
-  const frame = useRef<HTMLDivElement>(null);
   const sheet = useScreenSizeContext() === ScreenSize.Mobile || mobileOrTablet();
   const title = `Leave ${name ?? (isSpace ? 'this space' : 'this room')}?`;
 
@@ -63,26 +61,18 @@ export function LeavePrompt({
       scope="leave"
       label={title}
       requestClose={onCancel}
-      focusTrapOptions={{
-        // Neither button: Enter pressed twice by mistake leaves nothing.
-        initialFocus: () => frame.current ?? false,
-        fallbackFocus: () => frame.current ?? document.body,
-        returnFocusOnDeactivate: true,
-        clickOutsideDeactivates: true,
-        escapeDeactivates: stopPropagation,
-      }}
+      // Neither button: Enter pressed twice by mistake leaves nothing.
+      startAtFrame
     >
       {sheet ? (
         content
       ) : (
         <Dialog
-          ref={frame}
           className={css.Frame}
           variant="Surface"
           role="dialog"
           aria-modal
           aria-labelledby={id}
-          tabIndex={-1}
         >
           {content}
         </Dialog>

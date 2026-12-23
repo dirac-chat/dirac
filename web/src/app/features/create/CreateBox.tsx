@@ -1,9 +1,9 @@
-import React, { ReactNode, useCallback, useEffect, useRef, useState } from 'react';
+import React, { ReactNode, useCallback, useEffect, useState } from 'react';
 import { useAtom } from 'jotai';
-import { FocusTrap } from 'focus-trap-react';
 import { useLocation } from 'react-router-dom';
 import { Overlay, OverlayBackdrop } from 'folds';
 import { useAccount } from '../../../backend/hooks';
+import { DialogTrap } from '../../components/DialogTrap';
 import { FullScreenView } from '../../components/FullScreenView';
 import { OverlayCenter } from '../../components/OverlayCenter';
 import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
@@ -11,7 +11,7 @@ import { navigateAfterModalHistory, useModalHistoryClose } from '../../hooks/use
 import { useRoomNavigate } from '../../hooks/useRoomNavigate';
 import { useRoomSummary } from '../../hooks/useRooms';
 import { CreateBoxRequest, createBoxAtom } from '../../state/createBox';
-import { touchFocusUi } from '../../utils/touchFocusGuard';
+import { stopPropagation } from '../../utils/keyboard';
 import { CreateForm } from './CreateForm';
 import { Draft, newDraft } from './draft';
 import { takeEscape } from './heldEscape';
@@ -20,6 +20,9 @@ import { useNewPicture } from './useNewPicture';
 import * as css from './create.css';
 
 const SCOPE = 'create-box';
+
+/** Whether an Escape is for the box, not for the field it was pressed in. */
+const escapeCloses = (evt: KeyboardEvent): boolean => !takeEscape(evt) && stopPropagation(evt);
 
 /** The box over the page; what is beside it is out of reach, and does not close it. */
 function Window({
@@ -31,42 +34,25 @@ function Window({
   onClose: () => void;
   children: ReactNode;
 }) {
-  const frame = useRef<HTMLDivElement>(null);
   useModalHistoryClose(SCOPE, onClose);
   return (
     <Overlay open backdrop={<OverlayBackdrop />}>
       <OverlayCenter>
-        <FocusTrap
+        <DialogTrap
           focusTrapOptions={{
-            initialFocus: () =>
-              (!touchFocusUi() &&
-                frame.current?.querySelector<HTMLElement>('[data-create-name]')) ||
-              frame.current ||
-              false,
-            fallbackFocus: () => frame.current ?? document.body,
             clickOutsideDeactivates: false,
             // Closing is the box's own to do: it also goes away when a window
             // made narrow shows it as a page.
             escapeDeactivates: (evt) => {
-              if (!takeEscape(evt)) {
-                evt.stopPropagation();
-                onClose();
-              }
+              if (escapeCloses(evt)) onClose();
               return false;
             },
           }}
         >
-          <div
-            ref={frame}
-            className={css.Frame}
-            role="dialog"
-            aria-modal
-            aria-label={label}
-            tabIndex={-1}
-          >
+          <div className={css.Frame} role="dialog" aria-modal aria-label={label}>
             {children}
           </div>
-        </FocusTrap>
+        </DialogTrap>
       </OverlayCenter>
     </Overlay>
   );
@@ -137,7 +123,7 @@ function Creating({ request, onClose }: { request: CreateBoxRequest; onClose: ()
       scope={SCOPE}
       requestClose={onClose}
       variant="Surface"
-      focusTrapOptions={{ escapeDeactivates: (evt) => !takeEscape(evt) }}
+      escapeCloses={escapeCloses}
     >
       {form}
     </FullScreenView>
