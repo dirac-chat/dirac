@@ -163,9 +163,11 @@ const blocksInView = (element: HTMLElement): [number, number] | undefined => {
   return [at(top), at(bottom)];
 };
 
-const selectionWithin = (element: HTMLElement): boolean => {
+/** Whether a selection starts or ends in a block: drawing it anew would lose the selection. */
+const holdsSelection = (block: Element | undefined): boolean => {
   const selection = document.getSelection();
-  return Boolean(selection && !selection.isCollapsed && selection.containsNode(element, true));
+  if (!block || !selection || selection.isCollapsed) return false;
+  return block.contains(selection.anchorNode) || block.contains(selection.focusNode);
 };
 
 type CodeTextProps = Omit<ComponentProps<'code'>, 'children' | 'ref'> & {
@@ -225,19 +227,25 @@ export function CodeText({
     const colorAhead = (): boolean => {
       const view = blocksInView(element);
       if (!view) return false;
-      if (selectionWithin(element)) {
-        // Drawing it anew would take the selection away: later.
-        retry = setTimeout(goOn, 500);
+      const [from, to] = view;
+      let held = false;
+      const open = (at: number): boolean => {
+        if (!missing(at)) return false;
+        const holds = holdsSelection(element.children[at]);
+        held ||= holds;
+        return !holds;
+      };
+      let next = -1;
+      for (let at = from; at <= to && next < 0; at += 1) if (open(at)) next = at;
+      for (let ahead = 1; ahead <= AHEAD && next < 0; ahead += 1) {
+        if (open(to + ahead)) next = to + ahead;
+        else if (open(from - ahead)) next = from - ahead;
+      }
+      if (next < 0) {
+        // Once the selection has gone.
+        if (held) retry = setTimeout(goOn, 500);
         return false;
       }
-      const [from, to] = view;
-      let next = -1;
-      for (let at = from; at <= to && next < 0; at += 1) if (missing(at)) next = at;
-      for (let ahead = 1; ahead <= AHEAD && next < 0; ahead += 1) {
-        if (missing(to + ahead)) next = to + ahead;
-        else if (missing(from - ahead)) next = from - ahead;
-      }
-      if (next < 0) return false;
       const part = blocks[next].parts[reachedRef.current[next]];
       if (colored.within(part.to)) color(next, reachedRef.current[next] + 1);
       else colored.readSome();
@@ -258,13 +266,13 @@ export function CodeText({
       if (!view) return;
       const until = performance.now() + FRAME_MS;
       const plain = [];
-      for (let at = view[0]; at <= view[1]; at += 1) if (missing(at, 1)) plain.push(at);
-      if (plain.length > 0 && !selectionWithin(element)) {
-        plain.every((at) => {
-          if (colored.within(blocks[at].parts[0].to)) color(at, 1);
-          return performance.now() < until;
-        });
+      for (let at = view[0]; at <= view[1]; at += 1) {
+        if (missing(at, 1) && !holdsSelection(element.children[at])) plain.push(at);
       }
+      plain.every((at) => {
+        if (colored.within(blocks[at].parts[0].to)) color(at, 1);
+        return performance.now() < until;
+      });
       goOn();
     };
 
