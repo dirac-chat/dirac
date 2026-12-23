@@ -1,6 +1,6 @@
 // Uses the real composer with synthetic IME events, not a Samsung keyboard emulator.
 import assert from 'node:assert/strict';
-import { openHarnessBrowser } from './support/harnessBrowser.mjs';
+import { isChromium, openHarnessBrowser } from './support/harnessBrowser.mjs';
 
 const browserName = process.env.EDITOR_TEST_BROWSER ?? process.env.BACKEND_TEST_BROWSER ?? 'msedge';
 const browser = await openHarnessBrowser(browserName);
@@ -272,23 +272,25 @@ try {
 
       // Real Chromium composition events exercise the Android empty-leaf path.
       // This does not emulate Samsung's keyboard event ordering.
-      await reset('');
-      const cdp = await context.newCDPSession(page);
-      await cdp.send('Input.imeSetComposition', {
-        text: 'ㅇ',
-        selectionStart: 1,
-        selectionEnd: 1,
-      });
-      await cdp.send('Input.imeSetComposition', {
-        text: '안녕',
-        selectionStart: 2,
-        selectionEnd: 2,
-      });
-      await cdp.send('Input.insertText', { text: '안녕' });
-      await assertCaret('안녕');
-      await page.keyboard.insertText(' ');
-      await assertCaret('안녕 ');
-      await cdp.detach();
+      if (isChromium(browser)) {
+        await reset('');
+        const cdp = await context.newCDPSession(page);
+        await cdp.send('Input.imeSetComposition', {
+          text: 'ㅇ',
+          selectionStart: 1,
+          selectionEnd: 1,
+        });
+        await cdp.send('Input.imeSetComposition', {
+          text: '안녕',
+          selectionStart: 2,
+          selectionEnd: 2,
+        });
+        await cdp.send('Input.insertText', { text: '안녕' });
+        await assertCaret('안녕');
+        await page.keyboard.insertText(' ');
+        await assertCaret('안녕 ');
+        await cdp.detach();
+      } else console.log('SKIP a word being composed: it needs Chromium');
     }
     // A picture's viewer over the composer. On touch it holds the focus:
     // a text field behind it would bring up the keyboard over it.
@@ -327,19 +329,21 @@ try {
       // A word still being composed when the picture is tapped: the input
       // method commits it as the composer loses the focus, and nothing may
       // take the focus back.
-      const cdp = await context.newCDPSession(page);
-      await reset('');
-      await cdp.send('Input.imeSetComposition', {
-        text: 'harb',
-        selectionStart: 4,
-        selectionEnd: 4,
-      });
-      await picture.tap();
-      await viewer.waitFor();
-      await page.waitForTimeout(500);
-      assert.notEqual(await holder(), 'composer', 'the composer took the focus back');
-      await cdp.detach();
-      await closeViewer();
+      if (isChromium(browser)) {
+        const cdp = await context.newCDPSession(page);
+        await reset('');
+        await cdp.send('Input.imeSetComposition', {
+          text: 'harb',
+          selectionStart: 4,
+          selectionEnd: 4,
+        });
+        await picture.tap();
+        await viewer.waitFor();
+        await page.waitForTimeout(500);
+        assert.notEqual(await holder(), 'composer', 'the composer took the focus back');
+        await cdp.detach();
+        await closeViewer();
+      }
     } else {
       // Elsewhere the view takes the focus, for its text field, and gives it
       // back to where it was: the composer, or the picture that opened it.
