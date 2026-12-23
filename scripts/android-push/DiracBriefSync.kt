@@ -28,7 +28,7 @@ internal class DiracBriefSync(
 
     /** The backend is done with this push. */
     fun handled(item: DiracPendingPush) {
-        if (item.isEvent || item.isCatchUp) owed.add(item.payload.tag)
+        if (item.tellsOfAccount) owed.add(item.payload.tag)
     }
 
     val hasNone: Boolean get() = owed.isEmpty()

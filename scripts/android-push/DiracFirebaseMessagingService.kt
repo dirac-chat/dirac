@@ -14,6 +14,10 @@ class DiracFirebaseMessagingService : FirebaseMessagingService() {
         DiracNotifications.notePushPriority(applicationContext, message.originalPriority, message.priority)
     }
 
+    // More pushes waited for this phone than Firebase keeps (a hundred): it
+    // dropped them all, and sends this in their place.
+    override fun onDeletedMessages() = DiracPushWork.dropped(applicationContext)
+
     // Matrix pushers use FCM registration tokens. onRegistered belongs to
     // Firebase's separate opt-in installation-ID registration flow.
     @Suppress("OVERRIDE_DEPRECATION")

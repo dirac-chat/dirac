@@ -78,6 +78,23 @@ pub enum PushOutcome {
     Failed(BackendError),
 }
 
+#[cfg(not(target_family = "wasm"))]
+impl PushOutcome {
+    /// What handling several at once came to: to be handed over again as
+    /// long as one failed, whatever the others showed.
+    pub(crate) fn of_all(outcomes: impl IntoIterator<Item = Self>) -> Self {
+        let mut all = Self::Nothing;
+        for outcome in outcomes {
+            match outcome {
+                Self::Failed(_) => return outcome,
+                Self::Notified => all = outcome,
+                _ => {}
+            }
+        }
+        all
+    }
+}
+
 /// The rooms a catch-up looks at (`Backend::catch_up_within`).
 #[cfg(not(target_family = "wasm"))]
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -89,6 +106,12 @@ pub enum CatchUpRooms {
     /// many as its conversation shows.
     Named(Vec<(String, u32)>),
 }
+
+/// The tag a catch-up of every account goes by (`Backend::catch_up_within`):
+/// the platform dropped pushes and does not say whose. No account's own,
+/// which are letters and digits.
+#[cfg(not(target_family = "wasm"))]
+pub const EVERY_ACCOUNT: &str = "*";
 
 /// How many alerts of one room a catch-up announces at most: what a
 /// conversation notification on Android shows.

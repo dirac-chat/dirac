@@ -235,6 +235,78 @@ mod tests {
 
     use super::*;
 
+    /// Pushes the platform dropped, without saying whose, have every account
+    /// that keeps a pusher asked, whatever another comes to; what failed for
+    /// one is handed over again.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn dropped_pushes_have_every_account_with_a_pusher_caught_up() {
+        use std::sync::{
+            Mutex,
+            atomic::{AtomicBool, Ordering},
+        };
+
+        let down = Arc::new(AtomicBool::new(true));
+        let dir = |name: &str| {
+            let name = format!("dirac-dropped-{name}-{}", crate::util::random_id());
+            std::env::temp_dir().join(name)
+        };
+        let process = dir("process");
+        let host = Arc::new(crate::host::native::DirHost::new(&process, "Dirac test"));
+        let backend = crate::Backend::start(host).await.unwrap();
+        let mut dirs = vec![process];
+        let asked: Arc<Mutex<Vec<&str>>> = Default::default();
+        // The first one's homeserver fails; the third never had a pusher.
+        for slot in ["first", "second", "third"] {
+            let (failing, note) = (down.clone(), asked.clone());
+            let (account, active, dir, _log) =
+                crate::account::auth::tests::signed_in(move |received| {
+                    if !received.path.ends_with("/v3/notifications") {
+                        return None;
+                    }
+                    note.lock().unwrap().push(slot);
+                    Some(if slot == "first" && failing.load(Ordering::SeqCst) {
+                        (500, json!({ "errcode": "M_UNKNOWN", "error": "no" }))
+                    } else {
+                        (200, json!({ "notifications": [] }))
+                    })
+                })
+                .await;
+            dirs.push(dir);
+            if slot != "third" {
+                let record = json!({ "signIn": active.sign_in, "tag": slot }).to_string();
+                let key = super::super::pushers::record_key(slot);
+                backend.inner.host.save(&key, &record).await.unwrap();
+            }
+            let mut accounts = backend.inner.accounts.lock().unwrap();
+            accounts.insert(slot.to_owned(), account);
+        }
+
+        let catch_up = async || {
+            asked.lock().unwrap().clear();
+            let tag = crate::push::EVERY_ACCOUNT.to_owned();
+            let budget = Duration::from_secs(20);
+            let outcome = backend
+                .catch_up_within(tag, CatchUpRooms::Every, budget)
+                .await;
+            let mut asked = asked.lock().unwrap().clone();
+            asked.sort();
+            asked.dedup();
+            (outcome, asked)
+        };
+        let (outcome, asked_now) = catch_up().await;
+        assert!(matches!(outcome, PushOutcome::Failed(_)), "{outcome:?}");
+        assert_eq!(asked_now, ["first", "second"]);
+        down.store(false, Ordering::SeqCst);
+        let (outcome, asked_now) = catch_up().await;
+        assert_eq!(outcome, PushOutcome::Nothing);
+        assert_eq!(asked_now, ["first", "second"]);
+
+        backend.shutdown().await;
+        for dir in dirs {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
     /// An empty page with a further token is read past, and a room the
     /// homeserver fails on holds back no other.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -17,7 +17,9 @@ internal data class DiracPushPayload(
 
     companion object {
         fun fromFields(tag: String?, roomId: String?, eventId: String?, unread: Int?, wake: Boolean = false): DiracPushPayload? {
-            if (tag.isNullOrBlank() || (unread != null && unread < 0)) {
+            if (tag.isNullOrBlank() || tag == DiracPendingPushes.EVERY_ACCOUNT ||
+                (unread != null && unread < 0)
+            ) {
                 return null
             }
             if (wake) {

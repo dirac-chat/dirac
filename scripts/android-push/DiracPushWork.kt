@@ -106,6 +106,22 @@ internal object DiracPushWork {
     }
 
     /**
+     * Firebase dropped the pushes it held while the phone was offline: what
+     * is unread in every account is looked for instead.
+     */
+    @Synchronized
+    fun dropped(context: Context) {
+        Log.i(LOG_TAG, "pushes were dropped before they came")
+        try {
+            store(context).recordDropped(SystemClock.elapsedRealtime())
+        } catch (_: IOException) {
+            Log.e(LOG_TAG, "Could not record that pushes were dropped")
+            return
+        }
+        schedule(context)
+    }
+
+    /**
      * Keeps the device awake for a high-priority push, and starts the wake
      * service only once its work has taken [WAKE_DELAY_MS]: the service must
      * show a notification of its own, which a message shown at once has no
@@ -379,7 +395,7 @@ class DiracPushWorker(context: Context, params: WorkerParameters) : CoroutineWor
                 val drained = DiracPushDrain.drain(store, ::remaining, skipped,
                     acknowledged = { item ->
                         DiracPushWork.forgetAcknowledged(item.key)
-                        if (item.isEvent || item.isCatchUp) DiracReadLooks.told(context, item.payload.tag)
+                        if (item.tellsOfAccount) DiracReadLooks.told(context, item.payload.tag)
                         syncs.handled(item)
                         debugPushLog(context) { "handled key=${item.key} result=true" }
                     },

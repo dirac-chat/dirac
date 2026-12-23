@@ -376,6 +376,38 @@ class DiracPushWorkTest {
         assertEquals(mapOf("!few:example.test" to 2), store.catchUpRooms(marker))
     }
 
+    // Firebase keeps a hundred pushes for a phone that is offline; past that
+    // it drops them all and says only that it did.
+    @Test
+    fun pushesFirebaseDroppedAreOwedAsOneCatchUpOfEveryAccount() = runBlocking {
+        val journal = journal()
+        val store = DiracPendingPushes(journal)
+        val alert = store.add(event("account", 1))
+        val dropped = store.recordDropped(7)
+        assertTrue(dropped.added)
+        assertTrue(dropped.push.isCatchUp)
+        assertEquals("every room", null, store.catchUpRooms(dropped.push))
+        assertFalse("one that waits covers the next", store.recordDropped(8).added)
+        // It survives a stop, and holds up no account's push.
+        val again = reopened(journal)
+        assertEquals(setOf(alert, dropped.push), again.ready(emptySet(), emptySet()).toSet())
+        // With the backend already, it may have looked before more were dropped.
+        again.handing(dropped.push.key)
+        assertTrue(again.recordDropped(9).added)
+        again.handed(dropped.push.key)
+        // Failed (still offline), it stays owed; done, it goes.
+        DiracPushDrain.drain(again, { 10_000 }) { item, _ -> item == alert }
+        assertEquals(2, reopened(journal).size())
+        DiracPushDrain.drain(again, { 10_000 }) { _, _ -> true }
+        assertEquals(emptyList<String>(), keys(journal))
+        // The account syncs that follow a message's push name one account.
+        val syncs = DiracBriefSync({ _, _ -> true }, {})
+        syncs.handled(dropped.push)
+        assertTrue(syncs.hasNone)
+        // The tag it goes by is no account's.
+        assertEquals(null, DiracPushPayload.fromFields(dropped.push.payload.tag, "!room", "event", 1))
+    }
+
     @Test
     fun clearsAreNeverCollapsedAway() {
         val journal = journal()

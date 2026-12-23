@@ -47,8 +47,11 @@ is available, Android 12 and later use expedited WorkManager alone. Android
 the notifier's foreground notification.
 
 A successful backend callback removes a queue entry. The worker keeps failures
-for a later batch and logs how many entries it drops after five failed handovers
-or callback timeouts. After process death, unacknowledged entries can be handed
+and callback timeouts for a later batch; none is dropped. Firebase keeps at
+most a hundred messages for a phone that is offline: past that it drops them
+all and says only that it did (`onDeletedMessages`). The queue then holds one
+entry for every account, and the backend announces what is still unread in each
+(`Backend::catch_up_within` with `push::EVERY_ACCOUNT`). After process death, unacknowledged entries can be handed
 over again, so the join relies on the core's event deduplication and the
 notifier's persisted account/event ledger.
 The startup recovery provider reschedules durable entries if the process

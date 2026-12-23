@@ -51,6 +51,10 @@ internal data class DiracPendingPush(
 
     val isEvent: Boolean get() = catchUp == null && payload.eventId != null
 
+    /** It may have told something of the one account it names. */
+    val tellsOfAccount: Boolean get() =
+        isEvent || (isCatchUp && payload.tag != DiracPendingPushes.EVERY_ACCOUNT)
+
     val lane: DiracLane get() = DiracLane(payload.tag, isClear || isCount)
 }
 
@@ -131,6 +135,31 @@ internal class DiracPendingPushes(private val journal: File, private val legacy:
         // follows the live records, handed over or not.
         compactIfWorth()
         return DiracRecorded(push, true)
+    }
+
+    /**
+     * Firebase dropped the pushes it held for this phone (it holds a hundred
+     * for one that is offline) and says no more than that: owed is a look at
+     * every room of every account ([EVERY_ACCOUNT]), as one marker. One that
+     * waits looks later than now, so it covers this one.
+     */
+    @Synchronized
+    fun recordDropped(receivedAt: Long): DiracRecorded {
+        val accounts = loaded() ?: throw IOException("the push queue cannot be read for now")
+        accounts[EVERY_ACCOUNT]?.values?.firstOrNull { it.key !in handing }?.let {
+            return DiracRecorded(it, false)
+        }
+        val marker = DiracPendingPush(
+            newKey(++sequence),
+            DiracPushPayload(EVERY_ACCOUNT, null, null, null),
+            false,
+            receivedAt,
+            mapOf(EVERY_ROOM to ROOM_CATCH_UP),
+        )
+        append(listOf(addLine(marker)))
+        accounts.getOrPut(EVERY_ACCOUNT) { TreeMap() }[marker.key] = marker
+        news.trySend(Unit)
+        return DiracRecorded(marker, true)
     }
 
     // Keeps the account at ACCOUNT_ALERTS alerts: its oldest ones not with
@@ -462,6 +491,12 @@ internal class DiracPendingPushes(private val journal: File, private val legacy:
         const val CATCH_UP_ROOMS = 50
 
         const val EVERY_ROOM = "*"
+
+        /**
+         * In a marker, the tag that stands for every account
+         * (`push::EVERY_ACCOUNT`); no account's own.
+         */
+        const val EVERY_ACCOUNT = "*"
 
         private const val COMPACT_AFTER = 256
         private val keyName = Regex("[0-9]{19}-[a-f0-9-]{36}")
