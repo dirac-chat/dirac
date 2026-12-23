@@ -392,8 +392,11 @@ pub(super) async fn recency_task(
     active.prune_recency().await;
     loop {
         match updates.recv().await {
-            Ok(updates) => active.note_recency_updates(&updates).await,
-            Err(RecvError::Lagged(_)) => {}
+            Ok(updates) => {
+                active.people.take_in(&updates);
+                active.note_recency_updates(&updates).await;
+            }
+            Err(RecvError::Lagged(_)) => active.people.forget(),
             Err(RecvError::Closed) => return,
         }
         active.prune_recency().await;

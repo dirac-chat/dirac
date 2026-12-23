@@ -43,6 +43,7 @@ mod members_told;
 mod membership;
 mod mentions;
 mod notifications;
+mod people;
 mod pins;
 mod placement;
 #[cfg(not(target_family = "wasm"))]
@@ -433,6 +434,8 @@ pub(crate) struct Active {
     pub emoji: emoji::Usage,
     /// Who spoke in each room lately, and whom the account mentioned.
     pub recency: recency::Recency,
+    /// Who wrote, was mentioned and reacted lately, and their names.
+    pub people: people::People,
     /// The user's own typing notices.
     pub own_typing: typing::OwnTyping,
     /// Where the account's other devices show the user.

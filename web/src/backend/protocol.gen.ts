@@ -3263,13 +3263,15 @@ export type StillUnreadParams = { messages: Array<NotifiedMessage>, };
 export type StopMentionsParams = { scan: string, };
 
 /**
- * What a suggestion lists.
+ * What a suggestion lists. People come from the index and, for the rooms
+ * it does not keep, from their latest messages stored on this device.
  */
 export type SuggestKind = "senders" | "mentioned" | "reactionSenders" | "domains";
 
 export type SuggestParams = { kind: SuggestKind, rooms: Array<string>,
 /**
- * Part of what to suggest, in any case.
+ * Part of what to suggest, in any case; of people, part of their name
+ * or ID, those where one begins with it first.
  */
 query: string,
 /**
@@ -3280,7 +3282,13 @@ limit: number, };
 /**
  * Values a search filter can take.
  */
-export type Suggestions = { items: Array<string>, stamp: SearchStamp, };
+export type Suggestions = { items: Array<string>,
+/**
+ * For the kinds that list people: who each of `items` is, in the same
+ * order, by the name and picture stored on this device for the room
+ * they were last active in. Whoever is not known has only an ID.
+ */
+people?: Array<UserRef>, stamp: SearchStamp, };
 
 /**
  * A time nothing came from the homeserver although the sync ran, or the

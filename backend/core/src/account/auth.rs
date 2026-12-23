@@ -3932,6 +3932,7 @@ impl Inner {
             ),
             emoji: Default::default(),
             recency: Default::default(),
+            people: Default::default(),
             own_typing: Default::default(),
             elsewhere: Arc::new(super::elsewhere::Elsewhere::new(
                 self.host.clone(),
