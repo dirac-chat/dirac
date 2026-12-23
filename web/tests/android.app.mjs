@@ -35,6 +35,7 @@ import { checkFrame, probeFrame, startOldService } from './support/legacyFrame.m
 import { scrubber } from './support/scrub.mjs';
 import { HIDE_SECRETS, captureFailure, sameSecret, secretMatches } from './support/secrets.mjs';
 import { within } from './support/bounded.mjs';
+import { backsAsked, systemBack } from './support/systemBack.mjs';
 import { installRawLink } from './support/rawLink.mjs';
 import { checkAndroidStarts } from './support/androidStart.mjs';
 import {
@@ -1478,14 +1479,19 @@ const run = async () => {
   const screenSize = (await phone.shell('wm size')).toString().match(/(\d+)x(\d+)\s*$/);
   assert.ok(screenSize, 'no screen size');
   const [width, height] = [Number(screenSize[1]), Number(screenSize[2])];
-  const back = () =>
-    gestures
-      ? phone.shell(
-          `input touchscreen swipe 2 ${Math.round(height / 2)} ${Math.round(
-            width * 0.6
-          )} ${Math.round(height / 2)} 300`
-        )
-      : phone.shell('input keyevent 4');
+  const makeBack = systemBack({
+    shell: (command) => phone.shell(command),
+    pkg,
+    press: () =>
+      gestures
+        ? phone.shell(
+            `input touchscreen swipe 2 ${Math.round(height / 2)} ${Math.round(
+              width * 0.6
+            )} ${Math.round(height / 2)} 300`
+          )
+        : phone.shell('input keyevent 4'),
+  });
+  const back = (from = page) => makeBack(from);
   console.log(`Back by ${gestures ? 'gesture' : 'key'}`);
   const reopen = async () => {
     await phone.shell(
@@ -1610,8 +1616,7 @@ const run = async () => {
     // A stray non-router entry on the list also leaves in one gesture.
     await showRoomList();
     await page.evaluate(() => window.history.pushState(null, '', window.location.href));
-    const leftAt = Date.now();
-    await back();
+    const leftAt = await back();
     await eventually(async () => !(await inFront()), { timeout: 5_000 });
     assert.equal(await running(), appProcess, 'leaving the app ended it');
 
@@ -2229,7 +2234,7 @@ const run = async () => {
         assert.ok(await notice.isVisible(), 'touching the backdrop dismissed the notice early');
         const before = from.url();
         assert.ok(await inFront(), 'the share notice opened while the app was in the background');
-        await back();
+        await back(from);
         await notice.waitFor({ ...PATIENCE, state: 'hidden' });
         await eventually(inFront, { timeout: 5000 }).catch(() => {
           throw new Error('Back from the refusal left the app');
@@ -3643,6 +3648,8 @@ try {
           )
         ).slice(0, 1500)
       );
+      const backs = await backsAsked(page);
+      if (backs) console.error(`Backs the app was asked about: ${backs}`);
     },
   });
   const failure = error instanceof Error ? error : new Error(String(error));
