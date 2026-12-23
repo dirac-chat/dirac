@@ -3,6 +3,7 @@
 // member's profile and removal, and where the list stands in a narrow window.
 import assert from 'node:assert/strict';
 import { eventually, mainViewSuite } from './support/mainView.mjs';
+import { mediaServer, mxc, picture } from './support/mediaFiles.mjs';
 
 const ADA = '@ada:example.org';
 const BRAM = '@bram:example.org';
@@ -390,6 +391,42 @@ await mainViewSuite((check) => {
     await over.getByRole('button', { name: 'Invite', exact: true }).waitFor();
     await keyboard.press('Escape');
     await isAt('Bram Tenfold');
+  });
+
+  check('a new picture takes the place of the one before once it is here', { at }, async (view) => {
+    const { page } = view;
+    const server = await mediaServer(page);
+    server.has('first', picture(96, 96));
+    server.has('second', picture(96, 96, [200, 40, 40]));
+    const release = server.holds('second');
+    await view.sees(row(view, 'Cleo Marsh'));
+    await view.world('changeMember', HARBOR, CLEO, { avatarUrl: mxc('first') });
+    await view.world('change', HARBOR, { avatarUrl: mxc('first') });
+    const inHeader = page.locator('header').filter({ has: view.title }).locator('img').first();
+    const pictures = { 'the member': row(view, 'Cleo Marsh').locator('img'), 'the room': inHeader };
+    for (const one of Object.values(pictures)) await one.waitFor();
+    const before = {};
+    for (const [whose, one] of Object.entries(pictures)) {
+      before[whose] = await one.getAttribute('src');
+    }
+    await view.world('changeMember', HARBOR, CLEO, { avatarUrl: mxc('second') });
+    await view.world('change', HARBOR, { avatarUrl: mxc('second') });
+    await eventually(() => server.asked.some((name) => name.startsWith('second')), true, 'asked');
+    await page.waitForTimeout(100);
+    for (const [whose, one] of Object.entries(pictures)) {
+      assert.equal(await one.count(), 1, `${whose} still has a picture`);
+      assert.equal(await one.getAttribute('src'), before[whose], whose);
+    }
+    release();
+    for (const [whose, one] of Object.entries(pictures)) {
+      await eventually(async () => (await one.getAttribute('src')) !== before[whose], true, whose);
+    }
+    // Taken away, it is gone; and nobody else ever has it.
+    await view.world('changeMember', HARBOR, CLEO, { avatarUrl: undefined });
+    await pictures['the member'].waitFor({ state: 'detached' });
+    await view.openRoom('Trail Notes');
+    await view.message('Trail note 260').waitFor();
+    assert.equal(await inHeader.count(), 0);
   });
 
   check('the list is put away and stays away', { at }, async (view) => {

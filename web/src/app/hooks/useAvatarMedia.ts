@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useLayoutEffect, useState, useSyncExternalStore } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react';
 import { useMediaClient } from './useMediaClient';
 import { useReducedMotion } from './useCachedMediaSrc';
 import { observeIntersection } from '../utils/media/packMediaVisibility';
@@ -62,7 +69,14 @@ const observeAvatarResize = (element: Element, callback: () => void): (() => voi
 // actual fetch is rebuilt from MXC and measured CSS size, not the caller's URL size.
 export const useAvatarMedia = (
   source?: string,
-  options?: { size?: number; eager?: boolean; original?: boolean; enabled?: boolean }
+  options?: {
+    size?: number;
+    eager?: boolean;
+    original?: boolean;
+    enabled?: boolean;
+    /** Whose picture it is: the one shown stays until a new one of theirs is here. */
+    owner?: string;
+  }
 ) => {
   const mx = useMediaClient();
   // Every homeserver this app works with serves media to logged-in users only.
@@ -117,8 +131,27 @@ export const useAvatarMedia = (
   const image = useSyncExternalStore(subscribe, snapshot);
   // A remount can use a decoded cache hit before the intersection observer's
   // first callback. Still wait for that callback before starting new loads.
-  const shown = (visible !== false || eager) && failedKey !== key ? image : undefined;
-  useLayoutEffect(() => (shown ? retainAvatarImage(key, shown) : undefined), [key, shown]);
+  const inUse = (visible !== false || eager) && failedKey !== key;
+  const owner =
+    options?.owner === undefined
+      ? undefined
+      : JSON.stringify([options.owner, avatarClientScope(mx), generation]);
+  const last = useRef<{ owner?: string; key: string; image: NonNullable<typeof image> }>(undefined);
+  const before =
+    cacheable &&
+    !image &&
+    owner !== undefined &&
+    last.current?.owner === owner &&
+    !last.current.image.revoked
+      ? last.current
+      : undefined;
+  const shown = inUse ? image ?? before?.image : undefined;
+  const shownKey = image ? key : before?.key ?? key;
+  useLayoutEffect(() => {
+    if (!shown) return undefined;
+    last.current = { owner, key: shownKey, image: shown };
+    return retainAvatarImage(shownKey, shown);
+  }, [owner, shownKey, shown]);
 
   const active = usable && (visible || eager);
   useEffect(() => {

@@ -14,7 +14,7 @@ type UserAvatarProps = {
 };
 
 export function UserAvatar({ className, userId, src, alt, renderFallback }: UserAvatarProps) {
-  const { src: avatarSrc, ref, onError } = useAvatarMedia(src);
+  const { src: avatarSrc, ref, onError } = useAvatarMedia(src, { owner: userId });
 
   if (!avatarSrc) {
     return (

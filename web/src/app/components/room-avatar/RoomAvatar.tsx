@@ -14,7 +14,7 @@ type RoomAvatarProps = {
 };
 
 export function RoomAvatar({ roomId, src, alt, renderFallback }: RoomAvatarProps) {
-  const { src: avatarSrc, ref, onError } = useAvatarMedia(src);
+  const { src: avatarSrc, ref, onError } = useAvatarMedia(src, { owner: roomId });
 
   if (!avatarSrc) {
     return (
