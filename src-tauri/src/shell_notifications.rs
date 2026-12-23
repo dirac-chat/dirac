@@ -70,7 +70,8 @@ fn plain_message_body(notification: &Notification) -> String {
 }
 
 fn invites_body(count: usize) -> String {
-    format!("You have {count} new invitation request.")
+    let requests = if count == 1 { "request" } else { "requests" };
+    format!("You have {count} new invitation {requests}.")
 }
 
 /// A notification's picture: its pixels row by row, four bytes each.
@@ -335,6 +336,12 @@ mod tests {
         };
         notification.sender_name = Some(" ".to_owned());
         assert_eq!(says(&nameless, true).body, "bo: Boots on?");
+    }
+
+    #[test]
+    fn invitations_are_counted() {
+        assert_eq!(invites_body(1), "You have 1 new invitation request.");
+        assert_eq!(invites_body(3), "You have 3 new invitation requests.");
     }
 
     #[test]
