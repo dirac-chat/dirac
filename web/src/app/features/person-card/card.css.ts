@@ -51,7 +51,8 @@ export const Strip = style({
   position: 'relative',
   height: toRem(STRIP.card),
   margin: `0 ${toRem(-16)}`,
-  overflow: 'hidden',
+  // Not `hidden`: the focus could still scroll it, by what the picture is wider.
+  overflow: ['hidden', 'clip'],
   backgroundImage:
     'linear-gradient(100deg, color-mix(in oklab, currentColor 74%, black), color-mix(in oklab, currentColor 84%, white))',
   selectors: {

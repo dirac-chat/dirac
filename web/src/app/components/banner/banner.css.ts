@@ -26,7 +26,7 @@ export const FRAME = { left: 5, top: 7, width: 90, stage: 54 };
 export const Stage = style({
   position: 'relative',
   isolation: 'isolate',
-  overflow: 'hidden',
+  overflow: ['hidden', 'clip'],
   aspectRatio: `100 / ${FRAME.stage}`,
   borderRadius: toRem(10),
   backgroundColor: '#111',

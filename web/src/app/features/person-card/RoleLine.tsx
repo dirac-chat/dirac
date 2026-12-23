@@ -87,7 +87,7 @@ export function RoleLine({
               </Button>
             )}
           >
-            {(close) => (
+            {(choose) => (
               <div className={css.MenuGroup}>
                 {choices.map((choice) => (
                   <MenuItem
@@ -102,10 +102,7 @@ export function RoleLine({
                     after={
                       choice.level === level ? <Icon size="100" src={Icons.Check} /> : undefined
                     }
-                    onClick={() => {
-                      close();
-                      if (choice.level !== level) onChoose(choice);
-                    }}
+                    onClick={() => choose(() => choice.level !== level && onChoose(choice))}
                   >
                     <Text as="span" size="T300" truncate style={{ flexGrow: 1 }}>
                       {choice.tag.name}

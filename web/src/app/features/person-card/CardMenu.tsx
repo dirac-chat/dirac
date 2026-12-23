@@ -1,4 +1,4 @@
-import React, { ReactNode, useState } from 'react';
+import React, { ReactNode, useEffect, useRef, useState } from 'react';
 import { FocusTrap } from 'focus-trap-react';
 import { Icon, IconSrc, Icons, Line, Menu, MenuItem, RectCords, Text, toRem } from 'folds';
 import { PopOut } from '../../components/popout';
@@ -6,7 +6,11 @@ import { stopPropagation } from '../../utils/keyboard';
 import type { Entry } from './rules';
 import * as css from './card.css';
 
-/** A menu that hangs on a button of the card: under it, or from below on a phone. */
+/**
+ * A menu that hangs on a button of the card: under it, or from below on a
+ * phone. What is chosen is done once the menu is gone and its button has the
+ * focus again: a question it asks can then take the focus for good.
+ */
 export function CardMenu({
   label,
   minWidth,
@@ -16,13 +20,26 @@ export function CardMenu({
   label: string;
   minWidth: number;
   button: (open: boolean, toggle: (evt: React.MouseEvent<HTMLButtonElement>) => void) => ReactNode;
-  children: (close: () => void) => ReactNode;
+  children: (choose: (act: () => void) => void) => ReactNode;
 }) {
   const [cords, setCords] = useState<RectCords>();
+  const chosen = useRef<() => void>(undefined);
   const close = () => setCords(undefined);
+  const choose = (act: () => void) => {
+    chosen.current = act;
+    close();
+  };
+  const open = cords !== undefined;
+  useEffect(() => {
+    const act = chosen.current;
+    if (open || !act) return;
+    chosen.current = undefined;
+    // The menu gives the focus back in a timer of its own, set before this one.
+    setTimeout(act);
+  }, [open]);
   return (
     <>
-      {button(cords !== undefined, (evt) => setCords(evt.currentTarget.getBoundingClientRect()))}
+      {button(open, (evt) => setCords(evt.currentTarget.getBoundingClientRect()))}
       <PopOut
         anchor={cords}
         position="Bottom"
@@ -45,7 +62,7 @@ export function CardMenu({
               className={css.MenuScroll}
               style={{ minWidth: toRem(minWidth), maxWidth: toRem(320) }}
             >
-              {children(close)}
+              {children(choose)}
             </Menu>
           </FocusTrap>
         }
@@ -107,7 +124,7 @@ export function MoreMenu({
         </button>
       )}
     >
-      {(close) =>
+      {(choose) =>
         groups.map((group, index) => (
           <React.Fragment key={group[0]}>
             {index > 0 && <Line variant="Surface" size="300" />}
@@ -129,10 +146,7 @@ export function MoreMenu({
                     variant={critical ? 'Critical' : 'Surface'}
                     fill="None"
                     before={<Icon size="100" src={icon} />}
-                    onClick={() => {
-                      close();
-                      onChoose(entry);
-                    }}
+                    onClick={() => choose(() => onChoose(entry))}
                   >
                     <Text as="span" size="T300">
                       {words}
