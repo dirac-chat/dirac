@@ -36,7 +36,7 @@ export type RawEvent = {
 
 /** An image pack, as room state or as the personal pack's account data. */
 export type PackContent = {
-  pack?: { display_name?: string; usage?: ('emoticon' | 'sticker')[] };
+  pack?: { display_name?: string; avatar_url?: string; usage?: ('emoticon' | 'sticker')[] };
   images: Record<string, { url: string; body?: string }>;
 };
 

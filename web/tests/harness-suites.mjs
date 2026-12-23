@@ -67,6 +67,7 @@ const SUITES = {
   'sign-in-request': { prefix: 'CRYPTO_DIALOGS', html: ['tests/crypto-dialogs.html'] },
   'qr-sign-in-steps': { prefix: 'QR_STEPS', html: ['tests/qr-sign-in.html'] },
   'animation-review': { prefix: 'PACK', html: ['tests/pack-media.html'] },
+  'emoji-board': { prefix: 'EMOJI_BOARD', html: ['tests/emoji-board.html'] },
   'emoji-preview': { prefix: 'EMOJI_PREVIEW', html: ['tests/emoji-preview.html'] },
   'sign-out': { prefix: 'SIGN_OUT', html: ['tests/sign-out.html'] },
   'recent-mentions': { prefix: 'MENTIONS', html: ['tests/recent-mentions.html'] },
