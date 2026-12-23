@@ -101,6 +101,8 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - The preview of a link shows the site that the link leads to, however the link is written.
 - Where you turn link previews on, Dirac says that it asks FxTwitter for posts on X, and what FxTwitter learns.
 - The end of a file name shows, however long the name is, and the kind of file beside it follows from that name.
+- In a message with more than a hundred different custom emoji or pictures in its text, the others show their names.
+- In the browser, a video of more than 64 MB no longer loads by itself, however short it is. Watch plays it.
 - Words after a link or a name that runs from the right keep their own direction.
 - Custom emoji keep the proportions of their picture, and pictures within a text are never taller than a tall phone screenshot.
 - Text that can hardly be told from the background, such as white or yellow text in the light theme, is moved just far enough from it to be read, and yellow stays yellow. All other colors stay as they are.
