@@ -127,6 +127,10 @@ for (const identity of ['chat.dirac', 'chat.dirac.dev']) {
     prepareAndroid(f.root);
     assert.equal(readFileSync(join(f.main, 'res/xml/network_security_config.xml'), 'utf8'), security);
     assert.ok(!security.includes('base-config'));
+    // The app's file provider serves the folder a camera's picture is put
+    // in, and nothing of the app's own.
+    const provided = readFileSync(join(f.main, 'res/xml/file_paths.xml'), 'utf8');
+    assert.deepEqual(provided.match(/<[a-z-]+-path [^>]*>/g), ['<external-files-path name="captures" path="Pictures/" />']);
     // The certificate verifier's revocation hosts, whose own config this one replaces.
     const hosts = revocationHosts();
     assert.ok(hosts.length > 100);

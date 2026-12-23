@@ -116,6 +116,14 @@ ${revocation}
 `;
       writeFileSync(join(xmlDir, 'network_security_config.xml'), securityConfig(forTests));
       writeFileSync(join(debugXmlDir, 'network_security_config.xml'), securityConfig(true));
+      // What the app's file provider can hand another app: the picture a
+      // camera takes for a file input of the page (wry's createImageFile),
+      // and nothing else.
+      writeFileSync(join(xmlDir, 'file_paths.xml'), `<?xml version="1.0" encoding="utf-8"?>
+<paths xmlns:android="http://schemas.android.com/apk/res/android">
+  <external-files-path name="captures" path="Pictures/" />
+</paths>
+`);
       const appGradle = join(genDir, 'app/build.gradle.kts');
       const gradle = readFileSync(appGradle, 'utf8');
       if (!gradle.includes('org.rustls:rustls-platform-verifier')) {
