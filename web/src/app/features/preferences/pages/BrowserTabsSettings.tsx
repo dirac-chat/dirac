@@ -11,11 +11,13 @@ import {
 } from '../../../utils/desktop';
 import type { SettingId } from '../catalogue';
 import { Act } from '../controls';
+import { Question } from '../Question';
 import { Row, Section, StateIcon } from '../rows';
 import { Problem, useAct } from '../useAct';
 
 function TabsState({ status }: { status: BrowserTabsStatus }) {
   const [out, https] = [useAct(), useAct()];
+  const [asking, setAsking] = useState(false);
   const secure = status.https === 'on' ? 'Over HTTPS, on' : 'On';
   const asks = status.https === 'unasked' || status.https === 'declined';
   // This page may be one of the tabs itself.
@@ -30,17 +32,30 @@ function TabsState({ status }: { status: BrowserTabsStatus }) {
             ? `${secure} port ${status.port}. Only this computer can connect.`
             : status.problem
         }
-        under={out.problem && <Problem>{out.problem}</Problem>}
       >
         <Act
           tone="Critical"
-          busy={out.busy}
-          label={isTab ? 'Sign out all tabs, this one too' : 'Sign out all tabs'}
-          onClick={() => out.run(() => setBrowserTabsEnabled(false))}
+          onClick={() => {
+            out.clear();
+            setAsking(true);
+          }}
         >
-          Sign out tabs
+          Sign out tabs…
         </Act>
       </Row>
+      {asking && (
+        <Question
+          title="Sign out browser tabs?"
+          act="Sign out"
+          doing={out}
+          onAct={() => out.run(() => setBrowserTabsEnabled(false))}
+          onClose={() => setAsking(false)}
+        >
+          {isTab
+            ? 'Dirac closes in every tab, this one too. Your accounts stay signed in in the desktop app.'
+            : 'Dirac closes in every tab. Your accounts stay signed in here.'}
+        </Question>
+      )}
       {asks && (
         <Row
           title="Use HTTPS"

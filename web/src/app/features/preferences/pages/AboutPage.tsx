@@ -90,7 +90,10 @@ export function AboutPage() {
             Releases
           </Act>
         </Row>
-        <Row title="Privacy and terms">
+        <Row
+          title="Privacy and terms"
+          note="Messages, rooms and profiles come from the Matrix homeservers you connect to. They are run by others, and their rules apply."
+        >
           <Act onClick={open(PRIVACY)}>Privacy policy</Act>
           <Act onClick={open(TERMS_URL)}>Terms of use</Act>
         </Row>
