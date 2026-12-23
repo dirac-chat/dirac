@@ -1133,7 +1133,7 @@ check('Advanced: from a replaced room to the new one, and back to the old', asyn
 });
 
 check('Advanced: Back from the old room leads to where the settings were opened', async (view) => {
-  const { page, settings, address, phone, done } = await open(view);
+  const { page, settings, address, heading, phone, done } = await open(view);
   await inWorld(
     page,
     `const [room, old] = value;
@@ -1146,6 +1146,7 @@ check('Advanced: Back from the old room leads to where the settings were opened'
   await settings.getByRole('button', { name: 'Privacy', exact: true }).click();
   await settings.getByRole('button', { name: 'Film Club' }).click();
   await eventually(async () => new URLSearchParams(await address()).get('settings'), 'mine-media');
+  await heading('Media & Search').waitFor();
   if (phone) await settings.getByRole('button', { name: 'All settings' }).click();
   await settings.getByRole('button', { name: 'Advanced', exact: true }).click();
   await settings.getByRole('button', { name: 'Open the old room' }).click();
