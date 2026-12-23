@@ -554,7 +554,16 @@ try {
     await eventually(
       async () => (await me.latest(harbor)).some((event) => event.content?.body === afterMove),
       PATIENCE
-    );
+    ).catch(async () => {
+      // Whether it is still in the composer, waits or failed, or is gone.
+      const now = await left.evaluate(() => ({
+        composer: document.querySelector('[data-editable-name="RoomInput"]')?.textContent,
+        focus: document.activeElement?.outerHTML.slice(0, 120),
+        dialog: document.querySelector('[role="dialog"]')?.textContent?.slice(0, 120),
+        page: document.body.innerText.slice(-600),
+      }));
+      throw new Error(`"${afterMove}" is not on the homeserver: ${JSON.stringify(now)}`);
+    });
     await left.getByTestId('timeline').getByText(afterMove).waitFor(PATIENCE);
     await left.locator(`[data-room-id="${railway}"]`).first().click();
     await left
