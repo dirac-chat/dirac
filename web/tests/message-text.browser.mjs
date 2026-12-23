@@ -470,6 +470,10 @@ await check('a wide table scrolls in its message, its words whole', async () => 
   assert.ok((await right()) > 414, 'reaches out of sight');
   await end.scrollIntoViewIfNeeded();
   assert.ok((await right()) <= 414, 'and can be scrolled to');
+  // Only a word far longer than any other is broken.
+  const [broken] = await show(html(`<table><tr><td>${LONG}</td><td>b</td></tr></table>`));
+  const { width } = await broken.getByRole('cell').first().boundingBox();
+  assert.ok(width > 200 && width < 414, `${width}`);
 });
 
 for (const width of [320, 414, 768]) {

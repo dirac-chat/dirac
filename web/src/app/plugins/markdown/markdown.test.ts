@@ -102,11 +102,19 @@ test('code between several backticks holds fewer', () => {
     ['`a``b` c', '<code>a``b</code> c'],
   ]);
   asItIs(inline, ['```', '```js', 'a ``b` c']);
-  assert.equal(block('```npm test```\nnow\n```'), '<code>npm test</code><br/>now<br/>```');
+  assert.equal(block('```npm```\nnow\n```'), '<code>npm</code><br/>now<br/>```');
 });
 
 test('underscores within a word are part of it', () => {
-  asItIs(inline, ['my_file_name.txt', 'a__b__c', 'año_nuevo_es', 'x1_2_3', '語_語_語']);
+  asItIs(inline, [
+    'my_file_name.txt',
+    'snake_case_ and',
+    'a _snake_case',
+    'a__b__c',
+    'año_nuevo_es',
+    'x1_2_3',
+    '語_語_語',
+  ]);
   all(inline, [
     ['_my_file_ is it', '<i>my_file</i> is it'],
     ['(_a_), "_b_"!', '(<i>a</i>), "<i>b</i>"!'],
