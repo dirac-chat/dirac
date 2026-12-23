@@ -117,6 +117,16 @@ test('Markdown is read in lines and blocks, but not in words that have a format'
     toMatrixCustomHTML([line('*a* ', { text: 'x *b* y', bold: true })], WITH_MARKDOWN),
     '<i data-md="*">a</i> <strong>x *b* y</strong><br/>'
   );
+  const quoted = {
+    type: BlockType.BlockQuote,
+    children: [
+      { type: BlockType.QuoteLine, children: [{ text: '*a* ' }, { text: 'x *b* y', bold: true }] },
+    ],
+  } as Descendant;
+  assert.equal(
+    toMatrixCustomHTML([quoted], WITH_MARKDOWN),
+    '<blockquote><i data-md="*">a</i> <strong>x *b* y</strong><br/></blockquote>'
+  );
   // The lines before and after a block are read apart.
   const around = toMatrixCustomHTML(
     [line('# Title'), list(BlockType.UnorderedList), line('*end*')],
