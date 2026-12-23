@@ -10,7 +10,10 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use dirac_protocol::rooms::{Member, Membership};
+use dirac_protocol::{
+    UserRef,
+    rooms::{Member, Membership},
+};
 use matrix_sdk::{
     Room, RoomMemberships,
     deserialized_responses::TimelineEvent,
@@ -226,6 +229,41 @@ impl MembersTold {
     ) -> Option<Option<String>> {
         let told = self.of(room_id, user_id, stored)?;
         Some(told.event.content.displayname.clone())
+    }
+
+    /// The name and the picture someone has in the room, by what the store
+    /// has of them or was told since; nothing where neither knows them. Asks
+    /// the homeserver nothing, and reads one entry of the store.
+    pub(super) async fn profile(&self, room: &Room, user_id: &UserId) -> Option<UserRef> {
+        let stored = room
+            .client()
+            .state_store()
+            .get_profile(room.room_id(), user_id)
+            .await
+            .ok()
+            .flatten();
+        let over = stored
+            .as_ref()
+            .and_then(|stored| stored.event_id.as_deref());
+        let told = self
+            .of(room.room_id(), user_id, over.map(|id| id.as_str()))
+            // The event of one who left has neither.
+            .filter(|told| told.event.content.membership == MembershipState::Join);
+        let (display_name, avatar_url) = match told {
+            Some(told) => told.event.profile(None),
+            None => {
+                let content = stored?.content;
+                (
+                    content.displayname,
+                    content.avatar_url.map(|url| url.to_string()),
+                )
+            }
+        };
+        Some(UserRef {
+            user_id: user_id.to_string(),
+            display_name,
+            avatar_url,
+        })
     }
 
     /// Of the room's `stored` members and those told of: the membership each
@@ -688,6 +726,49 @@ pub(super) mod tests {
         reads("Hugo").await;
         sync(&active, &[named("$second", "Ines")], &[], false).await;
         reads("Ines").await;
+
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Who wrote last is named by the name they have now, also where the
+    /// timeline alone told it, and after they left.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn someone_is_named_as_they_were_last() {
+        let (account, active, dir, _) = crate::account::auth::tests::signed_in(|received| {
+            (received.method == "POST" && received.path.contains("/join"))
+                .then(|| (200, json!({ "room_id": HALL })))
+        })
+        .await;
+        let hall = RoomId::parse(HALL).unwrap();
+        let room = active.client.join_room_by_id(&hall).await.expect("joined");
+        let ann_id = UserId::parse(ANN).unwrap();
+        assert!(active.members_told.profile(&room, &ann_id).await.is_none());
+
+        let deadline = Instant::now() + std::time::Duration::from_secs(5);
+        let named = async |name: Option<&str>| {
+            loop {
+                let profile = active.members_told.profile(&room, &ann_id).await;
+                let now = profile.expect("Ann is known").display_name;
+                if now.as_deref() == name {
+                    break;
+                }
+                assert!(Instant::now() < deadline, "{now:?}, not {name:?}");
+                matrix_sdk::sleep::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        };
+        sync(&active, &[], &[ann("$ann", "Ann", "join", 1)], false).await;
+        named(Some("Ann")).await;
+        sync(&active, &[ann("$anna", "Anna", "join", 2)], &[], false).await;
+        named(Some("Anna")).await;
+        let mut nameless = ann("$nameless", "", "join", 3);
+        nameless["content"] = json!({ "membership": "join" });
+        sync(&active, &[nameless], &[], false).await;
+        named(None).await;
+        let mut left = ann("$left", "", "leave", 4);
+        left["content"] = json!({ "membership": "leave" });
+        sync(&active, &[], &[left], false).await;
+        named(Some("Ann")).await;
 
         account.shutdown().await;
         let _ = std::fs::remove_dir_all(dir);

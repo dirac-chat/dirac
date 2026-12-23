@@ -35,7 +35,7 @@ use matrix_sdk::{
     deserialized_responses::TimelineEvent,
     latest_events::LatestEventValue,
     notification_settings::RoomNotificationMode,
-    ruma::{OwnedRoomId, events::room::member::MembershipState},
+    ruma::{OwnedRoomId, UserId, events::room::member::MembershipState},
 };
 use serde_json::Value;
 
@@ -113,11 +113,14 @@ pub(crate) fn body_from_raw(event: &Value) -> EventBody {
     }
 }
 
-/// The room's latest event as its preview tells of it, with what the
-/// timeline would warn about it.
-async fn latest(room: &Room) -> Option<EventSummary> {
+/// The room's latest event as its preview tells of it, with its sender's name
+/// and picture and what the timeline would warn about it.
+async fn latest(room: &Room, told: &MembersTold) -> Option<EventSummary> {
     let value = room.latest_event();
     let mut summary = latest_of(room, &value)?;
+    if let Ok(sender) = <&UserId>::try_from(summary.sender.as_str()) {
+        summary.sender_profile = told.profile(room, sender).await;
+    }
     if let LatestEventValue::Remote(event) = &value
         && matches!(
             summary.body,
@@ -324,7 +327,7 @@ pub(crate) async fn summarize(
         successor: room.successor_room().map(|s| s.room_id.to_string()),
         join_rule: room.join_rule().map(|rule| rule.as_str().to_owned()),
         recency_ts: room.latest_event_timestamp().map(|ts| ts.0.into()),
-        latest: latest(room).await,
+        latest: latest(room, told).await,
         unread: ledger::as_unread(rules, room, &book.shown(room, rules).await),
         notification_mode,
         has_active_call: call.is_some(),
@@ -779,7 +782,7 @@ mod tests {
             client.sync_once(SyncSettings::default()).await.unwrap();
             tokio::time::timeout(super::Duration::from_secs(3), async {
                 loop {
-                    let latest = super::latest(&room).await;
+                    let latest = super::latest(&room, &super::MembersTold::default()).await;
                     if let Some(latest) = latest.filter(|l| l.event_id.as_deref() == Some(id)) {
                         return latest;
                     }
@@ -797,6 +800,74 @@ mod tests {
         }]);
         let clear = told("$clear", encryption).await;
         assert_eq!(clear.shield, Some(Shield::SentInClear));
+    }
+
+    #[tokio::test]
+    async fn a_preview_names_a_sender_who_is_no_hero_of_the_room() {
+        use matrix_sdk::{
+            config::SyncSettings, ruma::room_id, test_utils::mocks::MatrixMockServer,
+        };
+        use serde_json::json;
+
+        let server = MatrixMockServer::new().await;
+        let client = server.client_builder().build().await;
+        let room_id = room_id!("!room:example.org");
+        let room = crate::account::fake::sync_joined_room(&server, &client, room_id).await;
+        let mut room_updates = client.room_info_notable_update_receiver();
+        client
+            .latest_events()
+            .await
+            .unwrap()
+            .listen_to_room(room_id)
+            .await
+            .unwrap();
+        server
+            .mock_sync()
+            .ok_json(json!({
+                "next_batch": "named",
+                "rooms": { "join": { room_id: {
+                    "summary": { "m.heroes": ["@other:example.org"] },
+                    "state": { "events": [{
+                        "type": "m.room.member", "event_id": "$writer",
+                        "state_key": "@writer:example.org", "sender": "@writer:example.org",
+                        "origin_server_ts": 1,
+                        "content": {
+                            "membership": "join", "displayname": "Wren",
+                            "avatar_url": "mxc://example.org/wren",
+                        },
+                    }] },
+                    "timeline": { "events": [{
+                        "type": "m.room.message", "event_id": "$hello",
+                        "sender": "@writer:example.org", "origin_server_ts": 2,
+                        "content": { "msgtype": "m.text", "body": "hello" },
+                    }] },
+                } } }
+            }))
+            .mock_once()
+            .mount()
+            .await;
+        client.sync_once(SyncSettings::default()).await.unwrap();
+        let requests = server.server().received_requests().await.unwrap().len();
+        let told = super::MembersTold::default();
+        let latest = tokio::time::timeout(super::Duration::from_secs(3), async {
+            loop {
+                if let Some(latest) = super::latest(&room, &told).await {
+                    return latest;
+                }
+                room_updates.recv().await.unwrap();
+            }
+        })
+        .await
+        .expect("the message became the room preview");
+        let sender = latest.sender_profile.expect("the sender is known");
+        assert_eq!(sender.user_id, "@writer:example.org");
+        assert_eq!(sender.display_name.as_deref(), Some("Wren"));
+        assert_eq!(sender.avatar_url.as_deref(), Some("mxc://example.org/wren"));
+        assert_eq!(
+            server.server().received_requests().await.unwrap().len(),
+            requests,
+            "nothing was asked for it"
+        );
     }
 
     fn device(user: &str, device: &str, intent: Option<&str>) -> CallDevice {
