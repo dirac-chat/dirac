@@ -104,6 +104,7 @@ import { useOpenVerification } from '../../hooks/useOpenVerification';
 import { useAndroidNotificationTaps } from '../../hooks/useAndroidNotificationTaps';
 import { DeviceVerification } from '../../features/verification/DeviceVerification';
 import { AccountNotifications } from './ClientNonUIFeatures';
+import { UnreadMark } from './UnreadMark';
 import { FeatureErrorBoundary } from '../../components/error-boundary';
 import {
   getAddAccountPath,
@@ -1050,6 +1051,9 @@ export function ClientRoot({ children }: ClientRootProps) {
     <>
       <FeatureErrorBoundary label="Notifications">
         <AccountNotifications accounts={accounts} shown={account} />
+      </FeatureErrorBoundary>
+      <FeatureErrorBoundary label="Unread mark">
+        <UnreadMark accounts={accounts} shown={account} />
       </FeatureErrorBoundary>
       {page}
       {/* For every account, whichever is open and wherever the user is. */}

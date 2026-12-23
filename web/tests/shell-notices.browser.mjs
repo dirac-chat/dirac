@@ -371,6 +371,48 @@ await mainViewSuite((define) => {
     await eventually(() => noticed(page), []);
   });
 
+  check('the tab’s icon tells of the other accounts too', { world: [wren] }, async (view) => {
+    const { page } = view;
+    const mark = () => page.locator('#favicon').getAttribute('data-state');
+    await view.sees(view.link('Attic'));
+    await view.world('unread', '!ledger:example.org', {});
+    await view.world('unread', GARDEN, {});
+    await eventually(mark, 'none');
+    await view.world('unread', MILL, { messages: 2 });
+    await eventually(mark, 'unread');
+    await view.world('unread', MILL, { messages: 2, mentions: 1 });
+    await eventually(mark, 'highlight');
+    // It holds still while the person goes over to the other account.
+    await page.evaluate(() => {
+      const icon = document.getElementById('favicon');
+      const seen = Object.assign(window, { marks: [] }).marks;
+      new MutationObserver(() => seen.push(icon.dataset.state)).observe(icon, {
+        attributes: true,
+      });
+    });
+    await page.getByRole('button', { name: /^Wren Vale: Home/ }).click();
+    await view.sees(view.row('Mill Lane'));
+    await page.waitForTimeout(300);
+    assert.deepEqual(await page.evaluate(() => /** @type {any} */ (window).marks), []);
+    // Gone with the account.
+    await shell(page, 'signedOutElsewhere', WREN);
+    await eventually(mark, 'none');
+  });
+
+  check('one that is to stay quiet here leaves no mark', { world: [wren] }, async (view) => {
+    const { page } = view;
+    const mark = () => page.locator('#favicon').getAttribute('data-state');
+    await view.sees(view.link('Attic'));
+    await page.evaluate((who) => localStorage.setItem(`quietAccount${who}`, 'true'), WREN);
+    await page.reload();
+    await view.sees(view.link('Attic'));
+    await view.world('unread', '!ledger:example.org', {});
+    await view.world('unread', GARDEN, {});
+    await view.world('unread', MILL, { messages: 2, mentions: 1 });
+    await page.waitForTimeout(300);
+    assert.equal(await mark(), 'none');
+  });
+
   check('the tab’s icon says whether something is unread', {}, async (view) => {
     const { page } = view;
     const mark = () => page.locator('#favicon').getAttribute('data-state');
@@ -386,5 +428,14 @@ await mainViewSuite((define) => {
     await page.waitForTimeout(300);
     assert.equal(await mark(), 'none', 'a muted room, and one that is only marked in its row');
     assert.equal(await page.title(), 'Dirac');
+    // It stays while the account starts again.
+    await view.world('unread', GARDEN, { messages: 3 });
+    await eventually(mark, 'unread');
+    await shell(page, 'restarting', true);
+    await page.getByTestId('client-restarting').waitFor();
+    assert.equal(await mark(), 'unread');
+    await shell(page, 'restarting', false);
+    await page.getByTestId('client-restarting').waitFor({ state: 'detached' });
+    assert.equal(await mark(), 'unread');
   });
 });

@@ -48,6 +48,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - If your notifications cannot be loaded, Dirac says why and what it knows stays on the screen, instead of saying that there are none.
 - Invites shows all your invitations on one page: those from people you know first, then those from people you share no room with, and likely spam folded at the end.
 - An invitation that arrives just as another one goes is announced too.
+- The mark on the browser tab, the taskbar and the dock also tells of new messages in your other accounts, except those you turned notifications off for on this device. It knew only the account that was open.
 - While you are in the settings, a message in the room under them is announced like any other.
 - An invitation makes its sound also in a browser that shows no notifications of web pages, such as Chrome on Android.
 - An invitation shows who sent it, when, and what they wrote. For someone you share no room with, their full address stands there, and no picture of theirs is loaded, which would tell them that you saw it.

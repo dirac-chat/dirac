@@ -1,20 +1,15 @@
 import { notifier, notifiesHere } from '../../host/ways';
-import { useAtomValue } from 'jotai';
 import React, { useCallback, useEffect, useMemo, useRef } from 'react';
 import { useMatches } from 'react-router-dom';
 import { notificationPicture } from '../../utils/media/avatarNotification';
-import { roomToUnreadAtom } from '../../state/room/roomToUnread';
 import LogoSVG from '../../../../public/res/svg/dirac.svg';
-import LogoUnreadSVG from '../../../../public/res/svg/dirac-unread.svg';
-import LogoHighlightSVG from '../../../../public/res/svg/dirac-highlight.svg';
 import AppIconSVG from '../../../../public/res/svg/dirac-icon.svg';
 import NotificationSound from '../../../../public/sound/notification.ogg';
 import InviteSound from '../../../../public/sound/invite.ogg';
-import { notificationPermission, setFavicon } from '../../utils/dom';
+import { notificationPermission } from '../../utils/dom';
 import { pageCovered } from '../../utils/pageCover';
 import {
   setShellNotificationPicture,
-  setUnreadBadge,
   showShellInviteNotification,
   showShellNotification,
   showShellSignInNotification,
@@ -47,7 +42,7 @@ import {
   Notification as BackendNotification,
   Verification,
 } from '../../../backend/protocol.gen';
-import { useRoomIdForAlias, useRooms } from '../../hooks/useRooms';
+import { useRoomIdForAlias } from '../../hooks/useRooms';
 import { useInboxNotificationsSelected } from '../../hooks/router/useInbox';
 import { makeMediaClient } from '../../utils/media/mediaClient';
 import { showableAccount } from '../../state/backend';
@@ -80,62 +75,6 @@ function ImageHoverFitFeature() {
       delete document.body.dataset.timelineImageHover;
     };
   }, [shrinkTimelineImages, hoverSwapTimelineImageFit]);
-
-  return null;
-}
-
-function FaviconUpdater() {
-  const rooms = useRooms();
-  const roomToUnread = useAtomValue(roomToUnreadAtom);
-  // Last applied (hasUnread, ping) pair. roomToUnread changes identity on every
-  // count update, but the favicon and OS badge only care about the aggregate,
-  // so skip the DOM swap and the Tauri IPC when that aggregate is unchanged.
-  const appliedRef = useRef<{ hasUnread: boolean; ping: number }>(undefined);
-
-  useEffect(() => {
-    let hasUnread = false;
-    let ping = 0;
-    roomToUnread.forEach((unread, roomId) => {
-      // roomToUnread also aggregates counts onto parent spaces; skip those so a
-      // single unread room is not counted once per ancestor space. Any remaining
-      // (non-space) entry means a genuinely unread room — including "mentions
-      // only" rooms whose notification count is 0 but still hold unread messages.
-      if (isSpaceRoom(rooms.get(roomId))) return;
-      // A room set to ignore its messages shows them in its own row only.
-      if (unread.local) return;
-      hasUnread = true;
-      ping += unread.highlight;
-    });
-
-    const applied = appliedRef.current;
-    if (applied && applied.hasUnread === hasUnread && applied.ping === ping) return;
-    appliedRef.current = { hasUnread, ping };
-
-    // Favicon (browser tab / PWA): red dot for pings, neutral dot for any other
-    // unread, plain logo when caught up. Muted rooms are already excluded from
-    // roomToUnread, so this follows the user's notification settings.
-    if (ping > 0) {
-      setFavicon(LogoHighlightSVG, 'highlight');
-    } else if (hasUnread) {
-      setFavicon(LogoUnreadSVG, 'unread');
-    } else {
-      setFavicon(LogoSVG);
-    }
-
-    // Desktop shell: drive the OS taskbar/dock/tray badge with the same state.
-    setUnreadBadge(hasUnread, ping);
-  }, [rooms, roomToUnread]);
-
-  // Clear both indicators on unmount (logout / client swap) so a stale dot does
-  // not linger on the tab or the taskbar.
-  useEffect(
-    () => () => {
-      appliedRef.current = undefined;
-      setFavicon(LogoSVG);
-      setUnreadBadge(false, 0);
-    },
-    []
-  );
 
   return null;
 }
@@ -757,8 +696,7 @@ export function AccountNotifications({
 
 /**
  * What the client does besides showing pages: the settings that reach the
- * whole document, the unread mark on the tab and the taskbar, and Android
- * notification settings.
+ * whole document, and Android notification settings.
  */
 export function ClientNonUIFeatures() {
   useRefuseStrayFiles();
@@ -766,7 +704,6 @@ export function ClientNonUIFeatures() {
     <>
       <PageZoomFeature />
       <ImageHoverFitFeature />
-      <FaviconUpdater />
       <AndroidNotifier />
     </>
   );

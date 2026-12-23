@@ -148,6 +148,11 @@ const api = {
   uninvite: (roomId: string) => world.forget(roomId),
   /** The account is signed out of this device by another tab. */
   signedOutElsewhere: (account = ME) => accounts.remove(account),
+  /** The account starts again, as after its cache was cleared, or runs again. */
+  restarting(on: boolean, account = ME) {
+    const summary = accounts.get(account);
+    if (summary) accounts.upsert({ ...summary, phase: on ? 'restoring' : 'ready' });
+  },
   /** The account's homeserver ended its session. */
   sessionEnded(account = ME) {
     const summary = accounts.get(account);
