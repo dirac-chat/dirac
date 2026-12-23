@@ -34,8 +34,7 @@ import { settingsAtom } from '../../../state/settings';
 import { useOpenRoomSettings } from '../../../state/hooks/roomSettings';
 import { RoomSettingsPage } from '../../../state/roomSettings';
 import { useSpaceIdOptionally } from '../../../hooks/useSpaceRooms';
-import { ScreenSize, useScreenSizeContext } from '../../../hooks/useScreenSize';
-import { mobileOrTablet } from '../../../utils/user-agent';
+import { useInDrawer } from '../../../components/drawer/Drawer';
 import { formatDurationShort } from '../../../utils/time';
 import * as css from '../room-pin-menu/RoomPinMenu.css';
 import {
@@ -489,11 +488,10 @@ const RoomMentionsContent = forwardRef<
 });
 
 export const RoomMentionsMenu = forwardRef<HTMLDivElement, RoomMentionsMenuProps>((props, ref) => {
-  // On mobile this menu is rendered inside a bottom-sheet drawer that scrolls
+  // In a bottom-sheet drawer this menu is inside something that scrolls
   // on its own. The menu's fixed 90vh height can exceed the sheet, pushing the
   // footer controls below the visible area — so fill the drawer instead.
-  const screenSize = useScreenSizeContext();
-  const mobile = screenSize === ScreenSize.Mobile || mobileOrTablet();
+  const mobile = useInDrawer();
   const [includeNames, setIncludeNames] = useSetting(settingsAtom, 'recentMentionsIncludeNames');
   // The user's nickname in the room: none (`''`) once the member is known
   // without one, as after it was taken away.

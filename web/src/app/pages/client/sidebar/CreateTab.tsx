@@ -39,7 +39,7 @@ import { useCreateSelected } from '../../../hooks/router/useCreateSelected';
 import { JoinAddressPrompt } from '../../../components/join-address-prompt';
 import { _RoomSearchParams } from '../../paths';
 import { ScreenSize, useScreenSizeContext } from '../../../hooks/useScreenSize';
-import { mobileOrTablet } from '../../../utils/user-agent';
+import { useMenuInDrawer } from '../../../hooks/usePointerInput';
 import { MobileActionMenu } from '../../../components/mobile-action-menu';
 import { PopOut } from '../../../components/popout';
 import { useSwitchAccount } from '../../../hooks/useSwitchAccount';
@@ -76,11 +76,11 @@ export function CreateTab({ account: fixed, choices }: CreateTabProps = {}) {
   const foreign = account !== undefined;
   const createSelected = useCreateSelected() && !foreign;
   const screenSize = useScreenSizeContext();
-  const mobileMenu = screenSize === ScreenSize.Mobile || mobileOrTablet();
 
   const navigate = useNavigate();
   const setMobileNavOpen = useSetMobileNavOpen();
   const [menuCords, setMenuCords] = useState<RectCords>();
+  const mobileMenu = useMenuInDrawer(menuCords);
   const [joinAddress, setJoinAddress] = useState(false);
 
   const handleMenu: MouseEventHandler<HTMLButtonElement> = (evt) => {

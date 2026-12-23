@@ -35,9 +35,8 @@ import { nameInitials } from '../../../utils/common';
 import { isRoomAlias } from '../../../utils/matrix';
 import { copyToClipboard } from '../../../utils/dom';
 import { stopPropagation } from '../../../utils/keyboard';
-import { mobileOrTablet } from '../../../utils/user-agent';
 import { getMatrixToRoom } from '../../../plugins/matrix-to';
-import { ScreenSize, useScreenSizeContext } from '../../../hooks/useScreenSize';
+import { useMenuInDrawer } from '../../../hooks/usePointerInput';
 import type { ISidebarFolder } from '../../../hooks/useSidebarItems';
 import type { Unread } from '../../../../types/matrix/room';
 import { useOwnPermissions, useRoomDetails } from '../../../hooks/useRoomDetails';
@@ -56,9 +55,8 @@ export function UnreadMark({ unread }: { unread: Unread | undefined }) {
  * runs below the tile's own account binding, so it acts as that account.
  */
 export function useTileMenu(render: (close: () => void, mobile: boolean) => ReactNode) {
-  const screenSize = useScreenSizeContext();
-  const mobileMenu = screenSize === ScreenSize.Mobile || mobileOrTablet();
   const [anchor, setAnchor] = useState<RectCords>();
+  const mobileMenu = useMenuInDrawer(anchor);
   const close = useCallback(() => setAnchor(undefined), []);
   const onContextMenu: MouseEventHandler<HTMLElement> = (evt) => {
     evt.preventDefault();

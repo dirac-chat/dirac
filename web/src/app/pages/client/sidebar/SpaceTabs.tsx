@@ -82,6 +82,7 @@ import {
 } from '../../../hooks/useSidebarItems';
 import { AccountDataEvent } from '../../../../types/matrix/accountData';
 import { ScreenSize, useScreenSizeContext } from '../../../hooks/useScreenSize';
+import { useMenuInDrawer } from '../../../hooks/usePointerInput';
 import { useNavToActivePathAtom } from '../../../state/hooks/navToActivePath';
 import { useOpenedSidebarFolderAtom } from '../../../state/hooks/openedSidebarFolder';
 import { useRoomsUnread } from '../../../state/hooks/unread';
@@ -460,8 +461,6 @@ function SpaceTabView({
   const targetRef = useRef<HTMLButtonElement | null>(null);
   const roomToParents = useAtomValue(roomToParentsAtom);
   const roomToUnread = useAtomValue(roomToUnreadAtom);
-  const screenSize = useScreenSizeContext();
-  const mobileMenu = screenSize === ScreenSize.Mobile || mobileOrTablet();
   const allChild = useSpaceChildren(
     allRoomsAtom,
     space.roomId,
@@ -487,6 +486,7 @@ function SpaceTabView({
   const dropType = still ? undefined : dropState?.type ?? touch.drop;
 
   const [menuAnchor, setMenuAnchor] = useState<RectCords>();
+  const mobileMenu = useMenuInDrawer(menuAnchor);
 
   const handleContextMenu: MouseEventHandler<HTMLButtonElement> = (evt) => {
     evt.preventDefault();

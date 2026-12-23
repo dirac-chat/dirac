@@ -25,7 +25,7 @@ import { MarkAsReadMenuItem } from '../../../components/MarkAsReadMenuItem';
 import { stopPropagation } from '../../../utils/keyboard';
 import { aggregateNotificationUnread } from '../../../hooks/useRoomsNotificationPreferences';
 import type { Unread } from '../../../../types/matrix/room';
-import { mobileOrTablet } from '../../../utils/user-agent';
+import { useMenuInDrawer } from '../../../hooks/usePointerInput';
 import { MobileActionMenu } from '../../../components/mobile-action-menu';
 import { PopOut } from '../../../components/popout';
 import {
@@ -106,13 +106,13 @@ export function HomeTab({
   const navigate = useNavigate();
   const screenSize = useScreenSizeContext();
   const navToActivePath = useAtomValue(useNavToActivePathAtom());
-  const mobileMenu = screenSize === ScreenSize.Mobile || mobileOrTablet();
 
   const roomToUnread = useAtomValue(roomToUnreadAtom);
   const orphanRooms = useHomeRooms();
   const homeUnread = unread ?? aggregateNotificationUnread(orphanRooms, roomToUnread);
   const homeSelected = useHomeSelected();
   const [menuAnchor, setMenuAnchor] = useState<RectCords>();
+  const mobileMenu = useMenuInDrawer(menuAnchor);
 
   const handleHomeClick = () => {
     const activePath = navToActivePath.get('home');
