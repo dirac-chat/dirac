@@ -26,6 +26,9 @@ export class WorkerYield<Port> {
 
   private stopped = false;
 
+  /** Tells the newer build that this worker waits for what is in hand. */
+  private telling: ReturnType<typeof setTimeout> | undefined;
+
   private readonly options: {
     locks: LockManager | undefined;
     /** Tells the newer build's worker, whose tabs say why they wait. */
@@ -78,9 +81,9 @@ export class WorkerYield<Port> {
     if (this.waitsForSends) return;
     this.waitsForSends = true;
     // Said only if it has to wait: the lock comes at once when nothing is in hand.
-    const told = setTimeout(() => tellNewer({ [WAITS_FOR_SENDS]: true }), 1_000);
+    this.telling = setTimeout(() => tellNewer({ [WAITS_FOR_SENDS]: true }), 1_000);
     const over = () => {
-      clearTimeout(told);
+      clearTimeout(this.telling);
       this.waitsForSends = false;
     };
     locks
@@ -98,6 +101,8 @@ export class WorkerYield<Port> {
   private stop() {
     if (this.stopped) return;
     this.stopped = true;
+    // Stopped for another reason than the lock, it waits for nothing.
+    clearTimeout(this.telling);
     this.options.stop();
   }
 }

@@ -128,3 +128,23 @@ test('a newer worker frees an older one, of a build that waits for the tabs that
   assert.equal(older.stops(), 1);
   assert.equal(taken, true, 'the tab hears of it, and asks again');
 });
+
+test('a worker that stopped no longer says that it waits', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const locks = fakeLocks();
+  locks.request(SENDING_LOCK, { mode: 'shared' }, forever);
+  const waiting = worker(locks);
+  waiting.yielding.supersede();
+  t.mock.timers.tick(1_000);
+  assert.deepEqual(waiting.told, ['waitsForSends'], 'said while it waits');
+
+  const left = worker(locks);
+  left.yielding.supersede();
+  left.yielding.left();
+  const replaced = worker(locks);
+  replaced.yielding.supersede();
+  replaced.yielding.supersede(true);
+  t.mock.timers.tick(5_000);
+  assert.deepEqual([left.stops(), replaced.stops()], [1, 1]);
+  assert.deepEqual([left.told, replaced.told], [[], []]);
+});
