@@ -7,11 +7,15 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { directChat, friendsView } from '../../web/tests/support/dmReads.mjs';
 import { device, eventually, png } from '../../web/tests/support/homeserver.mjs';
+import { hasKey } from './lease.mjs';
 
 const image = 'matrixdotorg/synapse@sha256:b425a347880b59350e76cee66da0a0aa68476b564c356952a9597f2e3fc2cfcc'; // 1.166.0
 const serverName = 'desktop-smoke.test';
 const random = () => randomBytes(24).toString('hex');
-const lease = random();
+// In CI each job has a key of its own, whose SHA-256 is in this folder (lease.mjs). Run by
+// hand, one key for all is written into the lease.
+const keys = process.env.SMOKE_KEYS;
+const lease = keys ? undefined : random();
 const directory = process.argv[2];
 const cloudflared = process.argv[3];
 const lanes = (process.env.SMOKE_LANES ?? 'windows,macos').split(',');
@@ -118,7 +122,9 @@ async function serve(request, response) {
   const match = /^\/lease\/([a-z]+)(\/done|\/direct|\/message|\/ring|\/hangup|\/note)?$/.exec(path);
   if (match) {
     const lane = rooms.get(match[1]);
-    if (request.headers.authorization !== `Bearer ${lease}` || !lane) return respond(response, 404);
+    const { authorization } = request.headers;
+    const known = keys ? hasKey(keys, match[1], authorization) : authorization === `Bearer ${lease}`;
+    if (!known || !lane) return respond(response, 404);
     if (match[2] === '/direct' && request.method === 'POST') {
       // The peer writes into the direct chat and says when it sees that read.
       const eventId = await lane.chat.write();

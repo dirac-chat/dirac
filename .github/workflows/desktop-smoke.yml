@@ -57,6 +57,11 @@ jobs:
     needs: prepare-web
     runs-on: ubuntu-24.04
     timeout-minutes: 110
+    permissions:
+      actions: read # the SHA-256 of each desktop job's key (scripts/desktop-smoke/lease.mjs)
+      contents: read
+    env:
+      SMOKE_LANES: ${{ inputs.mode == 'mac-smoke' && 'macos' || startsWith(inputs.mode, 'windows-') && 'windows' || 'windows,macos' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -66,11 +71,10 @@ jobs:
           node-version-file: .nvmrc
       - name: Start disposable Synapse, peer and quick tunnel
         timeout-minutes: 10
-        env:
-          SMOKE_LANES: ${{ inputs.mode == 'mac-smoke' && 'macos' || startsWith(inputs.mode, 'windows-') && 'windows' || 'windows,macos' }}
         run: |
           fixture="$RUNNER_TEMP/desktop-smoke-fixture"
           mkdir -m 700 "$fixture"
+          export SMOKE_KEYS="$fixture/keys"
           curl --fail --silent --show-error --location \
             https://github.com/cloudflare/cloudflared/releases/download/2026.12.0/cloudflared-linux-amd64 \
             --output "$fixture/cloudflared"
@@ -100,8 +104,13 @@ jobs:
           retention-days: 1
       - name: Keep the fixture alive for both jobs
         timeout-minutes: 95
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           fixture="$RUNNER_TEMP/desktop-smoke-fixture"
+          node scripts/desktop-smoke/lease.mjs collect "$fixture/keys" &
+          keys=$!
+          trap 'kill "$keys" 2>/dev/null || true' EXIT
           while [[ ! -s "$fixture/exit-code" ]]; do sleep 5; done
           cat "$fixture/log"
           test "$(cat "$fixture/exit-code")" = 0
@@ -152,6 +161,17 @@ jobs:
           cache-dependency-path: |
             package-lock.json
             web/package-lock.json
+      - name: Make this job's key for the fixture
+        shell: bash
+        run: >-
+          node scripts/desktop-smoke/lease.mjs key "$RUNNER_TEMP/desktop-smoke-key"
+          "$RUNNER_TEMP/desktop-smoke-key-sum/$SMOKE_PLATFORM.sha256"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: desktop-smoke-key-${{ matrix.platform }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/desktop-smoke-key-sum
+          if-no-files-found: error
+          retention-days: 1
       - name: Install the pinned Rust toolchain
         shell: bash
         run: |
@@ -303,6 +323,13 @@ jobs:
         with:
           name: desktop-smoke-lease-${{ github.run_attempt }}
           path: ${{ runner.temp }}/desktop-smoke-lease
+      - name: Add this job's key to the lease
+        if: always()
+        shell: bash
+        run: |
+          if [[ -s "${SMOKE_LEASE:-}" ]]; then
+            node scripts/desktop-smoke/lease.mjs join "$SMOKE_LEASE" "$RUNNER_TEMP/desktop-smoke-key"
+          fi
       - name: Run the Windows desktop smoke
         if: runner.os == 'Windows'
         timeout-minutes: ${{ inputs.mode == 'windows-upgrade' && 30 || 15 }}
@@ -384,7 +411,7 @@ jobs:
               }
             ' 2>/dev/null || true
           fi
-          rm -f "$RUNNER_TEMP/desktop-smoke-lease/lease.json" "$RUNNER_TEMP/desktop-smoke-livekit.yaml"
+          rm -f "$RUNNER_TEMP/desktop-smoke-lease/lease.json" "$RUNNER_TEMP/desktop-smoke-key" "$RUNNER_TEMP/desktop-smoke-livekit.yaml"
           cat "$SMOKE_RESULTS"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
