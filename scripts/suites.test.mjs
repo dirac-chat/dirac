@@ -149,7 +149,7 @@ test('the workflow starts by hand only, reads only, and has no secret', () => {
   // One run of a ref and browser at a time, and twelve machines for the jobs of all runs.
   assert.equal([...workflow.matchAll(/^ *concurrency:\n(?: *#.*\n)* +group: .+\n +queue: max$/gm)].length, 4);
   assert.equal([...workflow.matchAll(/^      group: suites-machine-\$\{\{ matrix\.machine \}\}$/gm)].length, 2);
-  assert.equal(workflow.split(`      max-parallel: ${JOBS}\n`).length, 3);
+  assert.doesNotMatch(workflow, /^ +max-parallel:/m);
   assert.match(workflow, /^          retention-days: 3$/m);
 });
 

@@ -97,10 +97,11 @@ jobs:
     timeout-minutes: 60
     strategy:
       fail-fast: false
-      max-parallel: 12
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     concurrency:
-      # Twelve machines for all runs of this workflow together.
+      # Twelve machines for all runs of this workflow together (JOBS in
+      # scripts/suites.mjs). All jobs of a run queue for them at once: held back by
+      # `max-parallel`, they would let a later run in between.
       group: suites-machine-${{ matrix.machine }}
       queue: max
     container:
@@ -189,7 +190,6 @@ jobs:
     timeout-minutes: 75
     strategy:
       fail-fast: false
-      max-parallel: 12
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     concurrency:
       group: suites-machine-${{ matrix.machine }}
