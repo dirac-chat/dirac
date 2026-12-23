@@ -80,7 +80,11 @@ const run = async (page) => {
     async () => (await state(workshop, 'm.room.topic')).topic === 'Mind the lathe',
     PATIENCE
   );
-  await page.getByTestId('room-title').getByText('Machine shop').waitFor(PATIENCE);
+  // It lies under the settings.
+  await page
+    .getByTestId('room-title')
+    .getByText('Machine shop')
+    .waitFor({ state: 'attached', ...PATIENCE });
 
   // Who may join.
   await openPage(page, 'Access', PATIENCE);

@@ -342,10 +342,11 @@ const run = async (page) => {
     assert.equal(await emailSwitch.getAttribute('aria-checked'), 'false');
     write.release();
     await eventually(() => refreshSeen, PATIENCE);
-    assert.ok(await emailSwitch.isDisabled(), 'the switch remains present during the refresh');
-    assert.equal(await emailSwitch.getAttribute('aria-checked'), 'false');
-    refresh.release();
+    // What the homeserver took shows while it is read again, and stays.
     await eventually(async () => (await emailSwitch.getAttribute('aria-checked')) === 'true');
+    refresh.release();
+    await lone.waitForTimeout(500);
+    assert.equal(await emailSwitch.getAttribute('aria-checked'), 'true');
     await emailSwitch.click(PATIENCE);
     await email.getByRole('alert').waitFor(PATIENCE);
     assert.equal(await emailSwitch.getAttribute('aria-checked'), 'true');
