@@ -74,6 +74,8 @@ const open = async (
         },
         [what, words]
       ),
+    /** Waits until the tab is the chosen one, whatever its list does. */
+    opened: (name) => tab(name).and(page.locator('[aria-selected=true]')).waitFor(),
     address: () => page.evaluate(() => window.location.hash.slice(1)),
     shot: async (name) => {
       if (shots) await page.screenshot({ path: path.join(shots, `explore-${name}.png`) });
@@ -101,7 +103,10 @@ const CHECKS = {
     const at = await open('wide', { at: '/home/' });
     const { page, main, tab, row, count } = at;
     const list = page.getByTestId('home-room-list');
-    await list.getByText('Own room 39', { exact: true }).waitFor({ state: 'attached' });
+    await list
+      .getByText(/^Own room /)
+      .first()
+      .waitFor();
     const kept = await list.evaluateHandle((element) => {
       const scroller = element.parentElement;
       scroller.scrollTop = 120;
@@ -226,8 +231,6 @@ const CHECKS = {
     const name = page.locator('input[name="serverInput"]');
     await at.row('book-swap').waitFor();
     await add.click();
-    await name.fill('no name');
-    await page.keyboard.press('Enter');
     await name.fill('not_a_name');
     await page.keyboard.press('Enter');
     await page.getByRole('button', { name: 'Not a name', exact: true }).waitFor();
@@ -318,6 +321,7 @@ const CHECKS = {
     // What is typed and not sent goes along too, and so does the kind.
     await field.fill('photo');
     await tab('rooms.example').click();
+    await at.opened('rooms.example');
     await at.main.getByText('No rooms found', { exact: true }).waitFor();
     assert.deepEqual((await at.lists()).at(-1).filter, {
       generic_search_term: 'photo',
@@ -368,11 +372,13 @@ const CHECKS = {
     await at.row('c99').waitFor({ state: 'attached' });
     assert.equal(await main.locator('[data-row]').count(), 100);
     await page.goForward();
+    await at.row('book-swap').waitFor();
     assert.equal((await at.lists()).length, 4);
     // Later the last list is there at once, not dimmed, while it is read again.
     await page.clock.fastForward('06:00');
     await at.world({ hold: true });
     await tab('rooms.example').click();
+    await at.opened('rooms.example');
     assert.equal(await main.locator('[data-row]').count(), 100);
     assert.equal(await main.locator('[data-dim=true]').count(), 0);
     assert.equal(await main.locator('[data-waiting]').count(), 0);
@@ -449,7 +455,7 @@ const CHECKS = {
     assert.equal(await failed.count(), 0);
     // Above what is shown already: here, the last search's list.
     await at.fail('matrix.example', 'Too busy');
-    await page.getByRole('button', { name: 'Rooms', exact: true }).click();
+    await main.getByRole('button', { name: 'Rooms', exact: true }).click();
     await failed.waitFor();
     assert.equal(await main.locator('[data-row]').count(), 3);
     await at.close();

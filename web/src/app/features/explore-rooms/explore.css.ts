@@ -248,7 +248,7 @@ export const Input = style({
 export const Body = style({ position: 'relative', flex: '1 1 0', minHeight: 0 });
 export const Column = style({
   maxWidth: toRem(900),
-  padding: `${toRem(17)} ${beforeScrollbar(narrowGutter)} ${toRem(64)} ${narrowGutter}`,
+  padding: `${toRem(16)} ${beforeScrollbar(narrowGutter)} ${toRem(64)} ${narrowGutter}`,
   boxSizing: 'content-box',
   outline: 'none',
   '@container': {
@@ -278,7 +278,7 @@ export const Tools = style({
   alignItems: 'center',
   justifyContent: 'space-between',
   gap: config.space.S300,
-  padding: `${toRem(13)} 0 ${toRem(LINE_DISTANCE)}`,
+  padding: `${toRem(LINE_DISTANCE)} 0`,
   borderBottom: `1px solid ${hairline}`,
 });
 export const Kinds = style({
@@ -432,7 +432,12 @@ export const Action = style({
   '@container': { [compact]: { minWidth: 0 } },
 });
 /** Says that the account is in the room. */
-export const Joined = style({ display: 'inline-flex', alignItems: 'center', gap: toRem(6) });
+export const Joined = style({
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: toRem(6),
+  opacity: 0.9,
+});
 globalStyle(`${Joined} svg`, smallIcon);
 export const Quiet = style({ opacity: config.opacity.P300 });
 
