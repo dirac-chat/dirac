@@ -445,14 +445,7 @@ impl Entry {
         let mut summary = reported.cloned().unwrap_or_else(|| AccountSummary {
             account: String::new(),
             slot: self.slot.clone(),
-            // Known before the account reports: a page that ran on the
-            // backend before this one goes on with the same sign-in, and
-            // does not make its client anew.
-            sign_in: self
-                .user_id
-                .as_ref()
-                .filter(|_| self.stranded.is_none() && self.takeover.is_none())
-                .and(self.attempt.clone()),
+            sign_in: None,
             phase: if self.stranded.is_some() || self.cleanup.is_some() {
                 AccountPhase::Failed
             } else if self.user_id.is_some() {
@@ -479,6 +472,16 @@ impl Entry {
             cleaning: None,
             deletion: None,
         });
+        // Known before the account has read its session and says so: a page
+        // that ran on the backend before this one goes on with the same
+        // sign-in, and does not make its client anew.
+        if summary.phase == AccountPhase::Restoring
+            && summary.sign_in.is_none()
+            && self.user_id.is_some()
+            && self.takeover.is_none()
+        {
+            summary.sign_in = self.attempt.clone();
+        }
         // The sign-in a cleanup names is the one being cleaned up, whatever
         // the account reports.
         if let Some(cleanup) = &self.cleanup
@@ -3060,6 +3063,13 @@ mod tests {
         assert_eq!(account.phase, AccountPhase::Restoring);
         assert_eq!(account.sign_in.as_deref(), Some("a"));
         assert!(listed(&second).is_none_or(|blank| blank.sign_in.is_none()));
+
+        // Nor does the account's first report take it away, made before it
+        // read its session.
+        let mut early = account;
+        early.sign_in = None;
+        app.update_summary(early).await.unwrap();
+        assert_eq!(listed(&first).unwrap().sign_in.as_deref(), Some("a"));
         let _ = std::fs::remove_dir_all(dir);
     }
 
