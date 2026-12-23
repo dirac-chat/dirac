@@ -386,14 +386,18 @@ export async function carryOverAndRestart(wholeApp: boolean) {
     }),
   ]);
   const carry = JSON.stringify(collectCarry(getDefaultStore()));
-  try {
-    window.sessionStorage.setItem(CARRY_KEY, carry);
-  } catch {
-    // The app's own copy below still keeps it.
-  }
-  if (!wholeApp) {
+  const reloadPage = () => {
+    try {
+      window.sessionStorage.setItem(CARRY_KEY, carry);
+    } catch {
+      // Without session storage the reload still happens; the drafts stay behind.
+    }
     window.location.reload();
+  };
+  if (!wholeApp) {
+    reloadPage();
     return;
   }
-  invoke('plugin:dirac-host-tauri|restart', { carry }).catch(() => window.location.reload());
+  // The app keeps the carry, as it keeps its data.
+  invoke('plugin:dirac-host-tauri|restart', { carry }).catch(reloadPage);
 }

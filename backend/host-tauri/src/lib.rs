@@ -47,6 +47,7 @@ mod link;
 mod media;
 pub mod notifier;
 mod process;
+mod restart_carry;
 mod save;
 mod store_key;
 #[cfg(target_os = "android")]
@@ -728,6 +729,14 @@ fn carry_file<R: Runtime>(app: &tauri::AppHandle<R>) -> Option<PathBuf> {
         .and_then(|carry| carry.0.clone())
 }
 
+/// The key of the app's data, where it keeps one. A page that keeps or
+/// takes a carry has loaded its storage before, which found it
+/// (`Process::page_storage`).
+fn carry_key<R: Runtime>(app: &tauri::AppHandle<R>) -> Option<dirac_core::store_key::StoreKey> {
+    use dirac_core::host::Host as _;
+    app.try_state::<HostState>()?.process.host.store_key()
+}
+
 /// Restarts the app for a window whose way to the backend stopped
 /// answering, keeping `carry` (the page's drafts and open views) for the
 /// next start. Asked of the app only: on Android the call reaches it while
@@ -738,13 +747,10 @@ async fn restart<R: Runtime>(
     app: tauri::AppHandle<R>,
     carry: Option<String>,
 ) -> Result<(), String> {
-    if let (Some(carry), Some(file)) = (carry, carry_file(&app)) {
-        if let Some(dir) = file.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        if let Err(error) = std::fs::write(&file, carry) {
-            tracing::warn!(%error, "the page's drafts could not be kept across the restart");
-        }
+    if let (Some(carry), Some(file)) = (carry, carry_file(&app))
+        && let Err(error) = restart_carry::keep(&file, &carry, carry_key(&app).as_ref())
+    {
+        tracing::warn!(%error, "the page's drafts could not be kept across the restart");
     }
     tracing::warn!("the window stopped hearing from the backend; the app restarts");
     #[cfg(target_os = "android")]
@@ -776,10 +782,7 @@ async fn restart<R: Runtime>(
 /// does on Android) held the app still for good, with a blank page.
 #[tauri::command]
 async fn take_carry<R: Runtime>(app: tauri::AppHandle<R>) -> Option<String> {
-    let file = carry_file(&app)?;
-    let carry = std::fs::read_to_string(&file).ok();
-    let _ = std::fs::remove_file(&file);
-    carry
+    restart_carry::take(&carry_file(&app)?, carry_key(&app).as_ref())
 }
 
 /// Whether the app is off screen, as the activity's resume and pause say

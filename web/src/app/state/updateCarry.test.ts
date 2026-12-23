@@ -5,6 +5,7 @@ import type { Descendant } from 'slate';
 import {
   carriedEditIn,
   carriedPositionIn,
+  carryOverAndRestart,
   collectCarry,
   onUpdateReload,
   restoreCarry,
@@ -48,6 +49,49 @@ test('an update reload carries the composer on screen and the parked drafts, and
   assert.equal(restoreCarry(later, read, 1_000 + 61_000), 0);
   assert.deepEqual(later.get(roomIdToMsgDraftAtomFamily(open)), []);
   assert.equal(collectCarry(createStore()).drafts.length >= 0, true);
+});
+
+test('a restart of the app hands the carry to the app, and only a reload keeps it in the tab', async (t) => {
+  const window = Object.getOwnPropertyDescriptor(globalThis, 'window');
+  t.after(() => {
+    if (window) Object.defineProperty(globalThis, 'window', window);
+    else Reflect.deleteProperty(globalThis, 'window');
+  });
+  const asked: [string, { carry: string }][] = [];
+  const kept: string[] = [];
+  let reloads = 0;
+  let refuse: (error: Error) => void = () => undefined;
+  Object.defineProperty(globalThis, 'window', {
+    configurable: true,
+    value: {
+      sessionStorage: { setItem: (_key: string, value: string) => kept.push(value) },
+      location: {
+        reload: () => {
+          reloads += 1;
+        },
+      },
+      __TAURI_INTERNALS__: {
+        invoke: (command: string, args: { carry: string }) => {
+          asked.push([command, args]);
+          return new Promise((_resolve, reject) => {
+            refuse = reject;
+          });
+        },
+      },
+    },
+  });
+  await carryOverAndRestart(true);
+  assert.equal(asked.length, 1);
+  const [command, { carry }] = asked[0];
+  assert.equal(command, 'plugin:dirac-host-tauri|restart');
+  assert.ok(Array.isArray(JSON.parse(carry).drafts));
+  assert.deepEqual([kept, reloads], [[], 0]);
+  // The app cannot restart: the page reloads, and its tab keeps the carry.
+  refuse(new Error('no'));
+  await new Promise((resolve) => {
+    setTimeout(resolve, 0);
+  });
+  assert.deepEqual([kept, reloads], [[carry], 1]);
 });
 
 test('an update reload reopens an edit and the reading position once, and only in their room', () => {
