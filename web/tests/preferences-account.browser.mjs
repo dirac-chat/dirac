@@ -894,6 +894,32 @@ check('Account: a picture is uploaded, tried again and removed', async (view) =>
   await done();
 });
 
+check('Account: a picture that did not go up is given up with Remove', async (view) => {
+  const { page, row, done } = await open(view, { at: 'settings=account' });
+  const picture = row('picture');
+  await inWorld(
+    page,
+    `world.profile({ avatarUrl: 'mxc://harbor.example/old' });
+     world.refuse('profile.setAvatar', 'The homeserver is away')`
+  );
+  await chooseFiles(
+    page,
+    picture.getByRole('button', { name: 'Change the picture of Mika Arai' }),
+    'tests/fixtures/pack-media/small.png'
+  );
+  await picture.getByText('The homeserver is away').waitFor();
+  await inWorld(
+    page,
+    `world.backend.handle('profile.setAvatar', ({ url }) => { world.profile({ avatarUrl: url }); return null; })`
+  );
+  const remove = picture.getByRole('button', { name: 'Remove the picture of Mika Arai' });
+  await remove.click();
+  await remove.waitFor({ state: 'detached' });
+  assert.equal(await picture.getByText('The homeserver is away').count(), 0);
+  assert.equal(await picture.getByRole('button', { name: 'Try again' }).count(), 0);
+  await done();
+});
+
 check('Account: a photo does not say where it was taken', async (view) => {
   const { page, row, done } = await open(view, { at: 'settings=account' });
   await chooseFiles(

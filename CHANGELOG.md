@@ -85,6 +85,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - The settings of a room no longer ask for a topic while the one it has is still loading, and offer Save only for what you typed.
 - Listing a room in the public directory shows as soon as your homeserver has done it. On a bad network the switch could go back although the room was listed.
 - When a new address for a room is refused after you pressed Cancel, the settings still say so.
+- Removing a picture also clears the message about an earlier one that could not be uploaded, and its Try again.
 
 ### Messages and pictures
 

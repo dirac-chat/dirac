@@ -69,7 +69,11 @@ export function PictureRow({
             <Act
               label={`Remove the picture of ${of}`}
               busy={removing.busy}
-              onClick={() => removing.run(() => save(undefined))}
+              onClick={() => {
+                // One that did not go up is given up with it.
+                upload.cancel();
+                removing.run(() => save(undefined));
+              }}
             >
               Remove
             </Act>
