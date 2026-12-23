@@ -58,6 +58,21 @@ test('every action is pinned to one commit, the same everywhere, with its versio
   }
 });
 
+test('workflows compile with the versions of the lock files, and updates wait a week', () => {
+  const commands = [];
+  for (const file of new Set(USES.map(({ file }) => file))) {
+    const text = readFileSync(new URL(`../.github/${file}`, import.meta.url), 'utf8');
+    for (const [command] of text.matchAll(/\bcargo (?:build|test|clippy|run|install) .*/g)) {
+      commands.push(command);
+      assert.match(command, / --locked\b/, `${file}: ${command}`);
+    }
+  }
+  assert.ok(commands.length > 10);
+  const updates = readFileSync(new URL('../.github/dependabot.yml', import.meta.url), 'utf8').split(/^  - package-ecosystem: /m).slice(1);
+  assert.ok(updates.length >= 2);
+  for (const update of updates) assert.match(update, /^    cooldown:\n      default-days: 7$/m);
+});
+
 test('no workflow gives its jobs more than reading the code, and no checkout keeps the token', () => {
   const writes = new Map([['release publish', ['contents']], ['cla cla', ['actions', 'contents', 'pull-requests']]]);
   for (const file of readdirSync(new URL('../.github/workflows/', import.meta.url))) {

@@ -46,11 +46,11 @@ jobs:
         with:
           workspaces: backend
       - name: Lints
-        run: cargo clippy -p dirac-host-tauri -p dirac-thumbnails --all-targets -- -D warnings
+        run: cargo clippy --locked -p dirac-host-tauri -p dirac-thumbnails --all-targets -- -D warnings
       - name: Tests of what the app keeps on disk
         run: |
-          cargo test -p dirac-host-tauri --lib -- --include-ignored store_key webview_storage process::tests::a_system_this_build
-          cargo test -p dirac-core --lib -- store_ page_ prefetch::
+          cargo test --locked -p dirac-host-tauri --lib -- --include-ignored store_key webview_storage process::tests::a_system_this_build
+          cargo test --locked -p dirac-core --lib -- store_ page_ prefetch::
       - name: The thumbnail worker, and that it is shut in
         # As it is shipped: unoptimized, a large picture takes all the time it has.
-        run: cargo test --release -p dirac-thumbnails
+        run: cargo test --locked --release -p dirac-thumbnails

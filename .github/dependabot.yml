@@ -1,6 +1,7 @@
 # Dependency updates, kept quiet on purpose. Each entry runs once a month,
 # collects its minor and patch updates into a single pull request, and keeps
-# at most two pull requests open. Major updates arrive one at a time.
+# at most two pull requests open. Major updates arrive one at a time. A version
+# is taken once it has been out for a week.
 
 version: 2
 updates:
@@ -12,6 +13,8 @@ updates:
       - /.github/actions/*
     schedule:
       interval: monthly
+    cooldown:
+      default-days: 7
     open-pull-requests-limit: 2
     labels: []
     groups:
@@ -28,6 +31,8 @@ updates:
     directory: /web
     schedule:
       interval: monthly
+    cooldown:
+      default-days: 7
     open-pull-requests-limit: 2
     labels: []
     ignore:
@@ -43,6 +48,8 @@ updates:
     directory: /scripts/wrangler
     schedule:
       interval: monthly
+    cooldown:
+      default-days: 7
     open-pull-requests-limit: 2
     labels: []
 
