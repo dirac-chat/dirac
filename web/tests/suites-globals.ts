@@ -8,6 +8,7 @@ import type {} from './backend.harness';
 import type {} from './call-share.harness';
 import type {} from './crypto-dialogs.harness';
 import type {} from './emoji-usage.harness';
+import type {} from './hooks.harness';
 import type {} from './inline-preview.harness';
 import type {} from './login-switch.harness';
 import type {} from './near-viewport.harness';
