@@ -514,7 +514,10 @@ impl Keeper {
         if !self.wanted(kind) {
             // Another device wrote it, or it was put back. Not known of an
             // event that cannot be read: what was changed goes on waiting.
-            let shut = self.remote.get(&kind).is_some_and(|remote| remote.shut);
+            let shut = self
+                .remote
+                .get(&kind)
+                .is_some_and(|remote| remote.lock.is_some());
             if !shut && self.writing.get(&kind).is_none_or(|w| w.since.is_none()) {
                 self.record.waiting.remove(&kind);
             }
