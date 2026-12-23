@@ -1,5 +1,6 @@
 import React, {
   ChangeEventHandler,
+  KeyboardEventHandler,
   MouseEventHandler,
   PointerEvent,
   useCallback,
@@ -412,6 +413,29 @@ function MemberList({
     { wait: 200 }
   );
 
+  // The name field gives its place back to the member count, whose button
+  // takes the focus.
+  const findRef = useRef<HTMLButtonElement>(null);
+  const closing = useRef(false);
+  const stopFinding = () => {
+    // What was typed last may still be on its way to the search.
+    if (searchInputRef.current) searchInputRef.current.value = '';
+    resetSearch();
+    closing.current = true;
+    setFindingMember(false);
+  };
+  useLayoutEffect(() => {
+    if (findingMember || !closing.current) return;
+    closing.current = false;
+    findRef.current?.focus({ preventScroll: true });
+  }, [findingMember]);
+  const handleFindKeyDown: KeyboardEventHandler = (evt) => {
+    if (countLabel === undefined || evt.key !== 'Escape' || evt.nativeEvent.isComposing) return;
+    // The room is not read for it, and its composer does not take the focus.
+    evt.stopPropagation();
+    stopFinding();
+  };
+
   const handleMemberClick: MouseEventHandler<HTMLButtonElement> = (evt) => {
     const btn = evt.currentTarget as HTMLButtonElement;
     const userId = btn.getAttribute('data-user-id');
@@ -444,6 +468,7 @@ function MemberList({
                   </Text>
                 </Box>
                 <IconButton
+                  ref={findRef}
                   className={TouchReach}
                   size="300"
                   radii="300"
@@ -463,6 +488,7 @@ function MemberList({
                   id="members-drawer-search"
                   name="members-drawer-search"
                   onChange={handleSearchChange}
+                  onKeyDown={handleFindKeyDown}
                   style={{ paddingRight: config.space.S200 }}
                   placeholder="Type name..."
                   variant="Surface"
@@ -478,10 +504,7 @@ function MemberList({
                             radii="300"
                             variant="Surface"
                             aria-label="Show the member count"
-                            onClick={() => {
-                              resetSearch();
-                              setFindingMember(false);
-                            }}
+                            onClick={stopFinding}
                           >
                             <Icon size="50" src={Icons.Cross} />
                           </IconButton>

@@ -100,6 +100,37 @@ await mainViewSuite((check) => {
     await reads(view, ['5 Members', 'Joined', 'A to Z', ...STAFF, ...REST]);
   });
 
+  check('the field that finds a member is left with Escape alone', { at }, async (view) => {
+    const { page } = view;
+    const { keyboard } = page;
+    await view.message(PIER).waitFor();
+    const all = ['5 Members', 'Joined', 'A to Z', ...STAFF, ...REST];
+    await reads(view, all);
+    const find = view.button('Find a member');
+    const hasFocus = (locator) =>
+      eventually(() => locator.evaluate((one) => one === document.activeElement), true, 'focus');
+    // As opened, with something found, and before it was looked for.
+    for (const typed of ['', 'ash', 'bra']) {
+      await find.focus();
+      await keyboard.press('Enter');
+      await hasFocus(page.getByPlaceholder('Type name...'));
+      await keyboard.type(typed);
+      if (typed === 'ash') await view.button('1 Result').waitFor();
+      await keyboard.press('Escape');
+      await hasFocus(find);
+      await page.waitForTimeout(350);
+      await reads(view, all, `everyone, after "${typed}"`);
+    }
+    assert.deepEqual(await view.asked('room.markRead'), [], 'the room is not read for it');
+    // So does its button.
+    await keyboard.press('Enter');
+    await keyboard.type('dov');
+    await view.button('Show the member count').click();
+    await hasFocus(find);
+    await page.waitForTimeout(350);
+    await reads(view, all, 'everyone');
+  });
+
   check('the list is narrowed to a membership, and sorted', { at }, async (view) => {
     await view.button('Joined').click();
     await eventually(() => view.offered(), ['Joined', 'Invited', 'Left', 'Kicked', 'Banned']);
