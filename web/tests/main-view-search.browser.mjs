@@ -417,6 +417,38 @@ await mainViewSuite((check) => {
     }
   );
 
+  check(
+    'the keys of an input method send and close nothing',
+    { at, chromium: 'words that are being composed' },
+    async (view) => {
+      const { page } = view;
+      const session = await view.context.newCDPSession(page);
+      const compose = (text) =>
+        session.send('Input.imeSetComposition', {
+          text,
+          selectionStart: text.length,
+          selectionEnd: text.length,
+        });
+      await view.world('push', TRAIL, { id: '$tokyo', sender: ADA, text: '東京 is far' });
+      await field(view).click();
+      const menu = view.over.getByText('Search in', { exact: true });
+      await menu.waitFor();
+      await compose('とうきょう');
+      for (const key of ['ArrowDown', 'Escape', 'Enter']) {
+        await page.keyboard.press(key);
+        await page.waitForTimeout(100);
+        assert.equal(await menu.count(), 1, key);
+        assert.equal(await column(view).count(), 0, key);
+        assert.equal(await field(view).evaluate((one) => one === document.activeElement), true);
+      }
+      await field(view).fill('');
+      await session.send('Input.insertText', { text: '東京' });
+      await page.keyboard.press('Enter');
+      await count(view, '1 result');
+      assert.deepEqual(await shown(view), ['tokyo']);
+    }
+  );
+
   // --- What is asked ----------------------------------------------------------
 
   check('odd words are asked for just as they were typed', { at }, async (view) => {

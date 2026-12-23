@@ -25,6 +25,7 @@ import {
 } from 'folds';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { useAccount } from '../../../../backend/hooks';
+import { useComposingCheck } from '../../../hooks/useComposingCheck';
 import { useRoomSummary, useRooms } from '../../../hooks/useRooms';
 import { SearchFieldText } from '../../message-search/searchField.css';
 import { aliasOrRoomId } from '../../../state/rooms';
@@ -299,7 +300,10 @@ export function HeaderSearchBar({ room, direct, autoFocus, onDone }: HeaderSearc
     const rect = barRef.current?.getBoundingClientRect();
     if (rect) setAnchor(rect);
   };
+  const isComposing = useComposingCheck();
   const onKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    // The keys choose among the words an input method offers.
+    if (isComposing(event)) return;
     if (event.key === 'Enter') {
       event.preventDefault();
       submit();
