@@ -193,6 +193,18 @@ await signInSuite((check) => {
   );
 
   check(
+    'single sign-on in its window waits as long as it takes',
+    { at: adding, start: withRobin },
+    async (view) => {
+      const popup = await signOnWindow(view);
+      await later(view.page, 26 * 60);
+      await pick(popup, 'Wren');
+      await closed(view);
+      await eventually(() => signedIn(view), [ROBIN, WREN]);
+    }
+  );
+
+  check(
     'single sign-on through the page itself comes back signed in',
     { at: HARBOR, start: { servers } },
     async (view) => {

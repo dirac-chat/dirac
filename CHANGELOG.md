@@ -111,6 +111,10 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - The Wi-Fi of a plane or a hotel answers everything with its sign-in page until you signed in there. Dirac no longer takes that page for your homeserver's answer: no message, reaction or deletion is given up for it, and no picture is replaced by it. If the homeserver's certificate is refused on such a Wi-Fi, Dirac says that its sign-in page may be why.
 - A picture that cannot load without a connection says so and loads by itself once there is one, instead of asking you to press Retry.
 
+### Signing in
+
+- When you add an account by single sign-on, you can take as long as you need on the sign-in page. After ten minutes the sign-in was refused.
+
 ## [v2.0.0-alpha.18] - 2026-12-23
 
 ### Phones and tablets

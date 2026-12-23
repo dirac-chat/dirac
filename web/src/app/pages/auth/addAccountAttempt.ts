@@ -234,9 +234,6 @@ export const settleClaims = (backend: AppBackend): void => {
   });
 };
 
-/** How long a single sign-on in its own window may take. */
-const SSO_PATIENCE_MS = 10 * 60_000;
-
 /** Sign-ons of this tab that were given up: their return says so. */
 const voided = new Set<string>();
 
@@ -261,7 +258,7 @@ export class AddAccountAttempt {
 
   canceled = false;
 
-  private departure?: { id: string; server: string; slot: string; until: number };
+  private departure?: { id: string; server: string; slot: string };
 
   private readonly backend: AppBackend;
 
@@ -311,22 +308,18 @@ export class AddAccountAttempt {
   depart(id: string, server: string, slot: string): boolean {
     if (this.canceled || slot !== this.taken) return false;
     if (this.departure) voided.add(this.departure.id);
-    this.departure = { id, server, slot, until: Date.now() + SSO_PATIENCE_MS };
+    this.departure = { id, server, slot };
     return true;
   }
 
   /**
    * The sign-on `id` came back: what it was for, if it is the one this
-   * attempt waits for and in time. It is not awaited any more either way.
+   * attempt waits for, however long it took. It is not awaited any more then.
    */
   arrive(id: string): { server: string; slot: string } | undefined {
     const awaited = this.departure;
     if (!awaited || awaited.id !== id || this.canceled) return undefined;
     this.departure = undefined;
-    if (Date.now() > awaited.until) {
-      voided.add(id);
-      return undefined;
-    }
     return { server: awaited.server, slot: awaited.slot };
   }
 
