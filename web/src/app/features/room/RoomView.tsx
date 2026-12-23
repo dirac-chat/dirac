@@ -19,8 +19,7 @@ import { Page } from '../../components/page';
 import { useMarkAsRead } from '../../hooks/useMarkAsRead';
 import { editableActiveElement, overlayOpen } from '../../utils/dom';
 import { escapeTaken as escapeUsed } from '../../utils/escapeTaken';
-import { settingsAtom } from '../../state/settings';
-import { useSetting } from '../../state/hooks/settings';
+import { useSetting } from '../../state/preferences';
 import { PerfProfiler } from '../../perf/PerfProbe';
 import { PanelErrorBoundary } from '../../components/error-boundary';
 import { useElementSizeObserver } from '../../hooks/useElementSizeObserver';
@@ -112,8 +111,8 @@ export function RoomView({
   );
 
   const desktop = useScreenSizeContext() === ScreenSize.Desktop;
-  const [hideActivity] = useSetting(settingsAtom, 'hideActivity');
-  const [showHidden] = useSetting(settingsAtom, 'showHiddenEvents');
+  const hideActivity = !useSetting('activity')[0];
+  const [showHidden] = useSetting('showHiddenEvents');
 
   // Keep history ready for menus that freeze their shortcuts as soon as they open.
   const account = useAccount();

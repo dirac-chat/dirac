@@ -25,10 +25,9 @@ import { PowerIcon } from '../../../components/power';
 import * as customHtmlCss from '../../../styles/CustomHtml.css';
 import { EventItem, PollState } from '../../../../backend/protocol.gen';
 import { IImageContent } from '../../../../types/matrix/common';
-import { useSetting } from '../../../state/hooks/settings';
+import { useSetting } from '../../../state/preferences';
 import { useLinkPreviews } from '../../../state/hooks/encUrlPreview';
 import { useRoomSummary } from '../../../hooks/useRooms';
-import { settingsAtom } from '../../../state/settings';
 import { useRoomMediaAutoLoad } from '../../../state/hooks/hiddenMedia';
 import { SenderLook, useSenderLook } from '../../../hooks/usePowerTags';
 import { useRoomDetails } from '../../../hooks/useRoomDetails';
@@ -85,8 +84,8 @@ export function useRoomEventSummaryRenderer(
   const { linkifyOpts, htmlReactParserOptions } = useMessageParsing(roomId, memberOf);
   const mediaAutoLoad = useRoomMediaAutoLoad(roomId);
   const urlPreview = useLinkPreviews(useRoomSummary(roomId));
-  const [hour24Clock] = useSetting(settingsAtom, 'hour24Clock');
-  const [dateFormatString] = useSetting(settingsAtom, 'dateFormatString');
+  const [hour24Clock] = useSetting('clock24');
+  const [dateFormatString] = useSetting('dateFormat');
   // Names in the color of their power tag, with its icon, as in the timeline.
   const senderLook = useSenderLook(roomId, useRoomDetails(roomId), direct);
 

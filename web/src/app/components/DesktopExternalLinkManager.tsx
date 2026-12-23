@@ -17,8 +17,7 @@ import { OverlayCenter } from './OverlayCenter';
 import { useDesktopExternalLinks } from '../hooks/useDesktopExternalLinks';
 import { useElementSizeObserver } from '../hooks/useElementSizeObserver';
 import { ScreenSize, useScreenSizeContext } from '../hooks/useScreenSize';
-import { useSetting } from '../state/hooks/settings';
-import { settingsAtom } from '../state/settings';
+import { useSetting } from '../state/preferences';
 import { setExternalUrlConfirmationHandler } from '../utils/desktop';
 import { appAnswers } from '../host/ways';
 import { stopPropagation } from '../utils/keyboard';
@@ -30,10 +29,7 @@ export function DesktopExternalLinkManager() {
   const screenSize = useScreenSizeContext();
   const [viewportWidth, setViewportWidth] = useState(document.body.clientWidth);
 
-  const [confirmExternalLinks, setConfirmExternalLinks] = useSetting(
-    settingsAtom,
-    'confirmExternalLinks'
-  );
+  const [confirmExternalLinks, setConfirmExternalLinks] = useSetting('askBeforeLinks');
   const [pendingUrl, setPendingUrl] = useState<URL>();
   const pendingResolveRef = useRef<((confirmed: boolean) => void) | undefined>(undefined);
 

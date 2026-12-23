@@ -16,8 +16,7 @@ import { UsageSwitcher } from './UsageSwitcher';
 import { ImagePackProfile, ImagePackProfileEdit } from './PackMeta';
 import * as css from './style.css';
 import { useFilePicker } from '../../hooks/useFilePicker';
-import { useSetting } from '../../state/hooks/settings';
-import { settingsAtom } from '../../state/settings';
+import { useSetting } from '../../state/preferences';
 import {
   PackUpload,
   PackUploadItem,
@@ -50,7 +49,7 @@ export const ImagePackContent = as<'div', ImagePackContentProps>(
 
     const images = useMemo(() => Array.from(imagePack.images.collection.values()), [imagePack]);
     const [files, setFiles] = useState<PackUploadItem[]>([]);
-    const [optimizeUploads] = useSetting(settingsAtom, 'optimizePackImages');
+    const [optimizeUploads] = useSetting('shrinkPackPictures');
     const [uploadSession] = useState(() => new PackUploadSession());
     const editBase = useRef(imagePack.content);
     const [results, setResults] = useState<Map<string, string>>(new Map());

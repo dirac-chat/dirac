@@ -10,8 +10,7 @@ import {
   parseEncUrlPreview,
   subscribeEncUrlPreview,
 } from '../encUrlPreview';
-import { settingsAtom } from '../settings';
-import { useSetting } from './settings';
+import { useSetting } from '../preferences';
 
 /**
  * The current account's answer about link previews in encrypted rooms, read
@@ -39,7 +38,7 @@ export const useEncUrlPreviewPromptDismissed = (): [boolean, () => void] => {
 export const useLinkPreviews = (
   room: { encrypted: boolean; encryptionKnown: boolean } | undefined
 ): boolean => {
-  const [urlPreview] = useSetting(settingsAtom, 'urlPreview');
+  const [urlPreview] = useSetting('linkPreviews');
   const [{ show }] = useEncUrlPreview();
   return linkPreviewsShown(room, urlPreview, show);
 };

@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useBackend, useStreamItems } from '../../../backend/hooks';
-import { useSetting } from '../../state/hooks/settings';
-import { settingsAtom } from '../../state/settings';
+import { useSetting } from '../../state/preferences';
 import { handStoredChoice } from './storedChoice';
 import { keepRemoving, removeOldIndexFrom } from './oldIndex';
 
@@ -37,7 +36,7 @@ const RETRY_AFTER = 5000;
 export function OldSearchIndex() {
   const backend = useBackend();
   const accounts = useStreamItems('accounts', {}, undefined);
-  const [indexingWanted] = useSetting(settingsAtom, 'encryptedSearchIndex');
+  const [indexingWanted] = useSetting('indexEncryptedRooms');
   const handed = useRef(new Set<string>());
   const [retry, setRetry] = useState(0);
   const running = accounts

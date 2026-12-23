@@ -17,7 +17,7 @@ import { TUploadContent } from '../../utils/matrix';
 import { getFileTypeIcon } from '../../utils/common';
 import { outboxEntryVisibilityDelay } from './outboxVisibility';
 import { timeLocaleClock } from '../../utils/time';
-import { useTimeZone } from '../../state/hooks/settings';
+import { useTimeZone } from '../../state/preferences';
 
 const MAX_THUMBS = 4;
 

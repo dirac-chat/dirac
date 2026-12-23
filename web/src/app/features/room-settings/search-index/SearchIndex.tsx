@@ -15,8 +15,7 @@ import {
 import { Page, PageContent } from '../../../components/page';
 import { SettingsHeaderClose } from '../../../components/SettingsHeaderClose';
 import { useSettingsRoom } from '../../common-settings/settingsRoom';
-import { useSetting, useTimeZone } from '../../../state/hooks/settings';
-import { settingsAtom } from '../../../state/settings';
+import { useSetting, useTimeZone } from '../../../state/preferences';
 import { TimeZone, timeDateAndTime } from '../../../utils/time';
 import { copyToClipboard } from '../../../utils/dom';
 import { useCommand } from '../../../../backend/hooks';
@@ -53,8 +52,8 @@ const HISTORY_TEXT: Record<HistoryState, string> = {
 
 export function SearchIndex({ requestClose }: SearchIndexProps) {
   const { roomId, summary } = useSettingsRoom();
-  const [dateFormatString] = useSetting(settingsAtom, 'dateFormatString');
-  const [hour24Clock] = useSetting(settingsAtom, 'hour24Clock');
+  const [dateFormatString] = useSetting('dateFormat');
+  const [hour24Clock] = useSetting('clock24');
   const timeZone = useTimeZone();
   const stamp = (ts: number | null | undefined) =>
     formatTimestamp(ts, dateFormatString, hour24Clock, timeZone);
@@ -66,7 +65,7 @@ export function SearchIndex({ requestClose }: SearchIndexProps) {
     unavailableReason: encryptedSearchUnavailableReason,
   } = useEncryptedSearchAvailability();
   const { status, roomsKnown } = useRoomIndexStatus(room.roomId);
-  const [developerTools] = useSetting(settingsAtom, 'developerTools');
+  const [developerTools] = useSetting('developerTools');
   const progress = status?.progress;
   const gap = progress?.nextGap;
   const [toggleError, setToggleError] = useState<string | null>(null);

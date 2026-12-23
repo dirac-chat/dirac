@@ -1,7 +1,6 @@
 import { useEffect } from 'react';
 import { useAccount, useCommand } from '../../backend/hooks';
-import { useSetting } from '../state/hooks/settings';
-import { settingsAtom } from '../state/settings';
+import { useSetting } from '../state/preferences';
 
 // How long the pointer or the focus rests on a room before the room is
 // asked for: passing over a list of rooms asks for none of them.
@@ -18,7 +17,7 @@ const asked = new Map<string, number>();
 export const useWarmRoom = (roomId: string, about: boolean) => {
   const account = useAccount();
   const command = useCommand();
-  const [showHidden] = useSetting(settingsAtom, 'showHiddenEvents');
+  const [showHidden] = useSetting('showHiddenEvents');
 
   useEffect(() => {
     if (!about) return undefined;

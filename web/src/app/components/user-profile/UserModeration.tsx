@@ -7,8 +7,7 @@ import { useCommand } from '../../../backend/hooks';
 import { useProfileRoomId } from './context';
 import { BreakWord } from '../../styles/Text.css';
 import { useSendInvite } from '../../state/hooks/historyShare';
-import { useSetting, useTimeZone } from '../../state/hooks/settings';
-import { settingsAtom } from '../../state/settings';
+import { useSetting, useTimeZone } from '../../state/preferences';
 import { timeDayMonYear, timeHourMinute } from '../../utils/time';
 
 type UserKickAlertProps = {
@@ -17,8 +16,8 @@ type UserKickAlertProps = {
   ts?: number;
 };
 export function UserKickAlert({ reason, kickedBy, ts }: UserKickAlertProps) {
-  const [hour24Clock] = useSetting(settingsAtom, 'hour24Clock');
-  const [dateFormatString] = useSetting(settingsAtom, 'dateFormatString');
+  const [hour24Clock] = useSetting('clock24');
+  const [dateFormatString] = useSetting('dateFormat');
   const zone = useTimeZone();
 
   const time = ts ? timeHourMinute(ts, hour24Clock, zone) : undefined;
@@ -68,8 +67,8 @@ type UserBanAlertProps = {
 export function UserBanAlert({ userId, reason, canUnban, bannedBy, ts }: UserBanAlertProps) {
   const command = useCommand();
   const roomId = useProfileRoomId();
-  const [hour24Clock] = useSetting(settingsAtom, 'hour24Clock');
-  const [dateFormatString] = useSetting(settingsAtom, 'dateFormatString');
+  const [hour24Clock] = useSetting('clock24');
+  const [dateFormatString] = useSetting('dateFormat');
   const zone = useTimeZone();
 
   const time = ts ? timeHourMinute(ts, hour24Clock, zone) : undefined;
@@ -144,8 +143,8 @@ type UserInviteAlertProps = {
 export function UserInviteAlert({ userId, reason, canKick, invitedBy, ts }: UserInviteAlertProps) {
   const command = useCommand();
   const roomId = useProfileRoomId();
-  const [hour24Clock] = useSetting(settingsAtom, 'hour24Clock');
-  const [dateFormatString] = useSetting(settingsAtom, 'dateFormatString');
+  const [hour24Clock] = useSetting('clock24');
+  const [dateFormatString] = useSetting('dateFormat');
   const zone = useTimeZone();
 
   const time = ts ? timeHourMinute(ts, hour24Clock, zone) : undefined;

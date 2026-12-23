@@ -1,8 +1,7 @@
 import { useCallback, useContext } from 'react';
-import { useStore } from 'jotai';
 import { useCommand } from '../../backend/hooks';
 import { ReadFailuresContext } from '../features/room/NoticeToasts';
-import { settingsAtom } from '../state/settings';
+import { settings } from '../state/preferences';
 import { wasCancelled } from '../utils/quietRetry';
 import { markAsReadFailure, roomSetKey } from '../utils/markRoomsRead';
 
@@ -13,7 +12,6 @@ import { markAsReadFailure, roomSetKey } from '../utils/markRoomsRead';
 export const useMarkRoomsAsRead = () => {
   const command = useCommand();
   const reportFailure = useContext(ReadFailuresContext);
-  const store = useStore();
 
   return useCallback(
     (roomIds: string[]) => {
@@ -25,7 +23,7 @@ export const useMarkRoomsAsRead = () => {
         reportFailure(key);
         const failed = await command('rooms.markRead', {
           roomIds: attempt,
-          private: store.get(settingsAtom).hideActivity,
+          private: !settings.get('activity'),
         }).catch((error) => (wasCancelled(error) ? [] : attempt));
         if (failed.length > 0) {
           reportFailure(key, {
@@ -37,6 +35,6 @@ export const useMarkRoomsAsRead = () => {
 
       return run(ids);
     },
-    [command, reportFailure, store]
+    [command, reportFailure]
   );
 };

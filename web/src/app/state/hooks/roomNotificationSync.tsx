@@ -8,8 +8,7 @@ import {
   makeRoomNotificationMirrorConfig,
 } from '../roomNotificationSync';
 import { useRoomNotificationOverridesAtom } from './roomNotificationOverrides';
-import { settingsAtom } from '../settings';
-import { useSetting } from './settings';
+import { useSetting } from '../preferences';
 import { useAccountDataMirror, useBackendAccountDataSource } from './accountDataMirror';
 import { SYNC_JOIN_PROMPT_PRIORITY, SyncPromptCopy } from '../syncAcrossDevices';
 import { useRegisterSyncJoinPrompt } from './syncAcrossDevices';
@@ -80,7 +79,7 @@ export function RoomNotificationSync({ children }: RoomNotificationSyncProps) {
   const command = useCommand();
   const overridesAtom = useRoomNotificationOverridesAtom();
   const store = useStore();
-  const [syncEnabled, setSyncEnabled] = useSetting(settingsAtom, 'syncRoomNotificationOverrides');
+  const [syncEnabled, setSyncEnabled] = useSetting('syncRoomLevels');
 
   const source = useBackendAccountDataSource(REMOTE_TYPES);
   const config = useMemo(

@@ -87,8 +87,7 @@ import { makeMediaClient } from '../../utils/media/mediaClient';
 import { MediaClientProvider } from '../../hooks/useMediaClient';
 import { getHomePath, getLoginPath } from '../pathUtils';
 import { getLastActivePath } from '../lastActivePath';
-import { useSetting, useTimeZone } from '../../state/hooks/settings';
-import { settingsAtom } from '../../state/settings';
+import { useSetting, useTimeZone } from '../../state/preferences';
 import { onShellNotificationClick, setShellNotificationSettings } from '../../utils/desktop';
 import { deleteAfterLoginRedirectPath } from '../afterLoginRedirectPath';
 import { clearSsoHistory } from '../auth/authHistory';
@@ -467,8 +466,8 @@ function SessionEnded({ summary, dismiss }: { summary: AccountSummary; dismiss?:
     text = `Dirac could not start ${who} on this device. Log in again to continue.`;
   }
   // What this device noted when it showed the account so, if it did.
-  const [hour24Clock] = useSetting(settingsAtom, 'hour24Clock');
-  const [dateFormatString] = useSetting(settingsAtom, 'dateFormatString');
+  const [hour24Clock] = useSetting('clock24');
+  const [dateFormatString] = useSetting('dateFormat');
   const timeZone = useTimeZone();
   const reason = sessionEndedReason(summary.whyEnded, hour24Clock, dateFormatString, timeZone);
 
@@ -729,8 +728,8 @@ function reportNotificationError(error: unknown) {
  * what it was for.
  */
 function useShellNotifications(active: string | undefined) {
-  const [enabled] = useSetting(settingsAtom, 'showNotifications');
-  const [content] = useSetting(settingsAtom, 'showNotificationContent');
+  const [enabled] = useSetting('notifyHere');
+  const [content] = useSetting('notifyContent');
   const switchTo = useSwitchAccount();
   const openVerification = useOpenVerification(active);
   const activeRef = useRef(active);

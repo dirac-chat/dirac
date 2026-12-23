@@ -27,8 +27,7 @@ import {
   packOptimizationLabel,
 } from './PackUpload';
 import { PackUploadSession } from '../../utils/media/uploadPackMedia';
-import { useSetting } from '../../state/hooks/settings';
-import { settingsAtom } from '../../state/settings';
+import { useSetting } from '../../state/preferences';
 import { PackMetaReader } from '../../plugins/custom-emoji';
 
 type ImagePackAvatarProps = {
@@ -118,7 +117,7 @@ export function ImagePackProfileEdit({ meta, onCancel, onSave }: ImagePackProfil
 
   const [imageItem, setImageItem] = useState<PackUploadItem>();
   const [session] = useState(() => new PackUploadSession());
-  const [optimize] = useSetting(settingsAtom, 'optimizePackImages');
+  const [optimize] = useSetting('shrinkPackPictures');
   const [result, setResult] = useState('');
   const avatarFileUrl = useObjectURL(imageItem?.file);
   const uploadingAvatar = !!imageItem;

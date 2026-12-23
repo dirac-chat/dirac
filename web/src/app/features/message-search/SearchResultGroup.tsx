@@ -64,9 +64,8 @@ import { copyToClipboard } from '../../utils/dom';
 import { stopPropagation } from '../../utils/keyboard';
 import type { ReactionCount, SearchHit } from '../../../backend/protocol.gen';
 import { SearchEvent, debugCopy, heldHit, useSearchIndexStateRef } from './searchIndex';
-import { useSetting } from '../../state/hooks/settings';
+import { useSetting } from '../../state/preferences';
 import { useRoomMediaAutoLoad } from '../../state/hooks/hiddenMedia';
-import { settingsAtom } from '../../state/settings';
 import { PopOut } from '../../components/popout';
 import { IImageContent } from '../../../types/matrix/common';
 import { BackendError } from '../../../backend/client';
@@ -299,7 +298,7 @@ function SearchResultGroupView({
   // As the room's own timeline would: the encrypted rooms' answer for
   // messages that were encrypted.
   const urlPreview = useLinkPreviews(room);
-  const [developerTools] = useSetting(settingsAtom, 'developerTools');
+  const [developerTools] = useSetting('developerTools');
   const [debugMenuAnchor, setDebugMenuAnchor] = useState<RectCords>();
   const [debugSelection, setDebugSelection] = useState<DebugSelection>();
   const highlightRegex = useMemo(() => makeHighlightRegex(highlights), [highlights]);

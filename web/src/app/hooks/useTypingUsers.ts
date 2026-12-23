@@ -1,6 +1,5 @@
 import { useAccount, useStreamValue } from '../../backend/hooks';
-import { useSetting } from '../state/hooks/settings';
-import { settingsAtom } from '../state/settings';
+import { useSetting } from '../state/preferences';
 
 const NOBODY: string[] = [];
 
@@ -12,7 +11,7 @@ const NOBODY: string[] = [];
  */
 export const useTypingUsers = (roomId: string): string[] => {
   const account = useAccount();
-  const [hideActivity] = useSetting(settingsAtom, 'hideActivity');
+  const hideActivity = !useSetting('activity')[0];
   const typing = useStreamValue('typing', { roomId }, account) ?? NOBODY;
   return hideActivity ? NOBODY : typing;
 };

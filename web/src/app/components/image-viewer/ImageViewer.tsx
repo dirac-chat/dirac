@@ -23,9 +23,9 @@ import type { Pan } from '../../hooks/usePan';
 import { useMediaDownload } from '../../hooks/useMediaDownload';
 import { bytesToSize } from '../../utils/common';
 import { copyToClipboard } from '../../utils/dom';
-import { useSetting, useTimeZone } from '../../state/hooks/settings';
+import { useSetting, useTimeZone } from '../../state/preferences';
 import { TimeZone, timeDateAndTime } from '../../utils/time';
-import { ImageViewerMetadataPanelTab, settingsAtom } from '../../state/settings';
+import { ImageViewerMetadataPanelTab } from '../../state/settings';
 import type { GenerationMetadataSummary } from './generationMetadata';
 import { useMediaQuery } from '../../hooks/useMediaQuery';
 import { useModalHistoryClose } from '../../hooks/useModalHistoryClose';
@@ -466,22 +466,10 @@ export const ImageViewer = as<'div', ImageViewerProps>(
     ref
   ) => {
     useModalHistoryClose('image-viewer', requestClose);
-    const [showThumbnailGallery, setShowThumbnailGallery] = useSetting(
-      settingsAtom,
-      'imageViewerThumbnailGallery'
-    );
-    const [showMetadataPanel, setShowMetadataPanel] = useSetting(
-      settingsAtom,
-      'imageViewerInfoPanel'
-    );
-    const [preferredMetadataTab, setPreferredMetadataTab] = useSetting(
-      settingsAtom,
-      'imageViewerMetadataPanelTab'
-    );
-    const [autoLoadExtraMetadata, setAutoLoadExtraMetadata] = useSetting(
-      settingsAtom,
-      'imageViewerAutoLoadExtraMetadata'
-    );
+    const [showThumbnailGallery, setShowThumbnailGallery] = useSetting('viewerGallery');
+    const [showMetadataPanel, setShowMetadataPanel] = useSetting('viewerInfo');
+    const [preferredMetadataTab, setPreferredMetadataTab] = useSetting('viewerInfoTab');
+    const [autoLoadExtraMetadata, setAutoLoadExtraMetadata] = useSetting('viewerExtraMetadata');
     const startDownload = useMediaDownload();
     const compactControls = useMediaQuery(IMAGE_VIEWER_COMPACT_CONTROLS_QUERY);
     const galleryItemHeight = compactControls ? GALLERY_ITEM_HEIGHT_COMPACT : GALLERY_ITEM_HEIGHT;
@@ -605,8 +593,8 @@ export const ImageViewer = as<'div', ImageViewerProps>(
 
       copyFeedbackTimeoutRef.current.set(rowId, timeoutId);
     }, []);
-    const [dateFormatString] = useSetting(settingsAtom, 'dateFormatString');
-    const [hour24Clock] = useSetting(settingsAtom, 'hour24Clock');
+    const [dateFormatString] = useSetting('dateFormat');
+    const [hour24Clock] = useSetting('clock24');
     const timeZone = useTimeZone();
     const metadataRows = useMemo(() => {
       if (!metadataPanelVisible) return [];

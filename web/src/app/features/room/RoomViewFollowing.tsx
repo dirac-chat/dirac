@@ -6,8 +6,7 @@ import * as css from './RoomViewFollowing.css';
 import { EventReaders } from '../../components/event-readers';
 import { DrawerOrModal } from '../../components/drawer/DrawerOrModal';
 import { UserAvatar } from '../../components/user-avatar';
-import { useSetting } from '../../state/hooks/settings';
-import { settingsAtom } from '../../state/settings';
+import { useSetting } from '../../state/preferences';
 import { EventItem, Focus } from '../../../backend/protocol.gen';
 import { useAccount, useStreamList } from '../../../backend/hooks';
 import { memberName, useMembersOf } from '../../hooks/useMembers';
@@ -36,7 +35,7 @@ export const RoomViewFollowing = as<'div', RoomViewFollowingProps>(
   ({ className, roomId, focus, ...props }, ref) => {
     const account = useAccount();
     const mediaUrl = useMediaUrl();
-    const [showHiddenEvents] = useSetting(settingsAtom, 'showHiddenEvents');
+    const [showHiddenEvents] = useSetting('showHiddenEvents');
     const [open, setOpen] = useState(false);
     // The same stream the timeline shows, so nothing is loaded twice.
     const items = useStreamList(

@@ -8,8 +8,7 @@ import { Page, PageContent, PageContentCenter, PageHeader } from '../../../compo
 import { SequenceCard } from '../../../components/sequence-card';
 import { ScreenSize, useScreenSizeContext } from '../../../hooks/useScreenSize';
 import { useSetMobileNavOpen } from '../../../state/mobileNav';
-import { useSetting } from '../../../state/hooks/settings';
-import { settingsAtom } from '../../../state/settings';
+import { useSetting } from '../../../state/preferences';
 import { mDirectAtom } from '../../../state/mDirectList';
 import { roomUnread } from '../../../state/rooms';
 import { VirtualTile } from '../../../components/virtualizer';
@@ -151,8 +150,8 @@ export function Notifications() {
   const setMobileNavOpen = useSetMobileNavOpen();
   const scrollRef = useRef<HTMLDivElement>(null);
   const scrollTopAnchorRef = useRef<HTMLDivElement>(null);
-  const [hour24Clock] = useSetting(settingsAtom, 'hour24Clock');
-  const [dateFormatString] = useSetting(settingsAtom, 'dateFormatString');
+  const [hour24Clock] = useSetting('clock24');
+  const [dateFormatString] = useSetting('dateFormat');
 
   const [searchParams, setSearchParams] = useSearchParams();
   const onlyHighlights = searchParams.get('only') === 'highlight';

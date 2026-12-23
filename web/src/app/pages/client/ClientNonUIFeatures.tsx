@@ -18,9 +18,8 @@ import {
   showShellNotification,
   showShellSignInNotification,
 } from '../../utils/desktop';
-import { useSetting } from '../../state/hooks/settings';
+import { useSetting } from '../../state/preferences';
 import { useIgnoredUsers } from '../../hooks/useIgnoredUsers';
-import { settingsAtom } from '../../state/settings';
 import { useSwitchAccount } from '../../hooks/useSwitchAccount';
 import { useOpenVerification } from '../../hooks/useOpenVerification';
 import { signInNotice, signInRequest } from '../../state/verificationRequest';
@@ -54,7 +53,7 @@ import { isSpaceRoom, roomAvatarMxc } from '../../state/rooms';
 import { AndroidNotifier } from './AndroidNotifier';
 
 function PageZoomFeature() {
-  const [pageZoom] = useSetting(settingsAtom, 'pageZoom');
+  const [pageZoom] = useSetting('zoom');
 
   if (pageZoom === 100) {
     document.documentElement.style.removeProperty('font-size');
@@ -66,8 +65,8 @@ function PageZoomFeature() {
 }
 
 function ImageHoverFitFeature() {
-  const [shrinkTimelineImages] = useSetting(settingsAtom, 'shrinkTimelineImages');
-  const [hoverSwapTimelineImageFit] = useSetting(settingsAtom, 'hoverSwapTimelineImageFit');
+  const [shrinkTimelineImages] = useSetting('pictureShrink');
+  const [hoverSwapTimelineImageFit] = useSetting('pictureHoverFit');
 
   useEffect(() => {
     document.body.dataset.timelineImageFit = shrinkTimelineImages ? 'contain' : 'cover';
@@ -163,8 +162,8 @@ function InviteNotifications() {
 
   const switchTo = useSwitchAccount();
   const alive = useAlive();
-  const [showNotifications] = useSetting(settingsAtom, 'showNotifications');
-  const [notificationSound] = useSetting(settingsAtom, 'isNotificationSounds');
+  const [showNotifications] = useSetting('notifyHere');
+  const [notificationSound] = useSetting('notifySound');
 
   const notify = useCallback(
     (newInvites: number) => {
@@ -271,9 +270,9 @@ function MessageNotifications({ shown, slot }: { shown: boolean; slot: string })
     () => replica.store('rooms', {}, account, signIn),
     [replica, account, signIn]
   );
-  const [showNotifications] = useSetting(settingsAtom, 'showNotifications');
-  const [notificationSound] = useSetting(settingsAtom, 'isNotificationSounds');
-  const [showContent] = useSetting(settingsAtom, 'showNotificationContent');
+  const [showNotifications] = useSetting('notifyHere');
+  const [notificationSound] = useSetting('notifySound');
+  const [showContent] = useSetting('notifyContent');
   const showContentRef = useRef(showContent);
   showContentRef.current = showContent;
   const matches = useMatches();
@@ -651,8 +650,8 @@ function SignInNotifications({ shown }: { shown?: string }) {
   const account = useAccount();
   const verification = useStreamValue('verification', {}, account) ?? undefined;
   const verifiedHere = deviceVerification(useShownSessionVerification(account));
-  const [showNotifications] = useSetting(settingsAtom, 'showNotifications');
-  const [notificationSound] = useSetting(settingsAtom, 'isNotificationSounds');
+  const [showNotifications] = useSetting('notifyHere');
+  const [notificationSound] = useSetting('notifySound');
   const open = useOpenVerification(shown);
   const alive = useAlive();
   const notificationRef = useRef<Notification>(undefined);

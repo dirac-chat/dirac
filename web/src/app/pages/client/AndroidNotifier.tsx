@@ -1,8 +1,7 @@
 import { notifier } from '../../host/ways';
 import { useEffect } from 'react';
 import { useSetAtom } from 'jotai';
-import { useSetting } from '../../state/hooks/settings';
-import { settingsAtom } from '../../state/settings';
+import { useSetting } from '../../state/preferences';
 import { useSelectedRoom } from '../../hooks/router/useSelectedRoom';
 import { useInboxNotificationsSelected } from '../../hooks/router/useInbox';
 import { useAccount } from '../../../backend/hooks';
@@ -53,9 +52,9 @@ export function AndroidNotifier() {
   const account = useAccount();
   const roomId = useSelectedRoom();
   const inbox = useInboxNotificationsSelected();
-  const [enabled] = useSetting(settingsAtom, 'showNotifications');
-  const [sound] = useSetting(settingsAtom, 'isNotificationSounds');
-  const [content] = useSetting(settingsAtom, 'showNotificationContent');
+  const [enabled] = useSetting('notifyHere');
+  const [sound] = useSetting('notifySound');
+  const [content] = useSetting('notifyContent');
   const setKept = useSetAtom(notifierSettingsKeptAtom);
 
   useEffect(() => {

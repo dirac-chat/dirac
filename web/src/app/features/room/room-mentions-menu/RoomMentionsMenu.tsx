@@ -21,8 +21,7 @@ import { ContainerColor } from '../../../styles/ContainerColor.css';
 import { VirtualTile } from '../../../components/virtualizer';
 import { useRoomNavigate } from '../../../hooks/useRoomNavigate';
 import { useRoomMentions } from '../../../hooks/useRoomMentions';
-import { useSetting } from '../../../state/hooks/settings';
-import { settingsAtom } from '../../../state/settings';
+import { useSetting } from '../../../state/preferences';
 import { useOpenRoomSettings } from '../../../state/hooks/roomSettings';
 import { RoomSettingsPage } from '../../../state/roomSettings';
 import { useSpaceIdOptionally } from '../../../hooks/useSpaceRooms';
@@ -479,7 +478,7 @@ export const RoomMentionsMenu = forwardRef<HTMLDivElement, RoomMentionsMenuProps
   // footer controls below the visible area — so fill the drawer instead.
   const screenSize = useScreenSizeContext();
   const mobile = screenSize === ScreenSize.Mobile || mobileOrTablet();
-  const [includeNames, setIncludeNames] = useSetting(settingsAtom, 'recentMentionsIncludeNames');
+  const [includeNames, setIncludeNames] = useSetting('mentionNames');
   // The user's nickname in the room: none (`''`) once the member is known
   // without one, as after it was taken away.
   const me = useMember(props.room.roomId, useAccount());

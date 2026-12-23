@@ -1,7 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Box, Button, Switch, Text } from 'folds';
-import { useSetting } from '../../state/hooks/settings';
-import { settingsAtom } from '../../state/settings';
+import { useSetting } from '../../state/preferences';
 import { SettingTile } from '../setting-tile';
 import { useMediaClient } from '../../hooks/useMediaClient';
 import { useMediaConfig } from '../../hooks/useMediaConfig';
@@ -21,7 +20,7 @@ export const avatarPreparationLabel = (media: PreparedPackMedia) => {
 };
 
 export function AvatarOptimizationSwitch() {
-  const [enabled, setEnabled] = useSetting(settingsAtom, 'optimizeAvatars');
+  const [enabled, setEnabled] = useSetting('shrinkAvatars');
   return (
     <SettingTile
       title="Optimize profile pictures"

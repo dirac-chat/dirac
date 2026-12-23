@@ -38,8 +38,7 @@ import { useRoomNavigate } from '../../../hooks/useRoomNavigate';
 import { ScreenSize, useScreenSizeContext } from '../../../hooks/useScreenSize';
 import { useSetMobileNavOpen } from '../../../state/mobileNav';
 import { testBadWords } from '../../../plugins/bad-words';
-import { useSetting } from '../../../state/hooks/settings';
-import { settingsAtom } from '../../../state/settings';
+import { useSetting } from '../../../state/preferences';
 import { RoomSummary, UserRooms } from '../../../../backend/protocol.gen';
 import { SenderRooms, fileInvites, withLastLooked } from './inviteFiling';
 import { BackendError } from '../../../../backend/client';
@@ -769,8 +768,8 @@ export function Invites() {
   const screenSize = useScreenSizeContext();
   const setMobileNavOpen = useSetMobileNavOpen();
 
-  const [hour24Clock] = useSetting(settingsAtom, 'hour24Clock');
-  const [dateFormatString] = useSetting(settingsAtom, 'dateFormatString');
+  const [hour24Clock] = useSetting('clock24');
+  const [dateFormatString] = useSetting('dateFormat');
 
   const handleNavigate = (roomId: string, space: boolean) => {
     if (space) {

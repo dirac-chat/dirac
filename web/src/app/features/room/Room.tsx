@@ -15,8 +15,7 @@ import { RoomView } from './RoomView';
 import { RoomViewHeader } from './RoomViewHeader';
 import { MembersDrawer } from './MembersDrawer';
 import { DrawerOrModal } from '../../components/drawer/DrawerOrModal';
-import { useSetting } from '../../state/hooks/settings';
-import { settingsAtom } from '../../state/settings';
+import { useSetting } from '../../state/preferences';
 import { PanelErrorBoundary } from '../../components/error-boundary';
 import { useSelectedRoom } from '../../hooks/router/useSelectedRoom';
 import { useRooms, useRoomSummary } from '../../hooks/useRooms';
@@ -118,7 +117,7 @@ function JoinedRoom({ room, eventId }: { room: RoomSummary; eventId?: string }) 
     observer.observe(element);
     return () => observer.disconnect();
   }, []);
-  const [membersBeside, setMembersBeside] = useSetting(settingsAtom, 'isPeopleDrawer');
+  const [membersBeside, setMembersBeside] = useSetting('memberColumn');
   const [membersOverlayRoom, setMembersOverlayRoom] = useState<string>();
   const membersOver = membersOverlayRoom === roomId;
   if (membersOverlayRoom && !membersOver) setMembersOverlayRoom(undefined);
@@ -277,7 +276,7 @@ export function Room({ scope }: { scope: 'home' | 'space' }) {
   const spaces = useStreamItems('spaces', {}, account);
   const spacesStatus = useStreamStatus('spaces', {}, account);
   const parents = useMemo(() => roomToParentsOf(spaces), [spaces]);
-  const [developerTools] = useSetting(settingsAtom, 'developerTools');
+  const [developerTools] = useSetting('developerTools');
 
   if (!room || room.membership !== 'joined') {
     // A room the account is not in: its public summary, and a way in.

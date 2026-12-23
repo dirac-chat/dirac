@@ -4,8 +4,7 @@ import { KeyedStore, StoreFor, ValueStore, stableKey } from '../../backend/repli
 import { StreamName } from '../../backend/client';
 import { OwnPresence, Streams, UserPresence as BackendPresence } from '../../backend/protocol.gen';
 import { usePageVisible } from './usePageVisible';
-import { useSetting } from '../state/hooks/settings';
-import { settingsAtom } from '../state/settings';
+import { useSetting } from '../state/preferences';
 import { Presence, UserPresence, currentPresence, keepPresence } from './presenceState';
 
 /**
@@ -14,7 +13,7 @@ import { Presence, UserPresence, currentPresence, keepPresence } from './presenc
  */
 const usePresenceWanted = (): boolean => {
   const visible = usePageVisible();
-  const [showPresence] = useSetting(settingsAtom, 'showPresence');
+  const [showPresence] = useSetting('whoIsOnline');
   return visible && showPresence;
 };
 

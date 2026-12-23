@@ -101,10 +101,11 @@ export class SettingsStore {
   private hearOtherTabs(): void {
     if (this.hears) return;
     this.hears = true;
-    // Nothing to hear with outside of a page.
+    // Outside of a page there is nothing to hear.
     globalThis.addEventListener?.('storage', (event) => {
+      const { key } = event as StorageEvent;
       // No key: another tab emptied the storage.
-      if (event.key === OLD_STORE_KEY || event.key === null) this.reload();
+      if (key === OLD_STORE_KEY || key === null) this.reload();
     });
   }
 

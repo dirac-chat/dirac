@@ -6,11 +6,10 @@ import { useHostCapability } from '../../components/BackendLoader';
 import { readEncUrlPreview, subscribeEncUrlPreview } from '../encUrlPreview';
 import { storedHiddenMedia } from '../hiddenMedia';
 import { prefetchLinkPreviewsOf } from '../prefetchLinkPreviews';
-import { settingsAtom } from '../settings';
 import { useEncUrlPreview } from './encUrlPreview';
 import { useHiddenMediaAtom } from './hiddenMedia';
 import { useMeteredConnection } from './meteredConnection';
-import { useSetting } from './settings';
+import { useSetting } from '../preferences';
 
 const warn = (error: unknown) => {
   // eslint-disable-next-line no-console
@@ -28,8 +27,8 @@ export const usePrefetchLinkPreviews = () => {
   const command = useCommand();
   const backend = useBackend();
   const account = useAccount();
-  const [urlPreview] = useSetting(settingsAtom, 'urlPreview');
-  const [mediaAutoLoad] = useSetting(settingsAtom, 'mediaAutoLoad');
+  const [urlPreview] = useSetting('linkPreviews');
+  const [mediaAutoLoad] = useSetting('mediaAutoLoad');
   const metered = useMeteredConnection();
   const [encUrlPreview] = useEncUrlPreview();
   const hiddenMedia = useAtomValue(useHiddenMediaAtom());

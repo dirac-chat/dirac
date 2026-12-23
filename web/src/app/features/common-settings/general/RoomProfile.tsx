@@ -29,8 +29,7 @@ import {
   AvatarUploadItem,
   AvatarOptimizationSwitch,
 } from '../../../components/avatar/AvatarUpload';
-import { useSetting } from '../../../state/hooks/settings';
-import { settingsAtom } from '../../../state/settings';
+import { useSetting } from '../../../state/preferences';
 import { useAlive } from '../../../hooks/useAlive';
 import { RoomPermissionsAPI } from '../../../hooks/useRoomPermissions';
 import { ScreenSize, useScreenSizeContext } from '../../../hooks/useScreenSize';
@@ -62,7 +61,7 @@ export function RoomProfileEdit({
 
   const [item, setItem] = useState<AvatarUploadItem>();
   const [label, setLabel] = useState<string>();
-  const [optimize] = useSetting(settingsAtom, 'optimizeAvatars');
+  const [optimize] = useSetting('shrinkAvatars');
   const uploadingAvatar = !!item;
   const pickFile = useFilePicker((file) => {
     setLabel(undefined);

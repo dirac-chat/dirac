@@ -2,8 +2,7 @@ import { useCallback, useContext } from 'react';
 import { useCommand } from '../../backend/hooks';
 import { ReadFailuresContext } from '../features/room/NoticeToasts';
 import { useRooms } from './useRooms';
-import { useSetting } from '../state/hooks/settings';
-import { settingsAtom } from '../state/settings';
+import { useSetting } from '../state/preferences';
 import { diagnostics } from '../utils/diagnostics';
 import { wasCancelled } from '../utils/quietRetry';
 import { markAsReadFailure, markRoomsRead, roomSetKey } from '../utils/markRoomsRead';
@@ -25,7 +24,7 @@ export const useMarkAsRead = () => {
   const command = useCommand();
   const rooms = useRooms();
   const reportFailure = useContext(ReadFailuresContext);
-  const [hideActivity] = useSetting(settingsAtom, 'hideActivity');
+  const hideActivity = !useSetting('activity')[0];
 
   return useCallback(
     (
