@@ -143,7 +143,8 @@ await signInSuite((check) => {
       );
       await step(view).getByText('Unknown registration token').waitFor();
       assert.equal(await again.inputValue(), 'weed again');
-      await again.fill('seedling');
+      // Copied with what stands around it.
+      await again.fill(' seedling ');
       await again.press('Enter');
       await view.inside();
     }

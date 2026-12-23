@@ -274,6 +274,7 @@ function PasswordStep({
         <PasswordInput
           aria-labelledby={`${id}password`}
           name="passwordInput"
+          autoComplete="current-password"
           size="400"
           autoFocus
           required
@@ -299,9 +300,8 @@ function TokenStep({ question }: { question: UiaQuestion }) {
     evt.preventDefault();
     if (question.busy) return;
     const input = (evt.target as HTMLFormElement).retryTokenInput as HTMLInputElement;
-    if (input.value.trim()) {
-      question.answer({ stage: 'm.login.registration_token', token: input.value });
-    }
+    const token = input.value.trim();
+    if (token) question.answer({ stage: 'm.login.registration_token', token });
   };
   return (
     <Box as="form" onSubmit={handleSubmit} direction="Column" gap="400">
@@ -315,6 +315,9 @@ function TokenStep({ question }: { question: UiaQuestion }) {
         <Input
           name="retryTokenInput"
           aria-labelledby={`${id}token`}
+          autoComplete="off"
+          autoCapitalize="none"
+          spellCheck={false}
           variant="Background"
           size="500"
           outlined
@@ -426,6 +429,7 @@ function EmailStep({ question, email }: { question: UiaQuestion; email?: string 
           <Input
             name="retryEmailInput"
             aria-labelledby={`${id}email`}
+            autoComplete="email"
             type="email"
             variant="Background"
             size="500"

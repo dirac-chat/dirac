@@ -514,6 +514,53 @@ await signInSuite((check) => {
     assert.deepEqual(nameless, []);
   });
 
+  check('a password manager and a phone’s keyboard know the fields', {}, async (view) => {
+    const fields = () =>
+      view.page.evaluate(() =>
+        Array.from(document.querySelectorAll('form input:not([type="checkbox"])'))
+          .filter((one) => one instanceof HTMLInputElement)
+          .map((one) => [
+            one.name,
+            one.type,
+            one.autocomplete,
+            // None for a field whose kind says it.
+            one.type === 'text' ? `${one.autocapitalize} ${one.spellcheck}` : '',
+          ])
+      );
+    await view.username.waitFor();
+    assert.deepEqual(await fields(), [
+      ['usernameInput', 'text', 'username', 'none false'],
+      ['passwordInput', 'password', 'current-password', ''],
+    ]);
+    // A password that is shown is not taken for words either.
+    await view.button('Show password').click();
+    assert.deepEqual((await fields())[1], [
+      'passwordInput',
+      'text',
+      'current-password',
+      'none false',
+    ]);
+    await view.play('offer', 'example.org', {
+      flows: [['m.login.registration_token', 'm.login.email.identity']],
+    });
+    await view.link('Register').click();
+    await view.confirm.waitFor();
+    assert.deepEqual(await fields(), [
+      ['usernameInput', 'text', 'username', 'none false'],
+      ['passwordInput', 'password', 'new-password', ''],
+      ['confirmPasswordInput', 'password', 'new-password', ''],
+      ['tokenInput', 'text', 'off', 'none false'],
+      ['emailInput', 'email', 'email', ''],
+    ]);
+    await view.open('/reset-password/example.org');
+    await view.button('Reset Password').waitFor();
+    assert.deepEqual(await fields(), [
+      ['emailInput', 'email', 'email', ''],
+      ['passwordInput', 'password', 'new-password', ''],
+      ['confirmPasswordInput', 'password', 'new-password', ''],
+    ]);
+  });
+
   for (const colorScheme of ['light', 'dark']) {
     check(
       `everything fits at every width, in the ${colorScheme} theme`,

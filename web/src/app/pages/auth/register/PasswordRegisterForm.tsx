@@ -270,6 +270,8 @@ export function PasswordRegisterForm({
             name="usernameInput"
             id="auth-usernameInput"
             autoComplete="username"
+            autoCapitalize="none"
+            spellCheck={false}
             size="500"
             disabled={registerPending}
             outlined
@@ -356,6 +358,8 @@ export function PasswordRegisterForm({
               name="tokenInput"
               id="auth-tokenInput"
               autoComplete="off"
+              autoCapitalize="none"
+              spellCheck={false}
               size="500"
               disabled={registerPending}
               required={requiresStage(flows, TOKEN)}

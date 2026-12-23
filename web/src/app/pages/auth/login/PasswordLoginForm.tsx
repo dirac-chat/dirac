@@ -230,6 +230,8 @@ export function PasswordLoginForm({ defaultUsername, defaultEmail }: PasswordLog
           name="usernameInput"
           id="auth-usernameInput"
           autoComplete="username"
+          autoCapitalize="none"
+          spellCheck={false}
           variant="Background"
           size="500"
           disabled={loginPending}

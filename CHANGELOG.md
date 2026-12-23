@@ -124,6 +124,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - When your homeserver asks for a step on a page of its own, such as a CAPTCHA, and you closed that page too early, you can open it again.
 - In a browser that blocks all site data, Dirac no longer stays an empty page.
 - When the two passwords you typed to register or to reset your password differ, Dirac says so. The button did nothing.
+- On a phone, the keyboard no longer starts your username, a registration token or a password you have shown with a capital letter. A token pasted with spaces around it is taken, and password managers know the field in which your homeserver asks for your password again.
 
 ## [v2.0.0-alpha.18] - 2026-12-23
 
