@@ -429,6 +429,29 @@ await textEditorSuite((check) => {
     await editor.has([['p', 'Hi @bra']]);
   });
 
+  check('a suggestion leaves the emoji or mention before its word alone', {}, async (editor) => {
+    const words = [
+      ['@bra', 'Mentions', '[mention @bram:example.org]'],
+      ['#gard', 'Rooms', '[mention #garden:example.org]'],
+      [':seedl', 'Emojis', '[emoji 🌱]'],
+      ['/shru', 'Commands', '[command shrug]'],
+    ];
+    for (const before of ['[emoji 🌼]', 'Hi [mention @ada:example.org]', 'Hi[emoji 🌼]']) {
+      for (const kind of ['p', 'h1', 'ul']) {
+        for (const [word, heading, piece] of words) {
+          await editor.fill([[kind, before]]);
+          await editor.type(word);
+          await editor.offers(heading);
+          if (kind === 'ul') await editor.menu.getByRole('button').first().click();
+          else await editor.press('Tab');
+          await editor.has([[kind, `${before}${piece} `]], `${word} behind ${before} in ${kind}`);
+          await editor.press('Control+z');
+          await editor.has([[kind, `${before}${word}`]], 'one undo brings the word back');
+        }
+      }
+    }
+  });
+
   check('a mention goes with one press, from either side', {}, async (editor) => {
     await write(editor, 'Hi @bra', 'Mentions');
     await editor.press('Tab', 'Backspace');

@@ -244,7 +244,9 @@ export const getPointUntilChar = (
     if (!Point.equals(point, cursorPoint) && prevPoint) {
       char = Editor.string(editor, { anchor: point, focus: prevPoint });
 
-      if (options.match(char)) break;
+      // No letter between two places: a mention, an emoji or a command is
+      // there, which belongs to no word.
+      if (char === '' || options.match(char)) break;
       targetPoint = point;
     }
     prevPoint = point;
