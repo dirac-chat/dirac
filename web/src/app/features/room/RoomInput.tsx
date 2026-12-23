@@ -1052,7 +1052,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       // send queue. Everything below is synchronous, so the composer is free
       // the instant the user hits send.
       const threadId = threadFor(replyDraft);
-      const enqueueAttachments = (caption?: TUploadCaption) => {
+      const enqueueAttachments = (caption?: TUploadCaption, replyTo?: IReplyDraft) => {
         const items = selectedFilesRef.current;
         if (items.length === 0) return;
         const entry = createOutboxEntry({
@@ -1063,7 +1063,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
           items,
           caption,
           draftFragment: caption ? editor.children : undefined,
-          replyTo: replyDraft,
+          replyTo,
         });
         registerOutboxThumbnailClient(entry.id, animatedThumbnailClientRef.current);
         setOutbox({ type: 'ADD', entry });
@@ -1086,18 +1086,23 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
         return;
       }
 
-      // A slash command is text-shaped and never folds into an attachment: send
-      // any attached files as bare media and let the command run on its own.
-      if (commandName && hasFiles) {
-        enqueueAttachments();
-        // The reply relation left with the files.
-        setReplyDraft(undefined);
-      }
-
       if (commandName) {
         plainText = trimCommand(commandName, plainText);
         customHtml = trimCommand(commandName, customHtml);
       }
+      if (commandName && hasFiles) {
+        // A slash command is text-shaped and never folds into an attachment:
+        // send any attached files as bare media and let the command run on its
+        // own. One that writes a message takes the reply, as words do; with any
+        // other the reply leaves with the files.
+        const writes =
+          commandName === TextCommand.Me || commandName === TextCommand.Notice
+            ? plainText !== ''
+            : Object.values<string>(TextCommand).includes(commandName);
+        enqueueAttachments(undefined, writes ? undefined : replyDraft);
+        if (!writes) setReplyDraft(undefined);
+      }
+
       if (commandName === TextCommand.Me) {
         msgType = 'm.emote';
       } else if (commandName === TextCommand.Notice) {
@@ -1154,7 +1159,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
             mentions: getMentionContent(Array.from(captionMentions.users), captionMentions.room),
           };
         }
-        enqueueAttachments(caption);
+        enqueueAttachments(caption, replyDraft);
         composerSent(ownUserId, movedTextsRoom, plainText);
         resetEditor(editor);
         resetEditorHistory(editor);

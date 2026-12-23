@@ -496,6 +496,38 @@ composerSuite((check) => {
     await composer.holds('');
   });
 
+  check('and takes the reply, which goes out once', inHarbor, async (composer, view) => {
+    await composer.open('Harbor Plans');
+    const none = { replyTo: undefined, threadRoot: undefined, mentions: {} };
+    const toAda = { replyTo: '$tides', threadRoot: undefined, mentions: { user_ids: [ADA] } };
+    await view.press('High tide is at noon', 'Reply');
+    await quote(view).waitFor();
+    await composer.attach(words('a.txt'));
+    await composer.has('a.txt');
+    await command(composer, 'me');
+    await composer.keys.type('waves');
+    await composer.keys.press('Enter');
+    await eventually(async () => (await texts(composer)).map(relatesTo), [toAda]);
+    assert.equal((await texts(composer))[0].content.msgtype, 'm.emote');
+    assert.deepEqual((await composer.files()).map(relatesTo), [none]);
+    await quote(view).waitFor({ state: 'detached' });
+    await composer.holds('');
+
+    // With nothing to write, the files take it.
+    await view.press('Two berths need planks', 'Reply');
+    await quote(view).waitFor();
+    await composer.attach(words('b.txt'));
+    await composer.has('b.txt');
+    await command(composer, 'me');
+    await composer.keys.press('Enter');
+    await eventually(
+      async () => (await composer.files()).slice(1).map(({ replyTo }) => replyTo),
+      ['$planks']
+    );
+    await quote(view).waitFor({ state: 'detached' });
+    assert.equal((await texts(composer)).length, 1);
+  });
+
   check('a sticker is sent by itself, with the reply', inHarbor, async (composer, view) => {
     await composer.open('Harbor Plans');
     await view.world('setAccountData', 'im.ponies.user_emotes', {
