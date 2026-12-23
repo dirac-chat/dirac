@@ -1,5 +1,5 @@
+import { useAskUploadLimit } from '../../hooks/useAskUploadLimit';
 import { useMediaClient } from '../../hooks/useMediaClient';
-import { useMediaConfig } from '../../hooks/useMediaConfig';
 import { useSetBanner } from '../../hooks/useProfile';
 import { avatarGeneration, avatarSessionActive } from '../../utils/media/avatarSession';
 import { seedAvatarMedia } from '../../utils/media/loadAvatarMedia';
@@ -17,7 +17,7 @@ export type BannerUpload = { file: File; prepared?: PreparedPackMedia; mxc?: str
 export const useSaveBanner = () => {
   const media = useMediaClient();
   const uploader = useUploader();
-  const limit = useMediaConfig()['m.upload.size'] || Infinity;
+  const askLimit = useAskUploadLimit();
   const set = useSetBanner();
   return async (upload: BannerUpload, signal: AbortSignal, say: (step: string) => void) => {
     const generation = avatarGeneration();
@@ -30,6 +30,8 @@ export const useSaveBanner = () => {
     upload.prepared ??= await prepareBanner(upload.file, signal);
     check();
     const { file, info } = upload.prepared;
+    const limit = await askLimit();
+    check();
     if (file.size > limit) {
       throw new Error('This picture is larger than your homeserver takes. Choose a smaller one.');
     }

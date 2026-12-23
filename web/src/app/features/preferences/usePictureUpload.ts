@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { useAskUploadLimit } from '../../hooks/useAskUploadLimit';
 import { useMediaClient } from '../../hooks/useMediaClient';
 import { selectFile } from '../../utils/dom';
 import { avatarGeneration, avatarSessionActive } from '../../utils/media/avatarSession';
@@ -6,7 +7,6 @@ import { seedAvatarMedia } from '../../utils/media/loadAvatarMedia';
 import { prepareAvatarMedia } from '../../utils/media/prepareAvatarMedia';
 import type { PreparedPackMedia } from '../../utils/media/preparePackMedia';
 import { useUploader } from '../../utils/upload';
-import { useAskUploadLimit } from './homeserver';
 import { reasonOf } from './useAct';
 
 /** A picture on its way to the homeserver; what is done of it is not done twice. */
