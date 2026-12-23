@@ -360,7 +360,7 @@ type TimelineRowContext = {
   onUsernameClick: MouseEventHandler<HTMLButtonElement>;
   onReply: (item: EventItem, startThread?: boolean) => void;
   /** Answering has somewhere to go: the composer is there, and not busy with an edit. */
-  canSwipeReply: boolean;
+  offersReply: boolean;
   onReactionToggle: (itemId: string, key: string, shortcode?: string, source?: 'join') => void;
   onEdit: (item?: EventItem) => void;
   onPinToggle: (eventId: string) => void;
@@ -731,7 +731,7 @@ function TimelineRowInner({
         onUserClick={ctx.onUserClick}
         onUsernameClick={ctx.onUsernameClick}
         onReply={ctx.onReply}
-        canSwipeReply={ctx.canSwipeReply}
+        offersReply={ctx.offersReply}
         onReactionToggle={ctx.onReactionToggle}
         onEdit={ctx.onEdit}
         onPinToggle={ctx.onPinToggle}
@@ -756,6 +756,7 @@ function TimelineRowInner({
           isPinned={(eventId) => ctx.pinned.has(eventId)}
           canDelete={(image) => ctx.canRedact || (ctx.canDeleteOwn && image.isOwn)}
           onReply={ctx.onReply}
+          offersReply={ctx.offersReply}
           onReactionToggle={ctx.onReactionToggle}
           onEdit={ctx.onEdit}
           onPinToggle={ctx.onPinToggle}
@@ -793,7 +794,7 @@ function TimelineRowInner({
         onUserClick={ctx.onUserClick}
         onUsernameClick={ctx.onUsernameClick}
         onReply={ctx.onReply}
-        canSwipeReply={ctx.canSwipeReply}
+        offersReply={ctx.offersReply}
         onReactionToggle={ctx.onReactionToggle}
         onEdit={item.body.t === 'message' ? ctx.onEdit : undefined}
         onPinToggle={ctx.onPinToggle}
@@ -3040,7 +3041,7 @@ export function RoomTimeline({
     [setReplyDraft, editor, editId]
   );
 
-  const canSwipeReply = canMessage && !room.tombstoned && !(editId && mobileOrTablet());
+  const offersReply = canMessage && !room.tombstoned && !(editId && mobileOrTablet());
 
   const handleReactionToggle = useCallback(
     (itemId: string, key: string, shortcode?: string, source?: 'join') => {
@@ -3198,7 +3199,7 @@ export function RoomTimeline({
       onUserClick: handleUserClick,
       onUsernameClick: handleUsernameClick,
       onReply: handleReply,
-      canSwipeReply,
+      offersReply,
       onReactionToggle: handleReactionToggle,
       onEdit: handleEdit,
       onPinToggle: handlePinToggle,
@@ -3235,7 +3236,7 @@ export function RoomTimeline({
       handleUserClick,
       handleUsernameClick,
       handleReply,
-      canSwipeReply,
+      offersReply,
       handleReactionToggle,
       handleEdit,
       handlePinToggle,
