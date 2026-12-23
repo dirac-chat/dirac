@@ -128,6 +128,10 @@ export const isIOS = () => ua().os.name === 'iOS';
 export const onTouchWebKit = (): boolean =>
   isIOS() || (isMacOS() && window.navigator.maxTouchPoints > 1);
 
+/** WebKit itself: Safari, and the desktop app on macOS and Linux. */
+export const isWebKit = (userAgent = window.navigator.userAgent): boolean =>
+  /AppleWebKit\//.test(userAgent) && !/Chrom(e|ium)\//.test(userAgent);
+
 export const isTablet = () => ua().device.type === 'tablet';
 
 export const mobileOrTablet = (): boolean => {

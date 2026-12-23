@@ -1,4 +1,4 @@
-import { scrollToBottom } from '../../utils/dom';
+import { scrollToBottom, scrollWithRows } from '../../utils/dom';
 
 /**
  * Where a timeline's view is, and how it keeps its place while rows join,
@@ -16,6 +16,14 @@ import { scrollToBottom } from '../../utils/dom';
  * the bottom, and rows above can come and grow without any change to it. What
  * changes below the row being read is taken up by the space under the rows
  * instead (`space`), and turned into a scroll position once the view rests.
+ *
+ * On a Mac WebKit does take the move of the view while it scrolls, but
+ * what it scrolled just before is told to the page only after that: the
+ * position is the one from before the move then. The next scroll puts it right,
+ * a frame later or, if the wheel has just stopped, not at all. Nothing is to
+ * be read from it meanwhile (`late`), how far a row has moved is taken from the
+ * rows alone, and once the view rests the page's position is set to the
+ * view's.
  */
 
 /** Some browsers do not say when a scroll has ended: it has after this long. */
@@ -24,6 +32,15 @@ const REST_MS = 150;
 const REST_MISSED_MS = 1500;
 /** How many rows not mounted, at most, get their room below the mounted ones. */
 const ROOM_ROWS = 160;
+/** A move of the view by less than this is not waited for. */
+const FAR = 200;
+/** After a turn of the wheel the view can still scroll for this long, on a busy page too. */
+const WHEEL_MS = 3000;
+/** How long after a move its position can still come late, and for how many frames of a busy page. */
+const LATE_MS = 100;
+const LATE_FRAMES = 8;
+/** The view rests once it stood still for as many frames. */
+const REST_FRAMES = 4;
 /** Taller than all rows: keeps the scroll range while rows are exchanged. */
 const BRACE = '1000000px';
 
@@ -31,9 +48,9 @@ export type RowPlace = {
   /** From the top of the view to the top of the row. */
   top: number;
   /**
-   * Where the row would be with the view at the end of the rows and no space
-   * below them (only from the bottom): changed by the rows alone, not by
-   * scrolling, nor as the space becomes a scroll position.
+   * Where the row is among the rows: changed by them alone, not by scrolling.
+   * From the bottom, where it would be with the view at the end of the rows
+   * and no space below them, so not by that becoming a scroll position either.
    */
   laid: number;
 };
@@ -72,18 +89,39 @@ export class TimelinePlace {
 
   private haltFrame?: number;
 
+  private wheelAt = -Infinity;
+
+  /** The last far move of the view, while the position can still be late. */
+  private moved?: { from: number; to: number; seen: boolean; frame: number };
+
   /** Whether the position counts from the bottom. */
   readonly fromBottom: boolean;
 
-  constructor(fromBottom: boolean) {
+  private readonly tellsLate: boolean;
+
+  /** Told once the position is right again after it was found late. */
+  onKnown?: () => void;
+
+  constructor(fromBottom: boolean, tellsLate = false) {
     this.fromBottom = fromBottom;
+    this.tellsLate = tellsLate && !fromBottom;
   }
 
   /** Follows the scroller until the returned function is called. */
   attach(scroll: HTMLElement, content: HTMLElement): () => void {
     this.scroll = scroll;
     this.content = content;
-    if (!this.fromBottom) return () => undefined;
+    if (!this.fromBottom) {
+      if (!this.tellsLate) return () => undefined;
+      const onWheel = () => {
+        this.wheelAt = performance.now();
+      };
+      scroll.addEventListener('wheel', onWheel, { passive: true });
+      return () => {
+        scroll.removeEventListener('wheel', onWheel);
+        this.forgetMove();
+      };
+    }
     const onTouch = (event: TouchEvent) => {
       this.finger = event.touches.length > 0;
       if (!this.finger) this.waitForRest();
@@ -126,6 +164,7 @@ export class TimelinePlace {
    */
   halt() {
     const { scroll } = this;
+    this.forgetMove();
     if (!this.fromBottom || !scroll || !this.scrolling || this.haltFrame !== undefined) return;
     scroll.style.overflowY = 'hidden';
     this.haltFrame = requestAnimationFrame(() => {
@@ -151,6 +190,57 @@ export class TimelinePlace {
     return this.finger || this.scrolling;
   }
 
+  /** Whether the view was just moved far, and the position may be told late. */
+  get unsure(): boolean {
+    return !!this.moved;
+  }
+
+  /** Whether the position is still the one from before the view was moved. */
+  get late(): boolean {
+    const { scroll, moved } = this;
+    if (!scroll || !moved) return false;
+    const at = scroll.scrollTop;
+    const late = Math.abs(at - moved.from) < Math.abs(at - moved.to);
+    if (late) moved.seen = true;
+    return late;
+  }
+
+  /** After the page moved the view from there: its position can come late if it scrolls. */
+  private watchMove(from: number) {
+    const to = this.scroll?.scrollTop ?? from;
+    if (performance.now() - this.wheelAt >= WHEEL_MS || Math.abs(to - from) < FAR) return;
+    const moved = { from, to, seen: !!this.moved?.seen, frame: 0 };
+    this.forgetMove();
+    this.moved = moved;
+    const until = performance.now() + LATE_MS;
+    let last: number | undefined;
+    let still = 0;
+    let frames = 0;
+    const next = () => {
+      const { scroll } = this;
+      if (!scroll) return;
+      frames += 1;
+      const at = scroll.scrollTop;
+      still = at === last ? still + 1 : 0;
+      last = at;
+      const { late } = this;
+      const early = frames < LATE_FRAMES || performance.now() < until;
+      if (early || (late && still < REST_FRAMES)) {
+        moved.frame = requestAnimationFrame(next);
+        return;
+      }
+      this.moved = undefined;
+      if (late) scroll.scrollTop = at + to - from;
+      if (moved.seen) this.onKnown?.();
+    };
+    moved.frame = requestAnimationFrame(next);
+  }
+
+  private forgetMove() {
+    if (this.moved) cancelAnimationFrame(this.moved.frame);
+    this.moved = undefined;
+  }
+
   /** From the top of the mounted rows to the top of the view. */
   belowStart(): number {
     const { scroll } = this;
@@ -171,7 +261,10 @@ export class TimelinePlace {
     const { scroll } = this;
     if (!scroll) return;
     if (!this.fromBottom) {
+      const from = scroll.scrollTop;
+      this.forgetMove();
       scrollToBottom(scroll, 'instant');
+      this.watchMove(from);
       return;
     }
     this.setSpace(0);
@@ -183,7 +276,7 @@ export class TimelinePlace {
     if (!scroll || !content) return { top: 0, laid: 0 };
     const box = row.getBoundingClientRect();
     const top = box.top - scroll.getBoundingClientRect().top;
-    if (!this.fromBottom) return { top, laid: 0 };
+    if (!this.fromBottom) return { top, laid: box.top - content.getBoundingClientRect().top };
     const toEnd = content.getBoundingClientRect().bottom - box.top;
     return { top, laid: scroll.clientHeight - toEnd + Math.max(0, this.space) };
   }
@@ -191,14 +284,29 @@ export class TimelinePlace {
   /** How far the row was moved since `then` by anything but scrolling. */
   movedSince(then: RowPlace, row: HTMLElement): number {
     const now = this.of(row);
-    return this.fromBottom ? now.laid - then.laid : now.top - then.top;
+    if (this.fromBottom || (this.tellsLate && (this.late || !this.atEdge()))) {
+      return now.laid - then.laid;
+    }
+    return now.top - then.top;
+  }
+
+  /** At the end of the rows the browser itself may have moved the view: they got shorter. */
+  private atEdge(): boolean {
+    const { scroll } = this;
+    return !!scroll && scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop < 1;
   }
 
   /** Brings the rows back up by `by` px (down if negative), as they were. */
   moveBack(by: number) {
     const { scroll } = this;
     if (!scroll) return;
-    if (this.fromBottom && (this.moving || (this.rowsBelow > 0 && this.space + by >= 0))) {
+    if (!this.fromBottom) {
+      const from = scroll.scrollTop;
+      scrollWithRows(scroll, by);
+      this.watchMove(from);
+      return;
+    }
+    if (this.moving || (this.rowsBelow > 0 && this.space + by >= 0)) {
       this.setSpace(this.space + by);
       return;
     }

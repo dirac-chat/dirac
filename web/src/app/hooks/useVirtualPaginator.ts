@@ -56,6 +56,10 @@ type VirtualPaginatorOptions<TScrollElement extends HTMLElement> = {
   onEnd?: (back: boolean) => void;
   /** `false` where the caller keeps the view in its place by itself. */
   restoresScroll?: boolean;
+  /** The position is the one from before the view was moved: `check` once it is right. */
+  isLate?: () => boolean;
+  /** It may have been when the anchors were looked at. */
+  isUnsure?: () => boolean;
 };
 
 type VirtualPaginator = {
@@ -64,6 +68,8 @@ type VirtualPaginator = {
   scrollToItem: ScrollToItem;
   observeBackAnchor: HandleObserveAnchor;
   observeFrontAnchor: HandleObserveAnchor;
+  /** Adds the page whose edge the view is near, if it is near one. */
+  check: () => void;
 };
 
 const generateItems = (range: ItemRange) => {
@@ -172,7 +178,7 @@ export const useVirtualPaginator = <TScrollElement extends HTMLElement>(
   options: VirtualPaginatorOptions<TScrollElement>
 ): VirtualPaginator => {
   const { count, limit, range, onRangeChange, getScrollElement, getItemElement, onEnd } = options;
-  const { restoresScroll = true } = options;
+  const { restoresScroll = true, isLate, isUnsure } = options;
 
   const initialRenderRef = useRef(true);
 
@@ -325,8 +331,32 @@ export const useVirtualPaginator = <TScrollElement extends HTMLElement>(
     [getScrollElement, getItemElement, onEnd, onRangeChange, restoresScroll]
   );
 
+  // Whether pagination anchors are in the view, by where they are now.
+  const check = useCallback(() => {
+    const scrollElement = getScrollElement();
+    if (!scrollElement || isLate?.()) return;
+    const backAnchor = scrollElement.querySelector(
+      `[${PAGINATOR_ANCHOR_ATTR}="${Direction.Backward}"]`
+    ) as HTMLElement | null;
+    const frontAnchor = scrollElement.querySelector(
+      `[${PAGINATOR_ANCHOR_ATTR}="${Direction.Forward}"]`
+    ) as HTMLElement | null;
+
+    if (backAnchor && isIntersectingScrollView(scrollElement, backAnchor)) {
+      paginate(Direction.Backward);
+      return;
+    }
+    if (frontAnchor && isIntersectingScrollView(scrollElement, frontAnchor)) {
+      paginate(Direction.Forward);
+    }
+  }, [getScrollElement, paginate, isLate]);
+
   const handlePaginatorElIntersection: OnIntersectionCallback = useCallback(
     (entries) => {
+      if (isUnsure?.()) {
+        check();
+        return;
+      }
       const anchorB = entries.find(
         (entry) => entry.target.getAttribute(PAGINATOR_ANCHOR_ATTR) === Direction.Backward
       );
@@ -340,7 +370,7 @@ export const useVirtualPaginator = <TScrollElement extends HTMLElement>(
         paginate(Direction.Forward);
       }
     },
-    [paginate]
+    [paginate, check, isUnsure]
   );
 
   const intersectionObserver = useIntersectionObserver(
@@ -403,23 +433,8 @@ export const useVirtualPaginator = <TScrollElement extends HTMLElement>(
       initialRenderRef.current = false;
       return;
     }
-    const scrollElement = getScrollElement();
-    if (!scrollElement) return;
-    const backAnchor = scrollElement.querySelector(
-      `[${PAGINATOR_ANCHOR_ATTR}="${Direction.Backward}"]`
-    ) as HTMLElement | null;
-    const frontAnchor = scrollElement.querySelector(
-      `[${PAGINATOR_ANCHOR_ATTR}="${Direction.Forward}"]`
-    ) as HTMLElement | null;
-
-    if (backAnchor && isIntersectingScrollView(scrollElement, backAnchor)) {
-      paginate(Direction.Backward);
-      return;
-    }
-    if (frontAnchor && isIntersectingScrollView(scrollElement, frontAnchor)) {
-      paginate(Direction.Forward);
-    }
-  }, [range, getScrollElement, paginate]);
+    check();
+  }, [range, check]);
 
   return {
     getItems,
@@ -427,5 +442,6 @@ export const useVirtualPaginator = <TScrollElement extends HTMLElement>(
     scrollToElement,
     observeBackAnchor,
     observeFrontAnchor,
+    check,
   };
 };

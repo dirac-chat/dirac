@@ -64,6 +64,7 @@ import {
 } from '../../message-search/searchPlace';
 import type { IndexState } from '../../../../backend/protocol.gen';
 import { useIgnoredUsersKnown } from '../../../hooks/useIgnoredUsers';
+import { scrollWithRows } from '../../../utils/dom';
 import { mergeNewest, mergeTurns, runsOf, searchDecided } from './mergeSearch';
 import { ResultStore, StoreOrder, lastShownStore, showStore, storeFor } from './resultStore';
 import { useStoreRemovals } from './useStoreRemovals';
@@ -171,7 +172,7 @@ const holdPlace = (
   const hold = () => {
     const off = away();
     if (Math.abs(off) > 1) {
-      scroll.scrollTop += off;
+      scrollWithRows(scroll, off);
       still = 0;
     } else {
       still += 1;
@@ -808,7 +809,7 @@ export function MergedSearch({
       if (row) {
         const off =
           row.getBoundingClientRect().top - scroll.getBoundingClientRect().top - anchor.offset;
-        if (Math.abs(off) > 1) scroll.scrollTop += off;
+        if (Math.abs(off) > 1) scrollWithRows(scroll, off);
       }
     }
     if (!holding.current) {

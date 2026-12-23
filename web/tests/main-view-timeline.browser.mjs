@@ -16,10 +16,9 @@ const IPAD = {
   userAgent:
     'Mozilla/5.0 (iPad; CPU OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148',
 };
-const IPAD_WITH_TRACKPAD = {
-  userAgent:
-    'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.0 Safari/605.1.15',
-};
+const MAC_SAFARI =
+  'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.0 Safari/605.1.15';
+const IPAD_WITH_TRACKPAD = { userAgent: MAC_SAFARI };
 // Not in WebKit for Linux, which itself loses the place in such a layout as
 // rows are added above, and is never given it.
 /** @type {[string, object | undefined][]} */
@@ -30,6 +29,15 @@ if (process.env.MAIN_VIEW_TEST_BROWSER !== 'webkit') {
   SCREENS.push([', on an iPad', IPAD]);
   TRACKPADS.push([', on an iPad with a trackpad', IPAD_WITH_TRACKPAD]);
 }
+/** Turns the wheel towards a note of the long room until it is in sight. */
+const goToNote = (view, number) =>
+  eventually(async () => {
+    const shown = (await view.settled('Trail note')).map(({ text }) => Number(text.slice(11)));
+    if (shown.includes(number)) return true;
+    const away = number - shown[0];
+    await view.wheel(Math.sign(away) * Math.min(3_000, Math.max(200, Math.abs(away) * 50)));
+    return false;
+  }, true);
 const live = (roomId) => ({ roomId, focus: { t: 'live' }, showHidden: false });
 
 await mainViewSuite((check) => {
@@ -251,10 +259,7 @@ await mainViewSuite((check) => {
       async (view) => {
         await view.openRoom('Trail Notes');
         await view.sees(view.message('Trail note 260'));
-        await eventually(async () => {
-          await view.wheel(-600);
-          return view.inSight(view.message('Trail note 203'));
-        }, true);
+        await goToNote(view, 203);
         const before = await view.settled('Trail note');
         const late = (id) =>
           view.world('push', TRAIL, { id, sender: '@ada:example.org', text: `Late ${id}` });
@@ -263,10 +268,7 @@ await mainViewSuite((check) => {
         await view.message('Late $late-2').waitFor({ state: 'attached' });
         assert.deepEqual(await view.settled('Trail note'), before, 'nothing moved');
         // Far up, the newest rows leave the page; on the way down they are back.
-        await eventually(async () => {
-          await view.wheel(-3_000);
-          return view.inSight(view.message('Trail note 60'));
-        }, true);
+        await goToNote(view, 60);
         assert.equal(await view.message('Late $late-2').count(), 0);
         await eventually(async () => {
           await view.wheel(3_000);
@@ -292,16 +294,81 @@ await mainViewSuite((check) => {
     );
   });
 
+  // WebKit on a Mac (the app there, and Safari) tells the page what it
+  // scrolled before the page moved the view only after that, and corrects this
+  // with the next scroll alone. Any browser is made to do so here.
+  check(
+    'older messages join in place where the position is told late',
+    { screen: { userAgent: MAC_SAFARI } },
+    async (view) => {
+      await view.page.evaluate(() => {
+        const { get, set } = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollTop');
+        const { scrollBy, scrollTo } = Element.prototype;
+        const late = (element, move) => {
+          const before = get.call(element);
+          move();
+          const root = document.documentElement;
+          if (element.dataset.testid !== 'timeline') return;
+          if (root.dataset.told !== 'soon' || get.call(element) - before < 1000) return;
+          root.dataset.told = 'late';
+          // Not before the page was told that its rows take more room.
+          let frames = 4;
+          const next = () => {
+            frames -= 1;
+            if (frames < 0) set.call(element, before - 40);
+            else requestAnimationFrame(next);
+          };
+          next();
+        };
+        Object.defineProperty(Element.prototype, 'scrollTop', {
+          configurable: true,
+          get,
+          set(top) {
+            late(this, () => set.call(this, top));
+          },
+        });
+        Element.prototype.scrollBy = function moved(...args) {
+          late(this, () => scrollBy.apply(this, args));
+        };
+        Element.prototype.scrollTo = function moved(...args) {
+          late(this, () => scrollTo.apply(this, args));
+        };
+      });
+      await view.openRoom('Trail Notes');
+      await view.sees(view.message('Trail note 260'));
+      const first = async () => {
+        const [note] = await view.settled('Trail note');
+        return Number(note.text.replace('Trail note ', ''));
+      };
+      let before = await first();
+      // Not for the moves as the room opens.
+      await view.page.evaluate(() => {
+        document.documentElement.dataset.told = 'soon';
+      });
+      let after = before;
+      await eventually(async () => {
+        before = after;
+        await view.wheel(-200);
+        after = await first();
+        return view.page.evaluate(() => document.documentElement.dataset.told);
+      }, 'late');
+      // What the browser says is put right once the view rests.
+      await eventually(async () => before - (await first()) <= 12, true, `near note ${before}`);
+      await view.wheel(200);
+      const back = await first();
+      assert.ok(Math.abs(back - before) <= 3, `from note ${before} to note ${back} and not back`);
+    }
+  );
+
   // A tablet writes an edit in the message box, an iPad with a trackpad in the
   // message itself: it calls itself a Mac then.
   TRACKPADS.forEach(([on, screen]) => {
     /** The user's own message, with thirty others below it. */
     const ownNote = async (view) => {
       if (screen) {
-        await view.context.addInitScript(() => {
+        await view.page.evaluate(() => {
           Object.defineProperty(Navigator.prototype, 'maxTouchPoints', { get: () => 5 });
         });
-        await view.page.reload();
       }
       await view.openRoom('Trail Notes');
       await view.sees(view.message('Trail note 260'));

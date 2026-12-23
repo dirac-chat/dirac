@@ -60,7 +60,8 @@ import { carriedEditIn, onUpdateReload, takeCarriedPosition } from '../../state/
 import { MessageLayout, MessageSpacing, settingsAtom } from '../../state/settings';
 import { Reactions, Message, Event } from './message';
 import { MessageViewerRenderer } from './message/MessageViewerRenderer';
-import { mobileOrTablet, onTouchWebKit } from '../../utils/user-agent';
+import { isMacOS, isWebKit, mobileOrTablet, onTouchWebKit } from '../../utils/user-agent';
+import { takesRelativeMoves } from '../../utils/dom';
 import { replyDraftOf } from './message/replyDraft';
 import { useEditNewestOnUp } from './editNewestOnUp';
 import { makeStateEventParser, humanizeEventType, StateEventLike } from './stateEventParser';
@@ -1426,7 +1427,7 @@ export function RoomTimeline({
   // ---- scrolling
 
   const scrollRef = useRef<HTMLDivElement>(null);
-  const [place] = useState(() => new TimelinePlace(onTouchWebKit()));
+  const [place] = useState(() => new TimelinePlace(onTouchWebKit(), isWebKit() && isMacOS()));
   // Opening rows that do not fill the view: twice as many, before it is drawn.
   useLayoutEffect(() => {
     const scroll = scrollRef.current;
@@ -1563,6 +1564,15 @@ export function RoomTimeline({
     const scroll = scrollRef.current;
     const content = contentRef.current;
     if (!scroll || !content) return;
+    if (place.late && anchorRef.current) {
+      const kept = content.querySelector<HTMLElement>(
+        `[data-item-id="${CSS.escape(anchorRef.current.id)}"]`
+      );
+      if (kept) {
+        anchorRef.current.laid = place.of(kept).laid;
+        return;
+      }
+    }
     const { top } = scroll.getBoundingClientRect();
     const elements = content.querySelectorAll<HTMLElement>('[data-item-id]');
     // The rows are in order, so the first one that reaches into the view is
@@ -1814,7 +1824,7 @@ export function RoomTimeline({
 
   const checkLoadOlder = useCallback(() => {
     const scroll = scrollRef.current;
-    if (!scroll || !positionedRef.current) return;
+    if (!scroll || !positionedRef.current || place.late) return;
     if (place.belowStart() < LOAD_MORE_DISTANCE) loadOlder();
     if (place.aboveEnd() < LOAD_NEWER_DISTANCE) loadNewer();
   }, [loadOlder, loadNewer, place]);
@@ -1849,6 +1859,7 @@ export function RoomTimeline({
       atEnd &&
       scroll.clientHeight > 0 &&
       rangeRef.current.end === allRowsRef.current.length &&
+      !place.late &&
       place.aboveEnd() < slack,
     [atEnd, place]
   );
@@ -1893,7 +1904,7 @@ export function RoomTimeline({
 
   const handleScroll = useCallback(() => {
     const scroll = scrollRef.current;
-    if (!scroll || !positionedRef.current) return;
+    if (!scroll || !positionedRef.current || place.late) return;
     if (joinLiveAtEnd(scroll)) return;
     if (eventAnchorRef.current?.scrollTop === scroll.scrollTop) {
       checkLoadOlder();
@@ -1946,6 +1957,7 @@ export function RoomTimeline({
     scheduleMarkRead,
     pinToBottom,
     notePinned,
+    place,
   ]);
 
   // Keep the address pending until its row has a viewport to scroll in.
@@ -2068,7 +2080,7 @@ export function RoomTimeline({
     setRange({ start: 0, end: allRows.length });
   }, [live, status, rowWindow, params, allRows.length, setRange]);
 
-  const { observeBackAnchor, observeFrontAnchor } = useVirtualPaginator({
+  const { observeBackAnchor, observeFrontAnchor, check } = useVirtualPaginator({
     count: allRows.length,
     limit: PAGE_ROWS,
     range,
@@ -2083,8 +2095,17 @@ export function RoomTimeline({
       },
       [loadOlder, loadNewer]
     ),
-    restoresScroll: !place.fromBottom,
+    // Beside the place kept here, where that is not exact (WebKit on Linux).
+    restoresScroll: !place.fromBottom && !takesRelativeMoves(),
+    isLate: useCallback(() => place.late, [place]),
+    isUnsure: useCallback(() => place.unsure, [place]),
   });
+  useEffect(() => {
+    place.onKnown = () => {
+      handleScroll();
+      check();
+    };
+  }, [place, handleScroll, check]);
 
   useInsertionEffect(() => {
     place.rowsBelow = allRows.length - range.end;
