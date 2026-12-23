@@ -96,6 +96,13 @@ function JoinMessage({
   if (livekitSupported === false) {
     return <LivekitServerMissingMessage />;
   }
+  if (livekitSupported === undefined) {
+    return (
+      <Text style={{ margin: 'auto' }} size="L400" align="Center">
+        Asking your homeserver whether it supports calling…
+      </Text>
+    );
+  }
 
   return (
     <Text style={{ margin: 'auto' }} size="L400" align="Center">

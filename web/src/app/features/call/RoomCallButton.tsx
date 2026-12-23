@@ -46,7 +46,9 @@ export function RoomCallButton({ roomId, direct, canCall }: RoomCallButtonProps)
   else if (!canCall) reason = "You don't have permission to call here";
   else if (inOtherCall) reason = 'End the current call to call here';
   else if (inOtherWindow) reason = 'You are in this call in another window';
-  else if (!ongoing && !livekitSupported) reason = 'Your homeserver does not support calling';
+  else if (!ongoing && livekitSupported === undefined) {
+    reason = 'Asking your homeserver whether it supports calling…';
+  } else if (!ongoing && !livekitSupported) reason = 'Your homeserver does not support calling';
   const label = ongoing ? 'Join Call' : 'Start Call';
 
   if (callsLeftOut()) return null;

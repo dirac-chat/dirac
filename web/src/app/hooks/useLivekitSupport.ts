@@ -5,7 +5,8 @@ import type { BackendClient } from '../../backend/client';
 /** How long a failed lookup is remembered before it is asked again. */
 const RETRY_MS = 60_000;
 
-type Known = { livekit: boolean; retryAfter?: number };
+/** `livekit` is undefined while the homeserver could not be asked. */
+type Known = { livekit?: boolean; retryAfter?: number };
 
 // Per account: whether the homeserver, or its `.well-known`, names a LiveKit
 // transport. Asked once and shared by every caller; a failure is asked again
@@ -26,7 +27,7 @@ const ask = (backend: BackendClient, account: string) => {
     .then(
       (transports) => known.set(account, { livekit: transports.livekit }),
       () => {
-        known.set(account, { livekit: false, retryAfter: Date.now() + RETRY_MS });
+        known.set(account, { retryAfter: Date.now() + RETRY_MS });
         setTimeout(() => {
           if (wanted.get(account)) ask(backend, account);
         }, RETRY_MS + 100);
@@ -56,14 +57,15 @@ const subscribe = (listener: () => void) => {
 
 /**
  * Whether calls can be started: the homeserver (MSC4143) or its `.well-known`
- * names a LiveKit transport.
+ * names a LiveKit transport. Undefined while that is not known: it was not
+ * answered yet, or the homeserver could not be reached and is asked again.
  */
-export const useLivekitSupport = (): boolean => {
+export const useLivekitSupport = (): boolean | undefined => {
   const backend = useBackend();
   const account = useAccount();
   const livekit = useSyncExternalStore(subscribe, () => known.get(account)?.livekit);
 
   useEffect(() => want(backend, account), [backend, account]);
 
-  return livekit === true;
+  return livekit;
 };

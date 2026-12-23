@@ -205,6 +205,22 @@ await callSuite((check) => {
   });
 
   check(
+    'a homeserver that cannot be asked is not said to have no calls',
+    { ...inDeck, query: '?calls=unreachable' },
+    async (view, call) => {
+      await view.sees(view.page.getByText('Asking your homeserver whether it supports calling…'));
+      assert.equal(
+        await view.page.getByText('does not support calling', { exact: false }).count(),
+        0
+      );
+      assert.equal(await view.button('Join').isDisabled(), true);
+      // A call others are in shows that calls work.
+      await call.calls('inCall', DECK, [ADA]);
+      await call.join();
+    }
+  );
+
+  check(
     'without a call server no call starts, but others’ can be joined',
     { ...inDeck, query: '?calls=none' },
     async (view, call) => {
