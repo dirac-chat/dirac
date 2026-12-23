@@ -140,6 +140,8 @@ await mainViewSuite((check) => {
         await retry.waitFor();
         assert.equal(await play.count(), 0, `${name}: it does not look as if nothing had happened`);
         assert.equal((await row.boundingBox()).height, height, `${name}: the row keeps its height`);
+        // A pointer that rests where Play was is told of no other button.
+        await page.mouse.move(5, 5);
         await retry.hover();
         await view.over.getByText('Failed to load audio!').waitFor();
         // Still broken: the same again.

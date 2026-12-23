@@ -10,22 +10,30 @@ const engines = { chromium, firefox, webkit };
 export const isChromium = (browser) => browser?.browserType().name() === 'chromium';
 
 /**
+ * What every page of a suite does without, whatever machine it runs on.
+ *
  * WebKit reports as an error of the page that a change of size is told in the
  * next frame. Nothing is lost by it and it comes and goes with the load of the
- * machine, so a suite there does not hear of it.
+ * machine. And a container without a network is offline to Chromium and
+ * WebKit, though the pages come from the same machine.
  */
-const withoutResizeNotices = (browser) => {
-  if (browser.browserType().name() !== 'webkit') return browser;
+const settle = (name) => {
+  if (name === 'webkit') {
+    window.addEventListener('error', (event) => {
+      if (event.message === 'ResizeObserver loop completed with undelivered notifications.')
+        event.preventDefault();
+    });
+  }
+  if (!navigator.onLine) {
+    Object.defineProperty(Navigator.prototype, 'onLine', { configurable: true, get: () => true });
+  }
+};
+const settled = (browser) => {
   for (const open of ['newContext', 'newPage']) {
     const plain = browser[open].bind(browser);
     browser[open] = async (...args) => {
       const opened = await plain(...args);
-      await opened.addInitScript(() => {
-        window.addEventListener('error', (event) => {
-          if (event.message === 'ResizeObserver loop completed with undelivered notifications.')
-            event.preventDefault();
-        });
-      });
+      await opened.addInitScript(settle, browser.browserType().name());
       return opened;
     };
   }
@@ -40,8 +48,8 @@ const withoutResizeNotices = (browser) => {
 export async function openHarnessBrowser(browserName = 'msedge', options = {}) {
   const engine = engines[browserName] ?? chromium;
   const ws = process.env.HARNESS_BROWSER_WS;
-  if (ws) return withoutResizeNotices(await engine.connect(ws));
-  return withoutResizeNotices(
+  if (ws) return settled(await engine.connect(ws));
+  return settled(
     await (engines[browserName]
       ? engine.launch({ headless: true, ...options })
       : chromium.launch({ channel: browserName, headless: true, ...options }))

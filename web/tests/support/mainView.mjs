@@ -376,16 +376,6 @@ class MainView {
   }
 }
 
-/**
- * WebKit asks the system whether there is a network, and a container without
- * one is offline to it, though the pages come from the same machine.
- */
-const stayOnline = () => {
-  if (!navigator.onLine) {
-    Object.defineProperty(Navigator.prototype, 'onLine', { configurable: true, get: () => true });
-  }
-};
-
 /** Whether the browser can play a sound: Firefox cannot without a sound device. */
 const playsSound = async (browser) => {
   const page = await browser.newPage();
@@ -443,13 +433,14 @@ export async function mainViewSuite(define) {
       });
       context.setDefaultTimeout(20_000);
       context.setDefaultNavigationTimeout(40_000);
-      await context.addInitScript(stayOnline);
       await context.addInitScript(startClock, now);
       await context.addInitScript(keepCopies);
       await context.addInitScript((world) => {
         window.worldStart = world;
       }, start);
       await context.addInitScript((stored) => {
+        // A blank page between two apps stores nothing.
+        if (window.location.origin === 'null') return;
         // A player in a frame of its own has no storage.
         if (window !== window.top) return;
         // Only a new app gets them: a reload finds what the last one stored.
