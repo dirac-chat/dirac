@@ -225,6 +225,14 @@ export const onNavigationRefused = (hear: (address: string) => void): (() => voi
  */
 export const pagesOpenInSystemBrowser = (): boolean => isTauriApp();
 
+/**
+ * Whether another page of the client itself (`/licenses.html`) is shown in a
+ * frame over this one: in the apps, whose window has no tabs, and where
+ * leaving this page would end a call. A browser opens it in a tab, and no
+ * page a browser is served may be framed (`web/public/_headers`).
+ */
+export const ownPagesOpenInFrame = (): boolean => isTauriApp();
+
 export const openExternalUrl = async (url: string | URL): Promise<boolean> => {
   const normalizedUrl = url instanceof URL ? url : new URL(url);
 

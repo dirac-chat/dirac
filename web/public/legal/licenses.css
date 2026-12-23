@@ -1,0 +1,189 @@
+/* The list of licenses, in the app's colors: folds/src/theme/color.css.ts. */
+:root {
+  color-scheme: light;
+  --ground: #f7f7f7;
+  --surface: #ffffff;
+  --raised: #f5f5f5;
+  --line: #e3e3e3;
+  --ink: #1a1a1a;
+  --quiet: #5c5c5c;
+  --link: #1a5cb1;
+  --top: max(env(safe-area-inset-top, 0px), var(--android-inset-top, 0px));
+  --right: max(env(safe-area-inset-right, 0px), var(--android-inset-right, 0px));
+  --bottom: max(env(safe-area-inset-bottom, 0px), var(--android-inset-bottom, 0px));
+  --left: max(env(safe-area-inset-left, 0px), var(--android-inset-left, 0px));
+  background: var(--ground);
+  font-family: InterVariable, Inter, system-ui, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;
+  -webkit-text-size-adjust: 100%;
+}
+:root.dark-theme {
+  color-scheme: dark;
+  --ground: #1c1c1c;
+  --surface: #1e1e1e;
+  --raised: #282828;
+  --line: #2e2e2e;
+  --ink: #e6e6e6;
+  --quiet: #a3a3a3;
+  --link: #8ab1e4;
+}
+* {
+  box-sizing: border-box;
+}
+[hidden] {
+  display: none !important;
+}
+body {
+  margin: 0;
+  color: var(--ink);
+  font-size: 15px;
+  line-height: 1.5;
+}
+header,
+main {
+  max-width: 48rem;
+  margin: 0 auto;
+  padding-left: calc(16px + var(--left));
+  padding-right: calc(16px + var(--right));
+}
+header {
+  padding-top: calc(16px + var(--top));
+}
+main {
+  padding-bottom: calc(32px + var(--bottom));
+}
+/* In the app's own window the client draws the title and the way back. */
+.framed header {
+  display: none;
+}
+.framed main {
+  padding-top: 16px;
+}
+h1 {
+  margin: 8px 0 12px;
+  font-size: 24px;
+  line-height: 1.25;
+}
+p {
+  margin: 0 0 12px;
+}
+a {
+  color: var(--link);
+  overflow-wrap: anywhere;
+}
+.back {
+  display: inline-block;
+  padding: 8px 0;
+}
+.back::before {
+  content: '←\00a0';
+}
+a:focus-visible,
+button:focus-visible,
+input:focus-visible,
+summary:focus-visible {
+  outline: 2px solid var(--link);
+  outline-offset: 2px;
+}
+.filter {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding: calc(8px + var(--top)) 0 8px;
+  background: var(--ground);
+}
+.framed .filter {
+  padding-top: 8px;
+}
+input,
+button {
+  min-height: 44px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  color: inherit;
+  font: inherit;
+}
+input {
+  width: 100%;
+  padding: 0 12px;
+  /* Smaller, and an iPhone zooms into the field. */
+  font-size: 16px;
+}
+button {
+  padding: 0 16px;
+  cursor: pointer;
+}
+#count {
+  margin: 8px 0 0;
+  color: var(--quiet);
+  font-size: 13px;
+}
+#list {
+  margin: 0 0 16px;
+  padding: 0;
+  list-style: none;
+}
+#list > li {
+  border: 1px solid var(--line);
+  border-bottom-width: 0;
+  background: var(--surface);
+}
+#list > li:first-child {
+  border-radius: 8px 8px 0 0;
+}
+#list > li:last-child {
+  border-bottom-width: 1px;
+  border-radius: 0 0 8px 8px;
+}
+summary {
+  position: relative;
+  padding: 10px 12px 10px 32px;
+  cursor: pointer;
+  list-style: none;
+  overflow-wrap: anywhere;
+}
+summary::-webkit-details-marker {
+  display: none;
+}
+summary::before {
+  content: '';
+  position: absolute;
+  top: 17px;
+  left: 14px;
+  border: 5px solid transparent;
+  border-left: 7px solid var(--quiet);
+  border-right: 0;
+}
+[open] > summary::before {
+  transform: rotate(90deg);
+}
+summary:hover {
+  background: var(--raised);
+}
+.name {
+  font-weight: 600;
+}
+.version,
+.license,
+.where {
+  color: var(--quiet);
+  font-size: 13px;
+}
+.license {
+  display: block;
+}
+.about {
+  padding: 8px 12px 12px;
+}
+.about p {
+  margin: 0 0 8px;
+}
+pre {
+  margin: 0 0 8px;
+  padding: 12px;
+  border-radius: 8px;
+  background: var(--raised);
+  font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
