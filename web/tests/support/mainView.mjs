@@ -5,7 +5,7 @@
 
 import assert from 'node:assert/strict';
 import { listen } from './controls.mjs';
-import { openHarnessBrowser } from './harnessBrowser.mjs';
+import { isChromium, openHarnessBrowser } from './harnessBrowser.mjs';
 
 /** When the world of the main view takes place: a Wednesday afternoon. */
 export const NOW = Date.UTC(2031, 4, 14, 15, 0, 0);
@@ -359,9 +359,11 @@ class MainView {
 
 /**
  * Runs a suite's checks one after another, each in a new app, and closes the
- * browser. The first that fails ends the suite, or with `MAIN_VIEW_ALL` only
- * itself. `MAIN_VIEW_ONLY` runs only the checks whose name contains it;
- * `MAIN_VIEW_SCREENSHOT` names a file for a picture of the page that failed.
+ * browser. The suite fails if one of them does, after the others ran too.
+ * A check whose options name what it needs of Chromium (`chromium: 'a finger
+ * that scrolls'`) is left out in other browsers, and says so.
+ * `MAIN_VIEW_ONLY` runs only the checks whose name contains it;
+ * `MAIN_VIEW_SCREENSHOT` names a file for a picture of the page that failed last.
  */
 export async function mainViewSuite(define) {
   const base = process.env.MAIN_VIEW_TEST_URL ?? 'http://127.0.0.1:8099';
@@ -369,11 +371,15 @@ export async function mainViewSuite(define) {
   const screenshot = process.env.MAIN_VIEW_SCREENSHOT;
   const browser = await openHarnessBrowser(process.env.MAIN_VIEW_TEST_BROWSER ?? 'msedge');
   const checks = [];
-  let failed = 0;
   define((name, options, run) => checks.push({ name, options, run }));
+  const failed = [];
   try {
     for (const { name, options, run } of checks) {
       if (only && !name.includes(only)) continue;
+      if (options.chromium && !isChromium(browser)) {
+        console.log(`SKIP ${name}: it needs ${options.chromium}`);
+        continue;
+      }
       const { at = '/home/', phone = false, settings = {}, screen = {}, now = NOW } = options;
       const { start = {} } = options;
       const context = await browser.newContext({
@@ -406,19 +412,15 @@ export async function mainViewSuite(define) {
         await run(view);
         await view.finish();
       } catch (error) {
-        console.error(`FAIL ${name}`);
+        failed.push(name);
+        console.error(`FAIL ${name}`, error);
         if (screenshot) await page.screenshot({ path: screenshot });
-        if (!process.env.MAIN_VIEW_ALL) throw error;
-        console.error(error);
-        failed += 1;
-        await context.close();
-        continue;
       }
       await context.close();
-      console.log(`PASS ${name} (${Date.now() - started} ms)`);
+      if (failed.at(-1) !== name) console.log(`PASS ${name} (${Date.now() - started} ms)`);
     }
-    assert.equal(failed, 0, `${failed} checks failed`);
   } finally {
     await browser.close();
   }
+  if (failed.length > 0) throw new Error(`Failed: ${failed.join('; ')}`);
 }

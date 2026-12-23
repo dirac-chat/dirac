@@ -3,6 +3,7 @@
 // moment another one is chosen nothing may reach it any more.
 import assert from 'node:assert/strict';
 import { eventually, mainViewSuite } from './support/mainView.mjs';
+import { inChromium } from './support/touch.mjs';
 
 const ATTIC = '!attic:example.org';
 const TRAIL = '!trail:example.org';
@@ -31,7 +32,9 @@ const write = async (view, text) => {
   await view.page.keyboard.type(text);
   await eventually(() => written(view), text);
 };
+/** Slows the processor, where the browser can: elsewhere the room is there sooner. */
 const slowed = async (view, rate) => {
+  if (!inChromium(view.page)) return;
   const cdp = await view.context.newCDPSession(view.page);
   await cdp.send('Emulation.setCPUThrottlingRate', { rate });
 };
@@ -197,35 +200,39 @@ mainViewSuite((check) => {
     await eventually(() => sent(view), [[LOOMS, 'Hallo']]);
   });
 
-  check('a dialog that chooses a room gives no field before it the focus', inAttic, async (view) => {
-    const { page } = view;
-    await opened(view, 'Attic');
-    const search = page.getByRole('textbox', { name: 'Search messages' });
-    await search.click();
-    await write(view, 'For the attic');
-    await lookUpLooms(view);
-    // At a person's pace: the dialog has given the focus back.
-    await page.waitForTimeout(200);
-    await page.keyboard.type('Hallo');
-    assert.equal(await view.title.innerText(), 'Attic', 'still looked up');
-    assert.equal(await search.inputValue(), '');
-    assert.equal(await written(view), 'For the attic');
-    await view.world('releaseRoom', CRAFTS);
-    await opened(view, 'Looms');
-    await eventually(() => written(view), 'Hallo');
-    assert.equal(await search.inputValue(), '');
+  check(
+    'a dialog that chooses a room gives no field before it the focus',
+    inAttic,
+    async (view) => {
+      const { page } = view;
+      await opened(view, 'Attic');
+      const search = page.getByRole('textbox', { name: 'Search messages' });
+      await search.click();
+      await write(view, 'For the attic');
+      await lookUpLooms(view);
+      // At a person's pace: the dialog has given the focus back.
+      await page.waitForTimeout(200);
+      await page.keyboard.type('Hallo');
+      assert.equal(await view.title.innerText(), 'Attic', 'still looked up');
+      assert.equal(await search.inputValue(), '');
+      assert.equal(await written(view), 'For the attic');
+      await view.world('releaseRoom', CRAFTS);
+      await opened(view, 'Looms');
+      await eventually(() => written(view), 'Hallo');
+      assert.equal(await search.inputValue(), '');
 
-    // The room before is gone when the dialog closes, or as good as.
-    await page.keyboard.press('Control+k');
-    await view.over.getByRole('textbox').fill('Trail');
-    await eventually(async () => (await view.offered())[0]?.startsWith('Trail Notes'), true);
-    await page.keyboard.press('Enter');
-    await opened(view, 'Trail Notes');
-    await page.waitForTimeout(200);
-    await page.keyboard.type('Dear all');
-    await eventually(() => written(view), 'Dear all');
-    assert.equal(await search.inputValue(), '');
-  });
+      // The room before is gone when the dialog closes, or as good as.
+      await page.keyboard.press('Control+k');
+      await view.over.getByRole('textbox').fill('Trail');
+      await eventually(async () => (await view.offered())[0]?.startsWith('Trail Notes'), true);
+      await page.keyboard.press('Enter');
+      await opened(view, 'Trail Notes');
+      await page.waitForTimeout(200);
+      await page.keyboard.type('Dear all');
+      await eventually(() => written(view), 'Dear all');
+      assert.equal(await search.inputValue(), '');
+    }
+  );
 
   check('a room gone before it is drawn', inAttic, async (view) => {
     const { page } = view;
@@ -371,24 +378,28 @@ mainViewSuite((check) => {
     assert.deepEqual(await view.asked('timeline.sendAttachment'), []);
   });
 
-  check('a word being composed is kept once', inAttic, async (view) => {
-    const cdp = await view.context.newCDPSession(view.page);
-    await opened(view, 'Attic');
-    await view.composer.click();
-    await cdp.send('Input.imeSetComposition', {
-      text: 'にほん',
-      selectionStart: 3,
-      selectionEnd: 3,
-    });
-    await eventually(() => written(view), 'にほん');
-    await view.row('Trail Notes').click();
-    await opened(view, 'Trail Notes');
-    assert.equal(await written(view), '');
-    await view.openRoom('Attic');
-    await opened(view, 'Attic');
-    await eventually(() => written(view), 'にほん');
-    assert.deepEqual(await sent(view), []);
-  });
+  check(
+    'a word being composed is kept once',
+    { ...inAttic, chromium: 'an input method' },
+    async (view) => {
+      const cdp = await view.context.newCDPSession(view.page);
+      await opened(view, 'Attic');
+      await view.composer.click();
+      await cdp.send('Input.imeSetComposition', {
+        text: 'にほん',
+        selectionStart: 3,
+        selectionEnd: 3,
+      });
+      await eventually(() => written(view), 'にほん');
+      await view.row('Trail Notes').click();
+      await opened(view, 'Trail Notes');
+      assert.equal(await written(view), '');
+      await view.openRoom('Attic');
+      await opened(view, 'Attic');
+      await eventually(() => written(view), 'にほん');
+      assert.deepEqual(await sent(view), []);
+    }
+  );
 
   check(
     "a phone's keyboard does not come back in the next room",
