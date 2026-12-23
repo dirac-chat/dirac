@@ -8,6 +8,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.SystemClock
+import android.util.Log
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
@@ -39,6 +40,20 @@ internal object DiracReadLooks {
     fun pauseMinutes(step: Int): Long? = when {
         step < FIRST_MINUTES.size -> FIRST_MINUTES[step]
         step < LOOKS -> 60
+        else -> null
+    }
+
+    enum class Next { LOOK, NEVER }
+
+    /**
+     * What a handled push means for its account's looks: a message's begins
+     * them, a count that came from the homeserver (`counted`) makes them
+     * needless. Nothing for a tag no account here has (`known`).
+     */
+    fun after(push: DiracPendingPush, known: Boolean, counted: Boolean): Next? = when {
+        !known -> null
+        push.isEvent || push.isCatchUp -> Next.LOOK
+        push.lane.counts && counted -> Next.NEVER
         else -> null
     }
 
@@ -88,11 +103,17 @@ internal object DiracReadLooks {
     private fun plan(context: Context, tag: String, step: Int) {
         val pause = pauseMinutes(step) ?: return
         if (counted(context, tag)) return
-        context.getSystemService(AlarmManager::class.java).set(
-            AlarmManager.ELAPSED_REALTIME,
-            SystemClock.elapsedRealtime() + TimeUnit.MINUTES.toMillis(pause),
-            alarm(context, tag, step),
-        )
+        try {
+            context.getSystemService(AlarmManager::class.java).set(
+                AlarmManager.ELAPSED_REALTIME,
+                SystemClock.elapsedRealtime() + TimeUnit.MINUTES.toMillis(pause),
+                alarm(context, tag, step),
+            )
+        } catch (_: IllegalStateException) {
+            // Android holds as many alarms of the app as it takes: this look
+            // is left out, and no push is held up for it.
+            Log.w("DiracPush", "no further look for what was read")
+        }
     }
 }
 

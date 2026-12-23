@@ -83,6 +83,17 @@ pub(crate) fn handled(outcome: &dirac_core::push::PushOutcome) -> bool {
     }
 }
 
+/// Whether an account here has the push's tag, as far as the outcome tells:
+/// the phone keeps and plans nothing for a tag that is nobody's.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub(crate) fn known(outcome: &dirac_core::push::PushOutcome) -> bool {
+    use dirac_core::push::PushOutcome;
+    matches!(
+        outcome,
+        PushOutcome::Notified | PushOutcome::Cleared | PushOutcome::Nothing
+    )
+}
+
 /// The rooms of a catch-up as Kotlin names them: a line "count<TAB>room"
 /// for each, nothing at all for every room. Lines that are not one are left
 /// out.
@@ -870,6 +881,11 @@ mod tests {
             PushOutcome::UnknownAccount,
         ] {
             assert!(handled(&outcome), "{outcome:?}");
+            assert_eq!(
+                known(&outcome),
+                outcome != PushOutcome::UnknownAccount,
+                "{outcome:?}"
+            );
         }
         assert!(!handled(&PushOutcome::Failed(
             dirac_protocol::BackendError::internal("lost")

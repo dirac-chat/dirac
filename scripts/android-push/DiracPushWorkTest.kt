@@ -562,6 +562,26 @@ class DiracPushWorkTest {
     }
 
     @Test
+    fun onlyAnAccountOfThisPhoneIsLookedAfter() {
+        val store = DiracPendingPushes(journal())
+        val message = store.add(event("account", 1))
+        val counts = listOf(count("account"), clear("account")).map { store.add(it) }
+        assertEquals(DiracReadLooks.Next.LOOK, DiracReadLooks.after(message, known = true, counted = false))
+        for (push in counts) {
+            assertEquals(DiracReadLooks.Next.NEVER, DiracReadLooks.after(push, known = true, counted = true))
+            // The phone's own look, which no homeserver pushed.
+            assertEquals(null, DiracReadLooks.after(push, known = true, counted = false))
+        }
+        assertEquals(null, DiracReadLooks.after(store.add(wake("account")), known = true, counted = false))
+        // A tag no account here has, however many come.
+        repeat(600) {
+            for (push in listOf(event("nobody-$it", 1), count("nobody-$it"), clear("nobody-$it"))) {
+                assertEquals(null, DiracReadLooks.after(store.add(push), known = false, counted = true))
+            }
+        }
+    }
+
+    @Test
     fun aSyncIsOwedForMessagesOnlyAndOnceForAnAccount() = runBlocking {
         val store = DiracPendingPushes(journal())
         val synced = mutableListOf<String>()

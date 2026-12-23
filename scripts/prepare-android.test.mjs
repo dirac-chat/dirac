@@ -548,7 +548,12 @@ test('DiracBackend: written by the script, its native methods are the backend\'s
   assert.match(DIRAC_BACKEND, /val once = done\?\.let \{ OncePushDone\(it\) \}/);
   // R8 keeps what Rust calls by name.
   assert.match(DIRAC_BACKEND_RULES, /^-keep interface chat\.dirac\.backend\.PushDone \{ \*; \}$/m);
-  assert.match(DIRAC_BACKEND_RULES, /^-keepclassmembers class \* implements chat\.dirac\.backend\.PushDone \{ void done\(boolean\); \}$/m);
+  assert.match(DIRAC_BACKEND_RULES, /^-keepclassmembers class \* implements chat\.dirac\.backend\.PushDone \{ void done\(boolean, boolean\); \}$/m);
+  assert.match(DIRAC_BACKEND, /fun interface PushDone \{\n  fun done\(handled: Boolean, known: Boolean\)\n\}/);
+  assert.match(
+    readFileSync(new URL('../backend/host-tauri/src/android.rs', import.meta.url), 'utf8'),
+    /jni_str!\("done"\),\s*jni::jni_sig!\("\(ZZ\)V"\),\s*&\[jni::JValue::Bool\(handled\), jni::JValue::Bool\(known\)\]/
+  );
 });
 
 test('DiracBackend: an application class named elsewhere stops the preparation', (t) => {
