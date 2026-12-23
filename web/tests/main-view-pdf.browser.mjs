@@ -112,4 +112,34 @@ await mainViewSuite((check) => {
     assert.equal(await button('Retry').count(), 0, 'trying again would change nothing');
     assert.equal(await button('Download').count(), 1);
   });
+
+  check(
+    'pages are as sharp as the screen, within what can be drawn',
+    { at, screen: { deviceScaleFactor: 2 } },
+    async (view) => {
+      const server = await opened(view);
+      const usual = await pdfIn(view, server, 'usual', pdf(1));
+      await usual.open.click();
+      await usual.sheet.waitFor();
+      assert.deepEqual(await drawn(usual.sheet), [
+        { width: 612, height: 792, pixels: [1224, 1584] },
+      ]);
+      await usual.button('Zoom In').click();
+      await usual.button('120%').waitFor();
+      await eventually(
+        async () => (await drawn(usual.sheet)).map(({ width }) => Math.round(width)),
+        [734]
+      );
+      await usual.close.click();
+
+      // As large as a PDF's page can be.
+      const file = pdf(1, { width: 14_400, height: 14_400 });
+      const plan = await pdfIn(view, server, 'plan', file);
+      await plan.open.click();
+      await plan.sheet.waitFor();
+      const [{ width, pixels }] = await drawn(plan.sheet);
+      assert.equal(width, 14_400);
+      assert.ok(pixels[0] * pixels[1] <= 4096 * 4096, `${pixels}`);
+    }
+  );
 });
