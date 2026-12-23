@@ -30,7 +30,9 @@ import {
 } from '../../../../types/matrix/common';
 import * as css from './style.css';
 import {
+  ASSEMBLE_LIMIT,
   MediaTooLargeError,
+  nativeMediaBase,
   nativePlayableSrc,
   resumeNativePlayer,
 } from '../../../utils/media/mediaClient';
@@ -171,8 +173,12 @@ export const VideoContent = as<'div', VideoContentProps>(
     const resumes = useRef(0);
     const stopLoading = useCallback(() => loading.current?.abort(), []);
 
+    // The film found too large to be read without being asked for: it waits.
+    const [largeKey, setLargeKey] = useState<string>();
+    const most = useRef<number | undefined>(undefined);
     const [srcState, loadSrc] = useAsyncCallback(
       useCallback(async () => {
+        const maxBytes = most.current;
         loading.current?.abort();
         const controller = new AbortController();
         loading.current = controller;
@@ -189,9 +195,10 @@ export const VideoContent = as<'div', VideoContentProps>(
           ? await downloadEncryptedMedia(
               mediaUrl,
               (encBuf) => decryptFile(encBuf, mimeType, parsedEncInfo),
-              mx.getAccessToken()
+              mx.getAccessToken(),
+              maxBytes
             )
-          : await downloadMedia(mediaUrl, mx.getAccessToken());
+          : await downloadMedia(mediaUrl, mx.getAccessToken(), undefined, maxBytes);
         return objectUrlFor(receivedBlob(fileContent, 'playback'));
       }, [mx, shownUrls, shownFor, url, useAuthentication, mimeType, encInfoKey])
     );
@@ -273,13 +280,23 @@ export const VideoContent = as<'div', VideoContentProps>(
       // The file that could not be played is not tried once more.
       setResolved(undefined);
       setPendingKey(requestKey);
+      most.current = undefined;
       loadSrc().catch(() => undefined);
     };
 
-    const loadCurrentSrc = useCallback(() => {
-      setPendingKey(requestKey);
-      loadSrc().catch(() => undefined);
-    }, [requestKey, loadSrc]);
+    const loadCurrentSrc = useCallback(
+      (asked: boolean) => {
+        setPendingKey(requestKey);
+        most.current = asked ? undefined : ASSEMBLE_LIMIT;
+        loadSrc().catch((reason) => {
+          // The apps say so of a film they cannot play at all.
+          if (!asked && !nativeMediaBase() && reason instanceof MediaTooLargeError) {
+            setLargeKey(requestKey);
+          }
+        });
+      },
+      [requestKey, loadSrc]
+    );
 
     useEffect(() => {
       stopLoading();
@@ -293,7 +310,7 @@ export const VideoContent = as<'div', VideoContentProps>(
       if (!effectiveAutoPlay || !nearViewport) return;
       if (autoLoadedKey === requestKey) return;
       setAutoLoadedKey(requestKey);
-      loadCurrentSrc();
+      loadCurrentSrc(false);
     }, [effectiveAutoPlay, nearViewport, autoLoadedKey, requestKey, loadCurrentSrc]);
 
     // See ImageContent: when auto-play/auto-load flips off mid-session,
@@ -341,8 +358,14 @@ export const VideoContent = as<'div', VideoContentProps>(
         : undefined;
     const requestInFlight = pendingKey === requestKey && srcState.status === AsyncStatus.Loading;
     const requestFailed = pendingKey === requestKey && srcState.status === AsyncStatus.Error;
-    const tooLargeToPlay = requestFailed && srcState.error instanceof MediaTooLargeError;
+    const tooLarge = requestFailed && srcState.error instanceof MediaTooLargeError;
+    const waits = tooLarge && largeKey === requestKey;
+    const tooLargeToPlay = tooLarge && !waits;
     const srcForCurrent = successForCurrent ?? resolvedForCurrent;
+    const offersToLoad =
+      !blurred &&
+      !srcForCurrent &&
+      (waits || (!effectiveAutoPlay && !requestInFlight && !requestFailed));
 
     useLayoutEffect(
       () => (srcForCurrent ? holdObjectUrl(srcForCurrent) : undefined),
@@ -388,9 +411,9 @@ export const VideoContent = as<'div', VideoContentProps>(
     useEffect(() => {
       if (pendingKey === requestKey && srcState.status === AsyncStatus.Success) {
         // Every new autoplay load session starts muted.
-        setAutoPlayMuted(!!autoPlay);
+        setAutoPlayMuted(!!autoPlay && largeKey !== requestKey);
       }
-    }, [autoPlay, requestKey, pendingKey, srcState.status]);
+    }, [autoPlay, requestKey, pendingKey, largeKey, srcState.status]);
 
     const revealChipLabel = visibility.label;
     const revealTooltipText = visibility.tooltip;
@@ -415,14 +438,14 @@ export const VideoContent = as<'div', VideoContentProps>(
             {renderThumbnail()}
           </Box>
         )}
-        {!effectiveAutoPlay && !blurred && !srcForCurrent && !requestInFlight && !requestFailed && (
+        {offersToLoad && (
           <Box className={css.AbsoluteContainer} alignItems="Center" justifyContent="Center">
             <Button
               variant="Secondary"
               fill="Solid"
               radii="300"
               size="300"
-              onClick={loadCurrentSrc}
+              onClick={() => loadCurrentSrc(true)}
               before={<Icon size="Inherit" src={Icons.Play} filled />}
             >
               <Text size="B300">Watch</Text>
@@ -517,7 +540,7 @@ export const VideoContent = as<'div', VideoContentProps>(
             <Text size="T300">Too large to play here</Text>
           </Box>
         )}
-        {(error || (requestFailed && !srcForCurrent)) && !tooLargeToPlay && (
+        {(error || (requestFailed && !srcForCurrent)) && !tooLarge && (
           <Box className={css.AbsoluteContainer} alignItems="Center" justifyContent="Center">
             <TooltipProvider
               tooltip={

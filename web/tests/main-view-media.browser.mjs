@@ -220,6 +220,33 @@ await mainViewSuite((check) => {
     assert.match(await rowOf(view, 'long').innerText(), /1:00/, 'it says how long it is');
   });
 
+  check('a very large film waits to be asked for, however short it is', { at }, async (view) => {
+    const { page } = view;
+    const server = await mediaServer(page);
+    await view.message(TIDES).waitFor();
+    server.has('large', recordedFilm(), 'video/webm');
+    // The page sees an answer that says it is this long.
+    await page.evaluate(() => {
+      const real = window.fetch.bind(window);
+      window.fetch = async (...asked) => {
+        const answer = await real(...asked);
+        if (!/\/large(\?|$)/.test(answer.url)) return answer;
+        const headers = new Headers(answer.headers);
+        headers.set('Content-Length', String(65 * 1024 * 1024));
+        return new Response(answer.body, { status: answer.status, headers });
+      };
+    });
+    await say(view, message('large', film('large', { duration: 1000 })));
+    const row = rowOf(view, 'large');
+    await row.getByRole('button', { name: 'Watch', exact: true }).click();
+    await eventually(
+      () => row.locator('video').evaluateAll((all) => all.map((one) => [one.paused, one.muted])),
+      [[false, false]],
+      'with its sound, as another one that waited'
+    );
+    assert.deepEqual(server.asked, ['large', 'large']);
+  });
+
   check('while a picture loads, and when it does not come', { at, screen: tall }, async (view) => {
     const { page } = view;
     const server = await mediaServer(page);
