@@ -1,6 +1,6 @@
 import { ChildNode, Text } from 'domhandler';
 import { walkNotificationText } from './matching';
-import { graphemes } from './graphemes';
+import { eachGrapheme } from './graphemes';
 import { KeywordMatchMode, NotificationSettings, SpecialNotificationKind } from './types';
 import { resolveNotificationPolicy } from './policy';
 
@@ -31,31 +31,13 @@ export const notificationHighlightTerms = (
 /** Normalize for matching while retaining original offsets for rendering. */
 export const textHighlightRanges = (text: string, terms: HighlightTerm[]): TextRange[] => {
   if (!terms.length || !text) return [];
-  let normalized = '';
-  const offsets: TextRange[] = [];
-  graphemes(text).forEach((part) => {
-    const start = part.index;
-    const end = start + part.segment.length;
-    const value = part.segment.normalize('NFC').toLowerCase();
-    if (/^\s+$/u.test(value)) {
-      if (normalized.endsWith(' ')) {
-        offsets[offsets.length - 1].end = end;
-        return;
-      }
-      normalized += ' ';
-      offsets.push({ start, end });
-      return;
-    }
-    normalized += value;
-    for (let i = 0; i < value.length; i += 1) offsets.push({ start, end });
-  });
   // Lowercase the full string so contextual forms (e.g. Greek final sigma)
   // agree with detection; grapheme offsets also cover decomposed Hangul.
-  normalized = text.normalize('NFC').replace(/\s+/gu, ' ').toLowerCase();
-  const ranges: TextRange[] = [];
+  const normalized = text.normalize('NFC').replace(/\s+/gu, ' ').toLowerCase();
+  const matches: TextRange[] = [];
   terms.forEach(({ text: term, mode }) => {
     const query = term.normalize('NFC').replace(/\s+/gu, ' ').trim().toLowerCase();
-    if (!query) return;
+    if (!query || !normalized.includes(query)) return;
     const literal = query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const pattern =
       mode === 'substring'
@@ -63,9 +45,35 @@ export const textHighlightRanges = (text: string, terms: HighlightTerm[]): TextR
         : `(?<![\\p{L}\\p{N}\\p{M}_])${literal}(?![\\p{L}\\p{N}\\p{M}_])`;
     Array.from(normalized.matchAll(new RegExp(pattern, 'gu'))).forEach((match) => {
       const at = match.index ?? 0;
-      ranges.push({ start: offsets[at].start, end: offsets[at + match[0].length - 1].end });
+      matches.push({ start: at, end: at + match[0].length });
     });
   });
+  // Most texts hold none, and need not be taken apart.
+  if (!matches.length) return [];
+
+  // Where each character of the normalized text comes from.
+  const starts: number[] = [];
+  const ends: number[] = [];
+  let spaces = false;
+  eachGrapheme(text, (start, end) => {
+    const plain = end === start + 1 && text.charCodeAt(start) < 128;
+    const value = plain ? text[start] : text.slice(start, end).normalize('NFC').toLowerCase();
+    if (/^\s+$/u.test(value)) {
+      if (spaces) ends[ends.length - 1] = end;
+      else {
+        starts.push(start);
+        ends.push(end);
+      }
+      spaces = true;
+      return;
+    }
+    spaces = false;
+    for (let i = 0; i < value.length; i += 1) {
+      starts.push(start);
+      ends.push(end);
+    }
+  });
+  const ranges = matches.map(({ start, end }) => ({ start: starts[start], end: ends[end - 1] }));
   const merged: TextRange[] = [];
   ranges
     .sort((a, b) => a.start - b.start)
@@ -86,12 +94,19 @@ export const searchTextRanges = (text: string, regex: RegExp): TextRange[] => {
     .filter((match) => match[0].length > 0)
     .map((match) => ({ start: match.index ?? 0, end: (match.index ?? 0) + match[0].length }));
   if (!ranges.length) return ranges;
-  const offsets: TextRange[] = [];
-  graphemes(text).forEach(({ index, segment }) => {
-    const range = { start: index, end: index + segment.length };
-    for (let i = index; i < range.end; i += 1) offsets[i] = range;
+  // The whole graphemes that the first and last characters found are in.
+  const found = new Map<number, TextRange>();
+  ranges.forEach(({ start, end }) => {
+    const none = { start: 0, end: 0 };
+    found.set(start, none).set(end - 1, none);
   });
-  return ranges.map(({ start, end }) => ({ start: offsets[start].start, end: offsets[end - 1].end }));
+  eachGrapheme(text, (start, end) => {
+    for (let at = start; at < end; at += 1) if (found.has(at)) found.set(at, { start, end });
+  });
+  return ranges.map(({ start, end }) => ({
+    start: found.get(start)?.start ?? start,
+    end: found.get(end - 1)?.end ?? end,
+  }));
 };
 
 const htmlRangeCache = new WeakMap<object, WeakMap<ChildNode, Map<Text, TextRange[]>>>();

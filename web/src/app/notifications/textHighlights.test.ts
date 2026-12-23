@@ -4,7 +4,7 @@ import { htmlToDOM as parse } from 'html-react-parser';
 import { ChildNode, Text, isText, hasChildren } from 'domhandler';
 import { textHighlightRanges, htmlTextHighlightRanges, searchTextRanges, HighlightTerm } from './textHighlights';
 import { matchesRecentMention, hasExplicitUserMention } from './mentions';
-import { fallbackGraphemes } from './graphemes';
+import { eachGrapheme, fallbackGraphemes } from './graphemes';
 
 test('ranges preserve original case, Unicode offsets and whitespace while avoiding substrings', () => {
   const text = 'testament TEST cafe\u0301 release\n  train';
@@ -79,6 +79,17 @@ test('Recent Mentions defaults to explicit metadata or legacy user links, with n
       user
     ),
     false
+  );
+});
+
+test('a text is taken apart like the segmenter does it, ASCII without asking', () => {
+  const text = 'ab 1\ufe0f\u20e3 cafe\u0301\r\nx\r\n\u0600' + '12 👩‍👩‍👧‍👦z 👍🏽🇬🇧q\r';
+  const found: string[] = [];
+  eachGrapheme(text, (start, end) => found.push(text.slice(start, end)));
+  const segmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+  assert.deepEqual(
+    found,
+    Array.from(segmenter.segment(text), ({ segment }) => segment)
   );
 });
 

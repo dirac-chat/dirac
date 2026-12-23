@@ -4,6 +4,8 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+- Long messages with your name or one of your keywords in them show faster.
+
 ## [v2.0.0-alpha.16] - 2026-12-22
 
 ### Security
