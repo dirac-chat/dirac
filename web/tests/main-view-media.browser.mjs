@@ -409,7 +409,7 @@ await mainViewSuite((check) => {
     await view.page.keyboard.press('Escape');
     await over.getByText('Low tide at six.').waitFor({ state: 'detached' });
     await open('lost').click();
-    await open('lost').hover();
+    await view.pointAt(open('lost'));
     await over.getByText('Failed to load file!').waitFor();
     server.has('lost', Buffer.from('Found again.'), 'text/plain');
     await open('lost').click();

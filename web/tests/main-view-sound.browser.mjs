@@ -137,7 +137,7 @@ await mainViewSuite((check) => {
       await retry.waitFor();
       assert.equal(await play.count(), 0, `${name}: it does not look as if nothing had happened`);
       assert.equal((await row.boundingBox()).height, height, `${name}: the row keeps its height`);
-      await retry.hover();
+      await view.pointAt(retry);
       await view.over.getByText('Failed to load audio!').waitFor();
       // Still broken: the same again.
       await retry.click();

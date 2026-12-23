@@ -110,6 +110,12 @@ class MainView {
     await this.over.getByRole('button', { name: 'Copy Text', exact: true }).waitFor();
   }
 
+  /** Goes to something with the pointer, from elsewhere also when it lies on it already. */
+  async pointAt(locator) {
+    await this.page.mouse.move(1, 1);
+    await locator.hover();
+  }
+
   /** The buttons of the menu, picker or dialog that is open, from top to bottom. */
   async offered() {
     const buttons = await this.over.getByRole('button').all();
