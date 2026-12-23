@@ -6,6 +6,7 @@
 // helper that is gone, or with the wrong arguments, fails the check.
 import type {} from './backend.harness';
 import type {} from './call-share.harness';
+import type {} from './card-parts.harness';
 import type {} from './crypto-dialogs.harness';
 import type {} from './emoji-usage.harness';
 import type {} from './inline-preview.harness';
@@ -13,6 +14,7 @@ import type {} from './login-switch.harness';
 import type {} from './near-viewport.harness';
 import type {} from './pack-management.harness';
 import type {} from './pack-media.harness';
+import type {} from './page-parts.harness';
 import type {} from './search-settings.harness';
 import type {} from './support/mockBackend';
 import type {} from './top-banner.harness';
