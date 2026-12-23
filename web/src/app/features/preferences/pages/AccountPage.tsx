@@ -111,9 +111,8 @@ function ProfileSection({ who }: { who: AccountSummary }) {
           variant="Surface"
           fill="None"
           aria-label={copied ? 'Copied' : 'Copy the Matrix ID'}
-          onClick={() => {
-            copyToClipboard(who.account);
-            setCopied();
+          onClick={async () => {
+            if (await copyToClipboard(who.account)) setCopied();
           }}
         >
           <Icon src={copied ? Icons.Check : Icons.File} size="100" />

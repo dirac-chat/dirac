@@ -159,9 +159,8 @@ export function JsonDialog({
         <Problem>{saving.problem}</Problem>
         <Box gap="200" justifyContent="End" wrap="Wrap">
           <Act
-            onClick={() => {
-              copyToClipboard(text);
-              setCopied();
+            onClick={async () => {
+              if (await copyToClipboard(text)) setCopied();
             }}
           >
             {copied ? 'Copied' : 'Copy'}
