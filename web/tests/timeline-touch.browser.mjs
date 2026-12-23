@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { openHarnessBrowser } from './support/harnessBrowser.mjs';
 import { readFile } from 'node:fs/promises';
+import { fingerOn, inChromium, touchesIn } from './support/touch.mjs';
 
 const browser = await openHarnessBrowser(process.env.TOUCH_TEST_BROWSER ?? 'msedge');
 const context = await browser.newContext({
@@ -9,6 +10,7 @@ const context = await browser.newContext({
   isMobile: true,
 });
 const page = await context.newPage();
+await touchesIn(page);
 const errors = [];
 page.on('pageerror', (error) => errors.push(error.message));
 const png = await readFile(new URL('./fixtures/pack-media/small.png', import.meta.url));
@@ -37,26 +39,27 @@ const touch = (type, selector = '#text', dx = 0, dy = 0, second = false) =>
       if (type === 'touchstart') {
         const rect = target.getBoundingClientRect();
         const finger = {
-          identifier: second ? 2 : 1,
+          id: second ? 2 : 1,
           target,
-          clientX: rect.left + rect.width / 2,
-          clientY: rect.top + rect.height / 2,
+          x: rect.left + rect.width / 2,
+          y: rect.top + rect.height / 2,
         };
         if (second) window.fingers.push(finger);
         else window.fingers = [finger];
       }
       if (type === 'touchmove') {
-        window.fingers[0].clientX += dx;
-        window.fingers[0].clientY += dy;
+        window.fingers[0].x += dx;
+        window.fingers[0].y += dy;
       }
-      const changed = window.fingers.map((finger) => new Touch(finger));
-      if (type === 'touchend' || type === 'touchcancel') window.fingers = [];
+      const changed = window.fingers.map((finger) => window.makeTouch(finger));
+      const lifted = type === 'touchend' || type === 'touchcancel';
+      if (lifted) window.fingers = [];
       target.dispatchEvent(
         new TouchEvent(type, {
           bubbles: true,
           cancelable: true,
-          touches: window.fingers.map((finger) => new Touch(finger)),
-          changedTouches: changed,
+          touches: window.touchList(lifted ? [] : changed),
+          changedTouches: window.touchList(changed),
         })
       );
     },
@@ -244,18 +247,23 @@ try {
     await page.locator('#text').click({ button: 'right' });
     assert.deepEqual(await counts(), { avatar: 2, menu: 1 });
   });
-  // Trusted CDP input exercises the browser's own touch -> click and pan paths.
-  const cdp = await context.newCDPSession(page);
-  await check('cancelled double tap cannot trigger reply', async () => {
+  // A finger of Chromium's own exercises the browser's touch -> click and pan
+  // paths, which the events that stand for one elsewhere do not take.
+  const finger = await fingerOn(page);
+  const trusted = async (name, fn) => {
+    if (inChromium(page)) await check(name, fn);
+    else console.log(`SKIP ${name}: it needs Chromium`);
+  };
+  await trusted('cancelled double tap cannot trigger reply', async () => {
     const box = await page.locator('#text').boundingBox();
     const x = box.x + 40;
     const y = box.y + 30;
     for (let tap = 0; tap < 2; tap += 1) {
-      await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
+      await finger('touchStart', [x, y]);
       await page.evaluate(() =>
         document.querySelector('#timeline').dispatchEvent(new Event('scroll'))
       );
-      await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+      await finger('touchEnd');
       await advance(50);
     }
     assert.deepEqual(await counts(), {});
@@ -266,20 +274,17 @@ try {
     await page.locator('#image').tap();
     assert.deepEqual(await counts(), { image: 1 });
   });
-  await check('trusted native pan then hold does not open image or drawer', async () => {
+  await trusted('trusted native pan then hold does not open image or drawer', async () => {
     const box = await page.locator('#image').boundingBox();
     const x = box.x + 40;
     const y = box.y + 70;
-    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
+    await finger('touchStart', [x, y]);
     for (let step = 1; step <= 5; step += 1) {
-      await cdp.send('Input.dispatchTouchEvent', {
-        type: 'touchMove',
-        touchPoints: [{ x, y: y - step * 15 }],
-      });
+      await finger('touchMove', [x, y - step * 15]);
       await advance(30);
     }
     await advance(1000);
-    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    await finger('touchEnd');
     await advance();
     assert.deepEqual(await counts(), {});
   });
@@ -288,13 +293,10 @@ try {
     async () => {
       await page.evaluate(() => window.timelineTests.portal());
       const box = await page.locator('#text').boundingBox();
-      await cdp.send('Input.dispatchTouchEvent', {
-        type: 'touchStart',
-        touchPoints: [{ x: box.x + 30, y: box.y + 30 }],
-      });
+      await finger('touchStart', [box.x + 30, box.y + 30]);
       await advance(700);
       await page.locator('#drawer-action').waitFor();
-      await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+      await finger('touchEnd');
       await advance(300);
       assert.deepEqual(await counts(), { hold: 1 });
       assert.equal(await page.locator('#drawer-action').isVisible(), true);

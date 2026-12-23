@@ -68,7 +68,29 @@ declare global {
     click(): void;
   }
 
+  /** How WebKit makes touches: not by their constructor. */
+  interface Document {
+    createTouch(
+      view: Window,
+      target: EventTarget,
+      identifier: number,
+      pageX: number,
+      pageY: number,
+      screenX: number,
+      screenY: number
+    ): Touch;
+    createTouchList(...touches: Touch[]): Touch[];
+  }
+
   interface Window {
+    /** `support/touch.mjs`: the fingers on the page, and what makes their touches. */
+    testFingers?: { target: Element; x: number; y: number }[];
+    moveFingers: (move: { type: string; names: string[]; points: number[][] }) => void;
+    makeTouch: (
+      finger: { target: EventTarget; x: number; y: number; id?: number },
+      index?: number
+    ) => Touch;
+    touchList: (touches: Touch[]) => Touch[];
     /**
      * The switch action of a development build (`useSwitchAccount`), for
      * the account-switch suite.

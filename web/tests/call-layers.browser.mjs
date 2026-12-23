@@ -9,6 +9,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { openHarnessBrowser } from './support/harnessBrowser.mjs';
+import { fingerOn } from './support/touch.mjs';
 
 const browser = await openHarnessBrowser(process.env.CLIENT_PAGES_TEST_BROWSER ?? 'msedge');
 const base = process.env.CLIENT_PAGES_TEST_URL ?? 'http://127.0.0.1:8099';
@@ -340,13 +341,9 @@ const checkPhoneLayers = async (page, { name }) => {
 
   // A swipe that starts on the header: the call follows the finger, and the
   // list it uncovers is on top.
-  const cdp = await page.context().newCDPSession(page);
   const title = await page.getByTestId('room-title').boundingBox();
-  const touch = (type, x) =>
-    cdp.send('Input.dispatchTouchEvent', {
-      type,
-      touchPoints: type === 'touchEnd' ? [] : [{ x, y: title.y + title.height / 2 }],
-    });
+  const finger = await fingerOn(page);
+  const touch = (type, x) => finger(type, ...(x ? [[x, title.y + title.height / 2]] : []));
   // The panel takes no swipe while it still slides.
   await page.waitForTimeout(350);
   await touch('touchStart', 90);
