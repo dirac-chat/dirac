@@ -12,6 +12,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - A link or a quote that leads to a message that is gone says so, instead of only showing the newest messages.
 - A thread that cannot be opened says why while Dirac tries again.
 - A message's text or link that could not be copied says so.
+- "Copy All" above a text file says "Copied" only once the text is copied.
 - A picture or file whose message names no address says that it cannot be downloaded. The button did nothing.
 - A picture, video or sticker whose message gives a size that makes no sense is shown in a square. Some had no height at all and could not be seen.
 - When your system is set to reduce motion, GIFs and short videos in messages no longer start by themselves. A GIF moves in the picture viewer, and a video when you press Watch.

@@ -394,6 +394,18 @@ await mainViewSuite((check) => {
     await open('notes').click();
     await over.getByText('Low tide at six.').waitFor();
     await over.getByText('<b>No picture</b>').waitFor();
+    await over.getByRole('button', { name: 'Copy All', exact: true }).click();
+    await view.copies('Low tide at six.\n<b>No picture</b>');
+    await over.getByRole('button', { name: 'Copied', exact: true }).waitFor();
+    // Said for a moment, and not where the browser refuses to copy.
+    await over.getByRole('button', { name: 'Copy All', exact: true }).waitFor();
+    await view.page.evaluate(() => {
+      navigator.clipboard.writeText = () => Promise.reject(new Error('Refused'));
+      document.execCommand = () => false;
+    });
+    await over.getByRole('button', { name: 'Copy All', exact: true }).click();
+    await view.page.waitForTimeout(200);
+    assert.equal(await over.getByRole('button', { name: 'Copied', exact: true }).count(), 0);
     await view.page.keyboard.press('Escape');
     await over.getByText('Low tide at six.').waitFor({ state: 'detached' });
     await open('lost').click();
