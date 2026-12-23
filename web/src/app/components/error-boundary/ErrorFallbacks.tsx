@@ -195,7 +195,6 @@ export function DialogErrorFallback({
   );
   const reloadButton = (
     <Button
-      {...(stoppedFeature ? DIALOG_START : {})}
       variant={stoppedFeature ? 'Primary' : 'Secondary'}
       fill={stoppedFeature ? 'Solid' : 'Soft'}
       onClick={reloadApp}
