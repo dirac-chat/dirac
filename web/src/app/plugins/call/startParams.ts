@@ -35,6 +35,11 @@ export const startRefusal = (
   return undefined;
 };
 
+/** The same start again, with what the user chose for the media in `embed` by now. */
+export const mediaParams =
+  (embed: Pick<CallEmbed, 'mediaChoices'>) =>
+  (params: CallStartParams): CallStartParams => ({ ...params, pref: embed.mediaChoices() });
+
 /**
  * The parameters of a new embed for the call `embed` runs: the call going on, with the
  * user's media choices by now.

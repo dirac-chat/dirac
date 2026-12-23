@@ -144,6 +144,19 @@ export class CallControl extends EventEmitter implements CallControlState {
     return this.state.sound;
   }
 
+  /**
+   * What a new frame of the call starts with. A device is on only while it is on here and
+   * the user wants it so: one switched off a moment ago, which this frame never confirmed,
+   * stays off in the next.
+   */
+  public mediaChoices(): { microphone: boolean; video: boolean; sound: boolean } {
+    return {
+      microphone: this.microphone && this.desiredMedia.audio,
+      video: this.video && this.desiredMedia.video,
+      sound: this.sound,
+    };
+  }
+
   public get screenshare(): boolean {
     return this.state.screenshare;
   }
@@ -313,7 +326,6 @@ export class CallControl extends EventEmitter implements CallControlState {
     );
     this.emitStateUpdate();
   }
-
 
   // Each toggle only names its own device, so it never re-asserts a stale value for the other.
   public toggleMicrophone() {

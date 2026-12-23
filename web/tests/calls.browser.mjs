@@ -271,6 +271,29 @@ await callSuite((check) => {
     await call.over();
   });
 
+  check('what is muted stays muted in the next try', inHarbor, async (view, call) => {
+    const fail = () => call.on((screen) => screen.fail('Call service refused'));
+    const nth = (count) =>
+      eventually(async () => (await call.calls('starts')).length, count, `start ${count}`);
+    await call.plan({ connects: false });
+    await call.start();
+    await view.button('Turn Off Microphone').first().click();
+    await call.devicesAre(false, false, true, 'muted');
+    await fail();
+    await nth(2);
+    await call.devicesAre(false, false, true, 'muted in the second try');
+    await fail();
+    await nth(3);
+    await call.devicesAre(false, false, true, 'and in the third');
+    await fail();
+    await call.plan({});
+    await call.bar.getByText('Retry').click();
+    await nth(4);
+    await call.joined();
+    await call.devicesAre(false, false, true, 'and when tried again by hand');
+    await view.sees(view.button('Turn On Microphone').first());
+  });
+
   check('Cancel stops the tries for good', inHarbor, async (view, call) => {
     await call.plan({ failures: 9 });
     await view.button('Start Call').click();

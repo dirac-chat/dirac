@@ -447,8 +447,7 @@ export class CallEmbed {
 
   /** What the user chose for the call's media, for a new frame to start with. */
   public mediaChoices(): { microphone: boolean; video: boolean; sound: boolean } {
-    const state = this.control.getState();
-    return { microphone: state.microphone, video: state.video, sound: state.sound };
+    return this.control.mediaChoices();
   }
 
   /** The driver could not start the call (the stream ended before the widget was ready). */

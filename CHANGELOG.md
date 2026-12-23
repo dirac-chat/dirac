@@ -4,6 +4,10 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+### Calls
+
+- A microphone you muted while a call was still connecting stays muted when the call is tried again, by itself or with Retry. It came back on.
+
 ## [v2.0.0-alpha.18] - 2026-12-23
 
 ### Phones and tablets

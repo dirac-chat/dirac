@@ -110,6 +110,20 @@ test('unplugging and replugging devices', () => {
   assert.deepEqual(shown(), [false, true]);
 });
 
+test('a new frame starts with a device on only if the user still wants it on', async () => {
+  const { control, report } = setup(true, true);
+  report(true, true);
+  assert.deepEqual(control.mediaChoices(), { microphone: true, video: true, sound: true });
+
+  // Switched off, with no word from EC any more: off all the same.
+  await control.toggleMicrophone();
+  assert.deepEqual(control.mediaChoices(), { microphone: false, video: true, sound: true });
+
+  // EC lost the camera by itself: it does not come back on in the new frame.
+  report(false, false);
+  assert.deepEqual(control.mediaChoices(), { microphone: false, video: false, sound: true });
+});
+
 test('host toggles only name their own device', async () => {
   const { control, sent, report, shown } = setup(true, false);
   report(true, false);
