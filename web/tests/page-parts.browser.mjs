@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { isChromium, openHarnessBrowser } from './support/harnessBrowser.mjs';
-import { assertStyles, box, paintedOn, styles } from './support/seen.mjs';
+import { assertStyles, box, freeBeside, paintedOn, styles } from './support/seen.mjs';
 
 const browser = await openHarnessBrowser(process.env.PAGE_PARTS_TEST_BROWSER ?? 'msedge');
 const base = process.env.PAGE_PARTS_TEST_URL ?? 'http://127.0.0.1:8086';
@@ -430,11 +430,12 @@ const list = async () => {
 
 /** The content of a page: its margins, its widest width, and the hero. */
 const content = async () => {
-  for (const [width, center, section] of [
-    [390, 358, 358],
-    [900, 545, 466],
-    [1280, 925, 466],
-    [1600, 964, 466],
+  // Beside the 16 px at its left, and what is kept free for the bar at its right.
+  for (const [width, room] of [
+    [390, 374],
+    [900, 561],
+    [1280, 941],
+    [1600, 1261],
   ]) {
     const page = await open('view=frame', { width });
     await assertStyles(`the content at ${width} px`, page.getByTestId('page-content'), {
@@ -446,8 +447,9 @@ const content = async () => {
     const outer = await box(page.getByTestId('page-content'));
     const middle = await box(page.getByTestId('page-center'));
     const inner = await box(page.getByTestId('page-hero-section'));
+    const center = Math.min(964, room - (await freeBeside(page.getByTestId('page-center'))));
     assert.equal(middle.width, center, `the center at ${width} px`);
-    assert.equal(inner.width, section, `the section at ${width} px`);
+    assert.equal(inner.width, Math.min(466, center), `the section at ${width} px`);
     const centered = (part, from, to) =>
       assert.ok(Math.abs(part.left - from - (to - part.right)) < 0.1, `centered at ${width} px`);
     centered(middle, outer.left + 16, outer.right);

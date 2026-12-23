@@ -6,7 +6,7 @@
 import assert from 'node:assert/strict';
 import { openHarnessBrowser } from './support/harnessBrowser.mjs';
 import { eventually } from './support/mainView.mjs';
-import { assertStyles, box, paintedOn, styles } from './support/seen.mjs';
+import { assertStyles, box, freeBeside, paintedOn, styles } from './support/seen.mjs';
 
 const browser = await openHarnessBrowser(process.env.QUICK_SWITCHER_TEST_BROWSER ?? 'msedge');
 const base = process.env.QUICK_SWITCHER_TEST_URL ?? 'http://127.0.0.1:8099';
@@ -329,7 +329,7 @@ const looks = async () => {
     const [first, second] = [await box(marked), await box(rows(page).nth(1))];
     assert.deepEqual(
       [first.left - at.left, first.top - search.bottom, first.width, first.height],
-      [17, 16, 490, 40]
+      [17, 16, 498 - (await freeBeside(marked)), 40]
     );
     assert.equal(second.top, first.bottom, 'no space between rows');
     await page.getByRole('textbox').focus();

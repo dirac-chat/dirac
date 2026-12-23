@@ -27,6 +27,19 @@ export const box = (/** @type {Locator} */ locator) =>
     };
   });
 
+/**
+ * What the area an element scrolls in keeps free beside it: the room for its
+ * bar, or the padding in place of one where bars lie over the content. It is
+ * another number in each browser.
+ */
+export const freeBeside = (/** @type {Locator} */ locator) =>
+  locator.evaluate((el) => {
+    let at = el.parentElement;
+    while (at && !/auto|scroll/.test(getComputedStyle(at).overflowY)) at = at.parentElement;
+    if (!at) throw new Error('nothing scrolls it');
+    return at.offsetWidth - at.clientWidth + parseFloat(getComputedStyle(at).paddingRight);
+  });
+
 /** The nearest color painted at or behind an element. */
 export const paintedOn = (/** @type {Locator} */ locator) =>
   locator.evaluate((el) => {
