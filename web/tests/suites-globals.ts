@@ -10,6 +10,7 @@ import type {} from './crypto-dialogs.harness';
 import type {} from './emoji-usage.harness';
 import type {} from './inline-preview.harness';
 import type {} from './login-switch.harness';
+import type {} from './main-view.harness';
 import type {} from './near-viewport.harness';
 import type {} from './pack-management.harness';
 import type {} from './pack-media.harness';

@@ -1,0 +1,355 @@
+// What the main view's suites share: the whole app on its harness page
+// (`main-view.html`), opened as a computer or a phone shows it, and the ways
+// a person looks at it. Suites name things by what is seen or read out; the
+// few places that have neither are found by their test ID, here only.
+
+import assert from 'node:assert/strict';
+import { openHarnessBrowser } from './harnessBrowser.mjs';
+
+/** When the world of the main view takes place: a Wednesday afternoon. */
+export const NOW = Date.UTC(2031, 4, 14, 15, 0, 0);
+
+const DESKTOP = { viewport: { width: 1280, height: 800 } };
+const PHONE = {
+  viewport: { width: 390, height: 780 },
+  hasTouch: true,
+  isMobile: true,
+  userAgent:
+    'Mozilla/5.0 (Linux; Android 14; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Mobile Safari/537.36',
+};
+
+/** The page's clock runs from `NOW` on, at its usual pace. */
+const startClock = (now) => {
+  const Real = Date;
+  const ahead = now - Real.now();
+  const time = () => Real.now() + ahead;
+  window.Date = new Proxy(Real, {
+    construct: (target, args) => Reflect.construct(target, args.length === 0 ? [time()] : args),
+    get: (target, key) => (key === 'now' ? time : Reflect.get(target, key)),
+  });
+};
+
+/**
+ * What the page copies stays in the page (`window.copied`): the clipboard is
+ * the whole browser's, which the suites running beside this one use too.
+ */
+const keepCopies = () => {
+  const { clipboard } = navigator;
+  if (!clipboard) return;
+  clipboard.writeText = async (text) => {
+    window.copied = text;
+  };
+  clipboard.write = async ([item]) => {
+    const blob = await item.getType('text/plain');
+    window.copied = await blob.text();
+  };
+};
+
+/** Waits until `read` gives a value that `expected` deep-equals. */
+export const eventually = async (read, expected, what = 'in the end') => {
+  const until = Date.now() + 5000;
+  for (;;) {
+    const value = await read();
+    try {
+      assert.deepEqual(value, expected, what);
+      return;
+    } catch (error) {
+      if (Date.now() > until) throw error;
+    }
+    await new Promise((resolve) => {
+      setTimeout(resolve, 25);
+    });
+  }
+};
+
+/** Everything a check does with one open app. */
+class MainView {
+  constructor(context, page) {
+    this.context = context;
+    this.page = page;
+    this.errors = [];
+    page.on('pageerror', (error) => this.errors.push(error.message));
+    /** The open room's messages, and what stands between them. */
+    this.timeline = page.getByTestId('timeline');
+    /** The room's name above its messages. */
+    this.title = page.getByTestId('room-title');
+    /** Menus, dialogs, tooltips: what is laid over the page. */
+    this.over = page.locator('#portalContainer');
+    /** Where a message is written. */
+    this.composer = page.locator('[data-editable-name="RoomInput"]');
+  }
+
+  button(name, options = {}) {
+    return this.page.getByRole('button', { name, exact: true, ...options });
+  }
+
+  link(name, options = {}) {
+    return this.page.getByRole('link', { name, exact: true, ...options });
+  }
+
+  /** The words of a message in the timeline. */
+  message(text) {
+    return this.timeline.getByText(text, { exact: true });
+  }
+
+  /** Opens the menu of a message as a right click does. */
+  async openMenu(text) {
+    await this.message(text).last().click({ button: 'right' });
+    await this.over.getByRole('button', { name: 'Copy Text', exact: true }).waitFor();
+  }
+
+  /** The buttons of the menu, picker or dialog that is open, from top to bottom. */
+  async offered() {
+    const buttons = await this.over.getByRole('button').all();
+    return Promise.all(
+      buttons.map(async (one) => (await one.getAttribute('aria-label')) ?? (await one.innerText()))
+    );
+  }
+
+  /** Presses a button of what is laid over the page. */
+  async choose(name) {
+    await this.over.getByRole('button', { name, exact: true }).click();
+  }
+
+  /** Presses a button of the toolbar that a message shows under the pointer. */
+  async press(text, name) {
+    const message = this.message(text).last();
+    await message.hover();
+    // Another message can still have its own: the one meant stands beside it.
+    const buttons = this.timeline.getByRole('button', { name, exact: true });
+    let index = -1;
+    await eventually(
+      async () => {
+        const { y } = await message.boundingBox();
+        const tops = await buttons.evaluateAll((all) =>
+          all.map((one) => one.getBoundingClientRect().top)
+        );
+        index = tops.findIndex((top) => top > y - 60 && top < y + 20);
+        return index >= 0;
+      },
+      true,
+      `${name} beside ${text}`
+    );
+    await buttons.nth(index).click();
+  }
+
+  /** Waits until what is typed goes into the message box. */
+  async ready() {
+    await eventually(
+      () => this.composer.evaluate((element) => element === document.activeElement),
+      true,
+      'the message box has the focus'
+    );
+  }
+
+  /** Presses an item of a message's menu. */
+  async act(text, item) {
+    await this.openMenu(text);
+    await this.choose(item);
+  }
+
+  /** What the timeline reads from top to bottom, line by line. */
+  async lines() {
+    const text = await this.timeline.innerText();
+    return text
+      .split('\n')
+      .map((line) => line.trim())
+      .filter((line) => line !== '');
+  }
+
+  /** The timeline's last lines, from the one given on. */
+  async linesFrom(text) {
+    const lines = await this.lines();
+    return lines.slice(lines.lastIndexOf(text));
+  }
+
+  /** Of the given lines, those the timeline shows, in the order it does. */
+  async order(...wanted) {
+    return (await this.lines()).filter((line) => wanted.includes(line));
+  }
+
+  /**
+   * The lines starting with `start` that the window shows of the timeline,
+   * from top to bottom, with how far down each stands.
+   */
+  shown(start) {
+    return this.timeline.evaluate((timeline, prefix) => {
+      const frame = timeline.getBoundingClientRect();
+      const found = [];
+      const walker = document.createTreeWalker(timeline, NodeFilter.SHOW_TEXT);
+      while (walker.nextNode()) {
+        const node = walker.currentNode;
+        if (node.nodeValue?.startsWith(prefix)) {
+          const range = document.createRange();
+          range.selectNode(node);
+          const { top, bottom } = range.getBoundingClientRect();
+          if (top >= frame.top && bottom <= frame.bottom) {
+            found.push({ text: node.nodeValue, top: Math.round(top) });
+          }
+        }
+      }
+      return found;
+    }, start);
+  }
+
+  /** What the timeline shows once it has stopped moving, as `shown`. */
+  async settled(start) {
+    let last = await this.shown(start);
+    let still = 0;
+    while (still < 4) {
+      await this.page.waitForTimeout(40);
+      const next = await this.shown(start);
+      still = JSON.stringify(next) === JSON.stringify(last) && next.length > 0 ? still + 1 : 0;
+      last = next;
+    }
+    return last;
+  }
+
+  /** Whether the element is within what the window shows. */
+  async inSight(locator) {
+    if ((await locator.count()) === 0) return false;
+    return locator.first().evaluate((element) => {
+      const { top, bottom, left, right, width, height } = element.getBoundingClientRect();
+      if (width === 0 || height === 0) return false;
+      const middle = document.elementFromPoint((left + right) / 2, (top + bottom) / 2);
+      return middle !== null && (element.contains(middle) || middle.contains(element));
+    });
+  }
+
+  async sees(locator, what) {
+    await eventually(() => this.inSight(locator), true, what ?? `in sight: ${locator}`);
+  }
+
+  async seesNot(locator, what) {
+    await eventually(() => this.inSight(locator), false, what ?? `out of sight: ${locator}`);
+  }
+
+  /** Waits until the page has copied this text. */
+  async copies(text) {
+    await eventually(() => this.page.evaluate(() => window.copied), text, 'copied');
+  }
+
+  /** The arguments of every run of a command so far. */
+  asked(method) {
+    return this.page.evaluate((name) => window.world.asked(name), method);
+  }
+
+  /** Waits for a command to have been run with exactly these arguments. */
+  async askedFor(method, ...expected) {
+    await eventually(() => this.asked(method), expected, method);
+  }
+
+  /** Changes the world behind the app: `world('push', roomId, event)`. */
+  world(method, ...args) {
+    return this.page.evaluate(({ name, given }) => window.world[name](...given), {
+      name: method,
+      given: args,
+    });
+  }
+
+  /** The user turns to another window, or back to this one. */
+  async inUse(used) {
+    await this.page.evaluate((focused) => {
+      document.hasFocus = () => focused;
+      window.dispatchEvent(new Event(focused ? 'focus' : 'blur'));
+    }, used);
+  }
+
+  /**
+   * Presses a room in the list and takes the pointer off its row, which
+   * shows no count under it.
+   */
+  async openRoom(name) {
+    await this.link(name).click();
+    await this.page.mouse.move(700, 5);
+  }
+
+  /**
+   * The room list from top to bottom, under "Find a room": its rows with
+   * their counts ("Ledger 4"), and between them the names of its sections.
+   */
+  async listed() {
+    const find = await this.button('Find a room').boundingBox();
+    return this.page.evaluate(({ x, y, width }) => {
+      const text = (element) => {
+        const lines = element.innerText.split('\n').map((line) => line.trim());
+        // A person's picture is the first letter of their name here.
+        if (lines.length > 1 && lines[1].startsWith(lines[0])) lines.shift();
+        return lines.filter((line) => line !== '').join(' ');
+      };
+      return Array.from(document.querySelectorAll('a[href], button'))
+        .filter((element) => {
+          const box = element.getBoundingClientRect();
+          const middle = box.left + box.width / 2;
+          return box.height > 0 && box.top > y && middle > x && middle < x + width;
+        })
+        .map(text)
+        .filter((line) => line !== '');
+    }, find);
+  }
+
+  /** Turns the wheel over the timeline. */
+  async wheel(deltaY) {
+    const box = await this.timeline.boundingBox();
+    await this.page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await this.page.mouse.wheel(0, deltaY);
+  }
+
+  /** Nothing went wrong unseen: no page error, nothing the mock did not answer. */
+  async finish() {
+    assert.deepEqual(this.errors, [], 'page errors');
+    assert.deepEqual(await this.page.evaluate(() => window.mockBackend.unhandled()), []);
+  }
+}
+
+/**
+ * Runs a suite's checks one after another, each in a new app, and closes the
+ * browser. The first that fails ends the suite. `MAIN_VIEW_ONLY` runs only the
+ * checks whose name contains it; `MAIN_VIEW_SCREENSHOT` names a file for a
+ * picture of the page that failed.
+ */
+export async function mainViewSuite(define) {
+  const base = process.env.MAIN_VIEW_TEST_URL ?? 'http://127.0.0.1:8099';
+  const only = process.env.MAIN_VIEW_ONLY;
+  const screenshot = process.env.MAIN_VIEW_SCREENSHOT;
+  const browser = await openHarnessBrowser(process.env.MAIN_VIEW_TEST_BROWSER ?? 'msedge');
+  const checks = [];
+  define((name, options, run) => checks.push({ name, options, run }));
+  try {
+    for (const { name, options, run } of checks) {
+      if (only && !name.includes(only)) continue;
+      const { at = '/home/', phone = false, settings = {}, screen = {} } = options;
+      const context = await browser.newContext({
+        ...(phone ? PHONE : DESKTOP),
+        locale: 'en-US',
+        timezoneId: 'UTC',
+        ...screen,
+      });
+      context.setDefaultTimeout(10_000);
+      await context.addInitScript(startClock, NOW);
+      await context.addInitScript(keepCopies);
+      await context.addInitScript((stored) => {
+        // Only a new app gets them: a reload finds what the last one stored.
+        if (localStorage.getItem('settings') === null) {
+          localStorage.setItem('settings', JSON.stringify(stored));
+        }
+      }, settings);
+      const page = await context.newPage();
+      const view = new MainView(context, page);
+      const started = Date.now();
+      try {
+        await page.goto(`${base}/tests/main-view.html#${at}`);
+        await run(view);
+        await view.finish();
+      } catch (error) {
+        console.error(`FAIL ${name}`);
+        if (screenshot) await page.screenshot({ path: screenshot });
+        throw error;
+      }
+      await context.close();
+      console.log(`PASS ${name} (${Date.now() - started} ms)`);
+    }
+  } finally {
+    await browser.close();
+  }
+}
