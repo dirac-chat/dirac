@@ -488,6 +488,101 @@ await textEditorSuite((check) => {
     }
   });
 
+  check('what is written with the caret on a piece stands before it', {}, async (editor) => {
+    for (const piece of [
+      '[emoji 🌱]',
+      '[emoji mxc://example.org/hallwave]',
+      '[mention @ada:example.org]',
+    ]) {
+      const cd = `${piece}cd`;
+      /** @type {[string, () => Promise<unknown>, string[][]][]} */
+      const ways = [
+        ['a letter', () => editor.press('q'), [['p', `abq${cd}`]]],
+        ['a word', () => editor.type('so it'), [['p', `abso it${cd}`]]],
+        // In Firefox this is a composed word.
+        ['text without a key', () => editor.page.keyboard.insertText('é'), [['p', `abé${cd}`]]],
+        [
+          'pasted words',
+          () => paste(editor, { 'text/plain': 'one two' }),
+          [['p', `abone two${cd}`]],
+        ],
+        [
+          'pasted lines',
+          () => paste(editor, { 'text/plain': 'one\ntwo' }),
+          [
+            ['p', 'abone'],
+            ['p', `two${cd}`],
+          ],
+        ],
+        ['an emoji', () => editor.call('insertEmoji', '🙂', 'smile'), [['p', `ab[emoji 🙂]${cd}`]]],
+        [
+          'a new line',
+          () => editor.press('Shift+Enter'),
+          [
+            ['p', 'ab'],
+            ['p', cd],
+          ],
+        ],
+        // The piece itself is what the caret is on.
+        ['Backspace', () => editor.press('Backspace'), [['p', 'abcd']]],
+        ['Delete', () => editor.press('Delete'), [['p', 'abcd']]],
+      ];
+      for (const [what, write, after] of ways) {
+        for (const [from, arrow] of [
+          [[0, 2], 'ArrowLeft'],
+          [[0, 0], 'ArrowRight'],
+        ]) {
+          await editor.fill([['p', `ab${cd}`]], from, from[1] === 0 ? 2 : 0);
+          await editor.press(arrow);
+          await eventually(() => editor.caret(), [0, 1, 0, 0], 'the caret is on the piece');
+          await write();
+          await editor.has(after, `${what} at ${piece} after ${arrow}`);
+        }
+      }
+    }
+    // Before a command, words would make a message of it: they stand behind it.
+    await editor.fill([['p', '']]);
+    await editor.type('/noti');
+    await editor.offers('Commands');
+    await editor.press('Tab');
+    await editor.has([['p', '[command notice] ']]);
+    await editor.press('Home', 'ArrowRight');
+    await editor.type('so');
+    await editor.has([['p', '[command notice]so ']]);
+    // A format chosen there is for what is written next.
+    await editor.fill([['p', 'ab[emoji 🌱]cd']], [0, 2], 0);
+    await editor.press('ArrowLeft', 'Control+b');
+    await editor.type('so');
+    await editor.press('End', 'Enter');
+    const [message] = await editor.sent(1);
+    assert.equal(message.formatted_body, 'ab<strong>so</strong>🌱cd');
+  });
+
+  check(
+    'a composed word stands before the piece the caret is on',
+    { chromium: 'its composition' },
+    async (editor) => {
+      const cdp = await editor.context.newCDPSession(editor.page);
+      const compose = (text) =>
+        cdp.send('Input.imeSetComposition', {
+          text,
+          selectionStart: text.length,
+          selectionEnd: text.length,
+        });
+      for (const piece of ['[emoji 🌱]', '[mention @ada:example.org]']) {
+        await editor.fill([['p', `ab${piece}cd`]], [0, 2], 0);
+        await editor.press('ArrowLeft');
+        await compose('に');
+        await compose('にほ');
+        await cdp.send('Input.insertText', { text: '日本' });
+        await editor.has([['p', `ab日本${piece}cd`]]);
+        await editor.type('x');
+        await editor.has([['p', `ab日本x${piece}cd`]]);
+        assert.equal(await editor.field.innerText().then((text) => text.includes('に')), false);
+      }
+    }
+  );
+
   check('Backspace behind a piece deletes the piece in every kind of line', {}, async (editor) => {
     const pieces = [
       '[emoji 🌱]',
