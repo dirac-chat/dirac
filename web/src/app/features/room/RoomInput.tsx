@@ -810,23 +810,38 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
     useLayoutEffect(() => {
       const live = liveDraft.current;
       live.key = draftId;
-      return () => {
-        live.key = undefined;
-        window.clearTimeout(live.timer);
+      /** The draft with what the composer holds of it; undefined when that is nothing. */
+      const parked = (): Descendant[] | undefined => {
         const state = editStateRef.current;
         const value = state.editKey === undefined ? editor.children : state.stashed;
-        const draft =
-          value && (state.editKey !== undefined || !isEmptyEditor(editor))
-            ? (JSON.parse(JSON.stringify(value)) as Descendant[])
-            : [];
-        // Unmounted because its sign-in ended: nothing of it is kept.
-        if (
-          draft.length > 0 &&
-          !isSignInRetired(signIn) &&
-          textDraftAtom === roomIdToMsgDraftAtomFamily(draftId)
-        ) {
-          jotaiStore.set(textDraftAtom, [...draft, ...jotaiStore.get(textDraftAtom)]);
+        if (!value?.length || (state.editKey === undefined && isEmptyEditor(editor))) {
+          return undefined;
         }
+        // Its sign-in ended: nothing of it is kept.
+        if (isSignInRetired(signIn) || textDraftAtom !== roomIdToMsgDraftAtomFamily(draftId)) {
+          return undefined;
+        }
+        const draft = JSON.parse(JSON.stringify(value)) as Descendant[];
+        return [...draft, ...jotaiStore.get(textDraftAtom)];
+      };
+      // The page is loaded again or closed with the composer still there.
+      const onPageHide = () => {
+        const draft = parked();
+        if (draft) keepLiveMsgDraft(draftId, draft);
+      };
+      // The browser brought the page back as it was, the composer with it.
+      const onPageShow = ({ persisted }: PageTransitionEvent) => {
+        if (persisted) keepLiveMsgDraft(draftId, jotaiStore.get(textDraftAtom));
+      };
+      window.addEventListener('pagehide', onPageHide);
+      window.addEventListener('pageshow', onPageShow);
+      return () => {
+        window.removeEventListener('pagehide', onPageHide);
+        window.removeEventListener('pageshow', onPageShow);
+        live.key = undefined;
+        window.clearTimeout(live.timer);
+        const draft = parked();
+        if (draft) jotaiStore.set(textDraftAtom, draft);
         editStateRef.current = { stashed: null };
         resetEditor(editor);
         resetEditorHistory(editor);
