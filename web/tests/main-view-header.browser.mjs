@@ -135,12 +135,7 @@ await mainViewSuite((check) => {
     assert.ok(tops[0] < tops[1], 'the one pinned last comes first');
 
     await over.getByRole('button', { name: 'Unpin' }).first().click();
-    await view.askedFor('room.setState', {
-      roomId: HARBOR,
-      type: 'm.room.pinned_events',
-      stateKey: '',
-      content: { pinned: ['$survey'] },
-    });
+    await view.askedFor('room.setPinned', { roomId: HARBOR, eventId: '$tides', pinned: false });
     await tides.waitFor({ state: 'detached' });
     await over.getByRole('button', { name: 'Open', exact: true }).click();
     await survey.waitFor({ state: 'detached' });

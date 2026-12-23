@@ -177,7 +177,9 @@ const items = async () => {
     assert.equal(item.top - over.bottom, 8, 'under its name');
     assert.equal(next.left, item.right, 'side by side');
     // The names and the emoji are in the middle of what scrolls.
-    assert.equal((over.left + over.right) / 2, item.right);
+    // The name's width is that of its letters: not a whole number of pixels.
+    const middle = (over.left + over.right) / 2;
+    assert.ok(Math.abs(middle - item.right) < 0.1, `${middle} beside ${item.right}`);
     await assertStyles('its picture', first.getByRole('img'), {
       width: '32px',
       height: '32px',

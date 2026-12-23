@@ -16,6 +16,7 @@ use eyeball::SharedObservable;
 use futures_util::{FutureExt, Stream, StreamExt, future, stream::select_all};
 use matrix_sdk::{
     encryption::{
+        VerificationState,
         backups::{
             BackupDeletion as SdkDeletion, BackupRestore, BackupState, BackupToDelete as SdkBackup,
             CurrentBackup, RestoreError, RestorePolicy, UploadState,
@@ -75,7 +76,7 @@ use super::{
 use crate::{
     conn::Emitter,
     error::{Context, IntoBackendError, Result},
-    util::boxed,
+    util::{BoxStream, boxed},
 };
 
 /// Whether `error` is the homeserver's or the network's rather than the
@@ -511,75 +512,108 @@ fn changes_of<T: PartialEq>(states: impl Stream<Item = T>) -> impl Stream<Item =
 /// by one, when a message cannot be read. A restore cut short, by a failure
 /// or the end of the app, is done again, the next time here.
 pub(super) async fn auto_restore_task(active: Arc<Active>) {
-    let mut started = Some(Instant::now());
+    let started = Instant::now();
     let encryption = active.client.encryption();
     encryption.wait_for_e2ee_initialization_tasks().await;
-    let backups = encryption.backups();
-    // A reset of the identity leaves this device as verified as before: the
-    // backup is then looked at for the new one.
-    let mut states = boxed(backups.state_stream().map(|_| ()));
-    let client = active.client.clone();
-    let verified_under = encryption.verification_state().then(move |state| {
-        let client = client.clone();
-        async move {
-            let identity = super::carry::verified_under_of(&client).await;
-            (state, identity.ok().flatten())
-        }
-    });
-    let mut verified_under = boxed(changes_of(verified_under));
+    let states = boxed(encryption.backups().state_stream().map(|_| ()));
+    let verification = boxed(encryption.verification_state());
+    restore_on_changes(&active, started, states, verification).await;
+}
+
+/// The state of this device's verification, and the identity it is verified
+/// under. A reset of the identity leaves this device as verified as before:
+/// the backup is then looked at for the new one.
+async fn verified_as(
+    client: &matrix_sdk::Client,
+    state: VerificationState,
+) -> (VerificationState, Option<String>) {
+    let identity = super::carry::verified_under_of(client).await;
+    (state, identity.ok().flatten())
+}
+
+/// Looks at the key backup now, and again at each change of its state
+/// (`states`) and of what this device is verified under (read anew at each
+/// of `verification`).
+async fn restore_on_changes(
+    active: &Active,
+    started: Instant,
+    mut states: BoxStream<()>,
+    mut verification: BoxStream<VerificationState>,
+) {
+    let mut started = Some(started);
+    let client = &active.client;
     // Both begin with what is so now, which the first look sees.
     states.next().await;
-    verified_under.next().await;
-    let mut changes = select_all([states, verified_under]);
-    let mut running = active.sync.state();
-    let mut retry = RESTORE_RETRY_FIRST;
-    active.load_restored().await;
-    loop {
-        let since = started.take().unwrap_or_else(|| {
-            // What changed before the look, the look sees.
-            while let Some(Some(())) = changes.next().now_or_never() {}
-            Instant::now()
-        });
-        let wait = match Box::pin(active.restore_new_backup(since)).await {
-            AutoRestore::Again => continue,
-            AutoRestore::Idle => {
-                retry = RESTORE_RETRY_FIRST;
-                None
-            }
-            AutoRestore::Failed => {
-                let wait = retry;
-                retry = (retry * 2).min(RESTORE_RETRY_MOST);
-                Some(wait)
-            }
-        };
-        let later = async {
-            match wait {
-                Some(wait) => {
-                    sleep(wait.min(RESTORE_RETRY_RUNNING)).await;
-                    let runs = async {
-                        while let Some(state) = running.next().await {
-                            if matches!(state, SyncState::Running) {
-                                return;
+    let Some(state) = verification.next().await else {
+        return;
+    };
+    let verified = SharedObservable::new(verified_as(client, state).await);
+    let mut changes = select_all([states, boxed(verified.subscribe().map(|_| ()))]);
+    // Beside the looks, never inside the stream they wait on: a read of the
+    // crypto store that is started and then not polled while a look goes on
+    // keeps its connection to the store. Android has one to read with, and
+    // the look, and every read after it, would wait for it for good.
+    let following = async {
+        while let Some(state) = verification.next().await {
+            verified.set_if_not_eq(verified_as(client, state).await);
+        }
+        future::pending::<()>().await
+    };
+    let looking = async {
+        let mut running = active.sync.state();
+        let mut retry = RESTORE_RETRY_FIRST;
+        active.load_restored().await;
+        loop {
+            let since = started.take().unwrap_or_else(|| {
+                // What changed before the look, the look sees.
+                while let Some(Some(())) = changes.next().now_or_never() {}
+                Instant::now()
+            });
+            let wait = match Box::pin(active.restore_new_backup(since)).await {
+                AutoRestore::Again => continue,
+                AutoRestore::Idle => {
+                    retry = RESTORE_RETRY_FIRST;
+                    None
+                }
+                AutoRestore::Failed => {
+                    let wait = retry;
+                    retry = (retry * 2).min(RESTORE_RETRY_MOST);
+                    Some(wait)
+                }
+            };
+            let later = async {
+                match wait {
+                    Some(wait) => {
+                        sleep(wait.min(RESTORE_RETRY_RUNNING)).await;
+                        let runs = async {
+                            while let Some(state) = running.next().await {
+                                if matches!(state, SyncState::Running) {
+                                    return;
+                                }
                             }
+                            future::pending::<()>().await
+                        };
+                        tokio::select! {
+                            () = sleep(wait.saturating_sub(RESTORE_RETRY_RUNNING)) => {}
+                            () = runs => {}
                         }
-                        future::pending::<()>().await
-                    };
-                    tokio::select! {
-                        () = sleep(wait.saturating_sub(RESTORE_RETRY_RUNNING)) => {}
-                        () = runs => {}
+                    }
+                    None => future::pending::<()>().await,
+                }
+            };
+            tokio::select! {
+                change = changes.next() => {
+                    if change.is_none() {
+                        return;
                     }
                 }
-                None => future::pending::<()>().await,
+                () = later => {}
             }
-        };
-        tokio::select! {
-            change = changes.next() => {
-                if change.is_none() {
-                    return;
-                }
-            }
-            () = later => {}
         }
+    };
+    tokio::select! {
+        () = following => {}
+        () = looking => {}
     }
 }
 
@@ -725,37 +759,52 @@ pub(super) async fn backup_status_task(active: Arc<Active>) {
     let mut trust = active.device_trust_changes().await;
     let mut recovery_states = std::pin::pin!(recovery.state_stream());
     let mut errors = restoring.recovery_error.subscribe();
-    loop {
-        tokio::select! {
-            Some(()) = versions.next() => {}
-            Some(_) = trust.next() => {},
-            Some(_) = recovery_states.next() => {},
-            Some(()) = preference_changes.recv() => {},
-            Some(_) = errors.next() => {},
+    // The checks go on beside what follows from them: one that is not polled
+    // meanwhile would keep the connection to the crypto store it reads over
+    // from the reads below (`restore_on_changes`).
+    let checked = tokio::sync::Notify::new();
+    let checking = async {
+        while let Some(()) = versions.next().await {
+            checked.notify_one();
         }
-        if let Some(error) = restoring.recovery_error.get() {
-            let complete = recovery.state() == RecoveryState::Enabled;
-            let clear = (complete && !error.recovery_was_complete)
-                || active.own_device_verified().await == Some(false)
-                || active.stored_backup_turned_off().await;
-            restoring.recovery_error.update_if(|current| {
-                if current.as_ref() != Some(&error) {
-                    return false;
-                }
-                if clear {
-                    *current = None;
-                    return true;
-                }
-                if error.recovery_was_complete && !complete {
-                    *current = Some(RecoveryErrorNotice {
-                        recovery_was_complete: false,
-                        ..error
-                    });
-                    return true;
-                }
-                false
-            });
+    };
+    let telling = async {
+        loop {
+            tokio::select! {
+                () = checked.notified() => {}
+                Some(_) = trust.next() => {},
+                Some(_) = recovery_states.next() => {},
+                Some(()) = preference_changes.recv() => {},
+                Some(_) = errors.next() => {},
+            }
+            if let Some(error) = restoring.recovery_error.get() {
+                let complete = recovery.state() == RecoveryState::Enabled;
+                let clear = (complete && !error.recovery_was_complete)
+                    || active.own_device_verified().await == Some(false)
+                    || active.stored_backup_turned_off().await;
+                restoring.recovery_error.update_if(|current| {
+                    if current.as_ref() != Some(&error) {
+                        return false;
+                    }
+                    if clear {
+                        *current = None;
+                        return true;
+                    }
+                    if error.recovery_was_complete && !complete {
+                        *current = Some(RecoveryErrorNotice {
+                            recovery_was_complete: false,
+                            ..error
+                        });
+                        return true;
+                    }
+                    false
+                });
+            }
         }
+    };
+    tokio::select! {
+        () = checking => {}
+        () = telling => {}
     }
 }
 
@@ -1892,6 +1941,18 @@ mod tests {
         })
     }
 
+    fn received<T: Send + 'static>(
+        receiver: tokio::sync::mpsc::UnboundedReceiver<T>,
+    ) -> BoxStream<T> {
+        boxed(futures_util::stream::unfold(
+            receiver,
+            async |mut receiver| {
+                let item = receiver.recv().await?;
+                Some((item, receiver))
+            },
+        ))
+    }
+
     fn requests(log: &fake::Log, line: &str) -> usize {
         let log = log.lock().unwrap();
         log.iter()
@@ -1962,6 +2023,44 @@ mod tests {
             asked(&log) - before > 1
         })
         .await;
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A look at the backup that begins while this device's verification is
+    /// read again comes to its end, and the crypto store goes on answering,
+    /// over the single connection for reads a phone has: right after a first
+    /// login both come together, and nothing about encryption was answered
+    /// again until the app was closed.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_look_while_the_verification_is_read_leaves_the_store_answering() {
+        let told = json!({
+            "type": "m.secret_storage.default_key",
+            "content": { "key": "a" },
+        });
+        let (account, dir, log, _held) = backed_up(told).await;
+        let (account, active) = auth::tests::restarted(account, &dir).await;
+        known(&active, &log).await;
+
+        let (state, states) = tokio::sync::mpsc::unbounded_channel();
+        let (verified, verification) = tokio::sync::mpsc::unbounded_channel();
+        let _ = (state.send(()), verified.send(VerificationState::Verified));
+        let task = tokio::spawn({
+            let active = active.clone();
+            let (states, verification) = (received(states), received(verification));
+            async move { restore_on_changes(&active, Instant::now(), states, verification).await }
+        });
+        let encryption = active.client.encryption();
+        for turn in 0..20 {
+            let _ = (verified.send(VerificationState::Verified), state.send(()));
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            let device = tokio::time::timeout(Duration::from_secs(10), encryption.get_own_device())
+                .await
+                .unwrap_or_else(|_| panic!("turn {turn}: the crypto store does not answer"));
+            assert!(device.unwrap().is_some());
+        }
+        task.abort();
+        drop(active);
         account.shutdown().await;
         let _ = std::fs::remove_dir_all(&dir);
     }
