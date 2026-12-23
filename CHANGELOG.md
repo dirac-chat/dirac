@@ -40,6 +40,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - The first five links of a message have a preview.
 - File names show and are saved without invisible characters that change the order they are read in, so the ending you read is the one the file has.
 - Avatars and the icons of power levels come from your homeserver only. One that names another website shows as initials, or not at all.
+- A message with a picture that has no address shows its text instead of an error.
 
 ### Everything else
 

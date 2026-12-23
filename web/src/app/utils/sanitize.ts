@@ -107,7 +107,9 @@ const transformATag: Transformer = (tagName, attribs) => ({
 
 const transformImgTag: Transformer = (tagName, attribs) => {
   const { src } = attribs;
-  if (typeof src === 'string' && src.startsWith('mxc://') === false) {
+  // Without an address there is no picture, only what it says instead.
+  if (!src) return { tagName: 'span', attribs: {}, text: attribs.alt ?? '' };
+  if (src.startsWith('mxc://') === false) {
     return {
       tagName: 'a',
       attribs: {

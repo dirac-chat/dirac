@@ -15,3 +15,9 @@ test('formatting left open over a very long message is taken off, the rest stays
   const html = `${'<b>'.repeat(50)}${'<p>word <sub>1</sub></p>'.repeat(1000)}`;
   assert.equal(sanitizeCustomHtml(html), '<p>word <sub>1</sub></p>'.repeat(1000));
 });
+
+test('a picture without an address leaves its text', () => {
+  assert.equal(sanitizeCustomHtml('a <img alt="b"> c'), 'a <span>b</span> c');
+  assert.equal(sanitizeCustomHtml('a <img src=""> c'), 'a <span></span> c');
+  assert.match(sanitizeCustomHtml('<img src="mxc://a/b" alt="c">'), /^<img src="mxc:\/\/a\/b"/);
+});
