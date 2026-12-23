@@ -840,6 +840,7 @@ const runProvider = async (page, context) => {
   await shoot(page, 'provider-confirm');
   await button('Delete account').click();
   await page.locator('[data-testid="delete-account"][data-phase="page"]').waitFor(PATIENCE);
+  await dialog.getByText(/leaves all its rooms/).waitFor(PATIENCE);
   const said = await dialog.innerText();
   const metadata = await fetch(
     `${homeserver}/_matrix/client/unstable/org.matrix.msc2965/auth_metadata`
