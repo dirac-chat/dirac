@@ -536,6 +536,7 @@ check('Escape and a click beside it close the board', { open: false }, async (bo
   await page.keyboard.press('Escape');
   await board.search.waitFor({ state: 'detached' });
   assert.deepEqual(await board.told(), [['requestClose']]);
+  await page.waitForTimeout(50);
   assert.equal(await board.focus(), 'nothing');
 
   // The focus comes back only where the host wants it.
@@ -621,6 +622,23 @@ check('a pack is shown by its picture', {}, async (board, page) => {
 });
 
 check(
+  'the pictures show also where media does not load by itself',
+  { open: false },
+  async (board, page) => {
+    await page.evaluate(() =>
+      localStorage.setItem('settings', JSON.stringify({ mediaAutoLoad: 'never' }))
+    );
+    await page.reload();
+    await page.waitForFunction(() => window.emojiBoard);
+    await board.show();
+    await board.item('A striped horse').getByRole('img').waitFor();
+    await board.button('Tools').getByRole('img').waitFor();
+    await page.evaluate(() => window.emojiBoard.props({ tab: 'Sticker' }));
+    await board.item('Waving').getByRole('img').waitFor();
+  }
+);
+
+check(
   'the line at the bottom shows what is pointed at',
   { open: { stays: true } },
   async (board, page) => {
@@ -688,6 +706,12 @@ check('the search box waits for a tap on a phone and a tablet', { open: false },
 });
 
 check('in a sheet the sheet takes the keys', { open: { host: 'drawer' } }, async (board, page) => {
+  // Tab goes round, as in any sheet, and does not stay at the edge.
+  await board.search.focus();
+  await page.keyboard.press('Shift+Tab');
+  assert.equal(await board.focus(), 'Flags');
+  await page.keyboard.press('Tab');
+  assert.equal(await board.focus(), 'search');
   await page.keyboard.press('Escape');
   await board.search.waitFor({ state: 'detached' });
   await board.show({ host: 'drawer' });

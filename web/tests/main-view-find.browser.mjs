@@ -185,7 +185,15 @@ await mainViewSuite((define) => {
     await press('ArrowUp', 1);
     await press('ArrowUp', 0);
     await press('ArrowUp', LATEST.length - 1);
-    await view.sees(find.rows.last(), 'the marked row is scrolled to');
+    const foot = await view.over.getByText('Type # for rooms').boundingBox();
+    await eventually(
+      async () => {
+        const { y, height } = await find.rows.last().boundingBox();
+        return y + height <= foot.y;
+      },
+      true,
+      'the marked row is scrolled to'
+    );
     await press('ArrowDown', 0);
     await press('ArrowDown', 1);
     // Another query starts at its first row.
@@ -206,6 +214,16 @@ await mainViewSuite((define) => {
     await page.waitForTimeout(100);
     assert.equal(page.url(), before);
     assert.equal(await find.box.count(), 1);
+    // The room that is still marked is no direct chat, so it is not opened as one.
+    await find.finds('#harbor', ['Harbor Plans']);
+    await find.box.evaluate((/** @type {HTMLInputElement} */ box) => {
+      const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+      set.call(box, '@harbor');
+      box.dispatchEvent(new Event('input', { bubbles: true }));
+      box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    });
+    await find.offers([]);
+    assert.equal(page.url(), before);
     // Typed and sent in one go, it opens what was typed.
     await find.box.fill('ada');
     await page.keyboard.press('Enter');
