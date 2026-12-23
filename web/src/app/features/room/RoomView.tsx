@@ -23,7 +23,8 @@ import { editableActiveElement, overlayOpen, sheetOpen } from '../../utils/dom';
 import { mobileOrTablet, onTouchWebKit } from '../../utils/user-agent';
 import { escapeTaken as escapeUsed } from '../../utils/escapeTaken';
 import { settingsAtom } from '../../state/settings';
-import { useSetting } from '../../state/hooks/settings';
+import { useSetting, useTimeZone } from '../../state/hooks/settings';
+import { useToday } from '../../hooks/useToday';
 import { PerfProfiler } from '../../perf/PerfProbe';
 import { PanelErrorBoundary } from '../../components/error-boundary';
 import { useElementSizeObserver } from '../../hooks/useElementSizeObserver';
@@ -122,6 +123,8 @@ export function RoomView({
   const desktop = useScreenSizeContext() === ScreenSize.Desktop;
   const [hideActivity] = useSetting(settingsAtom, 'hideActivity');
   const [showHidden] = useSetting(settingsAtom, 'showHiddenEvents');
+  // The timeline's date lines say "Today" and "Yesterday": drawn again at midnight.
+  useToday(useTimeZone());
 
   // Keep history ready for menus that freeze their shortcuts as soon as they open.
   const account = useAccount();

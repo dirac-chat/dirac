@@ -355,7 +355,11 @@ await mainViewSuite((check) => {
       await view.world('push', HARBOR, { id: '$late', sender: CLEO, text: 'Good night' });
       const time = rowOf(view, '$late').locator('time');
       assert.equal(await time.innerText(), '11:59 PM');
+      const days = () => view.order('Today', 'Yesterday');
+      assert.equal((await days()).at(-1), 'Today');
       await eventually(() => time.innerText(), 'Yesterday 11:59 PM');
+      // So does the line above them, though nothing new has come.
+      await eventually(async () => (await days()).at(-1), 'Yesterday');
     }
   );
 
