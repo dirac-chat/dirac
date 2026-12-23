@@ -899,7 +899,8 @@ const run = async (page) => {
     ).setFiles({
       name,
       mimeType: 'image/png',
-      buffer: png(32, [120, 90, 50]),
+      // Larger than the smallest limit of the compression (`composerFixtures.ts`).
+      buffer: png(128, [120, 90, 50]),
     });
     await board.getByText(name).waitFor(PATIENCE);
   };
@@ -1183,7 +1184,7 @@ const run = async (page) => {
         Object.defineProperty(paste, 'clipboardData', { value: data });
         document.activeElement.dispatchEvent(paste);
       },
-      [...png(32, [120, 90, 50])]
+      [...png(128, [120, 90, 50])]
     );
     await prompt.waitFor(PATIENCE);
     await eventually(() =>
