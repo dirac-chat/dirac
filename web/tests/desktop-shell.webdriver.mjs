@@ -101,7 +101,9 @@ const trayInSettings = (session) =>
        .then((settings) => done(settings.traySupported), done);`
   );
 
+/** @type {any} */
 let current;
+/** @type {any} */
 let tray;
 const checkClosing = async () => {
   // Nothing shows the tray icon: a hidden window would have no way back.
