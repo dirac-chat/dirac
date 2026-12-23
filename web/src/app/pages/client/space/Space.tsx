@@ -48,7 +48,7 @@ import {
   useSpaceLobbySelected,
   useSpaceSearchSelected,
 } from '../../../hooks/router/useSelectedSpace';
-import { VirtualTile } from '../../../components/virtualizer';
+import { VirtualTile, withHeldRows } from '../../../components/virtualizer';
 import {
   PinnedRoomsCategory,
   RoomNavCategoryButton,
@@ -469,18 +469,21 @@ export function Space() {
   const roomListRef = useRef<HTMLDivElement>(null);
   const mutedListRef = useRef<HTMLDivElement>(null);
   const [roomsOrigin, mutedOrigin] = useListOrigins(scrollRef, [roomListRef, mutedListRef]);
+  // By room and section, a room being in several: a row that moves keeps its
+  // focus and its menu, and none gets those of another.
+  const keyAt = (index: number) => {
+    const { parentId, roomId } = visibleUnpinnedHierarchy[index];
+    return `${parentId ?? ''}|${roomId}`;
+  };
+  const mutedKeyAt = (index: number) => visibleMutedRooms[index];
   const virtualizer = useVirtualizer({
     count: visibleUnpinnedHierarchy.length,
     getScrollElement: () => scrollRef.current,
     estimateSize: () => 38,
     overscan: 10,
     scrollMargin: roomsOrigin,
-    // By room and section, a room being in several: a row that moves keeps
-    // its focus and its menu, and none gets those of another.
-    getItemKey: (index) => {
-      const { parentId, roomId } = visibleUnpinnedHierarchy[index];
-      return `${parentId ?? ''}|${roomId}`;
-    },
+    getItemKey: keyAt,
+    rangeExtractor: withHeldRows(roomListRef, keyAt),
   });
   const mutedVirtualizer = useVirtualizer({
     count: visibleMutedRooms.length,
@@ -488,7 +491,8 @@ export function Space() {
     estimateSize: () => 38,
     overscan: 10,
     scrollMargin: mutedOrigin,
-    getItemKey: (index) => visibleMutedRooms[index],
+    getItemKey: mutedKeyAt,
+    rangeExtractor: withHeldRows(mutedListRef, mutedKeyAt),
   });
   const tileTop = (start: number, origin: number) => ({ top: start - origin });
 

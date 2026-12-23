@@ -35,6 +35,20 @@ const fullSpace = [
   ['setAccountData', 'chat.dirac.pinned_rooms', { room_ids: PINS.map(idOf) }],
 ];
 
+/** Home with sixty people, those with the lowest numbers wrote last. */
+const manyPals = {
+  world: [
+    [
+      'addRooms',
+      numbered('Pal', 60).map((name, index) => ({
+        ...roomsNamed([name])[0],
+        isDirect: true,
+        recencyTs: 1000 - index,
+      })),
+    ],
+  ],
+};
+
 /** The list of a space, or Home's. */
 const listOf = (view) => view.page.getByTestId(/^(space|home)-room-list$/);
 
@@ -125,4 +139,39 @@ await mainViewSuite((check) => {
       await eventually(() => focused(page), 'Quay 07');
     }
   );
+
+  check('a chat keeps its menu and the focus when someone writes in it', manyPals, async (view) => {
+    const { page, over } = view;
+    const leave = over.getByRole('button', { name: 'Leave Room' });
+    const writes = (name) =>
+      view.world('push', idOf(name), { id: `$${name}`, sender: '@dov:example.org', text: 'Up' });
+    const scrollTo = async (name) => {
+      const { x, y } = await listOf(view).boundingBox();
+      await page.mouse.move(x + 100, Math.max(y, 0) + 300);
+      await eventually(async () => {
+        if (await view.inSight(view.row(name))) return true;
+        await page.mouse.wheel(0, 200);
+        await page.waitForTimeout(50);
+        return false;
+      }, true);
+    };
+    await view.row('Pal 00').waitFor();
+    await scrollTo('Pal 40');
+    await view.row('Pal 40').click({ button: 'right' });
+    await leave.waitFor();
+    // Its row goes to the top of the list, far out of sight.
+    await writes('Pal 40');
+    await eventually(async () => (await view.listed()).indexOf('Pal 40') < 6, true, 'on top');
+    assert.equal(await leave.count(), 1, 'the menu');
+    await view.choose('Copy Link');
+    await view.copies(`https://matrix.to/#/${idOf('Pal 40')}?via=example.org`);
+
+    await view.row('Pal 41').focus();
+    await writes('Pal 41');
+    await page.waitForTimeout(200);
+    assert.equal(await focused(page).then((text) => text.endsWith('Pal 41')), true, 'the focus');
+    // Return opens the room it is on.
+    await page.keyboard.press('Enter');
+    await eventually(() => view.title.innerText(), 'Pal 41');
+  });
 });

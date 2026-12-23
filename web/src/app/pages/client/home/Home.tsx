@@ -57,7 +57,7 @@ import { useListOrigins } from '../../../hooks/useListOrigins';
 import { useRoomList, useRooms } from '../../../hooks/useRooms';
 import { MarkAsReadMenuItem } from '../../../components/MarkAsReadMenuItem';
 import { aliasOrRoomId, byActivity, byName } from '../../../state/rooms';
-import { VirtualTile } from '../../../components/virtualizer';
+import { VirtualTile, withHeldRows } from '../../../components/virtualizer';
 import {
   PinnedRoomsCategory,
   RoomNavCategoryButton,
@@ -600,17 +600,22 @@ export function Home() {
     roomListRef,
     mutedListRef,
   ]);
-  const virtualOptions = (roomIds: string[], scrollMargin: number) => ({
+  const virtualOptions = (
+    roomIds: string[],
+    listRef: RefObject<HTMLDivElement | null>,
+    scrollMargin: number
+  ) => ({
     count: roomIds.length,
     getScrollElement: () => scrollRef.current,
     estimateSize: () => 38,
     overscan: 10,
     scrollMargin,
     getItemKey: (index: number) => roomIds[index],
+    rangeExtractor: withHeldRows(listRef, (index) => roomIds[index]),
   });
-  const peopleVirtualizer = useVirtualizer(virtualOptions(sortedDirects, people));
-  const roomVirtualizer = useVirtualizer(virtualOptions(sortedRooms, roomsOrigin));
-  const mutedVirtualizer = useVirtualizer(virtualOptions(visibleMutedRooms, muted));
+  const peopleVirtualizer = useVirtualizer(virtualOptions(sortedDirects, peopleListRef, people));
+  const roomVirtualizer = useVirtualizer(virtualOptions(sortedRooms, roomListRef, roomsOrigin));
+  const mutedVirtualizer = useVirtualizer(virtualOptions(visibleMutedRooms, mutedListRef, muted));
 
   const handleCategoryClick = useCategoryHandler(setClosedCategories, (categoryId) =>
     closedCategories.has(categoryId)
