@@ -370,7 +370,9 @@ const run = async (context, page) => {
     delete document.hasFocus;
     document.dispatchEvent(new FocusEvent('focusin'));
   });
-  await page.waitForTimeout(3000);
+  await page
+    .locator(`[data-room-id="${doorstep}"] [data-testid="unread-badge"]`)
+    .waitFor({ state: 'detached', ...PATIENCE });
   await page.goto(`${base}/#/home/`);
 
   // The account is in the chat on another device. The notification of what
