@@ -1,0 +1,458 @@
+// The row of a message in the whole app, on the mock backend: what happens to
+// it, its menu, its editor and its lists while its message or the room changes,
+// how it is worked with the keyboard alone, and how it holds long and odd names,
+// many reactions, both themes and every width. What is on the screen must not
+// be drawn anew or move because something else arrives, and what was opened on
+// a message must stay that message's.
+
+import assert from 'node:assert/strict';
+import { eventually, mainViewSuite } from './support/mainView.mjs';
+
+const HARBOR = '!harbor:example.org';
+const ADA = '@ada:example.org';
+const BRAM = '@bram:example.org';
+const CLEO = '@cleo:example.org';
+const ME = '@robin:example.org';
+const at = `/home/${HARBOR}`;
+const live = { roomId: HARBOR, focus: { t: 'live' }, showHidden: false };
+
+const TIDES = 'High tide is at noon';
+const PIER = 'See you at the pier';
+
+const reacted = (key, ...who) => ({
+  key,
+  senders: who.map((userId) => ({ userId, ts: 0, pending: false })),
+});
+const words = (body, more = {}) => ({
+  t: 'message',
+  eventType: 'm.room.message',
+  content: { msgtype: 'm.text', body, ...more },
+});
+const redacted = { reactions: [], body: { t: 'redacted' }, canReply: false, editable: false };
+
+const rowOf = (view, id) => view.timeline.locator(`[data-item-id="${id}"]`);
+
+/** Selects the start of a message's words with the mouse, and tells them. */
+const selectStart = async (view, text) => {
+  const box = await view.message(text).boundingBox();
+  await view.page.mouse.move(box.x + 1, box.y + box.height / 2);
+  await view.page.mouse.down();
+  await view.page.mouse.move(box.x + 90, box.y + box.height / 2, { steps: 5 });
+  await view.page.mouse.up();
+  return view.page.evaluate(() => String(window.getSelection()));
+};
+
+/** What has the focus: its name, or the message it is the row of. */
+const focused = (view) =>
+  view.page.evaluate(() => {
+    const element = document.activeElement;
+    return (
+      element?.getAttribute('data-item-id') ??
+      element?.getAttribute('data-editable-name') ??
+      element?.getAttribute('aria-label') ??
+      element?.innerText?.trim()
+    );
+  });
+
+/** Remembers everything the rows are made of, to tell later what is new or gone. */
+const remember = (view) =>
+  view.page.evaluate(() => {
+    window.parts = new Set(document.querySelectorAll('[data-item-id], [data-item-id] *'));
+  });
+
+/** What was drawn anew since, and what went. */
+const redrawn = async (view) => {
+  await view.page.waitForTimeout(150);
+  return view.page.evaluate(() => ({
+    gone: [...window.parts].filter((part) => !part.isConnected).length,
+    fresh: [...document.querySelectorAll('[data-item-id] *')]
+      .filter((part) => !window.parts.has(part))
+      .map((part) => part.textContent),
+  }));
+};
+
+/** Where each item of the open menu stands. */
+const places = (view) =>
+  view.over.getByRole('button').evaluateAll((all) =>
+    all.map((one) => {
+      const { x, y } = one.getBoundingClientRect();
+      const name = one.getAttribute('aria-label') ?? one.innerText;
+      return `${name} ${Math.round(x)},${Math.round(y)}`;
+    })
+  );
+
+/** Brings the focus to a button of the row that has it, with Tab alone. */
+const tabTo = async (view, name) => {
+  for (let step = 0; step < 14; step += 1) {
+    if ((await focused(view)) === name) return;
+    await view.page.keyboard.press('Tab');
+  }
+  assert.fail(`no ${name} with Tab`);
+};
+
+await mainViewSuite((check) => {
+  // --- While its message changes --------------------------------------------
+
+  check('an open menu stays in place while its message changes', { at }, async (view) => {
+    const { page } = view;
+    // The first reaction arrives: no item for it pushes the others down.
+    await view.openMenu(PIER);
+    const before = await places(view);
+    await view.world('patch', HARBOR, '$pier', { reactions: [reacted('🎉', ADA)] });
+    await view.timeline.getByRole('button', { name: '🎉 1' }).waitFor({ state: 'attached' });
+    await view.world('push', HARBOR, { id: '$news', sender: BRAM, text: 'News' });
+    await view.message('News').waitFor({ state: 'attached' });
+    assert.deepEqual(await places(view), before);
+
+    // What it does is done with the message as it is now.
+    await view.world('patch', HARBOR, '$pier', { body: words('See you at the quay') });
+    await view.message('See you at the quay').waitFor({ state: 'attached' });
+    assert.deepEqual(await places(view), before);
+    await view.choose('Copy Text');
+    await view.copies('See you at the quay');
+
+    // Opened again, it offers what there is.
+    await view.openMenu('See you at the quay');
+    assert.ok((await view.offered()).includes('View Reactions'));
+    await page.keyboard.press('Escape');
+    await view.button('Copy Text').waitFor({ state: 'detached' });
+  });
+
+  check('a message sent while its menu is open moves nothing in it', { at }, async (view) => {
+    const since = await view.page.evaluate(() => Date.now());
+    await view.world('push', HARBOR, {
+      id: 'mine',
+      eventId: null,
+      sender: ME,
+      text: 'On its way',
+      sendState: { t: 'pending', since },
+    });
+    await view.openMenu('On its way');
+    const before = await places(view);
+    assert.deepEqual(await view.offered(), ['Cancel Sending', 'Edit Message', 'Copy Text']);
+    await view.world('patch', HARBOR, 'mine', { eventId: '$mine', sendState: null });
+    await rowOf(view, 'mine').and(view.page.locator('[data-message-id="$mine"]')).waitFor();
+    // A press meant for "Cancel Sending" must not land on a reaction.
+    assert.deepEqual(await places(view), before);
+    await view.choose('Copy Text');
+    await view.copies('On its way');
+    assert.deepEqual(await view.asked('timeline.react'), []);
+    await view.openMenu('On its way');
+    assert.ok((await view.offered()).includes('Copy Link'));
+  });
+
+  check('a picture among others keeps its own menu in place', { at }, async (view) => {
+    const picture = (id) => ({
+      id,
+      sender: ADA,
+      body: {
+        t: 'message',
+        eventType: 'm.room.message',
+        content: { msgtype: 'm.image', body: `${id}.png`, info: { w: 80, h: 60 } },
+      },
+    });
+    await view.world('push', HARBOR, picture('$dock'), picture('$quay'));
+    const tiles = view.timeline.locator('[data-image-tile]');
+    await eventually(() => tiles.count(), 2);
+    await tiles.last().click({ button: 'right' });
+    await view.button('Report').waitFor();
+    const before = await places(view);
+    await view.world('patch', HARBOR, '$quay', { reactions: [reacted('🎉', BRAM)] });
+    await view.timeline.getByRole('button', { name: '🎉 1' }).waitFor({ state: 'attached' });
+    assert.deepEqual(await places(view), before);
+    await view.choose('React with heart');
+    await view.askedFor('timeline.react', {
+      ...live,
+      itemId: '$quay',
+      key: '❤️',
+      shortcode: 'heart',
+    });
+  });
+
+  check(
+    'on a phone, the sheet of a message holds still, and goes with the message',
+    { at, phone: true, chromium: 'touches through its developer protocol' },
+    async (view) => {
+      const { page } = view;
+      const sheet = page.getByRole('dialog');
+      await view.sees(view.message(PIER));
+      const touch = await page.context().newCDPSession(page);
+      const box = await view.message(PIER).boundingBox();
+      const point = { x: box.x + 20, y: box.y + box.height / 2 };
+      await touch.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [point] });
+      await sheet.getByRole('button', { name: 'Copy Text' }).waitFor();
+      await touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+      const offered = await sheet.getByRole('button').allInnerTexts();
+      await view.world('patch', HARBOR, '$pier', { reactions: [reacted('🎉', ADA)] });
+      await view.timeline.locator('[data-reaction-key="🎉"]').waitFor({ state: 'attached' });
+      assert.deepEqual(await sheet.getByRole('button').allInnerTexts(), offered);
+      await view.world('patch', HARBOR, '$pier', redacted);
+      await sheet.waitFor({ state: 'detached' });
+      // Closing it does not leave the room, as Back would.
+      await page.waitForTimeout(400);
+      await view.sees(view.message(TIDES));
+    }
+  );
+
+  check('the menu of a message that is deleted closes', { at }, async (view) => {
+    await view.openMenu(TIDES);
+    await view.world('patch', HARBOR, '$tides', redacted);
+    await view.button('Copy Link').waitFor({ state: 'detached' });
+
+    // So does one of a message that is gone altogether, and another opens.
+    await view.openMenu(PIER);
+    await view.world('remove', HARBOR, '$pier');
+    await view.button('Copy Link').waitFor({ state: 'detached' });
+    await view.world('push', HARBOR, { id: '$news', sender: BRAM, text: 'News' });
+    await view.act('News', 'Copy Text');
+    await view.copies('News');
+  });
+
+  check('an edit goes on while the room does, and stays with its message', { at }, async (view) => {
+    const { page } = view;
+    await view.act(PIER, 'Edit Message');
+    const editor = view.timeline.locator('[contenteditable="true"]');
+    await editor.waitFor();
+    await page.keyboard.type(' today');
+    await view.world('patch', HARBOR, '$pier', { reactions: [reacted('🎉', ADA)] });
+    const news = Array.from({ length: 30 }, (_, index) => ({
+      id: `$news${index}`,
+      sender: BRAM,
+      text: `News ${index}`,
+    }));
+    await view.world('push', HARBOR, ...news);
+    await view.world('interrupt', HARBOR);
+    await view.world('resume', HARBOR);
+    await view.message('News 29').waitFor({ state: 'attached' });
+    assert.equal((await editor.innerText()).trim(), `${PIER} today`);
+    // Where the caret is, what is typed goes on.
+    await page.keyboard.type(' at six');
+    await page.keyboard.press('Enter');
+    await editor.waitFor({ state: 'detached' });
+    const [edit] = await view.asked('timeline.edit');
+    assert.equal(edit.itemId, '$pier');
+    assert.equal(edit.content.body, `${PIER} today at six`);
+  });
+
+  check('an edit ends, and says why, when its message is deleted', { at }, async (view) => {
+    await view.act(PIER, 'Edit Message');
+    const editor = view.timeline.locator('[contenteditable="true"]');
+    await editor.waitFor();
+    await view.page.keyboard.type(' today');
+    await view.world('patch', HARBOR, '$pier', redacted);
+    await editor.waitFor({ state: 'detached' });
+    await view.page.getByText('The message was deleted while you were editing it.').waitFor();
+    assert.deepEqual(await view.asked('timeline.edit'), []);
+  });
+
+  // --- Nothing is drawn anew ------------------------------------------------
+
+  check('a row is kept, whatever is told of it or the room', { at }, async (view) => {
+    await view.sees(view.message(TIDES));
+    await view.world('push', HARBOR, { id: '$news', sender: BRAM, text: 'News' });
+    await view.sees(view.message('News'));
+    await rowOf(view, '$tides').hover();
+    await view.page.waitForTimeout(200);
+    await remember(view);
+    const nothing = { gone: 0, fresh: [] };
+
+    await view.world('setMembers', HARBOR, [
+      { userId: ME, displayName: 'Robin Vale', powerLevel: 50, membership: 'joined' },
+      { userId: ADA, displayName: 'Ada Quill', powerLevel: 100, membership: 'joined' },
+      { userId: BRAM, displayName: 'Bram Tenfold', powerLevel: 0, membership: 'joined' },
+    ]);
+    assert.deepEqual(await redrawn(view), nothing, 'the members are told again');
+    await view.world('change', HARBOR, { topic: 'Planks' });
+    assert.deepEqual(await redrawn(view), nothing, 'the room is told again');
+    await view.world('interrupt', HARBOR);
+    assert.deepEqual(await redrawn(view), nothing, 'an update was lost');
+    await view.world('resume', HARBOR);
+    assert.deepEqual(await redrawn(view), nothing, 'the messages are told again');
+
+    // What does change adds its own part, and takes nothing away.
+    await view.world('patch', HARBOR, '$tides', { edited: true });
+    assert.deepEqual(await redrawn(view), { gone: 0, fresh: [' (edited)'] }, 'an edit');
+    await remember(view);
+    await view.world('patch', HARBOR, '$tides', {
+      reactions: [reacted('👍', BRAM, CLEO, ADA), reacted('🎉', ADA)],
+    });
+    const reaction = await redrawn(view);
+    assert.equal(reaction.gone, 0, 'a reaction');
+    assert.ok(reaction.fresh.every((text) => ['🎉1', '🎉', '1'].includes(text)));
+    await remember(view);
+    await view.world('patch', HARBOR, '$tides', {
+      threadSummary: {
+        count: 2,
+        latest: {
+          t: 'ready',
+          event: {
+            eventId: '$answer',
+            sender: BRAM,
+            ts: 0,
+            body: words('Noon it is'),
+            local: false,
+            failed: false,
+          },
+        },
+      },
+    });
+    await rowOf(view, '$tides').getByText('Noon it is').waitFor();
+    assert.equal((await redrawn(view)).gone, 0, 'a thread');
+  });
+
+  check('a selection stays while the room goes on', { at }, async (view) => {
+    const { page } = view;
+    await view.sees(view.message(TIDES));
+    const selection = () => page.evaluate(() => String(window.getSelection()));
+    const chosen = await selectStart(view, TIDES);
+    assert.ok(chosen.length > 5 && TIDES.startsWith(chosen), chosen);
+    await view.world('patch', HARBOR, '$tides', { reactions: [reacted('🎉', ADA)] });
+    await view.world('push', HARBOR, { id: '$news', sender: BRAM, text: 'News' });
+    await view.world('setMembers', HARBOR, [
+      { userId: ME, displayName: 'Robin Vale', powerLevel: 50, membership: 'joined' },
+      { userId: ADA, displayName: 'Ada Q.', powerLevel: 100, membership: 'joined' },
+    ]);
+    await view.timeline.getByRole('button', { name: 'Ada Q.', exact: true }).first().waitFor();
+    assert.equal(await selection(), chosen);
+    // The browser's own menu, which copies it, is not taken over.
+    await view.message(TIDES).click({ button: 'right', position: { x: 20, y: 8 } });
+    await page.waitForTimeout(150);
+    assert.equal(await view.button('Copy Text').count(), 0);
+  });
+
+  // --- With the keyboard alone ----------------------------------------------
+
+  check('what a row offers is reached with Tab, and gives the focus back', { at }, async (view) => {
+    const { page, over } = view;
+    await view.sees(view.message(TIDES));
+    for (const [item, title] of [
+      ['View Reactions', 'Reacted with'],
+      ['Read Receipts', 'Seen by'],
+      ['Delete', 'Delete Message'],
+      ['Report', 'Report Message'],
+    ]) {
+      await rowOf(view, '$tides').focus();
+      await tabTo(view, 'Message options');
+      await page.keyboard.press('Enter');
+      await over.getByRole('button', { name: item, exact: true }).waitFor();
+      for (let step = 0; step < 20 && (await focused(view)) !== item; step += 1) {
+        await page.keyboard.press('ArrowDown');
+      }
+      await page.keyboard.press('Enter');
+      await over.getByText(title).first().waitFor();
+      await page.keyboard.press('Escape');
+      await over.getByText(title).first().waitFor({ state: 'detached' });
+      await eventually(() => focused(view), '$tides', `after ${item}`);
+    }
+    // A reaction is given and taken back with the same key.
+    await tabTo(view, '👍\n2');
+    await page.keyboard.press('Enter');
+    const thumbs = view.timeline.getByRole('button', { name: '👍 3', exact: true, pressed: true });
+    await thumbs.waitFor();
+    await page.keyboard.press('Enter');
+    await thumbs.waitFor({ state: 'detached' });
+  });
+
+  // --- What rows show -------------------------------------------------------
+
+  check('a double click answers, but not from what is in the row', { at }, async (view) => {
+    await view.world('push', HARBOR, {
+      id: '$link',
+      sender: ADA,
+      body: words('Look at https://example.org/tides'),
+    });
+    const link = view.timeline.getByRole('link', { name: 'https://example.org/tides' }).first();
+    await link.evaluate((element) => element.addEventListener('click', (e) => e.preventDefault()));
+    await link.dblclick();
+    await view.timeline.getByRole('button', { name: '👍 2' }).dblclick();
+    await view.page.waitForTimeout(200);
+    const cancel = view.page.getByRole('button', { name: 'Cancel reply' });
+    assert.equal(await cancel.count(), 0);
+    await view.message(TIDES).dblclick();
+    await view.ready();
+    await view.page.keyboard.type('Thanks');
+    await view.page.keyboard.press('Enter');
+    await eventually(async () => (await view.asked('timeline.send')).at(-1)?.replyTo, '$tides');
+  });
+
+  check('a deleted message says so, and offers what is left', { at }, async (view) => {
+    await view.sees(view.message(TIDES));
+    await view.world('patch', HARBOR, '$tides', {
+      ...redacted,
+      body: { t: 'redacted', reason: 'Old' },
+    });
+    const row = rowOf(view, '$tides');
+    await row.getByText('Old').waitFor();
+    assert.equal(await view.message(TIDES).count(), 0);
+    await row.focus();
+    await tabTo(view, 'Message options');
+    await view.page.keyboard.press('Enter');
+    await view.button('Show Hidden Content').waitFor();
+    const offered = await view.offered();
+    ['Reply', 'Reply in Thread', 'Edit Message', 'Copy Text', 'Delete'].forEach((gone) =>
+      assert.ok(!offered.includes(gone), gone)
+    );
+    // This device showed it, and still has its text.
+    await view.choose('Show Hidden Content');
+    await view.message(TIDES).waitFor();
+  });
+
+  for (const theme of ['light', 'dark']) {
+    check(
+      `long names and many reactions stay in the row at every width, ${theme}`,
+      { at, settings: { useSystemTheme: false, themeId: `${theme}-theme` } },
+      async (view) => {
+        const { page } = view;
+        const long = 'Maximilian Alexander of the Outer Harbor '.repeat(12).trim();
+        const unbroken = 'W'.repeat(400);
+        const many = Array.from({ length: 300 }, (_, index) => reacted(`r${index}`, ADA));
+        await view.world('setMembers', HARBOR, [
+          { userId: ME, displayName: 'Robin Vale', powerLevel: 50, membership: 'joined' },
+          { userId: ADA, displayName: long, powerLevel: 100, membership: 'joined' },
+          { userId: BRAM, displayName: unbroken, powerLevel: 0, membership: 'joined' },
+          {
+            userId: CLEO,
+            displayName: '\u202Eelc\u0301\u0301\u0301\u0301',
+            powerLevel: 0,
+            membership: 'joined',
+          },
+        ]);
+        await view.world(
+          'push',
+          HARBOR,
+          { id: '$many', sender: BRAM, text: 'Many', reactions: many },
+          { id: '$odd', sender: CLEO, text: 'Odd', reactions: [reacted('x'.repeat(2000), ADA)] },
+          { id: '$long', sender: ADA, text: 'M'.repeat(400), reactions: [reacted('👍', ADA)] }
+        );
+        await view.message('M'.repeat(400)).waitFor();
+        for (const width of [320, 390, 768, 1280, 1920]) {
+          await page.setViewportSize({ width, height: 800 });
+          await rowOf(view, '$long').waitFor();
+          await page.waitForTimeout(150);
+          const out = await view.timeline.evaluate((timeline) => {
+            const frame = timeline.getBoundingClientRect();
+            return [...timeline.querySelectorAll('button, time, [data-item-id]')]
+              .filter((one) => {
+                const box = one.getBoundingClientRect();
+                return box.width > 0 && (box.right > frame.right + 1 || box.left < frame.left - 1);
+              })
+              .filter((one) => !one.closest('[class*="MessageOptions"]'))
+              .map((one) => (one.getAttribute('aria-label') ?? one.innerText).slice(0, 20));
+          });
+          assert.deepEqual(out, [], `at ${width}`);
+          assert.equal(
+            await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
+            true,
+            `no sideways scrolling at ${width}`
+          );
+          assert.equal(
+            await rowOf(view, '$many')
+              .getByRole('button', { name: /^r\d+ 1$/ })
+              .count(),
+            300
+          );
+        }
+      }
+    );
+  }
+});

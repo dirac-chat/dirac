@@ -73,6 +73,7 @@ import {
 } from '../../../state/hooks/hiddenMedia';
 import { PowerIcon } from '../../../components/power';
 import { useNameColor } from '../../../hooks/useNameColor';
+import { useHeldWhile } from '../../../hooks/useHeldWhile';
 import { namePictureUrl } from '../../../utils/nameHue';
 import { useLastKnownPortrait } from '../../../utils/currentPortraits';
 import { SenderLook } from '../../../hooks/usePowerTags';
@@ -1070,6 +1071,26 @@ export const Message = as<'div', MessageProps>(
     }, [isFocusVisible, revealToolbar]);
     const [menuAnchor, setMenuAnchor] = useState<RectCords>();
     const [emojiBoardAnchor, setEmojiBoardAnchor] = useState<RectCords>();
+    // What the menu offers does not change while it is open: a message sent
+    // meanwhile must not put another item under the pointer.
+    const offers = useHeldWhile(!!menuAnchor, {
+      sent: !localEcho,
+      resend: failedToSend,
+      discard: unsent || failedToSend,
+      react: !!echoCanSendReaction,
+      reactions: item.reactions.length > 0,
+      reply: canReply,
+      replyInThread: canReplyInThread,
+      edit: canEdit,
+      hiddenContent: !!canToggleHiddenContent && !!onToggleHiddenContent && !!item.eventId,
+      pin: !!item.eventId && !!canPinEvent && !!onPinToggle,
+      remove: !localEcho && !redacted && !!canDelete,
+      report: !localEcho && !item.isOwn,
+    });
+    // Nothing of it is left to do with a message that was deleted.
+    useEffect(() => {
+      if (redacted) setMenuAnchor(undefined);
+    }, [redacted]);
 
     useEffect(
       () => () => {
@@ -1438,10 +1459,10 @@ export const Message = as<'div', MessageProps>(
                       }}
                     >
                       <Menu ref={menuRef} tabIndex={-1}>
-                        {(unsent || failedToSend) && (
+                        {offers.discard && (
                           <>
                             <Box direction="Column" gap="100" className={css.MessageMenuGroup}>
-                              {failedToSend && (
+                              {offers.resend && (
                                 <MessageResendItem
                                   roomId={roomId}
                                   focus={focus}
@@ -1461,7 +1482,7 @@ export const Message = as<'div', MessageProps>(
                             <Line size="300" />
                           </>
                         )}
-                        {echoCanSendReaction && (
+                        {offers.react && (
                           <MessageQuickReactions
                             roomId={roomId}
                             onReaction={(key, shortcode) => {
@@ -1471,7 +1492,7 @@ export const Message = as<'div', MessageProps>(
                           />
                         )}
                         <Box direction="Column" gap="100" className={css.MessageMenuGroup}>
-                          {echoCanSendReaction && (
+                          {offers.react && (
                             <MenuItem
                               size="300"
                               after={<Icon size="100" src={Icons.SmilePlus} />}
@@ -1488,14 +1509,14 @@ export const Message = as<'div', MessageProps>(
                               </Text>
                             </MenuItem>
                           )}
-                          {item.reactions.length > 0 && (
+                          {offers.reactions && (
                             <MessageAllReactionItem
                               roomId={roomId}
                               item={item}
                               onClose={closeMenu}
                             />
                           )}
-                          {canReply && (
+                          {offers.reply && (
                             <MenuItem
                               size="300"
                               after={<Icon size="100" src={Icons.ReplyArrow} />}
@@ -1515,7 +1536,7 @@ export const Message = as<'div', MessageProps>(
                               </Text>
                             </MenuItem>
                           )}
-                          {canReplyInThread && (
+                          {offers.replyInThread && (
                             <MenuItem
                               size="300"
                               after={<Icon size="100" src={Icons.ThreadPlus} />}
@@ -1535,7 +1556,7 @@ export const Message = as<'div', MessageProps>(
                               </Text>
                             </MenuItem>
                           )}
-                          {canEdit && (
+                          {offers.edit && (
                             <MenuItem
                               size="300"
                               after={<Icon size="100" src={Icons.Pencil} />}
@@ -1559,7 +1580,7 @@ export const Message = as<'div', MessageProps>(
                               </Text>
                             </MenuItem>
                           )}
-                          {canToggleHiddenContent && onToggleHiddenContent && item.eventId && (
+                          {offers.hiddenContent && (
                             <MenuItem
                               size="300"
                               after={
@@ -1570,7 +1591,7 @@ export const Message = as<'div', MessageProps>(
                               }
                               radii="300"
                               onClick={() => {
-                                if (item.eventId) onToggleHiddenContent(item.eventId);
+                                if (item.eventId) onToggleHiddenContent?.(item.eventId);
                                 closeMenu();
                               }}
                             >
@@ -1586,7 +1607,7 @@ export const Message = as<'div', MessageProps>(
                               </Text>
                             </MenuItem>
                           )}
-                          {!localEcho && !hideReadReceipts && (
+                          {offers.sent && !hideReadReceipts && (
                             <MessageReadReceiptItem
                               roomId={roomId}
                               focus={focus}
@@ -1609,22 +1630,22 @@ export const Message = as<'div', MessageProps>(
                           <MessageDownloadImageItem item={item} onClose={closeMenu} />
                           <MessageHideMediaItem item={item} onClose={closeMenu} />
                           <MessageHideUserMediaItem item={item} onClose={closeMenu} />
-                          {!localEcho && (
+                          {offers.sent && (
                             <MessageCopyLinkItem roomId={roomId} item={item} onClose={closeMenu} />
                           )}
-                          {item.eventId && canPinEvent && onPinToggle && (
+                          {offers.pin && (
                             <MessagePinItem
                               pinned={!!pinned}
-                              onToggle={() => item.eventId && onPinToggle(item.eventId)}
+                              onToggle={() => item.eventId && onPinToggle?.(item.eventId)}
                               onClose={closeMenu}
                             />
                           )}
                         </Box>
-                        {!localEcho && ((!redacted && canDelete) || !item.isOwn) && (
+                        {(offers.remove || offers.report) && (
                           <>
                             <Line size="300" />
                             <Box direction="Column" gap="100" className={css.MessageMenuGroup}>
-                              {!redacted && canDelete && (
+                              {offers.remove && (
                                 <MessageDeleteItem
                                   roomId={roomId}
                                   focus={focus}
@@ -1633,7 +1654,7 @@ export const Message = as<'div', MessageProps>(
                                   onClose={closeMenu}
                                 />
                               )}
-                              {!item.isOwn && (
+                              {offers.report && (
                                 <MessageReportItem
                                   roomId={roomId}
                                   item={item}

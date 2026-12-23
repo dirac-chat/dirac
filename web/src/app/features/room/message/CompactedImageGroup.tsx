@@ -43,6 +43,7 @@ import { Reactions } from './Reactions';
 import * as css from './CompactedImageGroup.css';
 import { MessageMenuItemText } from './styles.css';
 import { MediaShownForProvider } from '../../../hooks/useMediaShownFor';
+import { useHeldWhile } from '../../../hooks/useHeldWhile';
 import { canEditMessage } from './messageEdit';
 import { unsentState } from './sendStatus';
 
@@ -126,6 +127,20 @@ function CompactedImageTile({
   // the thread opens once the answer is sent.
   const canReplyInThread = canReply && !item.threadRoot;
   const canEdit = canEditMessage(item) && !!onEdit;
+  // As in `Message`: what an open menu offers stays where it is.
+  const offers = useHeldWhile(!!menuAnchor, {
+    sent: !localEcho,
+    resend: failed,
+    discard: unsent || failed,
+    react: canReact,
+    reactions: item.reactions.length > 0,
+    reply: canReply,
+    replyInThread: canReplyInThread,
+    edit: canEdit,
+    pin: !!eventId && !!canPinEvent && !!onPinToggle,
+    remove: !localEcho && !redacted && canDelete(item),
+    report: !localEcho && !item.isOwn,
+  });
 
   const longPressHandlers = useLongPress(
     ({ x, y }) => setMenuAnchor({ x, y, width: 0, height: 0 }),
@@ -227,7 +242,7 @@ function CompactedImageTile({
               }}
             >
               <Menu>
-                {canReact && (
+                {offers.react && (
                   <MessageQuickReactions
                     roomId={roomId}
                     onReaction={(key, shortcode) => {
@@ -237,7 +252,7 @@ function CompactedImageTile({
                   />
                 )}
                 <Box direction="Column" gap="100">
-                  {failed && (
+                  {offers.resend && (
                     <MessageResendItem
                       roomId={roomId}
                       focus={focus}
@@ -246,7 +261,7 @@ function CompactedImageTile({
                       onClose={closeMenu}
                     />
                   )}
-                  {(unsent || failed) && (
+                  {offers.discard && (
                     <MessageDiscardItem
                       roomId={roomId}
                       focus={focus}
@@ -255,7 +270,7 @@ function CompactedImageTile({
                       onClose={closeMenu}
                     />
                   )}
-                  {canReact && (
+                  {offers.react && (
                     <MenuItem
                       size="300"
                       after={<Icon size="100" src={Icons.SmilePlus} />}
@@ -267,10 +282,10 @@ function CompactedImageTile({
                       </Text>
                     </MenuItem>
                   )}
-                  {item.reactions.length > 0 && (
+                  {offers.reactions && (
                     <MessageAllReactionItem roomId={roomId} item={item} onClose={closeMenu} />
                   )}
-                  {canReply && (
+                  {offers.reply && (
                     <MenuItem
                       size="300"
                       after={<Icon size="100" src={Icons.ReplyArrow} />}
@@ -285,7 +300,7 @@ function CompactedImageTile({
                       </Text>
                     </MenuItem>
                   )}
-                  {canReplyInThread && (
+                  {offers.replyInThread && (
                     <MenuItem
                       size="300"
                       after={<Icon src={Icons.ThreadPlus} size="100" />}
@@ -300,7 +315,7 @@ function CompactedImageTile({
                       </Text>
                     </MenuItem>
                   )}
-                  {canEdit && (
+                  {offers.edit && (
                     <MenuItem
                       size="300"
                       after={<Icon size="100" src={Icons.Pencil} />}
@@ -315,7 +330,7 @@ function CompactedImageTile({
                       </Text>
                     </MenuItem>
                   )}
-                  {!localEcho && !hideReadReceipts && (
+                  {offers.sent && !hideReadReceipts && (
                     <MessageReadReceiptItem
                       roomId={roomId}
                       focus={focus}
@@ -330,22 +345,22 @@ function CompactedImageTile({
                   <MessageDownloadImageItem item={item} onClose={closeMenu} />
                   <MessageHideMediaItem item={item} onClose={closeMenu} />
                   <MessageHideUserMediaItem item={item} onClose={closeMenu} />
-                  {!localEcho && (
+                  {offers.sent && (
                     <MessageCopyLinkItem roomId={roomId} item={item} onClose={closeMenu} />
                   )}
-                  {eventId && canPinEvent && onPinToggle && (
+                  {offers.pin && eventId && (
                     <MessagePinItem
                       pinned={isPinned(eventId)}
-                      onToggle={() => onPinToggle(eventId)}
+                      onToggle={() => onPinToggle?.(eventId)}
                       onClose={closeMenu}
                     />
                   )}
                 </Box>
-                {!localEcho && ((!redacted && canDelete(item)) || !item.isOwn) && (
+                {(offers.remove || offers.report) && (
                   <>
                     <Line size="300" />
                     <Box direction="Column" gap="100">
-                      {!redacted && canDelete(item) && (
+                      {offers.remove && (
                         <MessageDeleteItem
                           roomId={roomId}
                           focus={focus}
@@ -354,7 +369,7 @@ function CompactedImageTile({
                           onClose={closeMenu}
                         />
                       )}
-                      {!item.isOwn && (
+                      {offers.report && (
                         <MessageReportItem roomId={roomId} item={item} onClose={closeMenu} />
                       )}
                     </Box>

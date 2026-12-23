@@ -59,6 +59,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - The line above a reply keeps the words of a message with a spoiler and several paragraphs apart. The last word of one ran into the first of the next.
 - A link whose words are an address in bold or italics is one link. It was two, one inside the other.
 - Code within a line looks like code also when the app it comes from names its language.
+- What the menu of a message offers holds still while it is open. When the message was sent, or got its first reaction, at that moment, another item moved under your pointer: a reaction stood where "Cancel Sending" had been. The menu closes when the message is deleted.
 
 ### Writing messages
 
