@@ -141,6 +141,10 @@ const CHECKS = {
     // One request for the list, none about the suggestions.
     assert.deepEqual(await at.lists(), [{ server: OWN, limit: 40 }]);
     assert.equal(await at.summaries(), 0);
+    await kept.evaluate((element) => {
+      const scroller = element.parentElement;
+      scroller.scrollTop = 0;
+    });
     await at.shot('desktop');
     await at.close();
   },
@@ -236,7 +240,7 @@ const CHECKS = {
     await page.getByRole('button', { name: 'Not a name', exact: true }).waitFor();
     await name.press('End');
     await name.pressSequentially('x');
-    await page.getByRole('button', { name: 'Add', exact: true }).waitFor();
+    await at.main.getByRole('button', { name: 'Add', exact: true }).waitFor();
     await name.press('Escape');
     assert.equal(await focused(page), 'Add server');
     assert.equal((await at.lists()).length, 1);
@@ -245,7 +249,7 @@ const CHECKS = {
     await add.click();
     await name.fill('https://Matrix.example/rooms');
     await at.shot('add');
-    await page.getByRole('button', { name: 'Add', exact: true }).click();
+    await at.main.getByRole('button', { name: 'Add', exact: true }).click();
     await at.row('photo').waitFor();
     assert.equal(await focused(page), 'matrix.example');
     assert.equal(await page.getByRole('button', { name: /^Remove / }).count(), 0);
@@ -263,11 +267,12 @@ const CHECKS = {
     await at.main.getByText('No rooms found', { exact: true }).waitFor();
 
     await tab('maple.example').click();
+    await at.opened('maple.example');
+    await at.row('choir').waitFor();
     await at.shot('added');
     await page.getByRole('button', { name: 'Remove maple.example', exact: true }).click();
-    await at.main.getByText('No rooms found', { exact: true }).waitFor({ state: 'detached' });
+    await at.opened('harbor.example Yours');
     await at.row('choir').waitFor();
-    assert.equal(await tab('harbor.example Yours').getAttribute('aria-selected'), 'true');
     assert.equal(await field.inputValue(), 'choir');
     await settled(page);
     assert.equal(await tab('maple.example').count(), 0);
