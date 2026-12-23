@@ -9,6 +9,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import path from 'node:path';
 import { openHarnessBrowser } from './harnessBrowser.mjs';
 import { unevenButtons } from './unevenButtons.mjs';
+import { unseenFocus } from './unseenFocus.mjs';
 
 const only = process.env.PREFERENCES_ONLY;
 const shots = process.env.PREFERENCES_SHOTS;
@@ -188,7 +189,7 @@ export const preferencesSuite = async (prefix) => {
   /** What holds on every page; leaves its picture too. */
   const checkPage = (name, at, query, views) =>
     check(
-      `${name}: every control has a name, and nothing sticks out`,
+      `${name}: every control has a name and shows the focus, and nothing sticks out`,
       async (view) => {
         const { page, settings, done } = await open(view, { at, query });
         await page.waitForTimeout(150);
@@ -223,6 +224,7 @@ export const preferencesSuite = async (prefix) => {
           await page.waitForTimeout(100);
           await page.screenshot({ path: picture.replace('.png', '.light.png') });
         }
+        assert.deepEqual(await unseenFocus(page), [], 'focus that does not show');
         await done();
       },
       views

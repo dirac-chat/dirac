@@ -50,7 +50,6 @@ export function MenuEntry({
       variant="Background"
       radii="400"
       className={css.Item}
-      style={{ backgroundColor: selected ? undefined : 'transparent' }}
       aria-selected={selected}
       aria-current={selected ? 'page' : undefined}
       onClick={onClick}

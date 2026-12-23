@@ -52,6 +52,14 @@ export const MenuHead = style({
 });
 export const Item = style({
   '@media': { [coarse]: { minHeight: toRem(44) } },
+  selectors: {
+    // On its own color and on the account's group.
+    '&[aria-selected=false]:not(:hover)': { backgroundColor: 'transparent' },
+    '&:focus-visible': {
+      outline: `2px solid ${color.Other.FocusRing}`,
+      outlineOffset: toRem(-2),
+    },
+  },
 });
 export const ItemInner = style({
   display: 'flex',
