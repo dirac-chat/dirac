@@ -267,6 +267,8 @@ export const VideoContent = as<'div', VideoContentProps>(
 
     const handleRetry = () => {
       setError(false);
+      // The file that could not be played is not tried once more.
+      setResolved(undefined);
       setPendingKey(requestKey);
       loadSrc().catch(() => undefined);
     };
@@ -424,7 +426,7 @@ export const VideoContent = as<'div', VideoContentProps>(
             </Button>
           </Box>
         )}
-        {typeof srcForCurrent === 'string' && (
+        {typeof srcForCurrent === 'string' && !error && (
           <Box className={classNames(css.AbsoluteContainer, blurred && css.Blur)}>
             {renderVideo({
               title: body,
@@ -512,7 +514,7 @@ export const VideoContent = as<'div', VideoContentProps>(
             <Text size="T300">Too large to play here</Text>
           </Box>
         )}
-        {(error || requestFailed) && !tooLargeToPlay && !srcForCurrent && (
+        {(error || (requestFailed && !srcForCurrent)) && !tooLargeToPlay && (
           <Box className={css.AbsoluteContainer} alignItems="Center" justifyContent="Center">
             <TooltipProvider
               tooltip={
