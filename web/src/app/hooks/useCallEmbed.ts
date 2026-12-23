@@ -89,7 +89,7 @@ export const createCallEmbed = (
   // settings are still loading, but the call UI gates on the same check, so
   // reaching it then means something bypassed the UI.
   if (areCallsDisabled()) {
-    throw new Error('Calls are disabled in Desktop settings.');
+    throw new Error('Calls are turned off in Settings, under Desktop App.');
   }
 
   const controlState = pref && new CallControlState(pref.microphone, pref.video, pref.sound);

@@ -41,7 +41,7 @@ export function RoomCallButton({ roomId, direct, canCall }: RoomCallButtonProps)
     reason =
       ownerCallMode() === 'off'
         ? 'Calls are off on this Dirac server'
-        : 'Calls are disabled in Desktop settings';
+        : 'Calls are turned off in Settings, under Desktop App';
   } else if (webrtcMissing()) reason = "This system's web engine cannot make calls";
   else if (!canCall) reason = "You don't have permission to call here";
   else if (inOtherCall) reason = 'End the current call to call here';

@@ -118,6 +118,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - When Dirac cannot reach your homeserver as you change a room's notifications or whose media is hidden, it sends the change once it can, also after a restart. Such a change used to be undone at the next start.
 - The dialog that asks where to save a file opens in your Downloads folder the first time, and after that where you saved last.
 - On a Mac, Dirac says menu bar where it said tray.
+- Where calls are turned off, Dirac names the page of the settings that turns them on again.
 - On Windows and macOS, scroll bars are thin everywhere, and a list that fits its place shows none.
 
 ### On a bad network
