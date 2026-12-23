@@ -14,6 +14,7 @@ import type { DownloadSaveMode } from '../state/downloads';
 import { followHold } from './updateHold';
 import type { RingRef } from '../../backend/protocol.gen';
 import { ownerCallMode } from '../../backend/serverHost';
+import { isIOS } from './user-agent';
 import { flushPageStorage } from '../../backend/pageStorage';
 
 export type DesktopSettings = {
@@ -599,6 +600,9 @@ export const subscribeDesktopSettings = (listener: () => void): (() => void) => 
 
 export const getDesktopSettingsSnapshot = (): DesktopSettings | undefined => desktopSettings;
 
+/** Whether the app leaves calls out: on iOS, for now. Their buttons are then not shown. */
+export const callsLeftOut = (): boolean => isTauriApp() && isIOS();
+
 // Fail closed: in the desktop shell, "settings not loaded yet (or failed to
 // load)" must count as disabled — this is the kill switch that keeps WebRTC
 // from leaking the real IP, and an unresolved fetch is not proof that calls
@@ -607,7 +611,8 @@ export const getDesktopSettingsSnapshot = (): DesktopSettings | undefined => des
  * Whether the web engine can make calls at all: some builds of WebKitGTK,
  * Ubuntu's among them, come without WebRTC.
  */
-export const webrtcMissing = (): boolean => typeof window.RTCPeerConnection !== 'function';
+export const webrtcMissing = (): boolean =>
+  callsLeftOut() || typeof window.RTCPeerConnection !== 'function';
 
 export const areCallsDisabled = (): boolean => {
   if (ownerCallMode() === 'off') return true;

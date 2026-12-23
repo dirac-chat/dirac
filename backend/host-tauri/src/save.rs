@@ -160,9 +160,11 @@ pub(crate) struct Downloaded {
 /// backend fetches a linked picture as the user's own Save
 /// ([`dirac_core::LinkedAsk::ByTheUsersSave`]: plain http, their own network
 /// and device included, as v1.9.3 saved it) only once they did, never what
-/// a page asks for on its own.
+/// a page asks for on its own. iOS asks with the file in hand
+/// (`ios::share`), so there a linked picture is fetched only from where the
+/// app itself may.
 fn picked_first(source: &Source) -> bool {
-    matches!(source, Source::Linked(_))
+    matches!(source, Source::Linked(_)) && !cfg!(target_os = "ios")
 }
 
 /// The name the Save dialog suggests for a linked picture: the last part
@@ -1030,6 +1032,10 @@ pub(crate) async fn save<R: Runtime>(
     stopped: watch::Receiver<bool>,
 ) -> Result<Saved, String> {
     let name = file_name(name);
+    #[cfg(target_os = "ios")]
+    if ALWAYS_ASK {
+        return save_shared(webview, content, name, stopped).await;
+    }
     if destination == Destination::Downloads && !ALWAYS_ASK {
         // Without a download folder in the user's settings (no XDG
         // `user-dirs.dirs` on Linux), `Downloads` in the home folder, where
@@ -1071,6 +1077,39 @@ pub(crate) async fn save<R: Runtime>(
         .await
         .map_err(|e| e.to_string())?
     }
+}
+
+/// Hands `content` to iOS as a file called `name`, for the user to put among
+/// their photos, in Files or in another app. The file goes once they have.
+#[cfg(target_os = "ios")]
+async fn save_shared<R: Runtime>(
+    webview: &tauri::Webview<R>,
+    content: Content,
+    name: String,
+    stopped: watch::Receiver<bool>,
+) -> Result<Saved, String> {
+    /// The folder of one file, removed with it.
+    struct Folder(PathBuf);
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let kept = webview.state::<crate::HostState>().saves.dir.clone();
+    let folder = Folder(kept.join(new_handle()));
+    let dir = folder.0.clone();
+    let path = tauri::async_runtime::spawn_blocking(move || {
+        private_dir(&dir)
+            .and_then(|()| content.put_new(&dir, &name, &stopped))
+            .map_err(|e| failure("saving the file", e))
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    Ok(if crate::ios::share(&path).await? {
+        Saved::Saved
+    } else {
+        Saved::Dismissed
+    })
 }
 
 /// What Windows reads from a file's `Zone.Identifier` stream to know that it

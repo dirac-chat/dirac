@@ -37,6 +37,10 @@ pub mod browser;
 mod conditions;
 #[cfg(target_os = "android")]
 mod documents;
+#[cfg(target_os = "ios")]
+pub mod ios;
+#[cfg(target_os = "ios")]
+pub mod ios_keyboard;
 #[cfg(desktop)]
 mod keeper;
 mod link;
@@ -749,7 +753,16 @@ async fn restart<R: Runtime>(
             .await
             .map_err(|error| error.to_string())?
     }
-    #[cfg(not(target_os = "android"))]
+    // An app cannot start itself again on iOS: a new page makes a new way to
+    // the backend, and takes what this one kept.
+    #[cfg(target_os = "ios")]
+    {
+        app.get_webview_window(media::MAIN_WEBVIEW)
+            .ok_or("there is no window")?
+            .reload()
+            .map_err(|error| error.to_string())
+    }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
         app.request_restart();
         Ok(())
@@ -1695,6 +1708,14 @@ pub fn init<R: Runtime>(options: Options) -> TauriPlugin<R> {
             // Single sign-on opens the system's browser, which comes back
             // to the backend on a loopback address.
             let opener = app.clone();
+            #[cfg(target_os = "ios")]
+            {
+                drop(opener);
+                process.set_opener(Arc::new(ios::open_sheet));
+                ios::keep_out_of_backups(&root);
+                ios::follow(process.clone());
+            }
+            #[cfg(not(target_os = "ios"))]
             process.set_opener(Arc::new(move |url: &str| {
                 use tauri_plugin_opener::OpenerExt;
                 opener
@@ -1800,21 +1821,6 @@ pub fn init<R: Runtime>(options: Options) -> TauriPlugin<R> {
             } => {
                 tracing::info!("the last window closed; the app keeps running");
                 api.prevent_exit();
-            }
-            // iOS suspends the app on its way to the background, and freezes
-            // the page before it can say it is hidden. On Android the
-            // activity's own resume and pause say it, also for an activity
-            // Tauri has no window for (`process::set_on_screen`).
-            #[cfg(target_os = "ios")]
-            RunEvent::WindowEvent {
-                event: event @ (WindowEvent::Suspended | WindowEvent::Resumed),
-                ..
-            } => {
-                let background = matches!(event, WindowEvent::Suspended);
-                match app.state::<HostState>().process.started() {
-                    Some(backend) => backend.set_in_background(background),
-                    None => dirac_core::set_in_background(background),
-                }
             }
             RunEvent::Exit => end(app),
             _ => {}

@@ -139,6 +139,18 @@ const prune = () => {
   });
 };
 
+// A board that closes lets go of all its pictures at once: looked through once
+// for all of them, and not once for each.
+let pruneScheduled = false;
+const pruneSoon = () => {
+  if (pruneScheduled) return;
+  pruneScheduled = true;
+  queueMicrotask(() => {
+    pruneScheduled = false;
+    prune();
+  });
+};
+
 // Prepare a small still frame once. The original animation is never re-encoded.
 const poster = async (blob: Blob, size: number): Promise<Blob> => {
   const image = new Image();
@@ -434,7 +446,7 @@ export const subscribePackResource = (key: string, listener: () => void) => {
   entry.listeners.add(listener);
   return () => {
     entry.listeners.delete(listener);
-    prune();
+    pruneSoon();
   };
 };
 export const demandPackResource = (key: string, token: symbol, demand: Demand) => {
@@ -445,7 +457,7 @@ export const demandPackResource = (key: string, token: symbol, demand: Demand) =
   return () => {
     entry.demands.delete(token);
     drive(entry);
-    prune();
+    pruneSoon();
   };
 };
 export const retryPackResource = (key: string, brokenSrc?: string) => {

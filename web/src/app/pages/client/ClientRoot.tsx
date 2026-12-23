@@ -111,7 +111,6 @@ import {
 } from '../auth/addAccountPath';
 import { setOverlayBackHandler } from './androidBack';
 import { getMxIdLocalPart } from '../../utils/matrix';
-import { DIALOG_START } from '../../utils/dialogFocus';
 
 function ClientRootOptions() {
   const backend = useAppBackend();
@@ -481,7 +480,7 @@ function SessionEnded({ summary, dismiss }: { summary: AccountSummary; dismiss?:
         {state.status === AsyncStatus.Error && (
           <Text size="T300">{`Couldn't remove it from this device: ${state.error.message}`}</Text>
         )}
-        <Button {...DIALOG_START} variant="Primary" onClick={resume} disabled={busy}>
+        <Button variant="Primary" onClick={resume} disabled={busy}>
           <Text as="span" size="B400">
             Log In Again
           </Text>
@@ -517,7 +516,7 @@ function SessionEnded({ summary, dismiss }: { summary: AccountSummary; dismiss?:
       {state.status === AsyncStatus.Error && (
         <Text size="T300">{`Couldn't sign it out of this device: ${state.error.message}`}</Text>
       )}
-      <Button {...DIALOG_START} variant="Primary" onClick={resume} disabled={busy}>
+      <Button variant="Primary" onClick={resume} disabled={busy}>
         <Text as="span" size="B400">
           Log in again
         </Text>

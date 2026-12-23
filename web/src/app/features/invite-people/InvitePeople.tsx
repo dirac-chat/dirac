@@ -85,7 +85,8 @@ export function InvitePeople({
   const [busy, setBusy] = useState(false);
   const [outcomes, setOutcomes] = useState<Outcome[]>([]);
   const form = useRef<HTMLFormElement>(null);
-  const toField = () => form.current?.querySelector<HTMLElement>('[role=combobox]')?.focus();
+  const field = () => form.current?.querySelector<HTMLElement>('[role=combobox]');
+  const toField = () => field()?.focus();
   const why = useRef<HTMLInputElement>(null);
   // Escape in a written reason leaves it as it is.
   useHeldEscape(why, chosen.length > 0 && reason ? toField : undefined);
@@ -223,6 +224,7 @@ export function InvitePeople({
         scope={SCOPE}
         className={css.Frame}
         closesBeside={chosen.length === 0}
+        startAt={field}
         onClose={requestClose}
       >
         {content}

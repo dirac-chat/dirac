@@ -37,6 +37,7 @@ import * as css from './Editor.css';
 import { toggleKeyboardShortcut } from './keyboard';
 import { withMentionServers } from './mentionServers';
 import { guardElementFocus } from '../../utils/touchFocusGuard';
+import { shownHeight } from '../../styles/shownHeight';
 
 // Each editor needs its own node objects: Slate maps a node to one parent
 // editor, so a shared empty paragraph makes findPath throw in the other one.
@@ -180,7 +181,7 @@ export const CustomEditor = forwardRef<HTMLDivElement, CustomEditorProps>(
       bottom,
       before,
       after,
-      maxHeight = '50vh',
+      maxHeight = shownHeight(50),
       editor,
       initialValue: startWith,
       placeholder,

@@ -74,6 +74,7 @@ import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
 import { FullScreenView } from '../../components/FullScreenView';
 import { DialogErrorBoundary } from '../../components/error-boundary';
 import { navigateAfterModalHistory, useModalHistoryClose } from '../../hooks/useModalHistoryClose';
+import { shownHeight } from '../../styles/shownHeight';
 
 enum SearchRoomType {
   Rooms = '#',
@@ -462,7 +463,8 @@ export function SearchContent({
             <Spinner size="400" variant="Secondary" />
           </Box>
         )}
-        {roomsToRender.length === 0 && !roomsLoading && (
+        {/* Nothing is said while the search for what is typed is still running. */}
+        {roomsToRender.length === 0 && !roomsLoading && (query === '' || current) && (
           <Box
             style={{ paddingTop: config.space.S700 }}
             grow="Yes"
@@ -634,6 +636,8 @@ export function Search({
         <DialogTrap
           requestClose={requestClose}
           focusTrapOptions={{
+            // On touch too: it is opened to type in, as with a tablet's keyboard.
+            initialFocus: () => inputRef.current ?? false,
             allowOutsideClick: true,
             escapeDeactivates: (evt) => {
               evt.stopPropagation();
@@ -643,7 +647,10 @@ export function Search({
         >
           <Modal
             size="400"
-            style={{ maxHeight: `min(${toRem(maxHeight)}, 90vh)`, borderRadius: config.radii.R500 }}
+            style={{
+              maxHeight: `min(${toRem(maxHeight)}, ${shownHeight(90)})`,
+              borderRadius: config.radii.R500,
+            }}
           >
             <SearchContent
               requestClose={requestClose}

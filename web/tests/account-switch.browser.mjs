@@ -9,6 +9,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { launchBackendBrowser } from './support/backendBrowser.mjs';
+import { answerConfig } from './support/clientConfig.mjs';
 import { device, goOnUnverified, keepLinkPreviewsOff, png, say } from './support/homeserver.mjs';
 import { logOut } from './support/openSettings.mjs';
 
@@ -659,16 +660,12 @@ const checkRoomPictureReuse = async (page, entries, returnTo) => {
 
 const runCrossHomeserverPictures = async (browser, pictureAccounts) => {
   const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
-  await context.route('**/config.json', (route) =>
-    route.fulfill({
-      json: {
-        defaultHomeserver: 0,
-        homeserverList: pictureAccounts.map((account) => account.homeserver),
-        allowCustomHomeservers: false,
-        hashRouter: { enabled: true, basename: '/' },
-      },
-    })
-  );
+  await answerConfig(context, {
+    defaultHomeserver: 0,
+    homeserverList: pictureAccounts.map((account) => account.homeserver),
+    allowCustomHomeservers: false,
+    hashRouter: { enabled: true, basename: '/' },
+  });
   try {
     const page = await context.newPage();
     await dismissVerification(page);
@@ -1404,7 +1401,7 @@ try {
       allowCustomHomeservers: false,
       hashRouter: { enabled: true, basename: '/' },
     };
-    await context.route('**/config.json', (route) => route.fulfill({ json: config }));
+    await answerConfig(context, config);
     const page = await context.newPage();
     await dismissVerification(page);
     await keepLinkPreviewsOff(page);

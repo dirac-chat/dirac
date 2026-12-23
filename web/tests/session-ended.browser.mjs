@@ -351,15 +351,16 @@ const cases = {
     const refreshCalls = () =>
       gate.seen.slice(seenBefore).filter((call) => /POST .*\/refresh$/.test(call));
     await eventually(() => refreshCalls().length >= 2 && gate.mode === 'pass', PATIENCE);
-    await page.waitForFunction(
-      async (id) => {
-        const path = '/src/app/state/backend.ts';
-        const { startBackend } = await import(path);
-        const backend = await startBackend();
-        const summary = backend.accounts.get(id);
-        return summary?.phase === 'ready' && !summary.attention && summary.sync === 'running';
-      },
-      who.userId,
+    // `waitForFunction` takes the promise of an async condition for a yes.
+    await eventually(
+      () =>
+        page.evaluate(async (id) => {
+          const path = '/src/app/state/backend.ts';
+          const { startBackend } = await import(path);
+          const backend = await startBackend();
+          const summary = backend.accounts.get(id);
+          return summary?.phase === 'ready' && !summary.attention && summary.sync === 'running';
+        }, who.userId),
       PATIENCE
     );
     await page.getByTestId('session-ended').waitFor({ state: 'detached', ...PATIENCE });

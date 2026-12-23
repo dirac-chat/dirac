@@ -102,6 +102,7 @@ export const REPEAT: { [M in keyof Commands]: Rule<M> } = {
   'room.ban': 'once',
   'room.unban': 'once',
   'room.setState': 'repeat',
+  'room.setPinned': 'repeat',
   'room.getState': 'read',
   'room.getStates': 'read',
   'room.setTyping': 'repeat',

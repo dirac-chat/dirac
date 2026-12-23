@@ -109,6 +109,9 @@ pub enum DroppedSendKind {
     Vote,
     /// The end of a poll.
     PollEnd,
+    /// Pinning a message.
+    Pin,
+    Unpin,
 }
 
 /// Where an identity reset stands, as the homeserver's answers show it.

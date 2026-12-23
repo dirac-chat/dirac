@@ -14,7 +14,7 @@
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { desktopTabHost, SERVER_BASE, serverHostAvailable } from '../../backend/serverHost';
-import { isAndroid, mobileOrTablet } from '../utils/user-agent';
+import { isAndroid, isIOS, mobileOrTablet } from '../utils/user-agent';
 import { isWebKitGtk } from '../utils/media/videoLoop';
 
 type TauriWindow = Window & {
@@ -203,11 +203,12 @@ export const otherSitesFetchedBy = (): 'page' | 'server' =>
 /**
  * Which program keeps this page's sessions, and so what the homeserver
  * calls the device and what a lost connection is to: the Android app; the
- * desktop app, for its window and its browser tabs alike; a Dirac server;
- * or this browser.
+ * iPhone and iPad app; the desktop app, for its window and its browser tabs
+ * alike; a Dirac server; or this browser.
  */
-export const sessionsKeptBy = (): 'android' | 'desktop' | 'server' | 'browser' => {
+export const sessionsKeptBy = (): 'android' | 'ios' | 'desktop' | 'server' | 'browser' => {
   if (isTauriApp() && isAndroid()) return 'android';
+  if (isTauriApp() && isIOS()) return 'ios';
   if (isDesktopApp() || desktopTabHost()) return 'desktop';
   return serverHostAvailable() ? 'server' : 'browser';
 };
@@ -215,13 +216,14 @@ export const sessionsKeptBy = (): 'android' | 'desktop' | 'server' | 'browser' =
 /**
  * Whether the page may be ended without hearing of it, so that the
  * composer keeps its text as it is typed and not only when it goes: in the
- * Android app, which Android may end at any moment, and in the Linux app,
- * which loads its page again when WebKitGTK's page process ends (a crash).
+ * Android and iOS apps, which the system may end at any moment, and in the
+ * Linux app, which loads its page again when WebKitGTK's page process ends
+ * (a crash).
  * A browser and the other desktop apps let the composer go first, or say
  * that the page ends.
  */
 export const pageMayEndUnheard = (): boolean =>
-  isTauriApp() && (isAndroid() || (isDesktopApp() && isWebKitGtk(navigator.userAgent)));
+  isTauriApp() && (isAndroid() || isIOS() || (isDesktopApp() && isWebKitGtk(navigator.userAgent)));
 
 /**
  * What a browser cannot do that one of the apps does, each with why: the

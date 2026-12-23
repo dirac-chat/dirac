@@ -1,10 +1,11 @@
 import { style } from '@vanilla-extract/css';
 import { DefaultReset, FocusOutline, color, config, toRem } from 'folds';
+import { shownHeight } from '../../styles/shownHeight';
 
 export const OutboxTray = style({
   display: 'flex',
   flexDirection: 'column',
-  maxHeight: '40vh',
+  maxHeight: shownHeight(40),
   padding: `${config.space.S200} ${config.space.S300} 0`,
 });
 

@@ -1,0 +1,737 @@
+// The keys of the message box: what each does in a line, a list, a quote, a
+// code block and a heading, beside a mention or an emoji, with words selected
+// and while an input method is composing.
+
+import assert from 'node:assert/strict';
+import { eventually, textEditorSuite } from './support/textEditor.mjs';
+
+/** A press as an input method sends it, straight to the field. */
+const dispatch = (editor, type, init) =>
+  editor.field.evaluate(
+    (element, [kind, fields]) =>
+      element.dispatchEvent(
+        new KeyboardEvent(kind, { bubbles: true, cancelable: true, ...fields })
+      ),
+    [type, init]
+  );
+
+/**
+ * Pastes as a browser does: it says so, and unless the page has taken it, it
+ * then puts the data in. The clipboard itself is the whole browser's, which
+ * the suites running beside this one use too.
+ */
+const paste = (editor, data) =>
+  editor.field.evaluate((element, entries) => {
+    const given = new DataTransfer();
+    Object.entries(entries).forEach(([type, value]) => given.setData(type, value));
+    const how = { bubbles: true, cancelable: true };
+    const event = new ClipboardEvent('paste', { ...how, clipboardData: given });
+    if (!element.dispatchEvent(event)) return;
+    element.dispatchEvent(
+      new InputEvent('beforeinput', { ...how, inputType: 'insertFromPaste', dataTransfer: given })
+    );
+  }, data);
+
+const THREE = ['one', 'two', 'three'];
+
+await textEditorSuite((check) => {
+  check('Enter sends, and Shift+Enter starts a new line', {}, async (editor) => {
+    await editor.field.click();
+    await editor.type('one');
+    await editor.press('Shift+Enter');
+    await editor.type('two');
+    await editor.has([
+      ['p', 'one'],
+      ['p', 'two'],
+    ]);
+    await editor.press('Enter');
+    const [message] = await editor.sent(1);
+    assert.equal(message.body, 'one\ntwo');
+    await editor.has([['p', '']]);
+    await editor.focused();
+    // Neither of these does anything.
+    await editor.type('three');
+    await editor.press('Alt+Enter', 'Control+Shift+Enter');
+    await editor.has([['p', 'three']]);
+    await editor.press('Control+Enter');
+    assert.equal((await editor.sent(2))[1].body, 'three');
+    // An empty box sends nothing, nor does one with spaces only.
+    await editor.press('Enter');
+    await editor.type('  ');
+    await editor.press('Enter');
+    await editor.page.waitForTimeout(150);
+    await editor.sent(2);
+  });
+
+  check('a held Enter sends once', {}, async (editor) => {
+    await editor.field.click();
+    await editor.type('once');
+    await editor.page.keyboard.down('Enter');
+    await editor.has([['p', '']]);
+    await editor.page.keyboard.insertText('more');
+    // Further presses while it is held are repeats.
+    await editor.page.keyboard.down('Enter');
+    await editor.page.keyboard.down('Enter');
+    await editor.page.keyboard.up('Enter');
+    await editor.has([['p', 'more']]);
+    await editor.sent(1);
+  });
+
+  check(
+    'with Enter set to a new line, Ctrl+Enter sends',
+    { settings: { enterForNewline: true } },
+    async (editor) => {
+      await editor.field.click();
+      await editor.type('one');
+      await editor.press('Enter');
+      await editor.type('two');
+      await editor.press('Shift+Enter');
+      await editor.type('three');
+      await editor.has(THREE.map((text) => ['p', text]));
+      await editor.press('Control+Enter');
+      assert.equal((await editor.sent(1))[0].body, 'one\ntwo\nthree');
+    }
+  );
+
+  check('Shift+Enter goes on with the kind of block', {}, async (editor) => {
+    for (const kind of ['ol', 'ul', 'quote', 'code']) {
+      await editor.fill([[kind, 'one', 'three']], [0, 0, 0], 3);
+      await editor.press('Shift+Enter');
+      await editor.type('two');
+      await editor.has([[kind, ...THREE]], kind);
+    }
+    for (const kind of ['h1', 'h2', 'h3']) {
+      await editor.fill([[kind, 'onetwo']], [0, 0], 3);
+      await editor.press('Shift+Enter');
+      await editor.has([
+        [kind, 'one'],
+        [kind, 'two'],
+      ]);
+    }
+  });
+
+  check('what the keys format is sent formatted', {}, async (editor) => {
+    await editor.field.click();
+    await editor.type('a ');
+    await editor.press('Control+b');
+    await editor.type('b');
+    await editor.press('Control+i');
+    await editor.type('c');
+    await editor.press('Control+b', 'Control+i');
+    await editor.type(' d');
+    await editor.press('Shift+Enter', 'Control+8');
+    await editor.type('item');
+    await editor.has([
+      ['p', 'a bc d'],
+      ['ul', 'item'],
+    ]);
+    await editor.press('Enter');
+    const [message] = await editor.sent(1);
+    assert.equal(
+      message.formatted_body,
+      'a <strong>b</strong><i><strong>c</strong></i> d<br/><ul><li><p>item</p></li></ul>'
+    );
+    // The next message starts plain.
+    await editor.has([['p', '']]);
+    assert.deepEqual(await editor.call('marks'), []);
+  });
+
+  check('keys format the words that are selected', {}, async (editor) => {
+    await editor.fill([['p', 'one two']], [0, 0], 7);
+    await editor.press('Shift+ArrowLeft', 'Shift+ArrowLeft', 'Shift+ArrowLeft');
+    await eventually(
+      async () => (await editor.call('selection')).focus.offset,
+      4,
+      'the last word is selected'
+    );
+    await editor.press('Control+u');
+    await editor.field.locator('u', { hasText: 'two' }).waitFor();
+    assert.equal(await editor.field.locator('u').count(), 1);
+    // A block key goes by the end of the selection and lets go of it.
+    await editor.press('Control+1');
+    await editor.has([['h1', 'one two']]);
+    assert.equal(await editor.call('collapsed'), true);
+  });
+
+  check('Ctrl+E takes off the formats, then the block', {}, async (editor) => {
+    await editor.fill([['quote', 'one', 'two']]);
+    await editor.press('Control+b', 'Control+h');
+    assert.deepEqual((await editor.call('marks')).sort(), ['bold', 'spoiler']);
+    await editor.press('Control+e');
+    assert.deepEqual(await editor.call('marks'), []);
+    await editor.has([['quote', 'one', 'two']]);
+    await editor.press('Control+e');
+    await editor.has([
+      ['quote', 'one'],
+      ['p', 'two'],
+    ]);
+    await editor.press('Control+e');
+    await editor.has([
+      ['quote', 'one'],
+      ['p', 'two'],
+    ]);
+  });
+
+  // Escape does one thing a press, the innermost first: it closes the menu of
+  // the headings, then the suggestions. In a new message it then takes the
+  // formats off, takes the line out of its block, and only then drops the
+  // reply; an edit it cancels at once, whatever the text ends in. A press
+  // that found nothing of these reads the room.
+  const free = (editor, count, what) =>
+    eventually(() => editor.call('freeEscapes'), count, `presses that read the room: ${what}`);
+
+  check('Escape leaves formats and blocks as Exit does, a reply after them', {}, async (editor) => {
+    const reply = editor.button('Cancel reply');
+    await editor.page.evaluate(() => window.startReply());
+    await reply.waitFor();
+    for (const kind of ['ol', 'ul', 'quote', 'h2']) {
+      await editor.fill([[kind, 'one']]);
+      await editor.press('Control+b');
+      assert.deepEqual(await editor.call('marks'), ['bold']);
+      await editor.press('Escape');
+      assert.deepEqual(await editor.call('marks'), []);
+      await editor.has([[kind, 'one']], 'the formats go first');
+      await editor.press('Escape');
+      await editor.has([['p', 'one']], `then the ${kind}`);
+      await editor.press('Control+z');
+      await editor.has([[kind, 'one']], 'one undo brings the block back');
+      assert.equal(await reply.count(), 1);
+    }
+    await editor.fill([['code', 'one', 'two']]);
+    await editor.press('Escape');
+    await editor.has([
+      ['code', 'one'],
+      ['p', 'two'],
+    ]);
+    assert.equal(await reply.count(), 1);
+    await editor.press('Escape');
+    await reply.waitFor({ state: 'detached' });
+    await free(editor, 0, 'none so far');
+    await editor.press('Escape');
+    await free(editor, 1, 'the one that found nothing');
+    await editor.has([
+      ['code', 'one'],
+      ['p', 'two'],
+    ]);
+    await editor.focused();
+  });
+
+  check('Escape closes the suggestions and leaves the block', {}, async (editor) => {
+    for (const keys of [['Escape'], ['ArrowDown', 'Escape']]) {
+      await editor.fill([['ul', 'one', '']]);
+      await editor.type('@bra');
+      await editor.offers('Mentions');
+      await editor.press(...keys);
+      await editor.offersNothing();
+      await editor.focused();
+      await editor.has([['ul', 'one', '@bra']]);
+      await editor.press('Escape');
+      await editor.has([
+        ['ul', 'one'],
+        ['p', '@bra'],
+      ]);
+    }
+    await free(editor, 0, 'none');
+  });
+
+  check('a held Escape does one thing', {}, async (editor) => {
+    await editor.page.evaluate(() => window.startReply());
+    await editor.button('Cancel reply').waitFor();
+    await editor.fill([['ul', '']]);
+    await editor.type('@bra');
+    await editor.offers('Mentions');
+    for (let press = 0; press < 4; press += 1) await editor.page.keyboard.down('Escape');
+    await editor.page.keyboard.up('Escape');
+    await editor.offersNothing();
+    await editor.drawn();
+    await editor.has([['ul', '@bra']]);
+    assert.equal(await editor.button('Cancel reply').count(), 1);
+    await free(editor, 0, 'none');
+  });
+
+  check(
+    'Escape closes the menu of the headings and leaves the block',
+    { settings: { editorToolbar: true } },
+    async (editor) => {
+      await editor.fill([['ul', 'one']]);
+      await editor.button('Heading').click();
+      await editor.over.getByRole('button', { name: 'Heading 2' }).waitFor();
+      await editor.focused();
+      await editor.press('Escape');
+      await editor.over.getByRole('button', { name: 'Heading 2' }).waitFor({ state: 'detached' });
+      await editor.has([['ul', 'one']]);
+      await editor.press('Escape');
+      await editor.has([['p', 'one']]);
+    }
+  );
+
+  check(
+    'one Escape cancels an edit in the room’s box, whatever the text ends in',
+    { device: 'phone' },
+    async (editor) => {
+      const cancel = editor.button('Cancel editing');
+      const edit = async () => {
+        await editor.page.evaluate(() => window.startEdit());
+        await cancel.waitFor();
+        await editor.has([['ul', 'one', 'two']]);
+        await editor.field.getByText('two').click();
+        await editor.focused();
+      };
+      const canceled = async () => {
+        await editor.press('Escape');
+        await cancel.waitFor({ state: 'detached' });
+      };
+      await edit();
+      await canceled();
+      await edit();
+      await editor.fill([['quote', 'one']]);
+      await canceled();
+      await edit();
+      await editor.fill([['p', 'one ']]);
+      await editor.press('Control+b');
+      await editor.type('two');
+      assert.deepEqual(await editor.call('marks'), ['bold']);
+      await canceled();
+      // Ctrl+E is the way out of the block.
+      await edit();
+      await editor.fill([['ul', 'one', 'two']]);
+      await editor.press('Control+e');
+      await editor.has([
+        ['ul', 'one'],
+        ['p', 'two'],
+      ]);
+      // The suggestions close first.
+      await editor.type(' @bra');
+      await editor.offers('Mentions');
+      await editor.press('Escape');
+      await editor.offersNothing();
+      assert.equal(await cancel.count(), 1);
+      await canceled();
+      await free(editor, 0, 'none');
+    }
+  );
+
+  check(
+    'one Escape cancels an edit in the edit box, after the suggestions',
+    { view: 'edit' },
+    async (editor) => {
+      const items = editor.field.locator('li');
+      const ended = editor.page.getByText('No edit is open');
+      /** Opens the message anew, with the caret at the end of its list. */
+      const edit = async () => {
+        await editor.page.reload();
+        await editor.focused();
+        await eventually(() => items.count(), 2, 'the list of the message');
+      };
+      const canceled = async () => {
+        await editor.press('Escape');
+        await ended.waitFor();
+        await free(editor, 0, 'none');
+      };
+      await edit();
+      await canceled();
+      await edit();
+      await editor.press("Control+'");
+      await editor.field.locator('blockquote').waitFor();
+      await canceled();
+      await edit();
+      await editor.press('Control+b');
+      await editor.type(' three');
+      await editor.field.locator('strong', { hasText: 'three' }).waitFor();
+      await canceled();
+      await edit();
+      await editor.type(' @bra');
+      await editor.offers('Mentions');
+      await editor.press('Escape');
+      await editor.offersNothing();
+      await editor.focused();
+      assert.equal(await items.count(), 2);
+      await editor.type(' ');
+      await editor.press('Control+e');
+      await eventually(() => items.count(), 1, 'Ctrl+E leaves the list');
+      assert.equal(await ended.count(), 0);
+      await canceled();
+    }
+  );
+
+  check(
+    'Escape closes the menu of the headings before it cancels an edit',
+    { view: 'edit', settings: { editorToolbar: true } },
+    async (editor) => {
+      const choice = editor.over.getByRole('button', { name: 'Heading 2' });
+      await editor.focused();
+      await editor.button('Heading').click();
+      await choice.waitFor();
+      await editor.press('Escape');
+      await choice.waitFor({ state: 'detached' });
+      assert.equal(await editor.field.locator('li').count(), 2);
+      await editor.press('Escape');
+      await editor.page.getByText('No edit is open').waitFor();
+    }
+  );
+
+  check('Backspace at the start of a block leaves it', {}, async (editor) => {
+    for (const kind of ['ol', 'ul', 'quote', 'code']) {
+      await editor.fill([[kind, ...THREE]], [0, 0, 0], 0);
+      await editor.press('Backspace');
+      await editor.has([
+        ['p', 'one'],
+        [kind, 'two', 'three'],
+      ]);
+      await editor.fill([[kind, 'one', '']]);
+      await editor.press('Backspace');
+      await editor.has([
+        [kind, 'one'],
+        ['p', ''],
+      ]);
+      // Within a line it deletes, as anywhere.
+      await editor.fill([[kind, 'one', 'two']]);
+      await editor.press('Backspace');
+      await editor.has([[kind, 'one', 'tw']]);
+    }
+    await editor.fill([['h2', 'Title']], [0, 0], 0);
+    await editor.press('Backspace');
+    await editor.has([['p', 'Title']]);
+    await editor.press('Backspace');
+    await editor.has([['p', 'Title']]);
+  });
+
+  check('keys that delete', {}, async (editor) => {
+    const lines = [
+      ['p', 'one'],
+      ['p', 'two words'],
+    ];
+    const after = async (key, path, offset) => {
+      await editor.fill(lines, path, offset);
+      await editor.press(key);
+      await editor.drawn();
+      return editor.holds();
+    };
+    assert.deepEqual(await after('Backspace', [1, 0], 0), [['p', 'onetwo words']]);
+    assert.deepEqual(await after('Delete', [0, 0], 3), [['p', 'onetwo words']]);
+    assert.deepEqual(await after('Delete', [0, 0], 0), [
+      ['p', 'ne'],
+      ['p', 'two words'],
+    ]);
+    assert.deepEqual(await after('Control+Backspace', [1, 0], 9), [
+      ['p', 'one'],
+      ['p', 'two '],
+    ]);
+    assert.deepEqual(await after('Control+Delete', [1, 0], 0), [
+      ['p', 'one'],
+      ['p', ' words'],
+    ]);
+    // Selected words go at once, over lines too.
+    await editor.fill(lines);
+    await editor.press('Control+a', 'Backspace');
+    await editor.has([['p', '']]);
+  });
+
+  check(
+    'lines that are joined or cut lose no word, and one undo parts them',
+    {},
+    async (editor) => {
+      const undone = async (blocks, joined, how) => {
+        await editor.has(joined, how);
+        await editor.press('Control+z');
+        await editor.has(blocks, `${how}, taken back`);
+      };
+      for (const kind of ['ol', 'ul', 'quote', 'code']) {
+        const lines = [[kind, ...THREE]];
+        const joined = [[kind, 'onetwo', 'three']];
+        await editor.fill(lines, [0, 1, 0], 0);
+        await editor.press('Backspace');
+        assert.deepEqual(await editor.caret(), [0, 0, 0, 3]);
+        await undone(lines, joined, `Backspace in ${kind}`);
+        await editor.fill(lines, [0, 0, 0], 3);
+        await editor.press('Delete');
+        await undone(lines, joined, `Delete in ${kind}`);
+        for (const key of ['Backspace', 'Delete']) {
+          await editor.fill(lines);
+          const from = { path: [0, 0, 0], offset: 1 };
+          await editor.call('select', from, { path: [0, 2, 0], offset: 2 });
+          await editor.drawn();
+          await editor.press(key);
+          await undone(lines, [[kind, 'oree']], `${key} over the lines of ${kind}`);
+        }
+      }
+      for (const kind of ['h1', 'ol', 'ul', 'quote', 'code']) {
+        const lines = [
+          [kind, 'one'],
+          ['p', 'two'],
+        ];
+        await editor.fill(lines, [1, 0], 0);
+        await editor.press('Backspace');
+        await undone(lines, [[kind, 'onetwo']], `Backspace after ${kind}`);
+        await editor.fill(lines, kind === 'h1' ? [0, 0] : [0, 0, 0], 3);
+        await editor.press('Delete');
+        await undone(lines, [[kind, 'onetwo']], `Delete at the end of ${kind}`);
+      }
+    }
+  );
+
+  check('one press deletes an emoji, and the caret stays beside it', {}, async (editor) => {
+    for (const [key, shortcode] of [
+      ['🌱', 'seedling'],
+      ['mxc://example.org/hallwave', 'hallwave'],
+    ]) {
+      await editor.fill([['p', 'ab']], [0, 0], 1);
+      await editor.call('insertEmoji', key, shortcode);
+      await editor.press('ArrowRight');
+      await editor.type('c');
+      await editor.has([['p', `a[emoji ${key}]cb`]]);
+      await editor.press('Backspace', 'Backspace');
+      await editor.has([['p', 'ab']]);
+      await editor.type('d');
+      await editor.has([['p', 'adb']]);
+      await editor.focused();
+    }
+  });
+
+  check('Backspace behind a piece deletes the piece in every kind of line', {}, async (editor) => {
+    const pieces = [
+      '[emoji 🌱]',
+      '[emoji mxc://example.org/hallwave]',
+      '[mention @ada:example.org]',
+    ];
+    for (const piece of pieces) {
+      for (const kind of ['p', 'h2', 'ol', 'ul', 'quote']) {
+        const single = kind === 'p' || kind === 'h2';
+        for (const at of single ? [0] : [0, 1, 2]) {
+          const lines = single ? ['one'] : [...THREE];
+          const without = [[kind, ...lines]];
+          lines[at] += piece;
+          const withPiece = [[kind, ...lines]];
+          await editor.fill(withPiece, single ? [0, 2] : [0, at, 2], 0);
+          await editor.press('Backspace');
+          await editor.has(without, `${piece} at the end of line ${at} of ${kind}`);
+          await editor.press('Control+z');
+          await editor.has(withPiece, 'one undo brings the piece back');
+        }
+      }
+    }
+  });
+
+  check('Ctrl+Z takes back, Ctrl+Y and Ctrl+Shift+Z do again', {}, async (editor) => {
+    await editor.fill([['p', 'one']]);
+    await editor.press('Control+7');
+    await editor.has([['ol', 'one']]);
+    await editor.press('Control+z');
+    await editor.has([['p', 'one']]);
+    await editor.press('Control+y');
+    await editor.has([['ol', 'one']]);
+    await editor.press('Control+z');
+    await editor.press('Control+Shift+z');
+    await editor.has([['ol', 'one']]);
+    // What was sent does not come back.
+    await editor.press('Enter');
+    await editor.sent(1);
+    await editor.press('Control+z');
+    await editor.has([['p', '']]);
+  });
+
+  check('Tab leaves the box when nothing is suggested', {}, async (editor) => {
+    await editor.fill([['ul', 'one']]);
+    await editor.press('Tab');
+    assert.equal(await editor.hasFocus(), false);
+    await editor.has([['ul', 'one']]);
+    await editor.press('Shift+Tab');
+    await editor.focused();
+  });
+
+  check('pasted words come as lines, without their looks', {}, async (editor) => {
+    await editor.fill([['p', '()']], [0, 0], 1);
+    await paste(editor, { 'text/plain': 'one\r\ntwo\nthree', 'text/html': '<b>one</b>' });
+    await editor.has([
+      ['p', '(one'],
+      ['p', 'two'],
+      ['p', 'three)'],
+    ]);
+    assert.equal(await editor.field.locator('strong').count(), 0);
+    // In a list each line is an item of its own.
+    await editor.fill([['ul', 'a']]);
+    await paste(editor, { 'text/plain': 'b\nc' });
+    await editor.has([['ul', 'ab', 'c']]);
+  });
+
+  check('a mention copied from the box is pasted as a mention', {}, async (editor) => {
+    await editor.field.click();
+    await editor.type('@bram');
+    await editor.offers('Mentions');
+    await editor.press('Tab');
+    await editor.has([['p', '[mention @bram:example.org] ']]);
+    const data = await editor.page.evaluate(() => {
+      const field = document.querySelector('[data-slate-editor]');
+      const clipboardData = new DataTransfer();
+      window.getSelection().selectAllChildren(field);
+      return new Promise((resolve) => {
+        setTimeout(() => {
+          field.dispatchEvent(
+            new ClipboardEvent('copy', { bubbles: true, cancelable: true, clipboardData })
+          );
+          resolve(
+            Object.fromEntries(clipboardData.types.map((t) => [t, clipboardData.getData(t)]))
+          );
+        }, 200);
+      });
+    });
+    assert.match(data['text/plain'], /@Bram Tenfold/);
+    await editor.press('ArrowRight');
+    await paste(editor, data);
+    await editor.has([['p', '[mention @bram:example.org] [mention @bram:example.org] ']]);
+  });
+
+  check('an input method keeps its keys until it is done', {}, async (editor) => {
+    const cdp = await editor.context.newCDPSession(editor.page);
+    const compose = (text) =>
+      cdp.send('Input.imeSetComposition', {
+        text,
+        selectionStart: text.length,
+        selectionEnd: text.length,
+      });
+    await editor.field.click();
+    await compose('に');
+    await compose('にほん');
+    // Enter takes a candidate, Escape gives it up, and Ctrl+B is not ours.
+    for (const press of [
+      { key: 'Enter', keyCode: 13, isComposing: true },
+      { key: 'Enter', keyCode: 229 },
+      { key: 'Process', keyCode: 229 },
+      { key: 'Escape', keyCode: 27, isComposing: true },
+      { key: 'b', keyCode: 66, ctrlKey: true, isComposing: true },
+    ]) {
+      assert.equal(await dispatch(editor, 'keydown', press), true, press.key);
+    }
+    assert.deepEqual(await editor.call('marks'), []);
+    await editor.sent(0);
+    await cdp.send('Input.insertText', { text: '日本' });
+    await editor.has([['p', '日本']]);
+    await editor.press('Enter');
+    assert.equal((await editor.sent(1))[0].body, '日本');
+    await cdp.detach();
+  });
+
+  check('an on-screen keyboard brings the suggestions too', { device: 'phone' }, async (editor) => {
+    // Android's keyboards name no key: every press is 229 and "Unidentified".
+    await editor.field.tap();
+    await editor.page.keyboard.insertText('Hi @ad');
+    await dispatch(editor, 'keydown', { key: 'Unidentified', keyCode: 229 });
+    await dispatch(editor, 'keyup', { key: 'Unidentified', keyCode: 229 });
+    await editor.offers('Mentions');
+    await editor.menu.getByRole('button', { name: /Ada Quill/ }).tap();
+    await editor.has([['p', 'Hi [mention @ada:example.org] ']]);
+    await editor.focused();
+    await editor.page.keyboard.insertText('there');
+    await editor.has([['p', 'Hi [mention @ada:example.org] there']]);
+  });
+
+  check(
+    'an on-screen keyboard’s Enter sends as a key does',
+    { device: 'phone' },
+    async (editor) => {
+      await editor.field.tap();
+      await editor.page.keyboard.insertText('Hello');
+      // As part of a word being written it is the keyboard's own.
+      await dispatch(editor, 'keydown', { key: 'Enter', keyCode: 229 });
+      await editor.sent(0);
+      await editor.press('Enter');
+      assert.equal((await editor.sent(1))[0].body, 'Hello');
+      await editor.focused();
+    }
+  );
+
+  check(
+    'on a Mac and an iPad the keys take Command, not Control',
+    { platform: 'MacIntel' },
+    async (editor) => {
+      await editor.fill([['p', 'one']]);
+      await editor.press('Meta+b');
+      assert.deepEqual(await editor.call('marks'), ['bold']);
+      await editor.press('Control+i');
+      assert.deepEqual(await editor.call('marks'), ['bold']);
+      await editor.press('Meta+Enter');
+      await editor.sent(1);
+    }
+  );
+
+  check('a box that is read only takes nothing', { view: 'plain' }, async (editor) => {
+    await editor.fill([['p', 'one']]);
+    await editor.page.evaluate(() => window.setReadOnly(true));
+    await eventually(
+      () => editor.field.getAttribute('contenteditable'),
+      'false',
+      'the box is read only'
+    );
+    await editor.field.click();
+    await editor.type('two');
+    await editor.has([['p', 'one']]);
+    await editor.page.evaluate(() => window.setReadOnly(false));
+    await eventually(() => editor.field.getAttribute('contenteditable'), 'true');
+    await editor.fill([['p', 'one']]);
+    await editor.type('two');
+    await editor.has([['p', 'onetwo']]);
+  });
+
+  check('the placeholder stands in an empty box only', {}, async (editor) => {
+    const placeholder = editor.field.getByText('Send a message...', { exact: true });
+    assert.equal(await editor.field.getAttribute('aria-label'), 'Send a message...');
+    assert.equal(await placeholder.count(), 1);
+    await editor.field.click();
+    await editor.type('a');
+    await eventually(() => placeholder.count(), 0);
+    await editor.press('Backspace');
+    await eventually(() => placeholder.count(), 1);
+    // A second empty line is something written.
+    await editor.press('Shift+Enter');
+    await eventually(() => placeholder.count(), 0);
+  });
+
+  check(
+    'a new scope starts with an empty box, the same one keeps it',
+    { view: 'scopes' },
+    async (editor) => {
+      const says = () => editor.page.evaluate(() => window.scopeSays());
+      const turnTo = (scope) => editor.page.evaluate((value) => window.setScope(value), scope);
+      await editor.field.click();
+      await editor.type('one');
+      await eventually(says, { made: 1, holds: [['p', 'one']] });
+      await turnTo('one');
+      await eventually(says, { made: 1, holds: [['p', 'one']] });
+      await turnTo('two');
+      await eventually(says, { made: 2, holds: [['p', '']] });
+      // Going back is a new start too: the box keeps nothing by itself.
+      await turnTo('one');
+      await eventually(says, { made: 3, holds: [['p', '']] });
+    }
+  );
+
+  for (const threshold of [500, 50]) {
+    check(
+      `a press belongs to an input method for ${threshold} ms after its word`,
+      { view: 'composing', threshold: threshold === 50 },
+      async (editor) => {
+        const field = editor.page.getByRole('textbox', { name: 'Composing' });
+        await field.focus();
+        const said = (init, wait = 0) =>
+          field.evaluate(async (element, [fields, ms]) => {
+            if (ms > 0) await new Promise((resolve) => setTimeout(resolve, ms));
+            element.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, ...fields }));
+            return window.composingSaid.at(-1);
+          }, /** @type {const} */ ([init, wait]));
+        assert.equal(await said({ key: 'Enter', keyCode: 13 }), false);
+        assert.equal(await said({ key: 'Enter', keyCode: 13, isComposing: true }), true);
+        // Without a word before it, the code of an input method says nothing.
+        assert.equal(await said({ key: 'Enter', keyCode: 229 }), false);
+        await field.evaluate((element) => {
+          element.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }));
+        });
+        if (threshold === 500) {
+          await editor.drawn();
+          assert.equal(await said({ key: 'Enter', keyCode: 229 }), true, 'right after the word');
+        }
+        assert.equal(await said({ key: 'Enter', keyCode: 13 }), false, 'another key');
+        assert.equal(await said({ key: 'Enter', keyCode: 229 }, threshold + 50), false, 'later');
+      }
+    );
+  }
+});

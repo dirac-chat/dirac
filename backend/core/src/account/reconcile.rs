@@ -363,6 +363,7 @@ pub(crate) fn room_of(request: &dirac_protocol::Request) -> Option<OwnedRoomId> 
         R::TimelineMarkRead(p) => &p.room_id,
         R::RoomInvite(p) | R::RoomKick(p) | R::RoomBan(p) | R::RoomUnban(p) => &p.room_id,
         R::RoomSetState(p) => &p.room_id,
+        R::RoomSetPinned(p) => &p.room_id,
         R::RoomGetState(p) => &p.room_id,
         R::RoomSetTyping(p) => &p.room_id,
         R::RoomPrepareToEncrypt(p) => &p.room_id,

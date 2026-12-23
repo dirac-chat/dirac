@@ -54,7 +54,7 @@ import { onUpdateReload, takeCarriedEditText } from '../../../state/updateCarry'
 import { useComposingCheck } from '../../../hooks/useComposingCheck';
 import { PopOut } from '../../../components/popout';
 import { useEscapeWhile } from '../../../hooks/useEscapeWhile';
-import { takeEscape } from '../../../utils/escapeTaken';
+import { escapeTaken, takeEscape } from '../../../utils/escapeTaken';
 
 type MessageEditorProps = {
   roomId: string;
@@ -176,11 +176,20 @@ export const MessageEditor = as<'div', MessageEditorProps>(
         }
         if (isKeyHotkey('escape', evt)) {
           evt.preventDefault();
+          // One press does one thing: the toolbar's menu takes it itself, then
+          // go the suggestions, then the edit, whatever the text ends in.
+          if (escapeTaken(evt.nativeEvent)) return;
           takeEscape(evt.nativeEvent);
+          if (evt.repeat) return;
+          if (autocompleteQuery) {
+            const menuShown = !!document.querySelector('[data-autocomplete-menu]');
+            setAutocompleteQuery(undefined);
+            if (menuShown) return;
+          }
           handleCancel();
         }
       },
-      [handleCancel, handleSave, enterForNewline, isComposing]
+      [autocompleteQuery, handleCancel, handleSave, enterForNewline, isComposing]
     );
 
     const handleKeyUp: KeyboardEventHandler = useCallback(
@@ -409,7 +418,7 @@ export const MessageEditor = as<'div', MessageEditorProps>(
               {toolbar && (
                 <div>
                   <Line variant="SurfaceVariant" size="300" />
-                  <Toolbar />
+                  <Toolbar editing />
                 </div>
               )}
             </>

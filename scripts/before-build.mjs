@@ -1,15 +1,16 @@
 #!/usr/bin/env node
 // What Tauri runs before every app build (`beforeBuildCommand`) and every dev
-// run (`beforeDevCommand`, with the argument `dev`): for Android, the
+// run (`beforeDevCommand`, with the argument `dev`): for Android and iOS, the
 // preparation of the generated project first, so no way of building it skips
-// that (an app without it has no certificate verifier and fails every HTTPS
-// request); then the web client, built, or served for the dev run.
+// that (an Android app without it has no certificate verifier and fails every
+// HTTPS request); then the web client, built, or served for the dev run.
 
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { prepareAndroid } from './prepare-android.mjs';
+import { prepareIos } from './prepare-ios.mjs';
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -19,8 +20,15 @@ const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
  */
 export const isAndroid = (platform) => platform === 'android' || platform === 'androideabi';
 
-/** Prepares the generated Android project in `genDir` when `platform` is Android. */
-function prepareFor(platform, genDir, prepare) {
+/** Whether `platform` is iOS or iPadOS, on a device or in the simulator. */
+export const isIos = (platform) => platform === 'ios';
+
+/**
+ * Prepares the generated project of a mobile `platform`: Android's in
+ * `genDir`, or the Xcode project, which `prepareApple` finds itself.
+ */
+function prepareFor(platform, genDir, prepare, prepareApple) {
+  if (isIos(platform)) prepareApple();
   if (!isAndroid(platform)) return;
   if (!existsSync(join(genDir, 'app/build.gradle.kts'))) {
     throw new Error(`no generated Android project in ${genDir}: run tauri android init first`);
@@ -37,18 +45,20 @@ const npmOptions = {
 
 /**
  * Runs the build steps for `platform` (Tauri's `TAURI_ENV_PLATFORM`).
- * `prepare` and `buildWeb` are the steps themselves, given for tests.
+ * `prepare`, `prepareApple` and `buildWeb` are the steps themselves, given for
+ * tests.
  */
 export function beforeBuild({
   platform = process.env.TAURI_ENV_PLATFORM,
   genDir = join(repoRoot, 'src-tauri/gen/android'),
   prepare = prepareAndroid,
+  prepareApple = prepareIos,
   buildWeb = () => {
     const built = spawnSync('npm', ['run', 'build'], npmOptions);
     if (built.status !== 0) throw new Error('the web client did not build');
   },
 } = {}) {
-  prepareFor(platform, genDir, prepare);
+  prepareFor(platform, genDir, prepare, prepareApple);
   buildWeb();
 }
 
@@ -64,13 +74,14 @@ export const devServerArgs = (argv) => {
 /**
  * Runs the dev steps for `platform`: the same preparation, then the web
  * client's dev server, which Tauri leaves running, with `serverArgs` (such as
- * `--port`). `prepare` and `startWeb` are the steps themselves, given for
- * tests.
+ * `--port`). `prepare`, `prepareApple` and `startWeb` are the steps
+ * themselves, given for tests.
  */
 export function beforeDev({
   platform = process.env.TAURI_ENV_PLATFORM,
   genDir = join(repoRoot, 'src-tauri/gen/android'),
   prepare = prepareAndroid,
+  prepareApple = prepareIos,
   serverArgs = [],
   startWeb = () => {
     const server = spawn(
@@ -84,7 +95,7 @@ export function beforeDev({
     ['SIGINT', 'SIGTERM'].forEach((signal) => process.on(signal, () => server.kill(signal)));
   },
 } = {}) {
-  prepareFor(platform, genDir, prepare);
+  prepareFor(platform, genDir, prepare, prepareApple);
   startWeb();
 }
 

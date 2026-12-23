@@ -1,4 +1,4 @@
-import { IPowerLevels } from './usePowerLevels';
+import { IPowerLevels, readPowerLevel } from './usePowerLevels';
 import { MemberPowerTag } from '../../types/matrix/room';
 
 export type PowerLevelTags = Record<number, MemberPowerTag>;
@@ -17,6 +17,7 @@ export const getPowers = (tags: PowerLevelTags): number[] => {
   return sortPowers(powers.filter((power) => power !== undefined));
 };
 
+/** Every level that applies in the room, also those its power levels leave out. */
 export const getUsedPowers = (powerLevels: IPowerLevels): Set<number> => {
   const powers: Set<number> = new Set();
 
@@ -35,6 +36,19 @@ export const getUsedPowers = (powerLevels: IPowerLevels): Set<number> => {
   };
 
   findAndAddPower(powerLevels);
+  [
+    readPowerLevel.user(powerLevels, undefined),
+    readPowerLevel.event(powerLevels, undefined),
+    readPowerLevel.state(powerLevels, undefined),
+    ...(['invite', 'redact', 'kick', 'ban'] as const).map((action) =>
+      readPowerLevel.action(powerLevels, action)
+    ),
+    readPowerLevel.notification(powerLevels, 'room'),
+  ]
+    // The room's event may hold a level as text.
+    .map(Number)
+    .filter(Number.isFinite)
+    .forEach((power) => powers.add(power));
 
   return powers;
 };
@@ -70,11 +84,14 @@ const DEFAULT_TAGS: PowerLevelTags = {
   },
 };
 
-const generateFallbackTag = (powerLevelTags: PowerLevelTags, power: number): MemberPowerTag => {
-  const highToLow = sortPowers(getPowers(powerLevelTags));
+/** What a level is called that the room has no name for. */
+const usualTag = (power: number): MemberPowerTag => {
+  const usual: MemberPowerTag | undefined = DEFAULT_TAGS[power];
+  if (usual) return usual;
+  const highToLow = getPowers(DEFAULT_TAGS);
 
   const tagPower = highToLow.find((p) => p < power);
-  const tag = typeof tagPower === 'number' ? powerLevelTags[tagPower] : undefined;
+  const tag = typeof tagPower === 'number' ? DEFAULT_TAGS[tagPower] : undefined;
 
   return {
     name: tag ? `${tag.name} ${power}` : `Team ${power}`,
@@ -111,17 +128,18 @@ export const makePowerLevelTags = (content: unknown, powerLevels: IPowerLevels):
   const powers = getUsedPowers(powerLevels);
   Array.from(powers).forEach((power) => {
     if (!powerToTags[power]) {
-      powerToTags[power] = DEFAULT_TAGS[power] ?? generateFallbackTag(DEFAULT_TAGS, power);
+      powerToTags[power] = usualTag(power);
     }
   });
 
   return powerToTags;
 };
 
+/** The tag of a level, also of one that nothing in the room uses now. */
 export const getPowerLevelTag = (
   powerLevelTags: PowerLevelTags,
   powerLevel: number
 ): MemberPowerTag => {
   const tag: MemberPowerTag | undefined = powerLevelTags[powerLevel];
-  return tag ?? generateFallbackTag(powerLevelTags, powerLevel);
+  return tag ?? usualTag(powerLevel);
 };

@@ -49,7 +49,11 @@ export function DialogTrap({
   const beforeRef = useRef<Element | null | undefined>(undefined);
   if (beforeRef.current === undefined) beforeRef.current = document.activeElement;
 
-  useLayoutEffect(() => (frameRef.current ? dialogOpened(frameRef.current) : undefined), []);
+  useLayoutEffect(
+    () =>
+      frameRef.current ? dialogOpened(frameRef.current, beforeRef.current ?? null) : undefined,
+    []
+  );
 
   const { ref } = (children as ReactElement<FrameProps>).props;
   return (

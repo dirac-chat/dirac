@@ -395,6 +395,48 @@ await mainViewSuite((check) => {
     }
   );
 
+  check(
+    'changed roles are called what the room calls them',
+    { settings: { showHiddenEvents: true } },
+    async (view) => {
+      const TAGS = 'in.cinny.room.power_level_tags';
+      const levels = { users: { [ADA]: 100 }, users_default: 0 };
+      const roles = (id, users, before) =>
+        event(id, ADA, {
+          t: 'state',
+          eventType: 'm.room.power_levels',
+          stateKey: '',
+          content: { ...levels, users: { ...levels.users, ...users } },
+          prevContent: { ...levels, users: { ...levels.users, ...before } },
+        });
+      await view.world('setState', HARBOR, TAGS, '', { 50: { name: 'Harbor Mate' } });
+      await view.world(
+        'push',
+        HARBOR,
+        roles('$mate', { [BRAM]: 50 }, {}),
+        roles('$muted', { [BRAM]: -1 }, { [BRAM]: 50 }),
+        roles('$chief', { [BRAM]: 150 }, { [BRAM]: -1 })
+      );
+      await view.openRoom('Harbor Plans');
+      const says = (mate) => [
+        `Ada Quill promoted Bram Tenfold to ${mate}`,
+        `Member → ${mate}`,
+        'Ada Quill demoted Bram Tenfold to Muted',
+        `${mate} → Muted`,
+        'Ada Quill promoted Bram Tenfold to Manager',
+        'Muted → Manager',
+      ];
+      const shown = async () =>
+        (await linesAfter(view, 'See you at the pier')).filter(
+          (line) => !/^\d+:\d+ [AP]M$/.test(line)
+        );
+      await eventually(shown, says('Harbor Mate'));
+      // Renamed, the lines on screen follow.
+      await view.world('setState', HARBOR, TAGS, '', { 50: { name: 'Pilot' } });
+      await eventually(shown, says('Pilot'));
+    }
+  );
+
   check('the messages stay while the backend starts over', {}, async (view) => {
     await view.openRoom('Harbor Plans');
     await view.sees(view.message('See you at the pier'));

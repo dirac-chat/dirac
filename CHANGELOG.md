@@ -79,6 +79,8 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ### Phones and tablets
 
+- On an iPad or iPhone, the message field stands above the keyboard, and the page no longer jumps with every key you type. With a keyboard attached to an iPad, Dirac keeps its full height, and the message field stands above the system's bar.
+- On an iPad or iPhone, a long message, the suggestions while you type and the search stay above the keyboard instead of reaching behind it.
 - On a phone or tablet, what you choose in a sheet from the bottom stays when it changes the page behind it: a date or the order of a message search was lost as the sheet closed. After it, one press of Back is enough again.
 - On a phone, the filter "In rooms" of a message search lists your rooms. It could stay empty.
 - On the page of a message search, you can choose several people, sites or kinds of messages one after the other. The list closed after the first.
@@ -104,6 +106,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 - A dialog now takes the keyboard as soon as it opens: you can type in its field right away, for example a reason after you choose Delete. Before, what you typed went to the message box behind it, and Enter sent it to the room. When the dialog closes, you go on writing where you were.
 - In a dialog that deletes, leaves, signs out or does something else that cannot be undone, no answer is preselected, so a key pressed by habit does nothing.
+- When a dialog opens by itself while you write, such as a request to verify a device, no key you type answers it. When it closes, you go on writing where you were, also on phones and tablets.
 - Escape closes every dialog. In a field you have typed in, the first Escape leaves the field and keeps your text; the next one closes the dialog.
 
 ### Rooms and search
@@ -119,6 +122,9 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Block all, for likely spam in Invites, also blocks senders with a space in their user ID.
 - Commands that take server names, such as `/kick` and `/ban`, also take `localhost` and IP addresses.
 - A message search in one room suggests the people, sites and reactions of that room, no longer those of the whole space.
+- In rooms whose permissions do not spell out the level of ordinary members, they are called Member and stand in one group. Each stood alone as "Team 0". Levels a room leaves at their usual value can now be chosen on the permissions page and in a profile.
+- With hidden events shown, the lines about changed roles and permissions in a room use the room's own names for its levels, and the same usual names as the member list, such as Muted.
+- With hidden events shown, a room's line about changed permissions names only what really changed. Permissions that were only written down at their usual level showed as changes, such as from Member to Moderator.
 
 ### Everything else
 
@@ -137,6 +143,26 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Calls work through a Dirac server and in the desktop app's browser tabs also where a homeserver's call server is under a path of its address, such as `example.org/livekit/sfu`.
 - Turning a tablet, or making the window narrower or wider, no longer starts the room list and the open page over when Dirac changes between its phone layout and the one with everything side by side: where you had scrolled to and what you were typing stay.
 - When someone changes their avatar, or a room its picture, the old one stays until the new one has loaded. Before, initials showed in between.
+### Fixed
+
+- Backspace at the start of a line in a list, a quote or a code block, and of a line right after one or after a heading, joins it to the line above. It deleted the words of that line.
+- Backspace right after an emoji or a mention deletes it in headings, lists and quotes too, instead of ending the heading, the list or the quote.
+- Taking a suggestion for a person, a room, an emoji or a command no longer deletes an emoji or a mention that stands right before the word you typed.
+- When you write a new message, Escape ends formatting and leaves a list, a quote, a code block or a heading, as the Exit button says, before it drops a reply. When you edit a message, Escape closes open suggestions first, and otherwise cancels the edit at once, as before.
+### Fixed
+
+- Dirac no longer freezes when you find a room, or choose rooms to add to a space, and type a space before, after or twice between words, such as `# n`.
+- While you search in the emoji board, the buttons at its side go to the right group.
+- Choosing another tab of the emoji board right after typing no longer shows "No Results found" over an empty search field.
+- Finding a room no longer says "No Rooms Yet" for a moment while it is still searching.
+- Closing the emoji board no longer holds up Dirac for seconds when you have thousands of custom emoji.
+- The emoji board stays where you scrolled to when an emoji pack changes. It jumped back to the top.
+- With more than a thousand custom emoji that match, a search in the emoji board finds the ordinary emoji as well.
+- Screen readers are told which tab of the emoji board is chosen.
+
+### When your homeserver is slow or refuses requests
+
+- When your homeserver refuses requests or cannot be reached and you close Dirac, what you read and the messages you pinned or unpinned are no longer lost. The next start shows the rooms read and the pins in place, and finishes them once your homeserver answers. A pin your homeserver refuses for good is dropped, and Dirac tells you.
 
 ## [v2.0.0-alpha.17] - 2026-12-22
 

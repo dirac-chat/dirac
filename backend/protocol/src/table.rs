@@ -391,6 +391,10 @@ commands! {
     "room.ban" => RoomBan(MemberActionParams) -> (), Account;
     "room.unban" => RoomUnban(MemberActionParams) -> (), Account;
     "room.setState" => RoomSetState(SetStateParams) -> EventIdResult, Account;
+    /// Pins a message, or unpins it, in the room's list as it is when the
+    /// homeserver takes it. Answers once it has; over a close too, it is
+    /// tried until the homeserver takes it or refuses it for good.
+    "room.setPinned" => RoomSetPinned(SetPinnedParams) -> (), Account;
     /// State events as the backend has them stored, raw.
     "room.getState" => RoomGetState(GetStateParams) -> Vec<Json>, Account;
     "room.getStates" => RoomGetStates(GetStatesParams) -> Vec<RoomStates>, Account;

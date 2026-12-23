@@ -58,6 +58,9 @@ mod quiet_sends;
 
 #[path = "live/restarts.rs"]
 mod restarts;
+// What the homeserver did not take before Dirac was closed.
+#[path = "live/kept.rs"]
+mod kept;
 // Deleting an account on its homeserver.
 #[path = "live/deactivate.rs"]
 mod deactivate;

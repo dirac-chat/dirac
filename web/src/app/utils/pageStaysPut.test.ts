@@ -1,0 +1,152 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+import { fitsInPlace, keepPageInPlace } from './pageStaysPut';
+
+test('the page goes back only where what is typed into then shows', () => {
+  // Nothing has the focus.
+  assert.equal(fitsInPlace(undefined, 400, 500), true);
+  // The composer stands above the keyboard.
+  assert.equal(fitsInPlace({ top: 440, bottom: 480 }, 0, 500), true);
+  // WebKit scrolled by 300 px to a field the keyboard covers otherwise.
+  assert.equal(fitsInPlace({ top: 400, bottom: 440 }, 300, 500), false);
+  assert.equal(fitsInPlace({ top: 100, bottom: 140 }, 300, 500), true);
+  // Taller than the space above the keyboard: it never fits.
+  assert.equal(fitsInPlace({ top: -200, bottom: 700 }, 0, 500), true);
+});
+
+/** A window of 1000 px whose lower part a keyboard covers. */
+const fakeWindow = () => {
+  const listeners: Record<string, (() => void)[]> = {};
+  const on = (from: string) => (name: string, act: () => void) => {
+    (listeners[from + name] ??= []).push(act);
+  };
+  const off = (from: string) => (name: string, act: () => void) => {
+    listeners[from + name] = (listeners[from + name] ?? []).filter((one) => one !== act);
+  };
+  const style = new Map<string, string>();
+  const viewport = { content: 'width=device-width, interactive-widget=resizes-content' };
+  const view = {
+    height: 1000,
+    scale: 1,
+    offsetTop: 0,
+    addEventListener: on('view '),
+    removeEventListener: off('view '),
+  };
+  const win = {
+    scrollX: 0,
+    scrollY: 0,
+    visualViewport: view,
+    document: {
+      body: {},
+      activeElement: undefined as unknown,
+      getSelection: () => null,
+      addEventListener: on('document '),
+      removeEventListener: off('document '),
+      querySelector: () => viewport,
+      documentElement: {
+        clientHeight: 1000,
+        style: {
+          setProperty: (name: string, value: string) => style.set(name, value),
+          removeProperty: (name: string) => style.delete(name),
+        },
+      },
+    },
+    scrollTo: (x: number, y: number) => {
+      win.scrollX = x;
+      win.scrollY = y;
+    },
+    addEventListener: on(''),
+    removeEventListener: off(''),
+  };
+  const field = {
+    isContentEditable: false,
+    // It stands on what is left of the window, unless it takes no notice.
+    follows: true,
+    getBoundingClientRect: () => {
+      const cover = field.follows ? parseFloat(style.get('--keyboard-cover') ?? '0') : 0;
+      const bottom = 1000 - cover - win.scrollY;
+      return { top: bottom - 40, bottom };
+    },
+  };
+  win.document.activeElement = field;
+  const say = (event: string) => [...(listeners[event] ?? [])].forEach((act) => act());
+  return { win, view, field, style, viewport, say, listeners };
+};
+
+test('the page makes room for the keyboard and stays in its place', () => {
+  const { win, view, style, viewport, say, listeners } = fakeWindow();
+  const stop = keepPageInPlace(win as unknown as Window);
+  assert.equal(viewport.content, 'width=device-width');
+
+  // WebKit scrolls to the field as the keyboard comes.
+  view.height = 600;
+  win.scrollY = 400;
+  say('view resize');
+  assert.equal(style.get('--keyboard-cover'), '400px');
+  assert.equal(win.scrollY, 0);
+
+  // And again at a key.
+  win.scrollY = 6;
+  say('scroll');
+  assert.equal(win.scrollY, 0);
+
+  view.height = 1000;
+  say('view resize');
+  assert.equal(style.get('--keyboard-cover'), '0px');
+
+  stop();
+  assert.equal(Object.values(listeners).flat().length, 0);
+});
+
+test('a field that would be covered in place keeps the scroll that shows it', () => {
+  const { win, view, field, say } = fakeWindow();
+  keepPageInPlace(win as unknown as Window);
+  field.follows = false;
+  view.height = 600;
+  win.scrollY = 400;
+  say('view resize');
+  assert.equal(win.scrollY, 400);
+  say('scroll');
+  assert.equal(win.scrollY, 400);
+  // The field makes room after all.
+  field.follows = true;
+  say('document selectionchange');
+  assert.equal(win.scrollY, 0);
+  field.follows = false;
+  win.scrollY = 400;
+  // The keyboard goes, and the page goes back.
+  view.height = 1000;
+  say('view resize');
+  assert.equal(win.scrollY, 0);
+});
+
+test('a page the user zoomed into is left where it is', () => {
+  const { win, view, style, say } = fakeWindow();
+  keepPageInPlace(win as unknown as Window);
+  view.scale = 2;
+  view.height = 500;
+  win.scrollY = 120;
+  say('view resize');
+  say('scroll');
+  assert.equal(win.scrollY, 120);
+  assert.equal(style.get('--keyboard-cover'), undefined);
+});
+
+test('the bar of an attached keyboard moves the message field alone', () => {
+  const { win, view, style, say } = fakeWindow();
+  keepPageInPlace(win as unknown as Window);
+  view.height = 932;
+  say('view resize');
+  assert.equal(style.get('--keyboard-cover'), '0px');
+  assert.equal(style.get('--bar-cover'), '72px');
+  // The keyboard on the screen is called up instead.
+  view.height = 500;
+  say('view resize');
+  assert.equal(style.get('--keyboard-cover'), '500px');
+  assert.equal(style.get('--bar-cover'), '0px');
+  view.height = 1000;
+  say('view resize');
+  assert.equal(style.get('--keyboard-cover'), '0px');
+  assert.equal(style.get('--bar-cover'), '0px');
+});

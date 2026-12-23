@@ -65,6 +65,7 @@ use super::{
         CatchUp, Filler, Gapped, Gaps, GapsChanged, Retry, Shown, fill_newest_gap,
         fill_until_answered,
     },
+    kept::KeptAct,
     ledger::{Scope, ThreadView},
     spaces::{ReadError, ReadWrites, clear_unread_mark, next_try},
     walks::{Walk, page_config},
@@ -888,7 +889,7 @@ pub(super) fn event_id(event_id: &str) -> Result<OwnedEventId> {
 }
 
 /// Whether the homeserver refused a read, so that the same one is again.
-fn refused_for_good(error: &BackendError) -> bool {
+pub(super) fn refused_for_good(error: &BackendError) -> bool {
     error.matrix.is_some() && !crate::error::passes(error)
 }
 
@@ -3731,18 +3732,16 @@ impl Active {
         self.read_order(room, target, last).await.unwrap_or(false)
     }
 
-    /// Whether `target` comes before `last` in the room, by the live
-    /// timeline, the room's cache, or the homeserver's events after
-    /// `target`, including receipts on hidden thread replies. An error where
-    /// none of them could tell.
-    pub(super) async fn read_order(
+    /// `read_order` as far as what is held here tells: the live timeline, or
+    /// the room's cache.
+    pub(super) async fn read_order_held(
         &self,
         room: &matrix_sdk::Room,
         target: &EventId,
         last: &EventId,
-    ) -> std::result::Result<bool, Unplaced> {
+    ) -> Option<bool> {
         if last == target {
-            return Ok(false);
+            return Some(false);
         }
         if let Some(timeline) = self
             .timelines
@@ -3758,7 +3757,7 @@ impl Active {
                     .or_else(|| (latest.as_deref() == Some(id)).then_some(shown.len()))
             };
             if let (Some(target), Some(last)) = (place(target), place(last)) {
-                return Ok(target < last);
+                return Some(target < last);
             }
         }
         if let Some((cache, _handles)) = crate::util::room_event_cache(room).await {
@@ -3775,9 +3774,23 @@ impl Active {
                     }
                 })
                 .await;
-            if let Ok(Some(precedes)) = ordered {
-                return Ok(precedes);
-            }
+            return ordered.ok().flatten();
+        }
+        None
+    }
+
+    /// Whether `target` comes before `last` in the room, by the live
+    /// timeline, the room's cache, or the homeserver's events after
+    /// `target`, including receipts on hidden thread replies. An error where
+    /// none of them could tell.
+    pub(super) async fn read_order(
+        &self,
+        room: &matrix_sdk::Room,
+        target: &EventId,
+        last: &EventId,
+    ) -> std::result::Result<bool, Unplaced> {
+        if let Some(precedes) = self.read_order_held(room, target, last).await {
+            return Ok(precedes);
         }
         // The homeserver's own order: `last` is after `target` exactly when
         // it is among the events after `target`, read forward from it to
@@ -3920,12 +3933,13 @@ impl Active {
     /// receipt back to someone else's message, or leave it out), and neither
     /// goes back: a marker or a receipt of the account's at or after
     /// `target` (written by another device) is left as it is.
-    async fn write_seen_read(
+    pub(super) async fn write_seen_read(
         &self,
         room: &matrix_sdk::Room,
         target: &EventId,
         ahead: &mut HashMap<OwnedEventId, bool>,
         private: bool,
+        writes: &ReadWrites,
     ) -> Result<()> {
         use matrix_sdk::ruma::events::receipt::ReceiptThread;
         let (stored_marker, stored_receipts) = self.place_stored_reads(room, target, ahead).await?;
@@ -3949,7 +3963,6 @@ impl Active {
                 receipts.public_read_receipt(target.to_owned())
             };
         }
-        let writes = ReadWrites::for_one_room();
         let written = writes
             .write("marking as read", || {
                 room.send_multiple_receipts(receipts.clone())
@@ -3977,6 +3990,15 @@ impl Active {
     }
 
     pub(super) async fn mark_read(&self, params: MarkReadParams) -> Result<()> {
+        let mut kept = Vec::new();
+        let written = self.write_read(params, &mut kept).await;
+        kept.into_iter().for_each(KeptAct::done);
+        written
+    }
+
+    /// `kept`: what is kept for the next start should this not come to its
+    /// end.
+    async fn write_read(&self, params: MarkReadParams, kept: &mut Vec<KeptAct>) -> Result<()> {
         // Before anything is waited for: a mark set meanwhile is newer.
         let seen_at = crate::util::now_ms().saturating_sub(params.seen_ago.unwrap_or_default());
         let timeline = self
@@ -3987,7 +4009,7 @@ impl Active {
         } else {
             ReceiptType::Read
         };
-        let writes = ReadWrites::for_one_room();
+        let writes = ReadWrites::for_one_room().keeping(&self.kept);
         // The event the user has seen, for a read the page makes on its own:
         // nothing after it that the timeline shows is read with it.
         let seen = params.up_to.as_deref().map(event_id).transpose()?;
@@ -4030,6 +4052,12 @@ impl Active {
                     .book
                     .read_here(timeline.room(), Scope::Main, &target, None)
                     .await;
+                let act =
+                    self.keep_read(timeline.room(), Scope::Main, &target, params.private, &here);
+                kept.extend(act.await);
+                if clear.is_some() {
+                    kept.extend(self.kept.clear(timeline.room().room_id()));
+                }
                 // Placed before it is this read's turn: the homeserver may be
                 // asked, and Mark as Read does not wait for that.
                 let mut ahead = HashMap::new();
@@ -4043,7 +4071,13 @@ impl Active {
                 {
                     self.reading_here(timeline.room().room_id(), &target).await;
                     match self
-                        .write_seen_read(timeline.room(), &target, &mut ahead, params.private)
+                        .write_seen_read(
+                            timeline.room(),
+                            &target,
+                            &mut ahead,
+                            params.private,
+                            &writes,
+                        )
                         .await
                     {
                         Ok(()) => {
@@ -4102,17 +4136,18 @@ impl Active {
                             .unwrap_or_default(),
                         after: ids(&events[end..]),
                     };
-                    let here = match EventId::parse(root_id) {
-                        Ok(root) => Some(
-                            self.book
-                                .read_here(
-                                    timeline.room(),
-                                    Scope::Thread(root),
-                                    &event_id,
-                                    Some(&view),
-                                )
-                                .await,
-                        ),
+                    let here = match EventId::parse(root_id).map(Scope::Thread) {
+                        Ok(thread) => {
+                            let room = timeline.room();
+                            let here = self
+                                .book
+                                .read_here(room, thread.clone(), &event_id, Some(&view))
+                                .await;
+                            let act =
+                                self.keep_read(room, thread, &event_id, params.private, &here);
+                            kept.extend(act.await);
+                            Some(here)
+                        }
                         Err(_) => None,
                     };
                     self.reading_here(timeline.room().room_id(), &event_id)

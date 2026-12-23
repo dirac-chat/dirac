@@ -21,6 +21,7 @@ import { Page } from '../../components/page';
 import { useMarkAsRead } from '../../hooks/useMarkAsRead';
 import { editableActiveElement, overlayOpen, sheetOpen } from '../../utils/dom';
 import { pageCovered } from '../../utils/pageCover';
+import { mobileOrTablet, onTouchWebKit } from '../../utils/user-agent';
 import { escapeTaken as escapeUsed } from '../../utils/escapeTaken';
 import { settingsAtom } from '../../state/settings';
 import { useSetting } from '../../state/hooks/settings';
@@ -34,7 +35,6 @@ import { useOwnPermissions } from '../../hooks/useRoomDetails';
 import { useRooms } from '../../hooks/useRooms';
 import { roomIdForAlias } from '../../state/rooms';
 import { showRoom } from '../../state/leftRoom';
-import { mobileOrTablet } from '../../utils/user-agent';
 import { RoomVisit } from './timelineRows';
 import { CallEndedNotice } from '../call/CallEndedNotice';
 import { CallChatHeader } from './CallChatHeader';
@@ -288,6 +288,12 @@ export function RoomView({
       // paste only redirects to the editor once its timeline has appeared.
       if (shouldFocusMessageField(evt) || (view?.painted && isKeyHotkey('mod+v', evt))) {
         ReactEditor.focus(editor);
+        // WebKit on an iPad now and then loses the key that moved the focus.
+        if (evt.key.length === 1 && !evt.ctrlKey && !evt.metaKey && onTouchWebKit()) {
+          evt.preventDefault();
+          if (!editor.selection) Transforms.select(editor, Editor.end(editor, []));
+          editor.insertText(evt.key);
+        }
       }
     };
     window.addEventListener('keydown', onKeyDownFirst, true);
@@ -440,7 +446,15 @@ export function RoomView({
                 </RoomInputPlaceholder>
               )}
             </div>
-            <div style={inlineEmojiOpen ? { display: 'none' } : undefined}>
+            {/* Tall enough for the bar an attached keyboard brings on an iPad
+                (utils/pageStaysPut.ts): it lies below the message field, not on it. */}
+            <div
+              style={
+                inlineEmojiOpen
+                  ? { display: 'none' }
+                  : { minHeight: 'calc(var(--bar-cover, 0px) - var(--safe-area-bottom, 0px))' }
+              }
+            >
               {hideActivity ? (
                 <RoomViewFollowingPlaceholder />
               ) : (

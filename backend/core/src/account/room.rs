@@ -50,8 +50,10 @@ use tokio::sync::{broadcast::error::RecvError, mpsc};
 
 use super::{
     Active,
+    kept::Kept,
     ledger::Book,
     members_told::MembersTold,
+    pins::Pins,
     rooms::summarize,
     unread::{self, Rules, Touch},
     walks::asked_again,
@@ -346,7 +348,7 @@ fn changed_by(event: &matrix_sdk_base::deserialized_responses::MemberEvent) -> O
     (sender != event.user_id()).then(|| sender.to_string())
 }
 
-fn state_json(event: &RawAnySyncOrStrippedState) -> Option<Value> {
+pub(super) fn state_json(event: &RawAnySyncOrStrippedState) -> Option<Value> {
     match event {
         RawAnySyncOrStrippedState::Sync(raw) => raw_value(raw),
         RawAnySyncOrStrippedState::Stripped(raw) => raw_value(raw),
@@ -571,7 +573,13 @@ async fn placed_marker(room: &Room, marker: OwnedEventId) -> Option<Option<Owned
 
 /// The room's details, and whether the place of its fully-read marker is
 /// still to be found: until it is, the read receipt stands in for it.
-async fn details(room: &Room, rules: &Arc<Rules>, book: &Book, told: &MembersTold) -> RoomDetails {
+async fn details(
+    room: &Room,
+    rules: &Arc<Rules>,
+    book: &Book,
+    told: &MembersTold,
+    (kept, pins): (&Kept, &Pins),
+) -> RoomDetails {
     let power_levels = match room
         .get_state_event(StateEventType::RoomPowerLevels, "")
         .await
@@ -590,6 +598,7 @@ async fn details(room: &Room, rules: &Arc<Rules>, book: &Book, told: &MembersTol
         Ok(Some(raw)) => raw.deserialize().ok().map(|event| event.content.event_id),
         _ => None,
     };
+    let fully_read = kept.marker(room.room_id(), fully_read);
     // Without a marker, the read receipt (`unread::jump_target`).
     let receipt = || room.read_receipts().latest_active.map(|r| r.event_id);
     let (fully_read_event_id, unplaced) = match fully_read {
@@ -625,12 +634,14 @@ async fn details(room: &Room, rules: &Arc<Rules>, book: &Book, told: &MembersTol
         guest_access: Some(room.guest_access().to_string()),
         power_levels: power_levels.unwrap_or_else(|| Value::Object(Default::default())),
         own_power_level,
-        pinned_event_ids: room
-            .pinned_event_ids()
-            .unwrap_or_default()
-            .iter()
-            .map(|e| e.to_string())
-            .collect(),
+        pinned_event_ids: pins.shown(
+            room.room_id(),
+            room.pinned_event_ids()
+                .unwrap_or_default()
+                .iter()
+                .map(|e| e.to_string())
+                .collect(),
+        ),
         fully_read_event_id,
         fully_read_pending: unplaced,
         members_loaded: room.are_members_synced(),
@@ -655,7 +666,9 @@ impl Active {
         futures_util::pin_mut!(changes);
         let mut last = None;
         loop {
-            let mut details = details(&room, &self.rules(), &self.book, &self.members_told).await;
+            let undone = (&*self.kept, &self.pins);
+            let mut details =
+                details(&room, &self.rules(), &self.book, &self.members_told, undone).await;
             details.members_loaded = self.member_fetches.loaded(&room);
             let unplaced = details.fully_read_pending;
             if last.as_ref() != Some(&details) {
@@ -1550,7 +1563,11 @@ impl Active {
                 // Marked unread or not by the user: it shows at once.
                 let mark = match params.event_type.as_str() {
                     "m.marked_unread" => {
-                        self.book.mark_here(&room, params.content["unread"] == true)
+                        let unread = params.content["unread"] == true;
+                        if unread {
+                            self.kept.marked_unread(room.room_id());
+                        }
+                        self.book.mark_here(&room, unread)
                     }
                     _ => None,
                 };
@@ -1917,24 +1934,42 @@ impl Active {
                 return Err(error).context("sending the state event");
             }
         };
-        // Open streams show it until the homeserver's state has it.
+        self.state_written(
+            &room,
+            &params.event_type,
+            &params.state_key,
+            &params.content,
+            &response.event_id,
+        );
+        Ok(EventIdResult {
+            event_id: response.event_id.to_string(),
+        })
+    }
+
+    /// The homeserver took a state event from here: open streams show it
+    /// until the homeserver's state has it.
+    pub(super) fn state_written(
+        &self,
+        room: &Room,
+        event_type: &str,
+        state_key: &str,
+        content: &Value,
+        event_id: &EventId,
+    ) {
         let sent = serde_json::json!({
-            "type": params.event_type,
-            "state_key": params.state_key,
-            "content": params.content,
+            "type": event_type,
+            "state_key": state_key,
+            "content": content,
             "sender": self.user_id,
-            "event_id": response.event_id,
+            "event_id": event_id,
             "origin_server_ts": MilliSecondsSinceUnixEpoch::now(),
         });
         // What a stream opened from now on fetches already has it.
         self.state_cache
             .lock()
             .unwrap()
-            .remove(&(room.room_id().to_owned(), params.event_type.clone()));
+            .remove(&(room.room_id().to_owned(), event_type.to_owned()));
         let _ = self.state_sent.send((room.room_id().to_owned(), sent));
-        Ok(EventIdResult {
-            event_id: response.event_id.to_string(),
-        })
     }
 
     pub(super) async fn get_state(&self, params: GetStateParams) -> Result<Vec<Json>> {

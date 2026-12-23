@@ -536,6 +536,19 @@ impl Backend {
         }
     }
 
+    /// Waits until every account's sync has stopped, after
+    /// `set_background(true)`, for `patience` at most; says whether they
+    /// have. For a host whose system suspends the app next.
+    pub async fn syncs_stopped(&self, patience: std::time::Duration) -> bool {
+        let accounts: Vec<_> = (self.inner.accounts.lock().unwrap().values())
+            .cloned()
+            .collect();
+        let stopped = futures_util::future::join_all(
+            (accounts.iter()).map(|account| account.sync_stopped(patience)),
+        );
+        stopped.await.into_iter().all(|stopped| stopped)
+    }
+
     /// The system is short of memory: every account lets go of the
     /// timelines no screen can be showing. Never for the app merely being
     /// hidden: its rooms would open cold on return.

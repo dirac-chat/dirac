@@ -1245,12 +1245,12 @@ fn without_message(echo: &LocalEcho) -> Option<DroppedSendKind> {
 
 /// Something without a message of its own that is not sent any more.
 pub(super) struct Lost {
-    what: DroppedSendKind,
-    room_id: OwnedRoomId,
+    pub what: DroppedSendKind,
+    pub room_id: OwnedRoomId,
     /// What it acted on.
-    event_id: Option<OwnedEventId>,
+    pub event_id: Option<OwnedEventId>,
     /// It was tried until it was too old, rather than refused.
-    gave_up: bool,
+    pub gave_up: bool,
 }
 
 impl Lost {

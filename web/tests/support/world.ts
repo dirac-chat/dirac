@@ -218,6 +218,8 @@ export class World {
 
   private readonly typingRooms: KeyedFixture<'typingRooms'>;
 
+  private verification?: ValueFixture<'verification'>;
+
   /** The open lists of a room's threads. */
   private readonly threads = new Map<string, KeyedFixture<'threads'>>();
 
@@ -602,7 +604,7 @@ export class World {
       'eventChanges',
       () => new ValueFixture<'eventChanges'>(backend, { seq: 0, recent: [], missed: 0 })
     );
-    backend.value('verification', {}, null);
+    this.verification = backend.value('verification', {}, null);
     backend.value('notifications', {}, null);
     backend.value('readElsewhere', {}, null);
     backend.value('incomingCalls', {}, []);
@@ -1322,6 +1324,27 @@ export class World {
 
   // --- What a suite changes ---------------------------------------------------
 
+  /** Another device of the account asks to be verified, or no longer does. */
+  verify(asks: boolean) {
+    this.verification?.set(
+      asks
+        ? {
+            flowId: 'flow',
+            incoming: true,
+            otherUserId: ME,
+            otherDeviceId: 'OTHERDEVICE',
+            phase: 'requested',
+            canScan: false,
+            cancelledHere: false,
+            keysMismatched: false,
+            deviceVerified: false,
+            crossed: false,
+            expired: false,
+          }
+        : null
+    );
+  }
+
   /** Changes a room's place in the list and, with `details`, its details. */
   change(
     roomId: string,
@@ -1431,6 +1454,14 @@ export class World {
   setVouch(userId: string, vouch: UserVerification) {
     this.vouched.set(userId, vouch);
     this.backend.fixture('userVerification', { userId })?.set(vouch);
+  }
+
+  /** Changes an event of a room's state, by its type and state key. */
+  setState(roomId: string, type: string, stateKey: string, content: JsonValue) {
+    const { state } = this.room(roomId);
+    const event: RoomStateEvent = { stateKey, sender: ADA, content };
+    state[type] = [...(state[type] ?? []).filter((had) => had.stateKey !== stateKey), event];
+    this.backend.fixture('roomState', { roomId, type })?.upsert(event);
   }
 
   /** Adds a room to the world, as when the account joins it elsewhere. */
@@ -1591,11 +1622,13 @@ export type WorldControl = Pick<
   | 'remove'
   | 'history'
   | 'type'
+  | 'verify'
   | 'setMembers'
   | 'setMembership'
   | 'setProfile'
   | 'refuseProfile'
   | 'setVouch'
+  | 'setState'
   | 'addRoom'
   | 'forget'
   | 'setDirectory'
@@ -1634,11 +1667,13 @@ export const controlOf = (world: World): WorldControl => ({
   remove: world.remove.bind(world),
   history: world.history.bind(world),
   type: world.type.bind(world),
+  verify: world.verify.bind(world),
   setMembers: world.setMembers.bind(world),
   setMembership: world.setMembership.bind(world),
   setProfile: world.setProfile.bind(world),
   refuseProfile: world.refuseProfile.bind(world),
   setVouch: world.setVouch.bind(world),
+  setState: world.setState.bind(world),
   addRoom: world.addRoom.bind(world),
   forget: world.forget.bind(world),
   setDirectory: world.setDirectory.bind(world),

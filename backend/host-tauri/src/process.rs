@@ -198,7 +198,7 @@ pub(crate) struct Process {
     /// (`Options::thumbnail_worker_copy`).
     #[cfg(desktop)]
     thumbnail_worker_copy: Option<PathBuf>,
-    #[cfg(any(target_os = "android", test))]
+    #[cfg(any(target_os = "android", target_os = "ios", test))]
     pub(crate) background: Mutex<Background>,
 }
 
@@ -240,6 +240,8 @@ impl Process {
                 None => Err("there is no window to open it from".to_owned()),
             })
         });
+        #[cfg(target_os = "ios")]
+        let host = host.with_browser_closer(Arc::new(crate::ios::close_sheet));
         let mut process = Self::with_host(host, root);
         process.opener = opener;
         process.unusable = unusable;
@@ -282,16 +284,16 @@ impl Process {
             media,
             #[cfg(desktop)]
             thumbnail_worker_copy: None,
-            #[cfg(any(target_os = "android", test))]
+            #[cfg(any(target_os = "android", target_os = "ios", test))]
             background: Mutex::default(),
         }
     }
 
     /// The system is short of memory (Android's `onTrimMemory` at a level
-    /// of real pressure, never merely the app being hidden): lets go of the
-    /// kept media bodies and of the timelines no screen can be showing.
-    /// Safe to call from any thread.
-    #[cfg(target_os = "android")]
+    /// of real pressure, never merely the app being hidden, and iOS's memory
+    /// warning): lets go of the kept media bodies and of the timelines no
+    /// screen can be showing. Safe to call from any thread.
+    #[cfg(any(target_os = "android", target_os = "ios"))]
     pub(crate) fn release_under_pressure(&self) {
         self.media.release_under_pressure();
         if let Some(backend) = self.backend.get().cloned() {
@@ -369,9 +371,10 @@ impl Process {
     /// The page's storage (`dirac_core::page_storage`), in the data folder
     /// and kept as the data is, once the start has found the data's key.
     /// None where the app keeps no store key: the page keeps its storage in
-    /// the webview there (Android, in the app's sandbox).
+    /// the webview there (Android, in the app's sandbox). On iOS, where the
+    /// system may empty the webview's, it is kept here without one.
     pub(crate) async fn page_storage(&self) -> Result<Option<Arc<PageStorage>>, String> {
-        if self.secrets.is_none() {
+        if self.secrets.is_none() && !cfg!(target_os = "ios") {
             return Ok(None);
         }
         if let Some(why) = &self.unusable {
@@ -506,16 +509,16 @@ impl Process {
             })
             .await
             .cloned()?;
-        #[cfg(any(target_os = "android", test))]
+        #[cfg(any(target_os = "android", target_os = "ios", test))]
         Background::apply(&self.background, |paused| backend.set_background(paused));
         Ok(backend)
     }
 
     /// Whether the accounts are kept from syncing now.
     fn paused(&self) -> bool {
-        #[cfg(any(target_os = "android", test))]
+        #[cfg(any(target_os = "android", target_os = "ios", test))]
         return self.background.lock().unwrap().paused;
-        #[cfg(not(any(target_os = "android", test)))]
+        #[cfg(not(any(target_os = "android", target_os = "ios", test)))]
         false
     }
 }
@@ -581,19 +584,19 @@ fn thumbnail_worker(copy_to: Option<&Path>) -> std::io::Result<Worker> {
     }
 }
 
-/// Whether the app is away, on Android: the accounts sync only while it is
-/// on screen, or for a short while after it left.
-#[cfg(any(target_os = "android", test))]
+/// Whether the app is away, on Android and iOS: the accounts sync only while
+/// it is on screen, or for a short while after it left.
+#[cfg(any(target_os = "android", target_os = "ios", test))]
 #[derive(Default)]
 pub(crate) struct Background {
-    #[cfg(target_os = "android")]
+    #[cfg(any(target_os = "android", target_os = "ios"))]
     generation: u64,
-    #[cfg(target_os = "android")]
+    #[cfg(any(target_os = "android", target_os = "ios"))]
     timer: Option<tauri::async_runtime::JoinHandle<()>>,
     pub(crate) paused: bool,
 }
 
-#[cfg(any(target_os = "android", test))]
+#[cfg(any(target_os = "android", target_os = "ios", test))]
 impl Background {
     /// Gives a backend that has just started the state of now, which may
     /// have changed while it started. Under the lock, so that a change made
@@ -610,7 +613,7 @@ impl Background {
 #[cfg(target_os = "android")]
 const BACKGROUND_GRACE: std::time::Duration = std::time::Duration::from_secs(30);
 
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", target_os = "ios"))]
 impl Process {
     /// No window shows the app: the accounts do not sync until one does.
     pub(crate) fn pause_now(&self) {
@@ -626,6 +629,8 @@ impl Process {
     }
 
     /// The activity paused: allow a short visit to a picker or another app.
+    /// iOS counts its own (`ios.rs`), against the time the system gives.
+    #[cfg(target_os = "android")]
     pub(crate) fn went_away(self: &Arc<Self>) {
         let mut background = self.background.lock().unwrap();
         if background.timer.is_some() || background.paused {

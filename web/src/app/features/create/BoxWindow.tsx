@@ -14,6 +14,8 @@ type BoxWindowProps = {
   /** A press beside it closes it: only while nothing would be lost by it. */
   closesBeside?: boolean;
   className?: string;
+  /** Where the focus starts, on touch too; without it, as in every dialog. */
+  startAt?: () => HTMLElement | null | undefined;
   onClose: () => void;
   children: ReactNode;
 };
@@ -24,6 +26,7 @@ export function BoxWindow({
   scope,
   closesBeside = false,
   className,
+  startAt,
   onClose,
   children,
 }: BoxWindowProps) {
@@ -36,6 +39,7 @@ export function BoxWindow({
       <OverlayCenter>
         <DialogTrap
           focusTrapOptions={{
+            ...(startAt && { initialFocus: () => startAt() ?? false }),
             // Closing is the box's own to do: it also goes away when a window
             // made narrow shows it as a page.
             clickOutsideDeactivates: () => {

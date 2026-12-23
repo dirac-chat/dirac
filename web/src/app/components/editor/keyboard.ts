@@ -1,6 +1,6 @@
 import { isKeyHotkey } from 'is-hotkey';
 import { KeyboardEvent } from 'react';
-import { Editor, Element as SlateElement, Range, Transforms } from 'slate';
+import { Editor, Range } from 'slate';
 import { isAnyMarkActive, isBlockActive, removeAllMark, toggleBlock, toggleMark } from './utils';
 import { BlockType, MarkType } from './types';
 
@@ -40,6 +40,13 @@ export const toggleKeyboardShortcut = (editor: Editor, event: KeyboardEvent<Elem
 
     if (Editor.isEditor(parentNode)) return false;
 
+    // Behind a mention or an emoji the caret is at the start of a text, but
+    // not of the line: that piece is what goes.
+    if (!Editor.isStart(editor, startPoint, parentPath)) {
+      Editor.deleteBackward(editor);
+      return true;
+    }
+
     if (parentNode.type === BlockType.Heading) {
       toggleBlock(editor, BlockType.Paragraph);
       return true;
@@ -56,18 +63,13 @@ export const toggleKeyboardShortcut = (editor: Editor, event: KeyboardEvent<Elem
         return true;
       }
     }
-    // Unwrap paragraph children to put them
-    // in previous none paragraph element
-    if (SlateElement.isElement(previousNode) && previousNode.type !== BlockType.Paragraph) {
-      Transforms.unwrapNodes(editor, {
-        at: startPoint,
-      });
-    }
+    // Joins the line to the one above, whatever kind that is.
     Editor.deleteBackward(editor);
     return true;
   }
 
   if (isKeyHotkey('mod+e', event) || isKeyHotkey('escape', event)) {
+    if (!editor.selection) return false;
     if (isAnyMarkActive(editor)) {
       removeAllMark(editor);
       return true;

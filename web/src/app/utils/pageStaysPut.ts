@@ -1,0 +1,103 @@
+/**
+ * The app fills the window and scrolls inside it, never as a page. On an iPad
+ * or iPhone the system draws over the window's lower part: the on-screen
+ * keyboard, or the small bar an attached keyboard brings. WebKit leaves the
+ * page's height as it is and scrolls the page until the caret shows, again at
+ * every key typed. So the page keeps clear of what is covered itself, and is
+ * put back in its place, where it then shows the caret without any scrolling.
+ *
+ * The on-screen keyboard takes its height from everything (`--keyboard-cover`,
+ * part of `--safe-area-bottom`). The bar floats over the page, which keeps its
+ * height: only the message field moves up, as far as the bar would lie on it
+ * (`--bar-cover`).
+ */
+
+const KEYBOARD = '--keyboard-cover';
+const BAR = '--bar-cover';
+
+/** What covers less than this many px is the bar alone, not a keyboard. */
+const KEYBOARD_MIN = 150;
+/** Between the bar and the message field, in px. */
+const BAR_GAP = 4;
+
+type Edges = { top: number; bottom: number };
+
+/** What is typed into: the caret, or the field where the caret has no place. */
+const typedInto = (doc: Document): Edges | undefined => {
+  const field = doc.activeElement;
+  if (!field || field === doc.body) return undefined;
+  const selection = doc.getSelection();
+  if ((field as HTMLElement).isContentEditable && selection?.rangeCount) {
+    const caret = selection.getRangeAt(0).getClientRects()[0];
+    if (caret?.height) return caret;
+  }
+  return field.getBoundingClientRect();
+};
+
+/**
+ * Whether the page can stand in its place: with `shown` px of the window
+ * uncovered, what is typed into ends above the rest. `scrolled` is how far the
+ * page is scrolled now. What is taller than the space never fits, and does not
+ * hold the page up.
+ */
+export const fitsInPlace = (typed: Edges | undefined, scrolled: number, shown: number): boolean =>
+  !typed || typed.bottom - typed.top > shown || typed.bottom + scrolled <= shown + 1;
+
+/**
+ * From version 27.3 on WebKit can make the page shorter for the keyboard
+ * itself (`interactive-widget`). It does so for the bar of an attached keyboard
+ * too, across the whole width. Without it every version does the same.
+ */
+const leaveHeightToThePage = (doc: Document) => {
+  const viewport = doc.querySelector<HTMLMetaElement>('meta[name="viewport"]');
+  if (viewport) viewport.content = viewport.content.replace(/,\s*interactive-widget=[\w-]+/, '');
+};
+
+export const keepPageInPlace = (win: Window = window): (() => void) => {
+  const view = win.visualViewport;
+  const root = win.document.documentElement;
+  leaveHeightToThePage(win.document);
+
+  let covered = 0;
+  const back = () => {
+    // Zoomed in, the page is scrolled by the user.
+    if (view && view.scale > 1.01) return;
+    if (win.scrollX === 0 && win.scrollY === 0 && !view?.offsetTop) return;
+    const shown = root.clientHeight - covered;
+    if (covered && !fitsInPlace(typedInto(win.document), win.scrollY, shown)) return;
+    win.scrollTo(0, 0);
+  };
+  const fit = () => {
+    if (view && view.scale <= 1.01) {
+      const now = Math.max(0, Math.round(root.clientHeight - view.height));
+      if (now !== covered) {
+        covered = now;
+        const keyboard = now >= KEYBOARD_MIN;
+        root.style.setProperty(KEYBOARD, `${keyboard ? now : 0}px`);
+        root.style.setProperty(BAR, `${now && !keyboard ? now + BAR_GAP : 0}px`);
+      }
+    }
+    back();
+  };
+
+  fit();
+  const { document: doc } = win;
+  win.addEventListener('scroll', back, { passive: true });
+  // What did not fit may fit now: a long message was sent, another field took
+  // the focus.
+  doc.addEventListener('selectionchange', back);
+  doc.addEventListener('focusin', back);
+  view?.addEventListener('scroll', back);
+  view?.addEventListener('resize', fit);
+  win.addEventListener('resize', fit);
+  return () => {
+    win.removeEventListener('scroll', back);
+    doc.removeEventListener('selectionchange', back);
+    doc.removeEventListener('focusin', back);
+    view?.removeEventListener('scroll', back);
+    view?.removeEventListener('resize', fit);
+    win.removeEventListener('resize', fit);
+    root.style.removeProperty(KEYBOARD);
+    root.style.removeProperty(BAR);
+  };
+};

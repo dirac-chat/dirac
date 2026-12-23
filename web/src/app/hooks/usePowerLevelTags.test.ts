@@ -1,5 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { memberListItems } from '../features/room/memberList';
+import { member } from '../../../tests/support/fixtures';
+import { IPowerLevels, readPowerLevel } from './usePowerLevels';
 import { getPowerLevelTag, getPowers, makePowerLevelTags } from './usePowerLevelTags';
 
 const LEVELS = {
@@ -60,7 +63,64 @@ test('every level listed has its tag, whatever keys the content has', () => {
   );
   const tags = makePowerLevelTags(content, { users_default: 1.5, users: { '@a:example.org': 20 } });
   const powers = getPowers(tags);
-  assert.deepEqual(powers, [20, -1]);
+  assert.deepEqual(powers, [50, 20, 0, -1]);
   powers.forEach((power) => assert.equal(typeof tags[power].name, 'string'));
   assert.equal(Object.getPrototypeOf(tags), Object.prototype);
+});
+
+test('a level that is left out counts, and has its usual name', () => {
+  const powerLevels = { users: { '@a:example.org': 100 } };
+  const tags = makePowerLevelTags(undefined, powerLevels);
+  assert.deepEqual(
+    getPowers(tags).map((power) => [power, tags[power].name]),
+    [
+      [100, 'Admin'],
+      [50, 'Moderator'],
+      [0, 'Member'],
+    ]
+  );
+  const named = makePowerLevelTags({ 0: { name: 'Crew' } }, powerLevels);
+  assert.equal(named[0].name, 'Crew');
+  const unusual = { ...powerLevels, users_default: null } as unknown as IPowerLevels;
+  assert.equal(makePowerLevelTags(undefined, unusual)[0].name, 'Member');
+  const written = {
+    users_default: 10,
+    events_default: 10,
+    state_default: 60,
+    invite: 10,
+    redact: 60,
+    kick: 60,
+    ban: 60,
+    notifications: { room: 60 },
+  };
+  assert.deepEqual(getPowers(makePowerLevelTags(undefined, written)), [60, 10]);
+});
+
+test('ordinary members stand in one group where the room names no level for them', () => {
+  const powerLevels = { users: { '@a:example.org': 100 } };
+  const tags = makePowerLevelTags(undefined, powerLevels);
+  const items = memberListItems(
+    ['a', 'b', 'c', 'd'].map((name) => {
+      const userId = `@${name}:example.org`;
+      return member({ userId, powerLevel: readPowerLevel.user(powerLevels, userId) });
+    }),
+    new Set(),
+    (userId) => getPowerLevelTag(tags, readPowerLevel.user(powerLevels, userId))
+  );
+  assert.deepEqual(
+    items.flatMap((item) => ('userId' in item ? [] : [[item.name, item.count]])),
+    [
+      ['Admin', 1],
+      ['Member', 3],
+    ]
+  );
+});
+
+test('a level nothing uses now has the name it has where it is used', () => {
+  const powerLevels = { users_default: 10, events_default: 10, invite: 10 };
+  const tags = makePowerLevelTags({ 50: { name: 'Mate' } }, powerLevels);
+  assert.deepEqual(
+    [150, 100, 60, 50, 5, 0, -1].map((power) => getPowerLevelTag(tags, power).name),
+    ['Manager', 'Admin', 'Moderator 60', 'Mate', 'Member 5', 'Member', 'Muted']
+  );
 });

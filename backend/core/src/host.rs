@@ -285,6 +285,10 @@ pub trait Host: SendOutsideWasm + SyncOutsideWasm + 'static {
         Err("this host cannot open a browser".to_owned())
     }
 
+    /// The sign-on the browser was opened for is over, one way or the other:
+    /// a browser shown inside the app (iOS) goes.
+    fn close_browser(&self) {}
+
     /// Leaves a file the backend made for the UI (a key export) in the file
     /// `id` the host reserved for it, for the host to save where the user
     /// picks: the UI never holds it. Fails when the host reserved no such
@@ -441,6 +445,7 @@ pub mod native {
         proxy: Option<String>,
         idle_after: Duration,
         opener: Option<Opener>,
+        closer: Option<Arc<dyn Fn() + Send + Sync>>,
         files: Mutex<HashMap<String, Staged>>,
         /// Files reserved for the backend to fill (`fill_file`).
         reserved: Mutex<HashSet<String>>,
@@ -468,6 +473,7 @@ pub mod native {
                 proxy: None,
                 idle_after: super::IDLE_AFTER,
                 opener: None,
+                closer: None,
                 files: Mutex::new(HashMap::new()),
                 reserved: Mutex::new(HashSet::new()),
                 root_lock: OnceLock::new(),
@@ -581,6 +587,13 @@ pub mod native {
         /// single sign-on through a loopback address available.
         pub fn with_opener(mut self, opener: Opener) -> Self {
             self.opener = Some(opener);
+            self
+        }
+
+        /// Closes the browser `with_opener` opened, where that is the app's
+        /// own to close.
+        pub fn with_browser_closer(mut self, closer: Arc<dyn Fn() + Send + Sync>) -> Self {
+            self.closer = Some(closer);
             self
         }
 
@@ -935,6 +948,12 @@ pub mod native {
             match &self.opener {
                 Some(open) => open(url),
                 None => Err("this host cannot open a browser".to_owned()),
+            }
+        }
+
+        fn close_browser(&self) {
+            if let Some(close) = &self.closer {
+                close();
             }
         }
     }

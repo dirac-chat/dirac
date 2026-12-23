@@ -1,5 +1,8 @@
 import { FocusTrap } from 'focus-trap-react';
-import { drawerAwareAllowOutsideClick, drawerAwareClickOutsideDeactivates } from '../drawer/focusTrap';
+import {
+  drawerAwareAllowOutsideClick,
+  drawerAwareClickOutsideDeactivates,
+} from '../drawer/focusTrap';
 import {
   Badge,
   Box,
@@ -17,7 +20,8 @@ import {
   TooltipProvider,
   toRem,
 } from 'folds';
-import React, { MouseEventHandler, useState } from 'react';
+import { isKeyHotkey } from 'is-hotkey';
+import React, { MouseEventHandler, useEffect, useState } from 'react';
 import { ReactEditor, useSlate } from 'slate-react';
 import {
   headingLevel,
@@ -35,6 +39,7 @@ import { modKeyLabel } from '../../utils/modKey';
 import { KeySymbol } from '../../utils/key-symbol';
 import { useSetting } from '../../state/hooks/settings';
 import { settingsAtom } from '../../state/settings';
+import { takeEscape } from '../../utils/escapeTaken';
 import { stopPropagation } from '../../utils/keyboard';
 import { PopOut } from '../popout';
 
@@ -126,6 +131,19 @@ export function HeadingBlockButton() {
   const [anchor, setAnchor] = useState<RectCords>();
   const isActive = isBlockActive(editor, BlockType.Heading);
   const modKey = modKeyLabel();
+
+  // The box keeps the focus under the open menu, and a menu leaves Escape to
+  // a box that has it: this one closes first.
+  useEffect(() => {
+    if (!anchor) return undefined;
+    const onKeyDown = (evt: KeyboardEvent) => {
+      if (!isKeyHotkey('escape', evt) || evt.isComposing) return;
+      takeEscape(evt);
+      setAnchor(undefined);
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [anchor]);
 
   const handleMenuSelect = (selectedLevel: HeadingLevel) => {
     setAnchor(undefined);
@@ -259,7 +277,8 @@ export function ExitFormatting({ text, shortCode }: ButtonWords) {
   );
 }
 
-export function Toolbar() {
+/** With `editing` the box holds an edit, which Escape cancels: only the other key leaves formatting. */
+export function Toolbar({ editing }: { editing?: boolean }) {
   const editor = useSlate();
   const modKey = modKeyLabel();
   const disableInline = isBlockActive(editor, BlockType.CodeBlock);
@@ -354,7 +373,10 @@ export function Toolbar() {
             <>
               <Line variant="SurfaceVariant" direction="Vertical" style={{ height: toRem(12) }} />
               <Box shrink="No" gap="100">
-                <ExitFormatting text="Exit Formatting" shortCode={`Escape, ${modKey} + E`} />
+                <ExitFormatting
+                  text="Exit Formatting"
+                  shortCode={editing ? `${modKey} + E` : `Escape, ${modKey} + E`}
+                />
               </Box>
             </>
           )}

@@ -70,6 +70,8 @@ export const webdriver = (origin) => {
         type: (element, text) => call('POST', s(`/element/${element}/value`), { text }),
         screenshot: async () => Buffer.from(await call('GET', s('/screenshot')), 'base64'),
         url: () => call('GET', s('/url')),
+        /** Any other command of the session, such as those a driver adds. */
+        command: (method, path, body) => call(method, s(path), body),
       };
       return session;
     },

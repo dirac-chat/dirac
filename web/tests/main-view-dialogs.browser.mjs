@@ -33,7 +33,9 @@ const focused = (view) =>
       const label = element.labels?.[0]?.innerText.split('\n')[0];
       return `button: ${element.getAttribute('aria-label') ?? label ?? element.innerText.trim()}`;
     }
-    return element.hasAttribute('data-dialog-frame') ? 'the dialog' : 'something else';
+    return element.matches('[data-dialog-frame], [data-mobile-fullscreen], [role="dialog"]')
+      ? 'the dialog'
+      : 'something else';
   });
 
 /** Every command the app ran but those it runs by itself as time goes by. */
@@ -200,7 +202,6 @@ await mainViewSuite((check) => {
         open: () => view.button('Repairs before the summer season').click(),
         shows: 'Repairs before the summer season',
         start: ITSELF,
-        back: 'button: Repairs before the summer season',
       },
       poll: {
         open: () => view.button('Poll').click(),
@@ -344,6 +345,136 @@ await mainViewSuite((check) => {
     await page.keyboard.press('Escape');
     await over.getByText('Show link previews here?').waitFor({ state: 'detached' });
     await eventually(() => focused(view), 'the message box');
+  });
+
+  // The dialog that asks to verify another device opens by itself, while
+  // somebody writes.
+  // Each engine under a name of its own: the editor goes by it.
+  const apple = process.env.MAIN_VIEW_TEST_BROWSER === 'webkit';
+  const safari = (device) =>
+    `Mozilla/5.0 (${device} like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1`;
+  const TABLET = apple
+    ? safari('iPad; CPU OS 18_0')
+    : 'Mozilla/5.0 (Linux; Android 15; Pixel Tablet) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36';
+  const SCREENS = {
+    desktop: {},
+    'narrow window': { screen: NARROW },
+    phone: {
+      phone: true,
+      screen: apple ? { userAgent: safari('iPhone; CPU iPhone OS 18_0') } : {},
+    },
+    tablet: {
+      phone: true,
+      screen: { viewport: { width: 820, height: 1180 }, userAgent: TABLET },
+    },
+    'wide tablet': {
+      phone: true,
+      screen: { viewport: { width: 1180, height: 820 }, userAgent: TABLET },
+    },
+  };
+  for (const [name, options] of Object.entries(SCREENS)) {
+    check(
+      `writing goes on after a dialog that opened by itself: ${name}`,
+      { at, ...options },
+      async (view) => {
+        const { page } = view;
+        const press = (target) => (options.phone ? target.tap() : target.click());
+        const verification = page.locator('[data-phase="requested"]');
+        await view.message(PIER).waitFor();
+        await press(view.composer);
+        await page.keyboard.type('Dear a');
+        // In the middle of what is written.
+        await page.keyboard.press('ArrowLeft');
+        await page.keyboard.press('ArrowLeft');
+
+        await view.world('verify', true);
+        await verification.waitFor();
+        await eventually(() => focused(view), ITSELF, 'no button of it has the focus');
+        await page.keyboard.type('x ');
+        await page.keyboard.press('Enter');
+        await page.waitForTimeout(100);
+        assert.ok(await verification.isVisible(), 'no key answers it');
+        assert.deepEqual(
+          (await view.page.evaluate(() => window.mockBackend.calls()))
+            .map(({ method }) => method)
+            .filter((method) => /^verification\./.test(method)),
+          []
+        );
+        assert.deepEqual(await view.asked('timeline.send'), []);
+
+        // The other device gives up.
+        await view.world('verify', false);
+        await verification.waitFor({ state: 'detached' });
+        await eventually(() => focused(view), 'the message box');
+        await page.keyboard.type('!');
+        await eventually(() => view.composer.innerText(), 'Dear! a', 'where the caret was');
+      }
+    );
+  }
+
+  for (const name of ['desktop', 'narrow window']) {
+    check(
+      `writing goes on after a dialog that a press opened: ${name}`,
+      { at, ...SCREENS[name] },
+      async (view) => {
+        const { page } = view;
+        const question = page.getByText('Are you sure you want to leave this room?');
+        await view.message(PIER).waitFor();
+        await view.composer.click();
+        await page.keyboard.type('Dear a');
+        await page.keyboard.press('ArrowLeft');
+        await page.keyboard.press('ArrowLeft');
+        await view.button('More options').first().click();
+        await page.getByRole('button', { name: 'Leave Room', exact: true }).click();
+        await question.waitFor();
+        await eventually(() => focused(view), ITSELF);
+        await page.keyboard.press('Enter');
+        await page.keyboard.press('Escape');
+        await question.waitFor({ state: 'detached' });
+        await eventually(() => focused(view), 'the message box');
+        await page.keyboard.type('!');
+        await eventually(() => view.composer.innerText(), 'Dear! a', 'where the caret was');
+        assert.deepEqual(await view.asked('room.leave'), []);
+      }
+    );
+  }
+
+  check(
+    "a tablet's keyboard finds a room from the message box",
+    { at, ...SCREENS.tablet },
+    async (view) => {
+      const { page, over } = view;
+      await view.message(PIER).waitFor();
+      await view.composer.tap();
+      await page.keyboard.type(DRAFT);
+      await page.keyboard.press('ControlOrMeta+k');
+      await over.getByRole('textbox').waitFor();
+      await eventually(() => focused(view), 'field: Search in Room, DM, and Space names');
+      await page.keyboard.type('Attic');
+      await eventually(async () => (await view.offered())[0]?.startsWith('Attic'), true);
+      await page.keyboard.press('Enter');
+      await eventually(() => view.title.innerText(), 'Attic');
+      assert.deepEqual(await view.asked('timeline.send'), []);
+    }
+  );
+
+  check('another field than the message box gets the focus back too', { at }, async (view) => {
+    const { page } = view;
+    const verification = page.locator('[data-phase="requested"]');
+    const field = page.getByRole('textbox', { name: 'Search messages' });
+    await view.message(PIER).waitFor();
+    await view.composer.click();
+    await field.click();
+    await page.keyboard.type('tide');
+    await page.keyboard.press('ArrowLeft');
+    await view.world('verify', true);
+    await verification.waitFor();
+    await eventually(() => focused(view), ITSELF);
+    await view.world('verify', false);
+    await verification.waitFor({ state: 'detached' });
+    await eventually(() => focused(view), 'field: Search messages');
+    await page.keyboard.type('!');
+    assert.equal(await field.inputValue(), 'tid!e');
   });
 
   check('in a narrow window the same dialogs do the same', { at, screen: NARROW }, async (view) => {
