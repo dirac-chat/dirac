@@ -69,14 +69,16 @@ const until = async (what, check, timeout = PATIENCE) => {
   const deadline = Date.now() + timeout;
   for (;;) {
     let value;
+    let failure;
     try {
       // eslint-disable-next-line no-await-in-loop
       value = await check();
-    } catch {
-      value = undefined;
+    } catch (error) {
+      failure = error;
     }
     if (value) return value;
-    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
+    if (Date.now() > deadline)
+      throw new Error(`timed out waiting for ${what}`, failure && { cause: failure });
     // eslint-disable-next-line no-await-in-loop
     await sleep(500);
   }
