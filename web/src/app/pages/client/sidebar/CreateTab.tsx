@@ -170,9 +170,6 @@ export function CreateTab({ account: fixed, choices }: CreateTabProps = {}) {
       >
         <SettingTile before={<Icon size="400" src={Icons.Space} />}>
           <Text size="H6">Create Space</Text>
-          <Text size="T300" priority="300">
-            Build a space for your community.
-          </Text>
         </SettingTile>
       </SequenceCard>
       <SequenceCard
@@ -187,9 +184,6 @@ export function CreateTab({ account: fixed, choices }: CreateTabProps = {}) {
       >
         <SettingTile before={<Icon size="400" src={Icons.Link} />}>
           <Text size="H6">Join with Address</Text>
-          <Text size="T300" priority="300">
-            Become a part of existing community.
-          </Text>
         </SettingTile>
       </SequenceCard>
       <SequenceCard
@@ -205,9 +199,6 @@ export function CreateTab({ account: fixed, choices }: CreateTabProps = {}) {
       >
         <SettingTile before={<Icon size="400" src={Icons.Explore} />}>
           <Text size="H6">{EXPLORE_ROOMS}</Text>
-          <Text size="T300" priority="300">
-            Find public spaces and rooms to join.
-          </Text>
         </SettingTile>
       </SequenceCard>
     </>

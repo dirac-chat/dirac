@@ -355,7 +355,7 @@ const run = async (context, page) => {
     // 2. Join with Address from the first account's add button, while the
     // second is open: the address opens in the first account.
     await page.locator(`${group(a)} [data-testid="create-tab"]`).click();
-    await page.getByRole('button', { name: /Become a part of existing community/ }).click();
+    await page.getByRole('button', { name: 'Join with Address' }).click();
     await page.locator('input[placeholder="#community:server"]').fill(square);
     await page.getByRole('button', { name: 'Open', exact: true }).click();
     await until(async () => {

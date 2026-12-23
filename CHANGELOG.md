@@ -21,6 +21,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - An address that is taken is said while you type, and the address is made from the name.
 - If something goes wrong after a room was created, Dirac says what is missing and lets you try only that again.
 - On phones, a space can be created again from the add menu.
+- The add menu on the rail is shorter: each entry is its name, without a second line that says the same.
 - Leaving a room or space asks in one small question with its name, and says when you would need a new invitation to come back.
 
 ### Explore Rooms
