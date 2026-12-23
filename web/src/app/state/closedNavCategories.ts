@@ -52,6 +52,8 @@ export const makeClosedNavCategoriesAtom = (userId: string): ClosedNavCategories
     (action) => action.categoryId,
     {
       getItem: (key) => {
+        // Nothing to take over, so nothing to write: a cleared storage stays empty.
+        if (localStorage.getItem(key) === null) return new Set();
         const arrayValue = getLocalStorageItem<string[]>(key, []);
         if (getLocalStorageItem<boolean>(markKey, false)) return new Set(arrayValue);
         // Written before the merge: taken over once, and kept as it is now.

@@ -12,6 +12,7 @@ import {
 import {
   atomWithLocalStorage,
   getLocalStorageItem,
+  readStored,
   setLocalStorageItem,
 } from './utils/atomWithLocalStorage';
 
@@ -147,6 +148,10 @@ export const storedRoomNotificationOverrides = (userId: string): RoomNotificatio
   sanitizeRoomNotificationOverrides(
     getLocalStorageItem<unknown>(`${ROOM_NOTIFICATION_OVERRIDES}${userId}`, {})
   );
+
+/** Whether the storage has an overrides map of the account, be it an empty one. */
+export const hasStoredRoomNotificationOverrides = (userId: string): boolean =>
+  isPlainObject(readStored(`${ROOM_NOTIFICATION_OVERRIDES}${userId}`)?.value);
 
 export const makeRoomNotificationOverridesAtom = (
   userId: string

@@ -229,14 +229,22 @@ const keptUnseen = async () => {
   // Shown at last, it is the stored one from the first time it is drawn.
   drewOnly(await other.show({ kept: true }), ['one', 'three', 'two'], 'stored by the other tab');
 
-  // The storage cleared as a whole: what is shown and what is not are empty.
+  // The storage cleared as a whole: the other tab goes on with what it shows,
+  // and writes nothing back by itself.
+  const writes = await other.writes();
+  await other.again();
   await one.page.evaluate(() => window.localStorage.clear());
-  await other.page.waitForFunction(
-    () => JSON.stringify(window.sharedStateTests.drawn().at(-1)?.value) === '[]'
-  );
-  assert.equal(await other.stored(), null, 'nothing is written back');
+  await heard(other, one);
+  assert.deepEqual(values(await other.drawn()), [['one', 'three', 'two']]);
+  assert.equal(await other.stored(), null);
+  assert.equal(await other.writes(), writes);
   await other.add('four');
-  assert.equal(await one.stored(), '["four"]');
+  assert.equal(await one.stored(), '["one","two","three","four"]');
+
+  // What cannot be read leaves the last value on the screen.
+  await one.page.evaluate((key) => window.localStorage.setItem(key, '5'), 'kept@riley:example.org');
+  await heard(other, one);
+  drewOnly(await other.again(), ['four', 'one', 'three', 'two'], 'another shape');
 
   await one.forget();
   await one.page.close();

@@ -46,7 +46,11 @@ export type MirrorLocalStore<TLocal> = {
    * state back to the account.
    */
   write: (local: TLocal) => void;
-  subscribe: (listener: () => void) => () => void;
+  /**
+   * `lost` says that nobody chose the new picture: another tab left the
+   * storage without one, or with one that cannot be read.
+   */
+  subscribe: (listener: (lost?: boolean) => void) => () => void;
 };
 
 export type AccountDataMirrorConfig<TLocal> = {
@@ -118,6 +122,13 @@ export type SyncController = {
 export const syncJoinedKey = (feature: string, userId: string): string =>
   `${feature}SyncJoined${userId}`;
 
+/**
+ * How long a lost picture waits to be taken from the account again. An account
+ * that another tab removes from the device loses its keys one by one, the
+ * joined marker last, and nothing may be written for it after that.
+ */
+const LOST_SETTLE_MS = 1000;
+
 type AccountDataMirrorOptions = {
   syncEnabled: boolean;
   onStatusChange?: (status: MirrorStatus) => void;
@@ -147,6 +158,10 @@ type AccountDataMirrorOptions = {
  * - **Echo suppression** by whole-picture equality on both sides: adopting
  *   leaves local equal to remote so the push that follows the local write is
  *   skipped, and our own push echoes back an event whose adoption is a no-op.
+ * - **Lost storage** is no choice of the user's and is never pushed. A picture
+ *   lost on its own is taken from the account again; once the joined marker is
+ *   gone too, as after clearing the site's data, nothing moves either way until
+ *   the next reconcile.
  * - **Offline push failure** leaves local applied and retries on the next
  *   local change, or on the next start with no remote event.
  *
@@ -168,6 +183,14 @@ export class AccountDataMirror<TLocal> {
   private serverTruthReady: boolean;
 
   private localDirty = false;
+
+  /** Whether the marker was there in this run: gone since, the storage was cleared. */
+  private wasJoined: boolean;
+
+  /** Whether the local picture is lost and waits for the account's. */
+  private localLost = false;
+
+  private lostTimer: ReturnType<typeof setTimeout> | undefined;
 
   /**
    * The local picture as it stood before the server-truth gate opened, kept
@@ -195,6 +218,7 @@ export class AccountDataMirror<TLocal> {
     this.onReadyChange = options.onReadyChange;
     this.syncEnabled = options.syncEnabled;
     this.serverTruthReady = source.ready();
+    this.wasJoined = this.isJoined();
     // The UI is live on what the device stored before the first sync, so the
     // user can be hiding things before this gate opens. Remember what they
     // started from.
@@ -221,6 +245,7 @@ export class AccountDataMirror<TLocal> {
   dispose(): void {
     this.unsubscribeSource();
     this.stopLocalSubscription();
+    this.settleLost();
   }
 
   /**
@@ -309,6 +334,7 @@ export class AccountDataMirror<TLocal> {
     this.syncEnabled = false;
     this.stopLocalSubscription();
     this.localDirty = false;
+    this.settleLost();
     if (keep === 'none') this.config.local.write(this.config.empty);
     this.setStatus('off');
     this.config.setSyncEnabled(false);
@@ -341,8 +367,17 @@ export class AccountDataMirror<TLocal> {
     this.adopt(remote);
   };
 
-  private handleLocalChange = () => {
+  private handleLocalChange = (lost = false) => {
     if (!this.syncEnabled) return;
+    if (this.wasJoined && !this.isJoined()) return;
+    if (lost) {
+      this.localDirty = false;
+      this.localLost = true;
+      this.lostTimer ??= setTimeout(this.recoverLost, LOST_SETTLE_MS);
+      return;
+    }
+    // Not even with a change the user makes to it: the rest is missing.
+    if (this.localLost) return;
     if (!this.serverTruthReady) {
       this.localDirty = true;
       // A device that has not joined yet holds the write back instead: the
@@ -352,6 +387,21 @@ export class AccountDataMirror<TLocal> {
     } else if (this.currentStatus !== 'synced') return;
     this.push();
   };
+
+  private recoverLost = () => {
+    this.lostTimer = undefined;
+    // The reconcile at the gate adopts what the account has.
+    if (!this.serverTruthReady || !this.syncEnabled || !this.isJoined()) return;
+    this.settleLost();
+    const remote = this.config.readRemote(this.source, true);
+    if (remote !== undefined) this.adopt(remote);
+  };
+
+  private settleLost(): void {
+    clearTimeout(this.lostTimer);
+    this.lostTimer = undefined;
+    this.localLost = false;
+  }
 
   private startLocalSubscription(): void {
     if (this.unsubscribeLocal) return;
@@ -375,6 +425,7 @@ export class AccountDataMirror<TLocal> {
 
   private setJoined(): void {
     localStorage.setItem(syncJoinedKey(this.config.feature, this.config.userId), 'true');
+    this.wasJoined = true;
   }
 
   private adopt(remote: TLocal): void {
@@ -416,6 +467,7 @@ export class AccountDataMirror<TLocal> {
    */
   private reconcile(): void {
     if (!this.serverTruthReady || !this.syncEnabled) return;
+    this.settleLost();
 
     const remote = this.config.readRemote(this.source, this.isJoined());
     const local = this.config.local.read();

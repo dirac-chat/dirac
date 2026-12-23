@@ -1,7 +1,13 @@
 import { createStore } from 'jotai';
 import { AccountDataEvent, DiracHiddenMediaContent } from '../../types/matrix/accountData';
-import { HIDDEN_ROOM_MEDIA_PREFIX, HIDDEN_USER_MEDIA_PREFIX, HiddenMediaAtom } from './hiddenMedia';
+import {
+  HIDDEN_ROOM_MEDIA_PREFIX,
+  HIDDEN_USER_MEDIA_PREFIX,
+  HiddenMediaAtom,
+  hasStoredHiddenMedia,
+} from './hiddenMedia';
 import { AccountDataMirrorConfig, AccountDataSource } from './accountDataMirror';
+import { changedInOtherTab } from './utils/atomWithLocalStorage';
 
 /** Feature key: names the joined marker and the join prompt's entry. */
 export const HIDDEN_MEDIA_SYNC_FEATURE = 'hiddenMedia';
@@ -101,7 +107,10 @@ export const makeHiddenMediaMirrorConfig = ({
         userIds: lists.userIds,
         roomIds: lists.roomIds,
       }),
-    subscribe: (listener) => store.sub(hiddenMediaAtom, listener),
+    subscribe: (listener) =>
+      store.sub(hiddenMediaAtom, () =>
+        listener(changedInOtherTab() && !hasStoredHiddenMedia(userId))
+      ),
   },
   readRemote: readRemoteLists,
   pushRemote: pushRemoteLists,
