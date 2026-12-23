@@ -32,6 +32,7 @@ import { ClientLayout } from '../src/app/pages/client/ClientLayout';
 import { ModalFullScreen, ModalWide } from '../src/app/styles/Modal.css';
 import { BackgroundDotPattern } from '../src/app/styles/Patterns.css';
 import { useSetMobileNavOpen } from '../src/app/state/mobileNav';
+import { MockBackend, MockBackendProvider } from './support/mockBackend';
 import { themeValue } from './support/themeProbe';
 
 const params = new URLSearchParams(window.location.search);
@@ -40,6 +41,10 @@ document.documentElement.classList.add(
   getTheme(undefined, params.get('theme') === 'light' ? ThemeKind.Light : ThemeKind.Dark).id
 );
 if (/Android/i.test(window.navigator.userAgent)) document.body.dataset.platform = 'android';
+
+// The layout asks which spaces the account is in: none.
+const backend = new MockBackend({ account: '@me:example.org' });
+backend.keyed('rooms', {}, []);
 
 type Part = 'nav' | 'page';
 const refs = {
@@ -262,7 +267,9 @@ function Harness() {
 createRoot(document.getElementById('root') as HTMLElement).render(
   <Provider>
     <MemoryRouter initialEntries={['/home/test-room']}>
-      <Harness />
+      <MockBackendProvider backend={backend}>
+        <Harness />
+      </MockBackendProvider>
     </MemoryRouter>
   </Provider>
 );

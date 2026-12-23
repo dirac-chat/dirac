@@ -493,15 +493,21 @@ const edges = async () => {
   const plain = await open('view=base');
   assert.deepEqual(await insets(plain), { safe: '0px', window: '0px', root: '0px' });
   await display(plain, { top: 40, right: 10, bottom: 20, left: 12 });
-  // The root element keeps clear of the top alone; the rest is each surface's own.
+  // The root element keeps clear of every edge, as on an iPad.
   assert.deepEqual(await insets(plain), {
     safe: '40px 10px 20px 12px',
     window: '40px',
-    root: '40px 0px 0px',
+    root: '40px 10px 20px 12px',
   });
   await bars(plain, { 'inset-top': '90px' });
   assert.equal((await insets(plain)).window, '40px', 'the bars are the Android app’s alone');
   await plain.close();
+
+  // Around columns side by side it leaves the edge below to them.
+  const columns = await open('view=frame');
+  await display(columns, { top: 40, right: 10, bottom: 20, left: 12 });
+  assert.equal((await insets(columns)).root, '40px 10px 0px 12px');
+  await columns.close();
 
   const android = await open('view=base', { userAgent: ANDROID });
   assert.deepEqual(await insets(android), { safe: '0px', window: '0px', root: '0px' });
