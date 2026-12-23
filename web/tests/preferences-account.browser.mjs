@@ -917,6 +917,36 @@ check('Account: the name is changed, and a refusal is said', async (view) => {
   await done();
 });
 
+check('Account: a saved name is no typed text, also before it comes back', async (view) => {
+  const { page, row, settings, done } = await open(view, { at: 'settings=account' });
+  const field = row('displayName').getByRole('textbox', { name: 'Display name' });
+  const save = row('displayName').getByRole('button', { name: 'Save' });
+  // The homeserver takes it, and the account does not say so yet.
+  await inWorld(page, `world.backend.handle('profile.setDisplayName', () => null)`);
+  await field.fill('Mika A.');
+  await save.click();
+  await save.waitFor({ state: 'detached' });
+  assert.equal(await field.inputValue(), 'Mika A.');
+  // What is typed on top of it can be taken back to it.
+  await field.fill('Mika Arai');
+  await save.waitFor();
+  await row('displayName')
+    .getByRole('button', { name: /undo what you typed/ })
+    .click();
+  assert.equal(await field.inputValue(), 'Mika A.');
+  await field.press('Escape');
+  await settings.waitFor({ state: 'detached' });
+  // Another app is quicker to give it another name.
+  await inWorld(page, `world.profile({ displayName: 'Mika of the harbor' })`);
+  await page.evaluate(() => {
+    window.location.hash = '#/home/!room:harbor.example?settings=account';
+  });
+  await field.waitFor();
+  assert.equal(await field.inputValue(), 'Mika of the harbor');
+  assert.equal(await save.count(), 0);
+  await done();
+});
+
 check('Escape leaves typed text alone, and leaves once it is saved', async (view) => {
   const { page, row, settings, done } = await open(view, { at: 'settings=account' });
   const field = row('displayName').getByRole('textbox', { name: 'Display name' });

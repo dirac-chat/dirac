@@ -29,7 +29,6 @@ import {
 } from 'folds';
 import { BUTTON, BUTTON_TEXT, RoleDot } from '../../components/act';
 import { PopOut } from '../../components/popout';
-import { useAlive } from '../../hooks/useAlive';
 import { markSaved, stopPropagation } from '../../utils/keyboard';
 import { useEditable } from './editable';
 import { useDraft } from './room/drafts';
@@ -542,36 +541,42 @@ export function TextValue({
   const own = useState<string>();
   const outliving = useDraft<string>(draft ?? '');
   const [typed, setTyped] = draft === undefined ? own : outliving;
-  const alive = useAlive();
-  const before = useRef(value);
+  // What was saved from here shows until what is kept has changed.
+  const [saved, setSaved] = useState<{ text: string; over: string }>();
+  const latest = useRef(value);
+  useLayoutEffect(() => {
+    latest.current = value;
+    setSaved(undefined);
+  }, [value]);
+  const kept = saved?.over === value ? saved.text : value;
+  const before = useRef(kept);
   const noteId = useId();
   const typing = useRef<HTMLElement>(null);
   useLayoutEffect(() => {
     const last = before.current;
-    before.current = value;
-    // What was saved from here follows what is kept, as an untouched field does.
-    if (last !== value) {
-      setTyped((now) =>
-        now !== undefined && [last, value].includes(now.trim()) ? undefined : now
-      );
+    before.current = kept;
+    // What is kept now is no typed text any more, as in an untouched field.
+    if (last !== kept) {
+      setTyped((now) => (now !== undefined && [last, kept].includes(now.trim()) ? undefined : now));
     }
-  }, [value, setTyped]);
-  const shown = typed ?? value;
+  }, [kept, setTyped]);
+  const shown = typed ?? kept;
   // What is kept may have a space at its end, which nobody typed here.
-  const changed = typed !== undefined && typed.trim() !== value;
+  const changed = typed !== undefined && typed.trim() !== kept;
   // What is kept is nothing that Escape could lose, also what arrives later.
   useEffect(() => {
     if (!changed) markSaved(typing.current);
-  }, [changed, value]);
-  if (!editable) return <PlainValue>{value || placeholder}</PlainValue>;
+  }, [changed, kept]);
+  if (!editable) return <PlainValue>{kept || placeholder}</PlainValue>;
   const type = (next: string | undefined) => {
-    setTyped(next === value ? undefined : next);
-    onChange?.(next ?? value);
+    setTyped(next === kept ? undefined : next);
+    onChange?.(next ?? kept);
   };
   const keep = async (next: string) => {
-    const saved = await onSave(next);
-    // Left meanwhile, nothing is there to see that it is what is kept now.
-    if (saved === true && !alive()) setTyped((now) => (now?.trim() === next ? undefined : now));
+    if ((await onSave(next)) !== true) return;
+    // No draft any more, also where the page is left before what is kept says so.
+    setTyped((now) => (now?.trim() === next ? undefined : now));
+    if (latest.current === value) setSaved({ text: next, over: value });
   };
   const ref = (field: HTMLInputElement | HTMLTextAreaElement | null) => {
     typing.current = field;
