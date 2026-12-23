@@ -1,5 +1,5 @@
 import React, { FormEventHandler, useMemo, useState } from 'react';
-import { Icons, Input } from 'folds';
+import { Box, Icons, Input } from 'folds';
 import { useAtomValue } from 'jotai';
 import type { AccountSummary } from '../../../../backend/protocol.gen';
 import { fxTwitterAskerNote } from '../../../components/url-preview/twitterUrl';
@@ -14,10 +14,10 @@ import {
 import { isUserId } from '../../../utils/matrix';
 import type { PageProps } from '../SettingsPlace';
 import { JoinList } from '../JoinList';
-import { Act, Flag } from '../controls';
+import { Act, Flag, Pick } from '../controls';
 import { PersonFace, RoomFace } from '../faces';
 import { useFollow } from '../links';
-import { LinkRow, Mark, Row, Section, Spot, Toggle } from '../rows';
+import { LinkRow, Row, Section, Spot, Toggle } from '../rows';
 import { useSetting } from '../store';
 import { Problem, useAct } from '../useAct';
 import { Person, PersonFlag, usePeople } from '../usePeople';
@@ -41,7 +41,7 @@ function ActivitySections({ who }: { who: AccountSummary }) {
   const presenceNote = usePresenceNote();
   return (
     <>
-      <Section title="What others see" mark={<Mark kind="sealed" />}>
+      <Section title="What others see">
         <Toggle s="activity" value={activity} onChange={setActivity} />
       </Section>
       <Section title="What you see">
@@ -55,7 +55,7 @@ function PreviewSection() {
   const follow = useFollow();
   const [{ show }, choose] = useEncUrlPreview();
   return (
-    <Section title="Links in encrypted rooms" mark={<Mark kind="sealed" />}>
+    <Section title="Links in encrypted rooms">
       <Toggle
         s="encryptedPreviews"
         value={show}
@@ -77,6 +77,7 @@ const FLAGS = [
   { flag: 'media', name: 'Media hidden', icon: Icons.EyeBlind },
   { flag: 'mentions', name: 'Mentions quiet', icon: Icons.BellMute },
 ] as const;
+const ADD_AS = FLAGS.map(({ flag, name }) => ({ value: flag, label: name }));
 
 function PersonRow({
   person,
@@ -116,6 +117,7 @@ function PeopleSection({ who }: { who: AccountSummary }) {
   const controller = useHiddenMediaSyncController();
   const adding = useAct();
   const [typed, setTyped] = useState('');
+  const [as, setAs] = useState<PersonFlag>('blocked');
   const [wrong, setWrong] = useState<string>();
   const submit: FormEventHandler = async (evt) => {
     evt.preventDefault();
@@ -129,7 +131,7 @@ function PeopleSection({ who }: { who: AccountSummary }) {
       return;
     }
     setWrong(undefined);
-    if (await adding.run(() => add(id))) setTyped('');
+    if (await adding.run(() => add(id, as))) setTyped('');
   };
   const problem = wrong ?? adding.problem;
   return (
@@ -143,7 +145,7 @@ function PeopleSection({ who }: { who: AccountSummary }) {
               size="400"
               radii="400"
               placeholder="@someone:example.org"
-              aria-label="Matrix ID of someone to block"
+              aria-label="Matrix ID of someone to add"
               aria-invalid={!!problem || undefined}
               autoCapitalize="off"
               autoComplete="off"
@@ -155,9 +157,12 @@ function PeopleSection({ who }: { who: AccountSummary }) {
               }}
             />
           </div>
-          <Act submit icon={Icons.Plus} label="Add and block" busy={adding.busy}>
-            Add
-          </Act>
+          <Box alignItems="Center" gap="200" shrink="No">
+            <Pick label="Add as" value={as} options={ADD_AS} onChange={setAs} />
+            <Act submit icon={Icons.Plus} busy={adding.busy}>
+              Add
+            </Act>
+          </Box>
           {problem && <Problem>{problem}</Problem>}
         </form>
       </Spot>

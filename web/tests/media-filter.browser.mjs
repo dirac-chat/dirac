@@ -12,7 +12,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chromium, firefox, webkit } from 'playwright-core';
 import { device, eventually, goOnUnverified, png } from './support/homeserver.mjs';
-import { closeSettings, openSettings, settingRow, settingsOf } from './support/openSettings.mjs';
+import { closeSettings, openSettings, settingsOf } from './support/openSettings.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
@@ -214,7 +214,7 @@ const run = async () => {
   };
   /** Whether the settings, open at Privacy, list `userId` with their media hidden. */
   const hiddenHere = (page, userId) =>
-    settingRow(page, 'people')
+    settingsOf(page)
       .locator(`[data-row="${userId}"]`)
       .getByRole('button', { name: /: Media hidden$/ });
   const ownList = (page) => settingsOf(page).getByText('This device keeps its own list.');

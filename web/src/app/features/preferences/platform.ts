@@ -6,11 +6,12 @@ import { sessionsKeptBy } from '../../host/ways';
  * few things that only one kind has (a tray, a proxy of its own). A browser
  * tab of the desktop app is the desktop app.
  */
-export type Platform = 'desktop' | 'android' | 'web' | 'server';
+export type Platform = 'desktop' | 'android' | 'ios' | 'web' | 'server';
 
 const PLATFORMS = {
   desktop: 'desktop',
   android: 'android',
+  ios: 'ios',
   server: 'server',
   browser: 'web',
 } satisfies Record<ReturnType<typeof sessionsKeptBy>, Platform>;

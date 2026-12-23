@@ -248,8 +248,8 @@ const run = async (context, page) => {
 
   await step('foreign space menu entries', async () => {
     // The menu of another account's space has the entries of the open
-    // account's own space menu, in the same order; those that need the
-    // account on the screen open the space there first, then do what they say.
+    // account's own space menu, in the same order. Invite, which needs the
+    // account on the screen, opens the space there first.
     const names = [
       'Mark as Read',
       'Pin',
@@ -299,14 +299,17 @@ const run = async (context, page) => {
     await tileOf(b, yard).click({ button: 'right', ...PATIENCE });
     assert.deepEqual(await entries(), ownOrphan, "another account's top space menu");
 
-    // Space Settings: the space opens in its account, with its settings.
+    // Space Settings: they open as that account over what is on the screen,
+    // which is still there once they are left.
     await page.getByRole('button', { name: 'Space Settings', exact: true }).click(PATIENCE);
-    await showsAccount(page, b.userId);
-    await settingsOf(page).getByRole('button', { name: 'Permissions' }).waitFor(PATIENCE);
+    const yardName = settingsOf(page).getByRole('textbox', { name: 'Name of the space' });
+    await yardName.waitFor(PATIENCE);
+    assert.match(page.url(), new RegExp(`settingsAccount=${encodeURIComponent(b.userId)}`));
+    await showsAccount(page, a.userId);
     await closeSettings(page, PATIENCE);
+    await showsAccount(page, a.userId);
 
-    // Invite: the same, with the invite prompt.
-    await openAs(a.userId);
+    // Invite: the space opens in its account, with the invite prompt.
     await tileOf(b, yard).click({ button: 'right', ...PATIENCE });
     await page.getByRole('button', { name: 'Invite', exact: true }).click(PATIENCE);
     await showsAccount(page, b.userId);

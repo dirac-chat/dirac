@@ -4,6 +4,7 @@ import type { Platform } from './platform';
 const APP_NAMES: Record<Platform, string> = {
   desktop: 'Desktop App',
   android: 'Android App',
+  ios: 'App',
   web: 'This Browser',
   server: 'This Browser',
 };

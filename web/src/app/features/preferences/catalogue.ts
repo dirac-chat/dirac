@@ -93,8 +93,6 @@ export type SettingInfo = {
   words?: string;
   /** Only where it differs from its page's layer. */
   layer?: Layer;
-  /** Encrypted before it is kept in the account. */
-  sealed?: boolean;
   on?: Platform[];
   /** Only in a tab of the web browser, not in the desktop app's own window. */
   inTab?: boolean;
@@ -189,14 +187,12 @@ export const SETTINGS = list({
     section: 'Keywords',
     title: 'Keywords',
     words: 'keyword messages words highlight',
-    sealed: true,
   },
   keywordMatch: {
     page: 'notifications',
     section: 'Keywords',
     title: 'Match',
     words: 'keyword matching substring whole words inside',
-    sealed: true,
   },
   ownRooms: {
     page: 'notifications',
@@ -218,7 +214,6 @@ export const SETTINGS = list({
     title: 'Typing and read receipts',
     note: 'Off, you do not see when others type either.',
     words: 'hide typing read receipts activity seen',
-    sealed: true,
   },
   presence: {
     page: 'privacy',
@@ -233,7 +228,6 @@ export const SETTINGS = list({
     title: 'Preview links in encrypted rooms',
     note: 'Your homeserver then learns the links.',
     words: 'url preview encrypted room link previews',
-    sealed: true,
   },
   people: {
     page: 'privacy',
@@ -397,7 +391,6 @@ export const SETTINGS = list({
     section: 'Links',
     title: 'Ask before opening a link',
     words: 'warn before opening links external confirm',
-    sealed: true,
     on: ['desktop'],
   },
 
@@ -461,12 +454,6 @@ export const SETTINGS = list({
   },
 
   // The app on this device
-  sync: {
-    page: 'app',
-    section: 'Your preferences',
-    title: 'The same on all my devices',
-    words: 'sync across devices preferences synced account',
-  },
   tray: {
     page: 'app',
     section: 'Window',
@@ -519,7 +506,7 @@ export const SETTINGS = list({
     title: 'Add a short code to file names',
     note: 'So that two files never have the same name.',
     words: 'unique download filenames suffix',
-    on: ['desktop', 'web', 'server'],
+    on: ['desktop', 'ios', 'web', 'server'],
   },
   signOutServer: {
     page: 'app',

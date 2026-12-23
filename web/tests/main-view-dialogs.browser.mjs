@@ -237,7 +237,7 @@ await mainViewSuite((check) => {
     await page.keyboard.press('Escape');
     await over.getByTestId('user-profile').waitFor({ state: 'detached' });
     assert.deepEqual(await asked(view), before);
-    await eventually(() => focused(view), 'button: Ada Quill');
+    await eventually(() => focused(view), 'the message box');
     assert.equal(await view.composer.innerText(), DRAFT);
   });
 

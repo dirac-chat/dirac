@@ -187,7 +187,7 @@ function IndexSwitch({ who, alone, used }: { who: AccountSummary; alone: boolean
           </Act>
         </Row>
       )}
-      {resetting && <ResetIndex keepPicks onClose={() => setResetting(false)} />}
+      {resetting && <ResetIndex keepPicks unread onClose={() => setResetting(false)} />}
     </>
   );
 }

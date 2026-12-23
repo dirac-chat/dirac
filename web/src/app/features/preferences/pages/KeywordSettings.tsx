@@ -2,7 +2,7 @@ import React, { FormEventHandler, useRef, useState } from 'react';
 import { Icon, Icons, Input, Text } from 'folds';
 import type { AccountSummary } from '../../../../backend/protocol.gen';
 import { Act, Segments } from '../controls';
-import { Mark, Row, Section } from '../rows';
+import { Row, Section } from '../rows';
 import { useSetting } from '../store';
 import * as controls from '../controls.css';
 import * as css from '../rows.css';
@@ -32,7 +32,7 @@ export function KeywordSettings({ who }: { who: AccountSummary }) {
   };
 
   return (
-    <Section title="Keywords" mark={<Mark kind="sealed" />}>
+    <Section title="Keywords">
       <Row
         s="keywords"
         title="Words that notify you"

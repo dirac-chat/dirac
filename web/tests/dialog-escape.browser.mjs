@@ -218,7 +218,12 @@ try {
     // eslint-disable-next-line no-await-in-loop
     await page.keyboard.press('Escape');
     // eslint-disable-next-line no-await-in-loop
-    await eventually(async () => (await overlays()) === 0, `${name} closes on Escape`);
+    await eventually(async () => (await overlays()) === 0, `${name} closes on Escape`).catch(
+      async (error) => {
+        await page.screenshot({ path: `tmp/dialog-escape-${name.replace(/ /g, '-')}.png` });
+        throw error;
+      }
+    );
     // eslint-disable-next-line no-await-in-loop
     await pause(SETTLE);
     // eslint-disable-next-line no-await-in-loop

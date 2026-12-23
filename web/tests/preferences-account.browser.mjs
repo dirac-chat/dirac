@@ -431,6 +431,15 @@ check('people are blocked, blurred and quieted in one list', async (view) => {
     true,
     'the one just added is at the top'
   );
+  // Someone's mentions alone can be kept quiet, without blocking them first.
+  const blocks = (await asked(page, 'user.ignore')).length;
+  await row('people').getByRole('button', { name: 'Add as: Blocked' }).click();
+  await page.getByRole('menuitemradio', { name: 'Mentions quiet' }).click();
+  await page.getByRole('menu').waitFor({ state: 'detached' });
+  await field.fill('@yan:elsewhere.example');
+  await field.press('Enter');
+  await eventually(() => pressed('yan'), [false, false, true]);
+  assert.equal((await asked(page, 'user.ignore')).length, blocks);
   await done();
 });
 
@@ -522,6 +531,11 @@ check('Devices: verification says how it stands and what to do', async (view) =>
     { verificationError: false, verified: true, recovery: 'enabled' },
     'This device is verified'
   );
+  // While another window resets the identity, a reset can be asked for here
+  // too: it waits for the other one.
+  await says({ resetProgress: 'checking', resetId: 7 }, /Checking the reset with your homeserver/);
+  await row('recovery').getByRole('button', { name: 'Recovery key: Change' }).click();
+  await page.getByRole('menuitemradio', { name: /^Reset your identity/ }).waitFor();
   await done();
 });
 
@@ -581,8 +595,12 @@ check('Devices: how far the message keys are is said while they come', async (vi
   await inWorld(page, `world.keyBackup({ restore: { total: 400, done: 100 } })`);
   await backup.getByText('Restoring: 25%').waitFor();
   await backup.getByText('100 / 400').waitFor();
-  await inWorld(page, `world.keyBackup({ restore: undefined })`);
+  await inWorld(
+    page,
+    `world.keyBackup({ restore: undefined, restored: true, restorePartial: { failed: 2, total: 400 } })`
+  );
   await page.getByTestId('backup-restore-progress').waitFor({ state: 'detached' });
+  await row('verified').getByText('2 of 400 message keys could not be loaded.').waitFor();
   await done();
 });
 
