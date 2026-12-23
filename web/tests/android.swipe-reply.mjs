@@ -261,7 +261,7 @@ const run = async () => {
   await sleep(700);
   console.log('CASE a scroll that drifts left scrolls: pass');
 
-  const code = rowOf('const route').locator('#code-block-content').locator('xpath=..');
+  const code = rowOf('const route').locator('[data-code-scroll]');
   await swipe(await pointOn(code), -150, 2, 300);
   await eventually(
     async () => (await code.evaluate((element) => element.scrollLeft)) > 60,
