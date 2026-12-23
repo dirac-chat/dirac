@@ -203,6 +203,50 @@ fn a_hit_is_looked_up_once_however_many_rooms_are_asked_for() {
     assert!(hits.ends_with("(id=?)"), "{plan:?}");
 }
 
+/// A custom emoji is found by its name also where the name begins with a
+/// capital outside ASCII, before and after the names are gathered anew.
+#[test]
+fn a_custom_emoji_named_in_any_script_is_found() {
+    let mut index = Index::in_memory().unwrap();
+    let mut apple = reaction("$r1", "$1", BOB, 5, "mxc://example.org/apple");
+    apple.shortcode = Some("ÄpfelЖук".to_owned());
+    let mut again = reaction("$r2", "$1", ALICE, 6, "mxc://example.org/apple");
+    again.shortcode = Some("äpfelжук".to_owned());
+    apply(
+        &mut index,
+        vec![
+            Change::Message(message("$1", ROOM, ALICE, 1, "x")),
+            Change::Reaction(apple),
+            Change::Reaction(again),
+        ],
+    );
+    let named = |index: &Index| {
+        let params = EmojiParams {
+            rooms: Vec::new(),
+            query: "ÄPFELж".to_owned(),
+            limit: 10,
+        };
+        let found = index.emoji(&params, &[ROOM.to_owned()]).unwrap();
+        found
+            .into_iter()
+            .map(|one| (one.shortcode, one.uses, one.latest))
+            .collect::<Vec<_>>()
+    };
+    let expected = vec![("äpfelжук".to_owned(), 2, 6)];
+    assert_eq!(named(&index), expected);
+    // Another room's forget gathers the names again.
+    apply(
+        &mut index,
+        vec![Change::Message(message("$2", OTHER, ALICE, 7, "y"))],
+    );
+    index
+        .handle(Op::Forget {
+            room_id: OTHER.to_owned(),
+        })
+        .unwrap();
+    assert_eq!(named(&index), expected);
+}
+
 #[test]
 fn match_diagnostics_use_the_same_text_and_filters_as_search() {
     let mut index = Index::in_memory().unwrap();

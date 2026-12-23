@@ -22,7 +22,8 @@ use dirac_protocol::{
     },
 };
 use rusqlite::{
-    Connection, OptionalExtension, Transaction, params, params_from_iter, types::Value,
+    Connection, OptionalExtension, Transaction, functions::FunctionFlags, params, params_from_iter,
+    types::Value,
 };
 use serde_json::json;
 
@@ -252,6 +253,22 @@ fn contains_pattern(query: &str) -> String {
     pattern
 }
 
+/// The functions of ours that this module's SQL calls; nothing the file
+/// keeps names them:
+/// - `lower_case(text)`: in lower case whatever the script, where SQLite's
+///   `lower` knows ASCII only;
+fn add_functions(conn: &Connection) -> Result<()> {
+    let flags = FunctionFlags::SQLITE_UTF8
+        | FunctionFlags::SQLITE_DETERMINISTIC
+        | FunctionFlags::SQLITE_DIRECTONLY;
+    conn.create_scalar_function("lower_case", 1, flags, |ctx| {
+        Ok(ctx
+            .get::<Option<String>>(0)?
+            .map(|text| text.to_lowercase()))
+    })?;
+    Ok(())
+}
+
 fn placeholders(n: usize) -> String {
     vec!["?"; n].join(",")
 }
@@ -289,6 +306,7 @@ impl Index {
     fn set_up(conn: Connection, journal: Journal) -> Result<Self> {
         // Before anything is set that the file keeps, as its journal mode.
         refuse_newer(&conn)?;
+        add_functions(&conn)?;
         conn.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
         let mode = match journal {
             Journal::Wal => "WAL",
@@ -1966,11 +1984,12 @@ impl Index {
             return Ok(Vec::new());
         }
         let sql = format!(
-            "SELECT e.key, r.shortcode, COUNT(*), MAX(r.ts) FROM emoji e \
-             JOIN reactions r ON r.key = e.key AND lower(r.shortcode) = e.shortcode_lc \
-             WHERE e.shortcode_lc LIKE ? ESCAPE '\\' AND r.room_id IN ({}) \
-             GROUP BY e.key, e.shortcode_lc \
-             ORDER BY COUNT(*) DESC, MAX(r.ts) DESC, e.shortcode_lc LIMIT ?",
+            "SELECT e.key, r.shortcode, COUNT(*), MAX(r.ts) FROM \
+             (SELECT DISTINCT key, lower_case(shortcode_lc) AS name FROM emoji) e \
+             JOIN reactions r ON r.key = e.key AND lower_case(r.shortcode) = e.name \
+             WHERE e.name LIKE ? ESCAPE '\\' AND r.room_id IN ({}) \
+             GROUP BY e.key, e.name \
+             ORDER BY COUNT(*) DESC, MAX(r.ts) DESC, e.name LIMIT ?",
             placeholders(rooms.len())
         );
         let mut bind = vec![Value::Text(contains_pattern(&query))];
@@ -2538,8 +2557,8 @@ fn rebuild_emoji(tx: &Transaction<'_>) -> Result<()> {
     tx.execute_batch(
         "DELETE FROM emoji;
          INSERT INTO emoji (key, shortcode_lc, shortcode, uses, latest)
-         SELECT key, lower(shortcode), shortcode, COUNT(*), MAX(ts) FROM reactions
-         WHERE shortcode IS NOT NULL AND key LIKE 'mxc://%' GROUP BY key, lower(shortcode);",
+         SELECT key, lower_case(shortcode), shortcode, COUNT(*), MAX(ts) FROM reactions
+         WHERE shortcode IS NOT NULL AND key LIKE 'mxc://%' GROUP BY key, lower_case(shortcode);",
     )
 }
 
