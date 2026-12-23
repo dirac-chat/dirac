@@ -29,7 +29,7 @@ import { useAlive } from '../../hooks/useAlive';
 import { useRefuseStrayFiles } from '../../hooks/useFileDrop';
 import { accountDeliveryLedger } from '../../notifications/delivery';
 import { claimNotification } from '../../notifications/backend';
-import { isSealed, notificationBody } from '../../notifications/body';
+import { isSealed, notificationBody, saysSender } from '../../notifications/body';
 import {
   AccountProvider,
   useAccount,
@@ -501,7 +501,7 @@ function MessageNotifications({ shown, slot }: { shown: boolean; slot: string })
           !already.desktopDeliveredAt &&
           !deliveryLedger.hasDesktopDelivered(eventId)
             ? now
-                .notify(alert, room.name, roomAvatarMxc(room, room.isDirect), room.isDirect)
+                .notify(alert, room.name, roomAvatarMxc(room, room.isDirect), saysSender(room))
                 .then((delivered) => {
                   if (!delivered) return false;
                   const at = Date.now();
