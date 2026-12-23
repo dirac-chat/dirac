@@ -160,6 +160,29 @@ test('a manual retry or a new call starts a fresh set of attempts', () =>
     assert.equal(retry.attempt?.phase, 'connecting');
   }));
 
+test('the next attempts start as the user left the failed one', () =>
+  withTimers(() => {
+    const { retry, launched } = setup();
+    const muted = { ...ROOM, pref: 'muted' };
+    retry.start(ROOM);
+    retry.failed('!a:test', false, undefined, () => muted);
+    mock.timers.tick(CALL_RETRY_DELAYS_MS[0]);
+    assert.deepEqual(launched[1], muted);
+
+    // Nothing was changed since: the last choice stays, also for the user's own retry.
+    retry.failed('!a:test', false);
+    mock.timers.tick(CALL_RETRY_DELAYS_MS[1]);
+    retry.failed('!a:test', false);
+    retry.retry();
+    assert.deepEqual(launched.slice(2), [muted, muted]);
+
+    // A failure that is not this call's changes nothing.
+    retry.failed('!b:test', false, undefined, () => ROOM);
+    retry.failed('!a:test', false);
+    mock.timers.tick(CALL_RETRY_DELAYS_MS[0]);
+    assert.deepEqual(launched[4], muted);
+  }));
+
 test('cancel stops pending retries and clears the state', () =>
   withTimers(() => {
     const { retry, launched, states } = setup();

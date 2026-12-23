@@ -238,8 +238,9 @@ class MainView {
 
   /** Whether the element is within what the window shows. */
   async inSight(locator) {
-    if ((await locator.count()) === 0) return false;
-    return locator.first().evaluate((element) => {
+    // Looked for and measured in one go: one that has just gone is not waited for.
+    return locator.evaluateAll(([element]) => {
+      if (!element) return false;
       const { top, bottom, left, right, width, height } = element.getBoundingClientRect();
       if (width === 0 || height === 0) return false;
       const middle = document.elementFromPoint((left + right) / 2, (top + bottom) / 2);
@@ -433,6 +434,7 @@ export async function mainViewSuite(define) {
         now = NOW,
         start = {},
         pictures = {},
+        query = '',
       } = options;
       const context = await browser.newContext({
         ...(phone ? PHONE : DESKTOP),
@@ -474,7 +476,8 @@ export async function mainViewSuite(define) {
       view.pictures = { ...pictures };
       const started = Date.now();
       try {
-        await page.goto(`${base}/tests/main-view.html#${at}`);
+        await options.before?.(view);
+        await page.goto(`${base}/tests/main-view.html${query}#${at}`);
         await run(view);
         await view.finish();
       } catch (error) {

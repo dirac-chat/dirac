@@ -1,0 +1,317 @@
+// A call does only what the person in it does. Through everything that is
+// refreshed, opened, closed, resized or changed around it, it is the same call,
+// with the microphone, the camera and the sound as they were set; none begins
+// that nobody started, and one that ended stays ended. The whole app on the
+// mock backend, with a stand-in for the screen of a call.
+import assert from 'node:assert/strict';
+import {
+  ADA,
+  BRAM,
+  DECK,
+  DOV,
+  DOV_CHAT,
+  GARDEN,
+  HARBOR,
+  callSuite,
+  eventually,
+} from './support/callView.mjs';
+
+const PIER = 'See you at the pier';
+const RAIN = 'Rain is due tonight';
+const inHarbor = { at: `/home/${HARBOR}/` };
+const inDeck = { at: `/home/${DECK}/` };
+
+/** What makes a call the one it is, and how it is set. */
+const stateOf = async (call) => ({
+  frame: await call.mark(),
+  devices: await call.devices(),
+  running: await call.calls('running'),
+  starts: (await call.calls('starts')).length,
+  memberships: await call.calls('memberships'),
+});
+
+/**
+ * A call muted and with the camera on, so that each device has a setting of
+ * its own to lose; and what checks after each step that nothing changed.
+ */
+const settled = async (view, call, start) => {
+  await start();
+  await view.button('Turn Off Microphone').first().click();
+  await view.button('Start Camera').first().click();
+  await call.devicesAre(false, true, true, 'muted, with the camera');
+  const before = await stateOf(call);
+  return async (what) => {
+    await view.page.waitForTimeout(120);
+    assert.deepEqual(await stateOf(call), before, what);
+  };
+};
+
+await callSuite((check) => {
+  check('what is told again changes nothing', inHarbor, async (view, call) => {
+    const same = await settled(view, call, () => call.start());
+    await call.calls('lose');
+    await same('while the rooms, the people and the account are asked for again');
+    await call.sees(true);
+    await call.calls('tellAgain');
+    await same('once they are told again');
+    await view.world('interrupt', HARBOR);
+    await view.world('resume', HARBOR);
+    await view.world('setMembers', HARBOR, [
+      { userId: '@robin:example.org', displayName: 'Robin Vale', powerLevel: 50 },
+      { userId: ADA, displayName: 'Ada Q.', powerLevel: 100 },
+    ]);
+    await same('with other people in the room');
+    await view.world('change', HARBOR, { name: 'Pier Plans' });
+    await view.sees(call.bar.getByRole('button', { name: 'Pier Plans' }), 'the new name');
+    await view.world('push', GARDEN, { id: '$new', sender: BRAM, text: 'Hello' });
+    await same('with news elsewhere');
+    await call.sees(true);
+  });
+
+  check('people coming to the call and leaving it change nothing', inHarbor, async (view, call) => {
+    const same = await settled(view, call, () => call.start());
+    await call.calls('inCall', HARBOR, [ADA, '@robin:example.org|MOCKDEVICE'], true);
+    await same('someone came');
+    await call.calls('inCall', HARBOR, ['@robin:example.org|MOCKDEVICE'], true);
+    await same('and left');
+    await call.calls('inCall', HARBOR, []);
+    await same('even when the room no longer knows of the call');
+    await call.calls('inCall', DECK, [DOV]);
+    await call.calls('inCall', DECK, []);
+    await same('a call elsewhere came and went');
+  });
+
+  check('a connection that goes and comes back changes nothing', inHarbor, async (view, call) => {
+    const same = await settled(view, call, () => call.start());
+    await view.context.setOffline(true);
+    await call.calls('connection', 'offline');
+    await same('offline');
+    await view.page.waitForTimeout(5500);
+    await same('offline for a while, with its banner');
+    await call.sees(true);
+    await view.context.setOffline(false);
+    await call.calls('connection', 'running');
+    await call.calls('lose');
+    await call.calls('tellAgain');
+    await same('and back');
+    await call.sees(true);
+  });
+
+  check('another window in front changes nothing', inHarbor, async (view, call) => {
+    const same = await settled(view, call, () => call.start());
+    await view.inUse(false);
+    await view.page.evaluate(() => {
+      Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true });
+      Object.defineProperty(document, 'hidden', { value: true, configurable: true });
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await same('out of sight');
+    await view.page.evaluate(() => {
+      Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
+      Object.defineProperty(document, 'hidden', { value: false, configurable: true });
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await view.inUse(true);
+    await same('and back');
+  });
+
+  check('a window of any size keeps the call', inHarbor, async (view, call) => {
+    const same = await settled(view, call, () => call.start());
+    for (const chat of [false, true]) {
+      if (chat) await view.button('Open Chat').first().click();
+      for (const [width, height] of [
+        [900, 700],
+        [390, 780],
+        [780, 390],
+        [390, 420],
+        [1280, 800],
+      ]) {
+        await view.page.setViewportSize({ width, height });
+        await same(`${width} x ${height}${chat ? ' with the chat' : ''}`);
+      }
+      await call.sees(true);
+    }
+  });
+
+  check('light and dark change the look of the call alone', inHarbor, async (view, call) => {
+    await view.page.emulateMedia({ colorScheme: 'light' });
+    const same = await settled(view, call, () => call.start());
+    await view.page.emulateMedia({ colorScheme: 'dark' });
+    await same('dark');
+    await eventually(
+      () => call.on(({ heard }) => heard.filter(({ action }) => action === 'theme_change').at(-1)),
+      { action: 'theme_change', data: { name: 'dark' } },
+      'the call is told'
+    );
+    await view.page.emulateMedia({ colorScheme: 'light' });
+    await same('light');
+  });
+
+  check('what opens and closes over a call leaves it alone', inHarbor, async (view, call) => {
+    const { page } = view;
+    const same = await settled(view, call, () => call.start());
+    await view.button('Open Chat').first().click();
+    await same('the chat opened');
+    await view.button('Close chat').click();
+    await same('and closed');
+    await view.button('Members').click();
+    await same('the members');
+    await view.button('Members').click();
+    await view.button('Pinned messages').click();
+    await same('the pinned messages');
+    await page.keyboard.press('Escape');
+    await view.button('More options').first().click();
+    await view.choose('Invite');
+    await same('a dialog');
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('Escape');
+    await same('Escape');
+    await view.button('Call options').click();
+    await page.keyboard.press('Escape');
+    await same('the menu of the call');
+    await page.keyboard.press('Control+k');
+    await view.over.getByRole('textbox').waitFor();
+    await same('finding a room');
+    await page.keyboard.press('Escape');
+    await call.sees(true, 'the call is seen again');
+  });
+
+  check('going all over the app leaves the call alone', inHarbor, async (view, call) => {
+    const { page } = view;
+    const same = await settled(view, call, () => call.start());
+    await view.row('Garden Club').click();
+    await view.sees(view.message(RAIN));
+    await same('another room');
+    await view.row('Voice Deck').click();
+    await view.sees(view.button('Join'));
+    await same('a voice room');
+    for (const address of [
+      '/home/',
+      '/guild/',
+      '/!guild:example.org/',
+      '/!guild:example.org/!looms:example.org/',
+      '/inbox/notifications/',
+      '/explore/',
+      `/home/${encodeURIComponent('!unknown:example.org')}/`,
+    ]) {
+      await page.evaluate((hash) => {
+        window.location.hash = hash;
+      }, address);
+      await page.waitForTimeout(80);
+      await same(address);
+    }
+    await page.goBack();
+    await page.goBack();
+    await same('Back');
+    await page.goForward();
+    await same('Forward');
+    await call.bar.getByRole('button', { name: 'Harbor Plans' }).click();
+    await call.sees(true, 'and there it is');
+    await same('back in its room');
+  });
+
+  check('another window of the app opens and closes', inHarbor, async (view, call) => {
+    const same = await settled(view, call, () => call.start());
+    const other = await view.context.newPage();
+    await other.goto(view.page.url());
+    await other.getByTestId('room-title').waitFor();
+    await same('opened');
+    assert.equal(await other.evaluate(() => window.calls.starts().length), 0, 'none starts there');
+    await other.reload();
+    await other.getByTestId('room-title').waitFor();
+    await other.close();
+    await same('closed');
+  });
+
+  check('someone else rings meanwhile', inHarbor, async (view, call) => {
+    const same = await settled(view, call, () => call.start());
+    await call.calls('ring', DOV_CHAT, DOV);
+    await view.sees(call.ring);
+    await same('it rings');
+    assert.equal(await call.ring.getByRole('button', { name: 'Voice' }).isDisabled(), true);
+    await view.sees(call.ring.getByText('End the current call to answer.'));
+    await call.ring.getByRole('button', { name: 'Decline' }).click();
+    await call.ring.waitFor({ state: 'detached' });
+    await same('declined');
+  });
+
+  check('a device the call turns on by itself is turned off again', inDeck, async (view, call) => {
+    await view.button('Turn Off Microphone').click();
+    await call.join();
+    await call.devicesAre(false, false, true, 'as it was set');
+    // Element Call falls back to its own defaults when a device appears.
+    await call.on((screen) => screen.device('microphone', true));
+    await call.devicesAre(false, false, true, 'the microphone stays off');
+    await call.on((screen) => screen.device('camera', true));
+    await call.devicesAre(false, false, true, 'the camera stays off');
+    await view.sees(view.button('Turn On Microphone').first());
+
+    // One that goes is shown as off, and is back as it was with the device.
+    await view.button('Turn On Microphone').first().click();
+    await call.devicesAre(true, false, true, 'on by hand');
+    await call.on((screen) => screen.device('microphone', false));
+    await view.sees(view.button('Turn On Microphone').first(), 'the headset is out');
+    await call.on((screen) => screen.device('microphone', true));
+    await call.devicesAre(true, false, true, 'and in again');
+    await view.sees(view.button('Turn Off Microphone').first());
+  });
+
+  check('nothing but a press starts a call', {}, async (view, call) => {
+    const { page } = view;
+    const none = async (what) => {
+      await page.waitForTimeout(120);
+      assert.deepEqual(await call.calls('starts'), [], what);
+    };
+    await call.calls('inCall', DECK, [ADA]);
+    await call.calls('inCall', HARBOR, [ADA]);
+    await page.getByRole('link', { name: /Voice Deck/ }).click();
+    await view.sees(view.button('Join'));
+    await none('a voice room is opened');
+    await view.button('Open Chat').click();
+    await none('its chat');
+    await page.getByRole('link', { name: /Harbor Plans/ }).click();
+    await view.sees(view.message(PIER));
+    await page.goBack();
+    await view.sees(view.button('Join'));
+    await none('Back into it');
+    await page.reload();
+    await view.sees(view.button('Join'));
+    await none('loaded again');
+    await call.calls('lose');
+    await call.calls('tellAgain');
+    await call.calls('inCall', DECK, [ADA, BRAM]);
+    await none('told again');
+    await page.setViewportSize({ width: 390, height: 780 });
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await none('resized');
+  });
+
+  check('a call that ended stays ended', inHarbor, async (view, call) => {
+    await call.start();
+    await view.button('End').first().click();
+    await call.over();
+    await call.calls('lose');
+    await call.calls('tellAgain');
+    await view.row('Garden Club').click();
+    await view.row('Harbor Plans').click();
+    await view.page.setViewportSize({ width: 390, height: 780 });
+    await view.page.setViewportSize({ width: 1280, height: 800 });
+    await call.over('after all that');
+
+    // One that a reload cut off is not taken up again by itself.
+    await call.start();
+    await view.page.reload();
+    await view.sees(view.message(PIER));
+    await call.over('after a reload');
+    assert.deepEqual(await call.calls('starts'), []);
+  });
+
+  check('the call is over with the room that is left', inHarbor, async (view, call) => {
+    await call.start();
+    await view.button('More options').first().click();
+    await view.choose('Leave Room');
+    await view.choose('Leave');
+    await call.calls('end', 'bad_request', 'the account is no longer in the call’s room');
+    await call.over();
+  });
+});

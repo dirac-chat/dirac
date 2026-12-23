@@ -35,14 +35,20 @@ export const startRefusal = (
   return undefined;
 };
 
+/** The same start again, with what the user chose for the media in `embed` by now. */
+export const mediaParams =
+  (embed: Pick<CallEmbed, 'mediaChoices'>) =>
+  (params: CallStartParams): CallStartParams => ({ ...params, pref: embed.mediaChoices() });
+
 /**
- * The parameters of a new embed for the call `embed` runs: the call going on, with the
- * user's media choices by now.
+ * The parameters of a new embed for the call `embed` runs, with the user's media choices by
+ * now. One that connected goes on; one that never did is still to be started, since joining
+ * it would not ring the other person of a direct chat.
  */
 export const reconnectParams =
-  (embed: CallEmbed | undefined) =>
+  (embed: Pick<CallEmbed, 'mediaChoices' | 'connected'> | undefined) =>
   (params: CallStartParams): CallStartParams => ({
     ...params,
-    ongoing: true,
+    ongoing: params.ongoing || embed?.connected === true,
     pref: embed ? embed.mediaChoices() : params.pref,
   });

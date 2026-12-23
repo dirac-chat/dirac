@@ -6,7 +6,7 @@ import {
   offersScreenSharing,
   requestAndroidCapture,
 } from '../../utils/captureGrant';
-import type { BackendClient } from '../../../backend/client';
+import type { BackendClient, BackendError } from '../../../backend/client';
 import type { RingRef } from '../../../backend/protocol.gen';
 import {
   ElementCallIntent,
@@ -118,6 +118,8 @@ export class CallEmbed {
   private readonly joins = new FrameJoins();
 
   private readonly reconnectListeners = new Set<() => void>();
+
+  private readonly lostListeners = new Set<(error: BackendError) => void>();
 
   private readonly relayListeners = new Set<(port?: number) => void>();
 
@@ -447,8 +449,7 @@ export class CallEmbed {
 
   /** What the user chose for the call's media, for a new frame to start with. */
   public mediaChoices(): { microphone: boolean; video: boolean; sound: boolean } {
-    const state = this.control.getState();
-    return { microphone: state.microphone, video: state.video, sound: state.sound };
+    return this.control.mediaChoices();
   }
 
   /** The driver could not start the call (the stream ended before the widget was ready). */
@@ -493,7 +494,25 @@ export class CallEmbed {
       })
     );
     // The driver went away while the call ran: nothing reaches Matrix any more.
-    this.disposables.push(this.listenEvent('error:driver', () => this.teardown.onClose()));
+    this.disposables.push(
+      this.listenEvent<BackendError>('error:driver', (error) => {
+        if (!this.joins.hungUp && !this.leavingState) {
+          this.lostListeners.forEach((listener) => listener(error));
+        }
+        this.teardown.onClose();
+      })
+    );
+  }
+
+  /**
+   * Called when the call is cut off: its driver went away while nobody was leaving. The
+   * embed is torn down right after.
+   */
+  public onLost(callback: (error: BackendError) => void): () => void {
+    this.lostListeners.add(callback);
+    return () => {
+      this.lostListeners.delete(callback);
+    };
   }
 
   /** Stops the widget messaging and removes the iframe, and Element Call's logs with it. */

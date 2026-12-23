@@ -4,7 +4,7 @@ import { Avatar, Box, Button, Icon, Icons, Text, color } from 'folds';
 import { useAtomValue } from 'jotai';
 import { useAccount, useCommand, useStreamValue } from '../../../backend/hooks';
 import { IncomingCall as Ring } from '../../../backend/protocol.gen';
-import { useCallEmbed, useCallStart } from '../../hooks/useCallEmbed';
+import { useCallAttempt, useCallEmbed, useCallError, useCallStart } from '../../hooks/useCallEmbed';
 import { useCallPreferences } from '../../state/hooks/callPreferences';
 import { useRoomSummary } from '../../hooks/useRooms';
 import { useOwnPermissions, useRoomDetails } from '../../hooks/useRoomDetails';
@@ -226,8 +226,13 @@ export function IncomingCalls() {
   // and is looked at again when the page comes back from the background.
   const [looked, setLooked] = useState(0);
   // A ring for the call being joined here stops at once, before the
-  // homeserver tells the backend.
-  const shown = ringing(rings, Date.now()).filter((ring) => ring.roomId !== callEmbed?.roomId);
+  // homeserver tells the backend. A call that failed and only waits to be
+  // closed joins nothing: whoever rings there then is heard.
+  const callError = useCallError(callEmbed);
+  const phase = useCallAttempt(callEmbed?.roomId)?.phase;
+  const tried = phase === 'connecting' || phase === 'retrying';
+  const joining = callError && !tried ? undefined : callEmbed?.roomId;
+  const shown = ringing(rings, Date.now()).filter((ring) => ring.roomId !== joining);
   // Each end of a drawn card is waited for in turn: the next once the one
   // before came.
   const drawn = shown.map((ring) => `${ringRevision(ring)}:${ring.expiresTs}`).join('\n');

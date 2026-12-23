@@ -110,6 +110,20 @@ test('unplugging and replugging devices', () => {
   assert.deepEqual(shown(), [false, true]);
 });
 
+test('a new frame starts with a device on only if the user still wants it on', async () => {
+  const { control, report } = setup(true, true);
+  report(true, true);
+  assert.deepEqual(control.mediaChoices(), { microphone: true, video: true, sound: true });
+
+  // Switched off, with no word from EC any more: off all the same.
+  await control.toggleMicrophone();
+  assert.deepEqual(control.mediaChoices(), { microphone: false, video: true, sound: true });
+
+  // EC lost the camera by itself: it does not come back on in the new frame.
+  report(false, false);
+  assert.deepEqual(control.mediaChoices(), { microphone: false, video: false, sound: true });
+});
+
 test('host toggles only name their own device', async () => {
   const { control, sent, report, shown } = setup(true, false);
   report(true, false);
@@ -119,6 +133,25 @@ test('host toggles only name their own device', async () => {
   report(true, true);
   assert.deepEqual(shown(), [true, true]);
   assert.equal(sent.length, 1);
+});
+
+test('the sound comes back with a press of the user, never with a late report', async () => {
+  const { control, sent, report, shown } = setup(true, false);
+  report(true, false);
+
+  // The camera is still on its way when the sound goes off, and the microphone with it.
+  await control.toggleVideo();
+  control.toggleSound();
+  assert.deepEqual(sent, [{ video_enabled: true }, { audio_enabled: false }]);
+  report(true, true);
+  assert.equal(control.sound, false, 'the report of the camera turns nothing on');
+  report(false, true);
+  assert.deepEqual([shown(), control.sound], [[false, true], false]);
+
+  // The user turns the microphone on: with it they hear again.
+  await control.toggleMicrophone();
+  report(true, true);
+  assert.deepEqual([shown(), control.sound], [[true, true], true]);
 });
 
 test('turning the camera on or off is a message to EC alone, never a change of capture', async () => {

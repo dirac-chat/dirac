@@ -2,7 +2,10 @@ import { createStore } from 'jotai';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { Descendant } from 'slate';
+import type { CallEmbed } from '../plugins/call';
+import { callEmbedAtom } from './callEmbed';
 import {
+  callOver,
   carriedEditIn,
   carriedPositionIn,
   collectCarry,
@@ -48,6 +51,32 @@ test('an update reload carries the composer on screen and the parked drafts, and
   assert.equal(restoreCarry(later, read, 1_000 + 61_000), 0);
   assert.deepEqual(later.get(roomIdToMsgDraftAtomFamily(open)), []);
   assert.equal(collectCarry(createStore()).drafts.length >= 0, true);
+});
+
+test('an update another tab asked for waits for the end of a call here', async () => {
+  const store = createStore();
+  const call = () => ({ dispose: () => undefined } as unknown as CallEmbed);
+  let over = false;
+  store.set(callEmbedAtom, call());
+  callOver(store).then(() => {
+    over = true;
+  });
+  const turn = () =>
+    new Promise((resolve) => {
+      setTimeout(resolve, 0);
+    });
+  await turn();
+  assert.equal(over, false, 'the call runs');
+  // Tried again: the old frame goes and a new one comes in one go.
+  store.set(callEmbedAtom, undefined);
+  store.set(callEmbedAtom, call());
+  await turn();
+  assert.equal(over, false, 'it is still the same call');
+  store.set(callEmbedAtom, undefined);
+  await turn();
+  assert.equal(over, true, 'the call ended');
+  // Without a call there is nothing to wait for.
+  await callOver(store);
 });
 
 test('an update reload reopens an edit and the reading position once, and only in their room', () => {
