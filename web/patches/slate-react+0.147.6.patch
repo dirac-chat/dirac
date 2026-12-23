@@ -1,5 +1,5 @@
 diff --git a/node_modules/slate-react/dist/index.es.js b/node_modules/slate-react/dist/index.es.js
-index a847c87..f089dd0 100644
+index a847c87..77edf91 100644
 --- a/node_modules/slate-react/dist/index.es.js
 +++ b/node_modules/slate-react/dist/index.es.js
 @@ -3084,10 +3084,103 @@ const Editable = /*#__PURE__*/forwardRef((props, forwardedRef) => {
@@ -220,7 +220,7 @@ index a847c87..f089dd0 100644
        // Some IMEs/Chrome extensions like e.g. Grammarly set the selection immediately before
        // triggering a `beforeinput` expecting the change to be applied to the immediately before
        // set selection.
-@@ -3911,28 +4056,27 @@ const Editable = /*#__PURE__*/forwardRef((props, forwardedRef) => {
+@@ -3911,28 +4056,29 @@ const Editable = /*#__PURE__*/forwardRef((props, forwardedRef) => {
        // and we can correctly compare DOM text values in components
        // to stop rendering, so that browser functions like autocorrect
        // and spellcheck work as expected.
@@ -259,8 +259,10 @@ index a847c87..f089dd0 100644
 -            (_getSelection = getSelection(ReactEditor.findDocumentOrShadowRoot(editor))) === null || _getSelection === void 0 || _getSelection.collapse(domNode, domOffset);
 -          }
 +      // Dirac patch: a system that corrects what is written may change the page
-+      // without telling beforehand. What is shown is what counts.
-+      if (!ReactEditor.isComposing(editor) && !event.nativeEvent.isComposing && settleNative.current.isShownAsHeld()) {
++      // without telling beforehand. What is shown is what counts. An undo
++      // without the focus is repeated in the editor below.
++      const undoneBelow = !ReactEditor.isFocused(editor) && /^history/.test(event.nativeEvent.inputType);
++      if (!undoneBelow && !ReactEditor.isComposing(editor) && !event.nativeEvent.isComposing && settleNative.current.isShownAsHeld()) {
 +        if (previousChildren.current !== editor.children) {
 +          adoptShownText(editor, state.nativeInsertion.domNode, state.nativeInsertion.path);
 +        } else {
@@ -269,7 +271,7 @@ index a847c87..f089dd0 100644
          }
        }
        // COMPAT: Since `beforeinput` doesn't fully `preventDefault`,
-@@ -3948,7 +4092,10 @@ const Editable = /*#__PURE__*/forwardRef((props, forwardedRef) => {
+@@ -3948,7 +4094,10 @@ const Editable = /*#__PURE__*/forwardRef((props, forwardedRef) => {
          isEventHandled(event, attributes.onBlur);
          return;
        }
@@ -281,7 +283,7 @@ index a847c87..f089dd0 100644
          return;
        }
        // COMPAT: If the current `activeElement` is still the previous
-@@ -4355,6 +4502,19 @@ const Editable = /*#__PURE__*/forwardRef((props, forwardedRef) => {
+@@ -4355,6 +4504,19 @@ const Editable = /*#__PURE__*/forwardRef((props, forwardedRef) => {
          if (ReactEditor.isComposing(editor) && (nativeEvent.isComposing === false || isDeletingInVoid(editor, nativeEvent))) {
            setComposing(false);
          }
@@ -301,7 +303,7 @@ index a847c87..f089dd0 100644
          if (isEventHandled(event, attributes.onKeyDown) || ReactEditor.isComposing(editor)) {
            return;
          }
-@@ -4665,6 +4825,82 @@ const isInSlateText = node => {
+@@ -4665,6 +4827,83 @@ const isInSlateText = node => {
    var _node$parentElement2;
    return isDOMNode(node) && node.nodeType === node.TEXT_NODE && !!((_node$parentElement2 = node.parentElement) !== null && _node$parentElement2 !== void 0 && _node$parentElement2.closest('[data-slate-string], [data-slate-zero-width]'));
  };
@@ -325,10 +327,11 @@ index a847c87..f089dd0 100644
 +};
 +// Dirac patch: takes over what the browser made of a text on its own, without
 +// telling of it beforehand, as the system does when it corrects a word. Only
-+// for a text that is on the page in one piece.
++// for a text that is on the page in one piece, and never in a box that is inert:
++// that one takes nothing, though Firefox lets a script write into it.
 +const adoptShownText = (editor, domNode, knownPath) => {
 +  const element = isTextDOMNode(domNode) && domNode.isConnected && domNode.parentElement && domNode.parentElement.closest('[data-slate-node="text"]');
-+  if (!element || !ReactEditor.hasDOMNode(editor, element, {
++  if (!element || element.closest('[inert]') || !ReactEditor.hasDOMNode(editor, element, {
 +    editable: true
 +  }) || element.querySelectorAll('[data-slate-string], [data-slate-zero-width]').length !== 1 || !isInSlateText(domNode)) return;
 +  const path = knownPath || ReactEditor.findPath(editor, ReactEditor.toSlateNode(editor, element));
