@@ -32,11 +32,16 @@ export const ItalicRule1: InlineMDRule = {
   },
 };
 
+// Underscores within a word are part of it, as in a file's name.
+const NOT_AFTER_WORD = '(?<![\\p{L}\\p{N}])';
+const NOT_BEFORE_WORD = '(?![\\p{L}\\p{N}])';
+
 const ITALIC_MD_2 = '_';
 const ITALIC_PREFIX_2 = `${ESC_NEG_LB}_`;
 const ITALIC_NEG_LA_2 = '(?!_)';
 const ITALIC_REG_2 = new RegExp(
-  `${URL_NEG_LB}${ITALIC_PREFIX_2}${MIN_ANY}${ITALIC_PREFIX_2}${ITALIC_NEG_LA_2}`
+  `${URL_NEG_LB}${NOT_AFTER_WORD}${ITALIC_PREFIX_2}${MIN_ANY}${ITALIC_PREFIX_2}${ITALIC_NEG_LA_2}${NOT_BEFORE_WORD}`,
+  'u'
 );
 export const ItalicRule2: InlineMDRule = {
   match: (text) => text.match(ITALIC_REG_2),
@@ -50,7 +55,8 @@ const UNDERLINE_MD_1 = '__';
 const UNDERLINE_PREFIX_1 = `${ESC_NEG_LB}_{2}`;
 const UNDERLINE_NEG_LA_1 = '(?!_)';
 const UNDERLINE_REG_1 = new RegExp(
-  `${URL_NEG_LB}${UNDERLINE_PREFIX_1}${MIN_ANY}${UNDERLINE_PREFIX_1}${UNDERLINE_NEG_LA_1}`
+  `${URL_NEG_LB}${NOT_AFTER_WORD}${UNDERLINE_PREFIX_1}${MIN_ANY}${UNDERLINE_PREFIX_1}${UNDERLINE_NEG_LA_1}${NOT_BEFORE_WORD}`,
+  'u'
 );
 export const UnderlineRule: InlineMDRule = {
   match: (text) => text.match(UNDERLINE_REG_1),

@@ -23,6 +23,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Messages dated far beyond any calendar no longer have a date line between each two of them.
 - Where the browser refuses Dirac the clipboard, or a page has none, copied text keeps its line breaks and its full length, and the focus stays where it was.
 - Bold text from some other apps and bridges is as bold as Dirac's own. It could hardly be told from normal text.
+- Underscores within a word stay as they are, as in `my_file_name.txt`. A part of the word went out in italics or underlined, without its underscores.
 - Lines that start with `-` make a bulleted list. They went out as a numbered one.
 - A numbered list you type goes on after 9, and keeps its numbers when you edit it.
 - Editing a message keeps what another app wrote a spoiler is about.

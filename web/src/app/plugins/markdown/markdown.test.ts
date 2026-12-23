@@ -1,0 +1,161 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {
+  escapeMarkdownBlockSequences,
+  escapeMarkdownInlineSequences,
+  parseBlockMD,
+  parseInlineMD,
+  unescapeMarkdownBlockSequences,
+  unescapeMarkdownInlineSequences,
+} from '.';
+
+/** The HTML as it reads: without the notes on how it was typed. */
+const plain = (html: string): string =>
+  html
+    .replace(/ data-md(="[^"]*")?/g, '')
+    .replace(/<(\/?)strong>/g, '<$1b>')
+    .replace(/<br\/><\/blockquote>/g, '</blockquote>')
+    .replace(/<li><p>(.*?)<\/p><\/li>/g, '<li>$1</li>');
+const inline = (text: string) => plain(parseInlineMD(text));
+const block = (text: string) => plain(parseBlockMD(text, parseInlineMD));
+
+const all = (read: (text: string) => string, cases: [string, string][]) =>
+  cases.forEach(([text, html]) => assert.equal(read(text), html, text));
+const asItIs = (read: (text: string) => string, texts: string[]) =>
+  texts.forEach((text) => assert.equal(read(text), text));
+
+test('each pair of marks makes its formatting', () => {
+  all(inline, [
+    ['**bold**', '<b>bold</b>'],
+    ['*one*', '<i>one</i>'],
+    ['_two_', '<i>two</i>'],
+    ['__under__', '<u>under</u>'],
+    ['~~gone~~', '<s>gone</s>'],
+    ['`code`', '<code>code</code>'],
+    ['||hidden||', '<span data-mx-spoiler>hidden</span>'],
+    ['[a link](https://example.org/)', '<a href="https://example.org/">a link</a>'],
+    ['so **much** and *more*', 'so <b>much</b> and <i>more</i>'],
+  ]);
+});
+
+test('a mark alone, or with nothing between two, is text', () => {
+  asItIs(inline, ['', 'a * b', '2 * 3', '**', '~~', '||', '`', '[a]', '[a](b)', 'a_b']);
+  asItIs(inline, ['~one~', '|one|', '[a](ftp://example.org)', '[](https://example.org)']);
+});
+
+test('formatting stands within other formatting', () => {
+  all(inline, [
+    ['**a _b_ c**', '<b>a <i>b</i> c</b>'],
+    ['***both***', '<b><i>both</i></b>'],
+    ['||~~a~~ *b*||', '<span data-mx-spoiler><s>a</s> <i>b</i></span>'],
+    ['[**a**](https://example.org)', '<a href="https://example.org"><b>a</b></a>'],
+    ['__**a**__ **b**', '<u><b>a</b></u> <b>b</b>'],
+  ]);
+});
+
+test('nothing is formatted in code or in an address', () => {
+  all(inline, [
+    ['`**a** _b_`', '<code>**a** _b_</code>'],
+    ['`a` *b* `c`', '<code>a</code> <i>b</i> <code>c</code>'],
+    ['*see* https://example.org/a_b_c', '<i>see</i> https://example.org/a_b_c'],
+  ]);
+  asItIs(inline, ['https://example.org/*a*_b_', 'ftp://example.org/__a__', 'http://a.org/~~b~~c']);
+});
+
+test('underscores within a word are part of it', () => {
+  asItIs(inline, ['my_file_name.txt', 'a__b__c', 'año_nuevo_es', 'x1_2_3', '語_語_語']);
+  all(inline, [
+    ['_my_file_ is it', '<i>my_file</i> is it'],
+    ['(_a_), "_b_"!', '(<i>a</i>), "<i>b</i>"!'],
+    ['__a_b__ and _c_', '<u>a_b</u> and <i>c</i>'],
+    ['*_a_*', '<i><i>a</i></i>'],
+  ]);
+});
+
+test('a backslash before a mark makes it text', () => {
+  all(inline, [
+    ['\\*a\\*', '*a*'],
+    ['\\_a\\_ \\~~ \\|| \\`', '_a_ ~~ || `'],
+    ['**a\\*b**', '<b>a*b</b>'],
+    ['a \\ b \\n', 'a \\ b \\n'],
+  ]);
+});
+
+test('a line that starts with a sign makes a block', () => {
+  all(block, [
+    ['# One', '<h1>One</h1>'],
+    ['###### Six', '<h6>Six</h6>'],
+    ['## **a** b', '<h2><b>a</b> b</h2>'],
+    ['> one\n> _two_', '<blockquote>one<br/><i>two</i></blockquote>'],
+    ['>one', '<blockquote>one</blockquote>'],
+    ['- one\n- two', '<ul><li>one</li><li>two</li></ul>'],
+    ['1. one\n2. two', '<ol start="1"><li>one</li><li>two</li></ol>'],
+    ['```\na\n```', '<pre><code>a\n</code></pre>'],
+  ]);
+  asItIs(block, ['#One', '####### Seven', 'a > b', '-one', '*one', '1.one', '1) one', '- ', '#']);
+});
+
+test('code names its language, or a file and so its language', () => {
+  all(block, [
+    ['```js\na < b\n```', '<pre><code class="language-js">a < b\n</code></pre>'],
+    ['```main.rs\na\n```', '<pre><code class="language-rs" data-label="main.rs">a\n</code></pre>'],
+    ['```\n# a\n> b\n\n**c**\n```', '<pre><code># a\n> b\n\n**c**\n</code></pre>'],
+    ['```\na\n```\nb', '<pre><code>a\n</code></pre>b'],
+  ]);
+});
+
+test('lines before and after a block stay lines', () => {
+  all(block, [
+    ['one\ntwo', 'one<br/>two'],
+    ['one\n\ntwo', 'one<br/><br/>two'],
+    ['a\n# b\nc', 'a<br/><h1>b</h1>c'],
+    ['a\n> b\nc', 'a<br/><blockquote>b</blockquote>c'],
+    ['> a\n\n> b', '<blockquote>a</blockquote><br/><blockquote>b</blockquote>'],
+    ['> a\n- b\n# c', '<blockquote>a</blockquote><ul><li>b</li></ul><h1>c</h1>'],
+  ]);
+});
+
+test('a backslash before the sign of a line makes it text', () => {
+  all(block, [
+    ['\\# a', '# a'],
+    ['\\> a', '> a'],
+    ['\\- a\n\\* b\n\\1. c', '- a<br/>* b<br/>1. c'],
+    ['\\```', '```'],
+    ['\\\\# a', '\\# a'],
+  ]);
+});
+
+/** What makes the text again when it is read as Markdown. */
+const escaped = (text: string) =>
+  text
+    .split('\n')
+    .map((line) => escapeMarkdownBlockSequences(line, escapeMarkdownInlineSequences))
+    .join('\n');
+const TEXTS = [
+  'plain words',
+  '*a* _b_ __c__ ~~d~~ ||e|| `f` **g**',
+  '# a',
+  '> a > b',
+  '- a\n* b\n1. c\na. d',
+  '```\ncode\n```',
+  'https://example.org/a_b_c*d*',
+  'my_file_name',
+  '2 * 3 * 4',
+  '¯\\(ツ)/¯',
+];
+
+test('an escaped text reads as the text it was', () => {
+  TEXTS.forEach((text) => assert.equal(block(escaped(text)), text.replace(/\n/g, '<br/>'), text));
+});
+
+test('and is the text it was once the backslashes are taken out', () => {
+  TEXTS.forEach((text) =>
+    assert.equal(
+      escaped(text)
+        .split('\n')
+        .map((line) => unescapeMarkdownBlockSequences(line, unescapeMarkdownInlineSequences))
+        .join('\n'),
+      text
+    )
+  );
+});
