@@ -557,7 +557,8 @@ export function TextValue({
     }
   }, [value, setTyped]);
   const shown = typed ?? value;
-  const changed = shown.trim() !== value;
+  // What is kept may have a space at its end, which nobody typed here.
+  const changed = typed !== undefined && typed.trim() !== value;
   // What is kept is nothing that Escape could lose, also what arrives later.
   useEffect(() => {
     if (!changed) markSaved(typing.current);

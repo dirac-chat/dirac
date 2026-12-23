@@ -169,6 +169,40 @@ check('a topic that is not saved is there again after another page', async (view
   await done();
 });
 
+check('a topic that has not loaded is not shown as none', async (view) => {
+  const { page, settings, heading, phone, done } = await open(view, { at: at(ASTRO, 'access') });
+  await heading('Access').waitFor();
+  await inWorld(page, `world.backend.withhold('roomState')`);
+  if (phone) await settings.getByRole('button', { name: 'All settings' }).click();
+  await settings.getByRole('button', { name: 'Overview', exact: true }).click();
+  const topic = settings.getByRole('textbox', { name: 'Topic of the room' });
+  await topic.waitFor();
+  assert.equal(await topic.getAttribute('placeholder'), null);
+  assert.equal(await topic.isEditable(), false);
+  assert.equal(
+    await settings.getByRole('textbox', { name: 'Name of the room' }).isEditable(),
+    false
+  );
+  await done();
+});
+
+check('a topic with a space at its end is not taken for typed text', async (view) => {
+  const { page, settings, done } = await open(view, { at: at(ASTRO, 'overview') });
+  const topic = settings.getByRole('textbox', { name: 'Topic of the room' });
+  const save = settings.getByRole('button', { name: 'Save', exact: true });
+  await inWorld(
+    page,
+    `world.rooms.set(value, 'm.room.topic', { topic: 'From elsewhere\\n' })`,
+    ASTRO
+  );
+  await eventually(() => topic.inputValue(), 'From elsewhere\n');
+  assert.equal(await save.count(), 0);
+  await topic.fill('From here');
+  await save.click();
+  await eventually(async () => (await state(page, ASTRO, 'm.room.topic')).topic, 'From here');
+  await done();
+});
+
 check('a right that is lost turns the controls to words at once', async (view) => {
   const { page, settings, done } = await open(view, { at: at(ASTRO, 'overview') });
   const name = settings.getByRole('textbox', { name: 'Name of the room' });

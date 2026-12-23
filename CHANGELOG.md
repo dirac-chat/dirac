@@ -82,6 +82,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - What you change on an emoji pack while it is being saved stays, for the next save.
 - A keyword or a date pattern that is too long says so, and stays in its field to be shortened.
 - A name or a topic you have typed and not saved is there again when you come back from another page of the settings.
+- The settings of a room no longer ask for a topic while the one it has is still loading, and offer Save only for what you typed.
 
 ### Messages and pictures
 
