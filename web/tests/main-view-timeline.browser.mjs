@@ -8,6 +8,28 @@ import { eventually, mainViewSuite } from './support/mainView.mjs';
 const HARBOR = '!harbor:example.org';
 const GARDEN = '!garden:example.org';
 const TRAIL = '!trail:example.org';
+// On an iPhone or iPad the timeline is laid out from its bottom
+// (`timelinePlace.ts`). Its flicks are only in the app (`ios-scroll.app.mjs`);
+// all else has to be the same here too.
+const IPAD = {
+  hasTouch: true,
+  userAgent:
+    'Mozilla/5.0 (iPad; CPU OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148',
+};
+const IPAD_WITH_TRACKPAD = {
+  userAgent:
+    'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.0 Safari/605.1.15',
+};
+// Not in WebKit for Linux, which itself loses the place in such a layout as
+// rows are added above, and is never given it.
+/** @type {[string, object | undefined][]} */
+const SCREENS = [['', undefined]];
+/** @type {[string, object | undefined][]} */
+const TRACKPADS = [['', undefined]];
+if (process.env.MAIN_VIEW_TEST_BROWSER !== 'webkit') {
+  SCREENS.push([', on an iPad', IPAD]);
+  TRACKPADS.push([', on an iPad with a trackpad', IPAD_WITH_TRACKPAD]);
+}
 const live = (roomId) => ({ roomId, focus: { t: 'live' }, showHidden: false });
 
 await mainViewSuite((check) => {
@@ -165,33 +187,160 @@ await mainViewSuite((check) => {
     await view.button('Jump to Unread').waitFor({ state: 'detached' });
   });
 
-  check('older messages load as the timeline is scrolled up, in place', {}, async (view) => {
-    await view.world('hold', 'timeline.paginate');
-    await view.openRoom('Trail Notes');
-    await view.sees(view.message('Trail note 260'));
-    await eventually(async () => {
-      await view.wheel(-600);
-      return view.inSight(view.message('Trail note 203'));
-    }, true);
-    assert.deepEqual(await view.asked('timeline.paginate'), [
-      { ...live(TRAIL), dir: 'back', count: 80 },
-    ]);
-    const before = await view.settled('Trail note');
-    await view.world('release', 'timeline.paginate');
-    await view.message('Trail note 200').waitFor({ state: 'attached' });
-    const after = await view.settled('Trail note');
-    for (const line of before) {
-      assert.ok(
-        after.some(({ text, top }) => text === line.text && Math.abs(top - line.top) <= 1),
-        `${line.text} stays where it was`
-      );
-    }
-    // Up to the first message, above which the room says what it is.
-    await eventually(async () => {
-      await view.wheel(-20_000);
-      return view.inSight(view.message('Trail note 1'));
-    }, true);
-    assert.ok((await view.lines()).includes('Created by @Ada Quill'));
+  SCREENS.forEach(([on, screen]) => {
+    check(
+      `older messages load as the timeline is scrolled up, in place${on}`,
+      { screen },
+      async (view) => {
+        await view.world('hold', 'timeline.paginate');
+        await view.openRoom('Trail Notes');
+        await view.sees(view.message('Trail note 260'));
+        await eventually(async () => {
+          await view.wheel(-600);
+          return view.inSight(view.message('Trail note 203'));
+        }, true);
+        assert.deepEqual(await view.asked('timeline.paginate'), [
+          { ...live(TRAIL), dir: 'back', count: 80 },
+        ]);
+        const before = await view.settled('Trail note');
+        await view.world('release', 'timeline.paginate');
+        await view.message('Trail note 200').waitFor({ state: 'attached' });
+        const after = await view.settled('Trail note');
+        before.forEach((line) => {
+          assert.ok(
+            after.some(({ text, top }) => text === line.text && Math.abs(top - line.top) <= 1),
+            `${line.text} stays where it was`
+          );
+        });
+        // Up to the first message, above which the room says what it is.
+        await eventually(async () => {
+          await view.wheel(-20_000);
+          return view.inSight(view.message('Trail note 1'));
+        }, true);
+        assert.ok((await view.lines()).includes('Created by @Ada Quill'));
+      }
+    );
+
+    check(
+      `a link to an old message opens around it, and leads on to the newest${on}`,
+      { at: `/home/${TRAIL}/$note-40`, screen },
+      async (view) => {
+        await view.sees(view.message('Trail note 40'), 'the linked message');
+        const { page } = view;
+        assert.equal(await view.message('Trail note 260').count(), 0);
+        await eventually(async () => {
+          await view.wheel(600);
+          return view.inSight(view.message('Trail note 70'));
+        }, true);
+        const pages = (await view.asked('timeline.paginate')).filter(
+          ({ focus }) => focus.t !== 'live'
+        );
+        assert.ok(pages.some(({ dir }) => dir === 'forward'));
+        assert.ok(
+          pages.every(({ roomId, focus }) => roomId === TRAIL && focus.eventId === '$note-40')
+        );
+        await view.button('Jump to Latest').click();
+        await view.sees(view.message('Trail note 260'));
+        assert.ok(!decodeURIComponent(page.url()).includes('$note-40'), 'the address follows');
+      }
+    );
+
+    check(
+      `what is read stays in its place as messages come and go below${on}`,
+      { screen },
+      async (view) => {
+        await view.openRoom('Trail Notes');
+        await view.sees(view.message('Trail note 260'));
+        await eventually(async () => {
+          await view.wheel(-600);
+          return view.inSight(view.message('Trail note 203'));
+        }, true);
+        const before = await view.settled('Trail note');
+        const late = (id) =>
+          view.world('push', TRAIL, { id, sender: '@ada:example.org', text: `Late ${id}` });
+        await late('$late-1');
+        await late('$late-2');
+        await view.message('Late $late-2').waitFor({ state: 'attached' });
+        assert.deepEqual(await view.settled('Trail note'), before, 'nothing moved');
+        // Far up, the newest rows leave the page; on the way down they are back.
+        await eventually(async () => {
+          await view.wheel(-3_000);
+          return view.inSight(view.message('Trail note 60'));
+        }, true);
+        assert.equal(await view.message('Late $late-2').count(), 0);
+        await eventually(async () => {
+          await view.wheel(3_000);
+          return view.inSight(view.message('Late $late-2'));
+        }, true);
+        await view.world('push', TRAIL, {
+          id: '$last',
+          sender: '@ada:example.org',
+          text: 'The last',
+        });
+        await view.sees(view.message('The last'), 'at the newest message the view follows');
+        assert.equal(
+          await view.timeline.evaluate((scroll) =>
+            Math.round(
+              scroll.firstElementChild.getBoundingClientRect().bottom -
+                scroll.getBoundingClientRect().bottom
+            )
+          ),
+          0,
+          'nothing is left below the newest message'
+        );
+      }
+    );
+  });
+
+  // A tablet writes an edit in the message box, an iPad with a trackpad in the
+  // message itself: it calls itself a Mac then.
+  TRACKPADS.forEach(([on, screen]) => {
+    /** The user's own message, with thirty others below it. */
+    const ownNote = async (view) => {
+      if (screen) {
+        await view.context.addInitScript(() => {
+          Object.defineProperty(Navigator.prototype, 'maxTouchPoints', { get: () => 5 });
+        });
+        await view.page.reload();
+      }
+      await view.openRoom('Trail Notes');
+      await view.sees(view.message('Trail note 260'));
+      assert.equal(await view.timeline.locator('[data-space-below]').count(), screen ? 1 : 0);
+      const own = { id: '$mine', sender: '@robin:example.org', text: 'My own note' };
+      await view.world('push', TRAIL, own);
+      for (let index = 1; index <= 30; index += 1) {
+        // eslint-disable-next-line no-await-in-loop
+        await view.world('push', TRAIL, {
+          id: `$later-${index}`,
+          sender: '@ada:example.org',
+          text: `Later note ${index}`,
+        });
+      }
+      await view.sees(view.message('Later note 30'));
+      return view.message('My own note');
+    };
+
+    check(
+      `editing a message at the top of the view moves nothing${on}`,
+      { screen },
+      async (view) => {
+        const mine = await ownNote(view);
+        const fromTop = async () =>
+          Math.round((await mine.boundingBox()).y - (await view.timeline.boundingBox()).y);
+        await eventually(async () => {
+          await view.wheel((await fromTop()) - 40);
+          await view.settled('Later note');
+          return Math.abs((await fromTop()) - 40) <= 1;
+        }, true);
+        const before = await view.settled('Later note');
+        await view.act('My own note', 'Edit Message');
+        await view.button('Save').waitFor();
+        await view.settled('Later note');
+        await view.button('Cancel').click();
+        await view.button('Save').waitFor({ state: 'detached' });
+        assert.deepEqual(await view.settled('Later note'), before);
+      }
+    );
   });
 
   check('older messages that do not load can be asked for again', {}, async (view) => {
@@ -209,30 +358,6 @@ await mainViewSuite((check) => {
     await view.message('Trail note 200').waitFor({ state: 'attached' });
     await refused.waitFor({ state: 'detached' });
   });
-
-  check(
-    'a link to an old message opens around it, and leads on to the newest',
-    { at: `/home/${TRAIL}/$note-40` },
-    async (view) => {
-      await view.sees(view.message('Trail note 40'), 'the linked message');
-      const { page } = view;
-      assert.equal(await view.message('Trail note 260').count(), 0);
-      await eventually(async () => {
-        await view.wheel(600);
-        return view.inSight(view.message('Trail note 70'));
-      }, true);
-      const pages = (await view.asked('timeline.paginate')).filter(
-        ({ focus }) => focus.t !== 'live'
-      );
-      assert.ok(pages.some(({ dir }) => dir === 'forward'));
-      assert.ok(
-        pages.every(({ roomId, focus }) => roomId === TRAIL && focus.eventId === '$note-40')
-      );
-      await view.button('Jump to Latest').click();
-      await view.sees(view.message('Trail note 260'));
-      assert.ok(!decodeURIComponent(page.url()).includes('$note-40'), 'the address follows');
-    }
-  );
 
   check('the message a reply quotes is a press away, loaded or not', {}, async (view) => {
     await view.world('push', TRAIL, {
