@@ -882,24 +882,20 @@ export class World {
       if (!found?.eventId) throw backendError('not_found', 'No event then');
       return { eventId: found.eventId };
     });
-    this.on('room.setState', ({ roomId, type, content }) => {
-      if (type === 'm.room.pinned_events') {
-        const { pinned } = content as { pinned: string[] };
-        this.change(roomId, {}, { pinnedEventIds: pinned });
-      }
+    this.on('room.setPinned', ({ roomId, eventId, pinned }) => {
+      const others = this.room(roomId).details.pinnedEventIds.filter((id) => id !== eventId);
+      this.change(roomId, {}, { pinnedEventIds: pinned ? [...others, eventId] : others });
+      return null;
+    });
+    this.on('room.setState', () => {
       const eventId = `$state-${this.nextId}`;
       this.nextId += 1;
       return { eventId };
     });
     this.on('room.getState', ({ roomId, type }) => {
-      const { details, events } = this.room(roomId);
-      if (type === 'm.room.create') {
-        return [{ type, state_key: '', sender: ADA, content: {}, origin_server_ts: events[0]?.ts }];
-      }
-      if (type !== 'm.room.pinned_events') return [];
-      return [
-        { type, state_key: '', sender: ADA, content: { pinned: details.pinnedEventIds } },
-      ] as JsonValue[];
+      if (type !== 'm.room.create') return [];
+      const { events } = this.room(roomId);
+      return [{ type, state_key: '', sender: ADA, content: {}, origin_server_ts: events[0]?.ts }];
     });
     this.on('room.getStates', ({ roomIds }) => roomIds.map((roomId) => ({ roomId, events: [] })));
     this.on('room.via', () => ['example.org']);

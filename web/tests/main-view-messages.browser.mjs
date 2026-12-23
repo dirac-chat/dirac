@@ -420,16 +420,11 @@ await mainViewSuite((check) => {
       await view.copies(`https://matrix.to/#/${HARBOR}/$tides?via=example.org`);
 
       await view.act(TIDES, 'Pin Message');
-      const pins = (pinned) => ({
-        roomId: HARBOR,
-        type: 'm.room.pinned_events',
-        stateKey: '',
-        content: { pinned },
-      });
-      await view.askedFor('room.setState', pins(['$tides']));
+      const tides = (pinned) => ({ roomId: HARBOR, eventId: '$tides', pinned });
+      await view.askedFor('room.setPinned', tides(true));
       await view.act(TIDES, 'Unpin Message');
-      await view.askedFor('room.setState', pins(['$tides']), pins([]));
-      await view.world('refuse', 'room.setState');
+      await view.askedFor('room.setPinned', tides(true), tides(false));
+      await view.world('refuse', 'room.setPinned');
       await view.act(TIDES, 'Pin Message');
       await page.getByText('Could not pin the message.').waitFor();
 

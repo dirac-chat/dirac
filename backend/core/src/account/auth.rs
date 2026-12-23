@@ -885,9 +885,12 @@ pub(crate) fn store_config(
     host: &dyn Host,
     location: impl AsRef<std::path::Path>,
 ) -> matrix_sdk::SqliteStoreConfig {
-    #[cfg(target_os = "android")]
+    // One of a store's connections writes. The single one left to read with
+    // on Android is kept from everyone by a read that is started and then not
+    // polled: the tests run with as few, so that such a read hangs there too.
+    #[cfg(any(target_os = "android", test, feature = "test-hooks"))]
     const POOL_MAX_SIZE: usize = 2;
-    #[cfg(not(target_os = "android"))]
+    #[cfg(not(any(target_os = "android", test, feature = "test-hooks")))]
     const POOL_MAX_SIZE: usize = 4;
     #[cfg(target_os = "android")]
     const CACHE_SIZE: u32 = 256 * 1024;

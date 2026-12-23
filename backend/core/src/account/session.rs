@@ -399,6 +399,7 @@ impl Active {
                     }
                 }
                 () = sleep(overdue()), if last.verification_checking => {
+                    tracing::warn!("this device's verification waits for the crypto store's changes");
                     last = self.session(unchecked, false);
                     emitter.snap(&last);
                 }
@@ -412,6 +413,11 @@ impl Active {
                 trust = read_trust() => {
                     if let Err(error) = &trust {
                         tracing::debug!(%error, "could not read this device's verification");
+                        // Told once, and without the store's own words.
+                        if !last.verification_error {
+                            let contradicted = matches!(error, TrustUnread::Contradicted);
+                            tracing::warn!(contradicted, "this device's verification is unread");
+                        }
                     }
                     let trust = self.keep_trust(verification_read(trust));
                     let session = self.session(trust, false);
@@ -432,6 +438,7 @@ impl Active {
                     Duration::from_secs(5)
                 }), if last.verification_checking || last.verification_error => {
                     if last.verification_checking {
+                        tracing::warn!("reading this device's verification got no answer");
                         let session = self.session(unchecked, false);
                         emitter.snap(&session);
                         last = session;
