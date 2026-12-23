@@ -66,6 +66,7 @@ use matrix_sdk::{
     ruma::{
         EventId, OwnedEventId, OwnedRoomId, OwnedUserId, RoomId, assign,
         events::{AnySyncTimelineEvent, StateEventType, room::member::StrippedRoomMemberEvent},
+        presence::PresenceState,
         serde::Raw,
         time::Instant,
         uint,
@@ -2135,6 +2136,8 @@ impl Active {
         });
         let mut request = http::Request::new();
         request.conn_id = Some("dirac-receipts".to_owned());
+        // Left out, it says that the user is online.
+        request.set_presence = PresenceState::Offline;
         request.timeout = Some(Duration::ZERO);
         request.room_subscriptions = rooms
             .iter()
