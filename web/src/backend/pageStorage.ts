@@ -442,12 +442,16 @@ const install = (
   });
 };
 
+/** The storages an empty one took the place of. */
+const standIns = new Set<string>();
+
 /**
  * Where a browser keeps nothing for the page (the user blocks all site data),
  * asking for either storage throws, in a module that loads as well: an empty
  * one that lasts as long as the page takes its place.
  */
 const standInForBlocked = (): void => {
+  standIns.clear();
   (['localStorage', 'sessionStorage'] as const).forEach((name) => {
     try {
       if (window[name]) return;
@@ -455,8 +459,13 @@ const standInForBlocked = (): void => {
       // Blocked.
     }
     install(asStorage(new BackendStorage([], async () => undefined)), name);
+    standIns.add(name);
   });
 };
+
+/** Whether what the page keeps under `name` is gone with the page itself. */
+export const pageStorageStandsIn = (name: 'localStorage' | 'sessionStorage'): boolean =>
+  standIns.has(name);
 
 /**
  * Puts the page's storage kept by the desktop app in the place of
