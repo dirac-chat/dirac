@@ -246,9 +246,13 @@ check(
   'with letters twice as large every room and group still has its name',
   async (view) => {
     const at = await open(view);
-    const names = '[data-heading] h2 span > span, [data-row] [class*=RowName]';
+    const names = 'h1, [data-heading] h2 span > span, [data-row] [class*=RowName]';
     assert.deepEqual(await lostNames(at.main, names), []);
     assert.deepEqual(await pastEdge(at.main, 'input, button, h2'), []);
+    // Still large enough for a finger.
+    const buttons = at.main.locator('header button');
+    const widths = await buttons.evaluateAll((all) => all.map((one) => one.offsetWidth));
+    assert.ok(widths.length >= 3 && Math.min(...widths) >= 44, widths.join(' '));
     await at.done();
 
     const arranging = await open(view, 'admin=1');

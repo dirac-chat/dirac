@@ -41,6 +41,11 @@ export const Body = style([
   },
 ]);
 export const TopPhone = style({ padding: `0 ${config.space.S200} 0 ${config.space.S100}` });
+// The buttons give the name of the page some of their width, never a finger's.
+globalStyle(`${TopPhone} > *`, { '@container': { [squeezed]: { gap: config.space.S100 } } });
+globalStyle(`${TopPhone} button`, {
+  '@container': { [squeezed]: { width: `max(44px, ${toRem(28)})`, flexShrink: 0 } },
+});
 export const PageName = style({ minWidth: 0, flex: '1 1 auto' });
 export const PageIcon = style({ flexShrink: 0 });
 
