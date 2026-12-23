@@ -114,8 +114,14 @@ await mainViewSuite((check) => {
     assert.deepEqual((await shown(view)).slice(0, 20), notes(260, 241));
     await watch(view);
     // Each end brings the next ones below, and the count only goes up.
-    await toEnd(view);
-    await row(view, '$note-200').waitFor();
+    await eventually(
+      async () => {
+        await toEnd(view);
+        return row(view, '$note-200').count();
+      },
+      1,
+      'more at each end'
+    );
     const all = await shown(view);
     assert.deepEqual(all, notes(260, 261 - all.length));
     await count(view, `${all.length}+ results`);
@@ -580,7 +586,8 @@ await mainViewSuite((check) => {
     const from = over.getByRole('button', { name: 'From a person' });
     await from.focus();
     await page.keyboard.press('Enter');
-    await over.getByRole('textbox', { name: 'From a person' }).waitFor();
+    const people = over.getByRole('textbox', { name: 'From a person' });
+    await eventually(() => people.evaluate((box) => box === document.activeElement), true);
     await page.keyboard.type('bram');
     await over.getByRole('checkbox', { name: /Bram Tenfold/ }).waitFor();
     await page.keyboard.press('Enter');
