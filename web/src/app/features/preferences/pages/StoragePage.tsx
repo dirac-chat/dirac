@@ -159,13 +159,19 @@ function IndexSwitch({ who, alone, used }: { who: AccountSummary; alone: boolean
   let note: string | undefined;
   if (index) note = withSize(index.enabled ? indexed : 'No index', used.of(who.account)?.index);
   const [resetting, setResetting] = useState(false);
-  const toggle = (
+  const row = {
+    before: alone ? undefined : <AccountFace who={who} size={32} />,
+    title: alone ? 'Search index' : nameOf(who),
+    note: alone ? settingInfo('index').note : note,
+  };
+  // Before it is known, a switch would say that there is none.
+  const toggle = !index ? (
+    <Row {...row} />
+  ) : (
     <Toggle
-      before={alone ? undefined : <AccountFace who={who} size={32} />}
-      title={alone ? 'Search index' : nameOf(who)}
-      note={alone ? settingInfo('index').note : note}
-      value={index?.enabled ?? false}
-      disabled={!index || setting.busy}
+      {...row}
+      value={index.enabled}
+      disabled={setting.busy}
       onChange={(enabled) =>
         setting.run(async () => {
           await command('search.setIndexing', { enabled, onlyIfUnset: false });

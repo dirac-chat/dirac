@@ -306,6 +306,25 @@ check('rooms with their own setting lead to it', async (view) => {
   await done();
 });
 
+check('email shows no switch before the homeserver has answered', async (view) => {
+  const { page, settings, row, done } = await open(view, { at: 'settings=account' });
+  await inWorld(
+    page,
+    `world.email[value].mails = true;
+     world.backend.hold((_, params) => Object(params).path === '/_matrix/client/v3/pushers')`,
+    MIKA
+  );
+  if (view === 'phone') await settings.getByRole('button', { name: 'All settings' }).click();
+  await settings.getByRole('button', { name: 'Notifications', exact: true }).click();
+  await row('emailNotify').waitFor();
+  assert.equal(await row('emailNotify').getByRole('switch').count(), 0);
+  await inWorld(page, 'world.backend.letGo()');
+  const toggle = row('emailNotify').getByRole('switch');
+  await toggle.waitFor();
+  assert.equal(await toggle.getAttribute('aria-checked'), 'true');
+  await done();
+});
+
 check('email follows the homeserver', async (view) => {
   const { page, row, settings, done } = await open(view, { at: 'settings=notifications' });
   await row('emailNotify').getByText('To mika@harbor.example.').waitFor();

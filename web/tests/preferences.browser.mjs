@@ -794,6 +794,18 @@ const usedParts = (row) => async () =>
     text.replace(/\s+/g, ' ').trim()
   );
 
+check('Storage: an index that is not known yet is not shown as off', async (view) => {
+  const { page, row, settings, done } = await open(view, { at: 'settings=appearance' });
+  await inWorld(page, `world.backend.withhold('searchIndex')`);
+  await page.evaluate(() => {
+    window.location.hash = window.location.hash.replace('appearance', 'storage');
+  });
+  await row('index').getByText('Mika Arai').waitFor();
+  assert.equal(await settings.getByText('No index', { exact: true }).count(), 0);
+  assert.equal(await row('index').getByRole('switch').count(), 0);
+  await done();
+});
+
 check('Storage: what takes the space, by kind and by account', async (view) => {
   const { page, row, done } = await open(view, { at: 'settings=storage', query: 'host=desktop' });
   await eventually(usedParts(row), [

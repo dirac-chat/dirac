@@ -204,13 +204,19 @@ function EmailSection() {
   const setting = useAct();
   let note: string | undefined;
   if (known) note = email ? `To ${email}.` : 'This account has no email address.';
-  if (!known && failed) {
+  if (!known) {
+    // A switch would say that it does not.
     return (
       <Section title="Email">
-        <Row s="emailNotify" note="Your homeserver did not say whether it does.">
-          <Act icon={Icons.Reload} label="Ask the homeserver again" onClick={refresh}>
-            Try again
-          </Act>
+        <Row
+          s="emailNotify"
+          note={failed ? 'Your homeserver did not say whether it does.' : undefined}
+        >
+          {failed && (
+            <Act icon={Icons.Reload} label="Ask the homeserver again" onClick={refresh}>
+              Try again
+            </Act>
+          )}
         </Row>
       </Section>
     );
