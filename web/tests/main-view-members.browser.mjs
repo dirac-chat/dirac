@@ -310,6 +310,39 @@ await mainViewSuite((check) => {
     }
   );
 
+  check('the keyboard goes from one member to the next', { at }, async (view) => {
+    const { page, over } = view;
+    const { keyboard } = page;
+    await view.sees(row(view, 'Cleo Marsh'));
+    const focused = () =>
+      page.evaluate(() => document.activeElement?.textContent || document.activeElement?.tagName);
+    const isAt = (name) => eventually(focused, name, 'the focus');
+    await row(view, 'Bram Tenfold').focus();
+    await keyboard.press('Tab');
+    await isAt('Cleo Marsh');
+    // Closed as it was opened, it leads back to its row.
+    await keyboard.press('Enter');
+    await over.getByText('@cleo', { exact: true }).waitFor();
+    await keyboard.press('Escape');
+    await isAt('Cleo Marsh');
+    // Banned, her row is gone: the one after her has its place.
+    await keyboard.press('Enter');
+    const ban = over.getByRole('button', { name: 'Ban', exact: true });
+    await ban.focus();
+    await keyboard.press('Enter');
+    await over.getByRole('button', { name: 'Unban', exact: true }).waitFor();
+    assert.deepEqual((await view.asked('room.ban'))[0].userId, '@cleo:example.org');
+    await keyboard.press('Escape');
+    await isAt('Dov Ashby');
+    // The last of all: the one before.
+    await keyboard.press('Enter');
+    await over.getByText('@dov', { exact: true }).waitFor();
+    await view.world('changeMember', HARBOR, DOV, { membership: 'left' });
+    await over.getByRole('button', { name: 'Invite', exact: true }).waitFor();
+    await keyboard.press('Escape');
+    await isAt('Bram Tenfold');
+  });
+
   check('the list is put away and stays away', { at }, async (view) => {
     const { page } = view;
     const members = view.button('Members');

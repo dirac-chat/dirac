@@ -331,6 +331,11 @@ function MemberList({
     [shownMembers, creators, getPowerTag, groupOf, order]
   );
 
+  const indexOfUser = useCallback(
+    (userId: string) =>
+      listItems.findIndex((item) => !isMemberListHeader(item) && item.userId === userId),
+    [listItems]
+  );
   const [pageZoom] = useSetting(settingsAtom, 'pageZoom');
   const virtualizer = useVirtualizer({
     count: listItems.length,
@@ -376,12 +381,7 @@ function MemberList({
       const looksAt = pointerY.current ?? scroller.getBoundingClientRect().top;
       const down = looksAt - list.getBoundingClientRect().top;
       const at = before.rows.findIndex(({ end }) => end > down);
-      const moved = rowsMoved(before.rows, at, (key) => {
-        const index = listItems.findIndex(
-          (item) => !isMemberListHeader(item) && item.userId === key
-        );
-        return virtualizer.measurementsCache[index]?.start;
-      });
+      const moved = rowsMoved(before.rows, at, (key) => virtualizer.measurementsCache[indexOfUser(key)]?.start);
       if (at >= 0 && moved !== 0) scroller.scrollTop += moved;
     }
     const rows = virtualItems.flatMap(({ index, start, end }) => {
@@ -413,6 +413,23 @@ function MemberList({
     { wait: 200 }
   );
 
+  // A profile closed gives the focus back to its row. With the row gone, as of
+  // somebody just banned, the one that took its place gets it.
+  const openedRow = useRef<{ userId: string; index: number }>(undefined);
+  useLayoutEffect(() => {
+    if (openProfileUserId) return;
+    const opened = openedRow.current;
+    openedRow.current = undefined;
+    if (!opened || document.activeElement !== document.body) return;
+    if (indexOfUser(opened.userId) >= 0) return;
+    const rows = Array.from(
+      rowsRef.current?.querySelectorAll<HTMLElement>('[data-index] > button') ?? []
+    ).map((button) => ({ button, index: Number(button.parentElement?.dataset.index) }));
+    rows.sort((a, b) => a.index - b.index);
+    const next = rows.find(({ index }) => index >= opened.index) ?? rows[rows.length - 1];
+    next?.button.focus({ preventScroll: true });
+  }, [openProfileUserId, indexOfUser]);
+
   // The name field gives its place back to the member count, whose button
   // takes the focus.
   const findRef = useRef<HTMLButtonElement>(null);
@@ -440,6 +457,7 @@ function MemberList({
     const btn = evt.currentTarget as HTMLButtonElement;
     const userId = btn.getAttribute('data-user-id');
     if (!userId) return;
+    openedRow.current = { userId, index: indexOfUser(userId) };
     openUserRoomProfile(roomId, spaceId ?? undefined, userId, btn.getBoundingClientRect(), 'Left');
   };
 
