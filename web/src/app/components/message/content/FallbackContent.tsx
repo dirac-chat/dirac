@@ -1,5 +1,6 @@
 import { Box, Icon, Icons, Text, as, color, config } from 'folds';
 import React from 'react';
+import { getUtdMessage } from './utdMessage';
 
 const warningStyle = { color: color.Warning.Main, opacity: config.opacity.P300 };
 const criticalStyle = { color: color.Critical.Main, opacity: config.opacity.P300 };
@@ -82,30 +83,6 @@ export const MessageNotDecryptedContent = as<
     <i>{getDecryptionFailureMessage(reason, true)}</i>
   </Box>
 ));
-
-/** Why an event could not be decrypted, in the backend's words. */
-const getUtdMessage = (cause: string): string => {
-  switch (cause) {
-    case 'sentBeforeWeJoined':
-      return 'This message was sent before you joined the room.';
-    case 'verificationViolation':
-      return 'The sender identity changed after previously being verified.';
-    case 'unsignedDevice':
-      return 'The sender device is not trusted.';
-    case 'unknownDevice':
-      return 'The sender device is unknown.';
-    case 'historicalMessageAndBackupIsDisabled':
-      return 'This message predates this login and no server backup is available.';
-    case 'historicalMessageAndDeviceIsUnverified':
-      return 'This message predates this login. Verify this device to load it from the backup.';
-    case 'withheldForUnverifiedOrInsecureDevice':
-      return 'Sender withheld the room key because this device is unverified.';
-    case 'withheldBySender':
-      return 'Sender withheld the room key.';
-    default:
-      return 'This device does not yet have the room key for this message.';
-  }
-};
 
 export const UtdContent = as<'div', { children?: never; cause: string }>(
   ({ cause, ...props }, ref) => (
