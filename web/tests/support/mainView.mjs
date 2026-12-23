@@ -87,6 +87,17 @@ class MainView {
     return this.page.getByRole('link', { name, exact: true, ...options });
   }
 
+  /** A room's row in the list, whatever count it shows. */
+  row(name) {
+    return this.page.getByRole('link', { name: new RegExp(`(^|\\s)${name}( \\d+)?$`) });
+  }
+
+  /** Presses an item of the menu that a right click on a room's row opens. */
+  async actOn(name, item) {
+    await this.row(name).click({ button: 'right' });
+    await this.choose(item);
+  }
+
   /** The words of a message in the timeline. */
   message(text) {
     return this.timeline.getByText(text, { exact: true });
@@ -270,6 +281,8 @@ class MainView {
    */
   async listed() {
     const find = await this.button('Find a room').boundingBox();
+    // Between two lists there can be none for a moment.
+    if (!find) return [];
     return this.page.evaluate(({ x, y, width }) => {
       const text = (element) => {
         const lines = element.innerText.split('\n').map((line) => line.trim());

@@ -15,6 +15,7 @@ import type {
   JsonValue,
   ListOp,
   Member,
+  PresenceState,
   ReactionGroup,
   RoomDetails,
   RoomStateEvent,
@@ -186,7 +187,13 @@ export class World {
   /** The open lists of a room's threads. */
   private readonly threads = new Map<string, KeyedFixture<'threads'>>();
 
-  private readonly presence: UserPresence[] = [];
+  private presence: UserPresence[] = [];
+
+  /** Brings each open list of who is there up to date. */
+  private readonly presences: (() => void)[] = [];
+
+  /** The rooms muted by the account's push rules. */
+  private readonly muted = new Set<string>();
 
   /** Commands whose answers wait for the suite. */
   private readonly held = new Map<string, Deferred<void>>();
@@ -536,10 +543,15 @@ export class World {
       'userRooms',
       ({ userId }) => new ValueFixture<'userRooms'>(backend, this.roomsWith(userId))
     );
-    backend.onStream(
-      'presence',
-      () => new KeyedFixture<'presence'>(backend, 'userId', this.presence)
-    );
+    backend.onStream('presence', ({ roomId, users }) => {
+      const read = () => {
+        const asked = users ?? this.rooms.get(roomId ?? '')?.members.map(({ userId }) => userId);
+        return this.presence.filter(({ userId }) => asked?.includes(userId));
+      };
+      const fixture = new KeyedFixture<'presence'>(backend, 'userId', read());
+      this.presences.push(() => fixture.reset(read()));
+      return fixture;
+    });
     backend.onStream('readers', ({ roomId, eventId }) => {
       const event = this.rooms.get(roomId)?.events.find((one) => one.eventId === eventId);
       return new ValueFixture<'readers'>(
@@ -845,7 +857,10 @@ export class World {
       return { eventId };
     });
     this.on('room.getState', ({ roomId, type }) => {
-      const { details } = this.room(roomId);
+      const { details, events } = this.room(roomId);
+      if (type === 'm.room.create') {
+        return [{ type, state_key: '', sender: ADA, content: {}, origin_server_ts: events[0]?.ts }];
+      }
       if (type !== 'm.room.pinned_events') return [];
       return [
         { type, state_key: '', sender: ADA, content: { pinned: details.pinnedEventIds } },
@@ -863,6 +878,35 @@ export class World {
       this.setMembers(roomId, [...members, person(userId, { membership: 'invited' })]);
       return {};
     });
+    this.on('room.kick', ({ roomId, userId }) => {
+      const { members } = this.room(roomId);
+      this.setMembers(
+        roomId,
+        members.map((one) =>
+          one.userId === userId ? { ...one, membership: 'left', changedBy: ME } : one
+        )
+      );
+      return null;
+    });
+    const mentions = (roomId: string) => {
+      const { events } = this.room(roomId);
+      const found = events.flatMap(({ eventId, ts, highlighted }) =>
+        eventId && highlighted ? [{ eventId, ts }] : []
+      );
+      return {
+        found: found.reverse(),
+        scanned: events.length,
+        undecryptable: 0,
+        newest: events[events.length - 1]?.eventId,
+        oldestTs: events[0]?.ts,
+        reached: false,
+        changed: [],
+        names: [],
+      };
+    };
+    this.on('room.mentions', ({ roomId }) => mentions(roomId));
+    this.on('room.mentionsLoaded', ({ roomId }) => mentions(roomId));
+    this.on('room.stopMentions', done);
     this.on('user.rooms', ({ userId }) => this.roomsWith(userId));
     this.on('threads.more', () => ({ reachedEnd: true }));
     this.on('call.transports', () => ({ transports: [], livekit: false }));
@@ -894,7 +938,22 @@ export class World {
     this.on('room.prepareToEncrypt', () => false);
     this.on('room.checkMembership', done);
     this.on('notifications.setRules', done);
-    this.on('notifications.muteRoom', done);
+    this.on('notifications.muteRoom', ({ roomId, muted }) => {
+      if (muted) this.muted.add(roomId);
+      else this.muted.delete(roomId);
+      this.accountData('m.push_rules', {
+        global: {
+          override: Array.from(this.muted, (id) => ({
+            rule_id: id,
+            default: false,
+            enabled: true,
+            actions: [],
+            conditions: [{ kind: 'event_match', key: 'room_id', pattern: id }],
+          })),
+        },
+      });
+      return null;
+    });
     this.on('notifications.inFront', done);
     this.on('notifications.local', () => []);
     this.on('presence.inUse', done);
@@ -1003,8 +1062,16 @@ export class World {
     this.roomList.remove(roomId);
   }
 
-  setPresence(entries: UserPresence[]) {
-    this.presence.splice(0, this.presence.length, ...entries);
+  /** What the homeserver says of who is there, for each user given. */
+  setPresence(states: Record<string, PresenceState>) {
+    this.presence = Object.entries(states).map(([userId, presence]) => ({
+      userId,
+      presence,
+      currentlyActive: presence === 'online',
+      checkedTs: Date.now(),
+      stale: false,
+    }));
+    this.presences.forEach((refresh) => refresh());
   }
 
   setAccountData(type: string, content: JsonValue, roomId?: string) {
