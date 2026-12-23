@@ -1,4 +1,4 @@
-import React, { useCallback, useRef, useState, FormEventHandler, useEffect } from 'react';
+import React, { useCallback, useRef, useState, FormEventHandler, useEffect, useId } from 'react';
 import {
   Box,
   Chip,
@@ -32,6 +32,7 @@ export type SendRoomEventProps = {
   requestClose: () => void;
 };
 export function SendRoomEvent({ type, stateKey, onSent, requestClose }: SendRoomEventProps) {
+  const id = useId();
   const { roomId } = useSettingsRoom();
   const command = useCommand();
   const sendState = useSendRoomState();
@@ -145,12 +146,15 @@ export function SendRoomEvent({ type, stateKey, onSent, requestClose }: SendRoom
           aria-disabled={submitting}
         >
           <Box shrink="No" direction="Column" gap="100">
-            <Text size="L400">{composeStateEvent ? 'State Event Type' : 'Message Event Type'}</Text>
+            <Text id={`${id}type`} size="L400">
+              {composeStateEvent ? 'State Event Type' : 'Message Event Type'}
+            </Text>
             <Box gap="300">
               <Box grow="Yes" direction="Column">
                 <Input
                   variant="Background"
                   name="typeInput"
+                  aria-labelledby={`${id}type`}
                   size="400"
                   radii="300"
                   readOnly={submitting}
@@ -178,8 +182,11 @@ export function SendRoomEvent({ type, stateKey, onSent, requestClose }: SendRoom
           </Box>
           {composeStateEvent && (
             <Box shrink="No" direction="Column" gap="100">
-              <Text size="L400">State Key (Optional)</Text>
+              <Text id={`${id}key`} size="L400">
+                State Key (Optional)
+              </Text>
               <Input
+                aria-labelledby={`${id}key`}
                 variant="Background"
                 name="stateKeyInput"
                 size="400"
@@ -191,9 +198,12 @@ export function SendRoomEvent({ type, stateKey, onSent, requestClose }: SendRoom
           )}
           <Box grow="Yes" direction="Column" gap="100">
             <Box shrink="No">
-              <Text size="L400">JSON Content</Text>
+              <Text id={`${id}content`} size="L400">
+                JSON Content
+              </Text>
             </Box>
             <TextAreaComponent
+              aria-labelledby={`${id}content`}
               ref={textAreaRef}
               name="contentTextArea"
               style={{ fontFamily: 'monospace' }}

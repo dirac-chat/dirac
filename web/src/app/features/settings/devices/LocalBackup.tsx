@@ -1,5 +1,5 @@
 import { backendRuns } from '../../../host/ways';
-import React, { FormEventHandler, useCallback, useEffect, useState } from 'react';
+import React, { FormEventHandler, useCallback, useEffect, useState, useId } from 'react';
 import { Box, Button, color, Icon, Icons, Spinner, Text, toRem } from 'folds';
 import { SequenceCard } from '../../../components/sequence-card';
 import { SettingTile } from '../../../components/setting-tile';
@@ -31,6 +31,7 @@ const failure = (error: unknown): string => {
 const EXPORT_NAME = 'dirac-keys.txt';
 
 function ExportKeys() {
+  const id = useId();
   const command = useCommand();
   const alive = useAlive();
 
@@ -94,8 +95,11 @@ function ExportKeys() {
             {(match, doMatch, passRef, confPassRef) => (
               <>
                 <Box grow="Yes" direction="Column" gap="100">
-                  <Text size="L400">New Password</Text>
+                  <Text id={`${id}new`} size="L400">
+                    New Password
+                  </Text>
                   <PasswordInput
+                    aria-labelledby={`${id}new`}
                     ref={passRef}
                     name="passwordInput"
                     size="400"
@@ -108,8 +112,11 @@ function ExportKeys() {
                   />
                 </Box>
                 <Box grow="Yes" direction="Column" gap="100">
-                  <Text size="L400">Confirm Password</Text>
+                  <Text id={`${id}confirm`} size="L400">
+                    Confirm Password
+                  </Text>
                   <PasswordInput
+                    aria-labelledby={`${id}confirm`}
                     ref={confPassRef}
                     style={{ color: match ? undefined : color.Critical.Main }}
                     name="confirmPasswordInput"
@@ -193,6 +200,7 @@ type ImportKeysProps = {
   onDone?: (result: ImportedKeys) => void;
 };
 function ImportKeys({ file, onDone }: ImportKeysProps) {
+  const id = useId();
   const backend = useBackend();
   const account = useAccount();
   const alive = useAlive();
@@ -247,8 +255,11 @@ function ImportKeys({ file, onDone }: ImportKeysProps) {
       <Box as="form" onSubmit={handleSubmit} direction="Column" gap="100">
         <Box gap="200" alignItems="End">
           <Box grow="Yes" direction="Column" gap="100">
-            <Text size="L400">Password</Text>
+            <Text id={`${id}password`} size="L400">
+              Password
+            </Text>
             <PasswordInput
+              aria-labelledby={`${id}password`}
               name="passwordInput"
               size="400"
               variant="Secondary"

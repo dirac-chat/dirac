@@ -6,6 +6,7 @@ import React, {
   useMemo,
   useRef,
   useState,
+  useId,
 } from 'react';
 import {
   Overlay,
@@ -60,6 +61,7 @@ type InviteUserProps = {
   requestClose: () => void;
 };
 export function InviteUserPrompt({ roomId, requestClose }: InviteUserProps) {
+  const id = useId();
   const command = useCommand();
   const members = useMembers(roomId);
   const alive = useAlive();
@@ -196,9 +198,12 @@ export function InviteUserPrompt({ roomId, requestClose }: InviteUserProps) {
         gap="400"
       >
         <Box direction="Column" gap="100">
-          <Text size="L400">User ID</Text>
+          <Text id={`${id}user`} size="L400">
+            User ID
+          </Text>
           <div>
             <Input
+              aria-labelledby={`${id}user`}
               size="500"
               ref={inputRef}
               onChange={handleSearchChange}
@@ -269,8 +274,17 @@ export function InviteUserPrompt({ roomId, requestClose }: InviteUserProps) {
           </div>
         </Box>
         <Box direction="Column" gap="100">
-          <Text size="L400">Reason (Optional)</Text>
-          <TextArea size="500" name="reasonInput" variant="Background" rows={4} resize="None" />
+          <Text id={`${id}reason`} size="L400">
+            Reason (Optional)
+          </Text>
+          <TextArea
+            aria-labelledby={`${id}reason`}
+            size="500"
+            name="reasonInput"
+            variant="Background"
+            rows={4}
+            resize="None"
+          />
         </Box>
         {inviteState.status === AsyncStatus.Error && (
           <Text size="T200" style={{ color: color.Critical.Main }} className={BreakWord}>

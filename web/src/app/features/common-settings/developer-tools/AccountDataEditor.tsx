@@ -1,4 +1,4 @@
-import React, { FormEventHandler, useCallback, useEffect, useRef, useState } from 'react';
+import React, { FormEventHandler, useCallback, useEffect, useRef, useState, useId } from 'react';
 import {
   Box,
   Text,
@@ -48,6 +48,7 @@ function AccountDataEdit({
   onCancel,
   onSave,
 }: AccountDataEditProps) {
+  const id = useId();
   const alive = useAlive();
 
   const textAreaRef = useRef<HTMLTextAreaElement>(null);
@@ -122,10 +123,13 @@ function AccountDataEdit({
       aria-disabled={submitting}
     >
       <Box shrink="No" direction="Column" gap="100">
-        <Text size="L400">Account Data</Text>
+        <Text id={`${id}type`} size="L400">
+          Account Data
+        </Text>
         <Box gap="300">
           <Box grow="Yes" direction="Column">
             <Input
+              aria-labelledby={`${id}type`}
               variant={type.length > 0 || submitting ? 'SurfaceVariant' : 'Background'}
               name="typeInput"
               size="400"
@@ -166,9 +170,12 @@ function AccountDataEdit({
       </Box>
       <Box grow="Yes" direction="Column" gap="100">
         <Box shrink="No">
-          <Text size="L400">JSON Content</Text>
+          <Text id={`${id}content`} size="L400">
+            JSON Content
+          </Text>
         </Box>
         <TextAreaComponent
+          aria-labelledby={`${id}content`}
           ref={textAreaRef}
           name="contentTextArea"
           style={{
@@ -199,6 +206,7 @@ type AccountDataViewProps = {
   onEdit: () => void;
 };
 function AccountDataView({ type, defaultContent, onEdit }: AccountDataViewProps) {
+  const id = useId();
   return (
     <Box
       direction="Column"
@@ -209,8 +217,11 @@ function AccountDataView({ type, defaultContent, onEdit }: AccountDataViewProps)
     >
       <Box shrink="No" gap="300" alignItems="End">
         <Box grow="Yes" direction="Column" gap="100">
-          <Text size="L400">Account Data</Text>
+          <Text id={`${id}type`} size="L400">
+            Account Data
+          </Text>
           <Input
+            aria-labelledby={`${id}type`}
             variant="SurfaceVariant"
             size="400"
             radii="300"

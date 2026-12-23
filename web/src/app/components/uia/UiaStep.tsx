@@ -1,4 +1,11 @@
-import React, { ComponentProps, FormEventHandler, Suspense, useEffect, useState } from 'react';
+import React, {
+  ComponentProps,
+  FormEventHandler,
+  Suspense,
+  useEffect,
+  useState,
+  useId,
+} from 'react';
 import { Box, Button, Input, Spinner, Text, color } from 'folds';
 import type ReCAPTCHAComponent from 'react-google-recaptcha';
 import { PasswordInput } from '../password-input';
@@ -234,6 +241,7 @@ function PasswordStep({
   action: string;
   submit: string;
 }) {
+  const id = useId();
   const { busy } = question;
   const handlePassword: FormEventHandler<HTMLFormElement> = (evt) => {
     evt.preventDefault();
@@ -249,8 +257,17 @@ function PasswordStep({
     <Box as="form" onSubmit={handlePassword} direction="Column" gap="400">
       <Text size="T300">{`Your homeserver asks for your password before it ${action}.`}</Text>
       <Box direction="Column" gap="100">
-        <Text size="L400">Password</Text>
-        <PasswordInput name="passwordInput" size="400" autoFocus required readOnly={busy} />
+        <Text id={`${id}password`} size="L400">
+          Password
+        </Text>
+        <PasswordInput
+          aria-labelledby={`${id}password`}
+          name="passwordInput"
+          size="400"
+          autoFocus
+          required
+          readOnly={busy}
+        />
         <Failure text={failureOf(question)} />
       </Box>
       <Button
@@ -266,6 +283,7 @@ function PasswordStep({
 }
 
 function TokenStep({ question }: { question: UiaQuestion }) {
+  const id = useId();
   const handleSubmit: FormEventHandler<HTMLFormElement> = (evt) => {
     evt.preventDefault();
     if (question.busy) return;
@@ -280,11 +298,12 @@ function TokenStep({ question }: { question: UiaQuestion }) {
         Please submit the registration token provided by your homeserver admin.
       </Text>
       <Box direction="Column" gap="100">
-        <Text as="label" size="L400">
+        <Text as="label" id={`${id}token`} size="L400">
           Registration Token
         </Text>
         <Input
           name="retryTokenInput"
+          aria-labelledby={`${id}token`}
           variant="Background"
           size="500"
           outlined
@@ -375,6 +394,7 @@ function RecaptchaStep({ question }: { question: UiaQuestion }) {
 }
 
 function EmailStep({ question, email }: { question: UiaQuestion; email?: string }) {
+  const id = useId();
   const sentTo = question.ask.emailSentTo;
   const handleSend: FormEventHandler<HTMLFormElement> = (evt) => {
     evt.preventDefault();
@@ -389,11 +409,12 @@ function EmailStep({ question, email }: { question: UiaQuestion; email?: string 
       <Box as="form" onSubmit={handleSend} direction="Column" gap="400">
         <Text size="T300">Please provide an email to send the verification request to.</Text>
         <Box direction="Column" gap="100">
-          <Text as="label" size="L400">
+          <Text as="label" id={`${id}email`} size="L400">
             Email
           </Text>
           <Input
             name="retryEmailInput"
+            aria-labelledby={`${id}email`}
             type="email"
             variant="Background"
             size="500"

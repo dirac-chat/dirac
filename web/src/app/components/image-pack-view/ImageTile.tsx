@@ -172,6 +172,7 @@ export function ImageTileEdit({
             before={<Text size="L400">Shortcode:</Text>}
             defaultValue={image.shortcode}
             name="shortcodeInput"
+            aria-label="Shortcode"
             variant="Secondary"
             size="300"
             radii="0"
@@ -182,6 +183,7 @@ export function ImageTileEdit({
             before={<Text size="L400">Body:</Text>}
             defaultValue={image.body}
             name="bodyInput"
+            aria-label="Body"
             variant="Secondary"
             size="300"
             radii="0"
@@ -189,7 +191,7 @@ export function ImageTileEdit({
         </Box>
         <Box gap="200">
           <Box shrink="No" direction="Column">
-            <UsageSwitcher usage={unsavedUsage} onChange={setUnsavedUsages} canEdit />
+            <UsageSwitcher label="Usage" usage={unsavedUsage} onChange={setUnsavedUsages} canEdit />
           </Box>
           <Box grow="Yes" />
           <Button type="submit" variant="Success" size="300" radii="300">

@@ -1,22 +1,10 @@
 import React, { useCallback, useState } from 'react';
-import {
-  Box,
-  Text,
-  Icon,
-  Icons,
-  Scroll,
-  Switch,
-  Button,
-  MenuItem,
-  Spinner,
-  config,
-  color,
-} from 'folds';
+import { Box, Text, Icon, Icons, Scroll, Button, MenuItem, Spinner, config, color } from 'folds';
 import { Page, PageContent, PageHeader } from '../../../components/page';
 import { SettingsHeaderClose } from '../../../components/SettingsHeaderClose';
 import { SequenceCard } from '../../../components/sequence-card';
 import { SequenceCardStyle } from '../styles.css';
-import { SettingTile } from '../../../components/setting-tile';
+import { SettingTile, SettingSwitch } from '../../../components/setting-tile';
 import { useSetting } from '../../../state/hooks/settings';
 import { settingsAtom } from '../../../state/settings';
 import { copyToClipboard } from '../../../utils/dom';
@@ -126,9 +114,8 @@ export function RoomDeveloperTools({ requestClose }: DeveloperToolsProps) {
                   <SettingTile
                     title="Enable Developer Tools"
                     after={
-                      <Switch
+                      <SettingSwitch
                         variant="Primary"
-                        aria-label="Enable Developer Tools"
                         value={developerTools}
                         onChange={setDeveloperTools}
                       />

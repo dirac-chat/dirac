@@ -1,4 +1,4 @@
-import React, { FormEventHandler, useCallback, useState } from 'react';
+import React, { FormEventHandler, useCallback, useState, useId } from 'react';
 import {
   Badge,
   Box,
@@ -158,6 +158,7 @@ function LocalAddressInput({ addLocalAlias }: { addLocalAlias: (alias: string) =
         <Box grow="Yes" direction="Column">
           <Input
             name="aliasInput"
+            aria-label="Local address"
             variant="Secondary"
             size="400"
             radii="300"
@@ -203,6 +204,7 @@ function LocalAddressesList({
   removeLocalAlias: (alias: string) => Promise<void>;
   canEditCanonical?: boolean;
 }) {
+  const id = useId();
   const { roomId } = useSettingsRoom();
   const alive = useAlive();
 
@@ -316,7 +318,7 @@ function LocalAddressesList({
           </Box>
         </Box>
       )}
-      {localAliases.map((alias) => {
+      {localAliases.map((alias, index) => {
         const published = publishedAliases.includes(alias);
         const selected = selectedAliases.includes(alias);
 
@@ -324,6 +326,7 @@ function LocalAddressesList({
           <Box key={alias} as="span" alignItems="Center" gap="200">
             <Box shrink="No">
               <Checkbox
+                aria-labelledby={`${id}${index}`}
                 checked={selected}
                 onClick={() => toggleSelect(alias)}
                 size="50"
@@ -332,7 +335,7 @@ function LocalAddressesList({
               />
             </Box>
             <Box grow="Yes">
-              <Text size="T300" truncate>
+              <Text id={`${id}${index}`} size="T300" truncate>
                 {alias}
               </Text>
             </Box>

@@ -1,4 +1,4 @@
-import React, { FormEventHandler } from 'react';
+import React, { FormEventHandler, useId } from 'react';
 import {
   Box,
   Button,
@@ -35,6 +35,7 @@ export function ReportViewer({
   failed,
   requestClose,
 }: ReportViewerProps) {
+  const id = useId();
   const [reportState, report] = useAsyncCallback(send);
 
   const handleSubmit: FormEventHandler<HTMLFormElement> = (evt) => {
@@ -74,8 +75,10 @@ export function ReportViewer({
       >
         <Text priority="400">{description}</Text>
         <Box direction="Column" gap="100">
-          <Text size="L400">Reason</Text>
-          <Input name="reasonInput" variant="Background" required />
+          <Text id={`${id}reason`} size="L400">
+            Reason
+          </Text>
+          <Input aria-labelledby={`${id}reason`} name="reasonInput" variant="Background" required />
           {reportState.status === AsyncStatus.Error && (
             <Text style={{ color: color.Critical.Main }} size="T300">
               {failed(reportState.error)}

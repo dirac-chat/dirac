@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { useAtomValue } from 'jotai';
-import { Box, Button, Switch, Text, color } from 'folds';
-import { SettingTile } from '../../../components/setting-tile';
+import { Box, Button, Text, color } from 'folds';
+import { SettingTile, SettingSwitch } from '../../../components/setting-tile';
 import { SequenceCard } from '../../../components/sequence-card';
 import { SequenceCardStyle } from '../styles.css';
 import { useSetting } from '../../../state/hooks/settings';
@@ -148,7 +148,9 @@ export function AndroidSystemNotification() {
     );
   }
 
-  let after: React.ReactNode = <Switch value={showNotifications} onChange={setShowNotifications} />;
+  let after: React.ReactNode = (
+    <SettingSwitch value={showNotifications} onChange={setShowNotifications} />
+  );
   if (state && askable) {
     after = (
       <Button size="300" radii="300" onClick={ask}>
@@ -185,13 +187,17 @@ export function AndroidSystemNotification() {
             )
           }
           after={
-            <Switch disabled={!showNotifications} value={showContent} onChange={setShowContent} />
+            <SettingSwitch
+              disabled={!showNotifications}
+              value={showContent}
+              onChange={setShowContent}
+            />
           }
         />
         <SettingTile
           title="Notification Sound"
           description="Play a sound when a message arrives. Android's settings tune each kind of notification."
-          after={<Switch value={isNotificationSounds} onChange={setIsNotificationSounds} />}
+          after={<SettingSwitch value={isNotificationSounds} onChange={setIsNotificationSounds} />}
         />
         <SettingTile
           title="Test Notification"

@@ -1,11 +1,11 @@
 import React, { MouseEventHandler, useRef, useState } from 'react';
-import { Box, Button, Chip, config, Icon, Icons, Menu, RectCords, Text, toRem } from 'folds';
+import { Box, Chip, config, Icon, Icons, Menu, RectCords, Text, toRem } from 'folds';
 import { FocusTrap } from 'focus-trap-react';
 import {
   drawerAwareAllowOutsideClick,
   drawerAwareClickOutsideDeactivates,
 } from '../drawer/focusTrap';
-import { SettingTile } from '../setting-tile';
+import { SettingTile, SettingMenuButton } from '../setting-tile';
 import { SequenceCard } from '../sequence-card';
 import { stopPropagation } from '../../utils/keyboard';
 import { PopOut } from '../popout';
@@ -92,7 +92,7 @@ export function RoomVersionSelector({
               </FocusTrap>
             }
           >
-            <Button
+            <SettingMenuButton
               type="button"
               onClick={handleMenu}
               size="300"
@@ -104,7 +104,7 @@ export function RoomVersionSelector({
               disabled={disabled}
             >
               <Text size="B300">{value}</Text>
-            </Button>
+            </SettingMenuButton>
           </PopOut>
         }
       />

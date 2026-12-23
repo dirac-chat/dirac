@@ -1,8 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Box, Button, Switch, Text } from 'folds';
+import { Box, Button, Text } from 'folds';
 import { useSetting } from '../../state/hooks/settings';
 import { settingsAtom } from '../../state/settings';
-import { SettingTile } from '../setting-tile';
+import { SettingTile, SettingSwitch } from '../setting-tile';
 import { useMediaClient } from '../../hooks/useMediaClient';
 import { useMediaConfig } from '../../hooks/useMediaConfig';
 import { useUploader } from '../../utils/upload';
@@ -26,14 +26,7 @@ export function AvatarOptimizationSwitch() {
     <SettingTile
       title="Optimize profile pictures"
       description="Reduce upload size while keeping transparency and animation. Applies to newly selected files."
-      after={
-        <Switch
-          aria-label="Optimize profile pictures"
-          variant="Primary"
-          value={enabled}
-          onChange={setEnabled}
-        />
-      }
+      after={<SettingSwitch variant="Primary" value={enabled} onChange={setEnabled} />}
     />
   );
 }

@@ -1,8 +1,8 @@
 import React, { ChangeEventHandler, FormEventHandler, useState } from 'react';
-import { Box, Text, Badge, Button, Input, config, IconButton, Icons, Icon, Spinner } from 'folds';
+import { Box, Text, Badge, Button, config, IconButton, Icons, Icon, Spinner } from 'folds';
 import { SequenceCard } from '../../../components/sequence-card';
 import { SequenceCardStyle } from '../styles.css';
-import { SettingTile } from '../../../components/setting-tile';
+import { SettingInput, SettingTile } from '../../../components/setting-tile';
 import { NotificationModeSwitcher } from './NotificationModeSwitcher';
 import { KeywordMatchMode } from '../../../notifications/types';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
@@ -50,7 +50,7 @@ function KeywordInput() {
   return (
     <Box as="form" onSubmit={handleSubmit} gap="200" aria-disabled={addingKeyword}>
       <Box grow="Yes" direction="Column">
-        <Input
+        <SettingInput
           required
           name="keywordInput"
           value={keyword}

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState, useId } from 'react';
 import {
   Box,
   Text,
@@ -194,6 +194,7 @@ export function PollCreateDialog({
   onSent,
   edit,
 }: PollCreateDialogProps) {
+  const labelId = useId();
   const command = useCommand();
   const editing = !!edit;
   const idRef = useRef(0);
@@ -373,13 +374,14 @@ export function PollCreateDialog({
       >
         <Box direction="Column" gap="400" style={{ padding: config.space.S400 }}>
           <Box direction="Column">
-            <Text size="L400" style={sectionLabelStyle}>
+            <Text id={`${labelId}question`} size="L400" style={sectionLabelStyle}>
               Question
             </Text>
             <Input
               variant="SurfaceVariant"
               size="500"
               radii="300"
+              aria-labelledby={`${labelId}question`}
               placeholder="Ask a question…"
               value={question}
               disabled={sending}
@@ -425,12 +427,20 @@ export function PollCreateDialog({
           <Box direction="Column" gap="300">
             <Box direction="Row" alignItems="Center" gap="200">
               <Box grow="Yes" direction="Column">
-                <Text size="T300">Allow multiple answers</Text>
-                <Text size="T200" priority="300">
+                <Text id={`${labelId}multiple`} size="T300">
+                  Allow multiple answers
+                </Text>
+                <Text id={`${labelId}multipleHint`} size="T200" priority="300">
                   Let voters pick more than one option
                 </Text>
               </Box>
-              <Switch value={multiAnswer} onChange={setMultiAnswer} disabled={sending} />
+              <Switch
+                aria-labelledby={`${labelId}multiple`}
+                aria-describedby={`${labelId}multipleHint`}
+                value={multiAnswer}
+                onChange={setMultiAnswer}
+                disabled={sending}
+              />
             </Box>
 
             {multiAnswer && (
@@ -470,12 +480,20 @@ export function PollCreateDialog({
 
             <Box direction="Row" alignItems="Center" gap="200">
               <Box grow="Yes" direction="Column">
-                <Text size="T300">Hide results until poll closes</Text>
-                <Text size="T200" priority="300">
+                <Text id={`${labelId}undisclosed`} size="T300">
+                  Hide results until poll closes
+                </Text>
+                <Text id={`${labelId}undisclosedHint`} size="T200" priority="300">
                   Voters won&apos;t see the tally until you end the poll
                 </Text>
               </Box>
-              <Switch value={undisclosed} onChange={setUndisclosed} disabled={sending} />
+              <Switch
+                aria-labelledby={`${labelId}undisclosed`}
+                aria-describedby={`${labelId}undisclosedHint`}
+                value={undisclosed}
+                onChange={setUndisclosed}
+                disabled={sending}
+              />
             </Box>
           </Box>
         </Box>

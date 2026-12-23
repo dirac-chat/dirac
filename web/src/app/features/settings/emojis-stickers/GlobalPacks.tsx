@@ -14,7 +14,6 @@ import {
   Spinner,
   Menu,
   RectCords,
-  Checkbox,
   toRem,
   Scroll,
   Header,
@@ -34,7 +33,7 @@ import { useMediaClient } from '../../../hooks/useMediaClient';
 import { useRooms } from '../../../hooks/useRooms';
 import { SequenceCardStyle } from '../styles.css';
 import { SequenceCard } from '../../../components/sequence-card';
-import { SettingTile } from '../../../components/setting-tile';
+import { SettingTile, SettingCheckbox } from '../../../components/setting-tile';
 import { mxcUrlToHttp } from '../../../utils/matrix';
 import { useMediaAuthentication } from '../../../hooks/useMediaAuthentication';
 import {
@@ -213,7 +212,7 @@ function GlobalPackSelector({
                             </Box>
                           }
                           after={
-                            <Checkbox
+                            <SettingCheckbox
                               checked={added}
                               variant="Success"
                               onClick={() => toggleSelect(address)}

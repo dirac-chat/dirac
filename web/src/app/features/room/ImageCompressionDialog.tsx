@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useState, useId } from 'react';
 import { Box, Button, Chip, Icon, Icons, Input, Line, Spinner, Text, color, config } from 'folds';
 
 import { DrawerOrModal } from '../../components/drawer/DrawerOrModal';
@@ -112,6 +112,7 @@ export function ImageCompressionDialog({
   onRemove,
   onRequestClose,
 }: ImageCompressionDialogProps) {
+  const id = useId();
   const mediaConfig = useMediaConfig();
   const allowSize = mediaConfig['m.upload.size'] || Infinity;
   const comp = item.compression!;
@@ -391,10 +392,11 @@ export function ImageCompressionDialog({
             {showAdvanced && (
               <Box direction="Column" gap="300">
                 <Box direction="Column" gap="100">
-                  <Text size="T200" priority="300">
+                  <Text id={`${id}ask`} size="T200" priority="300">
                     Ask above (MiB)
                   </Text>
                   <Input
+                    aria-labelledby={`${id}ask`}
                     type="number"
                     variant="Secondary"
                     radii="300"
@@ -409,10 +411,11 @@ export function ImageCompressionDialog({
                   />
                 </Box>
                 <Box direction="Column" gap="100">
-                  <Text size="T200" priority="300">
+                  <Text id={`${id}always`} size="T200" priority="300">
                     Always compress above (MiB)
                   </Text>
                   <Input
+                    aria-labelledby={`${id}always`}
                     type="number"
                     variant="Secondary"
                     radii="300"

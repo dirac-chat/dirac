@@ -6,6 +6,7 @@ import React, {
   useEffect,
   useRef,
   useState,
+  useId,
 } from 'react';
 import { FocusTrap } from 'focus-trap-react';
 import {
@@ -315,6 +316,7 @@ export function VerifyWithRecovery({
   recoverKeys = false,
   onLater,
 }: VerifyWithRecoveryProps) {
+  const id = useId();
   const command = useCommand();
   const backupOff = useBackupTurnedOff();
   const account = useAccount();
@@ -428,8 +430,11 @@ export function VerifyWithRecovery({
             </Text>
           ))}
         <Box direction="Column" gap="100">
-          <Text size="L400">Recovery Key or Passphrase</Text>
+          <Text id={`${id}key`} size="L400">
+            Recovery Key or Passphrase
+          </Text>
           <SecretInput
+            aria-labelledby={`${id}key`}
             name="keyInput"
             size="400"
             autoFocus={!phone || onlyKeys}
@@ -886,6 +891,7 @@ type SetUpRecoveryProps = {
 };
 /** Turns recovery on for the account and shows the key it made, once. */
 export function SetUpRecovery({ onClose, afterReset = false }: SetUpRecoveryProps) {
+  const id = useId();
   const command = useCommand();
   const backupOff = useBackupTurnedOff();
   // Continue acts only on the need as it is proven now: while this device's
@@ -984,8 +990,15 @@ export function SetUpRecovery({ onClose, afterReset = false }: SetUpRecoveryProp
           Additionally, set a passphrase as a memorable alternative.
         </Text>
         <Box direction="Column" gap="100">
-          <Text size="L400">Passphrase (Optional)</Text>
-          <SecretInput name="passphraseInput" size="400" readOnly={loading} />
+          <Text id={`${id}passphrase`} size="L400">
+            Passphrase (Optional)
+          </Text>
+          <SecretInput
+            aria-labelledby={`${id}passphrase`}
+            name="passphraseInput"
+            size="400"
+            readOnly={loading}
+          />
         </Box>
         {held && checking && (
           <Text size="T200" priority="300" role="status">
@@ -1228,6 +1241,7 @@ type ChangeRecoveryKeyProps = {
 };
 /** Gives recovery a new key in place of the old one, and shows it once. */
 export function ChangeRecoveryKey({ onClose }: ChangeRecoveryKeyProps) {
+  const id = useId();
   const command = useCommand();
   const [state, change] = useAsyncCallback<RecoveryKey, unknown, [string | undefined]>(
     useCallback(
@@ -1271,8 +1285,15 @@ export function ChangeRecoveryKey({ onClose }: ChangeRecoveryKeyProps) {
           Additionally, set a passphrase as a memorable alternative.
         </Text>
         <Box direction="Column" gap="100">
-          <Text size="L400">Passphrase (Optional)</Text>
-          <SecretInput name="passphraseInput" size="400" readOnly={loading} />
+          <Text id={`${id}passphrase`} size="L400">
+            Passphrase (Optional)
+          </Text>
+          <SecretInput
+            aria-labelledby={`${id}passphrase`}
+            name="passphraseInput"
+            size="400"
+            readOnly={loading}
+          />
         </Box>
         {state.status === AsyncStatus.Error && (
           <Text size="T200" style={{ color: color.Critical.Main }}>
@@ -1476,7 +1497,13 @@ export function SetUpMessageBackup({ onClose }: SetUpMessageBackupProps) {
           Back up the keys of your encrypted messages on the server again. Enter your{' '}
           <b>Recovery Key</b> or passphrase: the new backup&apos;s key is kept with your recovery.
         </Text>
-        <SecretInput name="keyInput" size="400" readOnly={loading} required />
+        <SecretInput
+          name="keyInput"
+          aria-label="Recovery Key or Passphrase"
+          size="400"
+          readOnly={loading}
+          required
+        />
         {state.status === AsyncStatus.Error && (
           <Text size="T200" style={{ color: color.Critical.Main }}>
             <b>{state.error instanceof Error ? state.error.message : 'Unexpected Error!'}</b>
@@ -1518,6 +1545,7 @@ type ResetIdentityProps = {
  * lost the recovery key and every device to verify with.
  */
 export function ResetIdentity({ onClose, onlyIfDamaged, firstSetup = false }: ResetIdentityProps) {
+  const id = useId();
   const command = useCommand();
   const account = useAccount();
   const session = useSessionVerification(account);
@@ -1690,8 +1718,15 @@ export function ResetIdentity({ onClose, onlyIfDamaged, firstSetup = false }: Re
           other devices. Additionally, setup a passphrase as a memorable alternative.
         </Text>
         <Box direction="Column" gap="100">
-          <Text size="L400">Passphrase (Optional)</Text>
-          <SecretInput name="passphraseInput" size="400" readOnly={loading} />
+          <Text id={`${id}passphrase`} size="L400">
+            Passphrase (Optional)
+          </Text>
+          <SecretInput
+            aria-labelledby={`${id}passphrase`}
+            name="passphraseInput"
+            size="400"
+            readOnly={loading}
+          />
         </Box>
         {failureText}
         <Actions>
