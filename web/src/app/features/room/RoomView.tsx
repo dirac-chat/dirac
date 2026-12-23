@@ -230,6 +230,7 @@ export function RoomView({
   }, [threadRootId, navigateRoom, roomId, clearThread, setEditItem]);
 
   const timelineKey = JSON.stringify([roomId, threadRootId, aroundEventId, showHidden]);
+  const shownTimeline = useMemo(() => ({ roomId, focus, showHidden }), [roomId, focus, showHidden]);
   // One visit of the room: its "New Messages" line holds while the room
   // stays open, through threads, jumps and showing hidden events.
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -370,7 +371,7 @@ export function RoomView({
               {(hold, ready) =>
                 details ? (
                   <PanelErrorBoundary label="Timeline" resetKeys={[roomId, threadRootId]}>
-                    <MessageViewerProvider key={timelineKey}>
+                    <MessageViewerProvider key={timelineKey} timeline={shownTimeline}>
                       <PerfProfiler id="RoomTimeline">
                         <RoomTimeline
                           ref={timelineRef}

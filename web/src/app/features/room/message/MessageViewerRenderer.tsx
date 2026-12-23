@@ -1,13 +1,16 @@
-import React, { ReactNode, useCallback, useState } from 'react';
+import React, { ReactNode, useCallback, useContext, useState } from 'react';
 import { useAtom } from 'jotai';
 
 import {
   createMessageViewerAtom,
   MessageViewerContext,
   useMessageViewerAtom,
+  ViewedTimelineContext,
 } from './messageViewer';
+import { TimelineParams } from '../../../../backend/protocol.gen';
+import { useAccount, useStreamList } from '../../../../backend/hooks';
 import { DrawerOrModal } from '../../../components/drawer/DrawerOrModal';
-import { ReactionViewer } from '../reaction-viewer';
+import { ReactionViewer, ReactionViewerProps } from '../reaction-viewer';
 import { EventReaders } from '../../../components/event-readers';
 import { TextViewer } from '../../../components/text-viewer';
 import { MessageDeleteViewer } from './MessageDeleteViewer';
@@ -16,9 +19,33 @@ import { Drawer } from '../../../components/drawer/Drawer';
 import { MessageEmojisViewer } from './MessageEmojisViewer';
 
 // A menu can open a viewer after it closes. Keep that update in its own timeline.
-export function MessageViewerProvider({ children }: { children: ReactNode }) {
+export function MessageViewerProvider({
+  timeline,
+  children,
+}: {
+  timeline: TimelineParams;
+  children: ReactNode;
+}) {
   const [viewer] = useState(createMessageViewerAtom);
-  return <MessageViewerContext.Provider value={viewer}>{children}</MessageViewerContext.Provider>;
+  return (
+    <ViewedTimelineContext.Provider value={timeline}>
+      <MessageViewerContext.Provider value={viewer}>{children}</MessageViewerContext.Provider>
+    </ViewedTimelineContext.Provider>
+  );
+}
+
+/** The reactions of a message, followed in its timeline while they are shown. */
+function FollowedReactions({
+  timeline,
+  item,
+  ...props
+}: ReactionViewerProps & { timeline: TimelineParams }) {
+  const items = useStreamList('timeline', timeline, useAccount());
+  const found = items.find((entry) => entry.kind === 'event' && entry.id === item.id);
+  // What it last was, should the timeline be read anew meanwhile.
+  const [last, setLast] = useState(item);
+  if (found?.kind === 'event' && found !== last) setLast(found);
+  return <ReactionViewer item={found?.kind === 'event' ? found : last} {...props} />;
 }
 
 /**
@@ -29,6 +56,7 @@ export function MessageViewerProvider({ children }: { children: ReactNode }) {
 export function MessageViewerRenderer() {
   const [viewer, setViewer] = useAtom(useMessageViewerAtom());
   const close = useCallback(() => setViewer(null), [setViewer]);
+  const timeline = useContext(ViewedTimelineContext);
 
   if (!viewer) return null;
 
@@ -41,6 +69,12 @@ export function MessageViewerRenderer() {
   }
 
   if (viewer.kind === 'reactions') {
+    const shown = {
+      roomId: viewer.roomId,
+      item: viewer.item,
+      initialKey: viewer.initialKey,
+      requestClose: close,
+    };
     return (
       <DrawerOrModal
         open
@@ -50,12 +84,11 @@ export function MessageViewerRenderer() {
         forceDrawer={viewer.touch}
         drawerMaxWidth={480}
       >
-        <ReactionViewer
-          roomId={viewer.roomId}
-          item={viewer.item}
-          initialKey={viewer.initialKey}
-          requestClose={close}
-        />
+        {timeline ? (
+          <FollowedReactions timeline={timeline} {...shown} />
+        ) : (
+          <ReactionViewer {...shown} />
+        )}
       </DrawerOrModal>
     );
   }

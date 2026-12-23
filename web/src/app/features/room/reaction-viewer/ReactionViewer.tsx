@@ -19,7 +19,7 @@ import { Reaction } from '../../../components/message';
 import { getHexcodeForEmoji, getShortcodeFor } from '../../../plugins/emoji';
 import { UserAvatar } from '../../../components/user-avatar';
 import { EmojiPreview } from '../../../components/EmojiPreview';
-import { EventItem } from '../../../../backend/protocol.gen';
+import { EventItem, ReactionGroup } from '../../../../backend/protocol.gen';
 import { memberName, useMembersOf } from '../../../hooks/useMembers';
 import { useMediaUrl } from '../../../hooks/useMediaClient';
 import { useOpenUserRoomProfile } from '../../../state/hooks/userRoomProfile';
@@ -30,22 +30,37 @@ import { shownReactions } from '../message/reactionOrder';
 export type ReactionViewerProps = {
   roomId: string;
   initialKey?: string;
-  /** The event whose reactions are shown, as it was when the viewer opened. */
+  /** The event whose reactions are shown, as it is now. */
   item: EventItem;
   requestClose: () => void;
 };
+
+/**
+ * Its reactions in the order they had when the list opened, with new ones
+ * after them: none moves from under the pointer because others react.
+ */
+const useSteadyReactions = (item: EventItem): ReactionGroup[] => {
+  const reactions = shownReactions(item.reactions);
+  const [order, setOrder] = useState(() => reactions.map(({ key }) => key));
+  const added = reactions.map(({ key }) => key).filter((key) => !order.includes(key));
+  if (added.length > 0) setOrder([...order, ...added]);
+  return [...order, ...added]
+    .map((key) => reactions.find((group) => group.key === key))
+    .filter((group) => group !== undefined);
+};
+
 export const ReactionViewer = as<'div', ReactionViewerProps>(
   ({ className, roomId, initialKey, item, requestClose, ...props }, ref) => {
     const mediaUrl = useMediaUrl();
-    const reactions = shownReactions(item.reactions);
+    const reactions = useSteadyReactions(item);
     const openProfile = useOpenUserRoomProfile();
     const spaceId = useSpaceIdOptionally();
 
-    const [selectedKey, setSelectedKey] = useState<string>(
-      () => initialKey ?? reactions[0]?.key ?? ''
-    );
+    const [chosenKey, setSelectedKey] = useState(initialKey);
 
-    const selected = reactions.find((group) => group.key === selectedKey);
+    // Once nobody gives the chosen one anymore, the first of the others.
+    const selected = reactions.find((group) => group.key === chosenKey) ?? reactions[0];
+    const selectedKey = selected?.key ?? '';
     const selectedSenders = selected?.senders ?? [];
     // Re-renders when a sender's member entry arrives or changes.
     const memberOf = useMembersOf(
@@ -95,7 +110,9 @@ export const ReactionViewer = as<'div', ReactionViewerProps>(
         <Box grow="Yes" direction="Column">
           <Header className={css.Header} variant="Surface" size="600">
             <Box grow="Yes">
-              <Text size="H3" truncate>{`Reacted with :${selectedShortcode}:`}</Text>
+              <Text size="H3" truncate>
+                {selected ? `Reacted with :${selectedShortcode}:` : 'No Reactions'}
+              </Text>
             </Box>
             <IconButton size="300" aria-label="Close reactions" onClick={requestClose}>
               <Icon src={Icons.Cross} />
@@ -104,7 +121,7 @@ export const ReactionViewer = as<'div', ReactionViewerProps>(
           <Box grow="Yes">
             <Scroll visibility="Hover" hideTrack size="300">
               <Box className={css.Content} direction="Column">
-                <EmojiPreview emoji={selectedKey} roomId={roomId} />
+                {selected && <EmojiPreview emoji={selectedKey} roomId={roomId} />}
                 {selectedSenders.map(({ userId: senderId }) => {
                   const member = memberOf(senderId);
                   const name = memberName(member, senderId);

@@ -1,6 +1,6 @@
 import { createContext, useContext } from 'react';
 import { atom } from 'jotai';
-import { EventItem, Focus } from '../../../../backend/protocol.gen';
+import { EventItem, Focus, TimelineParams } from '../../../../backend/protocol.gen';
 import { MessageEmoji } from './messageEmojis';
 
 // A single "secondary" viewer (reactions / read receipts) opened from a message
@@ -26,3 +26,6 @@ export type MessageViewerState =
 export const createMessageViewerAtom = () => atom<MessageViewerState>(null);
 export const MessageViewerContext = createContext(createMessageViewerAtom());
 export const useMessageViewerAtom = () => useContext(MessageViewerContext);
+
+/** The timeline whose messages the viewer is opened from. */
+export const ViewedTimelineContext = createContext<TimelineParams | null>(null);

@@ -93,6 +93,38 @@ const tabTo = async (view, name) => {
 await mainViewSuite((check) => {
   // --- While its message changes --------------------------------------------
 
+  check('the list of reactions follows its message', { at }, async (view) => {
+    const { over } = view;
+    const tab = (name) => over.getByRole('tab', { name, exact: true });
+    const people = async () =>
+      (await view.offered()).filter((name) => !['Close reactions'].includes(name));
+    await view.act(TIDES, 'View Reactions');
+    await tab('👍 2').waitFor();
+    assert.deepEqual(await people(), ['Bram Tenfold', 'Cleo Marsh']);
+
+    // Someone takes theirs back, and more give another one. The chosen one
+    // stays chosen, and stays first, though the other is given more now.
+    await view.world('patch', HARBOR, '$tides', {
+      reactions: [reacted('🎉', ADA, BRAM, CLEO), reacted('👍', BRAM)],
+    });
+    await over.getByRole('tab', { name: '👍 1', exact: true, selected: true }).waitFor();
+    assert.deepEqual(await over.getByRole('tab').allInnerTexts(), ['👍\n1', '🎉\n3']);
+    assert.deepEqual(await people(), ['Bram Tenfold']);
+
+    // The chosen one goes: the others are still there to look at.
+    await view.world('patch', HARBOR, '$tides', { reactions: [reacted('🎉', ADA, CLEO)] });
+    await over.getByRole('tab', { name: '🎉 2', exact: true, selected: true }).waitFor();
+    await over.getByText('Reacted with :tada:').waitFor();
+    assert.deepEqual(await people(), ['Ada Quill', 'Cleo Marsh']);
+
+    // The message is deleted, and its reactions with it.
+    await view.world('patch', HARBOR, '$tides', redacted);
+    await over.getByText('No Reactions').waitFor();
+    assert.deepEqual(await people(), []);
+    await view.choose('Close reactions');
+    await tab('🎉 2').waitFor({ state: 'detached' });
+  });
+
   check('an open menu stays in place while its message changes', { at }, async (view) => {
     const { page } = view;
     // The first reaction arrives: no item for it pushes the others down.
