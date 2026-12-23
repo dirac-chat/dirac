@@ -418,7 +418,7 @@ await mainViewSuite((check) => {
       { at, ...SCREENS[name] },
       async (view) => {
         const { page } = view;
-        const question = page.getByText('Are you sure you want to leave this room?');
+        const question = page.getByTestId('leave-prompt').getByText('Leave Harbor Plans?');
         await view.message(PIER).waitFor();
         await view.composer.click();
         await page.keyboard.type('Dear a');
