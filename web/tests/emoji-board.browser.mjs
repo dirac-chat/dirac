@@ -376,6 +376,23 @@ check('a search finds emoji by their names', {}, async (board) => {
   ]);
 });
 
+check('the best match is found among however many', { open: false }, async (board, page) => {
+  await page.evaluate(() =>
+    window.emojiBoard.setOwnPack({
+      images: Object.fromEntries(
+        Array.from({ length: 1500 }, (_, index) => [
+          `cat_${index + 1000}`,
+          { url: `mxc://example.org/cat_${index}` },
+        ])
+      ),
+    })
+  );
+  await board.show();
+  await board.search.fill('cat');
+  await eventually(async () => (await board.found())?.length, 100);
+  assert.equal((await board.found())[0], 'cat');
+});
+
 check('letters typed quickly are searched once', {}, async (board, page) => {
   await page.evaluate(() => window.emojiBoard.watchHead());
   await board.search.pressSequentially('zebra', { delay: 40 });
