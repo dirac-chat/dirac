@@ -11,7 +11,7 @@ import {
   type SettingsPart,
 } from '../../../backend/protocol.gen';
 import { AccountsLayer, type OldSettings, YOU_KEY, accountSettingsKey } from './layer';
-import { shownIn, yourSetIn } from './shown';
+import { infoIn, shownIn, yourSetIn } from './shown';
 import { sameValue } from './same';
 import type { SettingName } from './values';
 
@@ -219,6 +219,38 @@ test('an account the page has not taken in yet is on its careful side', async ()
   await settle();
   assert.deepEqual([show('activity', ANN), show('activity', WORK)], [true, false]);
   assert.equal(show('levels.dm', WORK), show('levels.dm', ANN));
+});
+
+test('a time zone that stayed here is said to be on this device, and is no question', async () => {
+  const device = newDevice();
+  const ann = new Backend({ timeZone: 'America/Chicago', clock24: true });
+  const work = new Backend({ clock24: true, 'levels.dm': 'ignore' });
+  const { layer, show, settle } = open(
+    device,
+    new Map([
+      [ANN, ann],
+      [WORK, work],
+    ])
+  );
+  layer.accountsAre([ANN, WORK]);
+  await settle();
+  const kept = (name: SettingName) => layer.state && infoIn(layer.state, name).kept;
+  assert.deepEqual([kept('timeZone'), kept('clock24')], ['encrypted', 'encrypted']);
+  layer.accountsAre([WORK]);
+  await settle();
+  assert.deepEqual([show('timeZone'), show('clock24')], ['America/Chicago', true]);
+  assert.deepEqual([kept('timeZone'), kept('clock24')], ['device', 'encrypted']);
+  assert.ok(layer.state);
+  assert.deepEqual(yourSetIn(layer.state).differs, []);
+  layer.join();
+  await settle();
+  assert.equal(show('timeZone'), 'America/Chicago');
+  assert.ok(!('timeZone' in work.values));
+  // Chosen again it is the account's.
+  layer.set('timeZone', 'America/Denver');
+  await settle();
+  assert.equal(work.values.timeZone, 'America/Denver');
+  assert.equal(kept('timeZone'), 'encrypted');
 });
 
 test('a change shows at once, is asked once, and nothing said before it takes it back', async () => {

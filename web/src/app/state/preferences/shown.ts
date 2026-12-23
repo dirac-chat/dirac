@@ -105,6 +105,10 @@ export const infoIn = (state: LayerState, name: SettingName, account?: string): 
   }
   const said = state.known.get(keptIn)?.[part];
   const locked = said?.locked;
+  // Shown on this device alone, also where it goes by the account.
+  if (half && state.you.own[name]?.mine) {
+    return { kept: 'device', chosen, careful, waiting: false, locked };
+  }
   if ((half ? state.you.halves[half].state : said?.state ?? 'together') !== 'together') {
     return { kept: 'device', chosen, careful, waiting: false, locked };
   }

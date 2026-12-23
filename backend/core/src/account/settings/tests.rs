@@ -506,6 +506,77 @@ async fn a_record_the_storage_cannot_give_stays_and_is_read_later() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_damaged_record_is_put_aside_and_the_account_s_settings_hold() {
+    use dirac_protocol::settings::{SettingsChoice, SettingsNote, SettingsPart};
+
+    let home = Shared::default();
+    let of = home.clone();
+    let (mut account, mut active, dir, _) =
+        tests::signed_in(move |received| answer(&of, received)).await;
+    known(&active).await;
+    active
+        .set_settings(change("theme", json!("dark")))
+        .await
+        .unwrap();
+    until("written", || home.lock().unwrap().has("theme") == "dark").await;
+    let values = dir.join("values");
+    let file = |name: &str| values.join(format!("{name}_slot.json"));
+    let note = |active: &Active| {
+        active
+            .settings
+            .shown
+            .get()
+            .part(SettingsPart::YouPrivate)
+            .note
+    };
+    let cut = &br#"{"user":"@me:example.org","rec"#[..];
+    let garbage = &[0xff, 0xfe, 0x00, 0x9f][..];
+    for (damaged, aside) in [(garbage, "settings_damaged"), (cut, "settings_aside")] {
+        until("done", || !active.settings.shown.get().you.waiting).await;
+        assert_eq!(note(&active), None);
+        drop(active);
+        account.shutdown().await;
+        std::fs::write(file("settings"), damaged).unwrap();
+        (account, active) = tests::restarted(account, &dir).await;
+        until("back", || value(&active, "theme") == Some(json!("dark"))).await;
+        // What the user changes is taken as ever.
+        let monochrome = json!(aside == "settings_damaged");
+        active
+            .set_settings(change("monochrome", monochrome.clone()))
+            .await
+            .unwrap();
+        until("written", || {
+            home.lock().unwrap().has("monochrome") == monochrome
+        })
+        .await;
+        assert_eq!(std::fs::read(file(aside)).unwrap(), damaged, "it is kept");
+        assert_eq!(note(&active), Some(SettingsNote::StartedOver));
+        // Said until the user has seen it, also after another start.
+        drop(active);
+        account.shutdown().await;
+        (account, active) = tests::restarted(account, &dir).await;
+        assert_eq!(note(&active), Some(SettingsNote::StartedOver));
+        active
+            .choose_settings(ChooseSettingsParams {
+                part: SettingsPart::YouPrivate,
+                choice: SettingsChoice::Noted,
+            })
+            .await
+            .unwrap();
+        assert_eq!(note(&active), None);
+    }
+    let inner = account.inner.clone();
+    drop(active);
+    inner.logout(&inner.bind(None)).await.unwrap();
+    for name in ["settings", "settings_aside", "settings_damaged"] {
+        assert!(!file(name).exists(), "{name} goes with the account");
+    }
+    account.shutdown().await;
+    drop((account, inner));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_record_with_words_of_a_newer_version_is_kept_aside() {
     let home = Shared::default();
     let of = home.clone();

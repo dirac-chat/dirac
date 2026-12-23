@@ -18,7 +18,7 @@ import assert from 'node:assert/strict';
 import { launchBackendBrowser } from './support/backendBrowser.mjs';
 import { faultProxy } from './support/faultProxy.mjs';
 import { device, eventually, goOnUnverified, keepLinkPreviewsOff } from './support/homeserver.mjs';
-import { logOut } from './support/openSettings.mjs';
+import { closeSettings, logOut, openPage, openSettings } from './support/openSettings.mjs';
 import { HIDE_SECRETS, captureFailure } from './support/secrets.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
@@ -38,6 +38,8 @@ const WRITTEN = 5_000;
 const browserName = process.env.BACKEND_TEST_BROWSER ?? 'msedge';
 const browser = await launchBackendBrowser(browserName);
 const errors = [];
+/** Said when a check fails: a network that changes takes the page's files with it. */
+const unloaded = new Set();
 const open = [];
 const pause = (ms) =>
   new Promise((resolve) => {
@@ -83,6 +85,10 @@ const openDevice = async (name, { sync = true } = {}) => {
   const tab = async () => {
     const page = await context.newPage();
     page.on('pageerror', (error) => errors.push(`${name}: ${error.message}`));
+    page.on('requestfailed', (request) => {
+      if (!request.url().startsWith(base)) return;
+      unloaded.add(`${name}: a file of the page did not load: ${request.failure()?.errorText}`);
+    });
     await keepLinkPreviewsOff(page);
     await goOnUnverified(page);
     return page;
@@ -385,7 +391,10 @@ const twoAtOnce = async (me) => {
   // Closed while another device's settings took the place of these: at the
   // next start no frame shows those, and the user is asked.
   await pair[1 - asked].context.close();
-  const mine = own[1 - asked];
+  // Something the user chose here: one that only follows is not asked.
+  await change(page, { enterForNewline: true });
+  await keeps(me, { enterForNewline: true }, 'a choice made here goes up');
+  const mine = { ...own[1 - asked], enterForNewline: true };
   const theirs = {
     theme: { v: own[asked].theme, t: 0 },
     messageLayout: { v: 'compact', t: 0 },
@@ -403,6 +412,60 @@ const twoAtOnce = async (me) => {
   );
   step('settings that took the place of these are asked about');
   await pair[asked].context.close();
+};
+
+/** What a device had stored is damaged: it goes by the account, and says so once. */
+const startedOver = async ({ page }, account, merged) => {
+  await page.goto(`${base}/manifest.json`);
+  const cut = await page.evaluate(
+    () =>
+      new Promise((resolve, reject) => {
+        const opened = indexedDB.open('dirac-app');
+        opened.onerror = () => reject(opened.error);
+        opened.onsuccess = () => {
+          const done = opened.result.transaction('values', 'readwrite');
+          const values = done.objectStore('values');
+          const keys = values.getAllKeys();
+          let count = 0;
+          keys.onsuccess = () =>
+            keys.result
+              .filter((key) => String(key).startsWith('settings/'))
+              .forEach((key) => {
+                count += 1;
+                values.put('{"user":', key);
+              });
+          done.onerror = () => reject(done.error);
+          done.oncomplete = () => {
+            opened.result.close();
+            resolve(count);
+          };
+        };
+      })
+  );
+  assert.equal(cut, 1, 'the one record of this device');
+  const start = async () => {
+    await page.goto(`${base}/`);
+    await page.getByTestId('account-tab').waitFor(PATIENCE);
+    await shows(page, merged, 'it shows what the account has');
+    await stateIs(page, 'together', 'and goes by it');
+  };
+  const said = page.getByText('Some settings stored on this device were damaged.');
+  await start();
+  const settings = await openSettings(page, undefined, PATIENCE);
+  await said.waitFor(PATIENCE);
+  await page.screenshot({ path: 'tmp/settings-sync-started-over.png' });
+  await openPage(page, 'Privacy', PATIENCE);
+  await said.waitFor(PATIENCE);
+  await settings.getByRole('button', { name: 'OK', exact: true }).click(PATIENCE);
+  await said.waitFor({ state: 'detached', ...PATIENCE });
+  await closeSettings(page, PATIENCE);
+  await start();
+  await openSettings(page, 'Privacy', PATIENCE);
+  await pause(1_000);
+  assert.equal(await said.count(), 0, 'said once');
+  await closeSettings(page, PATIENCE);
+  assert.equal((await setOf(page)).keptIn, account);
+  step('a device whose stored settings are damaged goes by the account');
 };
 
 /** A second account on a device whose settings are kept in the first. */
@@ -456,6 +519,19 @@ const signOutAll = async ({ page }, merged, keptIn) => {
       { ...merged, timeZone: left === 2 ? zone : '', exploreServers: [] },
       'the look stays'
     );
+    if (left === 2) {
+      // The other account looks different, and the user goes by it: it says
+      // nothing of a time zone, so this device keeps its own.
+      await stateIs(page, 'undecided', 'the other account is compared');
+      await page.evaluate(async () => {
+        const { settings } = await import('/src/app/state/preferences/store.ts');
+        settings.actsOf('you').join();
+      });
+      await stateIs(page, 'together', 'the user goes by the other account');
+      await pause(WRITTEN);
+      await shows(page, { timeZone: zone }, 'the time zone of this device stays');
+      await change(page, merged);
+    }
     /* eslint-enable no-await-in-loop */
   }
   await page.locator('input[name="usernameInput"]').waitFor(PATIENCE);
@@ -496,7 +572,7 @@ const encrypted = async (me) => {
   const mine = {
     askBeforeLinks: false,
     activity: false,
-    keywords: ['tea', 'kettle'],
+    keywords: ['teapot', 'kettle'],
     timeZone: 'America/Chicago',
     exploreServers: ['one.example'],
   };
@@ -508,7 +584,7 @@ const encrypted = async (me) => {
   }, PATIENCE);
   assert.deepEqual(Object.keys(event).sort(), ['data', 'key', 'nonce', 'v']);
   const text = JSON.stringify(event);
-  ['askBeforeLinks', 'activity', 'keyword', 'tea', 'kettle', 'Chicago', 'one.example'].forEach(
+  ['askBeforeLinks', 'activity', 'keyword', 'teapot', 'kettle', 'Chicago', 'one.example'].forEach(
     (word) => assert.ok(!text.includes(word), `the homeserver does not read ${word}`)
   );
   await pause(WRITTEN);
@@ -558,10 +634,10 @@ const encrypted = async (me) => {
     kept: 'encrypted',
   });
   assert.equal(second.writes(PRIVATE), 0, 'reading them writes nothing');
-  await change(second.page, { encryptedPreviews: true, keywords: ['tea', 'kettle', 'milk'] });
+  await change(second.page, { encryptedPreviews: true, keywords: ['teapot', 'kettle', 'milk'] });
   await shows(
     first.page,
-    { ...mine, encryptedPreviews: true, keywords: ['tea', 'kettle', 'milk'] },
+    { ...mine, encryptedPreviews: true, keywords: ['teapot', 'kettle', 'milk'] },
     'and what it changes reaches the first'
   );
   step('a new device has them once it is verified');
@@ -606,6 +682,7 @@ try {
     encrypted(third),
   ]);
   await first.context.close();
+  await startedOver(second, me.userId, merged);
   await secondAccount(second, me.userId, merged, other.userId);
   await signOutAll(second, merged, me.userId);
   const writes = requestsWere();
@@ -620,7 +697,7 @@ try {
       }).catch(() => undefined)
     )
   );
-  if (errors.length > 0) console.error(errors.join('\n'));
+  if (errors.length + unloaded.size > 0) console.error([...errors, ...unloaded].join('\n'));
   throw error;
 } finally {
   await browser.close();

@@ -83,6 +83,10 @@ pub(super) struct Record {
     /// are written nobody else can know of them: they get their name with
     /// the write, and another device's set goes before.
     giving: BTreeSet<SettingsPart>,
+    /// The parts in which the account has something of this device: it
+    /// brought choices of its own along, or the user changed something here.
+    /// In any other it only follows.
+    ours: BTreeSet<SettingsPart>,
     /// What this device ever learned of the encrypted settings.
     private: Seen,
     /// Something the user is to be told once of the encrypted settings.
@@ -485,10 +489,14 @@ impl Keeper {
                 return;
             }
             // Another device brought its settings at the same moment, and
-            // they stand. What this one had is its own now.
+            // they stand. What this one had is its own now, if anything of
+            // it was.
             let had = known.parts.insert(part, theirs).unwrap_or_default();
             known.sets.insert(part, named.clone());
             self.record.giving.remove(&part);
+            if !self.record.ours.remove(&part) {
+                return;
+            }
             self.record.device.entry(part).or_insert_with(|| Device {
                 state: SettingsState::Starting,
                 entries: had
@@ -579,9 +587,13 @@ impl Keeper {
                 device.state = SettingsState::Undecided;
                 return Err((device, differs));
             }
+            if chose {
+                self.record.ours.insert(part);
+            }
             return Ok(OfferOutcome::Joined);
         }
         if chose {
+            self.record.ours.insert(part);
             let kind = Kind::of(part);
             let known = self.record.known.entry(kind).or_default();
             known.sets.remove(&part);
@@ -636,6 +648,7 @@ impl Keeper {
                     device.entries.insert(change.key.clone(), own);
                 }
             } else if doc::change(self.known_mut(part), &change.key, change.value.clone(), at) {
+                self.record.ours.insert(part);
                 self.changed(Kind::of(part), now + WRITE_AFTER);
             }
         }

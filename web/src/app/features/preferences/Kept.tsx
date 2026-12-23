@@ -113,14 +113,16 @@ const NOTES = {
   carefulAfterReset:
     'After the reset Dirac took the safer choice here. Set again what you want otherwise.',
   nothingFound: 'No earlier choices were found in this account.',
+  startedOver:
+    'Some settings stored on this device were damaged. Dirac took them from your account instead.',
 };
 
-/** Something about the encrypted settings that is said once. */
-function SaidOnce() {
+/** Something that is said once: of the encrypted settings on Privacy, else on every page. */
+function SaidOnce({ page }: { page: PageId }) {
   const { note, noted } = useSettingsSet('you');
-  if (!note) return null;
+  if (!note || (page !== 'privacy' && note !== 'startedOver')) return null;
   return (
-    <Said icon={Icons.ShieldLock} text={NOTES[note]}>
+    <Said icon={note === 'startedOver' ? Icons.Warning : Icons.ShieldLock} text={NOTES[note]}>
       <Act onClick={noted}>OK</Act>
     </Said>
   );
@@ -133,7 +135,7 @@ export function PageNotices({ page, who }: { page: PageId; who: AccountSummary }
   return (
     <>
       <Differs page={page} />
-      {page === 'privacy' && <SaidOnce />}
+      <SaidOnce page={page} />
       {yours && <NotTaken names={PARTS.yours} />}
       {accounts && <NotTaken names={PARTS.accounts} account={who.account} />}
     </>

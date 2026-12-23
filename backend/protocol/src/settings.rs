@@ -358,6 +358,9 @@ pub enum SettingsNote {
     /// account had encrypted settings before this device could read them,
     /// and has none now.
     NothingFound,
+    /// What this device had stored of the settings, open and encrypted, can
+    /// never be read again: it started over from what the account has.
+    StartedOver,
 }
 
 /// A change by the user.
