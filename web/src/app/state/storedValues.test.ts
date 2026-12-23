@@ -25,7 +25,6 @@ const modules = (async () => ({
   ...(await import('./navToActivePath')),
   ...(await import('./openedSidebarFolder')),
   ...(await import('./roomNotificationOverrides')),
-  ...(await import('./spaceRooms')),
   ...(await import('./videoVolume')),
 }))();
 
@@ -47,17 +46,12 @@ const read = <T>(
 };
 
 test('the sets kept as lists are read from the lists', async () => {
-  const {
-    makeClosedLobbyCategoriesAtom,
-    makeHiddenMediaAtom,
-    makeOpenedSidebarFolderAtom,
-    makeSpaceRoomsAtom,
-  } = await modules;
+  const { makeClosedLobbyCategoriesAtom, makeHiddenMediaAtom, makeOpenedSidebarFolderAtom } =
+    await modules;
   const sets = [
     ['closedLobbyCategories', makeClosedLobbyCategoriesAtom, '["!s:x|!t:x","!s:x|!s:x"]'],
     ['openedSidebarFolder', makeOpenedSidebarFolderAtom, '["folder-1","folder-2"]'],
     ['hiddenMedia', makeHiddenMediaAtom, '["media:mxc://x/a","user:@b:x","room:!c:x"]'],
-    ['spaceRooms', makeSpaceRoomsAtom, '["!s:x","!t:x"]'],
   ] as const;
   sets.forEach(([key, make, text]) => {
     const value = read<Set<string>>(make, key, text);
@@ -78,19 +72,16 @@ test('a set is written as a list again, under the key of its account', async () 
     makeClosedNavCategoriesAtom,
     makeHiddenMediaAtom,
     makeOpenedSidebarFolderAtom,
-    makeSpaceRoomsAtom,
   } = await modules;
   const store = createStore();
   store.set(makeClosedLobbyCategoriesAtom(USER), { type: 'PUT', categoryId: '!s:x|!t:x' });
   store.set(makeOpenedSidebarFolderAtom(USER), { type: 'PUT', id: 'folder-1' });
   store.set(makeHiddenMediaAtom(USER), { type: 'HIDE', key: 'user:@b:x' });
-  store.set(makeSpaceRoomsAtom(USER), { type: 'PUT', roomIds: ['!s:x', '!t:x'] });
   store.set(makeClosedNavCategoriesAtom(USER), { type: 'PUT', categoryId: 'home|room' });
   assert.deepEqual(Object.fromEntries(stored), {
     [`closedLobbyCategories${USER}`]: '["!s:x|!t:x"]',
     [`openedSidebarFolder${USER}`]: '["folder-1"]',
     [`hiddenMedia${USER}`]: '["user:@b:x"]',
-    [`spaceRooms${USER}`]: '["!s:x","!t:x"]',
     [`closedNavCategories${USER}`]: '["home|room"]',
     [`closedNavCategoriesMerged${USER}`]: 'true',
   });

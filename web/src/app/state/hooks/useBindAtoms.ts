@@ -11,8 +11,6 @@ import { roomToParentsOf, roomToUnreadOf, sameRoomToParents, sameRoomToUnread } 
 import { roomSettingsAtom } from '../roomSettings';
 import { spaceSettingsAtom } from '../spaceSettings';
 import { spaceInviteAtom } from '../spaceInvite';
-import { createRoomModalAtom } from '../createRoomModal';
-import { createSpaceModalAtom } from '../createSpaceModal';
 import { createBoxAtom } from '../createBox';
 
 /**
@@ -24,8 +22,6 @@ const retireAccountRequests = (store: ReturnType<typeof useStore>, account: stri
   store.set(roomSettingsAtom, undefined);
   store.set(spaceSettingsAtom, undefined);
   store.set(spaceInviteAtom, undefined);
-  store.set(createRoomModalAtom, undefined);
-  store.set(createSpaceModalAtom, undefined);
   // Asked for as the new one, it opens as that.
   if (store.get(createBoxAtom)?.account !== account) store.set(createBoxAtom, undefined);
 };

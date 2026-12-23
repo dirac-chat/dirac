@@ -1,6 +1,5 @@
 import { useMatch } from 'react-router-dom';
 import {
-  getHomeCreatePath,
   getHomeJoinPath,
   getHomeNewChatPath,
   getHomePath,
@@ -15,16 +14,6 @@ export const useHomeSelected = (): boolean => {
   });
 
   return !!homeMatch;
-};
-
-export const useHomeCreateSelected = (): boolean => {
-  const match = useMatch({
-    path: getHomeCreatePath(),
-    caseSensitive: true,
-    end: false,
-  });
-
-  return !!match;
 };
 
 export const useHomeJoinSelected = (): boolean => {
