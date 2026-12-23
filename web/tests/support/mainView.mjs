@@ -357,6 +357,11 @@ class MainView {
     await this.page.getByText(text).first().waitFor();
     // Whatever would say it a second time has had the time to.
     await this.page.waitForTimeout(300);
+    await this.wasSaidOnce(text);
+  }
+
+  /** Makes sure that these words were said once so far, whether they still show or not. */
+  async wasSaidOnce(text) {
     const said = await this.page.evaluate(() => window.said.map((one) => one.text));
     assert.deepEqual(
       said.filter((one) => one.includes(text)),

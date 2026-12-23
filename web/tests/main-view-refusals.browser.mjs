@@ -108,7 +108,7 @@ await mainViewSuite((check) => {
     await page.getByText(`The thread could not be opened: ${REASON}`).waitFor();
     // It is tried again by itself, which is not told of again.
     await page.waitForTimeout(3000);
-    await view.saidOnce(`The thread could not be opened: ${REASON}`);
+    await view.wasSaidOnce(`The thread could not be opened: ${REASON}`);
     await view.world('refuseThreads');
     await timeline.getByText('Noon it is').waitFor({ timeout: 30_000 });
   });

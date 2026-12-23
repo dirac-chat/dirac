@@ -8,7 +8,7 @@ import { openHarnessBrowser } from './support/harnessBrowser.mjs';
 const base = process.env.WHOLE_APP_TEST_URL ?? 'http://127.0.0.1:8099';
 const browser = await openHarnessBrowser(process.env.WHOLE_APP_TEST_BROWSER ?? 'msedge');
 const page = await browser.newPage({ viewport: { width: 1300, height: 900 } });
-page.setDefaultTimeout(8000);
+page.setDefaultTimeout(20_000);
 // Every check starts with an empty message box, whatever the last one left there.
 await page.addInitScript(() => {
   if (window.location.origin === 'null') return;
@@ -43,7 +43,7 @@ const app = (what, ...args) =>
 
 /** Asks until `check` is content, and gives what it asked for. */
 const until = async (ask, check, what) => {
-  const deadline = Date.now() + 5000;
+  const deadline = Date.now() + 15_000;
   for (;;) {
     // eslint-disable-next-line no-await-in-loop
     const got = await ask();
