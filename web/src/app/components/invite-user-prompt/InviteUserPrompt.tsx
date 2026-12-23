@@ -315,7 +315,11 @@ export function InviteUserPrompt({ roomId, requestClose }: InviteUserProps) {
   return (
     <Overlay open backdrop={<OverlayBackdrop />}>
       <OverlayCenter>
-        <DialogTrap requestClose={requestClose}>
+        <DialogTrap
+          requestClose={requestClose}
+          // On touch too.
+          focusTrapOptions={{ initialFocus: () => inputRef.current ?? false }}
+        >
           <Dialog>{content}</Dialog>
         </DialogTrap>
       </OverlayCenter>

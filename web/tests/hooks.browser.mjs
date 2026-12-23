@@ -687,6 +687,18 @@ const pageCases = async (page, strict, mode) => {
       steps.otherCallback = told();
       leave();
       steps.heardByOther = told();
+      // The focus was in a frame when the user went to another window: that
+      // reaches only the frame. A new callback finds it gone, and the way back
+      // is told, whatever says it.
+      back();
+      told();
+      focused = false;
+      t.focus.render({ by: 'a' });
+      focused = true;
+      document.dispatchEvent(new FocusEvent('focusin'));
+      steps.backFromFrame = told();
+      leave();
+      told();
       t.focus.unmount();
       back();
       steps.unmounted = told();
@@ -709,6 +721,7 @@ const pageCases = async (page, strict, mode) => {
       frame: [],
       otherCallback: [],
       heardByOther: ['b:false'],
+      backFromFrame: ['a:true'],
       unmounted: [],
       mountedBehind: [],
       cameForward: ['a:true'],
