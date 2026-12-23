@@ -48,6 +48,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 - A dialog now takes the keyboard as soon as it opens: you can type in its field right away, for example a reason after you choose Delete. Before, what you typed went to the message box behind it, and Enter sent it to the room. When the dialog closes, you go on writing where you were.
 - In a dialog that deletes, leaves, signs out or does something else that cannot be undone, no answer is preselected, so a key pressed by habit does nothing.
+- When a dialog opens by itself while you write, such as a request to verify a device, no key you type answers it. When it closes, you go on writing where you were, also on phones and tablets.
 - Escape closes every dialog. In a field you have typed in, the first Escape leaves the field and keeps your text; the next one closes the dialog.
 
 ### Rooms and search
