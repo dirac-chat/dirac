@@ -317,6 +317,8 @@ class World {
       this.setMuted(room, muted);
       return null;
     });
+    // Of a room whose row the pointer rests on.
+    backend.handle('room.warm', async () => null);
     backend.handle('room.via', () => ['example.org']);
     backend.handle('call.transports', () => ({ transports: [], livekit: false }));
     backend.handle('media.cancelUpload', () => null);
