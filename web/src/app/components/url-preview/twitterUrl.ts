@@ -1,5 +1,5 @@
 import { SERVER_BASE } from '../../../backend/serverHost';
-import { otherSitesFetchedBy } from '../../host/ways';
+import { otherSitesAskedBy, otherSitesFetchedBy } from '../../host/ways';
 // Keep API fetching, fallback previews, and rich-card rendering on the same host list.
 const TWITTER_HOSTS = new Set([
   'x.com',
@@ -140,10 +140,10 @@ export function onTweetMediaHost(url: string): boolean {
 /**
  * fxTwitter's address for a tweet or a profile (`path`). A page of a Dirac
  * server connects to its own server only: it asks its server, which asks
- * fxTwitter.
+ * fxTwitter. A browser tab of the desktop app asks the app.
  */
 export function fxTwitterApiUrl(path: string): string {
-  return otherSitesFetchedBy() === 'server'
+  return otherSitesAskedBy() === 'server'
     ? `${SERVER_BASE}/tweets/api${path}`
     : `https://api.fxtwitter.com${path}`;
 }
