@@ -57,3 +57,51 @@ test('a limit is waited out as long as the homeserver says, then the same one go
   assert.deepEqual(sent, ['@a:x', '@a:x', '@a:x', '@b:x']);
   assert.deepEqual(told, [{ userId: '@a:x' }, { userId: '@b:x' }]);
 });
+
+/** Invites with every try refused that `limitOf` has a time for. */
+const refusing = async (userIds: string[], limitOf: (userId: string) => number | undefined) => {
+  const waited: number[] = [];
+  const sent: string[] = [];
+  const told: unknown[] = [];
+  await inviteAll(
+    userIds,
+    async (userId) => {
+      sent.push(userId);
+      assert.ok(sent.length < 50, 'it never ends');
+      const limit = limitOf(userId);
+      if (limit !== undefined) throw refused('M_LIMIT_EXCEEDED', limit || undefined);
+    },
+    (outcome) => told.push(outcome),
+    async (ms) => {
+      waited.push(ms);
+    }
+  );
+  return { waited, sent, told };
+};
+
+test('a limit that stays is waited for a minute at most, then it is said', async () => {
+  const problem = 'Too many invitations in a short time. Try again';
+  assert.deepEqual(await refusing(['@a:x', '@b:x'], () => 0), {
+    waited: [5000, 5000, 10_000, 20_000],
+    sent: ['@a:x', '@a:x', '@a:x', '@a:x', '@a:x', '@b:x'],
+    told: [
+      { userId: '@a:x', problem: `${problem} later.` },
+      { userId: '@b:x', problem: `${problem} later.` },
+    ],
+  });
+});
+
+test('a long limit of one person does not hold back the others', async () => {
+  const limitOf = (userId: string) => (userId === '@a:x' ? 300_000 : undefined);
+  assert.deepEqual(await refusing(['@a:x', '@b:x'], limitOf), {
+    waited: [],
+    sent: ['@a:x', '@b:x'],
+    told: [
+      {
+        userId: '@a:x',
+        problem: 'Too many invitations in a short time. Try again in 5 minutes.',
+      },
+      { userId: '@b:x' },
+    ],
+  });
+});
