@@ -19,6 +19,8 @@ const ROOM: &str = "!hall:example.org";
 struct Server {
     /// The events it has, by transaction ID, in the order they came.
     events: Mutex<Vec<(String, Value)>>,
+    /// How often it was given an event.
+    asked: AtomicUsize,
 }
 
 impl Server {
@@ -57,6 +59,7 @@ impl Server {
         if received.method != "PUT" || !path.contains("/send/") {
             return None;
         }
+        self.asked.fetch_add(1, Ordering::SeqCst);
         let txn_id = path.rsplit('/').next().unwrap();
         let mut events = self.events.lock().unwrap();
         let at = match events.iter().position(|(id, _)| id == txn_id) {
@@ -127,6 +130,17 @@ impl Lab {
             .collect()
     }
 
+    /// Waits until the room's queue is empty.
+    async fn sent(&self) {
+        for _ in 0..1_200 {
+            if self.queued().await.is_empty() {
+                return;
+            }
+            sleep(std::time::Duration::from_millis(25)).await;
+        }
+        panic!("never sent");
+    }
+
     /// The `id` of the row that shows the message sent as `txn_id`.
     async fn row(&self, txn_id: &str) -> String {
         for _ in 0..400 {
@@ -159,6 +173,27 @@ impl Lab {
         self.account.shutdown().await;
         let _ = std::fs::remove_dir_all(self.dir);
     }
+}
+
+/// A page that was stopped before it wrote down that its message was handed
+/// over hands it over again, maybe days later, when the homeserver may have
+/// forgotten the transaction ID: a message that came back with it is not
+/// sent a second time.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_the_room_has_is_not_sent_again() {
+    let lab = Lab::new().await;
+    assert!(!lab.send("once", None, "first").await.already);
+    lab.sent().await;
+    lab.syncs().await;
+    let again = lab.send("once", None, "first").await;
+    assert!(again.already, "queued a second time");
+    assert_eq!(again.txn_id, "first");
+    // Another message with the same words goes.
+    assert!(!lab.send("once", None, "second").await.already);
+    lab.sent().await;
+    assert_eq!(lab.server.asked.load(Ordering::SeqCst), 2);
+    assert_eq!(lab.server.events.lock().unwrap().len(), 2);
+    lab.ends().await;
 }
 
 /// A reply edited before it went stays a reply, however much was written

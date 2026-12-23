@@ -357,11 +357,13 @@ enum Admitted {
     /// It queues its message: under the ID it chose, if it chose one, in its
     /// turn with that ID.
     Queue(Option<(OwnedTransactionId, Turn)>),
-    /// The room's queue has this message under the ID already.
+    /// The room's queue has this message under the ID already, or the room
+    /// itself.
     Already(OwnedTransactionId),
 }
 
-/// The answer to a call whose message the room's queue has already.
+/// The answer to a call whose message the room's queue, or the room, has
+/// already.
 fn already(txn_id: OwnedTransactionId) -> Sent {
     Sent {
         txn_id: txn_id.to_string(),
@@ -2893,6 +2895,7 @@ impl Active {
                 });
         }
         match queued {
+            None if self.came_back(room, &txn_id).await => Ok(Admitted::Already(txn_id)),
             None => Ok(Admitted::Queue(Some((txn_id, turn)))),
             // A text edited while it waits has other words: only its kind
             // tells it apart.
@@ -2905,6 +2908,27 @@ impl Active {
                 "another message is queued under this transaction ID",
             )),
         }
+    }
+
+    /// Whether a message sent under this transaction ID came back from the
+    /// homeserver, as far as the room's newest events held in memory tell. A
+    /// homeserver recognizes the ID for a limited time only: handed over
+    /// again after that, the message would be in the room twice.
+    async fn came_back(&self, room: &matrix_sdk::Room, txn_id: &OwnedTransactionId) -> bool {
+        let Some((cache, _handles)) = crate::util::room_event_cache(room).await else {
+            return false;
+        };
+        let found = cache.rfind_map_event_in_memory_by(|event| {
+            // Looked for in the text first: every send asks this.
+            if !event.raw().json().get().contains(txn_id.as_str()) {
+                return None;
+            }
+            let event = raw_value(event.raw())?;
+            let own = event["sender"].as_str() == Some(self.user_id.as_str());
+            let id = event.pointer("/unsigned/transaction_id")?.as_str()?;
+            (own && id == txn_id.as_str()).then_some(())
+        });
+        matches!(found.await, Ok(Some(())))
     }
 
     /// The relation (a reply, a thread) of a message still in the room's
