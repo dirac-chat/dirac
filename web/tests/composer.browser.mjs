@@ -1340,7 +1340,7 @@ const run = async (page) => {
   await openAsked();
   // In a thread the upload board's share is of the timeline below the
   // thread's header, as in v1.9.3.
-  const measured = await page.evaluate(() => {
+  const measure = () => {
     const view = document.querySelector('[style*="--room-timeline-height"]');
     const header = document.querySelector('[data-testid="thread-header"]');
     const input = document.querySelector('[data-editable-name="RoomInput"]');
@@ -1349,11 +1349,12 @@ const run = async (page) => {
       header: header.getBoundingClientRect(),
       inputTop: input.getBoundingClientRect().top,
     };
+  };
+  // It is published once the header has been laid out.
+  await eventually(async () => {
+    const { published, header, inputTop } = await page.evaluate(measure);
+    return published + header.height <= inputTop - header.top + 1;
   });
-  assert.ok(
-    measured.published + measured.header.height <= measured.inputTop - measured.header.top + 1,
-    `the measured timeline includes the thread's header: ${JSON.stringify(measured)}`
-  );
   await page.getByRole('button', { name: 'Poll', exact: true }).click();
   await writePoll(page, 'Which glue?', 'Hide', 'Epoxy');
   await page.getByRole('button', { name: 'Create poll', exact: true }).click();
@@ -1513,7 +1514,8 @@ const run = async (page) => {
     .getByText('Encrypted gallery', { exact: true })
     .waitFor(PATIENCE);
   await composer.waitFor(PATIENCE);
-  assert.equal(await pollButton.count(), 0, 'poll creation ignored the encrypted send level');
+  // The button is there until what the room allows is known.
+  await pollButton.waitFor({ state: 'detached', ...PATIENCE });
   await friend.put(encryptedLevelsPath, {
     ...encryptedLevels,
     events: { ...encryptedLevels.events, 'm.room.encrypted': 0, [POLL_TYPE]: 50 },
@@ -1616,7 +1618,7 @@ const run = async (page) => {
   // On a phone a message is edited in the composer itself.
   const phone = await openContext({
     viewport: { width: 390, height: 844 },
-    isMobile: true,
+    isMobile: browserName !== 'firefox',
     hasTouch: true,
     userAgent:
       'Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Mobile Safari/537.36',
@@ -1675,8 +1677,20 @@ const run = async (page) => {
     await eventually(
       async () => {
         if (await row.count()) return true;
-        await mobileTimeline.hover();
-        await mobile.mouse.wheel(0, -600);
+        if (browserName === 'webkit') {
+          // Playwright has no wheel on a phone in WebKit.
+          await mobileTimeline.evaluate((shown) => {
+            const scroll = [shown, ...shown.querySelectorAll('*')].find(
+              (element) =>
+                element.scrollHeight > element.clientHeight &&
+                /auto|scroll/.test(getComputedStyle(element).overflowY)
+            );
+            scroll?.scrollBy(0, -600);
+          });
+        } else {
+          await mobileTimeline.hover();
+          await mobile.mouse.wheel(0, -600);
+        }
         return undefined;
       },
       { timeout: 60_000, every: 300 }

@@ -106,16 +106,19 @@ function RenderCommandElement({
   const focused = useFocused();
   const editor = useSlate();
 
+  // The spacer is editable, as beside a mention, and behind the command: what
+  // is written with the caret on it goes there.
   return (
-    <span
-      {...attributes}
-      className={css.Command({
-        focus: selected && focused,
-        active: getBeginCommand(editor) === element.command,
-      })}
-      contentEditable={false}
-    >
-      {`/${element.command}`}
+    <span {...attributes} contentEditable={undefined}>
+      <span
+        className={css.Command({
+          focus: selected && focused,
+          active: getBeginCommand(editor) === element.command,
+        })}
+        contentEditable={false}
+      >
+        {`/${element.command}`}
+      </span>
       {children}
     </span>
   );
