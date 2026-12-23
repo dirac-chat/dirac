@@ -2160,7 +2160,14 @@ export function RoomTimeline({
     paintFrameRef.current = requestAnimationFrame(afterPaint);
   }, [onReady]);
 
-  // After every change to what is rendered, put the view back where it was.
+  // What stands above and below the rows comes and goes without them, as an
+  // answer that there is nothing older can come before the last messages.
+  const showPlaceholders = status !== 'ready' || range.start > 0 || !atStart;
+  const showNewerPlaceholder = status === 'ready' && (range.end < allRows.length || !atEnd);
+  const showOlderFailed = showPlaceholders && status === 'ready' && backFailedFor === params;
+
+  // After every change to what is rendered, put the view back where it was: at
+  // once, as a click can come before the next frame and goes to what is there.
   useLayoutEffect(() => {
     const scroll = scrollRef.current;
     if (!scroll || status !== 'ready') return;
@@ -2221,6 +2228,9 @@ export function RoomTimeline({
     live,
     liveHandoff,
     visit,
+    showPlaceholders,
+    showNewerPlaceholder,
+    showOlderFailed,
   ]);
 
   useLayoutEffect(() => {
@@ -3391,9 +3401,6 @@ export function RoomTimeline({
     );
   };
 
-  const showPlaceholders = status !== 'ready' || range.start > 0 || !atStart;
-  const showNewerPlaceholder = status === 'ready' && (range.end < allRows.length || !atEnd);
-
   const spaceBelow = place.fromBottom && <div ref={place.spaceRef} data-space-below />;
 
   return (
@@ -3432,7 +3439,7 @@ export function RoomTimeline({
                 <RoomIntro room={room} details={details} direct={direct} />
               </div>
             )}
-            {showPlaceholders && status === 'ready' && backFailedFor === params && (
+            {showOlderFailed && (
               <MessageBase space={messageSpacing} data-older-failed>
                 <TimelineDivider variant="Surface">
                   <Chip

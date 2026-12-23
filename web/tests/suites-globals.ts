@@ -193,6 +193,8 @@ declare global {
     releaseWorkerLock: any;
     removals: any;
     removed: any;
+    /** Where a message stood after each change of the page (main-view-timeline). */
+    stood: number[];
     takeoverAsked: any;
     testNotifications: any;
     testSounds: any;

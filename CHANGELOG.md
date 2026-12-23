@@ -17,6 +17,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 ### Messages and pictures
 
 - A message you send no longer changes its place for a moment when others write in the room at the same time.
+- When a room opens at one of its first messages, a click goes to the message under the pointer from the start. The messages stood in another place for a moment, and a quick click could go to the wrong one.
 - In the app on macOS and in Safari, scrolling up through a room keeps its place when older messages join above. The view could jump past a whole page of messages, or stop short.
 - A vote in a poll that could not be sent says so, with the reason, above the message box. Your choice stays on the poll as not counted yet, and you can send it again. Nothing showed that it was lost.
 - A poll that could not be ended says why, and asks again. The question closed as if the poll had ended.
