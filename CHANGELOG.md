@@ -75,6 +75,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 ### Writing messages
 
 - In Safari, the message box takes the cursor back after you pick an emoji. Now and then it did not.
+- In every browser, picking an emoji or choosing Reply puts the cursor into the message box. Rarely it did not, and you had to click the box before you could write.
 
 ### Rooms and search
 
