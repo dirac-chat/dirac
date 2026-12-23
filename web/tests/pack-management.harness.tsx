@@ -29,6 +29,7 @@ import { AccountDataEvent } from '../src/types/matrix/accountData';
 import { useAccount, useStreamItem, useStreamValue } from '../src/backend/hooks';
 import type { JsonValue, RoomStateEvent, RoomSummary } from '../src/backend/protocol.gen';
 import {
+  exposeMockBackend,
   type Call,
   Deferred,
   MockBackend,
@@ -347,6 +348,7 @@ const api = {
     );
     if (personal !== null) made.setAccount(AccountDataEvent.PoniesUserEmotes, personal);
     if (favorites !== null) made.setAccount(AccountDataEvent.PoniesEmoteRooms, favorites);
+    exposeMockBackend(made.backend);
     const store = createStore();
     store.set(allRoomsAtom, { type: 'INITIALIZE', rooms });
     instance += 1;

@@ -40,6 +40,7 @@ import { PowerColorBadge, PowerIcon } from '../../../components/power';
 import { UseStateProvider } from '../../../components/UseStateProvider';
 import { EmojiBoard } from '../../../components/emoji-board';
 import { useFilePicker } from '../../../hooks/useFilePicker';
+import { withoutPlace } from '../../../utils/media/withoutPlace';
 import { CompactUploadCardRenderer } from '../../../components/upload-card';
 import { createUploadAtom, UploadSuccess } from '../../../state/upload';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
@@ -63,7 +64,7 @@ function EditPower({ maxPower, power, tag, onSave, onClose }: EditPowerProps) {
   const supportCreators = creatorsSupported(details.version ?? '1');
 
   const [iconFile, setIconFile] = useState<File>();
-  const pickFile = useFilePicker(setIconFile, false);
+  const pickFile = useFilePicker(async (file) => setIconFile(await withoutPlace(file)), false);
 
   const [tagColor, setTagColor] = useState<string | undefined>(tag?.color);
   const [tagIcon, setTagIcon] = useState<MemberPowerTagIcon | undefined>(tag?.icon);

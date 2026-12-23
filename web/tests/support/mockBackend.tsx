@@ -639,6 +639,8 @@ export type MockBackendView = {
   unhandled: () => string[];
   answered: () => number;
   replies: () => unknown[];
+  /** The bytes of every file the page staged, in order. */
+  staged: () => Promise<number[][]>;
 };
 
 declare global {
@@ -654,6 +656,12 @@ export const exposeMockBackend = (backend: MockBackend): void => {
     unhandled: () => backend.unhandled.slice(),
     answered: () => backend.answered,
     replies: () => JSON.parse(JSON.stringify(backend.replies)),
+    staged: () =>
+      Promise.all(
+        [...backend.staged.values()].map(async (file) =>
+          Array.from(new Uint8Array(await file.arrayBuffer()))
+        )
+      ),
   };
   window.mockBackend = view;
 };

@@ -2,6 +2,7 @@
 // the names, colors and icons a room gives its levels.
 
 import assert from 'node:assert/strict';
+import { PLACED_PHOTO, uploadsTell } from './support/placedPicture.mjs';
 import { ME, PICTURE, ROOM, withRoomOptions } from './support/roomOptions.mjs';
 
 const state = (type, content) => ['state', ROOM, type, '', content];
@@ -283,6 +284,16 @@ await withRoomOptions(async (harness) => {
     await apply();
     const icon = { key: 'mxc://example.org/uploaded' };
     await expectSent([state(NAMES, { 0: member, 50: moderator, 100: { name: 'Admin', icon } })]);
+  });
+
+  await check('A photo taken as an icon does not say where it was taken', async () => {
+    await opened();
+    await names.open();
+    await names.edit('Admin');
+    await names.importIcon(PLACED_PHOTO);
+    await button('Import').waitFor({ state: 'detached' });
+    await settled();
+    assert.deepEqual(await uploadsTell(page), [{ camera: true, place: false }]);
   });
 
   await check('Leaving the names without applying sends nothing', async () => {

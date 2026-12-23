@@ -2,10 +2,12 @@
 
 // Unconditional, lossless geo-data stripping. Removes the GPS IFD, embedded
 // EXIF thumbnail (which can itself carry geo), and location XMP properties from
-// JPEG / PNG / WebP containers WITHOUT re-encoding pixels. Camera/lens/exposure
+// JPEG / PNG / WebP / HEIC / AVIF / TIFF containers WITHOUT re-encoding pixels. Camera/lens/exposure
 // EXIF and PNG text chunks (character cards / AI-gen payloads) are preserved.
 //
 // See docs/media.md, "Metadata policy".
+
+import { readPngKeyword } from './pngChunks';
 
 const ascii = new TextDecoder('ascii');
 const readAscii = (b: Uint8Array, s: number, n: number) => ascii.decode(b.subarray(s, s + n));
@@ -33,6 +35,9 @@ const TIFF_TYPE_SIZES: Record<number, number> = {
 const GPS_INFO_TAG = 0x8825;
 const EXIF_IFD_TAG = 0x8769;
 const INTEROP_IFD_TAG = 0xa005;
+const XMP_TAG = 0x02bc;
+
+const EXIF_HEADER = 'Exif\0\0';
 
 type ParsedEntry = {
   tag: number;
@@ -61,13 +66,14 @@ const parseIfd = (
   offset: number,
   // pointer tags whose sub-IFDs we descend into and keep
   followTags: Set<number>
-): { ifd: ParsedIfd; nextOffset: number } | null => {
+): { ifd: ParsedIfd; nextOffset: number; droppedGps: boolean } | null => {
   if (offset + 2 > bytes.length) return null;
   const count = reader.u16(offset);
   const entriesEnd = offset + 2 + count * 12;
   if (entriesEnd + 4 > bytes.length) return null;
 
   const entries: ParsedEntry[] = [];
+  let droppedGps = false;
   for (let i = 0; i < count; i += 1) {
     const e = offset + 2 + i * 12;
     const tag = reader.u16(e);
@@ -75,7 +81,10 @@ const parseIfd = (
     const valueCount = reader.u32(e + 4);
     const rawValue = bytes.subarray(e + 8, e + 12);
 
-    if (tag === GPS_INFO_TAG) continue; // drop GPS entirely
+    if (tag === GPS_INFO_TAG) {
+      droppedGps = true;
+      continue; // drop GPS entirely
+    }
 
     const typeSize = TIFF_TYPE_SIZES[type] ?? 0;
     const byteLength = typeSize * valueCount;
@@ -86,7 +95,10 @@ const parseIfd = (
     if (followTags.has(tag)) {
       const subOffset = reader.u32(e + 8);
       const sub = parseIfd(bytes, reader, subOffset, new Set([INTEROP_IFD_TAG]));
-      if (sub) subIfd = sub.ifd;
+      if (sub) {
+        subIfd = sub.ifd;
+        droppedGps ||= sub.droppedGps;
+      }
     } else if (byteLength > 4) {
       const valueOffset = reader.u32(e + 8);
       if (valueOffset + byteLength <= bytes.length) {
@@ -100,7 +112,7 @@ const parseIfd = (
   }
 
   const nextOffset = reader.u32(entriesEnd);
-  return { ifd: { entries }, nextOffset };
+  return { ifd: { entries }, nextOffset, droppedGps };
 };
 
 const ifdTableSize = (ifd: ParsedIfd): number => 2 + ifd.entries.length * 12 + 4;
@@ -172,39 +184,99 @@ const serializeTiff = (little: boolean, ifd0: ParsedIfd): Uint8Array => {
   return out;
 };
 
+// Zeroes an IFD and the values it points to.
+const blankIfd = (bytes: Uint8Array, offset: number) => {
+  const { u16, u32 } = tiffReader(bytes);
+  if (offset < 8 || offset + 2 > bytes.length) return;
+  const count = u16(offset);
+  const end = offset + 2 + count * 12;
+  if (end > bytes.length) return;
+  for (let entry = offset + 2; entry < end; entry += 12) {
+    const size = (TIFF_TYPE_SIZES[u16(entry + 2)] ?? 0) * u32(entry + 4);
+    const value = u32(entry + 8);
+    if (size > 4 && value >= 8 && value + size <= bytes.length) {
+      bytes.fill(0, value, value + size);
+    }
+  }
+  bytes.fill(0, offset, end);
+};
+
+// Takes GPS (and the location properties of an XMP packet) out of a TIFF in
+// place: nothing else moves, so it also serves a whole TIFF file, whose pixels
+// are found by their offsets. Says whether there was anything to take out.
+const dropTiffGeoInPlace = (bytes: Uint8Array): boolean => {
+  if (bytes.length < 8) return false;
+  const { little, u16, u32 } = tiffReader(bytes);
+  if (u16(2) !== 0x002a) return false;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const seen = new Set<number>();
+  let changed = false;
+  let ifd = u32(4);
+  while (ifd >= 8 && ifd + 2 <= bytes.length && !seen.has(ifd)) {
+    seen.add(ifd);
+    let count = u16(ifd);
+    const end = ifd + 2 + count * 12 + 4; // past the offset of the next IFD
+    if (end > bytes.length) break;
+    for (let i = count - 1; i >= 0; i -= 1) {
+      const entry = ifd + 2 + i * 12;
+      const tag = u16(entry);
+      if (tag === GPS_INFO_TAG) {
+        blankIfd(bytes, u32(entry + 8));
+        bytes.copyWithin(entry, entry + 12, end);
+        bytes.fill(0, end - 12, end);
+        count -= 1;
+        view.setUint16(ifd, count, little);
+        changed = true;
+      } else if (tag === XMP_TAG) {
+        const start = u32(entry + 8);
+        if (blankXmpLocation(bytes.subarray(start, start + u32(entry + 4)))) changed = true;
+      }
+    }
+    ifd = u32(ifd + 2 + count * 12);
+  }
+  return changed;
+};
+
 // Returns rebuilt EXIF TIFF bytes, or null when there is nothing to strip.
 const stripExifTiff = (bytes: Uint8Array): Uint8Array | null => {
   try {
     if (bytes.length < 8) return null;
     const reader = tiffReader(bytes);
     if (reader.u16(2) !== 0x002a) return null;
-    const ifd0Offset = reader.u32(4);
-    const parsed = parseIfd(bytes, reader, ifd0Offset, new Set([EXIF_IFD_TAG]));
+    const parsed = parseIfd(bytes, reader, reader.u32(4), new Set([EXIF_IFD_TAG]));
     if (!parsed) return null;
 
-    // Anything to do? GPS present (already dropped during parse if the count
-    // shrank) OR a thumbnail IFD1 chain exists.
-    const hadThumbnail = parsed.nextOffset !== 0;
-    // Detect GPS removal by re-reading the raw entry count vs parsed entries.
-    const rawCount = reader.u16(ifd0Offset);
-    const hadGps = rawCount !== parsed.ifd.entries.length;
-    if (!hadGps && !hadThumbnail) return null;
+    // Anything to do? GPS dropped while parsing, or a thumbnail IFD1 chain.
+    if (!parsed.droppedGps && parsed.nextOffset === 0) return null;
 
     return serializeTiff(reader.little, parsed.ifd);
   } catch {
-    return null; // never throw — fall back to original bytes
+    // Too damaged to rebuild: take out what can be found, move nothing.
+    const copy = bytes.slice();
+    return dropTiffGeoInPlace(copy) ? copy : null;
   }
+};
+
+// An EXIF payload as it is in a PNG or WebP chunk: some encoders put JPEG's
+// `Exif\0\0` before the TIFF there too.
+const stripExifChunk = (data: Uint8Array): Uint8Array | null => {
+  const start = readAscii(data, 0, EXIF_HEADER.length) === EXIF_HEADER ? EXIF_HEADER.length : 0;
+  const rebuilt = stripExifTiff(data.subarray(start));
+  return rebuilt && (start ? concat([data.subarray(0, start), rebuilt]) : rebuilt);
 };
 
 // ---------------------------------------------------------------------------
 // XMP — drop location-bearing properties, keep the rest of the packet.
 // ---------------------------------------------------------------------------
 
+// Coordinates under any prefix (`exif:GPSLatitude`, and what drones write,
+// `drone-dji:GpsLatitude`), and the IPTC locations.
+const XMP_LOCATION_NAME =
+  '(?:[\\w.-]+:(?:G[Pp][Ss]\\w+|Latitude|Longitude)|Iptc4xmp(?:Ext|Core):Location\\w*)';
+
 const XMP_LOCATION_PATTERNS: RegExp[] = [
-  /\s+exif:GPS[A-Za-z]+="[^"]*"/g,
-  /<exif:GPS[A-Za-z]+>[\s\S]*?<\/exif:GPS[A-Za-z]+>/g,
-  /\s+(?:Iptc4xmpExt|Iptc4xmpCore):Location[A-Za-z]*="[^"]*"/g,
-  /<(?:Iptc4xmpExt|Iptc4xmpCore):Location[A-Za-z]*>[\s\S]*?<\/(?:Iptc4xmpExt|Iptc4xmpCore):Location[A-Za-z]*>/g,
+  new RegExp(`\\s+${XMP_LOCATION_NAME}\\s*=\\s*(?:"[^"]*"|'[^']*')`, 'g'),
+  new RegExp(`<(${XMP_LOCATION_NAME})(?:\\s[^>]*?)?(?:/>|>[\\s\\S]*?</\\1\\s*>)`, 'g'),
 ];
 
 const stripXmpLocation = (xmp: string): string | null => {
@@ -219,11 +291,24 @@ const stripXmpLocation = (xmp: string): string | null => {
   return changed ? result : null;
 };
 
+// The same with spaces in their place, where the packet must keep its length.
+const blankXmpLocation = (bytes: Uint8Array): boolean => {
+  let changed = false;
+  XMP_LOCATION_PATTERNS.forEach((pattern) => {
+    // One character for each byte, so that a match's index is a byte's.
+    const xmp = new TextDecoder('latin1').decode(bytes);
+    Array.from(xmp.matchAll(pattern)).forEach((match) => {
+      bytes.fill(0x20, match.index, match.index + match[0].length);
+      changed = true;
+    });
+  });
+  return changed;
+};
+
 // ---------------------------------------------------------------------------
 // JPEG
 // ---------------------------------------------------------------------------
 
-const EXIF_HEADER = 'Exif\0\0';
 const XMP_NS = 'http://ns.adobe.com/xap/1.0/\0';
 
 const stripJpegGeo = (bytes: Uint8Array): Uint8Array | null => {
@@ -237,6 +322,12 @@ const stripJpegGeo = (bytes: Uint8Array): Uint8Array | null => {
   while (offset + 4 <= bytes.length) {
     if (bytes[offset] !== 0xff) break;
     const marker = bytes[offset + 1];
+    // Any number of fill bytes may stand before a marker.
+    if (marker === 0xff) {
+      segments.push(bytes.subarray(offset, offset + 1));
+      offset += 1;
+      continue;
+    }
     // SOS (0xDA) — rest is entropy-coded scan data; copy verbatim and stop.
     if (marker === 0xda) {
       segments.push(bytes.subarray(offset));
@@ -308,6 +399,7 @@ const buildJpegSegment = (marker: number, payload: Uint8Array): Uint8Array => {
 // ---------------------------------------------------------------------------
 // PNG — rebuild the eXIf chunk (drop GPS), strip GPS XMP from the iTXt XMP
 // packet, keep all other text chunks (cards / generation metadata) intact.
+// EXIF or XMP inside a compressed or hex-encoded text chunk is dropped whole.
 // ---------------------------------------------------------------------------
 
 const crc32Table = (() => {
@@ -340,6 +432,9 @@ const buildPngChunk = (type: string, data: Uint8Array): Uint8Array => {
   return out;
 };
 
+// Those, and a coordinate in a text chunk of its own (`exif:GPSLatitude`).
+const PNG_PLACE_KEYWORD = /^raw profile type (?:exif|app1|xmp)$|^(?:[\w.-]+:)?gps/;
+
 const stripPngGeo = (bytes: Uint8Array): Uint8Array | null => {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const out: Uint8Array[] = [bytes.subarray(0, 8)];
@@ -355,13 +450,19 @@ const stripPngGeo = (bytes: Uint8Array): Uint8Array | null => {
     const data = bytes.subarray(dataStart, dataStart + length);
 
     if (type === 'eXIf') {
-      const rebuilt = stripExifTiff(data);
+      const rebuilt = stripExifChunk(data);
       if (rebuilt) {
         changed = true;
         out.push(buildPngChunk('eXIf', rebuilt));
       } else {
         out.push(bytes.subarray(offset, chunkEnd));
       }
+    } else if (
+      (type === 'iTXt' && isXmpITxt(data) && data[data.indexOf(0) + 1] !== 0) ||
+      ((type === 'tEXt' || type === 'zTXt' || type === 'iTXt') &&
+        PNG_PLACE_KEYWORD.test(readPngKeyword(data, 0, data.length)))
+    ) {
+      changed = true;
     } else if (type === 'iTXt' && isXmpITxt(data)) {
       const rebuilt = stripXmpFromITxt(data);
       if (rebuilt) {
@@ -377,6 +478,7 @@ const stripPngGeo = (bytes: Uint8Array): Uint8Array | null => {
   }
 
   if (!changed) return null;
+  out.push(bytes.subarray(offset));
   return concat(out);
 };
 
@@ -390,8 +492,6 @@ const isXmpITxt = (data: Uint8Array): boolean => {
 const stripXmpFromITxt = (data: Uint8Array): Uint8Array | null => {
   const kwEnd = data.indexOf(0);
   if (kwEnd < 0) return null;
-  const compFlag = data[kwEnd + 1];
-  if (compFlag !== 0) return null; // compressed XMP — leave alone
   const langStart = kwEnd + 3;
   const langEnd = data.indexOf(0, langStart);
   if (langEnd < 0) return null;
@@ -430,7 +530,7 @@ const stripWebpGeo = (bytes: Uint8Array): Uint8Array | null => {
     const data = bytes.subarray(dataStart, dataStart + length);
 
     if (type === 'EXIF') {
-      const rebuilt = stripExifTiff(data);
+      const rebuilt = stripExifChunk(data);
       if (rebuilt) {
         changed = true;
         out.push(buildRiffChunk('EXIF', rebuilt));
@@ -453,6 +553,7 @@ const stripWebpGeo = (bytes: Uint8Array): Uint8Array | null => {
   }
 
   if (!changed) return null;
+  if (offset < bytes.length) out.push(bytes.subarray(offset));
 
   const body = concat(out);
   const riff = new Uint8Array(12 + body.length);
@@ -475,9 +576,9 @@ const buildRiffChunk = (type: string, data: Uint8Array): Uint8Array => {
 };
 
 // ---------------------------------------------------------------------------
-// HEIC / HEIF (ISOBMFF) — locate the `Exif` metadata item and rewrite its TIFF
-// payload in place, dropping the GPS IFD. The rewrite is kept to the *exact*
-// same byte length (the shorter rebuilt TIFF is zero-padded), so every `iloc`
+// HEIC / HEIF / AVIF (ISOBMFF) — locate the `Exif` and XMP metadata items and
+// rewrite them in place, dropping the GPS IFD and the location properties. The
+// rewrite is kept to the *exact* same byte length (padded), so every `iloc`
 // extent and downstream box offset stays valid without rebuilding the container.
 // Camera/lens EXIF, the image data, and every other box are untouched.
 // ---------------------------------------------------------------------------
@@ -525,40 +626,40 @@ const findChildBox = (
   return null;
 };
 
-// Map the `Exif` item's item_ID from the item-info box (`iinf` → `infe`).
-const findExifItemId = (bytes: Uint8Array, iinf: IsoBox): number | null => {
+type MetadataItem = { id: number; type: 'Exif' | 'mime' };
+
+// The `Exif` and `mime` (XMP) items of the item-info box (`iinf` → `infe`).
+const findMetadataItems = (bytes: Uint8Array, iinf: IsoBox): MetadataItem[] => {
+  const items: MetadataItem[] = [];
   // iinf FullBox: version(1) flags(3) then entry_count (u16 v0, else u32).
-  const version = bytes[iinf.dataStart];
-  let offset = iinf.dataStart + 4;
-  if (version === 0) offset += 2;
-  else offset += 4;
+  let offset = iinf.dataStart + 4 + (bytes[iinf.dataStart] === 0 ? 2 : 4);
   while (offset + 8 <= iinf.dataEnd) {
     const box = readIsoBox(bytes, offset, iinf.dataEnd);
-    if (!box) return null;
-    if (box.type === 'infe') {
-      const infeVersion = bytes[box.dataStart];
-      if (infeVersion >= 2) {
-        let p = box.dataStart + 4;
-        const itemId = infeVersion === 2 ? readUintBE(bytes, p, 2) : readUintBE(bytes, p, 4);
-        p += infeVersion === 2 ? 2 : 4;
-        p += 2; // item_protection_index
-        const itemType = readAscii(bytes, p, 4);
-        if (itemType === 'Exif') return itemId;
-      }
+    if (!box) break;
+    const version = bytes[box.dataStart];
+    if (box.type === 'infe' && version >= 2) {
+      const idSize = version === 2 ? 2 : 4;
+      const id = readUintBE(bytes, box.dataStart + 4, idSize);
+      // The type follows item_protection_index.
+      const type = readAscii(bytes, box.dataStart + 4 + idSize + 2, 4);
+      if (type === 'Exif' || type === 'mime') items.push({ id, type });
     }
     offset = box.end;
   }
-  return null;
+  return items;
 };
 
-// Resolve an item's single contiguous file extent from the item-location box
-// (`iloc`). Returns null unless it is a plain file offset (construction_method 0)
-// with exactly one extent — the shape iPhone HEICs use for their Exif item.
-const findItemExtent = (
+type Extent = { offset: number; length: number };
+
+// Resolve where an item's bytes are from the item-location box (`iloc`): in the
+// file (construction_method 0) or in the `idat` box (1). Returns null when they
+// are anywhere else.
+const findItemExtents = (
   bytes: Uint8Array,
   iloc: IsoBox,
+  idat: IsoBox | null,
   targetItemId: number
-): { offset: number; length: number } | null => {
+): Extent[] | null => {
   const version = bytes[iloc.dataStart];
   let p = iloc.dataStart + 4;
   const offsetSize = bytes[p] >> 4;
@@ -583,19 +684,28 @@ const findItemExtent = (
     const extentCount = readUintBE(bytes, p, 2);
     p += 2;
 
-    let firstExtent: { offset: number; length: number } | null = null;
+    const extents: Extent[] = [];
     for (let e = 0; e < extentCount; e += 1) {
       if ((version === 1 || version === 2) && indexSize > 0) p += indexSize;
       const extentOffset = readUintBE(bytes, p, offsetSize);
       p += offsetSize;
       const extentLength = readUintBE(bytes, p, lengthSize);
       p += lengthSize;
-      if (e === 0) firstExtent = { offset: baseOffset + extentOffset, length: extentLength };
+      extents.push({ offset: baseOffset + extentOffset, length: extentLength });
     }
 
     if (itemId === targetItemId) {
-      if (constructionMethod !== 0 || extentCount !== 1 || !firstExtent) return null;
-      return firstExtent;
+      const start = constructionMethod === 1 ? idat?.dataStart : 0;
+      if (constructionMethod > 1 || start === undefined) return null;
+      const placed = extents.map(({ offset, length }) => ({
+        offset: start + offset,
+        // A length of 0 means all there is.
+        length:
+          length || (constructionMethod === 1 ? idat!.dataEnd : bytes.length) - start - offset,
+      }));
+      return placed.every(({ offset, length }) => length > 0 && offset + length <= bytes.length)
+        ? placed
+        : null;
     }
   }
   return null;
@@ -610,31 +720,39 @@ const stripHeicGeo = (bytes: Uint8Array): Uint8Array | null => {
   const iloc = findChildBox(bytes, metaChildStart, meta.dataEnd, 'iloc');
   if (!iinf || !iloc) return null;
 
-  const exifItemId = findExifItemId(bytes, iinf);
-  if (exifItemId === null) return null;
-  const extent = findItemExtent(bytes, iloc, exifItemId);
-  if (!extent) return null;
-
-  const { offset, length } = extent;
-  if (offset < 0 || length < 4 || offset + length > bytes.length) return null;
-
-  // Exif item payload: uint32 exif_tiff_header_offset, then the TIFF block.
-  const payload = bytes.subarray(offset, offset + length);
-  const view = new DataView(payload.buffer, payload.byteOffset, payload.byteLength);
-  const tiffHeaderOffset = view.getUint32(0, false);
-  const tiffStart = 4 + tiffHeaderOffset;
-  if (tiffStart >= payload.length) return null;
-
-  const rebuilt = stripExifTiff(payload.subarray(tiffStart));
-  if (!rebuilt) return null; // no GPS / thumbnail → nothing to strip
-  if (rebuilt.length > payload.length - tiffStart) return null; // safety: never grow
+  const idat = findChildBox(bytes, metaChildStart, meta.dataEnd, 'idat');
 
   const out = bytes.slice();
-  // Overwrite the TIFF in place and zero-fill the freed tail (unreferenced by
-  // the IFD chain, so ignored by any EXIF reader) to keep the item byte-length.
-  out.fill(0, offset + tiffStart, offset + length);
-  out.set(rebuilt, offset + tiffStart);
-  return out;
+  let changed = false;
+  findMetadataItems(bytes, iinf).forEach(({ id, type }) => {
+    const extents = findItemExtents(bytes, iloc, idat, id);
+    if (!extents) return;
+    const payload = concat(
+      extents.map(({ offset, length }) => bytes.subarray(offset, offset + length))
+    );
+    if (!(type === 'Exif' ? stripExifItem(payload) : blankXmpLocation(payload))) return;
+    changed = true;
+    let read = 0;
+    extents.forEach(({ offset, length }) => {
+      out.set(payload.subarray(read, read + length), offset);
+      read += length;
+    });
+  });
+  return changed ? out : null;
+};
+
+// Exif item payload: uint32 exif_tiff_header_offset, then the TIFF block.
+const stripExifItem = (payload: Uint8Array): boolean => {
+  if (payload.length < 4) return false;
+  const tiff = payload.subarray(Math.min(4 + readUintBE(payload, 0, 4), payload.length));
+  const rebuilt = stripExifTiff(tiff);
+  if (!rebuilt) return false; // no GPS / thumbnail → nothing to strip
+  // Aligning its values can make a rebuilt block longer than a tight one was.
+  if (rebuilt.length > tiff.length) return dropTiffGeoInPlace(tiff);
+  // Zero-fill the freed tail: the IFD chain does not refer to it.
+  tiff.fill(0);
+  tiff.set(rebuilt);
+  return true;
 };
 
 // ---------------------------------------------------------------------------
@@ -655,18 +773,13 @@ export const stripGeoMetadataBytes = (bytes: Uint8Array, format: string): Uint8A
     if (format === 'jpeg') return stripJpegGeo(bytes);
     if (format === 'png') return stripPngGeo(bytes);
     if (format === 'webp') return stripWebpGeo(bytes);
-    if (format === 'heic') return stripHeicGeo(bytes);
+    if (format === 'heic' || format === 'avif') return stripHeicGeo(bytes);
+    if (format === 'tiff') {
+      const copy = bytes.slice();
+      return dropTiffGeoInPlace(copy) ? copy : null;
+    }
     return null;
   } catch {
     return null;
   }
-};
-
-// Returns a new File with geo data removed, or the original when there was
-// nothing to strip (so we never re-wrap / re-encode unnecessarily).
-export const stripGeoMetadata = async (file: File, format: string): Promise<File> => {
-  const bytes = new Uint8Array(await file.arrayBuffer());
-  const stripped = stripGeoMetadataBytes(bytes, format);
-  if (!stripped) return file;
-  return new File([stripped as unknown as BlobPart], file.name, { type: file.type });
 };

@@ -3,6 +3,7 @@
 // public directory, media fetched ahead, addresses and the upgrade.
 
 import assert from 'node:assert/strict';
+import { PLACED_PHOTO, uploadsTell } from './support/placedPicture.mjs';
 import {
   ANNEX,
   API,
@@ -145,6 +146,15 @@ await withRoomOptions(async (harness) => {
     assert.deepEqual(await sent(), []);
     await profile.save();
     await expectSent([state('m.room.avatar', { url: 'mxc://example.org/uploaded' })]);
+  });
+
+  await check('A photo set as the picture does not say where it was taken', async () => {
+    await opened();
+    await profile.edit();
+    await profile.pickPicture(PLACED_PHOTO);
+    await button('Remove').waitFor();
+    await settled();
+    assert.deepEqual(await uploadsTell(page), [{ camera: true, place: false }]);
   });
 
   await check('A refused name stops before the topic and keeps the form', async () => {

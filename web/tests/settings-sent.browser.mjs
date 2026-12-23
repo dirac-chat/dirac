@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { openHarnessBrowser } from './support/harnessBrowser.mjs';
+import { PLACED_PHOTO, uploadsTell } from './support/placedPicture.mjs';
 import {
   eventually,
   openValues,
@@ -245,6 +246,18 @@ try {
       ['profile.setAvatar', {}],
       ['profile.setAvatar', {}],
     ]);
+    await done();
+  }
+
+  // --- A photo set as the profile picture does not say where it was taken.
+  {
+    const { page, done } = await open({ page: 'AccountPage' });
+    const { upload, remove } = picture(page);
+    const chooser = page.waitForEvent('filechooser');
+    await upload.click();
+    await (await chooser).setFiles(PLACED_PHOTO);
+    await remove.waitFor();
+    assert.deepEqual(await uploadsTell(page), [{ camera: true, place: false }]);
     await done();
   }
 

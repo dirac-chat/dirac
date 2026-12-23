@@ -1,5 +1,6 @@
 import { PackImage, ImageUsage } from '../../plugins/custom-emoji/types';
 import { inspectPackMedia } from './inspectPackMedia';
+import { withoutPlace } from './withoutPlace';
 import { compressStillImage } from './compression/compressImage';
 import { ImageClassification } from './compression/types';
 import { QUALITY_PRESETS } from './compression/constants';
@@ -124,13 +125,19 @@ const encode = async (
   };
 };
 
-const prepare = async (file: File, options: PackPreparationOptions): Promise<PreparedPackMedia> => {
+const prepare = async (
+  source: File,
+  options: PackPreparationOptions
+): Promise<PreparedPackMedia> => {
   const { signal, optimize } = options;
+  signal.throwIfAborted();
+  // First of all: whatever is decided below may keep the file as it is.
+  const file = await withoutPlace(source);
   signal.throwIfAborted();
   let result: PreparedPackMedia = {
     file,
     info: { size: file.size, mimetype: file.type },
-    originalSize: file.size,
+    originalSize: source.size,
     outcome: 'original',
   };
   if (file.size > PACK_MAX_INPUT_BYTES)

@@ -13,7 +13,7 @@ import {
 import { UploadStatus } from '../../state/upload';
 import { classifyImage } from '../../utils/media/compression/classifyImage';
 import { sniffIsHeicFile } from '../../utils/media/codecs/heicCodec';
-import { stripGeoMetadata } from '../../utils/media/compression/stripMetadata';
+import { withoutPlace } from '../../utils/media/withoutPlace';
 import { evaluateCompression, passesGainGate } from '../../utils/media/compression/heuristic';
 import { runCompressionTrial } from '../../utils/media/compression/trial';
 import { TRANSPARENT_QUANTIZE_DEFAULT_COLORS } from '../../utils/media/compression/constants';
@@ -234,7 +234,7 @@ export const useImageCompression = ({
           // so even the "send original as file" escape hatch honors the
           // unconditional location-strip rule. The conversion path drops all
           // metadata anyway via the canvas re-encode.
-          const strippedOriginal = await stripGeoMetadata(file, 'heic');
+          const strippedOriginal = await withoutPlace(file);
           const compression: TUploadCompression = {
             classification: { ...classification, format: 'heic', category: 'lossy' },
             category: 'lossy',
@@ -257,12 +257,16 @@ export const useImageCompression = ({
           };
         }
 
-        // Non-image files: unchanged fast path.
+        // Unconditional, lossless geo-strip (every image, every zone, also one
+        // that came under another type and is sent as a file).
+        const stripped = await withoutPlace(file);
+
+        // Not known as an image: fast path.
         if (!file.type.startsWith('image')) {
           return {
             id: baseId,
-            file,
-            originalFile: file,
+            file: stripped,
+            originalFile: stripped,
             encInfo: undefined,
             metadata: { markedAsSpoiler: false },
             animatedThumbnail: idleAnimatedThumbnail(),
@@ -284,9 +288,6 @@ export const useImageCompression = ({
             hasPayloadChunk: false,
           };
         }
-
-        // Unconditional, lossless geo-strip (every image, every zone).
-        const stripped = await stripGeoMetadata(file, classification.format);
 
         const decision = evaluateCompression(classification, settingsRef.current);
 

@@ -28,6 +28,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ### Messages and pictures
 
+- Pictures you set for yourself, a room or a pack no longer keep the place they were taken. In messages, Dirac now also removes it from AVIF and TIFF pictures and from pictures sent as a file, and where a drone or an editing program wrote it.
 - Enter compresses the picture when Dirac asks whether to, and brings you back to the message field: paste, Enter, Enter sends it.
 - Long messages with your name or one of your keywords in them show faster.
 - Long messages with many marked words show faster. The first 500 places of a message are marked.

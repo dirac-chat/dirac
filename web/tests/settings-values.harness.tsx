@@ -385,6 +385,14 @@ const settingsHarness = {
     );
     await addPictures(files);
   },
+  /** Attaches one file as it is, as a picker or a share hands it over. */
+  attachFile: (bytes: number[], type: string) =>
+    addPictures([new File([new Uint8Array(bytes)], 'photo.jpg', { type })]),
+  /** The bytes of what would be sent of the files attached. */
+  attachedBytes: () =>
+    Promise.all(
+      staged.map(async ({ file }) => Array.from(new Uint8Array(await file.arrayBuffer())))
+    ),
   /** What would be sent of the pictures attached. */
   attached: () =>
     staged.map(({ file, compression }) => ({

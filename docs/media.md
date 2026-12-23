@@ -273,11 +273,12 @@ The first match wins.
 
 ### Metadata policy
 
-- The GPS directory, the embedded EXIF thumbnail and location XMP properties are removed from JPEG, PNG and WebP without re-encoding pixels. In HEIC the GPS directory inside the Exif item is removed in place.
-- Stripping runs for every image, including when compression is disabled, declined or not triggered. There is no off switch.
-- Camera, lens and exposure EXIF are kept. PNG text chunks are kept.
+- The GPS directory, the embedded EXIF thumbnail and location XMP properties are removed from JPEG, PNG and WebP without re-encoding pixels. In HEIC, AVIF and TIFF the GPS directory and the location XMP properties are removed in place.
+- Every picture somebody picks passes `withoutPlace` (`web/src/app/utils/media/withoutPlace.ts`) before it is uploaded: in a message or as a file, shared to the app, as a profile, room, space or pack picture, in an emoji and sticker pack, as the icon of a power level. A new way to upload pictures goes through it too.
+- It runs for every image, including when compression is disabled, declined or not triggered. There is no off switch. A picture is recognized by its bytes, not by its name or type.
+- Camera, lens and exposure EXIF are kept. PNG text chunks are kept, except compressed or hex-encoded EXIF and XMP, and coordinates.
 - Orientation is baked into pixels only when compressing. When only stripping, the orientation tag is kept.
-- SVG and unrecognized formats are neither compressed nor stripped.
+- SVG, GIF and unrecognized formats are not stripped. Videos are not stripped.
 
 ## HEIC and HEIF
 
