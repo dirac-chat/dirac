@@ -208,9 +208,10 @@ await mainViewSuite((check) => {
         await view.world('hold', 'timeline.paginate');
         await view.openRoom('Trail Notes');
         await view.sees(view.message('Trail note 260'));
+        // Older messages join once their place is in view, not right before.
         await eventually(async () => {
           await view.wheel(-600);
-          return view.inSight(view.message('Trail note 203'));
+          return view.inSight(view.olderPlace);
         }, true);
         assert.deepEqual(await view.asked('timeline.paginate'), [
           { ...live(TRAIL), dir: 'back', count: 80 },

@@ -73,6 +73,8 @@ class MainView {
     page.on('pageerror', (error) => this.errors.push(error.message));
     /** The open room's messages, and what stands between them. */
     this.timeline = page.getByTestId('timeline');
+    /** The room kept above the loaded messages for older ones. */
+    this.olderPlace = this.timeline.locator('[data-older-placeholders]');
     /** The room's name above its messages. */
     this.title = page.getByTestId('room-title');
     /** Menus, dialogs, tooltips: what is laid over the page. */
