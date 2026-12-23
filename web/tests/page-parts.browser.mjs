@@ -411,14 +411,6 @@ const baseStyles = async () => {
     });
     await link.hover();
     assert.equal((await styles(link, 'textDecorationLine')).textDecorationLine, 'underline');
-    await assertStyles('a link in a hidden spoiler', page.locator('a[href="#two"]'), {
-      color: NONE,
-      pointerEvents: 'none',
-    });
-    await assertStyles('a link in an open spoiler', page.locator('a[href="#three"]'), {
-      color: await theme(page, 'dirac.Link'),
-      pointerEvents: 'auto',
-    });
     await page.close();
   }
 
@@ -463,7 +455,7 @@ const baseStyles = async () => {
     'loaded'
   );
   await page.close();
-  console.log('base: text, links, spoilers, controls and the emoji font');
+  console.log('base: text, links, controls and the emoji font');
 };
 
 /** The edges the app keeps clear of, by platform. */

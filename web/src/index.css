@@ -96,11 +96,6 @@ a:hover {
   text-decoration: underline;
 }
 
-[data-mx-spoiler][aria-pressed='true'] a {
-  color: transparent;
-  pointer-events: none;
-}
-
 /*
  * WebKit's own answers to a held finger (a preview of a link, a picture's
  * menu, a selected button) would come over the app's menu. A link to another

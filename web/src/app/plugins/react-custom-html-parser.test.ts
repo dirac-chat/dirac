@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test, { before } from 'node:test';
 import { createElement, Fragment } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import parse, { HTMLReactParserOptions } from 'html-react-parser';
+import type { HTMLReactParserOptions } from 'html-react-parser';
 import '../../../tests/support/stylesInNode';
 import { sanitizeCustomHtml } from '../utils/sanitize';
 
@@ -38,7 +38,7 @@ before(async () => {
 /** What a formatted body shows as, without how it looks. */
 const shown = (html: string): string =>
   renderToStaticMarkup(
-    createElement(Fragment, null, parse(sanitizeCustomHtml(html), options))
+    createElement(Fragment, null, reader.parseMessageHtml(sanitizeCustomHtml(html), options))
   ).replace(/ (?:class|style|dir|target|rel|tabindex|aria-controls|id|data-[a-z-]+)="[^"]*"/gi, '');
 /** Only its words. */
 const words = (html: string): string => shown(html).replace(/<[^>]*>/g, '');
@@ -74,13 +74,14 @@ test('addresses in the text are links, those in code and in links are not', () =
   assert.equal(shown('<code>https://example.org</code>'), '<code>https://example.org</code>');
   assert.equal(
     shown('<a href="https://example.org">https://b.example</a>'),
-    '<a href="https://example.org">https://b.example</a>'
+    '<a href="https://example.org" title="https://example.org/">https://b.example</a>'
   );
   assert.equal(
     shown(
       '<a href="https://example.org"><b>https://b.example</b> <u><i>http://c.example</i></u></a>'
     ),
-    '<a href="https://example.org"><b>https://b.example</b> <u><i>http://c.example</i></u></a>'
+    '<a href="https://example.org" title="https://example.org/">' +
+      '<b>https://b.example</b> <u><i>http://c.example</i></u></a>'
   );
 });
 
@@ -90,9 +91,13 @@ test('a link to a person, a room or a message is a mention', () => {
     // A person is called what they are called here, or by their ID.
     ['@ann:example.org', 'whoever', '@Ann B'],
     ['@bob:example.org', 'whoever', '@bob'],
-    // A room and a message by what the link says, if it says anything.
-    ['!harbor:example.org', 'the harbor', 'the harbor'],
+    // A room and a message too, whatever name or address the link says.
+    ['!harbor:example.org', '#Lighthouse', '#Harbor'],
+    ['!harbor:example.org', '@Ann B', '#Harbor'],
+    ['!harbor:example.org', 'https://example.org', '#Harbor'],
     ['!harbor:example.org', '', '#Harbor'],
+    ['!far:example.org', '#harbor:example.org', '!far:example.org'],
+    ['!harbor:example.org/$message', '#Lighthouse', 'Message: #Harbor'],
     ['#harbor:example.org', '', '#Harbor'],
     ['!far:example.org?via=example.org', '', '!far:example.org'],
     ['!harbor:example.org/$message', '', 'Message: #Harbor'],
@@ -107,23 +112,55 @@ test('a link to a person, a room or a message is a mention', () => {
   assert.equal(words('ask https://matrix.to/#/@ann:example.org'), 'ask @Ann B');
 });
 
+test('a link to a room with words of its own stays a link', () => {
+  const html = renderToStaticMarkup(
+    createElement(
+      Fragment,
+      null,
+      reader.parseMessageHtml(
+        '<a href="https://matrix.to/#/!harbor:example.org/$message">what <b>Ann</b> said</a>',
+        options
+      )
+    )
+  );
+  assert.match(html, />what <b>Ann<\/b> said<\/a>$/);
+  assert.match(html, /data-mention-id="!harbor:example.org"/);
+  assert.doesNotMatch(html, /class="/);
+});
+
+test('a link that reads as another address carries its own', () => {
+  assert.equal(
+    shown('<a href="https://far.example/a">https://example.org</a>'),
+    '<a href="https://far.example/a" title="https://far.example/a">https://example.org</a>'
+  );
+});
+
 test('a mention of oneself stands out', () => {
   const html = (userId: string) =>
     renderToStaticMarkup(
       createElement(
         Fragment,
         null,
-        parse(sanitizeCustomHtml(`<a href="https://matrix.to/#/${userId}">a</a>`), options)
+        reader.parseMessageHtml(
+          sanitizeCustomHtml(`<a href="https://matrix.to/#/${userId}">a</a>`),
+          options
+        )
       )
     );
   assert.match(html(ME), /data-mention-highlight="true"/);
   assert.doesNotMatch(html('@ann:example.org'), /data-mention-highlight/);
 });
 
-test('a spoiler is a button that is pressed until it is opened', () => {
+test('a spoiler is a button that says it is one, and why', () => {
   assert.equal(
     shown('<span data-mx-spoiler="why">a <b>b</b></span>'),
-    '<span role="button" aria-pressed="true">a <b>b</b></span>'
+    '<span role="button" aria-expanded="false" aria-label="Spoiler: why"><span>a <b>b</b></span></span>'
+  );
+  assert.match(shown('<span data-mx-spoiler>a</span>'), /aria-label="Spoiler"/);
+  // Also when it holds more than a line.
+  assert.match(
+    shown('<p><span data-mx-spoiler><p>a</p><ul><li>b</li></ul></span></p>'),
+    /^<p><span role="button"[^>]*><span><span><p>a<\/p><ul><li>b<\/li><\/ul><\/span><\/span><\/span><\/p>$/
   );
 });
 
@@ -131,16 +168,16 @@ test('a message with a spoiler in one line keeps its words apart and the spoiler
   const line = (html: string) =>
     renderToStaticMarkup(
       createElement(Fragment, null, reader.scaleSystemEmojiWithSpoilers(html))
-    ).replace(/ class="[^"]*"/g, '');
+    ).replace(/ (?:class|data-mx-spoiler)="[^"]*"/g, '');
   assert.equal(
     line(
       '<p>one</p><ul><li>two</li><li>three</li></ul>four<br>five <span data-mx-spoiler>x</span>'
     ),
-    'one two three four five <span>x</span>'
+    'one two three four five <span role="img" aria-label="Spoiler"><span>x</span></span>'
   );
   assert.equal(
     line('<b>one</b> <span data-mx-spoiler="why">x</span>'),
-    'one <span title="why">x</span>'
+    'one <span role="img" aria-label="Spoiler: why" title="why"><span>x</span></span>'
   );
 });
 
@@ -153,6 +190,16 @@ test('code shows to the character, with its language and what copies it', () => 
   const long = `<pre><code>${'a\n'.repeat(15)}</code></pre>`;
   assert.match(words(long), /15 lines/);
   assert.match(shown(long), /aria-label="Show all lines" aria-expanded="false"/);
+});
+
+test('a code block is called by its file, its language or what it is', () => {
+  const title = (attributes: string) =>
+    words(`<pre><code ${attributes}>a</code></pre>`).replace(/Copya$/, '');
+  assert.equal(title('class="language-js" data-label="src/a.js"'), 'src/a.js');
+  assert.equal(title('class="language-js" data-label="Read this"'), 'JavaScript');
+  assert.equal(title('data-label="Read this"'), 'Code');
+  assert.equal(title('class="language-harborscript"'), 'harborscript');
+  assert.equal(title('class="language-read:this"'), 'Code');
 });
 
 test('a picture from elsewhere is a link to it', () => {

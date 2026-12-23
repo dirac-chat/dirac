@@ -1,9 +1,11 @@
 import React, { ReactNode, useMemo } from 'react';
-import parse, { HTMLReactParserOptions } from 'html-react-parser';
+import { HTMLReactParserOptions } from 'html-react-parser';
 import { Opts } from 'linkifyjs';
 import { clearSanitizedHtmlCache, getSanitizedCustomHtml } from '../../utils/sanitizedHtmlCache';
 import { NotificationText } from '../NotificationText';
-import { scaleSystemEmoji } from '../../plugins/react-custom-html-parser';
+import { parseMessageHtml, scaleSystemEmoji } from '../../plugins/react-custom-html-parser';
+import { hasSpoiler } from '../../utils/spoilers';
+import { Spoiler } from './Spoiler';
 
 export { clearSanitizedHtmlCache, getSanitizedCustomHtml };
 
@@ -34,7 +36,7 @@ export function RenderBody({
     [customBody]
   );
   const customBodyJSX = useMemo<ReactNode>(
-    () => (cleanBody ? parse(cleanBody, htmlReactParserOptions) : undefined),
+    () => (cleanBody ? parseMessageHtml(cleanBody, htmlReactParserOptions) : undefined),
     [cleanBody, htmlReactParserOptions]
   );
   const plainBodyJSX = useMemo<ReactNode>(() => {
@@ -54,7 +56,12 @@ export function RenderBody({
   }
   // What is around it was made for HTML, which joins lines.
   if (customBody !== undefined) {
-    return <span style={{ whiteSpace: 'pre-wrap' }}>{plainBodyJSX}</span>;
+    return (
+      <span style={{ whiteSpace: 'pre-wrap' }}>
+        {/* Which part of it is the spoiler cannot be told. */}
+        {hasSpoiler(customBody) ? <Spoiler>{plainBodyJSX}</Spoiler> : plainBodyJSX}
+      </span>
+    );
   }
   return plainBodyJSX;
 }

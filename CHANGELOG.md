@@ -58,6 +58,13 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - The line above a reply keeps the words of a message with a spoiler and several paragraphs apart. The last word of one ran into the first of the next.
 - A link whose words are an address in bold or italics is one link. It was two, one inside the other.
 - Code within a line looks like code also when the app it comes from names its language.
+- A closed spoiler is one plain box, also with code, colors, pictures, emoji, links or a table in it, and in the line above a reply, pinned messages and threads. A screen reader says that it is a spoiler and what it is about, and reads it once you open it.
+- A mention of a room shows the room's own name, or its address if you are not in it. A link to a room or a message with words of its own shows as a link.
+- The title of a code block is the name of its file, in the letters of code, or its language.
+- A link whose words are one address and that leads to another shows where it leads and asks before it opens.
+- Words after a link or a name that runs from the right keep their own direction.
+- Custom emoji keep the proportions of their picture, and pictures within a text are never taller than a tall phone screenshot.
+- Text in nearly the color of the background, such as white text from an app with a dark theme, is moved just far enough from it to be read. All other colors stay as they are.
 
 ### Writing messages
 

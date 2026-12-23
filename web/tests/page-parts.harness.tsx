@@ -208,12 +208,6 @@ function Base() {
       <p>
         Some <b>bold</b> text
       </p>
-      <span data-mx-spoiler="" aria-pressed="true" data-testid="hidden-spoiler">
-        <a href="#two">Hidden link</a>
-      </span>
-      <span data-mx-spoiler="" aria-pressed="false" data-testid="open-spoiler">
-        <a href="#three">Open link</a>
-      </span>
       <div style={{ color: 'rgb(1, 2, 3)' }}>
         <button type="button">A button</button>
         <textarea aria-label="Area" defaultValue="Text" />

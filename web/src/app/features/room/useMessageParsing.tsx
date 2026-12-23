@@ -14,7 +14,6 @@ import { Member } from '../../../backend/protocol.gen';
 import { useRooms } from '../../hooks/useRooms';
 import { useMediaClient } from '../../hooks/useMediaClient';
 import { useMentionClickHandler } from '../../hooks/useMentionClickHandler';
-import { useSpoilerClickHandler } from '../../hooks/useSpoilerClickHandler';
 import { roomIdForAlias } from '../../state/rooms';
 import { isRoomAlias } from '../../utils/matrix';
 import { MentionMemberName } from '../../components/MentionMemberName';
@@ -51,7 +50,6 @@ export const useMessageParsing = (
     [account, rooms, memberOf, media, roomId]
   );
   const mentionClickHandler = useMentionClickHandler(roomId);
-  const spoilerClickHandler = useSpoilerClickHandler();
   const linkifyOpts = useMemo<LinkifyOpts>(
     () => ({
       ...LINKIFY_OPTS,
@@ -65,10 +63,9 @@ export const useMessageParsing = (
     () =>
       getHtmlParser(renderContext, roomId, {
         linkifyOpts,
-        handleSpoilerClick: spoilerClickHandler,
         handleMentionClick: mentionClickHandler,
       }),
-    [renderContext, roomId, linkifyOpts, spoilerClickHandler, mentionClickHandler]
+    [renderContext, roomId, linkifyOpts, mentionClickHandler]
   );
 
   return { linkifyOpts, htmlReactParserOptions };

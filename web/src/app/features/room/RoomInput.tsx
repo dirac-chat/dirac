@@ -123,6 +123,7 @@ import { Command, useCommands } from '../../hooks/useCommands';
 import { useSetting } from '../../state/hooks/settings';
 import { settingsAtom } from '../../state/settings';
 import { getMentionContent, trimReplyFromBody } from '../../utils/room';
+import { hasSpoiler } from '../../utils/spoilers';
 import { scaleSystemEmojiWithSpoilers } from '../../plugins/react-custom-html-parser';
 import { EditAborted, getMessageEditInitialValue, saveMessageEdit } from './message/messageEdit';
 import { isCancelledEdit, useEditSave } from './message/useEditSave';
@@ -1858,7 +1859,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
                           <Text size="T300" truncate>
                             {(() => {
                               if (replyIgnored) return 'Message unavailable';
-                              return replyDraft.formattedBody?.includes('data-mx-spoiler')
+                              return hasSpoiler(replyDraft.formattedBody)
                                 ? scaleSystemEmojiWithSpoilers(replyDraft.formattedBody)
                                 : trimReplyFromBody(replyDraft.body);
                             })()}

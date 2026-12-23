@@ -2,6 +2,7 @@ import { htmlToDOM } from 'html-react-parser';
 import { ChildNode, Element, isTag, isText } from 'domhandler';
 import { URL_REG } from './regex';
 import { getSanitizedCustomHtml } from './sanitizedHtmlCache';
+import { hasSpoiler, outsideSpoilers } from './spoilers';
 
 /** Cheap pre-check so messages without spoilers never hit the parser. */
 const SPOILER_ATTR = 'data-mx-spoiler';
@@ -38,6 +39,16 @@ const walk = (
 };
 
 /**
+ * The addresses in the plain text of a message, each once. The signs that
+ * Dirac and others write around a spoiler there are no part of one.
+ */
+export const addressesOf = (body: string, formattedBody: unknown): string[] => {
+  const found = body.match(URL_REG) ?? [];
+  const marked = hasSpoiler(formattedBody);
+  return [...new Set(marked ? found.map((url) => url.split('||')[0]) : found)];
+};
+
+/**
  * URLs that sit inside `data-mx-spoiler` spans of a formatted body, mapped to
  * the spoiler's reason (undefined when the poster gave none).
  *
@@ -46,9 +57,13 @@ const walk = (
  * `formatted_body` knows which links are spoilered. Both the anchor hrefs and
  * any bare URLs in the span's text are collected, so a link survives whether
  * the sending client linkified it or not.
+ *
+ * Of the addresses `inBody`, those the message does not show outside of its
+ * spoilers are in one as well, however it writes them.
  */
 export const getSpoileredUrls = (
-  formattedBody: string | undefined
+  formattedBody: string | undefined,
+  inBody: string[] = []
 ): Map<string, string | undefined> => {
   const result = new Map<string, string | undefined>();
   // Attribute names are case-insensitive in HTML (the parser lowercases them).
@@ -57,9 +72,10 @@ export const getSpoileredUrls = (
   }
 
   let nodes: ChildNode[];
+  // As the message is shown: cleaned, which also closes what was left open.
+  const clean = getSanitizedCustomHtml(formattedBody);
   try {
-    // As the message is shown: cleaned, which also closes what was left open.
-    nodes = htmlToDOM(getSanitizedCustomHtml(formattedBody));
+    nodes = htmlToDOM(clean);
   } catch {
     return result;
   }
@@ -81,5 +97,11 @@ export const getSpoileredUrls = (
       });
     })
   );
+  const readable = outsideSpoilers(clean);
+  inBody.forEach((url) => {
+    if (result.has(url) || readable.includes(url)) return;
+    const similar = Array.from(result.keys()).find((known) => url.startsWith(known));
+    result.set(url, similar && result.get(similar));
+  });
   return result;
 };

@@ -131,7 +131,16 @@ export const MessageEmptyContent = as<'div', { children?: never }>(({ ...props }
 ));
 
 export const MessageEditedContent = as<'span', { children?: never }>(({ ...props }, ref) => (
-  <Text data-copy="skip" as="span" size="T200" priority="300" {...props} ref={ref}>
+  <Text
+    data-copy="skip"
+    as="span"
+    size="T200"
+    priority="300"
+    // Whatever direction the words before it are given.
+    style={{ unicodeBidi: 'isolate' }}
+    {...props}
+    ref={ref}
+  >
     {' (edited)'}
   </Text>
 ));

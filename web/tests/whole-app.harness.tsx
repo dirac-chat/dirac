@@ -17,6 +17,7 @@ import {
 import 'folds/dist/style.css';
 import '../src/index.css';
 import { createRouter } from '../src/app/pages/Router';
+import { DesktopExternalLinkManager } from '../src/app/components/DesktopExternalLinkManager';
 import { ClientConfigProvider } from '../src/app/hooks/useClientConfig';
 import { ScreenSize, ScreenSizeProvider } from '../src/app/hooks/useScreenSize';
 import type { ClientConfig } from '../src/app/hooks/useClientConfig';
@@ -289,6 +290,8 @@ type Said = {
   sender?: string;
   eventType?: string;
   edited?: boolean;
+  /** The message it answers, which the line above it shows. */
+  answers?: { content: Record<string, JsonValue>; sender?: string };
 };
 
 const api = {
@@ -299,17 +302,35 @@ const api = {
       { op: 'clear' },
       {
         op: 'append',
-        values: said.map(({ content, sender = '@alice:example.org', eventType, edited }, index) =>
-          eventItem({
-            id: `said-${show}-${index}`,
-            eventId: `$said-${show}-${index}`,
-            sender,
-            ts: 1_700_000_000_000 + index * 3_600_000,
-            isOwn: sender === ME,
-            editable: sender === ME,
-            edited: edited ?? false,
-            body: { t: 'message', eventType: eventType ?? 'm.room.message', content },
-          })
+        values: said.map(
+          (
+            { content, sender = '@alice:example.org', eventType, edited, answers: answered },
+            index
+          ) =>
+            eventItem({
+              id: `said-${show}-${index}`,
+              eventId: `$said-${show}-${index}`,
+              sender,
+              ts: 1_700_000_000_000 + index * 3_600_000,
+              isOwn: sender === ME,
+              editable: sender === ME,
+              edited: edited ?? false,
+              inReplyTo: answered && {
+                eventId: '$answered',
+                event: {
+                  t: 'ready',
+                  event: {
+                    eventId: '$answered',
+                    sender: answered.sender ?? '@bob:example.org',
+                    ts: 1_700_000_000_000,
+                    local: false,
+                    failed: false,
+                    body: { t: 'message', eventType: 'm.room.message', content: answered.content },
+                  },
+                },
+              },
+              body: { t: 'message', eventType: eventType ?? 'm.room.message', content },
+            })
         ),
       }
     );
@@ -407,6 +428,7 @@ const start = () =>
             <ClientConfigProvider value={config}>
               <JotaiProvider store={getDefaultStore()}>
                 <MockBackendProvider backend={backend}>
+                  <DesktopExternalLinkManager />
                   <RouterProvider router={createRouter(config, size, backend.app)} />
                 </MockBackendProvider>
               </JotaiProvider>

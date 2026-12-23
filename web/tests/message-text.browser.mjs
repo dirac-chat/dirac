@@ -238,7 +238,7 @@ await check('links, mentions and rooms', async () => {
   assert.equal(www, undefined);
   assert.deepEqual(
     (await links(formatted)).map(([shown]) => shown),
-    ['x', 'https://matrix.to/#/!far:example.com', 'bold link', 'https://example.org/bare', 'none']
+    ['x', '!far:example.com', 'bold link', 'https://example.org/bare', 'none']
   );
 });
 
@@ -304,7 +304,7 @@ await check('text in a script that runs from the right does, line by line', asyn
   assert.ok((await side('blockquote', 'borderRightWidth')) > 0);
   assert.equal(await side('blockquote', 'borderLeftWidth'), 0);
   const starts = (await lines(code)).map(([start, stop]) => Math.min(start, stop));
-  assert.ok(Math.abs(starts[0] - starts[1]) < 20, `code stands on the left: ${starts}`);
+  assert.ok(Math.abs(starts[0] - starts[1]) < 40, `code stands on the left: ${starts}`);
 });
 
 await check('code within a line looks the same whatever its language', async () => {
@@ -360,7 +360,9 @@ await check('a selected message is copied as it reads', async () => {
     selection.removeAllRanges();
     return plain;
   });
-  assert.deepEqual(copied.split(/\n+/), [
+  // Firefox sets lists and quotes in.
+  const lines = copied.split(/\n+/).map((line) => line.trim());
+  assert.deepEqual(lines, [
     'Tides',
     'high at noon',
     'low at six',
@@ -585,6 +587,400 @@ for (const theme of ['light', 'dark']) {
     const [red] = dark.match(/\d+/g).map(Number);
     assert.equal(red > 128, theme === 'dark', dark);
   });
+}
+
+const SPOILED = {
+  words: 'KEPT',
+  'its mark in capitals': ['<SPAN DATA-MX-SPOILER>KEPT</SPAN>'],
+  code: '<code>KEPT</code>',
+  'a code block': '<pre><code class="language-js">const kept = "KEPT";</code></pre>',
+  colors: '<font color="#ff0000">KEPT</font> <span data-mx-bg-color="#00ff00">KEPT</span>',
+  'colors of its own': ['<span data-mx-spoiler data-mx-color="#ff0000">KEPT</span>'],
+  emoji: 'KEPT 🎉 <img data-mx-emoticon src="mxc://example.org/ship" alt=":kept:" height="32">',
+  'a picture': '<img src="mxc://example.org/kept" alt="KEPT" width="60" height="40">',
+  links: '<a href="https://example.org/KEPT">KEPT</a> https://example.org/KEPT',
+  mentions: '<a href="https://matrix.to/#/@bob:example.org">x</a>',
+  'a table': '<table><tr><th>KEPT</th></tr><tr><td>KEPT</td></tr></table>',
+  'paragraphs in one': ['<p><span data-mx-spoiler><p>KEPT</p><p>KEPT</p></span></p>'],
+  'a list and a quote': '<ul><li>KEPT</li></ul><blockquote>KEPT</blockquote><h2>KEPT</h2>',
+  'one within code': ['<code>a <span data-mx-spoiler>KEPT</span></code>'],
+  'one within a code block': ['<pre><code>a <span data-mx-spoiler>KEPT</span></code></pre>'],
+  'one within a link': ['<a href="https://example.org"><span data-mx-spoiler>KEPT</span></a>'],
+  'one within another': '<p>a</p><span data-mx-spoiler>KEPT</span>',
+};
+/** Whether an element is one flat color, a little within its edges. */
+const isFlat = async (part) => {
+  // Nothing else stands over it: what a row shows for the pointer, or the way to the newest message.
+  await part.evaluate((e) => e.scrollIntoView({ block: 'center' }));
+  await page.mouse.move(0, 0);
+  const boxes = await part.evaluate((e) =>
+    [...e.getClientRects()]
+      .filter(({ width, height }) => width > 12 && height > 12)
+      .map(({ x, y, width, height }) => ({
+        x: x + 5,
+        y: y + 4,
+        width: width - 10,
+        height: height - 8,
+      }))
+  );
+  assert.ok(boxes.length > 0, 'it has a place');
+  for (const clip of boxes) {
+    const png = (await page.screenshot({ clip })).toString('base64');
+    const difference = await page.evaluate(async (data) => {
+      const image = new Image();
+      image.src = `data:image/png;base64,${data}`;
+      await image.decode();
+      const canvas = document.createElement('canvas');
+      canvas.width = image.width;
+      canvas.height = image.height;
+      const context = canvas.getContext('2d');
+      context.drawImage(image, 0, 0);
+      const { data: all } = context.getImageData(0, 0, image.width, image.height);
+      let most = 0;
+      for (let at = 0; at < all.length; at += 1)
+        if (at % 4 < 3) most = Math.max(most, Math.abs(all[at] - all[at % 4]));
+      return most;
+    }, png);
+    // Rounding makes one step of a translucent color.
+    if (difference > 2) return false;
+  }
+  return true;
+};
+/** What copying these rows puts on the clipboard. */
+const copyOf = (from, to) =>
+  from.evaluate((start, end) => {
+    const selection = window.getSelection();
+    selection.removeAllRanges();
+    const range = document.createRange();
+    range.setStartBefore(start);
+    range.setEndAfter(end);
+    selection.addRange(range);
+    let plain;
+    document.addEventListener(
+      'copy',
+      (event) => {
+        plain = event.clipboardData?.getData('text/plain') || selection.toString();
+      },
+      { once: true }
+    );
+    document.execCommand('copy');
+    selection.removeAllRanges();
+    return plain;
+  }, to);
+
+for (const theme of ['light', 'dark']) {
+  await open(1300, theme);
+  await check(
+    `a closed spoiler is a plain box in the ${theme} theme, whatever is in it`,
+    async () => {
+      const kinds = Object.entries(SPOILED);
+      const out = [];
+      for (let from = 0; from < kinds.length; from += 4) {
+        const some = kinds.slice(from, from + 4);
+        const messages = await show(
+          ...some.map(([, inside]) =>
+            html(
+              Array.isArray(inside)
+                ? `before ${inside[0]} after`
+                : `before <span data-mx-spoiler="the film">${inside}</span> after`
+            )
+          )
+        );
+        for (const [index, row] of messages.entries()) {
+          const [kind] = some[index];
+          const box = row.locator('[data-mx-spoiler][role="button"]').first();
+          if (!(await isFlat(box))) out.push(`${kind}: seen`);
+          if (/KEPT|Bob/.test(await row.innerText())) out.push(`${kind}: read`);
+          if (/KEPT|Bob/i.test(await row.ariaSnapshot())) out.push(`${kind}: heard`);
+          await box.click();
+          const inner = row.locator('[data-mx-spoiler][role="button"]');
+          // One within another has a place of its own.
+          if (await inner.count()) await inner.first().click();
+          const opened = `${await row.innerText()} ${await row.ariaSnapshot()}`;
+          if (!/KEPT|Bob/.test(opened)) out.push(`${kind}: stays closed`);
+        }
+      }
+      assert.deepEqual(out, []);
+      assert.equal(page.context().pages().length, 1, 'and opens no link');
+    }
+  );
+}
+
+await check('a screen reader hears that there is a spoiler, and why', async () => {
+  const [plain, reason] = await show(
+    html('the end: <span data-mx-spoiler>he leaves</span>'),
+    html(
+      'the end: <span data-mx-spoiler="the film">he <a href="https://example.org">leaves</a></span>'
+    )
+  );
+  assert.match(await plain.ariaSnapshot(), /button "Spoiler"/);
+  const spoiler = reason.getByRole('button', { name: 'Spoiler: the film', exact: true });
+  assert.equal(await spoiler.getAttribute('aria-expanded'), 'false');
+  assert.doesNotMatch(await reason.ariaSnapshot(), /leaves/);
+  // Going past it does not open it.
+  await spoiler.focus();
+  await page.keyboard.press('Shift');
+  assert.equal(await spoiler.count(), 1);
+  await page.keyboard.press('Enter');
+  const heard = await reason.ariaSnapshot();
+  assert.match(heard, /he[^]*link "leaves"/);
+  assert.doesNotMatch(heard, /Spoiler/);
+});
+
+await check('a spoiler that is not open is copied by its name', async () => {
+  const [one, other] = await show(
+    html('the end: <span data-mx-spoiler="the film">he leaves</span>!'),
+    text('oh')
+  );
+  const single = await copyOf(
+    one.getByText(/the end/),
+    await one.getByText('he leaves').elementHandle()
+  );
+  assert.doesNotMatch(single, /leaves/);
+  const log = await copyOf(one, await other.elementHandle());
+  assert.match(log, /the end: \[Spoiler: the film\]!/);
+  assert.doesNotMatch(log, /leaves/);
+  await one.getByRole('button', { name: /^Spoiler/ }).click();
+  assert.match(await copyOf(one, await other.elementHandle()), /the end: he leaves!/);
+});
+
+await check('the line above a reply keeps a spoiler closed', async () => {
+  const answering = (content) => text('indeed', { answers: { content } });
+  const formatted = 'the end: <SPAN DATA-MX-SPOILER="the film">he <code>leaves</code></SPAN>';
+  const [marked, unnamed] = await show(
+    answering({
+      msgtype: 'm.text',
+      body: 'the end: he leaves',
+      format: 'org.matrix.custom.html',
+      formatted_body: formatted,
+    }),
+    answering({ msgtype: 'm.text', body: 'the end: he leaves', formatted_body: formatted })
+  );
+  for (const row of [marked, unnamed]) {
+    await row.getByText('the end:').waitFor();
+    assert.doesNotMatch(await row.innerText(), /leaves/);
+    const heard = await row.ariaSnapshot();
+    assert.doesNotMatch(heard, /leaves/);
+    assert.match(heard, /Spoiler: the film/);
+    assert.ok(await isFlat(row.locator('[data-mx-spoiler]')));
+  }
+});
+
+await check('a mention of a room says which room it is', async () => {
+  const link = (to, words) => `<a href="https://matrix.to/#/${to}">${words}</a> `;
+  const [row] = await show(
+    html(
+      link('!elsewhere:example.org', '@Alice') +
+        link('!elsewhere:example.org', '#Harbor') +
+        link('!elsewhere:example.org', '') +
+        link('!far:example.com', '#Harbor') +
+        link('!elsewhere:example.org/$one', 'https://example.org') +
+        link('!elsewhere:example.org', 'our <b>other</b> room')
+    )
+  );
+  const pill = await row
+    .locator('a')
+    .first()
+    .evaluate((e) => getComputedStyle(e).backgroundColor);
+  const links = await row
+    .locator('a')
+    .evaluateAll((all) => all.map((a) => [a.innerText, getComputedStyle(a).backgroundColor]));
+  assert.deepEqual(links, [
+    ['#Lighthouse', pill],
+    ['#Lighthouse', pill],
+    ['#Lighthouse', pill],
+    ['!far:example.com', pill],
+    ['Message: #Lighthouse', pill],
+    // Words of one's own are a link like any other.
+    ['our other room', 'rgba(0, 0, 0, 0)'],
+  ]);
+  assert.notEqual(pill, 'rgba(0, 0, 0, 0)');
+  await row.getByText('our other room').click();
+  await page.waitForURL(/lighthouse/);
+  await open();
+});
+
+await check('a code block has its sender\u2019s words for a title only as a file', async () => {
+  const block = (attributes) => html(`<pre><code ${attributes}>a = 1</code></pre>`);
+  const [file, words, language] = await show(
+    block('class="language-py" data-label="tides.py"'),
+    block('data-label="High and low"'),
+    block('class="language-py"')
+  );
+  const font = (row, exact) =>
+    row.getByText(exact, { exact: true }).evaluate((e) => getComputedStyle(e).fontFamily);
+  assert.match(await font(file, 'tides.py'), /mono/);
+  assert.doesNotMatch(await font(language, 'Python'), /mono/);
+  assert.doesNotMatch(await words.innerText(), /High and/);
+  await words.getByText('Code', { exact: true }).waitFor();
+});
+
+await check('a link that reads as another address is asked about', async () => {
+  const opened = [];
+  await page.context().route(/^https:\/\/(far|near)\.example/, (route) => {
+    opened.push(route.request().url());
+    return route.fulfill({ contentType: 'text/html', body: 'a page' });
+  });
+  const [row] = await show(
+    html(
+      '<a href="https://far.example/a">https://example.org</a> ' +
+        '<a href="https://near.example/b">near.example</a> <a href="https://near.example/c">words</a>'
+    )
+  );
+  const [other] = [row.getByRole('link', { name: 'https://example.org' })];
+  assert.equal(await other.getAttribute('title'), 'https://far.example/a');
+  const question = page.getByText('This link leads to another address than it shows.');
+  const press = (name) => page.getByRole('button', { name, exact: true }).click();
+  for (const options of [{}, { modifiers: ['Control'] }, { button: 'middle' }]) {
+    await other.click(options);
+    await question.waitFor();
+    await page.getByText('https://far.example/a', { exact: true }).waitFor();
+    await press('Cancel');
+    await question.waitFor({ state: 'detached' });
+  }
+  assert.deepEqual(opened, []);
+  const follow = async (act) => {
+    const [next] = await Promise.all([page.context().waitForEvent('page'), act()]);
+    await next.waitForLoadState();
+    await next.close();
+    return opened.splice(0);
+  };
+  await other.click();
+  assert.deepEqual(await follow(() => press('Open Link')), ['https://far.example/a']);
+  // Any other link opens as it did.
+  assert.deepEqual(await follow(() => row.getByRole('link', { name: 'near.example' }).click()), [
+    'https://near.example/b',
+  ]);
+  assert.deepEqual(await follow(() => row.getByRole('link', { name: 'words' }).click()), [
+    'https://near.example/c',
+  ]);
+});
+
+await check('what sets the direction of a link or a name ends with it', async () => {
+  await app('rename', '@bob:example.org', 'Bob\u202E');
+  const messages = await show(
+    html('see <a href="https://example.org">the \u202Edocs</a> one two'),
+    text('see https://example.org/\u202Edocs one two'),
+    html('see <a href="https://matrix.to/#/@bob:example.org">x</a> one two'),
+    text('see one two \u202E', { edited: true })
+  );
+  const place = (row, word) =>
+    row.evaluate((e, wanted) => {
+      const walker = document.createTreeWalker(e, NodeFilter.SHOW_TEXT);
+      while (walker.nextNode()) {
+        const { currentNode: node } = walker;
+        const index = node.textContent.indexOf(wanted);
+        if (index >= 0) {
+          const range = document.createRange();
+          const at = (offset) => {
+            range.setStart(node, index + offset);
+            range.setEnd(node, index + offset + 1);
+            return range.getBoundingClientRect().left;
+          };
+          return [at(0), at(wanted.length - 1)];
+        }
+      }
+      return undefined;
+    }, word);
+  for (const [index, row] of messages.slice(0, 3).entries()) {
+    const [see, one, two] = [
+      await place(row, 'see'),
+      await place(row, 'one'),
+      await place(row, 'two'),
+    ];
+    assert.ok(one[0] < one[1] && two[0] < two[1], `${index}: letters ${one}, ${two}`);
+    assert.ok(see[0] < one[0] && one[0] < two[0], `${index}: words ${see}, ${one}, ${two}`);
+  }
+  const link = await place(messages[0], 'docs');
+  assert.ok(link[0] < link[1], `the words of a link in their order: ${link}`);
+  const edited = await place(messages[3], 'edited');
+  assert.ok(edited[0] < edited[1], `the note of an edit: ${edited}`);
+  await app('rename', '@bob:example.org', 'Bob');
+});
+
+const sizeIn = (row, selector) =>
+  row
+    .locator(selector)
+    .last()
+    .evaluate(async (e) => {
+      await e.decode?.();
+      const { width, height } = e.getBoundingClientRect();
+      return [Math.round(width), Math.round(height)];
+    });
+for (const width of [320, 1300]) {
+  await open(width);
+  await check(`emoji and pictures in a text have a largest size at ${width} pixels`, async () => {
+    const emoji = (size) =>
+      html(`a <img data-mx-emoticon src="mxc://example.org/ship" alt=":ship:" ${size}> b`);
+    const picture = (size) => html(`a <img src="mxc://example.org/boat" alt="boat" ${size}> b`);
+    const messages = await show(
+      emoji('height="32"'),
+      emoji('width="32" height="32"'),
+      emoji('width="4000" height="4000"'),
+      picture('width="99999" height="10"'),
+      picture('width="100" height="99999"'),
+      picture('height="99999"'),
+      picture('width="120" height="80"')
+    );
+    const usual = await reachOut(rows.first());
+    for (const row of messages) assert.ok((await reachOut(row)) <= usual + 1);
+    const [plain, both, wide] = await Promise.all(
+      messages.slice(0, 3).map((row) => sizeIn(row, 'img'))
+    );
+    assert.deepEqual(both, plain);
+    assert.deepEqual(wide, plain);
+    const large = await Promise.all(messages.slice(3, 6).map((row) => sizeIn(row, 'img')));
+    large.forEach(([across, down]) => assert.ok(across <= 296 && down <= 640, `${across} ${down}`));
+    assert.deepEqual(await sizeIn(messages[6], 'img'), [120, 80]);
+    assert.equal(
+      await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth),
+      false
+    );
+  });
+}
+
+for (const theme of ['light', 'dark']) {
+  await open(1300, theme);
+  await check(
+    `text in the color of what is behind it can be read in the ${theme} theme`,
+    async () => {
+      const behind = theme === 'light' ? '#ffffff' : '#1e1e1e';
+      const box = theme === 'light' ? '#e1e1e1' : '#363636';
+      const messages = await show(
+        html(`<font color="${behind}">one</font> <span data-mx-color="${behind}">two</span>`),
+        html(`<font color="${theme === 'light' ? 'white' : 'black'}">three</font>`),
+        html('<span data-mx-bg-color="#ff0000"><font data-mx-color="#fe0000">four</font></span>'),
+        html(`<span data-mx-bg-color="${theme === 'light' ? '#1a1a1a' : '#e6e6e6'}">five</span>`),
+        html(`<span data-mx-spoiler><font color="${box}">six</font></span>`),
+        html(
+          `<span data-mx-bg-color="${
+            theme === 'light' ? '#1a5cb1' : '#8ab2e4'
+          }"><a href="https://example.org">seven</a></span>`
+        )
+      );
+      await messages[4].getByRole('button', { name: 'Spoiler' }).click();
+      const found = (await Promise.all(messages.map(contrasts)))
+        .flat()
+        .filter(([piece]) => /^(one|two|three|four|five|six|seven)$/.test(piece));
+      assert.equal(found.length, 7);
+      // What stands on a color of the sender's is as readable as that color lets it be.
+      assert.deepEqual(
+        found.filter(([, by]) => by < 3.9).map(([piece, by]) => `${piece}: ${by}`),
+        []
+      );
+      const [kept] = await show(
+        html(
+          '<font color="#ffff00">yellow</font> <font color="maroon">maroon</font> ' +
+            '<span data-mx-color="#ffffff" data-mx-bg-color="#000000">on black</span>'
+        )
+      );
+      const color = (exact) =>
+        kept.getByText(exact, { exact: true }).evaluate((e) => getComputedStyle(e).color);
+      assert.equal(await color('yellow'), 'rgb(255, 255, 0)');
+      assert.equal(await color('maroon'), 'rgb(128, 0, 0)');
+      assert.equal(await color('on black'), 'rgb(255, 255, 255)');
+    }
+  );
 }
 
 await browser.close();

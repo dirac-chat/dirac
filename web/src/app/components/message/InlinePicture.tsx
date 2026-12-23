@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { CSSProperties, useMemo } from 'react';
 import { useCachedMediaSrc } from '../../hooks/useCachedMediaSrc';
 import * as css from '../../styles/CustomHtml.css';
 
@@ -9,6 +9,24 @@ type InlinePictureProps = {
   title?: string;
   width?: string | number;
   height?: string | number;
+};
+
+/** A size in whole pixels or parts of one; a picture may also come with none, or with another kind. */
+const pixels = (size: string | number | undefined): number | undefined =>
+  /^\d+(?:\.\d+)?$/.test(String(size)) ? Number(size) : undefined;
+
+/** The size its sender gave a picture, no larger than one may be and in its proportions. */
+export const pictureSize = (width?: string | number, height?: string | number): CSSProperties => {
+  const [wide, high] = [pixels(width), pixels(height)];
+  if (wide && high) {
+    const scale = Math.min(1, css.IMG_MAX_WIDTH / wide, css.IMG_MAX_HEIGHT / high);
+    return { width: wide * scale, height: 'auto', aspectRatio: `${wide} / ${high}` };
+  }
+  // More than there is room for says nothing about the picture.
+  return {
+    width: wide && wide <= css.IMG_MAX_WIDTH ? wide : undefined,
+    height: high && high <= css.IMG_MAX_HEIGHT ? high : undefined,
+  };
 };
 
 /**
@@ -22,6 +40,7 @@ export function InlinePicture({ mxc, roomId, alt, title, width, height }: Inline
     persist: false,
   });
   const label = alt || title;
+  const style = useMemo(() => pictureSize(width, height), [width, height]);
   return (
     <span ref={ref} className={css.InlinePicture}>
       {src ? (
@@ -30,8 +49,7 @@ export function InlinePicture({ mxc, roomId, alt, title, width, height }: Inline
           src={src}
           alt={alt}
           title={title}
-          width={width}
-          height={height}
+          style={style}
           decoding="async"
           onError={() => onError(src)}
         />

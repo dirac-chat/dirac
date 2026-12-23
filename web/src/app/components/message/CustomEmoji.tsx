@@ -6,6 +6,7 @@ import { useMediaQuery } from '../../hooks/useMediaQuery';
 import { HOVER_POINTER } from '../../utils/pointerInput';
 import * as css from '../../styles/CustomHtml.css';
 
+/** A custom emoji in a text: as high as the text's other emoji, whatever size its sender gave it. */
 export function CustomEmoji({ title, alt, ...props }: PackMediaProps) {
   const showTooltip = useMediaQuery(HOVER_POINTER);
   const [touch, setTouch] = useState(false);
@@ -24,6 +25,8 @@ export function CustomEmoji({ title, alt, ...props }: PackMediaProps) {
       <span className={css.Emoticon()}>
         <PackMedia
           {...props}
+          width={undefined}
+          height={undefined}
           interactive={false}
           alt={alt}
           title={undefined}

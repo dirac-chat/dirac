@@ -170,6 +170,13 @@ globalStyle(
   `${messageText}, ${messageText} :is(p, div, li, blockquote, td, th, caption, summary, h3, h4, h5, h6):not(pre *)`,
   { unicodeBidi: 'plaintext' }
 );
+// What sets the direction of its text ends with a link or a name.
+globalStyle(`${messageText} a[data-apart]`, { unicodeBidi: 'isolate' });
+// Small letters within small letters stay as large as those.
+globalStyle(`${messageText} ${':is(sup, sub) '.repeat(3).trim()}`, {
+  fontSize: 'inherit',
+  verticalAlign: 'baseline',
+});
 // Other clients write bold as `b` or `strong`: both show the same in a message.
 // The name before an emote's words is Dirac's own, and less heavy.
 globalStyle(`${messageText} b:not([data-emote-name])`, { fontWeight: 'bolder' });

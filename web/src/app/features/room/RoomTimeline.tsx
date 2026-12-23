@@ -52,7 +52,7 @@ import {
   UtdContent,
   ImageThumbnailPreference,
 } from '../../components/message';
-import { getEventDisplayBody } from '../../utils/room';
+import { getEventDisplayBody, plainBodyOf } from '../../utils/room';
 import { useSetting, useTimeZone } from '../../state/hooks/settings';
 import { useConnectionState } from '../../state/hooks/connectionState';
 import { isConnected } from '../../state/connectionState';
@@ -424,7 +424,9 @@ const previousBodies = (item: EventItem): string[] => {
   const bodies: string[] = [];
   item.previousContents.forEach((content) => {
     const { body } = asObject(content);
-    if (typeof body === 'string' && body !== current && !bodies.includes(body)) bodies.push(body);
+    if (typeof body !== 'string' || body === current) return;
+    const shown = plainBodyOf(asObject(content)) ?? body;
+    if (!bodies.includes(shown)) bodies.push(shown);
   });
   return bodies;
 };
@@ -440,7 +442,7 @@ const keepText = (account: string, item: EventItem) => {
   cacheMessage(
     account,
     item.eventId,
-    typeof content.body === 'string' ? content.body : '',
+    plainBodyOf(content) ?? '',
     item.sender,
     item.ts,
     typeof content.msgtype === 'string' ? content.msgtype : undefined
