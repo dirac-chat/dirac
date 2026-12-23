@@ -4,6 +4,7 @@ import classNames from 'classnames';
 import { Badge, Box, Icon, IconButton, Icons, ProgressBar, Scroll, Spinner, Text } from 'folds';
 
 import * as css from './RoomOutboxTray.css';
+import { Announced } from '../../components/Announced';
 import { useFilePreview } from '../../hooks/useFilePreview';
 import {
   MediaOutboxEntry,
@@ -157,28 +158,30 @@ function OutboxEntryCard({ entry, waiting, threadBadge, onDiscard }: OutboxEntry
           <Icon src={Icons.Cross} size="100" />
         </IconButton>
       </div>
-      {failed && (
-        <div className={classNames(css.OutboxStatus, css.OutboxFailedStatus)}>
-          <Box alignItems="Center" gap="100" shrink="No">
-            <Icon size="50" src={Icons.Warning} />
-            <Text as="span" size="T200">
-              {failureText()}
-            </Text>
-          </Box>
-          <div className={css.OutboxActions}>
-            <button className={css.OutboxAction} type="button" onClick={handleRetry}>
+      <Announced>
+        {failed && (
+          <div className={classNames(css.OutboxStatus, css.OutboxFailedStatus)}>
+            <Box alignItems="Center" gap="100" shrink="No">
+              <Icon size="50" src={Icons.Warning} />
               <Text as="span" size="T200">
-                Retry
+                {failureText()}
               </Text>
-            </button>
-            <button className={css.OutboxAction} type="button" onClick={handleDiscard}>
-              <Text as="span" size="T200">
-                Remove
-              </Text>
-            </button>
+            </Box>
+            <div className={css.OutboxActions}>
+              <button className={css.OutboxAction} type="button" onClick={handleRetry}>
+                <Text as="span" size="T200">
+                  Retry
+                </Text>
+              </button>
+              <button className={css.OutboxAction} type="button" onClick={handleDiscard}>
+                <Text as="span" size="T200">
+                  Remove
+                </Text>
+              </button>
+            </div>
           </div>
-        </div>
-      )}
+        )}
+      </Announced>
       {!failed && (
         <div className={css.OutboxStatus} data-outbox-state={direct ? 'uploading' : undefined}>
           <Box grow="Yes" direction="Column" gap="100">

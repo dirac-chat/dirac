@@ -19,6 +19,7 @@ import { useSetting } from '../../../state/hooks/settings';
 import { settingsAtom } from '../../../state/settings';
 import { mDirectAtom } from '../../../state/mDirectList';
 import { decodeSearchParamValueArray } from '../../../pages/pathUtils';
+import { Announced } from '../../../components/Announced';
 import { DrawerOrModal } from '../../../components/drawer/DrawerOrModal';
 import { SettingsModal } from '../../../components/SettingsModal';
 import { PageHero, PageHeroEmpty, PageHeroSection } from '../../../components/page';
@@ -987,16 +988,19 @@ export function MergedSearch({
             <Text size="H5" truncate>
               {term ? `Results for "${term}"` : 'Results'}
             </Text>
-            {(!nothingSearched || stale) && (
-              <SearchStatus
-                rows={shown.size}
-                more={shown.more || !shown.settled}
-                // A new query running over the one before that found
-                // nothing: "Searching…", not that one's "No results".
-                finalEmpty={saysNothing && !stale}
-                fetching={searching}
-              />
-            )}
+            {/* Announced once the search has ended, not at each count on the way. */}
+            <Announced aria-busy={searching}>
+              {(!nothingSearched || stale) && (
+                <SearchStatus
+                  rows={shown.size}
+                  more={shown.more || !shown.settled}
+                  // A new query running over the one before that found
+                  // nothing: "Searching…", not that one's "No results".
+                  finalEmpty={saysNothing && !stale}
+                  fetching={searching}
+                />
+              )}
+            </Announced>
           </Box>
           {(onFullPage || onClose) && (
             <Box shrink="No" alignItems="Center" gap="200" className={css.SearchHeaderButtons}>

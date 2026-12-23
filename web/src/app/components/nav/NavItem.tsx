@@ -1,8 +1,12 @@
 import classNames from 'classnames';
-import React, { ComponentProps, forwardRef } from 'react';
+import React, { ComponentProps, createContext, forwardRef, useContext } from 'react';
 import { Link } from 'react-router-dom';
 import { as } from 'folds';
 import * as css from './styles.css';
+
+/** Whether the row is the chosen one: its link or button says so. */
+const ChosenContext = createContext(false);
+const useCurrent = () => (useContext(ChosenContext) ? 'page' : undefined);
 
 export const NavItem = as<
   'div',
@@ -16,18 +20,30 @@ export const NavItem = as<
     {...props}
     ref={ref}
   >
-    {children}
+    <ChosenContext.Provider value={props['aria-selected'] === true}>
+      {children}
+    </ChosenContext.Provider>
   </AsNavItem>
 ));
 
 export const NavLink = forwardRef<HTMLAnchorElement, ComponentProps<typeof Link>>(
   ({ className, ...props }, ref) => (
-    <Link className={classNames(css.NavLink, className)} {...props} ref={ref} />
+    <Link
+      className={classNames(css.NavLink, className)}
+      aria-current={useCurrent()}
+      {...props}
+      ref={ref}
+    />
   )
 );
 
 export const NavButton = as<'button'>(
   ({ as: AsNavButton = 'button', className, ...props }, ref) => (
-    <AsNavButton className={classNames(css.NavLink, className)} {...props} ref={ref} />
+    <AsNavButton
+      className={classNames(css.NavLink, className)}
+      aria-current={useCurrent()}
+      {...props}
+      ref={ref}
+    />
   )
 );

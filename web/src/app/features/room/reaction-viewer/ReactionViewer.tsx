@@ -69,6 +69,8 @@ export const ReactionViewer = as<'div', ReactionViewerProps>(
           <Scroll visibility="Hover" hideTrack size="300">
             <Box
               className={css.TabberContent}
+              role="tablist"
+              aria-label="Reactions"
               direction="Row"
               wrap="Wrap"
               gap="200"
@@ -81,6 +83,7 @@ export const ReactionViewer = as<'div', ReactionViewerProps>(
                   reaction={key}
                   shortcode={shortcode}
                   count={senders.length}
+                  role="tab"
                   aria-selected={key === selectedKey}
                   onClick={() => setSelectedKey(key)}
                 />
