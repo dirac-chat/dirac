@@ -13,6 +13,7 @@ import { RoomViewTyping } from './RoomViewTyping';
 import { RoomTombstone } from './RoomTombstone';
 import { RoomInput } from './RoomInput';
 import { useRoomNavigate } from '../../hooks/useRoomNavigate';
+import { focusComposer } from './side-search/sideSearch';
 import { useSelectedThread } from '../../hooks/router/useSelectedThread';
 import { useRoomThreadNavigation } from '../../hooks/router/useRoomThreadNavigation';
 import { ThreadRootHeader } from './ThreadRootHeader';
@@ -226,6 +227,15 @@ export function RoomView({
     if (threadRootId) navigateRoom(roomId, threadRootId, { replace: true });
     else clearThread();
   }, [threadRootId, navigateRoom, roomId, clearThread, setEditItem]);
+  // The button that leads back goes with the thread: one writes on in the room.
+  const shownThread = useRef({ roomId, threadRootId });
+  useLayoutEffect(() => {
+    const left = shownThread.current;
+    shownThread.current = { roomId, threadRootId };
+    if (left.roomId !== roomId || !left.threadRootId || threadRootId) return;
+    // The message box would bring up the on-screen keyboard.
+    if (document.activeElement === document.body && !mobileOrTablet()) focusComposer();
+  }, [roomId, threadRootId]);
 
   const timelineKey = JSON.stringify([roomId, threadRootId, aroundEventId, showHidden]);
   // One visit of the room: its "New Messages" line holds while the room

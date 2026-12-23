@@ -128,6 +128,20 @@ await mainViewSuite((check) => {
     await view.message('Oak or pine?').waitFor();
   });
 
+  check('a thread is opened and left with keys', { at }, async (view) => {
+    const { page } = view;
+    await withThreads(view);
+    await thread(view, '$order').getByRole('button').focus();
+    await page.keyboard.press('Enter');
+    await header(view).waitFor();
+    await view.message('Oak or pine?').waitFor();
+    await view.button('Back to the room').focus();
+    await page.keyboard.press('Enter');
+    await header(view).waitFor({ state: 'detached' });
+    // One writes on in the room.
+    await view.ready();
+  });
+
   check('what is unread in a thread is counted at it', { at }, async (view) => {
     await withThreads(view);
     const said = (rootId) => thread(view, rootId).getByRole('button').innerText();

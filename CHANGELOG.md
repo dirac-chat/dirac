@@ -17,6 +17,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Finding a member lists everyone found in a big room. It stopped at 1,000, and could leave out the one who fit best.
 - Threads last written in at the same moment keep their places in the list. They could change places by themselves.
 - Back leaves a thread at once, also when you pressed it in the list more than once.
+- "Back to the room" in a thread puts the keyboard in the room's message box.
 
 ### Recent mentions and pinned messages
 
