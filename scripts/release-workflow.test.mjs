@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash, createPublicKey, verify } from 'node:crypto';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import test from 'node:test';
@@ -92,7 +93,7 @@ test('a rehearsal and a tag use the same gated builds, with publication reserved
   assert.match(check, /^    needs: preflight\n    if: needs\.preflight\.outputs\.build == 'true'$/m);
   for (const [name, dependencies] of [
     ['backend', 'check'], ['desktop', '[check, backend]'], ['android', '[check, backend]'],
-    ['assemble', '[check, desktop, android]'],
+    ['sign', '[check, desktop]'], ['assemble', '[check, desktop, sign, android]'],
   ]) {
     assert.ok(releaseJobs.has(name), name);
     assert.doesNotMatch(releaseJobs.get(name), /^    if:/m, name);
@@ -136,7 +137,8 @@ test('release and staging use the existing repository secrets without environmen
   const distinct = (job) => [...new Set(references(job))];
   assert.doesNotMatch(release + web, /^    environment:/m);
   assert.deepEqual(references(releaseJobs.get('check')), [...cloudflare, ...android, tauri, ...signing].sort());
-  assert.deepEqual(distinct(releaseJobs.get('desktop')), [tauri, `${tauri}_PASSWORD`, ...signing].sort());
+  assert.deepEqual(distinct(releaseJobs.get('desktop')), signing.sort());
+  assert.deepEqual(references(releaseJobs.get('sign')), [tauri, `${tauri}_PASSWORD`]);
   const upload = ['ANDROID_UPLOAD_KEYSTORE', 'ANDROID_UPLOAD_KEYSTORE_PASSWORD', 'ANDROID_UPLOAD_KEY_ALIAS', 'ANDROID_UPLOAD_KEY_PASSWORD'];
   assert.deepEqual(references(releaseJobs.get('android')), ['ANDROID_GOOGLE_SERVICES_JSON', ...android, ...upload]);
   assert.deepEqual(references(releaseJobs.get('web')), cloudflare);
@@ -468,7 +470,7 @@ test('the app bundle for Google Play comes from the same build and cannot hold u
   assert.match(readFileSync(new URL('./android-upload-cert.sha256', import.meta.url), 'utf8'), /^[0-9a-f]{64}\n$/);
   // The release itself never waits for or contains the bundle.
   const assemble = jobs(workflow('release')).get('assemble');
-  assert.ok(assemble.includes("pattern: '{desktop-*,android,notes}'"));
+  assert.ok(assemble.includes("pattern: '{desktop-*,signatures,android,notes}'"));
   assert.ok(!ASSETS.some((asset) => asset.name.endsWith('.aab')));
 });
 
@@ -485,12 +487,10 @@ test('both Android builds cache Gradle and retry only a repository or network fa
   }
 });
 
-test('Linux release bundles use Debian ordering before signing with the updater version', () => {
+test('Linux release bundles use Debian ordering', () => {
   const build = shellStep(jobs(workflow('release')).get('desktop'), 'Build and sign');
-  const packageVersion = build.indexOf('bash scripts/set-deb-version.sh "${debs[0]}" "$version"');
-  const sign = build.indexOf('npm run tauri -- signer sign --app-version "$version" "${debs[0]}"');
-  assert.ok(packageVersion > build.indexOf('npm run tauri build') && sign > packageVersion);
-  assert.ok(build.includes('version="${RELEASE_TAG#v}"'));
+  const packageVersion = build.indexOf('bash scripts/set-deb-version.sh "${debs[0]}" "${RELEASE_TAG#v}"');
+  assert.ok(packageVersion > build.indexOf('npm run tauri build') && build.includes('npm run tauri build'));
   const testBuild = shellStep(jobs(workflow('test-builds')).get('desktop'), 'Check and collect the test app');
   assert.ok(testBuild.includes('bash scripts/set-deb-version.sh "$deb" "$TEST_VERSION"'));
 });
@@ -716,7 +716,66 @@ test('a release from before the Store package is packed for a test only', { skip
   assert.equal(run('\0older\0', 'microsoft-store-test'), 0);
 });
 
-test("Windows is signed inside out, and the updater's signature comes last", () => {
+test("the updater's key is in one job, which builds nothing and signs the finished files", { skip: process.platform === 'win32' }, (t) => {
+  const release = jobs(workflow('release'));
+  const holders = [...release].filter(([, job]) => job.includes('secrets.TAURI_SIGNING_PRIVATE_KEY')).map(([name]) => name);
+  // "check" only looks whether it is set, before anything is installed.
+  assert.deepEqual(holders, ['check', 'sign']);
+  const check = release.get('check');
+  assert.doesNotMatch(check, /npm |npx |cargo /);
+  const sign = release.get('sign');
+  assert.deepEqual([...sign.matchAll(/npm .*|npx .*|tauri\.js .*/g)].map(([command]) => command), [
+    'npm ci --ignore-scripts', 'tauri.js signer sign --app-version "$RELEASE_VERSION" "$file"',
+  ]);
+  const withKey = sign.split(/^      - /m).filter((step) => step.includes('secrets.TAURI_SIGNING'));
+  assert.equal(withKey.length, 1);
+  assert.doesNotMatch(withKey[0], /npm ci/);
+  // No signature the bundler made with its own key reaches the release.
+  const collect = shellStep(release.get('desktop'), 'Collect installers and updater payloads');
+  assert.doesNotMatch(collect, /\.sig/);
+
+  const cwd = scratch(t);
+  symlinkSync(fileURLToPath(new URL('../node_modules', import.meta.url)), join(cwd, 'node_modules'));
+  const env = { PATH: `${dirname(process.execPath)}${delimiter}${process.env.PATH}`, HOME: cwd, RUNNER_TEMP: cwd };
+  const run = (job, name, extra) => {
+    const { status, stdout, stderr } = spawnSync('bash', ['-eo', 'pipefail', '-c', shellStep(release.get(job), name)],
+      { cwd, encoding: 'utf8', env: { ...env, ...extra } });
+    return { status, output: stdout + stderr };
+  };
+
+  const githubEnv = join(cwd, 'env');
+  assert.equal(run('desktop', 'Make a key for this build alone', { GITHUB_ENV: githubEnv }).status, 0);
+  const path = join(cwd, 'this-build.key');
+  assert.equal(readFileSync(githubEnv, 'utf8'), `TAURI_SIGNING_PRIVATE_KEY=${path}\nTAURI_SIGNING_PRIVATE_KEY_PASSWORD=\n`);
+
+  // That key stands in for the release's here.
+  const bundles = ['desktop-linux/a.AppImage', 'desktop-linux/a.deb', 'desktop-linux/a.rpm', 'desktop-windows/a-setup.exe', 'desktop-macos/a.app.tar.gz'];
+  for (const file of [...bundles, 'desktop-macos/a.dmg']) {
+    mkdirSync(dirname(join(cwd, 'built', file)), { recursive: true });
+    writeFileSync(join(cwd, 'built', file), `content of ${file}`);
+  }
+  const key = { TAURI_SIGNING_PRIVATE_KEY: readFileSync(path, 'utf8'), TAURI_SIGNING_PRIVATE_KEY_PASSWORD: '', RELEASE_VERSION: '2.0.0-alpha.1' };
+  const signed = run('sign', 'Sign what the updater installs', key);
+  assert.equal(signed.status, 0, signed.output);
+  assert.ok(!signed.output.includes(key.TAURI_SIGNING_PRIVATE_KEY));
+  assert.ok(!existsSync(join(cwd, 'built/desktop-macos/a.dmg.sig')));
+  const unpack = (text) => Buffer.from(text, 'base64').toString('utf8').split('\n');
+  const packed = Buffer.from(unpack(readFileSync(`${path}.pub`, 'utf8'))[1], 'base64');
+  const publicKey = createPublicKey({ format: 'jwk', key: { kty: 'OKP', crv: 'Ed25519', x: packed.subarray(10).toString('base64url') } });
+  for (const file of bundles) {
+    const [, line, comment] = unpack(readFileSync(join(cwd, 'built', `${file}.sig`), 'utf8'));
+    const digest = createHash('blake2b512').update(`content of ${file}`).digest();
+    assert.ok(verify(null, digest, publicKey, Buffer.from(line, 'base64').subarray(10)), file);
+    assert.ok(comment.startsWith('trusted comment: ') && comment.split('\t').includes('version:2.0.0-alpha.1'), comment);
+  }
+
+  rmSync(join(cwd, 'built/desktop-linux/a.rpm'));
+  const missing = run('sign', 'Sign what the updater installs', key);
+  assert.equal(missing.status, 1);
+  assert.match(missing.output, /Expected 5 files to sign, found 4/);
+});
+
+test('Windows is signed inside out', () => {
   const steps = desktopSteps();
   const at = (start) => {
     const index = steps.findIndex((step) => step.startsWith(start));
@@ -729,7 +788,7 @@ test("Windows is signed inside out, and the updater's signature comes last", () 
     'name: Make the installer again, with the signed files\n', `${use('actions/upload-artifact')}\n        id: unsigned-setup\n`,
     'name: Have SignPath sign the installer\n', 'name: Windows accepts the signatures\n',
     'name: Everything the installer installs is signed\n',
-    'name: Sign the signed installer for the updater\n', 'name: Collect installers and updater payloads\n',
+    'name: Take the signed installer for the release\n', 'name: Collect installers and updater payloads\n',
   ].map(at);
   assert.deepEqual(order, [...order].sort((a, b) => a - b));
   const requests = steps.filter((step) => step.includes('uses: SignPath/'));
@@ -746,10 +805,10 @@ test("Windows is signed inside out, and the updater's signature comes last", () 
   // Both passes hold the same programs: "tauri bundle" takes no features from the configuration.
   const { features } = JSON.parse(readFileSync(new URL('../src-tauri/tauri.windows.conf.json', import.meta.url), 'utf8')).build;
   assert.ok(steps[at('name: Make the installer again')].includes(` bundle --bundles nsis --features ${features.join(',')} --config `));
-  const last = steps[at('name: Sign the signed installer for the updater\n')];
-  assert.ok(last.indexOf('os-signing.mjs windows-same') < last.indexOf('signer sign --app-version "$RELEASE_VERSION"'));
+  const last = steps[at('name: Take the signed installer for the release\n')];
+  assert.ok(last.includes('os-signing.mjs windows-same') && last.indexOf('os-signing.mjs windows-same') < last.indexOf('cp '));
   // The unsigned files are not among what is assembled into the release.
-  assert.ok(jobs(workflow('release')).get('assemble').includes("pattern: '{desktop-*,android,notes}'"));
+  assert.ok(jobs(workflow('release')).get('assemble').includes("pattern: '{desktop-*,signatures,android,notes}'"));
 });
 
 test('Windows release checks installer contents even without signing credentials', { skip: process.platform === 'win32' }, (t) => {
