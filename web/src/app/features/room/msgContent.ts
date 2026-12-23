@@ -233,7 +233,8 @@ export const getImageMsgContent = async (
 export const getVideoMsgContent = async (item: TUploadItem): Promise<PreparedAttachment> => {
   const { file, originalFile, metadata } = item;
 
-  const [videoError, videoEl] = await to(loadVideoElement(getVideoFileUrl(originalFile)));
+  const videoUrl = getVideoFileUrl(originalFile);
+  const [videoError, videoEl] = await to(loadVideoElement(videoUrl));
   if (videoError) console.warn(videoError);
 
   const content: MsgContent = {
@@ -264,6 +265,7 @@ export const getVideoMsgContent = async (item: TUploadItem): Promise<PreparedAtt
       };
     }
   }
+  URL.revokeObjectURL(videoUrl);
   return { content, thumbnail };
 };
 

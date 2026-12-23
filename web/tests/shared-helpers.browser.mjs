@@ -1180,6 +1180,33 @@ check('a video is in the page, unseen, only while its picture is taken', async (
   assert.deepEqual(seen, { drawnFrom: ['true 1 1 0'], left: 0 });
 });
 
+check('a video that was prepared, or could not be, is let go of', async (page) => {
+  const left = await page.evaluate(async () => {
+    const { createObjectURL, revokeObjectURL } = URL;
+    const video = await window.sharedHelperTests.makeVideo();
+    /** @type {Set<string>} */
+    const kept = new Set();
+    URL.createObjectURL = (of) => {
+      const url = createObjectURL.call(URL, of);
+      kept.add(url);
+      return url;
+    };
+    URL.revokeObjectURL = (url) => {
+      kept.delete(url);
+      revokeObjectURL.call(URL, url);
+    };
+    await window.sharedHelperTests.prepareVideo(video);
+    const afterOne = kept.size;
+    await window.sharedHelperTests.prepareVideo(
+      new File(['no video'], 'broken.webm', { type: 'video/webm' })
+    );
+    URL.createObjectURL = createObjectURL;
+    URL.revokeObjectURL = revokeObjectURL;
+    return [afterOne, kept.size];
+  });
+  assert.deepEqual(left, [0, 0]);
+});
+
 check('a browser that draws videos in its page alone sends the picture, too', async (page) => {
   const seen = await page.evaluate(async () => {
     const { drawImage } = CanvasRenderingContext2D.prototype;

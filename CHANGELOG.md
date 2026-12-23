@@ -82,6 +82,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - When you cancel a message that is still being prepared, or remove one that failed, its files come back to the message box with its words and its reply, unless you have begun another message there. The files had to be chosen again.
 - When you send many pictures at once, each goes out as soon as it is ready. None did before all of them were, and Dirac hardly answered meanwhile.
 - Sending a picture that is much taller than it is wide, such as a long strip, no longer freezes Dirac, and every other picture is ready to be sent sooner.
+- Dirac no longer holds on to every video you sent until you close it.
 - Why a message could not be sent can be read to its end. A long reason ran out of its card, and on a narrow phone so did the button that cancels the message.
 - The browser no longer opens a file that you drop beside the room, on the list of rooms for example.
 
