@@ -3618,12 +3618,16 @@ const COUNTS_AT_ONCE: usize = 4;
 pub(super) async fn book_task(active: Arc<Active>, updates: broadcast::Receiver<Arc<RoomUpdates>>) {
     use matrix_sdk_ui::room_list_service::RoomListLoadingState;
     let mut loading = active.room_list.loading_state();
+    let front = active.clone();
     let loaded = async move {
         while !matches!(loading.get(), RoomListLoadingState::Loaded { .. }) {
             if loading.next().await.is_none() {
                 break;
             }
         }
+        // Counting every room is work for the open app, not for a sync that
+        // runs briefly in the background of a process a push started.
+        front.until_in_front().await;
     };
     let driver = Driver {
         client: active.client.clone(),

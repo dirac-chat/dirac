@@ -82,6 +82,9 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 - Verifying a device or a person by emoji no longer stops at "Getting ready to compare..." when both sides choose emoji at the same moment. It ended after a minute with "It took too long."
 - The questions Dirac asks by itself, such as whether to verify a new device, wait until you stop typing. They took the letters you were typing. When another device asks to be verified while you write, what you type still goes into your message.
+### Phones and tablets
+
+- On Android, new messages are there when you open Dirac. After notifications, Dirac fetches what is new for a few seconds in the background, also from muted rooms, so it opens on the latest messages and shows them without a connection too. It does so at most once a minute for each account and never holds up a notification. Nobody sees you as online for it.
 
 ## [v2.0.0-alpha.18] - 2026-12-23
 

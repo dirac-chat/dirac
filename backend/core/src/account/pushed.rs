@@ -73,12 +73,9 @@ use matrix_sdk::{
     },
     sync::RoomUpdates,
 };
-use matrix_sdk_ui::{
-    notification_client::{
-        AccountData, NotificationClient, NotificationClientTimeouts, NotificationItemsRequest,
-        NotificationProcessSetup, NotificationStatus, RawNotificationEvent,
-    },
-    sync_service::State,
+use matrix_sdk_ui::notification_client::{
+    AccountData, NotificationClient, NotificationClientTimeouts, NotificationItemsRequest,
+    NotificationProcessSetup, NotificationStatus, RawNotificationEvent,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast::{self, error::RecvError};
@@ -1055,6 +1052,23 @@ impl Active {
         #[cfg(not(target_family = "wasm"))]
         self.pusher.pushed();
         self.pushes.load_unread().await;
+        // It comes before a brief sync, which holds the turn at the keys
+        // that the fetch may need: such a sync ends first, waited for no
+        // longer than a sync in front is to judge the event.
+        let fetches = push.event_id.is_some() || push.unread.is_none();
+        let _under_way = fetches.then(|| self.briefly.push());
+        if fetches {
+            self.briefly.out_of_the_way(SYNC_GRACE).await;
+        }
+        if *self.background_now.borrow()
+            && let (Some(room_id), Some(event_id)) = (&push.room_id, &push.event_id)
+            && let (Ok(room_id), Ok(event_id)) = (
+                OwnedRoomId::try_from(room_id.as_str()),
+                OwnedEventId::try_from(event_id.as_str()),
+            )
+        {
+            self.briefly.named(room_id, event_id);
+        }
         // What it finds out of the sender's setting holds for all of it, the
         // kept events read after it included.
         let _handoff = push
@@ -1206,7 +1220,7 @@ impl Active {
             }
             silent
         };
-        if matches!(self.sync.state().get(), State::Running) && !silent {
+        if self.syncs_in_front() && !silent {
             let grace = deadline.min(Instant::now() + SYNC_GRACE);
             self.pushes
                 .until(grace, || {
@@ -1231,10 +1245,12 @@ impl Active {
         let active = self.clone();
         let room = room_id.clone();
         let event = event_id.clone();
+        let under_way = self.briefly.push();
         // The push keeps its place until the fetch ends.
         self.tasks.spawn_tracked(async move {
             let _ = sender.send(active.fetch_pushed(&room, &event, &place, deadline).await);
             drop(place);
+            drop(under_way);
             // After it, so that it holds up nothing.
             active.tidy().await;
         });
@@ -1887,7 +1903,7 @@ impl Active {
             *tidied = Some(Instant::now());
         }
         // A running sync takes down what is read by itself.
-        if matches!(self.sync.state().get(), State::Running) || !self.pushes.load_posted().await {
+        if self.syncs_in_front() || !self.pushes.load_posted().await {
             return;
         }
         self.retire_read(Instant::now() + CHECK_BUDGET).await;
@@ -1993,7 +2009,7 @@ impl Active {
             // told is listed first: its notification can show more messages
             // than are listed, all of them older. While the sync runs it
             // may tell of one this moment, so each goes by itself.
-            let whole: HashSet<OwnedRoomId> = if matches!(self.sync.state().get(), State::Running) {
+            let whole: HashSet<OwnedRoomId> = if self.syncs_in_front() {
                 HashSet::new()
             } else {
                 let posted = self.pushes.posted.lock().unwrap();
@@ -2587,7 +2603,7 @@ impl Active {
         event_id: &OwnedEventId,
         raw: &Raw<StrippedRoomMemberEvent>,
     ) -> Fetched {
-        if matches!(self.sync.state().get(), State::Running) {
+        if self.syncs_in_front() {
             return Fetched::Nothing;
         }
         if self
@@ -3391,8 +3407,8 @@ pub(super) async fn unread_task(active: Arc<Active>) {
         matrix_sdk::sleep::sleep(RETRY_AFTER_START).await;
         retry(&active, readable).await;
     }
-    let mut state = active.sync.state();
-    let mut running = matches!(state.get(), State::Running);
+    let mut state = active.front_sync();
+    let mut running = state.get();
     // Those without a key wait a while for one each: once in a run.
     let mut tried_all = false;
     loop {
@@ -3426,8 +3442,8 @@ pub(super) async fn unread_task(active: Arc<Active>) {
                 }
                 retry(&active, pending).await;
             }
-            now = state.next() => match now {
-                Some(now) => running = matches!(now, State::Running),
+            now = state.changed() => match now {
+                Some(now) => running = now,
                 None => return,
             },
         }

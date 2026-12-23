@@ -713,7 +713,8 @@ impl Active {
         }
     }
 
-    fn joined(&self, room_id: &RoomId) -> Option<Room> {
+    /// The room, if the account is in it.
+    pub(super) fn joined(&self, room_id: &RoomId) -> Option<Room> {
         let room = self.client.get_room(room_id)?;
         (room.state() == RoomState::Joined).then_some(room)
     }

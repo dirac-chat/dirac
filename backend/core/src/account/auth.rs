@@ -3955,6 +3955,7 @@ impl Inner {
             keeping_ready: Default::default(),
             preparations: Arc::new(tokio::sync::RwLock::new(true)),
             background_now: self.background.subscribe(),
+            briefly: Arc::new(super::brief::Briefly::new(*self.background.borrow())),
             in_view: Default::default(),
             foreground: Default::default(),
             media_waiting: tokio::sync::watch::channel(Default::default()).0,
@@ -4043,6 +4044,7 @@ impl Inner {
             active.joins.newest.clone(),
             active.told.clone(),
             active.elsewhere.clone(),
+            active.background_now.clone(),
         );
         active.keep(spawn(notifications::announce_task(
             active.clone(),
@@ -4079,7 +4081,7 @@ impl Inner {
         if !*background.borrow_and_update() {
             active.sync.start().await;
         }
-        active.keep(spawn(super::follow_background(active.clone(), background)));
+        active.keep(spawn(super::brief::follow(active.clone(), background)));
         #[cfg(not(target_family = "wasm"))]
         active.keep(spawn(super::pushers::pusher_task(
             active.clone(),
@@ -5793,11 +5795,21 @@ pub(super) mod tests {
         account: AccountBackend,
         dir: &std::path::Path,
     ) -> (AccountBackend, Arc<Active>) {
+        restarted_in(account, dir, false).await
+    }
+
+    /// [`restarted`], in the `background`: a push starts the app.
+    pub(in crate::account) async fn restarted_in(
+        account: AccountBackend,
+        dir: &std::path::Path,
+        background: bool,
+    ) -> (AccountBackend, Arc<Active>) {
         account.shutdown().await;
         drop(account);
         let host = Arc::new(DirHost::new(dir, "Dirac test"));
         // It restores its stored session on its own.
-        let account = AccountBackend::new(host, "slot", Arc::new(Recorded::default()));
+        let claims = Arc::new(Recorded::default());
+        let account = AccountBackend::new_with(host, "slot", claims, background);
         let mut phase = account.inner.phase.subscribe();
         let started = tokio::time::timeout(
             WAIT,

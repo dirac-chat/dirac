@@ -34,7 +34,6 @@ use matrix_sdk::{
     },
     sleep::sleep,
 };
-use matrix_sdk_ui::sync_service::State as SyncState;
 
 /// The custom value of the state store that holds the version of the backup
 /// Set Up Message Backup made and has not saved the key of to recovery yet.
@@ -560,7 +559,7 @@ async fn restore_on_changes(
         future::pending::<()>().await
     };
     let looking = async {
-        let mut running = active.sync.state();
+        let mut running = active.front_sync();
         let mut retry = RESTORE_RETRY_FIRST;
         active.load_restored().await;
         loop {
@@ -586,8 +585,8 @@ async fn restore_on_changes(
                     Some(wait) => {
                         sleep(wait.min(RESTORE_RETRY_RUNNING)).await;
                         let runs = async {
-                            while let Some(state) = running.next().await {
-                                if matches!(state, SyncState::Running) {
+                            while let Some(runs) = running.changed().await {
+                                if runs {
                                     return;
                                 }
                             }

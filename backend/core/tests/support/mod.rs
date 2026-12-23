@@ -115,6 +115,30 @@ pub async fn wait_closed(dir: &std::path::Path) {
     }
 }
 
+/// One run of the app, whose process ends with it: on a runtime of its own,
+/// with which everything it leaves under way ends. `Backend::shutdown` alone
+/// ends no command, and one that is tried again and again would go through
+/// in the middle of the next run.
+pub async fn one_run<T, F>(run: impl FnOnce() -> F + Send + 'static) -> T
+where
+    T: Send + 'static,
+    F: Future<Output = T>,
+{
+    let (done, output) = tokio::sync::oneshot::channel();
+    std::thread::Builder::new()
+        .stack_size(dirac_core::runtime::THREAD_STACK)
+        .spawn(move || {
+            let runtime = dirac_core::runtime::builder(stack::worker_stack())
+                .build()
+                .expect("a runtime");
+            let output = runtime.block_on(run());
+            runtime.shutdown_timeout(Duration::from_secs(10));
+            let _ = done.send(output);
+        })
+        .expect("the run's thread starts");
+    output.await.expect("the run comes to its end")
+}
+
 pub async fn start(dir: &PathBuf) -> Backend {
     start_with_host(dir).await.0
 }

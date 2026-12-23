@@ -16,6 +16,8 @@
 mod send_encryption;
 mod support;
 // Pushers and pushes.
+#[path = "live/brief_sync.rs"]
+mod brief_sync;
 #[path = "live/gaps.rs"]
 mod gaps;
 #[path = "live/push.rs"]

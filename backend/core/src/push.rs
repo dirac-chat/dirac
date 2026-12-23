@@ -94,3 +94,32 @@ pub enum CatchUpRooms {
 /// conversation notification on Android shows.
 #[cfg(not(target_family = "wasm"))]
 pub const CATCH_UP_PER_ROOM: u32 = 25;
+
+/// How long a brief sync after pushes takes at most
+/// (`Backend::sync_briefly_within`).
+#[cfg(not(target_family = "wasm"))]
+pub const BRIEF_SYNC_BUDGET: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// What a brief sync after pushes came to. None is tried again for its own
+/// sake: the next push or the app's return is the next try.
+#[cfg(not(target_family = "wasm"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BriefSync {
+    /// What the pushes named is stored, with everything else new.
+    Completed,
+    /// One completed less than a minute ago: nothing was asked.
+    Recent,
+    /// The app is in front, where the account syncs anyway; a sync under way
+    /// goes on.
+    InFront,
+    /// A newer push came, or the host ended it: what arrived is stored.
+    Cut,
+    /// The homeserver could not be reached, or refused.
+    Failed,
+    /// The homeserver would have to put everything together from the start:
+    /// left to the app's next opening.
+    NoPosition,
+    OutOfTime,
+    /// No account here has the tag.
+    UnknownAccount,
+}
