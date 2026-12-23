@@ -1348,8 +1348,7 @@ check(
   }
 );
 
-// The desktop app is never a phone's width: its window has a least size.
-/** @type {[name: string, at: string, query: string, views?: string[]][]} */
+/** @type {[name: string, at: string, query: string][]} */
 const PAGES = [
   ['menu', 'settings=menu', ''],
   ['indexed-rooms', 'settings=indexedRooms', ''],
@@ -1358,10 +1357,10 @@ const PAGES = [
   ['appearance', 'settings=appearance', ''],
   ['messages', 'settings=messages', 'host=desktop'],
   ['media', 'settings=media', ''],
-  ['desktop-app', 'settings=app', 'host=desktop', ['wide', 'tablet']],
+  ['desktop-app', 'settings=app', 'host=desktop'],
   ['storage', 'settings=storage', 'host=server'],
   ['browser', 'settings=app', 'host=server'],
 ];
-PAGES.forEach(([name, at, query, views]) => checkPage(name, at, query, views));
+PAGES.forEach(([name, at, query]) => checkPage(name, at, query));
 
 await run();
