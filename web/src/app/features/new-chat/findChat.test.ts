@@ -13,6 +13,8 @@ const world = (fields: Partial<ChatSources> = {}) => {
     sources: {
       chat: () => undefined,
       open: () => undefined,
+      made: async () => undefined,
+      withThem: async () => true,
       ...rest,
       direct: () => {
         asked.push('direct');
@@ -72,6 +74,20 @@ test('without an answer it fails: nobody may take that for "no chat"', async () 
   await assert.rejects(findChat(ADA, world({ direct: fails }).sources), /Not now/);
   const direct = async () => ({ [ADA]: ['!a'] });
   await assert.rejects(findChat(ADA, world({ direct, joined: fails }).sources), /Not now/);
+});
+
+test('one just made counts until the list has it, unless it was left or refused', async () => {
+  const made = async () => '!made';
+  const fresh = world({ made, open: () => true });
+  assert.equal(await findChat(ADA, fresh.sources), '!made');
+  const coming = world({ made, joined: async () => ['!made'] });
+  assert.equal(await findChat(ADA, coming.sources), '!made');
+
+  const left = world({ made, open: () => false });
+  assert.equal(await findChat(ADA, left.sources), undefined);
+  assert.equal(await findChat(ADA, world({ made }).sources), undefined, 'left before it came');
+  const refused = world({ made, open: () => true, withThem: async () => false });
+  assert.equal(await findChat(ADA, refused.sources), undefined);
 });
 
 test('a list that is none names nobody', () => {

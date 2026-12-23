@@ -267,6 +267,9 @@ export class World {
   /** Commands whose next runs fail, one after the other, with these errors. */
   private readonly failing = new Map<string, Refusal[]>();
 
+  /** Whether a chat made is not in the account's list of direct chats yet. */
+  private listLags = false;
+
   /** Rooms the homeserver has the account in that its list has not brought yet. */
   private coming: string[] = [];
 
@@ -1081,16 +1084,22 @@ export class World {
         initial_state?: { type: string }[];
       };
       const roomId = `!made-${this.nextId}:example.org`;
+      const listed = isDirect && !this.listLags;
       this.nextId += 1;
       this.addRoom({
         roomId,
         name: name || invite.map((userId) => NAMES[userId] ?? userId).join(', '),
         encrypted: state.some(({ type }) => type === 'm.room.encryption'),
-        isDirect,
-        directTargets: isDirect ? invite : [],
-        ...(isDirect && invite.length === 1 ? { dmPartner: invite[0] } : {}),
+        isDirect: listed,
+        directTargets: listed ? invite : [],
+        ...(listed && invite.length === 1 ? { dmPartner: invite[0] } : {}),
         recencyTs: Date.now(),
       });
+      const { members } = this.room(roomId);
+      this.setMembers(roomId, [
+        ...members.filter(({ userId }) => userId === ME),
+        ...invite.map((userId) => person(userId, { membership: 'invited' })),
+      ]);
       return { roomId };
     });
     this.on('room.kick', ({ roomId, userId, reason }) => {
@@ -1201,6 +1210,17 @@ export class World {
       if (space) return this.hierarchy(decodeURIComponent(space[1]));
       // No previews of links.
       if (path === '/_matrix/client/v1/media/preview_url') return {};
+      const member =
+        /^\/_matrix\/client\/v3\/rooms\/([^/]+)\/state\/m\.room\.member\/([^/]+)$/.exec(path);
+      if (member) {
+        const [roomId, userId] = member.slice(1).map(decodeURIComponent);
+        const one = this.room(roomId).members.find((other) => other.userId === userId);
+        const words = { joined: 'join', invited: 'invite', left: 'leave' } as Record<
+          string,
+          string
+        >;
+        if (one) return { membership: words[one.membership] ?? one.membership };
+      }
       // No emoji packs and no earlier versions kept on the homeserver.
       if (/\/(account_data|state|relations|room_summary)\//.test(path)) {
         throw backendError('matrix', 'Not found', { errcode: 'M_NOT_FOUND', status: 404 });
@@ -1424,6 +1444,11 @@ export class World {
     this.directory = names;
   }
 
+  /** Whether the account's list of direct chats gets those made only later. */
+  setListLags(lags: boolean) {
+    this.listLags = lags;
+  }
+
   /** Rooms the account is in that the app has not heard of (`addRoom` brings one). */
   setComing(roomIds: string[]) {
     this.coming = roomIds;
@@ -1574,6 +1599,7 @@ export type WorldControl = Pick<
   | 'addRoom'
   | 'forget'
   | 'setDirectory'
+  | 'setListLags'
   | 'setComing'
   | 'setRoomListLoaded'
   | 'fail'
@@ -1616,6 +1642,7 @@ export const controlOf = (world: World): WorldControl => ({
   addRoom: world.addRoom.bind(world),
   forget: world.forget.bind(world),
   setDirectory: world.setDirectory.bind(world),
+  setListLags: world.setListLags.bind(world),
   setComing: world.setComing.bind(world),
   setRoomListLoaded: world.setRoomListLoaded.bind(world),
   fail: world.fail.bind(world),

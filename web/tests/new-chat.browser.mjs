@@ -328,6 +328,52 @@ await mainViewSuite((check) => {
     }
   );
 
+  check('a chat just made is the chat at once', { at: PAGE }, async (view) => {
+    const { page } = view;
+    const made = async () => (await view.asked('room.create')).length;
+    const begin = async () => {
+      await page.evaluate((to) => {
+        window.location.hash = to;
+      }, `${PAGE}?userId=${encodeURIComponent(FERN)}`);
+      await view.button('Start chat').click();
+      await view.title.waitFor();
+      return decodeURIComponent(new URL(page.url()).hash).split('/')[2];
+    };
+    await view.world('setListLags', true);
+    const first = await begin();
+    assert.equal(await made(), 1);
+    assert.equal(await begin(), first);
+    assert.equal(await made(), 1, 'no second one');
+
+    // They refuse it: that is no chat any more.
+    await view.world('setMembers', first, [
+      { userId: '@robin:example.org', powerLevel: 100 },
+      { userId: FERN, membership: 'left' },
+    ]);
+    const second = await begin();
+    assert.notEqual(second, first);
+    assert.equal(await made(), 2);
+
+    // Left by oneself, the same.
+    await view.world('forget', second);
+    await view.world('change', second, { membership: 'left' });
+    const third = await begin();
+    assert.notEqual(third, second);
+    assert.equal(await made(), 3);
+
+    // Once the list has it, the list alone counts.
+    const person = async () => {
+      const rows = await view.listed();
+      return rows.slice(rows.indexOf('PEOPLE'), rows.indexOf('ROOMS')).includes('Third');
+    };
+    await view.world('change', third, { name: 'Third', isDirect: true, directTargets: [FERN] });
+    await eventually(person, true, 'the list has it');
+    await view.world('change', third, { isDirect: false, directTargets: [] });
+    await eventually(person, false, 'the list has it no more');
+    assert.notEqual(await begin(), third);
+    assert.equal(await made(), 4);
+  });
+
   check("one's own address is copied as a link", { at: PAGE }, async (view) => {
     await view.page.getByText('@robin:example.org', { exact: true }).waitFor();
     await view.button('Copy link').click();

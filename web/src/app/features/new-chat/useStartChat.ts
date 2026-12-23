@@ -12,12 +12,16 @@ import { ErrorCode } from '../../cs-errorcode';
 import { useAlive } from '../../hooks/useAlive';
 import { useRoomNavigate } from '../../hooks/useRoomNavigate';
 import { findChat } from './findChat';
+import { keepMade, madeChat } from './madeChats';
 import { chatWith, newChatRequest } from './newChat';
 
 /** How long a chat can take to reach the list of rooms. */
 const ARRIVAL_MS = 15_000;
 /** How long the first sync is waited for before the homeserver is asked. */
 const SYNC_MS = 10_000;
+
+/** How a homeserver says that it has nothing to tell of someone in a room. */
+const NO_MEMBER = new Set<string | undefined>([ErrorCode.M_NOT_FOUND, ErrorCode.M_FORBIDDEN]);
 
 const DIRECT = { type: 'm.direct', afterSync: true } as const;
 
@@ -88,18 +92,33 @@ export const useStartChat = (): ((
         return joined;
       };
 
+      const withThem = async (roomId: string): Promise<boolean> => {
+        looking(true);
+        const [room, user] = [roomId, userId].map(encodeURIComponent);
+        const path = `/_matrix/client/v3/rooms/${room}/state/m.room.member/${user}`;
+        const member = await get(path).catch((error) => {
+          // Never there, or the account is not itself any more.
+          if (error instanceof BackendError && NO_MEMBER.has(error.errcode)) return null;
+          throw error;
+        });
+        const { membership } = (member ?? {}) as { membership?: unknown };
+        return membership === 'join' || membership === 'invite';
+      };
+
       const there = await findChat(userId, {
         chat: () => chatWith(rooms.all(), userId),
         open: (roomId) => {
           const room = rooms.get(roomId);
           return room && room.membership === 'joined' && !room.tombstoned && !room.isSpace;
         },
+        made: () => madeChat(account, signIn, userId),
+        withThem,
         direct: directList,
         joined: joinedRooms,
       }).finally(() => looking(false));
-      const roomId =
-        there ??
+      const make = async () =>
         (await command('room.create', { request: newChatRequest(userId, encrypted) })).roomId;
+      const roomId = there ?? (await keepMade(account, signIn, userId, rooms, make()));
       await until(rooms, () => rooms.get(roomId)?.membership === 'joined', ARRIVAL_MS);
       if (alive()) navigateRoom(roomId);
     },
