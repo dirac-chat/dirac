@@ -4,6 +4,8 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+## [v2.0.0-alpha.18] - 2026-12-23
+
 ### Phones and tablets
 
 - On an iPad or iPhone, the message field stands above the keyboard, and the page no longer jumps with every key you type. With a keyboard attached to an iPad, Dirac keeps its full height, and the message field stands above the system's bar.
