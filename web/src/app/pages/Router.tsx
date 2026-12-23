@@ -39,6 +39,7 @@ import {
   getSpaceLobbyPath,
 } from './pathUtils';
 import { LEGACY_ROUTE_PATHS, toCurrentAppPath } from './pathCompat';
+import { followAddress } from '../state/leftRoom';
 import { EntryOwner, switchState, switchedOwner } from '../state/accountSwitch';
 import { ClientBindAtoms, ClientLayout, ClientRoot } from './client';
 import { Home } from './client/home';
@@ -441,6 +442,7 @@ export const createRouter = (
       });
   started = router.state.initialized;
   routerRef = router;
+  followAddress(router);
   router.subscribe((state) => {
     if (state.initialized) started = true;
     // Only a settled navigation: on Back the browser shows the old entry's

@@ -198,6 +198,9 @@ export class World {
   /** Commands whose answers wait for the suite. */
   private readonly held = new Map<string, Deferred<void>>();
 
+  /** Rooms whose details wait for the suite. */
+  private readonly heldRooms = new Set<string>();
+
   /** Commands refused until the suite says otherwise, with the message. */
   private readonly refused = new Map<string, string>();
 
@@ -469,7 +472,10 @@ export class World {
     );
     backend.onStream('room', ({ roomId }) => {
       const room = this.rooms.get(roomId);
-      return room && new ValueFixture<'room'>(backend, this.detailsOf(room));
+      if (!room) return undefined;
+      const fixture = new ValueFixture<'room'>(backend, this.detailsOf(room));
+      if (this.heldRooms.has(roomId)) fixture.gap();
+      return fixture;
     });
     backend.onStream('members', ({ roomId }) => {
       const room = this.rooms.get(roomId);
@@ -1127,6 +1133,16 @@ export class World {
     this.held.delete(method);
   }
 
+  /** Keeps back the details of a room not asked for yet, until `releaseRoom`. */
+  holdRoom(roomId: string) {
+    this.heldRooms.add(roomId);
+  }
+
+  releaseRoom(roomId: string) {
+    this.heldRooms.delete(roomId);
+    this.backend.fixture('room', { roomId })?.resume();
+  }
+
   /** Refuses a command with an error until `allow`. */
   refuse(method: CommandName, message = 'Not now') {
     this.refused.set(method, message);
@@ -1177,6 +1193,8 @@ export type WorldControl = Pick<
   | 'setSpaces'
   | 'hold'
   | 'release'
+  | 'holdRoom'
+  | 'releaseRoom'
   | 'refuse'
   | 'allow'
   | 'interrupt'
@@ -1204,6 +1222,8 @@ export const controlOf = (world: World): WorldControl => ({
   setSpaces: world.setSpaces.bind(world),
   hold: world.hold.bind(world),
   release: world.release.bind(world),
+  holdRoom: world.holdRoom.bind(world),
+  releaseRoom: world.releaseRoom.bind(world),
   refuse: world.refuse.bind(world),
   allow: world.allow.bind(world),
   interrupt: world.interrupt.bind(world),

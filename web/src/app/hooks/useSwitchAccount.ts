@@ -4,6 +4,7 @@ import type { AccountSummary } from '../../backend/protocol.gen';
 import type { StreamStore } from '../../backend/replica';
 import { useAppBackend } from '../components/BackendLoader';
 import { AppBackend, accountOpening, pickActiveAccount, showableAccount } from '../state/backend';
+import { chooseRoom } from '../state/leftRoom';
 import {
   AccountDestination,
   AccountView,
@@ -237,6 +238,10 @@ export const useSwitchAccount = () => {
       const superseded = () => signal.aborted || attempt !== latest || currentKey() !== startKey;
       const deadline = performance.now() + READY_WAIT_MS;
       let held: StreamStore[] = [];
+      const known = chooseRoom(
+        account,
+        destination.kind === 'room' ? destination.roomId : undefined
+      );
       try {
         const first = backend.accounts.get(account);
         const signIn = options?.history?.signIn ?? first?.signIn;
@@ -363,6 +368,7 @@ export const useSwitchAccount = () => {
         if (!shown || attempt !== latest) return { status: 'superseded' };
         return { status: 'opened', account: target, path };
       } finally {
+        known();
         held.forEach((store) => backend.replica.release(store));
         if (attempt === latest) abortLatest = undefined;
       }

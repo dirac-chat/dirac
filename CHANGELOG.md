@@ -28,6 +28,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ### Messages and pictures
 
+- What you type right after choosing another room no longer lands in the room you left, or gets sent there. It waits in the message field of the room you chose, and Enter sends nothing until that room is open.
 - Pictures you set for yourself, a room or a pack no longer keep the place they were taken. In messages, Dirac now also removes it from AVIF and TIFF pictures and from pictures sent as a file, and where a drone or an editing program wrote it.
 - Enter compresses the picture when Dirac asks whether to, and brings you back to the message field: paste, Enter, Enter sends it.
 - Long messages with your name or one of your keywords in them show faster.

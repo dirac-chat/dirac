@@ -8,6 +8,7 @@ import { createNavigationGate } from '../utils/navigationGate';
 import { useAccount, useReadStreamValue } from '../../backend/hooks';
 import { RoomDetails } from '../../backend/protocol.gen';
 import { aliasOrRoomId, roomIdForAlias } from '../state/rooms';
+import { chooseRoom, forgetChoice } from '../state/leftRoom';
 import { sideSearchKept } from '../features/room/side-search/sideSearch';
 import { useRooms } from './useRooms';
 import { roomToParentsAtom } from '../state/room/roomToParents';
@@ -72,6 +73,7 @@ export const useRoomNavigate = (spaceGraph?: RoomToParents) => {
       }
     ) => {
       const current = gate.begin();
+      forgetChoice();
       const roomIdOrAlias = aliasOrRoomId(rooms, roomId);
       const openSpaceTimeline = developerTools && spaceSelectedId === roomId;
 
@@ -105,17 +107,20 @@ export const useRoomNavigate = (spaceGraph?: RoomToParents) => {
           return;
         }
         const ids = [roomId, ...orphanParents];
-        Promise.all(ids.map((id) => readValue('room', { roomId: id }, account))).then((found) => {
-          // The user went somewhere else while the spaces were looked up.
-          if (!current()) return;
-          const details = new Map<string, RoomDetails>();
-          found.forEach((item, index) => {
-            if (item) details.set(ids[index], item);
-          });
-          navigateIn(
-            guessBestParent(roomId, orphanParents, (id) => details.get(id)) ?? orphanParents[0]
-          );
-        });
+        const known = account ? chooseRoom(account, roomId) : undefined;
+        Promise.all(ids.map((id) => readValue('room', { roomId: id }, account)))
+          .then((found) => {
+            // The user went somewhere else while the spaces were looked up.
+            if (!current()) return;
+            const details = new Map<string, RoomDetails>();
+            found.forEach((item, index) => {
+              if (item) details.set(ids[index], item);
+            });
+            navigateIn(
+              guessBestParent(roomId, orphanParents, (id) => details.get(id)) ?? orphanParents[0]
+            );
+          })
+          .finally(known);
         return;
       }
 

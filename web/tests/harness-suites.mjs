@@ -39,6 +39,7 @@ const SUITES = {
   'main-view-phone': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'main-view-messages': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'main-view-rooms': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
+  'main-view-switch': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'main-view-header': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'main-view-members': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   christmas: { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },

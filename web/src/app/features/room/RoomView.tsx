@@ -1,5 +1,7 @@
 import React, { ReactNode, useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Box, Text, config, toRem } from 'folds';
+import { useLocation } from 'react-router-dom';
+import { Editor, Transforms } from 'slate';
 import { ReactEditor } from 'slate-react';
 import { isKeyHotkey } from 'is-hotkey';
 import { useEditor } from '../../components/editor';
@@ -28,6 +30,10 @@ import { carriedPositionIn } from '../../state/updateCarry';
 import { useAccount, useRetainStream } from '../../../backend/hooks';
 import { EventItem, Focus, RoomDetails, RoomSummary } from '../../../backend/protocol.gen';
 import { useOwnPermissions } from '../../hooks/useRoomDetails';
+import { useRooms } from '../../hooks/useRooms';
+import { roomIdForAlias } from '../../state/rooms';
+import { showRoom } from '../../state/leftRoom';
+import { mobileOrTablet } from '../../utils/user-agent';
 import { RoomVisit } from './timelineRows';
 import { CallEndedNotice } from '../call/CallEndedNotice';
 import { CallChatHeader } from './CallChatHeader';
@@ -289,6 +295,33 @@ export function RoomView({
       window.removeEventListener('keydown', onKeyDown);
     };
   }, [editor, markAsRead, roomId, showsChat, visit]);
+
+  // While another room is chosen and not drawn yet, this one takes nothing.
+  const rooms = useRooms();
+  const { key: locationKey } = useLocation();
+  useLayoutEffect(() => {
+    const element = roomViewRef.current;
+    if (!showsChat || !element || !account) return undefined;
+    return showRoom({
+      account,
+      roomId,
+      locationKey,
+      element,
+      isNamedBy: (idOrAlias) => idOrAlias === roomId || roomIdForAlias(rooms, idOrAlias) === roomId,
+      type: (text) => {
+        if (!roomInputRef.current) return false;
+        Transforms.select(editor, Editor.end(editor, []));
+        text.split('\n').forEach((line, index) => {
+          if (index > 0) editor.insertBreak();
+          if (line) editor.insertText(line);
+        });
+        // It would open the phone's keyboard.
+        if (mobileOrTablet()) return false;
+        ReactEditor.focus(editor);
+        return true;
+      },
+    });
+  }, [showsChat, account, roomId, locationKey, rooms, editor]);
 
   // A call with no chat shown is all there is of the room: Escape reads it
   // at once (there is no timeline to wait for), as in v1.9.3, unless

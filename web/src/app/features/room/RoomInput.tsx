@@ -1259,8 +1259,11 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       ReactEditor.focus(editor);
     }, [editor]);
 
+    // The room is left (see `leftRoom.ts`): the board above it still shows.
+    const isLeft = () => !!fileDropContainerRef.current?.inert;
+
     const handleEmoticonSelect = (key: string, shortcode: string) => {
-      if (isEditorLocked(editor)) return;
+      if (isEditorLocked(editor) || isLeft()) return;
       editor.insertNode(createEmoticonElement(key, shortcode));
       moveCursor(editor);
     };
@@ -1305,7 +1308,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       label: string,
       image?: PackImageReader
     ): boolean => {
-      if (!canSend) return false;
+      if (!canSend || isLeft()) return false;
       const reply = editing ? undefined : replyDraft;
       const content = buildStickerSend(
         { body: image?.body || label || shortcode, url: mxc, info: image?.info ?? {} },
