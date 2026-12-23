@@ -3,6 +3,7 @@ import React, { useCallback, useRef } from 'react';
 import { CutoutCard } from '../cutout-card';
 import { SettingTile } from '../setting-tile';
 import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
+import { ACT } from '../../hooks/useMeantPress';
 import { useCommand } from '../../../backend/hooks';
 import { useProfileRoomId } from './context';
 import { BreakWord } from '../../styles/Text.css';
@@ -121,6 +122,7 @@ export function UserBanAlert({ userId, reason, canUnban, bannedBy, ts }: UserBan
               size="300"
               variant="Critical"
               radii="300"
+              {...ACT}
               onClick={() => unban().catch(() => undefined)}
               before={banning && <Spinner size="100" variant="Critical" fill="Solid" />}
               disabled={banning}
@@ -199,6 +201,7 @@ export function UserInviteAlert({ userId, reason, canKick, invitedBy, ts }: User
               fill="Soft"
               outlined
               radii="300"
+              {...ACT}
               onClick={() => kick().catch(() => undefined)}
               before={kicking && <Spinner size="100" variant="Success" fill="Soft" />}
               disabled={kicking}
@@ -306,6 +309,7 @@ export function UserModeration({ userId, canKick, canBan, canInvite }: UserModer
                   <Icon size="50" src={Icons.ArrowRight} />
                 )
               }
+              {...ACT}
               onClick={() => invite().catch(() => undefined)}
               disabled={disabled}
             >
@@ -326,6 +330,7 @@ export function UserModeration({ userId, canKick, canBan, canInvite }: UserModer
                   <Icon size="50" src={Icons.ArrowLeft} />
                 )
               }
+              {...ACT}
               onClick={() => kick().catch(() => undefined)}
               disabled={disabled}
             >
@@ -346,6 +351,7 @@ export function UserModeration({ userId, canKick, canBan, canInvite }: UserModer
                   <Icon size="50" src={Icons.Prohibited} />
                 )
               }
+              {...ACT}
               onClick={() => ban().catch(() => undefined)}
               disabled={disabled}
             >

@@ -9,6 +9,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - The member list no longer says that nobody is there while a room's members are still being read.
 - When somebody joins, leaves or gets a new name or role while you point at the member list or have scrolled down in it, the others stay where they are. A click could reach the next person.
 - The profile of somebody in a room offers to invite, kick or ban them once Dirac knows whether they are in the room. In a room still loading its members, "Invite" stood where "Kick" came a moment later.
+- A double click on "Invite" in somebody's profile invites them. The second click took the invitation back. The same goes for the other buttons there, which can change places as somebody comes or goes.
 
 ### Recent mentions and pinned messages
 

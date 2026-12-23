@@ -211,6 +211,74 @@ await mainViewSuite((check) => {
     }
   );
 
+  check(
+    'a press never does what came in the place of what it was meant for',
+    { at },
+    async (view) => {
+      const { page, over } = view;
+      const profile = page.getByTestId('user-profile');
+      const act = (name) => profile.getByRole('button', { name, exact: true });
+      const all = ['room.invite', 'room.kick', 'room.ban', 'room.unban'];
+      const done = async () => {
+        const asked = await Promise.all(all.map((method) => view.asked(method)));
+        return Object.fromEntries(
+          all.map((method, index) => [method, asked[index].length]).filter(([, times]) => times)
+        );
+      };
+      /** Presses twice, as fast as a hand does, wherever the button is by then. */
+      const twice = async (name) => {
+        await act(name).waitFor();
+        await page.waitForTimeout(700);
+        const { x, y, width, height } = await act(name).boundingBox();
+        await page.mouse.move(x + width - 8, y + height / 2);
+        for (const pause of [180, 0]) {
+          await page.mouse.down();
+          await page.mouse.up();
+          await page.waitForTimeout(pause);
+        }
+        await page.waitForTimeout(200);
+      };
+      await view.world('changeMember', HARBOR, DOV, { membership: 'left' });
+      await view.button('Joined').click();
+      await view.choose('Left');
+      await row(view, 'Dov Ashby').click();
+      await twice('Invite');
+      assert.deepEqual(await done(), { 'room.invite': 1 }, 'invited, not banned');
+      await twice('Cancel Invite');
+      assert.deepEqual(await done(), { 'room.invite': 1, 'room.kick': 1 }, 'taken back');
+      await twice('Ban');
+      assert.deepEqual(await done(), { 'room.invite': 1, 'room.kick': 1, 'room.ban': 1 });
+      await twice('Unban');
+      const before = { 'room.invite': 1, 'room.kick': 1, 'room.ban': 1, 'room.unban': 1 };
+      assert.deepEqual(await done(), before, 'not banned again');
+
+      // They come back just as one is about to invite them.
+      const { x, y } = await act('Invite').boundingBox();
+      await page.mouse.move(x + 20, y + 10);
+      await view.world('changeMember', HARBOR, DOV, { membership: 'joined' });
+      await act('Kick').waitFor();
+      await page.mouse.down();
+      await page.mouse.up();
+      await page.waitForTimeout(200);
+      assert.deepEqual(await done(), before, 'not kicked for it');
+      // Meant, it works.
+      await page.waitForTimeout(700);
+      await act('Kick').focus();
+      await page.keyboard.press('Enter');
+      await eventually(done, { ...before, 'room.kick': 2 });
+      // The keyboard is still in the profile, whose button went.
+      await act('Invite').waitFor();
+      await page.keyboard.press('Tab');
+      await eventually(
+        () => profile.evaluate((one) => one.contains(document.activeElement)),
+        true,
+        'the focus'
+      );
+      await page.keyboard.press('Escape');
+      await over.getByText('@dov', { exact: true }).waitFor({ state: 'detached' });
+    }
+  );
+
   check('the list is put away and stays away', { at }, async (view) => {
     const { page } = view;
     const members = view.button('Members');

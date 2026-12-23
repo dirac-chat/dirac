@@ -1,7 +1,8 @@
 import { Box, Button, config, Icon, Icons, Text } from 'folds';
-import React from 'react';
+import React, { useLayoutEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
+import { useMeantPress } from '../../hooks/useMeantPress';
 import { UserHero, UserHeroName } from './UserHero';
 import { getMxIdServer } from '../../utils/matrix';
 import { useRoomNavigate } from '../../hooks/useRoomNavigate';
@@ -133,8 +134,31 @@ export function UserRoomProfile({ userId }: UserRoomProfileProps) {
     }, 100);
   };
 
+  // The buttons below stand elsewhere, or are others, once any of this changes.
+  const offered = JSON.stringify([
+    membership,
+    known && canInvite,
+    canKickUser,
+    known && canBanUser,
+    canUnban,
+    !!actor,
+  ]);
+  const onlyMeant = useMeantPress(offered);
+  const frameRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    // The button that had the focus went with what it did.
+    if (document.activeElement === document.body) frameRef.current?.focus({ preventScroll: true });
+  }, [offered]);
+
   return (
-    <Box direction="Column" data-testid="user-profile">
+    <Box
+      ref={frameRef}
+      direction="Column"
+      data-testid="user-profile"
+      tabIndex={-1}
+      style={{ outline: 'none' }}
+      onClickCapture={onlyMeant}
+    >
       <UserHero userId={userId} avatarUrl={avatarUrl} presence={shownPresence} />
       <Box direction="Column" gap="500" style={{ padding: config.space.S400 }}>
         <Box direction="Column" gap="400">
