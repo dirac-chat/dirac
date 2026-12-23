@@ -151,7 +151,10 @@ async fn run(server: Arc<Server>, session: String, socket: WebSocket, patience: 
                     Ok(up) => server.backend.handle(&conn, up),
                     // What it was is not logged: it may carry a password.
                     Err(error) => {
-                        tracing::warn!(%error, "a tab sent a message that is not the protocol")
+                        tracing::warn!(%error, "a tab sent a message that is not the protocol");
+                        if let Some(down) = Up::unreadable(text.as_str()) {
+                            conn.send(down);
+                        }
                     }
                 },
                 Message::Close(_) => break,

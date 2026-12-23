@@ -47,6 +47,31 @@ pub enum Up {
     },
 }
 
+impl Up {
+    /// What answers a message from the UI that does not read as an [`Up`],
+    /// from its `text`: a command fails and a stream ends, so that nothing
+    /// there waits for an answer that never comes. None where the message
+    /// waits for none, or does not say what it is.
+    pub fn unreadable(text: &str) -> Option<Down> {
+        // Everything else in it is skipped, whatever it holds.
+        #[derive(Deserialize)]
+        struct Head {
+            t: String,
+            id: u32,
+        }
+        let head: Head = serde_json::from_str(text).ok()?;
+        let error = BackendError::bad_request("the backend could not read this message");
+        match head.t.as_str() {
+            "req" => Some(Down::err(head.id, error)),
+            "sub" => Some(Down::End {
+                sub: head.id,
+                error,
+            }),
+            _ => None,
+        }
+    }
+}
+
 /// Backend to UI. `Debug` leaves out the results of commands, which can
 /// carry a recovery key or a key export; see `redact`.
 #[derive(Clone, Serialize, Deserialize)]

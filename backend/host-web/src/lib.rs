@@ -1085,8 +1085,22 @@ impl Worker {
         let Some(conn) = self.connections.borrow().get(&id).cloned() else {
             return;
         };
-        let Some(up) = from_js::<Up>(message) else {
+        let Some(json) = js_sys::JSON::stringify(&message)
+            .ok()
+            .and_then(|json| json.as_string())
+        else {
             return;
+        };
+        let up = match serde_json::from_str::<Up>(&json) {
+            Ok(up) => up,
+            // What it was is not logged: it may carry a password.
+            Err(error) => {
+                tracing::warn!(%error, "a tab sent a message that is not the protocol");
+                if let Some(down) = Up::unreadable(&json) {
+                    conn.send(down);
+                }
+                return;
+            }
         };
         match up {
             Up::Req {

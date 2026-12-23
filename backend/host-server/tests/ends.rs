@@ -11,7 +11,12 @@ use std::{
 
 use dirac_core::{Backend, host::native::DirHost};
 use dirac_host_server::{Server, serve, serve_tabs, web::Assets};
+use futures_util::{SinkExt, StreamExt};
 use tokio::{io::AsyncWriteExt, net::TcpStream};
+use tokio_tungstenite::{
+    WebSocketStream,
+    tungstenite::{Message, client::IntoClientRequest},
+};
 
 fn temp(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
@@ -105,6 +110,20 @@ impl Running {
         stream
     }
 
+    async fn socket(&self) -> WebSocketStream<TcpStream> {
+        let stream = TcpStream::connect(self.addr).await.unwrap();
+        let mut request = format!("ws://{}:{}/_dirac/ws", self.name(), self.addr.port())
+            .into_client_request()
+            .unwrap();
+        let headers = request.headers_mut();
+        headers.insert("origin", self.origin().parse().unwrap());
+        headers.insert("cookie", self.cookie.parse().unwrap());
+        let (socket, _) = tokio_tungstenite::client_async(request, stream)
+            .await
+            .unwrap();
+        socket
+    }
+
     /// Stops the server, which has `patience` for it.
     async fn stop(self, patience: Duration) -> Result<(), &'static str> {
         let _ = self.stop.send(());
@@ -116,6 +135,45 @@ impl Running {
             .unwrap();
         Ok(())
     }
+}
+
+/// The next message the backend sends a tab.
+async fn down(socket: &mut WebSocketStream<TcpStream>) -> serde_json::Value {
+    loop {
+        let message = tokio::time::timeout(Duration::from_secs(5), socket.next())
+            .await
+            .expect("nothing answers")
+            .expect("the socket closed")
+            .unwrap();
+        if let Message::Text(text) = message {
+            let batch: serde_json::Value = serde_json::from_str(text.as_str()).unwrap();
+            return batch[0].clone();
+        }
+    }
+}
+
+/// Half of an emoji, as a page may cut one off, is written as JSON that no
+/// Rust text can hold: the message is refused, and what waits for it hears so.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_nobody_can_read_is_answered() {
+    let dir = temp("unreadable");
+    let running = Running::start(&dir, true).await;
+    let mut socket = running.socket().await;
+    let command = r#"{"t":"req","id":7,"method":"room.setName","params":{"name":"\ud83d"}}"#;
+    socket.send(Message::Text(command.into())).await.unwrap();
+    let refused = down(&mut socket).await;
+    assert_eq!(refused["t"], "res");
+    assert_eq!(refused["id"], 7);
+    assert_eq!(refused["ok"], false);
+    assert_eq!(refused["error"]["code"], "bad_request");
+    let stream = r#"{"t":"sub","id":8,"stream":"rooms","params":{},"account":"\ud83d"}"#;
+    socket.send(Message::Text(stream.into())).await.unwrap();
+    let ended = down(&mut socket).await;
+    assert_eq!(ended["t"], "end");
+    assert_eq!(ended["sub"], 8);
+    socket.close(None).await.unwrap();
+    running.stop(Duration::from_secs(10)).await.unwrap();
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 /// A browser that stopped reading an answer (a film paused in a tab, a
