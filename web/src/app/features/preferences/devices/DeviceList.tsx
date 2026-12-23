@@ -10,29 +10,15 @@ import {
 } from '../../../../backend/hooks';
 import { useKeptRead } from '../../../hooks/useKeptRead';
 import { openExternalUrl, openExternalUrlOnceKnown } from '../../../utils/desktop';
-import { timeDayMonYear, timeHourMinute, today, yesterday } from '../../../utils/time';
 import { deviceVerification } from '../../recovery/recoveryNeed';
 import { useCanScan } from '../../verification/qr';
 import { Act, Flag, TextValue } from '../controls';
 import { Row, Spot, StateIcon } from '../rows';
-import { useSetting } from '../store';
 import { Problem, reasonOf, useAct } from '../useAct';
+import { useDates } from '../useDates';
 import { LogOutDevices } from './LogOutDevices';
 
 export const deviceName = (device: Device): string => device.displayName || device.deviceId;
-
-/** When the homeserver last heard of a device. */
-const useSeen = () => {
-  const [dateFormat] = useSetting('dateFormat');
-  const [hour24Clock] = useSetting('hour24Clock');
-  const [zone] = useSetting('timeZone');
-  return (ts: number): string => {
-    const time = timeHourMinute(ts, hour24Clock, zone);
-    if (today(ts, zone)) return `Last seen today at ${time}`;
-    if (yesterday(ts, zone)) return `Last seen yesterday at ${time}`;
-    return `Last seen ${timeDayMonYear(ts, dateFormat, zone)} at ${time}`;
-  };
-};
 
 /** Where the homeserver's identity provider lists the account's devices, if it has one. */
 const useDevicePages = (others: Device[]) => {
@@ -79,7 +65,7 @@ function DeviceRow({
 }) {
   const command = useCommand();
   const canScan = useCanScan();
-  const seen = useSeen();
+  const { moment } = useDates();
   const [open, setOpen] = useState(false);
   const renaming = useAct();
   const asking = useAct();
@@ -115,7 +101,7 @@ function DeviceRow({
           )}
         </>
       }
-      note={[trust.words, device.lastSeenTs && seen(device.lastSeenTs)].filter(Boolean).join(' · ')}
+      note={[trust.words, device.lastSeenTs && `Last seen ${moment(device.lastSeenTs)}`].filter(Boolean).join(' · ')}
       under={
         (open || problem) && (
           <>

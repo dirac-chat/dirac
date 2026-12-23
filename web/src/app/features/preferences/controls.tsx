@@ -132,6 +132,14 @@ export function RoleDot({ of }: { of?: string }) {
   return of ? <span className={css.RoleDot} style={{ backgroundColor: of }} /> : null;
 }
 
+/**
+ * Every button with words has this one height, corner and text size: those
+ * that stand side by side differ by their color alone. `Flag` has the same in
+ * its style.
+ */
+const BUTTON = { size: '300', radii: '400' } as const;
+const BUTTON_TEXT = 'B300';
+
 /** A button that shows what is chosen and opens a menu under it; a sheet on a phone. */
 export function Opens({
   label,
@@ -153,10 +161,9 @@ export function Opens({
   return (
     <>
       <Button
-        size="300"
+        {...BUTTON}
         variant="Secondary"
         fill="Soft"
-        radii="400"
         disabled={disabled}
         aria-label={`${label}: ${shown}`}
         aria-haspopup="menu"
@@ -165,7 +172,7 @@ export function Opens({
         after={<Icon size="50" src={Icons.ChevronBottom} />}
         onClick={(evt) => setCords(evt.currentTarget.getBoundingClientRect())}
       >
-        <Text size="T300" truncate>
+        <Text size={BUTTON_TEXT} truncate>
           {shown}
         </Text>
       </Button>
@@ -427,9 +434,8 @@ export function Act({
   const fill = tone === 'Primary' ? 'Solid' : 'Soft';
   return (
     <Button
+      {...BUTTON}
       type={submit ? 'submit' : 'button'}
-      size="300"
-      radii="400"
       variant={tone}
       fill={fill}
       before={busy ? <Spinner size="100" variant={tone} fill={fill} /> : before}
@@ -439,7 +445,7 @@ export function Act({
       disabled={disabled}
       onClick={busy ? undefined : onClick}
     >
-      <Text size="B300">{children}</Text>
+      <Text size={BUTTON_TEXT}>{children}</Text>
     </Button>
   );
 }
@@ -471,7 +477,7 @@ export function Flag({
       onClick={() => !busy && onChange(!on)}
     >
       <Icon src={icon} size="50" filled={on} />
-      <Text as="span" size="T200">
+      <Text as="span" size={BUTTON_TEXT}>
         {children}
       </Text>
     </button>

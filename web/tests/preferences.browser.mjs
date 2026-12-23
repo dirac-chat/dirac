@@ -2,8 +2,9 @@
 // every setting on their pages, by what the user sees and what is kept or
 // asked, in a wide window, on a tablet and on a phone.
 //
-// PREFERENCES_ONLY runs the checks whose name has it; PREFERENCES_SHOTS is a
-// directory to leave a picture of every page in.
+// PREFERENCES_ONLY runs the checks whose name has it, or one of several with
+// "|" between them; PREFERENCES_SHOTS is a directory to leave a picture of
+// every page in.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -1251,6 +1252,7 @@ check('Devices: logging others out asks first, then for the password', async (vi
   await page.getByRole('button', { name: 'Log out Old tablet' }).click();
   const question = page.getByTestId('settings-question');
   await question.getByText('Log Out This Device?').waitFor();
+  assert.deepEqual(await unevenButtons(page), []);
   await question.getByRole('button', { name: 'Cancel' }).click();
   await question.waitFor({ state: 'detached' });
   assert.deepEqual(await asked(page, 'devices.delete'), []);
@@ -1403,6 +1405,7 @@ check('Account: logging out asks first', async (view) => {
   await row('logOut').getByRole('button', { name: 'Log out' }).click();
   const leaving = page.getByTestId('logout-dialog');
   await leaving.waitFor();
+  assert.deepEqual(await unevenButtons(page), []);
   await leaving.getByRole('button', { name: 'Cancel' }).click();
   await leaving.waitFor({ state: 'detached' });
   assert.equal(await settings.isVisible(), true);
@@ -1491,6 +1494,7 @@ check("Emojis: one's own pack is changed as a whole", async (view) => {
   await settings.getByText(':my-kitty:').waitFor();
   await rename('tea', 'music');
   await settings.getByText('Two pictures have this name.').first().waitFor();
+  assert.deepEqual(await unevenButtons(page), []);
   assert.equal(await save.isDisabled(), true);
   await settings.getByRole('button', { name: 'Take music out' }).first().click();
   assert.equal(await save.isDisabled(), false);
@@ -1563,9 +1567,148 @@ check('Emojis: pictures are added, and one that fails can be tried again', async
   await done();
 });
 
+// Indexed Rooms, About, Developer Tools.
+
+check('Indexed rooms: each says how far it goes, is fetched and forgotten', async (view) => {
+  const at = await open(view, { at: 'settings=indexedRooms' });
+  const { page, settings, done } = at;
+  await settings
+    .getByText(
+      '18,204 messages back to 3 Mar 2024. Everything is in. 2 wait for a key, 1 had no key and were left out.'
+    )
+    .waitFor();
+  await settings.getByText(/^1 message back to .* Only what this device has seen\.$/).waitFor();
+  const all = settings.getByRole('switch', { name: 'Fetch all messages of Finn' });
+  assert.equal(await all.getAttribute('aria-checked'), 'false');
+  await all.click();
+  await settings.getByText(/Fetching older ones\.$/).waitFor();
+  await settings.getByRole('button', { name: 'Index another room' }).click();
+  await page.getByRole('textbox', { name: 'Find a room' }).fill('astro');
+  await page.keyboard.press('Enter');
+  await settings.getByRole('switch', { name: 'Fetch all messages of Astrophotography' }).waitFor();
+  await settings.getByRole('button', { name: 'Delete the index of Film Club' }).click();
+  const question = page.getByTestId('settings-question');
+  await question.getByRole('button', { name: 'Delete', exact: true }).click();
+  await settings.getByText('Film Club').waitFor({ state: 'detached' });
+  assert.deepEqual(await asked(page, 'search.pickRoom'), [
+    { roomId: '!finn:harbor.example', picked: true },
+    { roomId: '!astro:harbor.example', picked: true },
+  ]);
+  assert.deepEqual(await asked(page, 'search.forgetRoom'), [{ roomId: '!film:harbor.example' }]);
+  await done();
+});
+
+check('Indexed rooms: with the index off the page leads to its switch', async (view) => {
+  const at = await open(view, {
+    at: `settings=indexedRooms&settingsAccount=${encodeURIComponent(OWL)}`,
+  });
+  const { settings, heading, done } = at;
+  await settings.getByRole('button', { name: /The search index is off/ }).click();
+  await heading('Storage').waitFor();
+  await done();
+});
+
+check('About: the developer tools come and go with their switch', async (view) => {
+  const at = await open(view, { at: 'settings=about' });
+  const { page, settings, heading, kept, done } = at;
+  await settings.getByText(/^Version \d/).waitFor();
+  await settings.getByRole('link', { name: 'Cinny' }).waitFor();
+  const entry = page.getByRole('navigation', { name: 'Settings' }).getByText('Developer Tools');
+  assert.equal(await entry.count(), 0);
+  await settings.getByRole('switch', { name: 'Developer tools' }).click();
+  await eventually(async () => (await kept()).developerTools, true);
+  if (view === 'phone') await settings.getByRole('button', { name: 'All settings' }).click();
+  await entry.click();
+  await heading('Developer Tools').waitFor();
+  await done();
+});
+
+const DEVELOPER = { settings: { developerTools: true } };
+
+check('Developer tools: account data is read, changed and added', async (view) => {
+  const at = await open(view, { at: 'settings=developer', stored: DEVELOPER });
+  const { page, row, settings, kept, done } = at;
+  await settings.getByRole('switch', { name: 'Show hidden events' }).click();
+  await eventually(async () => (await kept()).showHiddenEvents, true);
+  await settings.getByRole('textbox', { name: 'Find account data by its type' }).fill('emote_ROOMS');
+  await row('accountData').getByRole('button', { name: 'im.ponies.emote_rooms' }).click();
+  const json = page.getByTestId('json-dialog');
+  const content = json.getByRole('textbox', { name: 'Content' });
+  assert.deepEqual(Object.keys(JSON.parse(await content.inputValue())), ['rooms']);
+  await content.fill('{ "rooms": ');
+  await json.getByRole('button', { name: 'Save' }).click();
+  await json.getByRole('alert').waitFor();
+  assert.deepEqual(await asked(page, 'account.setData'), []);
+  await content.fill('{ "rooms": {}, "mine": 1 }');
+  await json.getByRole('button', { name: 'Save' }).click();
+  await json.waitFor({ state: 'detached' });
+  assert.deepEqual(await held(page, 'im.ponies.emote_rooms'), { rooms: {}, mine: 1 });
+  await settings.getByRole('button', { name: 'Add account data' }).click();
+  await json.getByRole('button', { name: 'Save' }).click();
+  await json.getByText('It needs a type.').waitFor();
+  await json.getByRole('textbox', { name: 'Type' }).fill('org.example.new');
+  await json.getByRole('button', { name: 'Save' }).click();
+  await json.waitFor({ state: 'detached' });
+  assert.deepEqual(await held(page, 'org.example.new'), {});
+  await done();
+});
+
+check('Developer tools: the token and the diagnostics are copied', async (view) => {
+  const at = await open(view, {
+    at: 'settings=developer',
+    stored: DEVELOPER,
+    before: () => {
+      window.copied = [];
+      Object.defineProperty(navigator, 'clipboard', {
+        value: { writeText: async (text) => window.copied.push(text) },
+      });
+    },
+  });
+  const { page, row, done } = at;
+  await row('token').getByRole('button', { name: 'Copy the access token' }).click();
+  await row('diagnostics').getByRole('button', { name: 'Copy the diagnostics' }).click();
+  await eventually(() => page.evaluate(() => window.copied.length), 2);
+  const [token, report] = await page.evaluate(() => window.copied);
+  assert.equal(token, 'token-of-the-tests');
+  assert.equal(JSON.parse(report).dirac, 'diagnostics');
+  assert.equal((await asked(page, 'session.syncStalls')).length, 3);
+  await done();
+});
+
 // What holds on every page.
 
 // The desktop app is never a phone's width: its window has a least size.
+/**
+ * Buttons with words that stand side by side and differ by more than their
+ * color, on the page and in what is open over it.
+ */
+const unevenButtons = (page) =>
+  page.evaluate(() => {
+    const form = (button) => {
+      const { height } = button.getBoundingClientRect();
+      const words = [...button.querySelectorAll('*')].find((one) =>
+        [...one.childNodes].some((node) => node.nodeType === 3 && node.data.trim())
+      );
+      const text = getComputedStyle(words ?? button);
+      const { borderTopLeftRadius: corner } = getComputedStyle(button);
+      return `${Math.round(height * 10) / 10}px high, ${corner} corner, ${text.fontSize} text`;
+    };
+    const isPlain = (one) =>
+      one.tagName === 'BUTTON' && !one.hasAttribute('role') && one.innerText.trim();
+    return [...new Set([...document.querySelectorAll('button')].map((one) => one.parentElement))]
+      .flatMap((parent) => {
+        const lines = new Map();
+        [...parent.children].filter(isPlain).forEach((one) => {
+          const { top, height } = one.getBoundingClientRect();
+          const line = Math.round((top + height / 2) / 4);
+          lines.set(line, [...(lines.get(line) ?? []), one]);
+        });
+        return [...lines.values()];
+      })
+      .filter((buttons) => new Set(buttons.map(form)).size > 1)
+      .map((buttons) => buttons.map((one) => `${one.innerText.trim()}: ${form(one)}`));
+  });
+
 const PAGES = [
   ['menu', 'settings=menu', ''],
   ['notifications', 'settings=notifications', ''],
@@ -1574,6 +1717,9 @@ const PAGES = [
   ['devices', 'settings=devices', ''],
   ['emojis', 'settings=emojis', ''],
   ['own-pack', 'settings=ownPack', ''],
+  ['indexed-rooms', 'settings=indexedRooms', ''],
+  ['about', 'settings=about', 'host=desktop'],
+  ['developer', 'settings=developer', ''],
   ['appearance', 'settings=appearance', ''],
   ['messages', 'settings=messages', 'host=desktop'],
   ['media', 'settings=media', ''],
@@ -1601,6 +1747,7 @@ PAGES.forEach(([name, at, query, views]) =>
         ];
       });
       assert.deepEqual(wide, [0, 0], 'wider than the window');
+      assert.deepEqual(await unevenButtons(page), [], 'uneven buttons side by side');
       if (shots) {
         const file = path.join(shots, `${name}.${view}.png`);
         await page.screenshot({ path: file });
@@ -1624,7 +1771,7 @@ PAGES.forEach(([name, at, query, views]) =>
 );
 
 let failed = 0;
-const queue = checks.filter(({ name }) => !only || name.includes(only));
+const queue = checks.filter(({ name }) => !only || only.split('|').some((part) => name.includes(part)));
 const work = async () => {
   for (let next = queue.shift(); next; next = queue.shift()) {
     try {

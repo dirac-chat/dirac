@@ -51,9 +51,9 @@ export const Flag = style({
   display: 'inline-flex',
   alignItems: 'center',
   gap: toRem(6),
-  height: toRem(30),
+  height: config.size.X300,
   padding: `0 ${toRem(10)}`,
-  borderRadius: toRem(7),
+  borderRadius: config.radii.R400,
   boxShadow: `inset 0 0 0 1px ${hairline}`,
   cursor: 'pointer',
   opacity: 0.72,
@@ -62,7 +62,6 @@ export const Flag = style({
     '&[aria-pressed=true]': { opacity: 1, backgroundColor: step, boxShadow: 'none' },
     '&:focus-visible': { outline: `2px solid ${color.Other.FocusRing}` },
   },
-  '@media': { '(pointer: coarse)': { height: toRem(36) } },
 });
 
 export const TextValue = style({
@@ -79,3 +78,5 @@ export const ManyFind = style({
   padding: config.space.S200,
   borderBottom: `1px solid ${hairline}`,
 });
+
+export const WideField = style({ padding: `${config.space.S200} 0` });

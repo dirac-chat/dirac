@@ -45,6 +45,9 @@ import { MessagesPage } from './pages/MessagesPage';
 import { MediaPage } from './pages/MediaPage';
 import { AppPage } from './pages/AppPage';
 import { StoragePage } from './pages/StoragePage';
+import { IndexedRoomsPage } from './pages/IndexedRoomsPage';
+import { DeveloperPage } from './pages/DeveloperPage';
+import { AboutPage } from './pages/AboutPage';
 
 const APP_NAMES: Record<Platform, string> = {
   desktop: 'Desktop App',
@@ -69,7 +72,7 @@ export type PageProps = {
   accounts: AccountSummary[];
 };
 
-const VIEWS: Partial<Record<PageId, (props: PageProps) => ReactNode>> = {
+const VIEWS: Record<PageId, (props: PageProps) => ReactNode> = {
   account: AccountPage,
   notifications: NotificationsPage,
   privacy: PrivacyPage,
@@ -81,6 +84,9 @@ const VIEWS: Partial<Record<PageId, (props: PageProps) => ReactNode>> = {
   media: MediaPage,
   app: AppPage,
   storage: StoragePage,
+  indexedRooms: IndexedRoomsPage,
+  developer: DeveloperPage,
+  about: AboutPage,
 };
 
 /** `text` with the first of the words looked for marked in it. */

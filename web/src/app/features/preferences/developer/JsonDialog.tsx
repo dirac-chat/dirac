@@ -1,0 +1,126 @@
+import React, { FormEventHandler, useMemo, useState } from 'react';
+import { Box, Icons, Text, TextArea, config, toRem } from 'folds';
+import type { JsonValue } from '../../../../backend/protocol.gen';
+import { useTimeoutToggle } from '../../../hooks/useTimeoutToggle';
+import { copyToClipboard } from '../../../utils/dom';
+import { RecoveryDialog } from '../../recovery/RecoveryDialogs';
+import { Act, TextField } from '../controls';
+import { EditableProvider } from '../editable';
+import { Problem, useAct } from '../useAct';
+
+export type Named = { type: string; stateKey?: string };
+
+const parsed = (text: string): { content?: JsonValue; problem?: string } => {
+  try {
+    const content = JSON.parse(text) as JsonValue;
+    const isObject = !!content && typeof content === 'object' && !Array.isArray(content);
+    return isObject ? { content } : { problem: 'It has to be an object: { … }' };
+  } catch (error) {
+    return { problem: error instanceof Error ? error.message : String(error) };
+  }
+};
+
+/**
+ * The content of an event as JSON, to read, to copy and, where `onSave` is
+ * given, to change. A new one is named first.
+ */
+export function JsonDialog({
+  title,
+  named,
+  /** What of its name is typed here; an event that is there has one already. */
+  names = [],
+  content,
+  save = 'Save',
+  onSave,
+  onClose,
+}: {
+  title: string;
+  named: Named;
+  names?: (keyof Named)[];
+  content: JsonValue;
+  save?: string;
+  onSave?: (event: Named & { content: JsonValue }) => Promise<unknown>;
+  onClose: () => void;
+}) {
+  // What is typed stays when the event changes meanwhile; what is only read follows it.
+  const now = useMemo(() => JSON.stringify(content, null, 2), [content]);
+  const [typed, setTyped] = useState<string>();
+  const [name, setName] = useState(named);
+  const [asked, setAsked] = useState(false);
+  const [copied, setCopied] = useTimeoutToggle();
+  const saving = useAct();
+  const text = typed ?? now;
+  const { content: next, problem } = parsed(text);
+  const nameless = names.includes('type') && !name.type.trim();
+  const submit: FormEventHandler = async (evt) => {
+    evt.preventDefault();
+    setAsked(true);
+    if (!onSave || nameless || next === undefined) return;
+    if (await saving.run(() => onSave({ ...name, type: name.type.trim(), content: next }))) {
+      onClose();
+    }
+  };
+  return (
+    <RecoveryDialog title={title} onClose={onClose} testId="json-dialog" icon={Icons.Terminal}>
+      <Box as="form" direction="Column" gap="300" onSubmit={submit}>
+        {names.map((part) => (
+          <Box key={part} direction="Column" gap="100">
+            <Text size="L400" aria-hidden>
+              {part === 'type' ? 'Type' : 'State key'}
+            </Text>
+            <EditableProvider value>
+              <TextField
+                label={part === 'type' ? 'Type' : 'State key'}
+                value={name[part] ?? ''}
+                placeholder={part === 'type' ? 'org.example.type' : 'Empty'}
+                problem={part === 'type' && asked && nameless ? 'It needs a type.' : undefined}
+                onChange={(value) => setName({ ...name, [part]: value })}
+              />
+            </EditableProvider>
+          </Box>
+        ))}
+        {!names.includes('type') && (
+          <Text size="T300" priority="300" style={{ overflowWrap: 'anywhere' }}>
+            {named.type}
+            {named.stateKey && ` · ${named.stateKey}`}
+          </Text>
+        )}
+        <TextArea
+          aria-label="Content"
+          aria-invalid={(asked && !!problem) || undefined}
+          variant="SurfaceVariant"
+          radii="400"
+          rows={14}
+          readOnly={!onSave || saving.busy}
+          spellCheck={false}
+          autoCapitalize="off"
+          value={text}
+          onChange={(evt: React.ChangeEvent<HTMLTextAreaElement>) => setTyped(evt.target.value)}
+          style={{
+            fontFamily: 'monospace',
+            fontSize: toRem(13),
+            whiteSpace: 'pre',
+            padding: config.space.S300,
+          }}
+        />
+        <Problem>{asked ? problem : undefined}</Problem>
+        <Problem>{saving.problem}</Problem>
+        <Box gap="200" justifyContent="End" wrap="Wrap">
+          <Act
+            onClick={() => {
+              copyToClipboard(text);
+              setCopied();
+            }}
+          >
+            {copied ? 'Copied' : 'Copy'}
+          </Act>
+          {onSave && (
+            <Act submit tone="Primary" busy={saving.busy}>
+              {save}
+            </Act>
+          )}
+        </Box>
+      </Box>
+    </RecoveryDialog>
+  );
+}

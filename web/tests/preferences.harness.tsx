@@ -172,6 +172,7 @@ const store = getDefaultStore();
 const plain = fixtureMediaClient(MIKA);
 const media = {
   ...plain,
+  getAccessToken: () => 'token-of-the-tests',
   mxcUrlToHttp: (mxc: string) => {
     const [, name] = mxc.match(/\/emoji-(\w+)$/) ?? [];
     if (!name) return plain.mxcUrlToHttp(mxc);

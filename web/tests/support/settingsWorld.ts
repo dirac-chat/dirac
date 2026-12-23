@@ -6,6 +6,7 @@ import type {
   AccountSummary,
   BackupInfo,
   Device,
+  IndexedRoom,
   JsonValue,
   RoomSummary,
   Session,
@@ -13,7 +14,7 @@ import type {
 } from '../../src/backend/protocol.gen';
 import { AccountDataEvent } from '../../src/types/matrix/accountData';
 import { roomSummary } from './fixtures';
-import { MockBackend, ValueFixture, backendError } from './mockBackend';
+import { KeyedFixture, MockBackend, ValueFixture, backendError } from './mockBackend';
 import ada from '../fixtures/portraits/ada.svg';
 import astro from '../fixtures/portraits/astro.svg';
 import finn from '../fixtures/portraits/finn.svg';
@@ -130,6 +131,36 @@ const session = (summary: AccountSummary, fields: Partial<Session> = {}): Sessio
   ...fields,
 });
 
+const indexedRoom = (roomId: string, fields: Partial<IndexedRoom>): IndexedRoom => ({
+  roomId,
+  messages: 0,
+  picked: false,
+  history: 'notPicked',
+  waitingForKeys: 0,
+  missing: 0,
+  progress: {
+    headEvent: null,
+    headTs: null,
+    backToken: null,
+    failures: 0,
+    retryAt: null,
+    pendingGaps: 0,
+    nextGap: null,
+  },
+  ...fields,
+});
+const INDEXED = [
+  indexedRoom('!film:harbor.example', {
+    messages: 18_204,
+    picked: true,
+    history: 'complete',
+    oldest: Date.UTC(2024, 2, 3, 12),
+    waitingForKeys: 2,
+    missing: 1,
+  }),
+  indexedRoom('!finn:harbor.example', { messages: 1, oldest: Date.UTC(2026, 11, 20, 12) }),
+];
+
 const NEW_KEY = 'EsTc aaaa bbbb cccc dddd';
 
 const SEEN = Date.UTC(2026, 11, 22, 18, 5);
@@ -168,6 +199,8 @@ export class SettingsWorld {
   private readonly data = new Map<string, JsonValue>();
 
   private readonly dataFixtures = new Map<string, ValueFixture<'accountData'>[]>();
+
+  private readonly listed = new Map<string, KeyedFixture<'accountDataEvents'>>();
 
   /** The address each account's homeserver knows, and whether it mails there. */
   readonly email: Record<string, { address?: string; mails: boolean }> = {
@@ -224,7 +257,7 @@ export class SettingsWorld {
           enabled: id !== OWL,
           settled: true,
           roomsKnown: true,
-          rooms: [],
+          rooms: id === MIKA ? INDEXED : [],
           stamp: { revision: 0, session: id },
           withheld: 0,
         },
@@ -275,6 +308,16 @@ export class SettingsWorld {
       this.dataFixtures.set(key, [...(this.dataFixtures.get(key) ?? []), fixture]);
       return fixture;
     });
+    backend.onStream('accountDataEvents', ({ roomId }, id = MIKA) => {
+      const own = [...this.data].filter(([key]) => key.startsWith(`${id} `));
+      const fixture = new KeyedFixture<'accountDataEvents'>(
+        backend,
+        'type',
+        roomId ? [] : own.map(([key, content]) => ({ type: key.slice(id.length + 1), content }))
+      );
+      if (!roomId) this.listed.set(id, fixture);
+      return fixture;
+    });
     this.answer();
   }
 
@@ -283,10 +326,24 @@ export class SettingsWorld {
     const key = `${id} ${type}`;
     this.data.set(key, content);
     this.dataFixtures.get(key)?.forEach((fixture) => fixture.set(content));
+    this.listed.get(id)?.upsert({ type, content });
   }
 
   read(id: string, type: string): JsonValue | undefined {
     return this.data.get(`${id} ${type}`);
+  }
+
+  /** Changes how a room stands in the search index. */
+  indexed(roomId: string, fields?: Partial<IndexedRoom>, id = MIKA) {
+    const fixture = this.backend.fixture('searchIndex', {}, id);
+    if (!fixture) return;
+    const now = fixture.get();
+    const was = now.rooms.find((one) => one.roomId === roomId);
+    const others = now.rooms.filter((one) => one !== was);
+    fixture.set({
+      ...now,
+      rooms: fields ? [...others, { ...(was ?? indexedRoom(roomId, {})), ...fields }] : others,
+    });
   }
 
   /** Mutes a room as every Matrix client does, with a push rule. */
@@ -440,6 +497,15 @@ export class SettingsWorld {
         this.devices((all) => all.filter((one) => !deviceIds.includes(one.deviceId)), id);
         return null;
       })
+      .handle('search.pickRoom', ({ roomId, picked }, id = MIKA) => {
+        this.indexed(roomId, { picked, history: picked ? 'fetching' : 'notPicked' }, id);
+        return null;
+      })
+      .handle('search.forgetRoom', ({ roomId }, id = MIKA) => {
+        this.indexed(roomId, undefined, id);
+        return null;
+      })
+      .handle('session.syncStalls', () => [])
       .handle('room.getStates', ({ roomIds }) =>
         roomIds.map((roomId) => ({ roomId, events: this.packEvents(roomId) }))
       )
