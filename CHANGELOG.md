@@ -117,6 +117,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - When you go back from a single sign-on page and then forward to it again, you can still finish the sign-in there. It was refused.
 - When single sign-on cannot start, Dirac says why. The button did nothing.
 - When a homeserver cannot be found or reached on the sign-in page, Try Again asks it again.
+- When a homeserver limits registration for a while, or does not say how to register, Try Again asks it again.
 
 ## [v2.0.0-alpha.18] - 2026-12-23
 

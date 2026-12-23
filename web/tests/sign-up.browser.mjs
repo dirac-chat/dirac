@@ -261,6 +261,35 @@ await signInSuite((check) => {
   });
 
   check(
+    'where no account can be made it says so, and asks again',
+    { at, start: asks([[TOKEN]], { registration: 'disabled' }) },
+    async (view) => {
+      const said = {
+        disabled: 'Registration has been disabled on this homeserver.',
+        limited: 'Too many attempts to register. Try again in 30 seconds.',
+        invalid: 'Invalid Request! Failed to get any registration options.',
+      };
+      await view.text(said.disabled).waitFor();
+      assert.equal(await view.username.count(), 0);
+      await view.play('offer', 'example.org', { registration: 'limited', retryAfterMs: 30_000 });
+      await view.server.press('Enter');
+      await view.link('Login').click();
+      await view.link('Register').click();
+      await view.text(said.limited).waitFor();
+      await view.play('offer', 'example.org', { registration: 'open', retryAfterMs: undefined });
+      await view.button('Try Again').click();
+      await view.username.waitFor();
+      await view.link('Login').click();
+      await view.play('refuse', 'auth.registerFlows', { code: 'network', message: 'No answer' });
+      await view.link('Register').click();
+      await view.text('Failed to get authentication flow information.').waitFor();
+      await view.play('allow', 'auth.registerFlows');
+      await view.button('Try Again').click();
+      await view.username.waitFor();
+    }
+  );
+
+  check(
     'only single sign-on, where the homeserver makes accounts that way alone',
     {
       at,
