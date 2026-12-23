@@ -100,6 +100,36 @@ a:hover {
   pointer-events: none;
 }
 
+/*
+ * WebKit's own answers to a held finger (a preview of a link, a picture's
+ * menu, a selected button) would come over the app's menu. A link to another
+ * site keeps its preview, outside of messages, whose menu a hold opens.
+ */
+body {
+  -webkit-touch-callout: none;
+}
+a[target='_blank'] {
+  -webkit-touch-callout: default;
+}
+:root[data-pointer='touch'] :is(button, [role='button'], [role='menuitem'], [role='tab']) {
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+/*
+ * On an iPad or iPhone the page itself never moves; its lists do. Nor does a
+ * held finger pick up a link or a picture for the system to drag.
+ */
+@supports (-webkit-touch-callout: none) {
+  :root[data-pointer='touch'] :is(a, img) {
+    -webkit-user-drag: none;
+  }
+  html,
+  body {
+    overscroll-behavior: none;
+  }
+}
+
 b {
   font-weight: 500;
 }
