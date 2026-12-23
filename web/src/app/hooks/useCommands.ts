@@ -1,6 +1,7 @@
 import { useMemo, useRef } from 'react';
 import { getMxIdServer, isRoomAlias, isRoomId, isServerName, isUserId } from '../utils/matrix';
 import { readFlags } from '../utils/commandFlags';
+import { forWords } from '../utils/commandWords';
 import { isOnServer } from '../utils/isOnServer';
 import { ServerRules, changeServerRules } from '../utils/serverAcl';
 import { useRoomNavigate } from './useRoomNavigate';
@@ -24,30 +25,6 @@ import { deleteMessages, MessagesPage } from './deleteMessages';
 export const SHRUG = '¯\\_(ツ)_/¯';
 export const TABLEFLIP = '(╯°□°)╯︵ ┻━┻';
 export const UNFLIP = '┬─┬ノ( º_ºノ)';
-
-export const parseUsers = (payload: string): string[] => {
-  const users: string[] = [];
-
-  splitWithSpace(payload).forEach((item) => {
-    if (isUserId(item)) {
-      users.push(item);
-    }
-  });
-
-  return users;
-};
-
-export const parseServers = (payload: string): string[] => {
-  const servers: string[] = [];
-
-  splitWithSpace(payload).forEach((item) => {
-    if (isServerName(item)) {
-      servers.push(item);
-    }
-  });
-
-  return servers;
-};
 
 export const parseTimestampFlag = (input: string): number | undefined => {
   const match = input.match(/^(\d+(?:\.\d+)?)([dhms])$/); // supports floats like 1.5d
@@ -124,6 +101,8 @@ type DirectContent = Record<string, string[]>;
 
 const DIRECT = 'm.direct';
 
+const USER = 'a user ID';
+
 /**
  * What the composer's slash commands do in a room. The commands that only
  * change how the text is sent do nothing here: the composer handles them.
@@ -151,15 +130,17 @@ export const useCommands = (roomId: string): CommandRecord => {
     const setState = (type: string, content: unknown, stateKey = '') =>
       command('room.setState', { roomId, type, stateKey, content: content as JsonValue });
 
-    /** The members of the room whose user IDs are on one of the servers. */
-    const serverMembers = async (servers: string[], withBanned: boolean): Promise<string[]> => {
+    /** Who is in the room or invited from one of the servers; `everybody`, also who was before. */
+    const serverMembers = async (servers: string[], everybody: boolean): Promise<string[]> => {
       if (servers.length === 0) return [];
       const events = (await command('room.getState', {
         roomId,
         type: StateEvent.RoomMember,
       })) as MemberEvent[];
       return events
-        .filter((event) => withBanned || event.content?.membership !== 'ban')
+        .filter(
+          ({ content }) => everybody || !['ban', 'leave'].includes(content?.membership ?? 'leave')
+        )
         .map((event) => event.state_key)
         .filter(
           (userId): userId is string =>
@@ -192,6 +173,29 @@ export const useCommands = (roomId: string): CommandRecord => {
     const fail = (what: string, error: unknown) =>
       pushNotice(`${what}: ${error instanceof Error ? error.message : 'unknown error'}`, 'error');
 
+    /**
+     * Runs a command for the users named, and for everybody in the room from
+     * the servers named; `everybody`, also for those who left or are banned.
+     */
+    const forMembers = (
+      typed: string,
+      everybody: boolean,
+      run: (users: string[]) => Promise<unknown>
+    ) =>
+      forWords(
+        typed,
+        'a user ID or a server name',
+        (word) => isUserId(word) || isServerName(word),
+        async (words) => {
+          const servers = words.filter((word) => !isUserId(word));
+          const members = await serverMembers(servers, everybody);
+          const users = [...new Set([...words.filter(isUserId), ...members])];
+          if (users.length > 0) await run(users);
+          const empty = servers.filter((server) => !members.some((id) => isOnServer(id, server)));
+          if (empty.length > 0) throw new Error(`nobody here is from ${empty.join(', ')}`);
+        }
+      );
+
     /** Says for whom of the users a command failed, and why, if for any. */
     const refused = (userIds: string[], failures: { item: string; error: unknown }[]) => {
       if (failures.length === 0) return;
@@ -199,6 +203,32 @@ export const useCommands = (roomId: string): CommandRecord => {
       const why = error instanceof Error ? error.message : 'unknown error';
       const whom = failures.map(({ item }) => item).join(', ');
       throw new Error(userIds.length > 1 ? `${why} (${whom})` : why);
+    };
+
+    /** Opens the direct chat with a user, or makes one with all of them. */
+    const startDm = async (userIds: string[]) => {
+      if (userIds.length === 1) {
+        const existing = directContent()[userIds[0]];
+        const dmRoomId = Array.isArray(existing)
+          ? existing.find((id) => rooms.get(id)?.membership === 'joined')
+          : undefined;
+        if (dmRoomId) {
+          navigateRoom(dmRoomId);
+          return;
+        }
+      }
+      // The backend records a room created as direct in the account's
+      // list of direct chats.
+      const result = await command('room.create', {
+        request: {
+          is_direct: true,
+          invite: userIds,
+          visibility: 'private',
+          preset: 'trusted_private_chat',
+          initial_state: [createRoomEncryptionState()],
+        },
+      });
+      navigateRoom(result.roomId);
     };
 
     const record: CommandRecord = {
@@ -231,43 +261,26 @@ export const useCommands = (roomId: string): CommandRecord => {
         name: Command.StartDm,
         description: 'Start direct message with user. Example: /startdm userId1',
         exe: async (payload) => {
-          const rawIds = splitWithSpace(payload);
-          const userIds = rawIds.filter((id) => isUserId(id) && id !== account);
-          if (userIds.length === 0) return;
-          if (userIds.length === 1) {
-            const existing = directContent()[userIds[0]];
-            const dmRoomId = Array.isArray(existing)
-              ? existing.find((id) => rooms.get(id)?.membership === 'joined')
-              : undefined;
-            if (dmRoomId) {
-              navigateRoom(dmRoomId);
-              return;
-            }
-          }
-          // The backend records a room created as direct in the account's
-          // list of direct chats.
-          const result = await command('room.create', {
-            request: {
-              is_direct: true,
-              invite: userIds,
-              visibility: 'private',
-              preset: 'trusted_private_chat',
-              initial_state: [createRoomEncryptionState()],
-            },
-          });
-          navigateRoom(result.roomId);
+          await forWords(
+            payload,
+            "another user's ID",
+            (id) => isUserId(id) && id !== account,
+            startDm
+          );
         },
       },
       [Command.Join]: {
         name: Command.Join,
         description: 'Join room with address. Example: /join address1 address2',
         exe: async (payload) => {
-          const rawIds = splitWithSpace(payload);
-          const roomIdOrAliases = rawIds.filter(
-            (idOrAlias) => isRoomId(idOrAlias) || isRoomAlias(idOrAlias)
-          );
-          await Promise.all(
-            roomIdOrAliases.map((idOrAlias) => command('room.join', { idOrAlias, via: [] }))
+          await forWords(
+            payload,
+            'a room address',
+            (word) => isRoomId(word) || isRoomAlias(word),
+            (addresses) =>
+              Promise.all(
+                addresses.map((idOrAlias) => command('room.join', { idOrAlias, via: [] }))
+              )
           );
         },
       },
@@ -279,9 +292,9 @@ export const useCommands = (roomId: string): CommandRecord => {
             await command('room.leave', { roomId });
             return;
           }
-          const rawIds = splitWithSpace(payload);
-          const roomIds = rawIds.filter((id) => isRoomId(id));
-          await Promise.all(roomIds.map((id) => command('room.leave', { roomId: id })));
+          await forWords(payload, 'a room ID', isRoomId, (ids) =>
+            Promise.all(ids.map((id) => command('room.leave', { roomId: id })))
+          );
         },
       },
       [Command.Invite]: {
@@ -289,23 +302,24 @@ export const useCommands = (roomId: string): CommandRecord => {
         description: 'Invite user to room. Example: /invite userId1 userId2 [-r reason]',
         exe: async (payload) => {
           const { content, flags } = readFlags(payload, ['r']);
-          const users = parseUsers(content);
           const reason = flags.r;
-          await Promise.all(
-            users.map(async (userId) => {
-              // Their profile offers to try again.
-              const history = await sendInvite(
-                account,
-                roomId,
-                userId,
-                async () => (await command('room.invite', { roomId, userId, reason })).history
-              );
-              // The invite stands; say what became of the room's earlier
-              // messages when they did not all go with it.
-              if (history && !historyShareDone(history)) {
-                pushNotice(`${userId} is invited. ${historyShareText(history, userId)}`, 'error');
-              }
-            })
+          await forWords(content, USER, isUserId, (users) =>
+            Promise.all(
+              users.map(async (userId) => {
+                // Their profile offers to try again.
+                const history = await sendInvite(
+                  account,
+                  roomId,
+                  userId,
+                  async () => (await command('room.invite', { roomId, userId, reason })).history
+                );
+                // The invite stands; say what became of the room's earlier
+                // messages when they did not all go with it.
+                if (history && !historyShareDone(history)) {
+                  pushNotice(`${userId} is invited. ${historyShareText(history, userId)}`, 'error');
+                }
+              })
+            )
           );
         },
       },
@@ -314,10 +328,9 @@ export const useCommands = (roomId: string): CommandRecord => {
         description: 'Disinvite user to room. Example: /disinvite userId1 userId2 [-r reason]',
         exe: async (payload) => {
           const { content, flags } = readFlags(payload, ['r']);
-          const users = parseUsers(content);
           const reason = flags.r;
-          await Promise.all(
-            users.map((userId) => command('room.kick', { roomId, userId, reason }))
+          await forWords(content, USER, isUserId, (users) =>
+            Promise.all(users.map((userId) => command('room.kick', { roomId, userId, reason })))
           );
         },
       },
@@ -326,14 +339,12 @@ export const useCommands = (roomId: string): CommandRecord => {
         description: 'Kick user from room. Example: /kick userId1 userId2 servername [-r reason]',
         exe: async (payload) => {
           const { content, flags } = readFlags(payload, ['r']);
-          const users = parseUsers(content);
           const reason = flags.r;
-          (await serverMembers(parseServers(content), false)).forEach((user) => {
-            if (!users.includes(user)) users.push(user);
-          });
-          refused(
-            users,
-            await rateLimited(users, (userId) => command('room.kick', { roomId, userId, reason }))
+          await forMembers(content, false, async (users) =>
+            refused(
+              users,
+              await rateLimited(users, (userId) => command('room.kick', { roomId, userId, reason }))
+            )
           );
         },
       },
@@ -342,14 +353,12 @@ export const useCommands = (roomId: string): CommandRecord => {
         description: 'Ban user from room. Example: /ban userId1 userId2 servername [-r reason]',
         exe: async (payload) => {
           const { content, flags } = readFlags(payload, ['r']);
-          const users = parseUsers(content);
           const reason = flags.r;
-          (await serverMembers(parseServers(content), true)).forEach((user) => {
-            if (!users.includes(user)) users.push(user);
-          });
-          refused(
-            users,
-            await rateLimited(users, (userId) => command('room.ban', { roomId, userId, reason }))
+          await forMembers(content, true, async (users) =>
+            refused(
+              users,
+              await rateLimited(users, (userId) => command('room.ban', { roomId, userId, reason }))
+            )
           );
         },
       },
@@ -357,24 +366,25 @@ export const useCommands = (roomId: string): CommandRecord => {
         name: Command.UnBan,
         description: 'Unban user from room. Example: /unban userId1 userId2',
         exe: async (payload) => {
-          const users = splitWithSpace(payload).filter((id) => isUserId(id));
-          await Promise.all(users.map((userId) => command('room.unban', { roomId, userId })));
+          await forWords(payload, USER, isUserId, (users) =>
+            Promise.all(users.map((userId) => command('room.unban', { roomId, userId })))
+          );
         },
       },
       [Command.Ignore]: {
         name: Command.Ignore,
         description: 'Ignore user. Example: /ignore userId1 userId2',
         exe: async (payload) => {
-          const userIds = splitWithSpace(payload).filter((id) => isUserId(id));
-          if (userIds.length > 0) await command('user.ignore', { userIds });
+          await forWords(payload, USER, isUserId, (userIds) => command('user.ignore', { userIds }));
         },
       },
       [Command.UnIgnore]: {
         name: Command.UnIgnore,
         description: 'Unignore user. Example: /unignore userId1 userId2',
         exe: async (payload) => {
-          const userIds = splitWithSpace(payload).filter((id) => isUserId(id));
-          if (userIds.length > 0) await command('user.unignore', { userIds });
+          await forWords(payload, USER, isUserId, (userIds) =>
+            command('user.unignore', { userIds })
+          );
         },
       },
       [Command.MyRoomNick]: {
@@ -382,7 +392,7 @@ export const useCommands = (roomId: string): CommandRecord => {
         description: 'Change nick in current room.',
         exe: async (payload) => {
           const nick = payload.trim();
-          if (nick === '') return;
+          if (nick === '') throw new Error('it needs a nick');
           const content = await getState<Record<string, unknown>>(StateEvent.RoomMember, account);
           if (!content) return;
           await setState(StateEvent.RoomMember, { ...content, displayname: nick }, account);
@@ -452,67 +462,64 @@ export const useCommands = (roomId: string): CommandRecord => {
           'Delete messages from users. Example: /delete userId1 servername -past 1d|2h|5m|30s [-t m.room.message] [-r spam]',
         exe: async (payload) => {
           const { content, flags } = readFlags(payload, ['past', 't', 'r']);
-          const users = parseUsers(content);
           const reason = flags.r;
           const pastContent = flags.past ?? '';
           const msgTypeContent = flags.t;
           const messageTypes: string[] = msgTypeContent ? splitWithSpace(msgTypeContent) : [];
 
           const ts = parseTimestampFlag(pastContent);
-          if (!ts) return;
+          if (!ts) throw new Error('it needs how far back, as in -past 2h');
 
-          (await serverMembers(parseServers(content), true)).forEach((user) => {
-            if (!users.includes(user)) users.push(user);
-          });
+          await forMembers(content, true, async (users) => {
+            // The first event after the given time, and from there every page
+            // of the room up to now.
+            const start = (await raw(
+              'GET',
+              `/_matrix/client/v1/rooms/${encodeURIComponent(roomId)}/timestamp_to_event`,
+              [
+                ['ts', String(Math.floor(ts))],
+                ['dir', 'f'],
+              ]
+            )) as { event_id: string };
+            const context = (await raw(
+              'GET',
+              `${roomPath}/context/${encodeURIComponent(start.event_id)}`,
+              [['limit', '0']]
+            )) as { start?: string };
 
-          // The first event after the given time, and from there every page
-          // of the room up to now.
-          const start = (await raw(
-            'GET',
-            `/_matrix/client/v1/rooms/${encodeURIComponent(roomId)}/timestamp_to_event`,
-            [
-              ['ts', String(Math.floor(ts))],
-              ['dir', 'f'],
-            ]
-          )) as { event_id: string };
-          const context = (await raw(
-            'GET',
-            `${roomPath}/context/${encodeURIComponent(start.event_id)}`,
-            [['limit', '0']]
-          )) as { start?: string };
-
-          let txn = 0;
-          const redact = (eventId: string) => {
-            txn += 1;
-            return raw(
-              'PUT',
-              `${roomPath}/redact/${encodeURIComponent(eventId)}/delete-${Date.now()}-${txn}`,
-              undefined,
-              reason ? { reason } : {}
-            );
-          };
-
-          try {
-            const { asked, failures } = await deleteMessages(
-              context.start,
-              users,
-              messageTypes,
-              async (token) =>
-                (await raw('GET', `${roomPath}/messages`, [
-                  ['from', token],
-                  ['dir', 'f'],
-                  ['limit', '20'],
-                ])) as MessagesPage,
-              redact
-            );
-            if (failures.length > 0)
-              fail(
-                `${failures.length} of ${asked} messages could not be deleted`,
-                failures[0].error
+            let txn = 0;
+            const redact = (eventId: string) => {
+              txn += 1;
+              return raw(
+                'PUT',
+                `${roomPath}/redact/${encodeURIComponent(eventId)}/delete-${Date.now()}-${txn}`,
+                undefined,
+                reason ? { reason } : {}
               );
-          } catch (error) {
-            fail("Couldn't finish deleting messages", error);
-          }
+            };
+
+            try {
+              const { asked, failures } = await deleteMessages(
+                context.start,
+                users,
+                messageTypes,
+                async (token) =>
+                  (await raw('GET', `${roomPath}/messages`, [
+                    ['from', token],
+                    ['dir', 'f'],
+                    ['limit', '20'],
+                  ])) as MessagesPage,
+                redact
+              );
+              if (failures.length > 0)
+                fail(
+                  `${failures.length} of ${asked} messages could not be deleted`,
+                  failures[0].error
+                );
+            } catch (error) {
+              fail("Couldn't finish deleting messages", error);
+            }
+          });
         },
       },
       [Command.Acl]: {

@@ -188,6 +188,7 @@ await check('/kick and /ban take users and whole servers, /unban users', async (
   await app('state', 'm.room.member', ALICE, member('join'));
   await app('state', 'm.room.member', CAROL, member('join'));
   await app('state', 'm.room.member', '@dave:other.example', member('ban'));
+  await app('state', 'm.room.member', '@erin:other.example', member('leave'));
   let from = await run('kick', `${ALICE} other.example -r noise`);
   const kicked = await made(from, 'room.kick', 2);
   assert.deepEqual(
@@ -385,10 +386,35 @@ await check('/delete says how many messages stay, and why', async () => {
   await said('1 of 2 messages could not be deleted: Too old');
 });
 
-await check('/delete without a time deletes nothing', async () => {
-  const from = await run('delete', ALICE);
-  await page.waitForTimeout(300);
-  assert.deepEqual(await calls('raw.request', from), []);
+await check('a command names what it cannot take, and does the rest', async () => {
+  for (const [name, rest, method, users, why] of [
+    ['invite', `bob ${ALICE}`, 'room.invite', [ALICE], 'not a user ID: bob'],
+    ['invite', 'bob', 'room.invite', [], 'not a user ID: bob'],
+    ['invite', '', 'room.invite', [], 'it needs a user ID'],
+    ['disinvite', 'bob', 'room.kick', [], 'not a user ID: bob'],
+    ['kick', `${ALICE} bob`, 'room.kick', [ALICE], 'not a user ID or a server name: bob'],
+    ['ban', 'far.example', 'room.ban', [], 'nobody here is from far.example'],
+    ['unban', 'bob', 'room.unban', [], 'not a user ID: bob'],
+    ['ignore', 'bob', 'user.ignore', [], 'not a user ID: bob'],
+    ['unignore', '', 'user.unignore', [], 'it needs a user ID'],
+    ['startdm', ME, 'room.create', [], `not another user's ID: ${ME}`],
+    ['join', 'harbor', 'room.join', [], 'not a room address: harbor'],
+    ['leave', 'harbor', 'room.leave', [], 'not a room ID: harbor'],
+    ['delete', ALICE, 'raw.request', [], 'it needs how far back, as in -past 2h'],
+  ]) {
+    // eslint-disable-next-line no-await-in-loop
+    await open();
+    // eslint-disable-next-line no-await-in-loop
+    const from = await run(name, rest);
+    // eslint-disable-next-line no-await-in-loop
+    await page.getByText(`/${name} failed: ${why}`, { exact: true }).waitFor();
+    assert.deepEqual(
+      // eslint-disable-next-line no-await-in-loop
+      (await calls(method, from)).map(({ userId }) => userId),
+      users,
+      `/${name} ${rest}`
+    );
+  }
 });
 
 await check('/poll opens the poll dialog, and is not offered without the power', async () => {

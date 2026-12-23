@@ -48,6 +48,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Lists in Developer Tools stay on screen when reading them again fails. The error shows beside them instead of in their place.
 - A reason after `-r` in `/kick`, `/ban` and other commands may hold words that start with a hyphen. It was cut off there.
 - `/delete` says how many messages could not be deleted, and why.
+- Commands such as `/invite`, `/kick`, `/join` and `/delete` say what they cannot use or what is missing, instead of doing nothing.
 
 ## [v2.0.0-alpha.17] - 2026-12-22
 
