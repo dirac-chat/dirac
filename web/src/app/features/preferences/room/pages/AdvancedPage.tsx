@@ -84,12 +84,11 @@ function Replaced({ successor }: { successor?: string }) {
 
 function VersionRow() {
   const { can, what, details, room } = useRoomHere();
-  const allowed = useAllowed();
-  const versions = versionsOf(allowed);
+  const versions = versionsOf(useAllowed());
   const [asking, setAsking] = useState(false);
   const version = details?.version ?? '1';
   let note = `Version ${version}`;
-  if (allowed?.['m.room_versions']) {
+  if (versions) {
     note += isNewest(version, versions)
       ? ', the newest your homeserver has.'
       : `. Your homeserver makes new ones in version ${versions.preferred}.`;

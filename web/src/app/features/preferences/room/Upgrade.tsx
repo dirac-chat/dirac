@@ -4,11 +4,11 @@ import type { JsonValue } from '../../../../backend/protocol.gen';
 import { useCommand, useStreamItems } from '../../../../backend/hooks';
 import { creatorsSupported, isUserId } from '../../../utils/matrix';
 import { Act, Option, Pick } from '../controls';
-import { useAllowed } from '../homeserver';
+import { useAllowedRead } from '../homeserver';
 import { Question } from '../Question';
 import { Problem, useAct } from '../useAct';
 import { useRoomHere } from './room';
-import { versionsOf } from './versions';
+import { type Versions, versionsOf } from './versions';
 import * as rows from '../rows.css';
 import * as css from './room.css';
 
@@ -114,23 +114,25 @@ function Founders({ all, onChange }: { all: string[]; onChange: (all: string[]) 
 export function Upgrade({ onClose, onDone }: { onClose: () => void; onDone: () => void }) {
   const { room, who, what, details } = useRoomHere();
   const command = useCommand();
-  const versions = versionsOf(useAllowed());
+  const { allowed, asking, ask } = useAllowedRead();
+  const versions = versionsOf(allowed);
   const doing = useAct();
   const [chosen, setChosen] = useState<string>();
-  const version = chosen ?? versions.preferred;
+  const version = chosen ?? versions?.preferred;
   const [founders, setFounders] = useState<string[]>(() =>
     details?.version && creatorsSupported(details.version)
       ? details.creators.filter((id) => id !== who.account)
       : []
   );
   const now = details?.version ?? '1';
-  const noteOf = (one: string): string | undefined => {
+  const noteOf = (one: string, { unfinished, preferred }: Versions): string | undefined => {
     if (one === now) return `The version this ${what} has`;
-    if (versions.unfinished.includes(one)) return 'Not finished yet';
-    return one === versions.preferred ? 'What your homeserver prefers' : undefined;
+    if (unfinished.includes(one)) return 'Not finished yet';
+    return one === preferred ? 'What your homeserver prefers' : undefined;
   };
   const upgrade = () =>
     doing.run(async () => {
+      if (version === undefined) return;
       const body: Record<string, JsonValue> = { new_version: version };
       if (creatorsSupported(version)) body.additional_creators = founders;
       const path = `/_matrix/client/v3/rooms/${encodeURIComponent(room.roomId)}/upgrade`;
@@ -142,6 +144,7 @@ export function Upgrade({ onClose, onDone }: { onClose: () => void; onDone: () =
       title={`Upgrade this ${what}?`}
       act="Upgrade"
       doing={doing}
+      disabled={version === undefined}
       onAct={upgrade}
       onClose={onClose}
     >
@@ -149,18 +152,33 @@ export function Upgrade({ onClose, onDone }: { onClose: () => void; onDone: () =
         <Text size="T300">
           {`Nobody can write here any more, and everyone has to join the new ${what}. This cannot be undone.`}
         </Text>
-        <Box alignItems="Center" justifyContent="SpaceBetween" gap="300">
-          <Text size="T300">Version of the new {what}</Text>
-          <Pick
-            label="Version"
-            value={version}
-            options={versions.all.map(
-              (one): Option => ({ value: one, label: one, note: noteOf(one) })
-            )}
-            onChange={setChosen}
-          />
-        </Box>
-        {creatorsSupported(version) && <Founders all={founders} onChange={setFounders} />}
+        {versions && version !== undefined ? (
+          <Box alignItems="Center" justifyContent="SpaceBetween" gap="300">
+            <Text size="T300">Version of the new {what}</Text>
+            <Pick
+              label="Version"
+              value={version}
+              options={versions.all.map(
+                (one): Option => ({ value: one, label: one, note: noteOf(one, versions) })
+              )}
+              onChange={setChosen}
+            />
+          </Box>
+        ) : (
+          <Box alignItems="Center" justifyContent="SpaceBetween" gap="300">
+            <Text size="T300" role="status">
+              {asking
+                ? 'Asking your homeserver which versions it has.'
+                : 'Your homeserver did not say which versions it has.'}
+            </Text>
+            <Act icon={Icons.Reload} busy={asking} onClick={ask}>
+              Try again
+            </Act>
+          </Box>
+        )}
+        {version !== undefined && creatorsSupported(version) && (
+          <Founders all={founders} onChange={setFounders} />
+        )}
       </Box>
     </Question>
   );

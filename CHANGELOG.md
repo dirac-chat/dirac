@@ -76,6 +76,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Emoji, stickers and profile pictures are made smaller before upload by themselves, where nothing is lost by it.
 - The switches of the picture viewer are only in the viewer. Dirac has one light and one dark theme, so choosing which is which is gone.
 - A reload, or clearing the cache, leaves the settings open where they were.
+- A room or space can be upgraded once your homeserver has said which versions it has. Until then the box offered version 1, the oldest one.
 
 ### Messages and pictures
 

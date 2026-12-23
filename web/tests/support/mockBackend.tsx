@@ -348,6 +348,11 @@ export class MockBackend {
 
   private readonly mirrors = new Set<string>();
 
+  /** Which commands wait for their answer now, and those that do. */
+  private waits?: (method: string, params: unknown) => boolean;
+
+  private readonly waiting: (() => void)[] = [];
+
   private readonly latency: number;
 
   private nextFile = 1;
@@ -411,6 +416,18 @@ export class MockBackend {
   handle<M extends CommandName>(method: M, handler: CommandHandler<M>): this {
     this.handlers.set(method, handler as unknown as CommandHandler<CommandName>);
     return this;
+  }
+
+  /** Has the commands that `which` picks wait for their answer, until `letGo`. */
+  hold(which: (method: string, params: unknown) => boolean): this {
+    this.waits = which;
+    return this;
+  }
+
+  /** Answers the commands that wait, in their order, and holds no more. */
+  letGo() {
+    this.waits = undefined;
+    this.waiting.splice(0).forEach((go) => go());
   }
 
   /** The commands of one kind the page ran, with their parameters. */
@@ -636,8 +653,13 @@ export class MockBackend {
       );
       return;
     }
-    Promise.resolve()
-      .then(() => handler(params as never, account, id))
+    const turn = new Promise<void>((go) => {
+      if (this.waits?.(method, params)) this.waiting.push(go);
+      else go();
+    });
+    turn
+      // As it is answered by then.
+      .then(() => (this.handlers.get(method) ?? handler)(params as never, account, id))
       .then(
         (result) => this.deliver({ t: 'res', id, ok: true, result }, client),
         (error) => this.deliver({ t: 'res', id, ok: false, error: toErrorData(error) }, client)

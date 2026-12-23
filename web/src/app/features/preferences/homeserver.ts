@@ -6,12 +6,17 @@ import { useKeptRead } from '../../hooks/useKeptRead';
 // The keys are those of the client's own reads (`ClientCapabilities`): what
 // it knows of the open account is not asked for a second time.
 
-/** What the account's homeserver lets its users change; undefined until it said so. */
-export const useAllowed = (): Capabilities | undefined => {
+/** What the account's homeserver lets its users do, with why it did not say so. */
+export const useAllowedRead = (): {
+  /** Undefined until it said so. */
+  allowed: Capabilities | undefined;
+  asking: boolean;
+  ask: () => Promise<unknown>;
+} => {
   const command = useCommand();
   const account = useAccount();
   const queries = useQueryClient();
-  const { data } = useKeptRead({
+  const { data, refreshing, refetch } = useKeptRead({
     view: [account, 'allowed'],
     fresh: Infinity,
     read: () =>
@@ -22,5 +27,12 @@ export const useAllowed = (): Capabilities | undefined => {
         staleTime: Infinity,
       }),
   });
-  return (data as { capabilities?: Capabilities } | null | undefined)?.capabilities;
+  return {
+    allowed: (data as { capabilities?: Capabilities } | null | undefined)?.capabilities,
+    asking: refreshing,
+    ask: refetch,
+  };
 };
+
+/** What the account's homeserver lets its users change; undefined until it said so. */
+export const useAllowed = (): Capabilities | undefined => useAllowedRead().allowed;

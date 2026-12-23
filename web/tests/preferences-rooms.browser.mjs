@@ -1091,6 +1091,44 @@ check('Advanced: an upgrade says what it does, and names the founders', async (v
   await done();
 });
 
+check('Advanced: no upgrade before the homeserver said which versions it has', async (view) => {
+  const { page, settings, done } = await open(view, { at: at(HARBOR, 'overview') });
+  await inWorld(
+    page,
+    `world.backend.hold((_, params) => Object(params).path === '/_matrix/client/v3/capabilities')`
+  );
+  if (view === 'phone') await settings.getByRole('button', { name: 'All settings' }).click();
+  await settings.getByRole('button', { name: 'Advanced', exact: true }).click();
+  await settings.getByRole('button', { name: 'Upgrade this space' }).click();
+  const upgrade = question(page).getByRole('button', { name: 'Upgrade', exact: true });
+  await question(page).getByText('Asking your homeserver which versions it has.').waitFor();
+  assert.equal(await upgrade.isDisabled(), true);
+  assert.equal(
+    await question(page)
+      .getByRole('button', { name: /^Version: / })
+      .count(),
+    0
+  );
+  // One that does not answer can be asked again.
+  await inWorld(
+    page,
+    `world.refuse('raw.request', 'No answer');
+     world.backend.letGo();`
+  );
+  await question(page).getByText('Your homeserver did not say which versions it has.').waitFor();
+  assert.equal(await upgrade.isDisabled(), true);
+  await inWorld(page, 'world.heal()');
+  await question(page).getByRole('button', { name: 'Try again' }).click();
+  await question(page).getByRole('button', { name: 'Version: 11' }).waitFor();
+  await upgrade.click();
+  await question(page).waitFor({ state: 'detached' });
+  assert.deepEqual(
+    (await requests(page, 'POST')).map(({ body }) => body),
+    [{ new_version: '11' }]
+  );
+  await done();
+});
+
 check('Advanced: a refused upgrade stays open and says why', async (view) => {
   const { page, settings, done } = await open(view, { at: at(HARBOR, 'advanced') });
   await inWorld(page, `world.refuse('raw.request', 'Not while it is snowing')`);
