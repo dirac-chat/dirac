@@ -75,6 +75,11 @@ pub(super) fn aside_key(slot: &str) -> String {
     format!("settings-aside/{slot}")
 }
 
+/// Where a record goes that the host can never read again.
+pub(super) fn damaged_key(slot: &str) -> String {
+    format!("settings-damaged/{slot}")
+}
+
 fn random() -> u64 {
     let bytes = matrix_sdk::ruma::TransactionId::new();
     first_bytes(bytes.as_str())
@@ -111,20 +116,49 @@ struct AtHost {
 
 /// The record in `text`, if it is `user`'s, with what the host has.
 fn read_record(text: Option<String>, user: &str) -> (Option<Record>, AtHost) {
-    let text = text.unwrap_or_default();
-    let (record, whole) = match serde_json::from_str::<Stored>(&text) {
-        Ok(stored) if stored.user == user => {
+    let (record, whole) = match text.as_deref().map(serde_json::from_str::<Stored>) {
+        None => (None, true),
+        Some(Ok(stored)) if stored.user == user => {
             let (record, whole) = Record::read(stored.record);
             (Some(record), whole)
         }
-        Ok(_) => (None, true),
-        Err(_) => (None, text.is_empty()),
+        Some(Ok(_)) => (None, true),
+        // Cut short, or written over by something else.
+        Some(Err(_)) => (Some(Record::started_over()), false),
     };
     let at_host = AtHost {
-        text: Some(text),
+        text: Some(text.unwrap_or_default()),
         keep_aside: !whole,
     };
     (record, at_host)
+}
+
+/// Reads the record of the account `user` in `slot`. One that can never be
+/// read again is put aside, and the settings start over from the account's.
+async fn look_for_record(
+    host: &dyn Host,
+    slot: &str,
+    user: &str,
+) -> Result<(Option<Record>, AtHost)> {
+    let key = record_key(slot);
+    let error = match host.load(&key).await {
+        Ok(text) => return Ok(read_record(text, user)),
+        Err(error) => error,
+    };
+    match host.set_aside(&key, &damaged_key(slot)).await {
+        Ok(true) => {}
+        Ok(false) => return Err(error).context("reading the settings kept here"),
+        Err(why) => {
+            tracing::warn!(error = %why, "could not put the damaged settings kept here aside");
+            return Err(error).context("reading the settings kept here");
+        }
+    }
+    tracing::warn!(%error, "the settings kept here are damaged, and start over");
+    let at_host = AtHost {
+        text: Some(String::new()),
+        keep_aside: false,
+    };
+    Ok((Some(Record::started_over()), at_host))
 }
 
 #[derive(Serialize)]
@@ -149,8 +183,7 @@ pub(crate) struct Settings {
     /// Wakes the task after something the user did.
     changed: Notify,
     host: Arc<dyn Host>,
-    key: String,
-    aside: String,
+    slot: String,
     user: String,
     /// Held through a write, so that the last one wins.
     at_host: tokio::sync::Mutex<AtHost>,
@@ -162,9 +195,8 @@ pub(crate) struct Settings {
 impl Settings {
     /// `fresh` for an account that signs in now.
     pub async fn load(host: Arc<dyn Host>, slot: &str, user: &str, fresh: bool) -> Self {
-        let key = record_key(slot);
-        let (record, at_host) = match host.load(&key).await {
-            Ok(text) => read_record(text, user),
+        let (record, at_host) = match look_for_record(&*host, slot, user).await {
+            Ok(found) => found,
             Err(error) => {
                 tracing::warn!(%error, "could not read the settings kept here");
                 let nothing = AtHost {
@@ -187,8 +219,7 @@ impl Settings {
             opening: tokio::sync::Mutex::default(),
             changed: Notify::new(),
             host,
-            key,
-            aside: aside_key(slot),
+            slot: slot.to_owned(),
             user: user.to_owned(),
             found: SharedObservable::new(at_host.text.is_some()),
             at_host: tokio::sync::Mutex::new(at_host),
@@ -200,9 +231,7 @@ impl Settings {
         if at_host.text.is_some() {
             return Ok(());
         }
-        let text = self.host.load(&self.key).await;
-        let text = text.context("reading the settings kept here")?;
-        let (record, found) = read_record(text, &self.user);
+        let (record, found) = look_for_record(&*self.host, &self.slot, &self.user).await?;
         *at_host = found;
         if let Some(record) = record {
             self.with(|keeper, now| keeper.found(record, now));
@@ -249,13 +278,13 @@ impl Settings {
         }
         if at_host.keep_aside {
             let text = at_host.text.as_deref().unwrap_or_default();
-            if let Err(error) = self.host.save(&self.aside, text).await {
+            if let Err(error) = self.host.save(&aside_key(&self.slot), text).await {
                 tracing::warn!(%error, "could not put the settings kept here aside");
                 return;
             }
             at_host.keep_aside = false;
         }
-        match self.host.save(&self.key, &record).await {
+        match self.host.save(&record_key(&self.slot), &record).await {
             Ok(()) => at_host.text = Some(record),
             Err(error) => tracing::warn!(%error, "could not store the settings kept here"),
         }
@@ -489,7 +518,9 @@ impl Active {
                 *sealed = (sealed.0 + 1, Some(content));
             }
             self.open_private(news).await;
-        } else {
+        } else if news {
+            // An open one said again changes nothing: this device may have
+            // written since what a store that is not synced still has.
             let read = Doc::read(kind, &content, doc::now());
             settings.arrived(kind, read, print, news);
         }
