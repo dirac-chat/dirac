@@ -19,6 +19,8 @@ export function SettingsTab() {
         type="button"
         data-testid="account-tab"
         aria-label="Settings"
+        // The settings only lie over the page: the current tile is another.
+        aria-current={undefined}
         onClick={() => setSettings(true)}
       >
         <SidebarItemTooltip tooltip="Settings">

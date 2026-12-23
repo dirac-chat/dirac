@@ -179,6 +179,8 @@ export function UnverifiedTab() {
           as="button"
           type="button"
           aria-label={label}
+          // A dialog over the page, as Settings.
+          aria-current={undefined}
           data-testid="recovery-tab"
           data-variant="tile"
           data-need={need}

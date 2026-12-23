@@ -88,7 +88,7 @@ await mainViewSuite((check) => {
 
   check('unread messages come under a line that stays until Escape', {}, async (view) => {
     const { page } = view;
-    await view.openRoom('Garden Club 2');
+    await view.openRoom('Garden Club 2 unread messages');
     await view.sees(view.message('Rain is due tonight'));
     const shown = ['The seeds arrived', 'New Messages', 'Beans go in first', 'Rain is due tonight'];
     assert.deepEqual(await view.order(...shown), shown);
@@ -114,13 +114,13 @@ await mainViewSuite((check) => {
 
   check('a room with a screen of unread messages opens at its line', {}, async (view) => {
     await unreadTrail(view, 30);
-    await view.openRoom('Trail Notes 30');
+    await view.openRoom('Trail Notes 30 unread messages');
     await view.sees(view.message('New Messages'));
     await view.sees(view.message('Trail note 231'), 'the first unread message');
     await view.button('Jump to Latest').waitFor();
     await view.page.waitForTimeout(1200);
     assert.deepEqual(await view.asked('timeline.markRead'), [], 'not read before its end is seen');
-    await view.link('Trail Notes 30').waitFor();
+    await view.link('Trail Notes 30 unread messages').waitFor();
 
     await view.button('Jump to Latest').click();
     await view.sees(view.message('Trail note 260'));
@@ -131,7 +131,7 @@ await mainViewSuite((check) => {
   check('unread messages from far back are offered, not read unseen', {}, async (view) => {
     await unreadTrail(view, 110);
     await view.inUse(false);
-    await view.openRoom('Trail Notes 110');
+    await view.openRoom('Trail Notes 110 unread messages');
     await view.sees(view.message('Trail note 260'));
     await view.button('Mark as Read').waitFor();
     assert.deepEqual(await view.asked('timeline.markRead'), [], 'not read in a window not in use');
@@ -143,13 +143,13 @@ await mainViewSuite((check) => {
       'Trail note 151',
     ]);
     await view.button('Jump to Unread').waitFor({ state: 'detached' });
-    await view.link('Trail Notes 110').waitFor();
+    await view.link('Trail Notes 110 unread messages').waitFor();
   });
 
   check('a room is marked as read from where it stands', {}, async (view) => {
     await unreadTrail(view, 110);
     await view.inUse(false);
-    await view.openRoom('Trail Notes 110');
+    await view.openRoom('Trail Notes 110 unread messages');
     await view.world('refuse', 'timeline.markRead');
     await view.button('Mark as Read').click();
     await view.askedFor('timeline.markRead', { ...live(TRAIL), private: false });
@@ -158,7 +158,7 @@ await mainViewSuite((check) => {
       .getByText(/Could not mark/)
       .first()
       .waitFor();
-    await view.link('Trail Notes 110').waitFor();
+    await view.link('Trail Notes 110 unread messages').waitFor();
     await view.world('allow', 'timeline.markRead');
     await view.button('Mark as Read').click();
     await view.link('Trail Notes').waitFor();
