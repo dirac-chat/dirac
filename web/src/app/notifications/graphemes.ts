@@ -28,5 +28,33 @@ export const fallbackGraphemes = (text: string): { index: number; segment: strin
   return result;
 };
 
-export const graphemes = (text: string): { index: number; segment: string }[] =>
+const graphemes = (text: string): { index: number; segment: string }[] =>
   segmenter ? Array.from(segmenter.segment(text)) : fallbackGraphemes(text);
+
+/** Whether a grapheme surely ends here: between two characters of ASCII, but for a CR LF. */
+const endsAfter = (text: string, at: number): boolean =>
+  at + 1 >= text.length ||
+  (text.charCodeAt(at) < 128 &&
+    text.charCodeAt(at + 1) < 128 &&
+    !(text.charCodeAt(at) === 13 && text.charCodeAt(at + 1) === 10));
+
+/**
+ * Calls `each` with every grapheme of a text, in order. Only the parts that
+ * need it are taken apart by the segmenter, which is slow on a long text.
+ */
+export const eachGrapheme = (text: string, each: (start: number, end: number) => void): void => {
+  let at = 0;
+  while (at < text.length) {
+    let end = at;
+    while (!endsAfter(text, end)) end += 1;
+    end += 1;
+    if (end === at + 1) each(at, end);
+    else {
+      const from = at;
+      graphemes(text.slice(from, end)).forEach(({ index, segment }) =>
+        each(from + index, from + index + segment.length)
+      );
+    }
+    at = end;
+  }
+};
