@@ -190,6 +190,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 - On a network that comes and goes, such as a plane's or a train's Wi-Fi, Dirac notices sooner that it is back while you look at the app. What you wrote meanwhile goes out right after messages come in again, where it could wait up to a minute longer.
 - The Wi-Fi of a plane or a hotel answers everything with its sign-in page until you signed in there. Dirac no longer takes that page for your homeserver's answer: no message, reaction or deletion is given up for it, and no picture is replaced by it. If the homeserver's certificate is refused on such a Wi-Fi, Dirac says that its sign-in page may be why.
+- A picture that cannot load without a connection says so and loads by itself once there is one, instead of asking you to press Retry.
 
 ## [v2.0.0-alpha.16] - 2026-12-22
 
