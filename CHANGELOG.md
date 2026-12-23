@@ -33,6 +33,8 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - A picture or file whose message names no address says that it cannot be downloaded. The button did nothing.
 - A picture, video or sticker whose message gives a size that makes no sense is shown in a square. Some had no height at all and could not be seen.
 - An audio message that cannot be loaded or played says so and offers Retry. Its Play button did nothing.
+- The slider of an audio message can be moved before you press Play, and the message starts there. It follows your finger at once while it plays.
+- A recorded audio message keeps the length its message gives, and its slider moves, also where the browser cannot tell how long the file is.
 
 ## [v2.0.0-alpha.18] - 2026-12-23
 

@@ -136,7 +136,9 @@ export function AudioContent({
   const { seek } = useMediaSeek(getAudioRef);
   const { volume, mute, setMute, setVolume } = useMediaVolume(getAudioRef);
   const handlePlayTimeCallback: PlayTimeCallback = useCallback((d, ct) => {
-    setDuration(d);
+    // A recording without its length counts as endless: as long as the message
+    // says, or as far as it has played.
+    setDuration((known) => (Number.isFinite(d) ? d : Math.max(known, ct)));
     setCurrentTime(ct);
   }, []);
   useMediaPlayTimeCallback(
@@ -169,7 +171,11 @@ export function AudioContent({
         min={0}
         max={duration || 1}
         values={[currentTime]}
-        onChange={(values) => seek(values[0])}
+        onChange={(values) => {
+          seek(values[0]);
+          // Also before the file is there, which then starts from here.
+          setCurrentTime(values[0]);
+        }}
         renderTrack={(params) => (
           <div {...params.props}>
             {params.children}
