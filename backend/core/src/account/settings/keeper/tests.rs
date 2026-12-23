@@ -1,0 +1,790 @@
+use serde_json::json;
+
+use super::*;
+
+const T0: u64 = 1_800_000_000_000;
+/// When these devices' version was built: no clock is before it (`doc::now`).
+const BUILT: u64 = T0 - 90 * DAY;
+
+fn change(key: &str, value: Value) -> SettingChange {
+    SettingChange {
+        key: key.to_owned(),
+        value,
+        age: 0,
+    }
+}
+
+fn offered(key: &str, value: Value, chosen: bool) -> OfferedSetting {
+    OfferedSetting {
+        key: key.to_owned(),
+        value,
+        chosen,
+        age: None,
+    }
+}
+
+/// The homeserver's side of one account: the events, and how often each was
+/// written.
+#[derive(Default)]
+struct Server {
+    events: BTreeMap<Kind, String>,
+    writes: usize,
+}
+
+fn print(content: &str) -> u64 {
+    content.bytes().fold(7u64, |print, byte| {
+        print.wrapping_mul(31).wrapping_add(byte.into())
+    }) | 1
+}
+
+/// One device, with the time it lives in.
+struct Phone {
+    keeper: Keeper,
+    /// How far its clock is off, in milliseconds.
+    off: i64,
+}
+
+impl Phone {
+    fn new() -> Self {
+        Self::with(Record::default(), 0)
+    }
+
+    fn with(record: Record, off: i64) -> Self {
+        Self {
+            keeper: Keeper::new(record, T0.saturating_add_signed(off).max(BUILT), || 0),
+            off,
+        }
+    }
+
+    fn clock(&self, now: u64) -> u64 {
+        now.saturating_add_signed(self.off).max(BUILT)
+    }
+
+    /// The process ends and starts again.
+    fn restart(self, now: u64) -> Self {
+        let kept = serde_json::to_string(self.keeper.record()).unwrap();
+        let record = serde_json::from_str(&kept).unwrap();
+        Self {
+            keeper: Keeper::new(record, self.clock(now), || 0),
+            off: self.off,
+        }
+    }
+
+    /// A sync brings what the homeserver has.
+    fn sync(&mut self, server: &Server, now: u64) {
+        let now = self.clock(now);
+        for kind in [Kind::Preferences, Kind::Account] {
+            if let Some(content) = server.events.get(&kind) {
+                self.keeper
+                    .arrived(kind, Doc::read(kind, content, now), print(content), now);
+            }
+        }
+        self.keeper.answered(now);
+    }
+
+    fn due(&mut self, now: u64) -> Option<u64> {
+        let clock = self.clock(now);
+        self.keeper
+            .due(clock)
+            .map(|(at, _)| at.saturating_sub(clock))
+    }
+
+    /// Writes what is due at `now`.
+    fn run(&mut self, server: &mut Server, now: u64) {
+        let clock = self.clock(now);
+        while let Some((at, kind)) = self.keeper.due(clock)
+            && at <= clock
+        {
+            let doc = self.keeper.write(kind, clock).unwrap();
+            let content = doc.content(kind).unwrap().to_string();
+            self.keeper.written(kind, doc, Ok(print(&content)), clock);
+            server.events.insert(kind, content);
+            server.writes += 1;
+        }
+    }
+
+    fn set(&mut self, key: &str, value: Value, now: u64) {
+        let now = self.clock(now);
+        self.keeper.set(&[change(key, value)], now).unwrap();
+    }
+
+    fn value(&self, key: &str) -> Option<Value> {
+        let part = dirac_protocol::settings::part_of(key).unwrap();
+        self.keeper.shown().part(part).values.get(key).cloned()
+    }
+
+    fn state(&self, part: SettingsPart) -> SettingsState {
+        self.keeper.shown().part(part).state
+    }
+
+    fn offer(&mut self, values: &[OfferedSetting], now: u64) -> OfferOutcome {
+        self.keeper
+            .offer(SettingsPart::Account, values, false, now)
+            .unwrap()
+            .0
+    }
+}
+
+/// Everyone syncs and writes until nobody has anything to write within a
+/// minute; says how long that took.
+fn calm(server: &mut Server, devices: &mut [&mut Phone], from: u64) -> u64 {
+    let mut now = from;
+    for _ in 0..200 {
+        for device in devices.iter_mut() {
+            device.sync(server, now);
+            device.run(server, now);
+        }
+        if devices
+            .iter_mut()
+            .all(|device| device.due(now).is_none_or(|wait| wait > MINUTE))
+        {
+            for device in devices.iter_mut() {
+                device.sync(server, now);
+            }
+            return now;
+        }
+        now += SECOND;
+    }
+    panic!("the devices never came to rest: {} writes", server.writes);
+}
+
+#[test]
+fn a_change_is_written_once_two_seconds_after_the_last() {
+    let mut server = Server::default();
+    let mut device = Phone::new();
+    device.set("theme", json!("dark"), T0);
+    assert_eq!(
+        device.due(T0),
+        None,
+        "what the account has is not known yet"
+    );
+    device.sync(&server, T0);
+    assert_eq!(device.due(T0), Some(2 * SECOND));
+    device.set("clock24", json!(true), T0 + SECOND);
+    assert_eq!(device.due(T0 + SECOND), Some(2 * SECOND));
+    device.run(&mut server, T0 + 3 * SECOND);
+    assert_eq!(server.writes, 1);
+    let content: Value = serde_json::from_str(&server.events[&Kind::Preferences]).unwrap();
+    assert_eq!(
+        content,
+        json!({ "v": 1, "s": {
+            "theme": { "v": "dark", "t": T0 },
+            "clock24": { "v": true, "t": T0 + SECOND },
+        } })
+    );
+    // Its own write comes back, the same again is chosen, it starts again.
+    device.sync(&server, T0 + 4 * SECOND);
+    device.set("theme", json!("dark"), T0 + 5 * SECOND);
+    let mut device = device.restart(T0 + MINUTE);
+    device.sync(&server, T0 + MINUTE);
+    assert_eq!(device.due(T0 + MINUTE), None);
+    assert_eq!(server.writes, 1);
+}
+
+#[test]
+fn an_untouched_device_writes_nothing_and_takes_what_there_is() {
+    let mut server = Server::default();
+    let (mut a, mut b) = (Phone::new(), Phone::new());
+    calm(&mut server, &mut [&mut a, &mut b], T0);
+    assert_eq!(server.writes, 0);
+    assert_eq!(a.keeper.shown().you.kept, SettingsKept::Nothing);
+    a.set("theme", json!("dark"), T0);
+    calm(&mut server, &mut [&mut a, &mut b], T0);
+    assert_eq!(b.value("theme"), Some(json!("dark")));
+    assert_eq!(b.keeper.shown().you.kept, SettingsKept::Something);
+    assert_eq!(server.writes, 1);
+}
+
+#[test]
+fn changes_made_apart_both_stay_and_of_one_the_later() {
+    let mut server = Server::default();
+    let (mut a, mut b, mut c) = (Phone::new(), Phone::new(), Phone::new());
+    calm(&mut server, &mut [&mut a, &mut b, &mut c], T0);
+    // Offline, in an order of their own.
+    a.set("theme", json!("dark"), T0 + MINUTE);
+    b.set("theme", json!("light"), T0 + 2 * MINUTE);
+    b.set("clock24", json!(true), T0 + 2 * MINUTE);
+    a.set("markdown", json!(false), T0 + 3 * MINUTE);
+    calm(&mut server, &mut [&mut b, &mut a, &mut c], T0 + 4 * MINUTE);
+    for device in [&a, &b, &c] {
+        assert_eq!(device.value("theme"), Some(json!("light")));
+        assert_eq!(device.value("clock24"), Some(json!(true)));
+        assert_eq!(device.value("markdown"), Some(json!(false)));
+    }
+    assert!(server.writes <= 3, "{} writes", server.writes);
+}
+
+#[test]
+fn a_write_that_another_replaced_is_put_back_once() {
+    let mut server = Server::default();
+    let (mut a, mut b) = (Phone::new(), Phone::new());
+    calm(&mut server, &mut [&mut a, &mut b], T0);
+    // Both write in the same second; B's replaces A's.
+    a.set("theme", json!("dark"), T0);
+    b.set("clock24", json!(true), T0);
+    a.run(&mut server, T0 + 2 * SECOND);
+    b.run(&mut server, T0 + 2 * SECOND);
+    assert!(!server.events[&Kind::Preferences].contains("dark"));
+    calm(&mut server, &mut [&mut a, &mut b], T0 + 3 * SECOND);
+    assert_eq!(server.writes, 3);
+    assert_eq!(b.value("theme"), Some(json!("dark")));
+    assert_eq!(a.value("clock24"), Some(json!(true)));
+}
+
+#[test]
+fn clocks_that_are_wrong_do_not_stop_a_change() {
+    let mut server = Server::default();
+    // One is an hour ahead, one thinks it is 1970.
+    let mut ahead = Phone::with(Record::default(), HOUR as i64);
+    let mut old = Phone::with(Record::default(), -(T0 as i64) + 5000);
+    ahead.set("theme", json!("dark"), T0);
+    calm(&mut server, &mut [&mut ahead, &mut old], T0);
+    for (at, value) in [(1, "light"), (2, "system"), (3, "dark")] {
+        old.set("theme", json!(value), T0 + at * MINUTE);
+        calm(&mut server, &mut [&mut old, &mut ahead], T0 + at * MINUTE);
+        assert_eq!(ahead.value("theme"), Some(json!(value)));
+        assert_eq!(old.value("theme"), Some(json!(value)));
+    }
+}
+
+#[test]
+fn an_older_state_or_none_takes_nothing_from_a_device_that_knows_better() {
+    let mut server = Server::default();
+    let mut device = Phone::new();
+    device.set("theme", json!("light"), T0);
+    calm(&mut server, &mut [&mut device], T0);
+    let old = server.events.clone();
+    device.set("theme", json!("dark"), T0 + MINUTE);
+    calm(&mut server, &mut [&mut device], T0 + MINUTE);
+    assert_eq!(server.writes, 2);
+
+    // A homeserver that puts the old state back, again and again, for three
+    // days, and one that says there is nothing.
+    for replay in [old, BTreeMap::from([(Kind::Preferences, "{}".to_owned())])] {
+        let mut writes = Vec::new();
+        for minute in 0..3 * 24 * 60 {
+            let now = T0 + DAY + minute * MINUTE;
+            server.events = replay.clone();
+            let before = server.writes;
+            device.sync(&server, now);
+            assert_eq!(device.value("theme"), Some(json!("dark")));
+            device.run(&mut server, now);
+            if server.writes > before {
+                writes.push(minute);
+            }
+        }
+        assert!((1..=4).contains(&writes.len()), "{writes:?}");
+    }
+}
+
+#[test]
+fn what_is_put_back_again_and_again_is_so_ever_more_rarely() {
+    let mut server = Server::default();
+    let mut device = Phone::new();
+    device.set("theme", json!("dark"), T0);
+    calm(&mut server, &mut [&mut device], T0);
+    // Something else each time, so that each is a loss of its own.
+    let mut minutes = Vec::new();
+    for minute in 0..24 * 60 {
+        let now = T0 + DAY + minute * MINUTE;
+        let content = json!({ "v": 1, "s": { "clock24": { "v": true, "t": minute } } });
+        server.events.insert(Kind::Preferences, content.to_string());
+        let before = server.writes;
+        device.sync(&server, now);
+        device.run(&mut server, now);
+        if server.writes > before {
+            minutes.push(minute);
+        }
+    }
+    let apart: Vec<u64> = minutes.windows(2).map(|pair| pair[1] - pair[0]).collect();
+    assert!(
+        apart[0] >= 10 && apart.windows(2).all(|pair| pair[1] >= pair[0]),
+        "{apart:?}"
+    );
+    assert!(minutes.len() <= 9, "{minutes:?}");
+    // A change by the user is written as ever.
+    let now = T0 + 2 * DAY;
+    device.set("theme", json!("light"), now);
+    assert_eq!(device.due(now), Some(2 * SECOND));
+}
+
+#[test]
+fn a_write_that_fails_is_tried_again_ever_later() {
+    let mut server = Server::default();
+    let mut device = Phone::new();
+    device.set("theme", json!("dark"), T0);
+    device.sync(&server, T0);
+    let mut now = T0 + 2 * SECOND;
+    let mut waits = Vec::new();
+    for _ in 0..12 {
+        let (_, kind) = device.keeper.due(now).unwrap();
+        let doc = device.keeper.write(kind, now).unwrap();
+        assert_eq!(device.keeper.due(now), None, "one at a time");
+        device
+            .keeper
+            .written(kind, doc, Err(Failure::ForNow { wait: None }), now);
+        let wait = device.due(now).unwrap();
+        waits.push(wait / SECOND);
+        now += wait;
+        assert_eq!(device.value("theme"), Some(json!("dark")));
+        assert!(device.keeper.shown().you.waiting);
+    }
+    assert_eq!(
+        waits,
+        [5, 10, 20, 40, 80, 160, 320, 640, 1280, 2560, 3600, 3600]
+    );
+    // The homeserver names its own time, which holds when the network
+    // comes back.
+    let doc = device.keeper.write(Kind::Preferences, now).unwrap();
+    let wait = Some(2 * HOUR);
+    device
+        .keeper
+        .written(Kind::Preferences, doc, Err(Failure::ForNow { wait }), now);
+    assert_eq!(device.due(now), Some(2 * HOUR));
+    device.keeper.reached();
+    assert_eq!(device.due(now), Some(2 * HOUR), "it asked for that");
+    device.run(&mut server, now + 2 * HOUR);
+    assert_eq!(server.writes, 1);
+    assert!(!device.keeper.shown().you.waiting);
+}
+
+#[test]
+fn a_write_that_is_refused_waits_for_a_change_or_a_start() {
+    let mut server = Server::default();
+    let mut device = Phone::new();
+    device.set("theme", json!("dark"), T0);
+    device.sync(&server, T0);
+    let doc = device.keeper.write(Kind::Preferences, T0).unwrap();
+    device
+        .keeper
+        .written(Kind::Preferences, doc, Err(Failure::Refused), T0);
+    assert_eq!(device.due(T0), None);
+    assert_eq!(
+        device.keeper.shown().you.problem,
+        Some(SettingsProblem::Refused)
+    );
+    assert_eq!(device.value("theme"), Some(json!("dark")));
+    let mut again = device.restart(T0 + HOUR);
+    assert_eq!(again.keeper.shown().you.problem, None);
+    again.sync(&server, T0 + HOUR);
+    again.run(&mut server, T0 + HOUR);
+    assert_eq!(server.writes, 1);
+}
+
+#[test]
+fn a_change_made_while_a_write_is_under_way_is_written_too() {
+    let mut server = Server::default();
+    let mut device = Phone::new();
+    device.set("theme", json!("dark"), T0);
+    device.sync(&server, T0);
+    let now = T0 + 2 * SECOND;
+    let doc = device.keeper.write(Kind::Preferences, now).unwrap();
+    device.set("theme", json!("light"), now + 100);
+    let content = doc.content(Kind::Preferences).unwrap().to_string();
+    device
+        .keeper
+        .written(Kind::Preferences, doc, Ok(print(&content)), now + 200);
+    server.events.insert(Kind::Preferences, content);
+    // The answer to the first write does not undo the second change.
+    device.sync(&server, now + 300);
+    assert_eq!(device.value("theme"), Some(json!("light")));
+    calm(&mut server, &mut [&mut device], now + 400);
+    assert!(server.events[&Kind::Preferences].contains("light"));
+}
+
+#[test]
+fn a_change_survives_a_restart_and_waits_for_the_first_sync() {
+    let mut server = Server::default();
+    let mut device = Phone::new();
+    device.sync(&server, T0);
+    device.set("levels.dm", json!("ignore"), T0);
+    let mut device = device.restart(T0 + SECOND);
+    assert_eq!(device.value("levels.dm"), Some(json!("ignore")));
+    assert_eq!(device.due(T0 + HOUR), None);
+    device.sync(&server, T0 + HOUR);
+    device.run(&mut server, T0 + HOUR);
+    assert_eq!(server.writes, 1);
+}
+
+#[test]
+fn an_event_that_cannot_be_read_is_left_alone_until_the_user_says_so() {
+    let mut server = Server::default();
+    let mut device = Phone::new();
+    device.set("theme", json!("dark"), T0);
+    calm(&mut server, &mut [&mut device], T0);
+    server
+        .events
+        .insert(Kind::Preferences, json!({ "v": 99, "s": {} }).to_string());
+    device.set("clock24", json!(true), T0 + HOUR);
+    device.sync(&server, T0 + HOUR);
+    let shown = device.keeper.shown().you;
+    assert_eq!(shown.locked, Some(SettingsLock::NewerDirac));
+    assert!(shown.waiting);
+    assert_eq!(shown.values["theme"], json!("dark"));
+    assert_eq!(device.due(T0 + 2 * DAY), None);
+    device
+        .keeper
+        .choose(SettingsPart::You, SettingsChoice::Overwrite, T0 + 2 * DAY);
+    device.run(&mut server, T0 + 2 * DAY);
+    assert_eq!(server.writes, 2);
+    device.sync(&server, T0 + 2 * DAY);
+    assert_eq!(device.keeper.shown().you.locked, None);
+    assert!(server.events[&Kind::Preferences].contains("clock24"));
+}
+
+#[test]
+fn a_setting_of_a_newer_version_stays_in_the_account() {
+    let mut server = Server::default();
+    let content = json!({ "v": 1, "later": true, "s": { "wallpaper": { "v": 5, "t": 5 } } });
+    server.events.insert(Kind::Preferences, content.to_string());
+    let mut device = Phone::new();
+    device.set("theme", json!("dark"), T0);
+    calm(&mut server, &mut [&mut device], T0);
+    let content: Value = serde_json::from_str(&server.events[&Kind::Preferences]).unwrap();
+    assert_eq!(content["later"], json!(true));
+    assert_eq!(content["s"]["wallpaper"], json!({ "v": 5, "t": 5 }));
+    assert!(!device.keeper.shown().you.values.contains_key("wallpaper"));
+}
+
+#[test]
+fn more_than_fits_stays_here_and_is_told() {
+    let server = Server::default();
+    let mut device = Phone::new();
+    device.sync(&server, T0);
+    let words: Vec<_> = (0..=doc::MAX_KEYWORDS)
+        .map(|at| change(&format!("{KEYWORD}{at}"), json!(true)))
+        .collect();
+    device.keeper.set(&words, T0).unwrap();
+    let shown = device.keeper.shown();
+    assert_eq!(
+        shown.account_private.problem,
+        Some(SettingsProblem::TooLarge)
+    );
+    assert_eq!(shown.keywords.len(), doc::MAX_KEYWORDS + 1);
+}
+
+#[test]
+fn what_is_no_setting_is_refused_whole() {
+    let mut device = Phone::new();
+    let bad = [
+        change("wallpaper", json!(1)),
+        change("keyword:", json!(true)),
+        change("keyword:tea", json!("yes")),
+        change("dateFormat", json!("x".repeat(201))),
+        change("zoom", json!(1.5)),
+        change("compress.lossy", json!({ "askAbove": 1.5 })),
+    ];
+    for bad in bad {
+        let good = change("theme", json!("dark"));
+        assert!(device.keeper.set(&[good, bad], T0).is_err());
+        assert_eq!(device.value("theme"), None);
+    }
+    let wrong = [offered("activity", json!(true), true)];
+    assert!(
+        device
+            .keeper
+            .offer(SettingsPart::Account, &wrong, false, T0)
+            .is_err()
+    );
+}
+
+#[test]
+fn the_first_device_gives_the_account_what_was_chosen() {
+    let mut server = Server::default();
+    let mut device = Phone::new();
+    let values = [
+        offered("levels.dm", json!("ignore"), true),
+        offered("levels.room", json!("showUnread"), false),
+    ];
+    assert_eq!(device.offer(&values, T0), OfferOutcome::Waits);
+    assert_eq!(device.state(SettingsPart::Account), SettingsState::Starting);
+    assert_eq!(
+        device.value("levels.dm"),
+        Some(json!("ignore")),
+        "its own show meanwhile"
+    );
+    assert_eq!(device.value("levels.room"), Some(json!("showUnread")));
+    // Kept, and settled without the page.
+    let mut device = device.restart(T0);
+    calm(&mut server, &mut [&mut device], T0);
+    assert_eq!(device.state(SettingsPart::Account), SettingsState::Together);
+    let content: Value = serde_json::from_str(&server.events[&Kind::Account]).unwrap();
+    assert_eq!(
+        content["s"],
+        json!({ "levels.dm": { "v": "ignore", "t": 0 } })
+    );
+    assert!(content["set"].is_string());
+    assert_eq!(server.writes, 1);
+}
+
+#[test]
+fn a_second_device_joins_where_it_is_equal_or_chose_nothing_and_keeps_its_own_otherwise() {
+    let mut server = Server::default();
+    let mut first = Phone::new();
+    first.offer(&[offered("levels.dm", json!("ignore"), true)], T0);
+    calm(&mut server, &mut [&mut first], T0);
+
+    let mut equal = Phone::new();
+    equal.sync(&server, T0);
+    let same = [
+        offered("levels.dm", json!("ignore"), true),
+        offered("whoIsOnline", json!(true), false),
+    ];
+    assert_eq!(equal.offer(&same, T0), OfferOutcome::Joined);
+
+    let mut untouched = Phone::new();
+    untouched.sync(&server, T0);
+    let defaults = [offered("levels.dm", json!("notifyLoud"), false)];
+    assert_eq!(untouched.offer(&defaults, T0), OfferOutcome::Joined);
+    assert_eq!(untouched.value("levels.dm"), Some(json!("ignore")));
+
+    let mut other = Phone::new();
+    other.sync(&server, T0);
+    let values = [
+        offered("levels.dm", json!("notifyLoud"), false),
+        offered("whoIsOnline", json!(false), true),
+    ];
+    assert_eq!(other.offer(&values, T0), OfferOutcome::Differs);
+    assert_eq!(other.state(SettingsPart::Account), SettingsState::Undecided);
+    assert_eq!(
+        other.keeper.shown().account.differs,
+        ["levels.dm", "whoIsOnline"]
+    );
+    assert_eq!(other.value("levels.dm"), Some(json!("notifyLoud")));
+    // Its changes stay here, also one that would make them equal but for one.
+    other.set("levels.room", json!("ignore"), T0 + MINUTE);
+    first.set("levels.atRoom", json!("disable"), T0 + MINUTE);
+    calm(
+        &mut server,
+        &mut [&mut first, &mut equal, &mut untouched, &mut other],
+        T0 + MINUTE,
+    );
+    assert_eq!(server.writes, 2, "only the first device's");
+    assert_eq!(first.value("levels.room"), None);
+    assert_eq!(other.value("levels.atRoom"), None);
+    assert_eq!(equal.value("levels.atRoom"), Some(json!("disable")));
+
+    // The user chooses the account's.
+    let mut other = other.restart(T0 + HOUR);
+    other.sync(&server, T0 + HOUR);
+    other
+        .keeper
+        .choose(SettingsPart::Account, SettingsChoice::Together, T0 + HOUR);
+    assert_eq!(other.value("levels.dm"), Some(json!("ignore")));
+    assert_eq!(other.value("levels.room"), None);
+    assert_eq!(other.due(T0 + HOUR), None);
+}
+
+#[test]
+fn a_device_kept_apart_stays_so_until_the_user_says_otherwise() {
+    let mut server = Server::default();
+    let (mut a, mut b) = (Phone::new(), Phone::new());
+    a.set("levels.dm", json!("ignore"), T0);
+    calm(&mut server, &mut [&mut a, &mut b], T0);
+    b.keeper
+        .choose(SettingsPart::Account, SettingsChoice::Apart, T0);
+    assert_eq!(b.value("levels.dm"), Some(json!("ignore")));
+    b.set("levels.room", json!("ignore"), T0);
+    a.set("levels.dm", json!("notifySilent"), T0 + MINUTE);
+    let mut b = b.restart(T0 + MINUTE);
+    calm(&mut server, &mut [&mut a, &mut b], T0 + MINUTE);
+    assert_eq!(b.state(SettingsPart::Account), SettingsState::Apart);
+    assert_eq!(b.value("levels.dm"), Some(json!("ignore")));
+    assert_eq!(a.value("levels.room"), None);
+    b.keeper
+        .choose(SettingsPart::Account, SettingsChoice::Together, T0 + HOUR);
+    assert_eq!(b.value("levels.dm"), Some(json!("notifySilent")));
+
+    // In an account that has nothing, turning it on gives the device's own.
+    let (mut empty, mut lone) = (Server::default(), Phone::new());
+    lone.sync(&empty, T0);
+    lone.keeper
+        .choose(SettingsPart::Account, SettingsChoice::Apart, T0);
+    lone.set("levels.dm", json!("ignore"), T0);
+    assert_eq!(lone.due(T0), None);
+    lone.keeper
+        .choose(SettingsPart::Account, SettingsChoice::Together, T0);
+    calm(&mut empty, &mut [&mut lone], T0);
+    assert!(empty.events[&Kind::Account].contains("ignore"));
+}
+
+#[test]
+fn two_devices_that_give_at_the_same_moment_do_not_mix_their_settings() {
+    let mut server = Server::default();
+    let (mut a, mut b) = (Phone::new(), Phone::new());
+    a.sync(&server, T0);
+    b.sync(&server, T0);
+    // They differ in different settings: a merge would change both.
+    a.offer(&[offered("levels.dm", json!("ignore"), true)], T0);
+    b.offer(&[offered("levels.room", json!("ignore"), true)], T0);
+    a.run(&mut server, T0 + 2 * SECOND);
+    b.sync(&server, T0 + 2 * SECOND);
+    b.run(&mut server, T0 + 2 * SECOND);
+    assert_eq!(b.state(SettingsPart::Account), SettingsState::Undecided);
+    assert_eq!(server.writes, 1);
+    assert_eq!(b.value("levels.room"), Some(json!("ignore")));
+
+    // And where both had already sent: the later one stands, and the first
+    // keeps its screen.
+    let mut server = Server::default();
+    let (mut a, mut b) = (Phone::new(), Phone::new());
+    a.sync(&server, T0);
+    b.sync(&server, T0);
+    a.offer(&[offered("levels.dm", json!("ignore"), true)], T0);
+    b.offer(&[offered("levels.room", json!("ignore"), true)], T0);
+    a.run(&mut server, T0 + 2 * SECOND);
+    let first = Server {
+        events: server.events.clone(),
+        writes: 0,
+    };
+    b.run(&mut server, T0 + 2 * SECOND);
+    // B hears of A's event before its own.
+    b.sync(&first, T0 + 3 * SECOND);
+    b.sync(&server, T0 + 3 * SECOND);
+    calm(&mut server, &mut [&mut a, &mut b], T0 + 3 * SECOND);
+    assert_eq!(server.writes, 2);
+    assert_eq!(a.state(SettingsPart::Account), SettingsState::Undecided);
+    assert_eq!(b.state(SettingsPart::Account), SettingsState::Together);
+    assert_eq!(
+        (a.value("levels.dm"), a.value("levels.room")),
+        (Some(json!("ignore")), None)
+    );
+    assert_eq!(
+        (b.value("levels.dm"), b.value("levels.room")),
+        (None, Some(json!("ignore")))
+    );
+
+    // Two that gave the same agree without a question.
+    let mut server = Server::default();
+    let (mut a, mut b) = (Phone::new(), Phone::new());
+    for device in [&mut a, &mut b] {
+        device.sync(&server, T0);
+        device.offer(&[offered("levels.dm", json!("ignore"), true)], T0);
+    }
+    a.run(&mut server, T0 + 2 * SECOND);
+    b.run(&mut server, T0 + 2 * SECOND);
+    calm(&mut server, &mut [&mut a, &mut b], T0 + 3 * SECOND);
+    for device in [&a, &b] {
+        assert_eq!(device.state(SettingsPart::Account), SettingsState::Together);
+    }
+    assert_eq!(server.writes, 2);
+}
+
+#[test]
+fn a_page_that_offers_again_changes_nothing() {
+    let mut server = Server::default();
+    let mut device = Phone::new();
+    let mine = [offered("levels.dm", json!("ignore"), true)];
+    device.sync(&server, T0);
+    assert_eq!(device.offer(&mine, T0), OfferOutcome::Given);
+    calm(&mut server, &mut [&mut device], T0);
+    device.set("levels.dm", json!("notifyLoud"), T0 + MINUTE);
+    // Another browser of the same server, with what it had long ago.
+    assert_eq!(device.offer(&mine, T0 + MINUTE), OfferOutcome::Joined);
+    let old = [offered("levels.room", json!("ignore"), true)];
+    assert_eq!(device.offer(&old, T0 + MINUTE), OfferOutcome::Joined);
+    assert_eq!(device.state(SettingsPart::Account), SettingsState::Together);
+    assert_eq!(device.value("levels.dm"), Some(json!("notifyLoud")));
+    assert_eq!(device.value("levels.room"), None);
+}
+
+#[test]
+fn an_offer_of_the_users_part_is_answered_and_not_kept() {
+    let mut server = Server::default();
+    let mut device = Phone::new();
+    let mine = [offered("theme", json!("dark"), true)];
+    let offer = |device: &mut Phone, values: &[OfferedSetting]| {
+        device
+            .keeper
+            .offer(SettingsPart::You, values, false, T0)
+            .unwrap()
+    };
+    assert_eq!(offer(&mut device, &mine), (OfferOutcome::Waits, vec![]));
+    assert_eq!(device.value("theme"), None);
+    device.sync(&server, T0);
+    assert_eq!(offer(&mut device, &mine), (OfferOutcome::Given, vec![]));
+    assert_eq!(offer(&mut device, &mine), (OfferOutcome::Joined, vec![]));
+    let other = [
+        offered("theme", json!("system"), false),
+        offered("clock24", json!(true), true),
+    ];
+    assert_eq!(
+        offer(&mut device, &other),
+        (
+            OfferOutcome::Differs,
+            vec!["clock24".to_owned(), "theme".to_owned()]
+        )
+    );
+    assert_eq!(device.state(SettingsPart::You), SettingsState::Together);
+    calm(&mut server, &mut [&mut device], T0);
+    assert_eq!(server.writes, 1);
+}
+
+#[test]
+fn an_account_that_writes_later_does_so_within_hours_and_across_a_restart() {
+    let server = Server::default();
+    let mut keeper = Keeper::new(Record::default(), T0, || 5 * HOUR + 7);
+    keeper.answered(T0);
+    let mine = [offered("levels.dm", json!("ignore"), true)];
+    keeper
+        .offer(SettingsPart::Account, &mine, true, T0)
+        .unwrap();
+    assert_eq!(keeper.due(T0), Some((T0 + 5 * HOUR + 7, Kind::Account)));
+    let mut device = Phone { keeper, off: 0 }.restart(T0 + HOUR);
+    device.sync(&server, T0 + HOUR);
+    assert_eq!(device.due(T0 + HOUR), Some(4 * HOUR + 7));
+}
+
+#[test]
+fn a_value_kept_with_a_clock_far_ahead_can_still_be_changed() {
+    let mut server = Server::default();
+    let far = 3 * 366 * DAY;
+    let mut device = Phone::with(Record::default(), far as i64);
+    device.set("theme", json!("dark"), T0);
+    calm(&mut server, &mut [&mut device], T0);
+    // Its clock is right again.
+    device.off = 0;
+    let mut device = device.restart(T0);
+    let mut other = Phone::new();
+    calm(&mut server, &mut [&mut device, &mut other], T0);
+    assert_eq!(other.value("theme"), Some(json!("dark")));
+    other.set("theme", json!("light"), T0 + MINUTE);
+    calm(&mut server, &mut [&mut device, &mut other], T0 + MINUTE);
+    assert_eq!(device.value("theme"), Some(json!("light")));
+}
+
+#[test]
+fn a_pause_the_homeserver_asked_for_is_kept_through_a_change() {
+    let mut device = Phone::new();
+    device.sync(&Server::default(), T0);
+    device.set("theme", json!("dark"), T0);
+    let doc = device
+        .keeper
+        .write(Kind::Preferences, T0 + 2 * SECOND)
+        .unwrap();
+    let limit = Failure::ForNow { wait: Some(HOUR) };
+    device
+        .keeper
+        .written(Kind::Preferences, doc, Err(limit), T0 + 2 * SECOND);
+    device.set("clock24", json!(true), T0 + 3 * SECOND);
+    device.keeper.reached();
+    assert_eq!(device.due(T0 + 2 * SECOND), Some(HOUR));
+    assert_eq!(device.keeper.hurry(T0 + 4 * SECOND), Vec::<Kind>::new());
+}
+
+#[test]
+fn a_sign_out_hurries_what_waits_and_nothing_else() {
+    let mut server = Server::default();
+    let mut device = Phone::new();
+    device.set("theme", json!("dark"), T0);
+    assert_eq!(
+        device.keeper.hurry(T0),
+        Vec::<Kind>::new(),
+        "what the account has is not known yet"
+    );
+    device.sync(&server, T0);
+    assert_eq!(device.keeper.hurry(T0), vec![Kind::Preferences]);
+    device.run(&mut server, T0);
+    assert_eq!(server.writes, 1);
+    assert_eq!(device.keeper.hurry(T0), Vec::<Kind>::new());
+}

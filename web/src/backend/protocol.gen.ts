@@ -3281,8 +3281,10 @@ export type SettingsOf = {
  */
 values: { [key in string]: JsonValue }, kept: SettingsKept,
 /**
- * What this device goes by, for the account's own parts; the user's
- * parts are always `together` here, the UI decides whom it follows.
+ * What this device goes by, for the account's own parts. Whom the
+ * user's parts follow is the UI's to decide; they are `together` here,
+ * but for `undecided` when another device gave the account its settings
+ * in the same moment as this one, and they differ.
  */
 state: SettingsState,
 /**
@@ -4014,6 +4016,9 @@ export interface Commands {
   'search.reset': { params: ResetIndexParams; result: null };
   'search.setIndexing': { params: SetIndexingParams; result: null };
   'room.checkMembership': { params: RoomParams; result: null };
+  'settings.set': { params: SetSettingsParams; result: null };
+  'settings.offer': { params: OfferSettingsParams; result: SettingsOffered };
+  'settings.choose': { params: ChooseSettingsParams; result: null };
   'account.setData': { params: SetAccountDataParams; result: null };
   'account.listData': { params: ListAccountDataParams; result: Array<AccountDataEntry> };
   'account.clearCache': { params: Empty; result: null };
@@ -4106,6 +4111,7 @@ export interface Streams {
   'blockedMentions': { params: Empty; shape: 'value'; item: BlockedMentions; snapshot: BlockedMentions; op: never };
   'readElsewhere': { params: Empty; shape: 'value'; item: ReadElsewhere | null; snapshot: ReadElsewhere | null; op: never };
   'push': { params: Empty; shape: 'value'; item: PushState; snapshot: PushState; op: never };
+  'settings': { params: Empty; shape: 'value'; item: AccountSettings; snapshot: AccountSettings; op: never };
   'accountData': { params: AccountDataParams; shape: 'value'; item: JsonValue | null; snapshot: JsonValue | null; op: never };
   'accountDataEvents': { params: ListAccountDataParams; shape: 'keyed'; item: AccountDataEntry; snapshot: Array<AccountDataEntry>; op: KeyedOp<AccountDataEntry> };
   'presence': { params: PresenceParams; shape: 'keyed'; item: UserPresence; snapshot: Array<UserPresence>; op: KeyedOp<UserPresence> };
@@ -4207,6 +4213,9 @@ export const COMMANDS = {
   'search.reset': { scope: 'account' },
   'search.setIndexing': { scope: 'account' },
   'room.checkMembership': { scope: 'account' },
+  'settings.set': { scope: 'account' },
+  'settings.offer': { scope: 'account' },
+  'settings.choose': { scope: 'account' },
   'account.setData': { scope: 'account' },
   'account.listData': { scope: 'account' },
   'account.clearCache': { scope: 'account' },
@@ -4293,6 +4302,7 @@ export const STREAMS = {
   'blockedMentions': { scope: 'account', shape: 'value' },
   'readElsewhere': { scope: 'account', shape: 'value' },
   'push': { scope: 'account', shape: 'value' },
+  'settings': { scope: 'account', shape: 'value' },
   'accountData': { scope: 'account', shape: 'value' },
   'accountDataEvents': { scope: 'account', shape: 'keyed', key: 'type' },
   'presence': { scope: 'account', shape: 'keyed', key: 'userId' },

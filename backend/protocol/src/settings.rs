@@ -220,8 +220,10 @@ pub struct SettingsOf {
     /// user's parts the account's.
     pub values: BTreeMap<String, Json>,
     pub kept: SettingsKept,
-    /// What this device goes by, for the account's own parts; the user's
-    /// parts are always `together` here, the UI decides whom it follows.
+    /// What this device goes by, for the account's own parts. Whom the
+    /// user's parts follow is the UI's to decide; they are `together` here,
+    /// but for `undecided` when another device gave the account its settings
+    /// in the same moment as this one, and they differ.
     pub state: SettingsState,
     /// The names in which this device differs from the account, while
     /// `state` is `undecided` or `apart`. A keyword counts with its prefix.
@@ -415,9 +417,10 @@ pub struct ChooseSettingsParams {
 #[serde(rename_all = "camelCase")]
 pub enum SettingsChoice {
     /// The account's own part: go by what the account has, or give it this
-    /// device's where it has nothing.
+    /// device's where it has nothing. The user's part: ends `undecided`.
     Together,
-    /// The account's own part: this device keeps its own.
+    /// The account's own part: this device keeps its own. The user's part:
+    /// ends `undecided`.
     Apart,
     /// Write over an event this version cannot read (`newerDirac`,
     /// `damaged`, `tooLarge`).

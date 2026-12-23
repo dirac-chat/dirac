@@ -68,6 +68,7 @@ mod rooms;
 pub(crate) mod search;
 mod send_queue;
 mod session;
+mod settings;
 mod spaces;
 mod stall;
 mod threads;
@@ -109,12 +110,13 @@ use dirac_protocol::{
     RoomMention, RoomMentionNames, RoomMentions, RoomMentionsLoaded, RoomPrepareToEncrypt,
     RoomSetState, RoomSetTyping, RoomShareHistory, RoomStopMentions, RoomUnban, RoomVia, RoomWarm,
     RoomsMarkRead, SearchCount, SearchEmoji, SearchForgetRoom, SearchMessage, SearchMessages,
-    SearchPickRoom, SearchReset, SearchSetIndexing, SearchSuggest, Subscribe, ThreadsMore,
-    TimelineCancel, TimelineCancelEdit, TimelineEdit, TimelineFillGap, TimelineMarkRead,
-    TimelinePaginate, TimelineReact, TimelineRedact, TimelineRetry, TimelineSend,
-    TimelineSendAttachment, TimelineSendConfirmed, UserIgnore, UserRoomsOf, UserUnignore,
-    UserVerificationOf, VerificationAccept, VerificationCancel, VerificationConfirm,
-    VerificationRequest, VerificationRequestUser, VerificationScan, VerificationStartSas,
+    SearchPickRoom, SearchReset, SearchSetIndexing, SearchSuggest, SettingsChoose, SettingsOffer,
+    SettingsSet, Subscribe, ThreadsMore, TimelineCancel, TimelineCancelEdit, TimelineEdit,
+    TimelineFillGap, TimelineMarkRead, TimelinePaginate, TimelineReact, TimelineRedact,
+    TimelineRetry, TimelineSend, TimelineSendAttachment, TimelineSendConfirmed, UserIgnore,
+    UserRoomsOf, UserUnignore, UserVerificationOf, VerificationAccept, VerificationCancel,
+    VerificationConfirm, VerificationRequest, VerificationRequestUser, VerificationScan,
+    VerificationStartSas,
     accounts::{AccountPhase, AccountSummary, Attention, UnreadTotals},
     envelope::Down,
     media::UploadProgress,
@@ -425,6 +427,8 @@ pub(crate) struct Active {
     pub search: Arc<search::SearchIndex>,
     /// The emoji the user uses most.
     pub emoji: emoji::Usage,
+    /// The settings the account keeps for its user.
+    pub settings: settings::Settings,
     /// Who spoke in each room lately, and whom the account mentioned.
     pub recency: recency::Recency,
     /// The user's own typing notices.
@@ -2414,6 +2418,15 @@ impl Inner {
                 self.bound(bound).await?.pushes.ack(p);
                 reply::<NotificationsAck>(())
             }),
+            Request::SettingsSet(p) => op!(reply::<SettingsSet>(
+                self.bound(bound).await?.set_settings(p).await?
+            )),
+            Request::SettingsOffer(p) => op!(reply::<SettingsOffer>(
+                self.bound(bound).await?.offer_settings(p).await?
+            )),
+            Request::SettingsChoose(p) => op!(reply::<SettingsChoose>(
+                self.bound(bound).await?.choose_settings(p).await?
+            )),
             Request::AccountSetData(p) => op!(reply::<AccountSetData>(
                 self.bound(bound).await?.set_account_data(p).await?
             )),
@@ -2646,6 +2659,7 @@ impl Inner {
             }
             Subscribe::UserRoomsStream(p) => work(move || active.user_rooms_stream(p, emitter)),
             Subscribe::ReadersStream(p) => work(move || active.readers_stream(p, emitter)),
+            Subscribe::SettingsStream(_) => work(move || active.settings_stream(emitter)),
             Subscribe::AccountData(p) => work(move || active.account_data_stream(p, emitter)),
             Subscribe::BlockedMentionsStream(_) => {
                 work(move || active.blocked_mentions_stream(emitter))
