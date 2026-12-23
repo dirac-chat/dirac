@@ -83,7 +83,7 @@ await mainViewSuite((check) => {
     await timeline.getByRole('button', { name: 'Retry', exact: true }).click();
     await eventually(() => chosen(view), ['Salad']);
     await eventually(() => votes(view), [['salad'], ['salad'], ['salad']]);
-    assert.match(await shown.innerText(), /2 votes/);
+    await shown.getByText('2 votes', { exact: true }).waitFor();
     assert.equal(await timeline.getByText('not counted yet').count(), 0);
   });
 

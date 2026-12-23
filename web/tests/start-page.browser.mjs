@@ -209,6 +209,8 @@ await mainViewSuite((check) => {
       async (view) => {
         await view.sees(view.message('Trail note 260'));
         for (const id of IDS) await view.world('unread', `!${id}:example.org`, { messages: 1 });
+        // The page orders the rooms by what the app knows when it opens.
+        await view.link('Notices 1 unread message').waitFor();
         await go(view, '/home/');
         await view.button('Show 3 more').waitFor();
         const measures = await start(view).evaluate((page) => {
