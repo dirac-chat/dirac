@@ -127,6 +127,23 @@ test('a spoiler is a button that is pressed until it is opened', () => {
   );
 });
 
+test('a message with a spoiler in one line keeps its words apart and the spoiler hidden', () => {
+  const line = (html: string) =>
+    renderToStaticMarkup(
+      createElement(Fragment, null, reader.scaleSystemEmojiWithSpoilers(html))
+    ).replace(/ class="[^"]*"/g, '');
+  assert.equal(
+    line(
+      '<p>one</p><ul><li>two</li><li>three</li></ul>four<br>five <span data-mx-spoiler>x</span>'
+    ),
+    'one two three four five <span>x</span>'
+  );
+  assert.equal(
+    line('<b>one</b> <span data-mx-spoiler="why">x</span>'),
+    'one <span title="why">x</span>'
+  );
+});
+
 test('code shows to the character, with its language and what copies it', () => {
   const html = shown('<pre><code class="language-js">a &lt; b\n\n  c</code></pre>');
   assert.match(html, /JavaScript/);

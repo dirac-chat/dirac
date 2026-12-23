@@ -240,7 +240,11 @@ export const scaleSystemEmoji = (text: string): (string | React.JSX.Element)[] =
 // text plus spoiler spans, then render those spans hidden and non-interactive.
 export const scaleSystemEmojiWithSpoilers = (formattedBody: string): ReactNode => {
   const onlySpoilers = sanitizeHtml(
-    trimReplyFromFormattedBody(formattedBody).replace(/<br\s*\/?>/gi, ' '),
+    // In one line: what stood on lines of its own is kept apart by a space.
+    trimReplyFromFormattedBody(formattedBody).replace(
+      /<(?:br|hr)\s*\/?>|<\/(?:p|div|li|h[1-6]|blockquote|pre|t[dhr]|summary)>/gi,
+      ' '
+    ),
     {
       allowedTags: ['span'],
       allowedAttributes: { span: ['data-mx-spoiler'] },

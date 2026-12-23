@@ -28,6 +28,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - A table in a message has lines between its cells, keeps its words whole and scrolls sideways when it is too wide. On a phone its columns shrank to single letters.
 - Quotes and lists many levels deep, as some bridges and mailing lists make them, stay within their message on a phone. The words ran off the screen.
 - Messages in Arabic, Hebrew and other scripts that run from the right do, line by line, with their punctuation, lists and quotes on the right side.
+- The line above a reply keeps the words of a message with a spoiler and several paragraphs apart. The last word of one ran into the first of the next.
 - A link whose words are an address in bold or italics is one link. It was two, one inside the other.
 - Code within a line looks like code also when the app it comes from names its language.
 - Underscores within a word stay as they are, as in `my_file_name.txt`. A part of the word went out in italics or underlined, without its underscores.
