@@ -888,6 +888,11 @@ check('opening a page keeps nothing, and asks once for what it shows', async (vi
     await page.evaluate((to) => {
       window.location.hash = `#/home/!room:harbor.example?settings=${to}`;
     }, name);
+    // What it asks for comes in its own time, and nothing more after it.
+    const wanted = seen + ASKED[name].length;
+    await page
+      .waitForFunction((count) => window.mockBackend.calls().length >= count, wanted)
+      .catch(() => {});
     await page.waitForTimeout(250);
     const all = await page.evaluate(() =>
       window.mockBackend.calls().map(({ method, params }) => {
