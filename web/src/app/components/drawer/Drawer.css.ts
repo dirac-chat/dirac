@@ -87,6 +87,8 @@ export const DrawerBodyToTheTop = style([
 // to the full sheet width, mirroring the old MobileActionMenu behavior.
 globalStyle(`${DrawerBody} > *`, {
   width: '100% !important',
+  // With large letters the least width of a menu is more than a phone has.
+  minWidth: '0 !important',
   maxWidth: 'none !important',
   border: 'none !important',
   borderRadius: '0 !important',

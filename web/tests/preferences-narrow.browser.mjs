@@ -144,4 +144,62 @@ PAGES.forEach(([name, address, query]) =>
   )
 );
 
+/** Makes all letters twice as large. */
+const twiceAsLarge = (page) =>
+  page.evaluate(async () => {
+    document.documentElement.style.fontSize = '200%';
+    for (let frames = 0; frames < 3; frames += 1) await new Promise(requestAnimationFrame);
+  });
+/** Where the words themselves stand, not the box they are in. */
+const placesOf = (locator) =>
+  locator.evaluateAll((all) =>
+    all.map((one) => {
+      const words = document.createRange();
+      words.selectNodeContents(one);
+      const { left, right } = words.getBoundingClientRect();
+      return { left, right };
+    })
+  );
+
+check(
+  'with letters twice as large a long menu stands within the screen',
+  async (view) => {
+    const { page, settings, done } = await open(view, {
+      at: 'settings=appearance',
+      viewport: { width: 360, height: HEIGHT },
+    });
+    await twiceAsLarge(page);
+    await settings.getByRole('button', { name: /^Time zone: / }).tap();
+    const zone = page.getByText('Africa/Accra', { exact: true });
+    await zone.waitFor();
+    const [{ left, right }] = await placesOf(zone);
+    assert.ok(left >= 0 && right <= 360, `from ${left} to ${right}`);
+    await done();
+  },
+  ['phone']
+);
+
+check(
+  'with letters twice as large the names over the columns do not touch',
+  async (view) => {
+    const { page, settings, done } = await open(view, {
+      at: at(ASTRO, 'mine-notifications'),
+      viewport: { width: 360, height: HEIGHT },
+    });
+    await twiceAsLarge(page);
+    const names = ['Usual', 'Sound', 'Silent', 'Mark', 'Nothing'];
+    const heads = settings
+      .locator('span[aria-hidden=true] > span')
+      .filter({ hasText: new RegExp(`^(${names.join('|')})$`) });
+    await heads.first().waitFor();
+    assert.deepEqual(await heads.allInnerTexts(), names);
+    const places = await placesOf(heads);
+    const touching = names.filter((_, i) => i > 0 && places[i].left < places[i - 1].right + 4);
+    assert.deepEqual(touching, []);
+    assert.ok(places.at(-1).right <= 360);
+    await done();
+  },
+  ['phone']
+);
+
 await run();

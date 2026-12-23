@@ -1,7 +1,10 @@
-import { style } from '@vanilla-extract/css';
+import { globalStyle, style } from '@vanilla-extract/css';
 import { color, config, toRem } from 'folds';
 import { faint, hairline } from './tints';
 import { narrow, pageWidth } from './width.css';
+
+// Only letters larger than usual make a phone's page this narrow.
+const squeezed = `${pageWidth} (max-width: 17rem)`;
 
 // Where the names would be squeezed beside the columns, they stand over them.
 const cramped = `${pageWidth} (max-width: ${344 / 16}rem)`;
@@ -52,6 +55,10 @@ export const GridHead = style({
   padding: `${toRem(4)} 0 ${toRem(8)}`,
   textAlign: 'center',
   opacity: 0.8,
+});
+// With large letters on a phone the words of five columns would run into one another.
+globalStyle(`${GridHead} > span`, {
+  '@container': { [squeezed]: { fontSize: '4cqi' } },
 });
 
 export const GridGroup = style({
