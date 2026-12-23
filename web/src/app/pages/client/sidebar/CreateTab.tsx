@@ -1,323 +1,238 @@
-import React, { MouseEventHandler, ReactNode, useState } from 'react';
-import {
-  Avatar,
-  Box,
-  Button,
-  color,
-  config,
-  Icon,
-  Icons,
-  Menu,
-  RectCords,
-  Text,
-  toRem,
-} from 'folds';
+import React, { ReactNode, useState } from 'react';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { FocusTrap } from 'focus-trap-react';
-import { Link, useLocation, useNavigate } from 'react-router-dom';
-import { getAddAccountPath } from '../../auth/addAccountPath';
+import { Avatar, Box, Icon, IconSrc, Icons, Menu, MenuItem, RectCords, Text, config } from 'folds';
+import { useAccount } from '../../../../backend/hooks';
 import {
   drawerAwareAllowOutsideClick,
   drawerAwareClickOutsideDeactivates,
 } from '../../../components/drawer/focusTrap';
+import { JoinAddressPrompt } from '../../../components/join-address-prompt';
+import { PopOut } from '../../../components/popout';
 import { SidebarAvatar, SidebarItem, SidebarItemTooltip } from '../../../components/sidebar';
+import { exploreStartPath } from '../../../features/explore-rooms/place';
+import { useClientConfig } from '../../../hooks/useClientConfig';
+import { navigateAfterModalHistory } from '../../../hooks/useModalHistoryClose';
+import { useMenuInDrawer } from '../../../hooks/usePointerInput';
+import { useSwitchAccount } from '../../../hooks/useSwitchAccount';
+import { useOpenCreateBox } from '../../../state/createBox';
 import { stopPropagation } from '../../../utils/keyboard';
-import { SequenceCard } from '../../../components/sequence-card';
-import { SettingTile } from '../../../components/setting-tile';
-import { ContainerColor } from '../../../styles/ContainerColor.css';
+import { getAddAccountPath } from '../../auth/addAccountPath';
 import {
   encodeSearchParamValueArray,
-  getSpaceLobbyPath,
+  getHomeRoomPath,
   getSpacePath,
   withSearchParam,
 } from '../../pathUtils';
-import { useOpenCreateBox } from '../../../state/createBox';
-import { JoinAddressPrompt } from '../../../components/join-address-prompt';
-import { _RoomSearchParams } from '../../paths';
-import { ScreenSize, useScreenSizeContext } from '../../../hooks/useScreenSize';
-import { useMenuInDrawer } from '../../../hooks/usePointerInput';
-import { MobileActionMenu } from '../../../components/mobile-action-menu';
-import { PopOut } from '../../../components/popout';
-import { useSwitchAccount } from '../../../hooks/useSwitchAccount';
-import { useAccount } from '../../../../backend/hooks';
-import { useClientConfig } from '../../../hooks/useClientConfig';
-import { useSetMobileNavOpen } from '../../../state/mobileNav';
-import { EXPLORE_ROOMS, exploreStartPath } from '../../../features/explore-rooms';
+import type { _RoomSearchParams } from '../../paths';
+import * as css from './CreateTab.css';
 
-export type AddChoice = { account: string; name: string; picture: ReactNode };
-
-type CreateTabProps = {
-  /**
-   * The account the button adds to, when it is not the open one: each of
-   * its actions opens that account first, at the page it asks for.
-   */
-  account?: string;
-  /**
-   * The one "+" at the end of a phone's rail: its drawer starts with the
-   * accounts' pictures (with two or more), the open one chosen, above what
-   * can be added to it; Add Account is a button of its own below.
-   */
-  choices?: AddChoice[];
+type EntryProps = {
+  icon: IconSrc;
+  name: string;
+  mobile: boolean;
+  onClick: () => void;
+  className?: string;
+  'data-testid'?: string;
 };
 
-export function CreateTab({ account: fixed, choices }: CreateTabProps = {}) {
-  const open = useAccount();
+function Entry({ icon, name, mobile, ...props }: EntryProps) {
+  return (
+    <MenuItem
+      {...props}
+      size={mobile ? '400' : '300'}
+      radii="300"
+      before={<Icon size="100" src={icon} />}
+    >
+      <Text as="span" size="T300" truncate>
+        {name}
+      </Text>
+    </MenuItem>
+  );
+}
+
+/** An account to choose, on a rail with one "+" for all. */
+type Choice = { account: string; name: string; picture: ReactNode };
+
+type CreateTabProps = {
+  /** Whose spaces it adds to; without one, the open account's. */
+  account?: string;
+  /** One "+" for all of these. It starts with the open one, and offers Add Account too. */
+  choices?: Choice[];
+};
+
+export function CreateTab({ account, choices }: CreateTabProps) {
+  const ownAccount = useAccount();
+  // With an account named, this is on another account's part of the rail.
+  const openAccount = account === undefined ? ownAccount : undefined;
+  const [anchor, setAnchor] = useState<RectCords>();
+  const mobile = useMenuInDrawer(anchor);
   const [chosen, setChosen] = useState<string>();
-  // The drawer of a phone's "+" acts on the account picked in it.
-  const picked = chosen && chosen !== open ? chosen : undefined;
-  const account = choices ? picked : fixed;
-  const location = useLocation();
-  const switchTo = useSwitchAccount();
-  const create = useOpenCreateBox();
-  const screenSize = useScreenSizeContext();
+  const adding = chosen ?? account ?? ownAccount;
+  /** The account a room is to be opened for, while its address is asked for. */
+  const [joining, setJoining] = useState<string>();
 
   const navigate = useNavigate();
-  const setMobileNavOpen = useSetMobileNavOpen();
-  const [menuCords, setMenuCords] = useState<RectCords>();
-  const mobileMenu = useMenuInDrawer(menuCords);
-  const [joinAddress, setJoinAddress] = useState(false);
+  const location = useLocation();
+  const switchTo = useSwitchAccount();
+  const createBox = useOpenCreateBox();
+  const clientConfig = useClientConfig();
 
-  const handleMenu: MouseEventHandler<HTMLButtonElement> = (evt) => {
-    setChosen(undefined);
-    setMenuCords(menuCords ? undefined : evt.currentTarget.getBoundingClientRect());
+  const openAt = (whose: string, path: string) => {
+    if (whose === openAccount) navigate(path);
+    else switchTo(whose, { kind: 'path', path }).catch(() => undefined);
   };
-
-  /** Opens a page of the client in the account the button belongs to. */
-  const openPage = (path: string) => {
-    if (account !== undefined) {
-      switchTo(account, { kind: 'path', path }).catch(() => undefined);
-    } else {
-      // Open already, it is no second step for Back.
-      const same = (one: string) => one.replace(/\/+$/, '');
-      navigate(path, { replace: same(path) === same(location.pathname) });
-    }
-  };
-
-  const handleCreateSpace = async () => {
-    setMenuCords(undefined);
-    if (account === undefined) {
-      create({ kind: 'space' });
+  const createSpace = () => {
+    if (adding === openAccount) {
+      createBox({ kind: 'space' });
       return;
     }
-    const outcome = await switchTo(account, { kind: 'home' }).catch(() => undefined);
-    if (outcome?.status === 'opened') create({ kind: 'space', account });
+    switchTo(adding, { kind: 'home' })
+      .then(({ status }) => {
+        if (status === 'opened') createBox({ kind: 'space', account: adding });
+      })
+      .catch(() => undefined);
   };
-
-  const clientConfig = useClientConfig();
-  const handleExplore = () => {
-    openPage(exploreStartPath(clientConfig, account ?? open));
-    // Asked for from the list lying over that very page.
-    if (account === undefined) setMobileNavOpen(false);
-    setMenuCords(undefined);
+  const close = () => {
+    setAnchor(undefined);
+    setChosen(undefined);
   };
+  // A sheet has a step of its own in the history: it is taken back before
+  // anything else opens, or Back would come to it again.
+  const then = (act: () => void) => () =>
+    navigateAfterModalHistory(() => {
+      close();
+      act();
+    });
 
-  const handleJoinWithAddress = () => {
-    setMenuCords(undefined);
-    setTimeout(() => setJoinAddress(true), 100);
-  };
-
-  const shownChoice = chosen ?? open;
-  const options = (
+  const several = choices && choices.length > 1 ? choices : undefined;
+  const entries = (
     <>
-      {choices && choices.length > 1 && (
-        <Box direction="Column" gap="200" style={{ padding: config.space.S300 }}>
-          <Text size="L400">
-            Add to {choices.find((choice) => choice.account === shownChoice)?.name}
-          </Text>
-          <Box gap="300" wrap="Wrap" role="radiogroup" aria-label="Account">
-            {choices.map((choice) => (
-              <button
-                key={choice.account}
-                type="button"
-                role="radio"
-                aria-checked={choice.account === shownChoice}
-                aria-label={choice.name}
-                onClick={() => setChosen(choice.account)}
-                style={{
-                  position: 'relative',
-                  flexShrink: 0,
-                  width: toRem(44),
-                  height: toRem(44),
-                  padding: 0,
-                  border: 'none',
-                  borderRadius: config.radii.R400,
-                  overflow: 'hidden',
-                  background: 'none',
-                  outline:
-                    choice.account === shownChoice
-                      ? `${config.borderWidth.B600} solid ${color.Primary.Main}`
-                      : 'none',
-                  outlineOffset: toRem(2),
-                  opacity: choice.account === shownChoice ? 1 : 0.6,
-                }}
-              >
-                <Avatar radii="400" style={{ position: 'relative', width: '100%', height: '100%' }}>
-                  {choice.picture}
-                </Avatar>
-              </button>
-            ))}
-          </Box>
-        </Box>
-      )}
-      <SequenceCard
-        style={{ padding: config.space.S300 }}
-        variant={choices ? 'SurfaceVariant' : 'Surface'}
-        direction="Column"
-        gap="100"
-        radii="0"
-        as="button"
-        type="button"
-        onClick={handleCreateSpace}
-      >
-        <SettingTile before={<Icon size="400" src={Icons.Space} />}>
-          <Text size="H6">Create Space</Text>
-        </SettingTile>
-      </SequenceCard>
-      <SequenceCard
-        style={{ padding: config.space.S300 }}
-        variant={choices ? 'SurfaceVariant' : 'Surface'}
-        direction="Column"
-        gap="100"
-        radii="0"
-        as="button"
-        type="button"
-        onClick={handleJoinWithAddress}
-      >
-        <SettingTile before={<Icon size="400" src={Icons.Link} />}>
-          <Text size="H6">Join with Address</Text>
-        </SettingTile>
-      </SequenceCard>
-      <SequenceCard
-        style={{ padding: config.space.S300 }}
-        variant={choices ? 'SurfaceVariant' : 'Surface'}
-        direction="Column"
-        gap="100"
-        radii="0"
-        as="button"
-        type="button"
-        onClick={handleExplore}
+      <Entry icon={Icons.Space} name="Create Space" mobile={mobile} onClick={then(createSpace)} />
+      <Entry
+        icon={Icons.Link}
+        name="Join with Address"
+        mobile={mobile}
+        onClick={then(() => setJoining(adding))}
+      />
+      <Entry
+        icon={Icons.Explore}
+        name="Explore Rooms"
+        mobile={mobile}
         data-testid="explore-tab"
-      >
-        <SettingTile before={<Icon size="400" src={Icons.Explore} />}>
-          <Text size="H6">{EXPLORE_ROOMS}</Text>
-        </SettingTile>
-      </SequenceCard>
+        onClick={then(() => openAt(adding, exploreStartPath(clientConfig, adding)))}
+      />
     </>
-  );
-  const menu = (
-    <Menu style={mobileMenu ? { width: '100%' } : undefined}>
-      {choices ? (
-        // What is added to the account picked stands together in one card;
-        // another account is added to none of them, so it stands outside.
-        <Box
-          direction="Column"
-          gap="400"
-          style={{ padding: `${config.space.S200} ${config.space.S300}` }}
-        >
-          <Box
-            direction="Column"
-            data-testid="add-to-account"
-            style={{
-              backgroundColor: color.SurfaceVariant.Container,
-              borderRadius: config.radii.R500,
-              overflow: 'hidden',
-            }}
-          >
-            {options}
-          </Box>
-          <Button
-            as={Link}
-            to={getAddAccountPath(location)}
-            onClick={() => setMenuCords(undefined)}
-            variant="Secondary"
-            fill="Soft"
-            size="500"
-            radii="400"
-            before={<Icon size="200" src={Icons.UserPlus} />}
-            data-testid="add-account-tab"
-          >
-            <Text as="span" size="B500">
-              Add Account
-            </Text>
-          </Button>
-        </Box>
-      ) : (
-        <Box direction="Column">{options}</Box>
-      )}
-    </Menu>
   );
 
   return (
-    <SidebarItem>
-      <SidebarItemTooltip tooltip="Add">
-        {(triggerRef) => (
-          <>
-            {menuCords && mobileMenu && (
-              <MobileActionMenu open requestClose={() => setMenuCords(undefined)}>
-                {menu}
-              </MobileActionMenu>
-            )}
-            {!mobileMenu && (
-              <PopOut
-                anchor={menuCords}
-                position="Right"
-                align="Center"
-                content={
-                  <FocusTrap
-                    focusTrapOptions={{
-                      returnFocusOnDeactivate: false,
-                      initialFocus: false,
-                      onDeactivate: () => setMenuCords(undefined),
-                      clickOutsideDeactivates: drawerAwareClickOutsideDeactivates,
-                      allowOutsideClick: drawerAwareAllowOutsideClick,
-                      isKeyForward: (evt: KeyboardEvent) =>
-                        evt.key === 'ArrowDown' || evt.key === 'ArrowRight',
-                      isKeyBackward: (evt: KeyboardEvent) =>
-                        evt.key === 'ArrowUp' || evt.key === 'ArrowLeft',
-                      escapeDeactivates: stopPropagation,
-                    }}
-                  >
-                    {menu}
-                  </FocusTrap>
-                }
-              />
-            )}
-            <SidebarAvatar
-              className={menuCords ? ContainerColor({ variant: 'Surface' }) : undefined}
-              as="button"
-              ref={triggerRef}
-              outlined
-              onClick={handleMenu}
-              data-testid="create-tab"
-              aria-label="Add"
-              aria-expanded={!!menuCords}
-            >
+    <>
+      <SidebarItem
+        as="button"
+        type="button"
+        aria-label="Add"
+        aria-expanded={!!anchor}
+        data-testid="create-tab"
+        onClick={(evt) => {
+          const cords = evt.currentTarget.getBoundingClientRect();
+          setAnchor((current) => (current ? undefined : cords));
+        }}
+      >
+        <SidebarItemTooltip tooltip="Add">
+          {(triggerRef) => (
+            <SidebarAvatar ref={triggerRef} outlined>
               <Icon src={Icons.Plus} />
             </SidebarAvatar>
-            {joinAddress && (
-              <JoinAddressPrompt
-                onCancel={() => setJoinAddress(false)}
-                onOpen={(roomIdOrAlias, viaServers) => {
-                  setJoinAddress(false);
-                  // On a desktop the space opens at its lobby, the page its
-                  // own address leads to, so that the servers to reach it
-                  // through are not lost on the way.
-                  const path =
-                    screenSize === ScreenSize.Mobile
-                      ? getSpacePath(roomIdOrAlias)
-                      : getSpaceLobbyPath(roomIdOrAlias);
-                  openPage(
-                    viaServers
-                      ? withSearchParam<_RoomSearchParams>(path, {
-                          viaServers: encodeSearchParamValueArray(viaServers),
-                        })
-                      : path
-                  );
-                }}
-              />
-            )}
-          </>
-        )}
-      </SidebarItemTooltip>
-    </SidebarItem>
+          )}
+        </SidebarItemTooltip>
+      </SidebarItem>
+      <PopOut
+        anchor={anchor}
+        position="Right"
+        align="Center"
+        content={
+          <FocusTrap
+            focusTrapOptions={{
+              initialFocus: false,
+              returnFocusOnDeactivate: false,
+              onDeactivate: close,
+              clickOutsideDeactivates: drawerAwareClickOutsideDeactivates,
+              allowOutsideClick: drawerAwareAllowOutsideClick,
+              isKeyForward: (evt: KeyboardEvent) => evt.key === 'ArrowDown',
+              isKeyBackward: (evt: KeyboardEvent) => evt.key === 'ArrowUp',
+              escapeDeactivates: stopPropagation,
+            }}
+          >
+            <Menu style={mobile ? { width: '100%' } : undefined}>
+              <Box
+                direction="Column"
+                gap="100"
+                style={{ padding: mobile ? config.space.S200 : config.space.S100 }}
+              >
+                {choices ? (
+                  <>
+                    <div className={css.Card} data-testid="add-to-account">
+                      {several && (
+                        <>
+                          <div className={css.Choices} role="radiogroup" aria-label="Account">
+                            {several.map((choice) => (
+                              <button
+                                key={choice.account}
+                                type="button"
+                                role="radio"
+                                className={css.Choice}
+                                aria-checked={choice.account === adding}
+                                aria-label={choice.name}
+                                title={choice.account}
+                                onClick={() => setChosen(choice.account)}
+                              >
+                                <Avatar size="400">{choice.picture}</Avatar>
+                              </button>
+                            ))}
+                          </div>
+                          <Text className={css.AddTo} size="L400" truncate>
+                            {`Add to ${several.find((one) => one.account === adding)?.name ?? ''}`}
+                          </Text>
+                        </>
+                      )}
+                      {entries}
+                    </div>
+                    <Entry
+                      icon={Icons.UserPlus}
+                      name="Add Account"
+                      mobile={mobile}
+                      className={css.AddAccount}
+                      data-testid="add-account-tab"
+                      onClick={then(() => navigate(getAddAccountPath(location)))}
+                    />
+                  </>
+                ) : (
+                  entries
+                )}
+              </Box>
+            </Menu>
+          </FocusTrap>
+        }
+      />
+      {joining !== undefined && (
+        <JoinAddressPrompt
+          onCancel={() => setJoining(undefined)}
+          onOpen={(roomIdOrAlias, viaServers, eventId) => {
+            setJoining(undefined);
+            const path = eventId
+              ? getHomeRoomPath(roomIdOrAlias, eventId)
+              : getSpacePath(roomIdOrAlias);
+            openAt(
+              joining,
+              viaServers
+                ? withSearchParam<_RoomSearchParams>(path, {
+                    viaServers: encodeSearchParamValueArray(viaServers),
+                  })
+                : path
+            );
+          }}
+        />
+      )}
+    </>
   );
 }

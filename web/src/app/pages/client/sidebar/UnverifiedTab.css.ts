@@ -1,24 +1,20 @@
-import { keyframes, style } from '@vanilla-extract/css';
-import { color, toRem } from 'folds';
+import { style } from '@vanilla-extract/css';
+import { color } from 'folds';
 
-const pushRight = keyframes({
-  from: {
-    transform: `translateX(${toRem(2)}) scale(1)`,
-  },
-  to: {
-    transform: 'translateX(0) scale(1)',
-  },
-});
-
+/** Under the picture of an account, whose head grows by it (`AccountRail.css.ts`). */
 export const UnverifiedTab = style({
-  animationName: pushRight,
-  animationDuration: '400ms',
-  animationIterationCount: 30,
-  animationDirection: 'alternate',
+  color: color.Critical.Main,
 });
 
+/** This device cannot read the account's messages: a red tile. */
 export const UnverifiedAvatar = style({
-  backgroundColor: color.Critical.Container,
-  color: color.Critical.OnContainer,
-  borderColor: color.Critical.ContainerLine,
+  selectors: {
+    '&&': {
+      backgroundColor: color.Critical.Container,
+      borderColor: color.Critical.ContainerLine,
+    },
+    '*:hover > &&': {
+      backgroundColor: color.Critical.ContainerHover,
+    },
+  },
 });

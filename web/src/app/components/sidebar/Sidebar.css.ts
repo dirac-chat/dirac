@@ -1,304 +1,223 @@
-import { createVar, style } from '@vanilla-extract/css';
-import { recipe, RecipeVariants } from '@vanilla-extract/recipes';
-import { color, config, DefaultReset, Disabled, FocusOutline, toRem } from 'folds';
-import { ContainerColor } from '../../styles/ContainerColor.css';
+import { createVar, fallbackVar, globalStyle, style } from '@vanilla-extract/css';
+import { DefaultReset, color, config, toRem } from 'folds';
 import { diracColor } from '../../../colors.css';
+
+const reducedMotion = '(prefers-reduced-motion: reduce)';
+const RAIL = toRem(66);
+/** How far a tile under the pointer comes out. */
+const OUT = toRem(4);
+
+/** The size of the tiles, which an open folder makes smaller. */
+const folderTile = createVar();
+const tile = fallbackVar(folderTile, toRem(42));
+/** From the edge of a tile to the edge of the rail. */
+const aside = `calc((${RAIL} - ${tile}) / 2)`;
 
 export const Sidebar = style([
   DefaultReset,
-  {
-    width: toRem(66),
-    backgroundColor: diracColor.Rail,
-    borderRight: `${config.borderWidth.B300} solid ${diracColor.Rail}`,
-
-    display: 'flex',
-    flexDirection: 'column',
-    color: color.Background.OnContainer,
-  },
+  { display: 'flex', flexDirection: 'column', flexShrink: 0, width: RAIL, height: '100%' },
 ]);
+
+/** What scrolls between the fixed ends of the rail. */
+export const SidebarScroll = style({
+  flex: '1 1 0',
+  minHeight: 0,
+  overflowX: 'hidden',
+  overflowY: 'auto',
+  overscrollBehavior: 'contain',
+  scrollbarWidth: 'none',
+  '::-webkit-scrollbar': { display: 'none' },
+});
 
 export const SidebarStack = style([
   DefaultReset,
   {
-    width: '100%',
     display: 'flex',
     flexDirection: 'column',
-    justifyContent: 'center',
     alignItems: 'center',
     gap: config.space.S300,
+    width: '100%',
     padding: `${config.space.S300} 0`,
   },
 ]);
 
-const DropLineDist = createVar();
+/** What a dragged tile can be dropped on shows where it would go. */
 export const DropTarget = style({
-  vars: {
-    [DropLineDist]: toRem(-8),
-  },
-
   selectors: {
-    '&[data-inside-folder=true]': {
-      vars: {
-        [DropLineDist]: toRem(-6),
-      },
-    },
-    '&[data-drop-child=true]': {
-      outline: `${config.borderWidth.B700} solid ${color.Success.Main}`,
-      borderRadius: config.radii.R400,
-    },
-    '&[data-drop-above=true]::after, &[data-drop-below=true]::after': {
+    '&:is([data-drop-above=true], [data-drop-below=true])::after': {
       content: '',
-      display: 'block',
       position: 'absolute',
-      left: toRem(0),
-      width: '100%',
-      height: config.borderWidth.B700,
-      backgroundColor: color.Success.Main,
-    },
-    '&[data-drop-above=true]::after': {
-      top: DropLineDist,
-    },
-    '&[data-drop-below=true]::after': {
-      bottom: DropLineDist,
-    },
-  },
-});
-
-const PUSH_X = 2;
-/**
- * The place a rail item is dragged from, by mouse or finger: it stays as a
- * faint placeholder, so the rail does not move under the drag.
- */
-export const DragSource = style({
-  selectors: {
-    // Over folds' Disabled (an !important 0.38 on aria-disabled), which a
-    // dragged item also is.
-    '&[data-drag-source=true], &[data-drag-source=true][aria-disabled=true]': {
-      opacity: '0.35 !important',
-    },
-  },
-});
-
-export const SidebarItem = recipe({
-  base: [
-    DefaultReset,
-    {
-      minWidth: toRem(42),
-      display: 'flex',
-      alignItems: 'center',
-      justifyContent: 'center',
-      position: 'relative',
-      transition: 'transform 200ms cubic-bezier(0, 0.8, 0.67, 0.97)',
-
-      selectors: {
-        '&::before': {
-          content: '',
-          display: 'none',
-          position: 'absolute',
-          left: toRem(-11.5 - PUSH_X),
-          width: toRem(3 + PUSH_X),
-          height: toRem(16),
-          borderRadius: `0 ${toRem(4)} ${toRem(4)} 0`,
-          background: 'CurrentColor',
-          transition: 'height 200ms linear',
-        },
-      },
-      // Only where something hovers: a tap on a touch screen leaves the
-      // tile "hovered", pushed aside with a bar beside it.
-      '@media': {
-        '(hover: hover), (any-hover: hover)': {
-          selectors: {
-            '&:hover': {
-              transform: `translateX(${toRem(PUSH_X)})`,
-            },
-            '&:hover::before': {
-              display: 'block',
-              width: toRem(3),
-            },
-          },
-        },
-      },
-    },
-    Disabled,
-    DropTarget,
-    DragSource,
-  ],
-  variants: {
-    active: {
-      true: {
-        selectors: {
-          '&::before': {
-            display: 'block',
-            height: toRem(24),
-          },
-        },
-        '@media': {
-          '(hover: hover), (any-hover: hover)': {
-            selectors: {
-              '&:hover::before': {
-                width: toRem(3 + PUSH_X),
-              },
-            },
-          },
-        },
-      },
-    },
-  },
-});
-export type SidebarItemVariants = RecipeVariants<typeof SidebarItem>;
-
-// The rail's width (up to its hairline) and half the gap above and below:
-// 64 x 50 px. Never wider than the rail, which would let it scroll sideways.
-export const SidebarItemTouchTarget = style({
-  display: 'none',
-  position: 'absolute',
-  inset: `${toRem(-4)} ${toRem(-11)}`,
-  '@media': {
-    '(pointer: coarse)': {
-      display: 'block',
-    },
-  },
-});
-
-export const SidebarItemBadge = recipe({
-  base: [
-    DefaultReset,
-    {
+      left: '50%',
+      // Also between two accounts, whose gap is as wide as the rail.
+      width: `min(100%, ${toRem(42)})`,
+      height: 2,
+      borderRadius: 1,
+      transform: 'translateX(-50%)',
+      backgroundColor: color.Primary.Main,
       pointerEvents: 'none',
-      position: 'absolute',
       zIndex: 1,
-      lineHeight: 0,
     },
-  ],
-  variants: {
-    hasCount: {
-      // At the tile's upper right.
-      true: {
-        top: toRem(-6),
-        right: toRem(-6),
-      },
-      false: {
-        top: toRem(-2),
-        right: toRem(-2),
-      },
+    '&[data-drop-above=true]::after': { top: toRem(-6) },
+    '&[data-drop-below=true]::after': { bottom: 0 },
+    '&[data-drop-child=true]::after': {
+      content: '',
+      position: 'absolute',
+      inset: 0,
+      borderRadius: '25%',
+      boxShadow: `inset 0 0 0 2px ${color.Primary.Main}`,
+      pointerEvents: 'none',
+      zIndex: 1,
     },
-  },
-  defaultVariants: {
-    hasCount: false,
   },
 });
-export type SidebarItemBadgeVariants = RecipeVariants<typeof SidebarItemBadge>;
 
-export const SidebarAvatar = recipe({
-  base: [
-    {
-      selectors: {
-        'button&': {
-          cursor: 'pointer',
-        },
+export const SidebarItem = style([
+  DefaultReset,
+  DropTarget,
+  {
+    position: 'relative',
+    display: 'flex',
+    flexShrink: 0,
+    alignSelf: 'center',
+    width: tile,
+    border: 'none',
+    borderRadius: '25%',
+    outline: 'none',
+    background: 'none',
+    color: 'inherit',
+    cursor: 'pointer',
+    transition: 'transform 200ms ease-out, opacity 150ms ease-out',
+    WebkitTapHighlightColor: 'transparent',
+    selectors: {
+      '&:hover': { transform: `translateX(${OUT})` },
+      // Taken by the mouse or a finger, it leaves its place as it was, but faint.
+      '&[data-drag-source=true]': { opacity: 0.35, transform: 'none' },
+      '&:hover, &:focus-visible': { textDecoration: 'none' },
+      '&:focus-visible': { outline: `${toRem(2)} solid ${color.Other.FocusRing}` },
+      '&[aria-disabled=true]': { cursor: 'default' },
+      // Held by a finger it is lifted, or opens its menu.
+      ':root[data-pointer=touch] &': {
+        userSelect: 'none',
+        WebkitUserSelect: 'none',
+        WebkitTouchCallout: 'none',
       },
     },
-  ],
-  variants: {
-    size: {
-      '200': {
-        width: toRem(16),
-        height: toRem(16),
-        fontSize: toRem(10),
-        lineHeight: config.lineHeight.T200,
-        letterSpacing: config.letterSpacing.T200,
-      },
-      '300': {
-        width: toRem(34),
-        height: toRem(34),
-      },
-      '400': {
-        width: toRem(42),
-        height: toRem(42),
-      },
-    },
-    outlined: {
-      true: {
-        border: `${config.borderWidth.B300} solid transparent`,
-        backgroundColor: diracColor.RailTile,
-        selectors: {
-          // A tile's own glyph does not change when it is selected: the tile
-          // does.
-          '*:hover > &': {
-            backgroundColor: diracColor.RailTileHover,
-          },
-          '[data-selected=true] > &': {
-            backgroundColor: diracColor.RailTileSelected,
-          },
-        },
+    '@media': {
+      [reducedMotion]: { transition: 'none' },
+      // A finger meets the tile over the whole width of the rail.
+      '(pointer: coarse)': {
+        '::before': { content: '', position: 'absolute', inset: `0 calc(-1 * ${aside})` },
       },
     },
   },
-  defaultVariants: {
-    size: '400',
+]);
+
+/** The bar at the edge of the rail beside a tile pointed at, and a longer one beside the open one. */
+export const SidebarItemBar = style({
+  position: 'absolute',
+  top: '50%',
+  left: `calc(-1 * ${aside})`,
+  width: toRem(3),
+  height: 0,
+  borderRadius: `0 ${toRem(3)} ${toRem(3)} 0`,
+  transform: 'translateY(-50%)',
+  backgroundColor: diracColor.RailMarker,
+  pointerEvents: 'none',
+  transition: 'height 200ms ease-out, transform 200ms ease-out',
+  selectors: {
+    // It stays at the edge while its tile comes out.
+    [`${SidebarItem}:hover > &`]: { height: toRem(16), transform: `translate(-${OUT}, -50%)` },
+    [`${SidebarItem}[data-selected=true] > &`]: { height: toRem(24) },
+  },
+  '@media': {
+    [reducedMotion]: { transition: 'none' },
   },
 });
-export type SidebarAvatarVariants = RecipeVariants<typeof SidebarAvatar>;
 
-export const SidebarFolder = recipe({
-  base: [
-    ContainerColor({ variant: 'Background' }),
-    {
-      padding: config.space.S100,
-      width: toRem(42),
-      minHeight: toRem(42),
-      display: 'flex',
-      flexWrap: 'wrap',
-      outline: `${config.borderWidth.B300} solid ${color.Background.ContainerLine}`,
-      position: 'relative',
+/** On the upper right corner of its tile, set off from it as the shield of an account is. */
+export const SidebarItemBadge = style({
+  position: 'absolute',
+  top: toRem(-4),
+  right: toRem(-4),
+  zIndex: 1,
+  display: 'flex',
+  borderRadius: config.radii.Pill,
+  boxShadow: `0 0 0 ${toRem(2)} ${diracColor.Rail}`,
+  pointerEvents: 'none',
+  selectors: {
+    // A dot, half as large, stays as near to the corner.
+    '&[data-dot=true]': { top: toRem(-1), right: toRem(-1) },
+    '[data-active-group=true] &': { boxShadow: `0 0 0 ${toRem(2)} ${diracColor.RailGroup}` },
+  },
+});
 
-      selectors: {
-        'button&': {
-          cursor: 'pointer',
-        },
-      },
+export const SidebarAvatar = style([
+  DefaultReset,
+  {
+    position: 'relative',
+    display: 'flex',
+    flexShrink: 0,
+    alignItems: 'center',
+    justifyContent: 'center',
+    overflow: 'hidden',
+    borderRadius: '25%',
+    userSelect: 'none',
+    selectors: {
+      '&[data-size="200"]': { width: toRem(16), height: toRem(16) },
+      '&[data-size="300"]': { width: toRem(34), height: toRem(34) },
+      '&[data-size="400"]': { width: tile, height: tile },
+      '&[data-radii="300"]': { borderRadius: config.radii.R300 },
     },
-    FocusOutline,
-    DropTarget,
-  ],
-  variants: {
-    state: {
-      Close: {
+  },
+]);
+
+const surface = {
+  backgroundColor: diracColor.RailTile,
+  border: `${config.borderWidth.B300} solid ${diracColor.RailGroupLine}`,
+};
+
+/** A tile without a picture. */
+export const SidebarAvatarOutlined = style({
+  ...surface,
+  selectors: {
+    '*:hover > &': { backgroundColor: diracColor.RailTileHover },
+    '[data-selected=true] > &': { backgroundColor: diracColor.RailTileSelected },
+  },
+});
+
+/** Closed, a folder is a tile with its first four spaces in small. */
+export const SidebarFolder = style([
+  DefaultReset,
+  {
+    ...surface,
+    position: 'relative',
+    flexShrink: 0,
+    width: toRem(42),
+    borderRadius: toRem(10.5),
+    selectors: {
+      '&[data-state=Close]': {
+        display: 'grid',
+        gridTemplateColumns: `repeat(2, ${toRem(16)})`,
+        gridAutoRows: toRem(16),
+        placeContent: 'start center',
         gap: toRem(2),
-        borderRadius: config.radii.R400,
+        height: toRem(42),
+        paddingTop: toRem(3),
+        overflow: 'hidden',
+        fontSize: toRem(8),
+        lineHeight: 1,
       },
-      Open: {
-        paddingLeft: 0,
-        paddingRight: 0,
+      '&[data-state=Open]': {
+        vars: { [folderTile]: toRem(34) },
+        display: 'flex',
         flexDirection: 'column',
         alignItems: 'center',
         gap: config.space.S200,
-        borderRadius: config.radii.R500,
+        padding: `${toRem(3)} 0`,
       },
+      '*:hover > &[data-state=Close]': { backgroundColor: diracColor.RailTileHover },
     },
   },
-  defaultVariants: {
-    state: 'Close',
-  },
-});
-export type SidebarFolderVariants = RecipeVariants<typeof SidebarFolder>;
-
-export const SidebarFolderDropTarget = recipe({
-  base: {
-    width: '100%',
-    height: toRem(8),
-    position: 'absolute',
-    left: 0,
-  },
-  variants: {
-    position: {
-      Top: {
-        top: toRem(-4),
-      },
-      Bottom: {
-        bottom: toRem(-4),
-      },
-    },
-  },
-});
-export type SidebarFolderDropTargetVariants = RecipeVariants<typeof SidebarFolderDropTarget>;
+  DropTarget,
+]);
+globalStyle(`${SidebarFolder}[data-state=Close] > :nth-child(n + 5)`, { display: 'none' });

@@ -1,84 +1,32 @@
 import React, { useLayoutEffect, useRef } from 'react';
-import { Box, Scroll } from 'folds';
-
 import { Sidebar } from '../../components/sidebar';
+import { SidebarScroll } from '../../components/sidebar/Sidebar.css';
 import { AccountRail } from './sidebar/AccountRail';
-import { RailTools } from './sidebar/RailTools';
 import { ChristmasTab } from './sidebar/ChristmasTab';
+import { RailTools } from './sidebar/RailTools';
 
-/**
- * The rail: Settings at its top (with the update tile when there is a new
- * version), fixed, and under it one group per signed-in account (its avatar,
- * which opens its Home, its spaces and its add button) and Add Account,
- * scrolling down to the rail's bottom edge.
- */
-// Where the rail was scrolled to. The rail is mounted afresh with each
-// account's client, and a switch of account must not move it.
-let railScrollTop = 0;
-
-/**
- * Keeps the rail where the user scrolled it across its remounts: the saved
- * place is put back before the first paint, and for a moment after it any
- * scrolling the user did not do (the content settling, focus moving into
- * the rail) is put back too, in the scroll and resize handlers, which run
- * before the paint. The place is recorded as the user scrolls and as the
- * rail goes.
- */
-const useKeptRailScroll = (scrollRef: React.RefObject<HTMLDivElement | null>) => {
-  useLayoutEffect(() => {
-    const scroll = scrollRef.current;
-    if (!scroll) return undefined;
-    const target = railScrollTop;
-    // For the browser suites: where this rail was put back to.
-    scroll.dataset.keptTop = String(target);
-    let holding = true;
-    const apply = () => {
-      if (holding && Math.abs(scroll.scrollTop - target) >= 1) scroll.scrollTop = target;
-    };
-    apply();
-    const resize = new ResizeObserver(apply);
-    resize.observe(scroll);
-    Array.from(scroll.children).forEach((child) => resize.observe(child));
-    // Every frame of the hold too: animation frames run before the paint.
-    let frame = window.requestAnimationFrame(function hold() {
-      apply();
-      if (holding) frame = window.requestAnimationFrame(hold);
-    });
-    const release = () => {
-      holding = false;
-    };
-    const onScroll = () => {
-      if (holding) apply();
-      else railScrollTop = scroll.scrollTop;
-    };
-    const timer = window.setTimeout(release, 1000);
-    const userEvents = ['wheel', 'touchstart', 'pointerdown', 'keydown'] as const;
-    userEvents.forEach((name) => scroll.addEventListener(name, release, { passive: true }));
-    scroll.addEventListener('scroll', onScroll, { passive: true });
-    return () => {
-      // Where it is shown as it goes: the next rail opens there.
-      if (scroll.isConnected) railScrollTop = scroll.scrollTop;
-      window.clearTimeout(timer);
-      window.cancelAnimationFrame(frame);
-      resize.disconnect();
-      userEvents.forEach((name) => scroll.removeEventListener(name, release));
-      scroll.removeEventListener('scroll', onScroll);
-    };
-  }, [scrollRef]);
-};
+// Each account's client brings a rail of its own: it goes on where the one
+// before it was scrolled to.
+let scrolledTo = 0;
 
 export function SidebarNav() {
   const scrollRef = useRef<HTMLDivElement>(null);
-  useKeptRailScroll(scrollRef);
-
+  useLayoutEffect(() => {
+    if (scrollRef.current) scrollRef.current.scrollTop = scrolledTo;
+  }, []);
   return (
     <Sidebar>
       <RailTools />
-      <Box direction="Column" grow="Yes">
-        <Scroll ref={scrollRef} variant="Background" size="0" data-testid="rail-scroll">
-          <AccountRail scrollRef={scrollRef} />
-        </Scroll>
-      </Box>
+      <div
+        ref={scrollRef}
+        className={SidebarScroll}
+        data-testid="rail-scroll"
+        onScroll={(evt) => {
+          scrolledTo = evt.currentTarget.scrollTop;
+        }}
+      >
+        <AccountRail scrollRef={scrollRef} />
+      </div>
       <ChristmasTab />
     </Sidebar>
   );

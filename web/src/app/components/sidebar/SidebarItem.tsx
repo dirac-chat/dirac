@@ -1,109 +1,101 @@
+import React, { ReactNode, RefCallback } from 'react';
 import classNames from 'classnames';
-import { as, Avatar, Text, Tooltip, TooltipProvider, toRem } from 'folds';
-import React, { ComponentProps, ReactNode, RefCallback } from 'react';
-import * as css from './Sidebar.css';
+import { Text, Tooltip, TooltipProvider, as, toRem } from 'folds';
 import { usePointerInput } from '../../hooks/usePointerInput';
+import * as css from './Sidebar.css';
 
-/**
- * On a touch screen a tile takes taps a little beyond its picture: the rail's
- * whole width and half the gap to its neighbors. A tile whose own element is
- * not the control passes the tap on to the control inside it.
- */
-function TouchTarget() {
-  return (
-    <span
-      className={css.SidebarItemTouchTarget}
-      aria-hidden
-      onClick={(evt) => {
-        const item = evt.currentTarget.parentElement;
-        if (!item || item.matches('button, a')) return;
-        item.querySelector<HTMLElement>('button, a')?.click();
-      }}
-    />
-  );
-}
+type SidebarItemProps = {
+  /** What it leads to is open. */
+  active?: boolean;
+};
 
-export const SidebarItem = as<'div', css.SidebarItemVariants>(
-  ({ as: AsSidebarAvatarBox = 'div', className, active, children, ...props }, ref) => (
-    <AsSidebarAvatarBox
-      className={classNames(css.SidebarItem({ active }), className)}
-      data-selected={active ? 'true' : undefined}
-      aria-current={active && (AsSidebarAvatarBox as string) === 'button' ? 'true' : undefined}
-      {...props}
+/** One tile of the rail: what is in it, and the bar beside it. */
+export const SidebarItem = as<'div', SidebarItemProps>(
+  ({ as: AsItem = 'div', active, className, children, ...props }, ref) => (
+    <AsItem
       ref={ref}
+      className={classNames(css.SidebarItem, className)}
+      data-selected={!!active}
+      aria-current={active || undefined}
+      {...props}
     >
       {children}
-      <TouchTarget />
-    </AsSidebarAvatarBox>
+      <span className={css.SidebarItemBar} aria-hidden />
+    </AsItem>
   )
 );
 
-export const SidebarItemBadge = as<'div', css.SidebarItemBadgeVariants>(
-  ({ as: AsSidebarBadgeBox = 'div', className, hasCount, ...props }, ref) => (
-    <AsSidebarBadgeBox
-      className={classNames(css.SidebarItemBadge({ hasCount }), className)}
-      {...props}
-      ref={ref}
-    />
-  )
-);
-
-// Nothing hovers under a finger: a tap would leave the name standing over
-// the room list beside the rail.
-function TileName({ children }: { children: ReactNode }) {
-  if (usePointerInput() === 'touch') return null;
-  return (
-    <Tooltip style={{ maxWidth: toRem(280) }}>
-      <Text size="H5">{children}</Text>
-    </Tooltip>
-  );
-}
-
-export function SidebarItemTooltip({
-  tooltip,
-  children,
-}: {
-  tooltip?: ReactNode | string;
+type SidebarItemTooltipProps = {
+  tooltip?: ReactNode;
   children: (triggerRef: RefCallback<HTMLElement | SVGElement>) => ReactNode;
-}) {
-  if (!tooltip) {
-    return children(() => undefined);
-  }
+};
 
+/** The name of a tile, beside it while the pointer rests on it. A finger leaves none behind. */
+export function SidebarItemTooltip({ tooltip, children }: SidebarItemTooltipProps) {
+  const touch = usePointerInput() === 'touch';
   return (
-    <TooltipProvider delay={400} position="Right" tooltip={<TileName>{tooltip}</TileName>}>
+    <TooltipProvider
+      position="Right"
+      delay={400}
+      tooltip={
+        tooltip &&
+        !touch && (
+          <Tooltip style={{ maxWidth: toRem(280) }}>
+            <Text size="H5" style={{ minWidth: 0, overflowWrap: 'anywhere' }}>
+              {tooltip}
+            </Text>
+          </Tooltip>
+        )
+      }
+    >
       {children}
     </TooltipProvider>
   );
 }
 
-export const SidebarAvatar = as<'div', css.SidebarAvatarVariants & ComponentProps<typeof Avatar>>(
-  ({ className, size, outlined, radii, ...props }, ref) => (
-    <Avatar
-      className={classNames(css.SidebarAvatar({ size, outlined }), className)}
-      radii={radii}
-      {...props}
+/** What is unread in a tile, on its corner: a count, or a dot. */
+export function SidebarItemBadge({
+  hasCount,
+  children,
+}: {
+  hasCount: boolean;
+  children: ReactNode;
+}) {
+  return (
+    <span className={css.SidebarItemBadge} data-dot={!hasCount}>
+      {children}
+    </span>
+  );
+}
+
+type SidebarAvatarProps = {
+  /** As large as the tiles around it (400), as those of an open folder (300), or as those in a closed one (200). */
+  size?: '200' | '300' | '400';
+  radii?: '300' | '400';
+  /** Drawn as a tile itself, for one without a picture. */
+  outlined?: boolean;
+};
+
+export const SidebarAvatar = as<'div', SidebarAvatarProps>(
+  ({ as: AsAvatar = 'div', size = '400', radii = '400', outlined, className, ...props }, ref) => (
+    <AsAvatar
       ref={ref}
+      className={classNames(css.SidebarAvatar, outlined && css.SidebarAvatarOutlined, className)}
+      data-size={size}
+      data-radii={radii}
+      {...props}
     />
   )
 );
 
-export const SidebarFolder = as<'div', css.SidebarFolderVariants>(
-  ({ as: AsSidebarFolder = 'div', className, state, ...props }, ref) => (
-    <AsSidebarFolder
-      className={classNames(css.SidebarFolder({ state }), className)}
-      {...props}
+/** Around the spaces of a folder: those in small when it is closed, their tiles when it is open. */
+export const SidebarFolder = as<'div', { state?: 'Close' | 'Open' }>(
+  ({ as: AsFolder = 'div', state = 'Close', className, ...props }, ref) => (
+    <AsFolder
       ref={ref}
-    />
-  )
-);
-
-export const SidebarFolderDropTarget = as<'div', css.SidebarFolderDropTargetVariants>(
-  ({ as: AsSidebarFolderDropTarget = 'div', className, position, ...props }, ref) => (
-    <AsSidebarFolderDropTarget
-      className={classNames(css.SidebarFolderDropTarget({ position }), className)}
+      className={classNames(css.SidebarFolder, className)}
+      data-state={state}
       {...props}
-      ref={ref}
     />
   )
 );

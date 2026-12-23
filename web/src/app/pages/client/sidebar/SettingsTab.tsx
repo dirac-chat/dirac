@@ -1,27 +1,26 @@
 import React from 'react';
 import { Icon, Icons } from 'folds';
-import { SidebarItem, SidebarItemTooltip, SidebarAvatar } from '../../../components/sidebar';
+import { SidebarAvatar, SidebarItem, SidebarItemTooltip } from '../../../components/sidebar';
 import {
   useSettingsAddress,
   useSettingsPlace,
 } from '../../../features/preferences/useSettingsPlace';
 import * as tools from './RailTools.css';
 
-/** The gear at the top of the rail; it opens the settings, and leaves them again. */
+/** Opens the settings over the page, and leaves them again. */
 export function SettingsTab() {
-  const shown = useSettingsAddress() !== undefined;
   const { open, close } = useSettingsPlace();
-
+  const shown = useSettingsAddress() !== undefined;
   return (
     <SidebarItem
-      active={shown}
       as="button"
       type="button"
-      data-testid="account-tab"
-      aria-label="Settings"
-      aria-pressed={shown}
-      // They only lie over the page: the current tile is another.
+      active={shown}
+      // They only lie over the page: what is open stays the current one.
       aria-current={undefined}
+      aria-pressed={shown}
+      aria-label="Settings"
+      data-testid="account-tab"
       onClick={() => (shown ? close() : open())}
     >
       <SidebarItemTooltip tooltip="Settings">

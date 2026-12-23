@@ -1,55 +1,47 @@
-import React, { CSSProperties, ReactNode } from 'react';
-import { Box, Badge, toRem, Text } from 'folds';
-import { millify } from '../../plugins/millify';
-import { diracColor } from '../../../colors.css';
+import React, { ReactNode } from 'react';
+import { Badge, Text } from 'folds';
+import * as css from './UnreadBadge.css';
+
+/** The place of an unread mark at the end of a row. */
+export function UnreadBadgeCenter({ children }: { children: ReactNode }) {
+  return <span className={css.Center}>{children}</span>;
+}
+
+/**
+ * What an unread mark says, for a row whose mark can be out of sight. A label,
+ * not text: it is not copied or found with the name beside it.
+ */
+export function UnreadWords({ children }: { children?: string }) {
+  return children ? <span className={css.Words} role="img" aria-label={children} /> : null;
+}
 
 type UnreadBadgeProps = {
+  /** Something of it is for the user: a mention, a direct chat, an invite. */
   highlight?: boolean;
+  /** Without one, the mark is a dot. */
   count: number;
-  /** What the badge says (`unreadWords`), unless what it is on has it in its name. */
+  /** What it says in words, unless what it stands on does. */
   label?: string;
 };
-const styles: CSSProperties = {
-  minWidth: toRem(16),
-};
-// A mention count is drawn in the count's own red, which keeps white text
-// readable in both themes.
-const mentionStyle: CSSProperties = {
-  backgroundColor: diracColor.MentionCount,
-  color: diracColor.OnMentionCount,
-};
-export function UnreadBadgeCenter({ children }: { children: ReactNode }) {
-  return (
-    <Box as="span" style={styles} shrink="No" alignItems="Center" justifyContent="Center">
-      {children}
-    </Box>
-  );
-}
-
-/** What an unread mark says, where the mark itself is not always shown. It takes no place. */
-export function UnreadWords({ children }: { children: string | undefined }) {
-  return children && <span role="img" aria-label={children} />;
-}
 
 export function UnreadBadge({ highlight, count, label }: UnreadBadgeProps) {
   return (
     <Badge
-      role={label ? 'img' : undefined}
-      aria-label={label}
-      aria-hidden={!label || undefined}
-      variant={highlight ? 'Critical' : 'Secondary'}
-      size={count > 0 ? '400' : '200'}
+      className={highlight ? css.Highlight : undefined}
+      variant="Secondary"
       fill="Solid"
       radii="Pill"
-      outlined={false}
+      size={count > 0 ? '400' : '200'}
+      role={label && 'img'}
+      aria-label={label}
+      aria-hidden={!label || undefined}
       data-testid="unread-badge"
       data-count={count}
-      data-highlight={highlight ? 'true' : 'false'}
-      style={highlight ? mentionStyle : undefined}
+      data-highlight={!!highlight}
     >
       {count > 0 && (
         <Text as="span" size="L400">
-          {millify(count)}
+          {count}
         </Text>
       )}
     </Badge>

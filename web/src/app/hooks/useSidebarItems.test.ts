@@ -1,6 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { InCinnySpacesContent, looseSpaces, parseSidebarItems } from './useSidebarItems';
+import {
+  InCinnySpacesContent,
+  looseSpaces,
+  parseSidebarItems,
+  sidebarItemWithout,
+} from './useSidebarItems';
 import type { Rooms } from '../state/rooms';
 
 const space = (roomId: string): [string, unknown] => [
@@ -38,6 +43,39 @@ test('entries of an unexpected kind are left out, and the others stay', () => {
   ['!b:x', 7, true, { 0: '!b:x' }].forEach((sidebar) =>
     assert.deepEqual(parse({ sidebar }), ['!a:x', '!b:x', '!c:x'])
   );
+});
+
+test('a space or folder that is stored twice shows once, where it comes first', () => {
+  const folder = { id: 'f', name: undefined, content: ['!b:x', '!a:x', '!b:x'] };
+  const again = { id: 'f', content: ['!c:x'] };
+  assert.deepEqual(parse({ sidebar: ['!a:x', folder, '!b:x', again, '!a:x'] }), [
+    '!a:x',
+    { id: 'f', name: undefined, content: ['!b:x'] },
+    '!c:x',
+  ]);
+});
+
+test('the loose spaces keep their places, in whatever order the rooms come', () => {
+  const some = { sidebar: ['!b:x'] };
+  assert.deepEqual(parseSidebarItems(rooms, ['!c:x', '!b:x', '!a:x'], some), [
+    '!b:x',
+    '!a:x',
+    '!c:x',
+  ]);
+  assert.deepEqual(looseSpaces(['!c:x', '!b:x', '!a:x'], some), ['!a:x', '!c:x']);
+});
+
+test('a space is taken out of its folder, which goes with its last', () => {
+  const two = { id: 'f', name: 'Work', content: ['!a:x', '!b:x'] };
+  const one = { id: 'g', content: ['!c:x'] };
+  assert.deepEqual(sidebarItemWithout([two, '!d:x', one], '!a:x'), [
+    { ...two, content: ['!b:x'] },
+    '!d:x',
+    one,
+  ]);
+  assert.deepEqual(sidebarItemWithout([two, '!d:x', one], '!c:x'), [two, '!d:x']);
+  assert.deepEqual(sidebarItemWithout([two, '!d:x', one], '!d:x'), [two, one]);
+  assert.deepEqual(sidebarItemWithout([two, '!d:x', one], 'f'), ['!d:x', one]);
 });
 
 test('the spaces that no arrangement names are loose', () => {

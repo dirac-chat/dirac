@@ -1,15 +1,11 @@
 import { createContext, useContext } from 'react';
-import { OpenedSidebarFolderAtom } from '../openedSidebarFolder';
+import type { OpenedSidebarFolderAtom } from '../openedSidebarFolder';
 
-const OpenedSidebarFolderAtomContext = createContext<OpenedSidebarFolderAtom | null>(null);
-export const OpenedSidebarFolderProvider = OpenedSidebarFolderAtomContext.Provider;
+const OpenedSidebarFolderContext = createContext<OpenedSidebarFolderAtom | undefined>(undefined);
+export const OpenedSidebarFolderProvider = OpenedSidebarFolderContext.Provider;
 
 export const useOpenedSidebarFolderAtom = (): OpenedSidebarFolderAtom => {
-  const anAtom = useContext(OpenedSidebarFolderAtomContext);
-
-  if (!anAtom) {
-    throw new Error('OpenedSidebarFolderAtom is not provided!');
-  }
-
-  return anAtom;
+  const openedFolders = useContext(OpenedSidebarFolderContext);
+  if (!openedFolders) throw new Error('No OpenedSidebarFolderProvider above');
+  return openedFolders;
 };

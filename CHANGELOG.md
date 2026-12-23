@@ -168,6 +168,8 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Pinned rooms with something unread stay in sight when the Pinned section is closed, as in every other section.
 - After you leave a room with the keyboard, it goes on at the next one in the list, or at the page that takes the open room's place.
 - When a new order of your accounts made on the rail cannot be saved, a notice says so. The accounts only went back to where they were.
+- The same goes for a new order of the spaces and folders on the rail, and for Remove from Sidebar.
+- A space or folder you just moved on the rail stays where you put it while the move is saved. When something else changed in that moment, the old order could show again briefly.
 
 ### Screen readers and the keyboard
 

@@ -12,6 +12,7 @@ import {
   OFFICE,
   ROBIN,
   idOf,
+  numbered,
   railTile as tile,
   roomsNamed,
   spaceOf,
@@ -340,12 +341,200 @@ await mainViewSuite((check) => {
     }
   );
 
+  check(
+    'a folder goes into another, its spaces change places, and it keeps open',
+    {
+      world: [
+        ...grove,
+        [
+          'setAccountData',
+          'in.cinny.spaces',
+          {
+            sidebar: [
+              { id: 'one', name: 'One', content: [idOf('Alder'), idOf('Birch')] },
+              idOf('Cedar'),
+              { id: 'two', name: 'Two', content: [idOf('Dogwood')] },
+            ],
+          },
+          null,
+          ROBIN,
+        ],
+      ],
+    },
+    async (view) => {
+      const { page } = view;
+      const own = async () => without(await listedTiles(view), 'Second Floor', 'West Wing');
+      await tile(view, 'Two').waitFor();
+      // Two folders and a space: the space goes in, a folder makes none with a space.
+      await drag(view, 'One', 'Cedar', 'middle');
+      await eventually(own, ['Cedar', 'One', 'Two']);
+      await drag(view, 'Cedar', 'Two', 'middle');
+      await eventually(own, ['One', 'Two']);
+      await drag(view, 'Two', 'One', 'middle');
+      await eventually(own, ['One']);
+      await tile(view, 'One').click();
+      await eventually(own, ['Close folder', 'Alder', 'Birch', 'Dogwood', 'Cedar']);
+      await page.waitForTimeout(300);
+      await drag(view, 'Cedar', 'Alder', 'above');
+      await eventually(own, ['Close folder', 'Cedar', 'Alder', 'Birch', 'Dogwood']);
+      await tile(view, 'Dogwood').focus();
+      await page.keyboard.press('Alt+ArrowUp');
+      await eventually(own, ['Close folder', 'Cedar', 'Alder', 'Dogwood', 'Birch']);
+      await page.reload();
+      await eventually(async () => (await own())[0], 'Close folder', 'open after a reload');
+    }
+  );
+
   const notSaved = 'The new order could not be saved. Try again.';
   /** How often the page says it: in a notice, and to a screen reader. */
-  const told = async (page) => [
+  const told = async (page, words = notSaved) => [
     await page.getByRole('button', { name: 'Dismiss' }).count(),
-    await page.getByRole('status').filter({ hasText: notSaved }).count(),
+    await page.getByRole('status').filter({ hasText: words }).count(),
   ];
+
+  check(
+    'an order of the spaces that is refused goes back, and it says so',
+    {
+      world: [
+        ...grove,
+        ['setSpaces', [spaceOf(idOf('Alder'), [idOf('Birch')])]],
+        folderOf([idOf('Birch'), idOf('Cedar')]),
+      ],
+    },
+    async (view) => {
+      const { page } = view;
+      const own = async () => without(await listedTiles(view), 'Second Floor', 'West Wing');
+      const start = ['Fold', 'Alder', 'Dogwood'];
+      await eventually(own, start);
+      await view.world('refuse', 'account.arrange', 'Not now');
+      await drag(view, 'Dogwood', 'Alder', 'above');
+      await eventually(() => told(page), [1, 1], 'after the drag');
+      await eventually(own, start);
+      await page.getByRole('button', { name: 'Dismiss' }).click();
+      await eventually(() => told(page), [0, 0], 'put away');
+      await tile(view, 'Dogwood').focus();
+      await page.keyboard.press('Alt+ArrowUp');
+      await eventually(() => told(page), [1, 1], 'after the keys');
+      await eventually(own, start);
+      // A space within another leaves the rail, or it says that it did not.
+      const kept = 'The space could not be removed from the sidebar. Try again.';
+      await tile(view, 'Fold').click();
+      await page.waitForTimeout(300);
+      await choose(view, 'Birch', 'Remove from Sidebar');
+      await eventually(() => told(page, kept), [1, 1], 'after the menu');
+      await eventually(own, ['Close folder', 'Birch', 'Cedar', 'Alder', 'Dogwood']);
+      await view.world('allow', 'account.arrange');
+      await choose(view, 'Birch', 'Remove from Sidebar');
+      await eventually(own, ['Close folder', 'Cedar', 'Alder', 'Dogwood']);
+      await eventually(() => told(page, kept), [0, 0], 'after it is gone');
+    }
+  );
+
+  check(
+    'what else changes while an order is saved never shows the old one',
+    { world: grove },
+    async (view) => {
+      const { page } = view;
+      const four = async () => (await listedTiles(view)).slice(0, 4);
+      await tile(view, 'Dogwood').waitFor();
+      await view.world('hold', 'account.arrange');
+      await tile(view, 'Alder').focus();
+      await page.keyboard.press('Alt+ArrowDown');
+      await page.keyboard.press('Alt+ArrowDown');
+      const moved = ['Birch', 'Cedar', 'Alder', 'Dogwood'];
+      await eventually(four, moved);
+      // From here on every order that stands there is written down.
+      await page.evaluate(() => {
+        const rail = document.querySelector('[data-testid="rail-scroll"]');
+        const names = () => Array.from(rail.querySelectorAll('[data-id]'), (one) => one.ariaLabel);
+        window.ordersSeen = [];
+        new MutationObserver(() => {
+          const now = names().filter((name) => ['Alder', 'Birch', 'Cedar'].includes(name));
+          window.ordersSeen.push(now.join());
+        }).observe(rail, { childList: true, subtree: true });
+      });
+      // Another device puts the last one first, and a list is sent again.
+      await view.world(
+        'setAccountData',
+        'in.cinny.spaces',
+        { sidebar: ['Dogwood', 'Alder', 'Birch', 'Cedar'].map(idOf) },
+        null,
+        ROBIN
+      );
+      const both = ['Dogwood', 'Birch', 'Cedar', 'Alder'];
+      await eventually(four, both);
+      await view.world('resendLists');
+      await view.world('release', 'account.arrange');
+      await page.waitForTimeout(300);
+      assert.deepEqual(await four(), both);
+      const seen = await page.evaluate(() => window.ordersSeen);
+      assert.deepEqual(without(seen, 'Birch,Cedar,Alder'), []);
+      // What comes after it is saved shows as it is.
+      const others = ['Cedar', 'Dogwood', 'Alder', 'Birch'];
+      await view.world(
+        'setAccountData',
+        'in.cinny.spaces',
+        { sidebar: others.map(idOf) },
+        null,
+        ROBIN
+      );
+      await eventually(four, others);
+    }
+  );
+
+  check(
+    'the rail stays where it is scrolled to when another account opens',
+    {
+      world: [...threeAccounts, ['addRooms', roomsNamed(numbered('Pier', 30), { isSpace: true })]],
+    },
+    async (view) => {
+      const scroller = view.page.getByTestId('rail-scroll');
+      const scrolled = () => scroller.evaluate((one) => Math.round(one.scrollTop));
+      const work = tile(view, 'Robin at Work: Home');
+      await tile(view, 'Pier 29').waitFor();
+      await work.scrollIntoViewIfNeeded();
+      const before = await scrolled();
+      assert.ok(before > 300, `scrolled to ${before}`);
+      await work.click();
+      await view.row('Lunch').waitFor();
+      await view.page.waitForTimeout(200);
+      assert.equal(await scrolled(), before);
+    }
+  );
+
+  check(
+    'one "+" of a phone adds to the account that is chosen in it',
+    { world: threeAccounts, phone: true },
+    async (view) => {
+      const { page } = view;
+      await tile(view, 'West Wing').waitFor();
+      const add = page.getByTestId('create-tab');
+      assert.equal(await add.count(), 1);
+      await add.tap();
+      const card = page.getByTestId('add-to-account');
+      await card.getByText('Add to Robin Vale').waitFor();
+      await page.getByTestId('add-account-tab').waitFor();
+      assert.deepEqual(
+        await card
+          .getByRole('radio')
+          .evaluateAll((all) => all.map((one) => [one.ariaLabel, one.ariaChecked])),
+        [
+          ['Robin Vale', 'true'],
+          ['Robin at Work', 'false'],
+          ['Rowing Club', 'false'],
+        ]
+      );
+      await card.getByRole('radio', { name: 'Robin at Work' }).tap();
+      await card.getByText('Add to Robin at Work').waitFor();
+      await card.getByRole('button', { name: 'Create Space' }).tap();
+      await card.waitFor({ state: 'detached' });
+      const box = page.getByRole('dialog').filter({ hasText: 'Create a space' });
+      await box.waitFor();
+      // Under the box that account is the open one now.
+      await box.getByRole('button', { name: 'Cancel' }).tap();
+      await view.row('Lunch').waitFor();
+    }
+  );
 
   check(
     'an order of the accounts that is refused goes back, and it says so',

@@ -1,209 +1,102 @@
-import React, { MouseEventHandler, ReactNode, RefObject, forwardRef, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { Box, Icon, Icons, Menu, RectCords, config, toRem } from 'folds';
-import { useAtomValue } from 'jotai';
-import { FocusTrap } from 'focus-trap-react';
-import {
-  drawerAwareAllowOutsideClick,
-  drawerAwareClickOutsideDeactivates,
-} from '../../../components/drawer/focusTrap';
-import { roomToUnreadAtom } from '../../../state/room/roomToUnread';
-import { getHomePath, joinPathComponent } from '../../pathUtils';
-import { useRoomsUnread } from '../../../state/hooks/unread';
-import {
-  SidebarAvatar,
-  SidebarItem,
-  SidebarItemBadge,
-  SidebarItemTooltip,
-} from '../../../components/sidebar';
+import React, { ReactNode, Ref } from 'react';
+import { Icon, Icons } from 'folds';
+import { SidebarAvatar, SidebarItem, SidebarItemTooltip } from '../../../components/sidebar';
+import { nameWithUnread } from '../../../components/unread-badge';
 import { useHomeSelected } from '../../../hooks/router/useHomeSelected';
-import { UnreadBadge, nameWithUnread } from '../../../components/unread-badge';
-import { ScreenSize, useScreenSizeContext } from '../../../hooks/useScreenSize';
-import { useNavToActivePathAtom } from '../../../state/hooks/navToActivePath';
-import { useHomeRooms } from '../home/useHomeRooms';
-import { MarkAsReadMenuItem } from '../../../components/MarkAsReadMenuItem';
-import { stopPropagation } from '../../../utils/keyboard';
-import { aggregateNotificationUnread } from '../../../hooks/useRoomsNotificationPreferences';
+import { useRoomsUnread } from '../../../state/hooks/unread';
+import { roomToUnreadAtom } from '../../../state/room/roomToUnread';
 import type { Unread } from '../../../../types/matrix/room';
-import { useMenuInDrawer } from '../../../hooks/usePointerInput';
-import { MobileActionMenu } from '../../../components/mobile-action-menu';
-import { PopOut } from '../../../components/popout';
-import {
-  AccountEverything,
-  MarkEverythingReadMenuItem,
-  ReorderAccountsMenuItem,
-} from './OtherAccountTiles';
+import { useDirectRooms } from '../direct/useDirectRooms';
+import { useHomeRooms } from '../home/useHomeRooms';
+import { AccountEverything, OtherTileMenu, UnreadMark, useTileMenu } from './OtherAccountTiles';
+import { useOpenDestination } from './useOpenDestination';
 
 type HomeMenuProps = {
-  requestClose: () => void;
-  mobile?: boolean;
+  everything: AccountEverything;
+  close: () => void;
+  mobile: boolean;
   onReorderAccounts?: () => void;
-  everything?: AccountEverything;
+  ref?: Ref<HTMLDivElement>;
 };
-const HomeMenu = forwardRef<HTMLDivElement, HomeMenuProps>(
-  ({ requestClose, mobile, onReorderAccounts, everything }, ref) => {
-    const orphanRooms = useHomeRooms();
-    const unread = useRoomsUnread(orphanRooms, roomToUnreadAtom);
 
-    return (
-      <Menu ref={ref} style={mobile ? { width: '100%' } : { maxWidth: toRem(208), width: '100vw' }}>
-        <Box
-          direction="Column"
-          gap="100"
-          style={{ padding: mobile ? config.space.S200 : config.space.S100 }}
-        >
-          <MarkAsReadMenuItem
-            roomIds={orphanRooms}
-            requestClose={requestClose}
-            size={mobile ? '400' : '300'}
-            radii="300"
-            aria-disabled={!unread}
-          />
-          {everything && (
-            <MarkEverythingReadMenuItem
-              everything={everything}
-              close={requestClose}
-              mobile={!!mobile}
-            />
-          )}
-          {mobile && onReorderAccounts && (
-            <ReorderAccountsMenuItem onReorder={onReorderAccounts} close={requestClose} />
-          )}
-        </Box>
-      </Menu>
-    );
-  }
-);
+/** The menu of the open account's picture, as those of the others have it. */
+function HomeMenu(props: HomeMenuProps) {
+  const directs = useDirectRooms();
+  const others = useHomeRooms();
+  const directsUnread = useRoomsUnread(directs, roomToUnreadAtom);
+  const othersUnread = useRoomsUnread(others, roomToUnreadAtom);
+  return (
+    <OtherTileMenu
+      rooms={[...directs, ...others]}
+      unread={!!directsUnread || !!othersUnread}
+      {...props}
+    />
+  );
+}
 
 type HomeTabProps = {
-  buttonRef?: RefObject<HTMLButtonElement | null>;
-  /** What the tile shows: the account's avatar on the account rail. */
+  buttonRef?: Ref<HTMLButtonElement>;
+  /** The account's picture; without one, a house. */
   avatar?: ReactNode;
-  /** The tile's name, for its tooltip. */
-  label?: string;
-  /** The avatar's own class (the account rail frames it). */
   avatarClassName?: string;
-  /** What the badge shows instead of Home's own unread (a collapsed group). */
+  /** Whose Home it is. */
+  label?: string;
   unread?: Unread;
-  /** The account is open on one of its spaces: the dim mark beside it. */
+  /** The account is open, at one of its spaces. */
   current?: boolean;
-  /** Opens the Reorder Accounts sheet (from the drawer of a long press). */
   onReorderAccounts?: () => void;
-  /** Every room of the account, for "Mark Everything as Read". */
   everything?: AccountEverything;
 };
 
+/** The open account's Home. */
 export function HomeTab({
+  buttonRef,
   avatar,
-  label,
   avatarClassName,
+  label,
   unread,
   current,
-  buttonRef,
   onReorderAccounts,
   everything,
-}: HomeTabProps = {}) {
-  const navigate = useNavigate();
-  const screenSize = useScreenSizeContext();
-  const navToActivePath = useAtomValue(useNavToActivePathAtom());
-
-  const roomToUnread = useAtomValue(roomToUnreadAtom);
-  const orphanRooms = useHomeRooms();
-  const homeUnread = unread ?? aggregateNotificationUnread(orphanRooms, roomToUnread);
-  const homeSelected = useHomeSelected();
-  const [menuAnchor, setMenuAnchor] = useState<RectCords>();
-  const mobileMenu = useMenuInDrawer(menuAnchor);
-
-  const handleHomeClick = () => {
-    const activePath = navToActivePath.get('home');
-    if (activePath && screenSize !== ScreenSize.Mobile) {
-      navigate(joinPathComponent(activePath));
-      return;
-    }
-
-    navigate(getHomePath());
-  };
-
-  const handleContextMenu: MouseEventHandler<HTMLButtonElement> = (evt) => {
-    evt.preventDefault();
-    if (mobileMenu) {
-      evt.stopPropagation();
-    }
-    const cords = evt.currentTarget.getBoundingClientRect();
-    setMenuAnchor((currentState) => {
-      if (currentState) return undefined;
-      return cords;
-    });
-  };
-
-  // The menu is beside the tile, not in it: a click in it must not open Home
-  // (React passes events up through the menu's portal).
+}: HomeTabProps) {
+  const selected = useHomeSelected();
+  const openDestination = useOpenDestination();
+  const { onContextMenu, menu } = useTileMenu(
+    (close, mobile) =>
+      everything && (
+        <HomeMenu
+          everything={everything}
+          close={close}
+          mobile={mobile}
+          onReorderAccounts={onReorderAccounts}
+        />
+      )
+  );
+  // The menu is beside the tile: a press in it is none of the tile.
   return (
     <>
       <SidebarItem
         ref={buttonRef}
-        active={homeSelected}
         as="button"
         type="button"
-        onClick={handleHomeClick}
-        // On the tile, not its picture: a touch lands on the tile's touch
-        // target, above the picture, and a long press's menu with it.
-        onContextMenu={handleContextMenu}
+        active={selected}
+        aria-label={nameWithUnread(label === undefined ? 'Home' : `${label}: Home`, unread)}
         data-testid="home-tab"
-        data-account-current={current ? 'true' : undefined}
-        aria-label={nameWithUnread(label ? `${label}: Home` : 'Home', homeUnread)}
+        data-touch-menu
+        data-account-current={!!current}
+        onClick={() => openDestination({ kind: 'home' })}
+        onContextMenu={everything && onContextMenu}
       >
         <SidebarItemTooltip tooltip={label ?? 'Home'}>
           {(triggerRef) => (
-            <SidebarAvatar
-              ref={triggerRef}
-              className={avatarClassName}
-              outlined={!avatar}
-              data-touch-menu
-            >
-              {avatar ?? <Icon src={Icons.Home} filled={homeSelected} />}
+            <SidebarAvatar ref={triggerRef} outlined={!avatar} className={avatarClassName}>
+              {avatar ?? <Icon src={Icons.Home} filled={selected} />}
             </SidebarAvatar>
           )}
         </SidebarItemTooltip>
-        {homeUnread && (
-          <SidebarItemBadge hasCount={homeUnread.total > 0}>
-            <UnreadBadge highlight={homeUnread.highlight > 0} count={homeUnread.total} />
-          </SidebarItemBadge>
-        )}
+        <UnreadMark unread={unread} />
       </SidebarItem>
-      {menuAnchor && mobileMenu && (
-        <MobileActionMenu open requestClose={() => setMenuAnchor(undefined)}>
-          <HomeMenu
-            mobile
-            requestClose={() => setMenuAnchor(undefined)}
-            onReorderAccounts={onReorderAccounts}
-            everything={everything}
-          />
-        </MobileActionMenu>
-      )}
-      {menuAnchor && !mobileMenu && (
-        <PopOut
-          anchor={menuAnchor}
-          position="Right"
-          align="Start"
-          content={
-            <FocusTrap
-              focusTrapOptions={{
-                initialFocus: false,
-                returnFocusOnDeactivate: false,
-                onDeactivate: () => setMenuAnchor(undefined),
-                clickOutsideDeactivates: drawerAwareClickOutsideDeactivates,
-                allowOutsideClick: drawerAwareAllowOutsideClick,
-                isKeyForward: (evt: KeyboardEvent) => evt.key === 'ArrowDown',
-                isKeyBackward: (evt: KeyboardEvent) => evt.key === 'ArrowUp',
-                escapeDeactivates: stopPropagation,
-              }}
-            >
-              <HomeMenu requestClose={() => setMenuAnchor(undefined)} everything={everything} />
-            </FocusTrap>
-          }
-        />
-      )}
+      {menu}
     </>
   );
 }
