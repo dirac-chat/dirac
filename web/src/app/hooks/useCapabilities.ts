@@ -1,7 +1,6 @@
 import { createContext, useContext } from 'react';
-import { useQuery } from '@tanstack/react-query';
-import { useAccount, useCommand } from '../../backend/hooks';
 import type { Capabilities } from '../../types/matrix/capabilities';
+import { useServerAnswer } from './useServerAnswer';
 
 const CapabilitiesContext = createContext<Capabilities | null>(null);
 
@@ -21,12 +20,6 @@ const NONE: Capabilities = {};
  * until the answer is there.
  */
 export const useAccountCapabilities = (): Capabilities => {
-  const command = useCommand();
-  const { data } = useQuery({
-    queryKey: [useAccount(), 'capabilities'],
-    queryFn: () =>
-      command('raw.request', { method: 'GET', path: '/_matrix/client/v3/capabilities' }),
-    staleTime: Infinity,
-  });
-  return (data as { capabilities?: Capabilities } | null | undefined)?.capabilities ?? NONE;
+  const answer = useServerAnswer('capabilities', '/_matrix/client/v3/capabilities');
+  return (answer as { capabilities?: Capabilities } | null | undefined)?.capabilities ?? NONE;
 };
