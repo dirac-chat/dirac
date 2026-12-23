@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { atom, createStore } from 'jotai';
 import {
   atomWithLocalStorage,
+  changedInOtherTab,
   getLocalStorageItem,
   setLocalStorageItem,
 } from './atomWithLocalStorage';
@@ -296,23 +297,92 @@ test('what changed while nothing was shown is read when something is again', (t)
   stop();
 });
 
-test('a storage cleared as a whole leaves the defaults, shown or not', (t) => {
-  const page = withPage(t, { words: '["a"]', closed: '["b"]' });
-  const words = wordsAtom();
-  const closed = wordsAtom('closed');
-  const store = createStore();
-  let told = 0;
-  const stop = store.sub(words, () => {
-    told += 1;
+const clearedInOtherTab = {
+  'as a browser tells it': () =>
+    window.dispatchEvent(Object.assign(new Event('storage'), { key: null, newValue: null })),
+  // Key by key, once nothing is left.
+  'as the desktop app tells it': (page: ReturnType<typeof withPage>) => {
+    Object.defineProperty(localStorage, 'length', { get: () => page.stored.size });
+    ['words', 'closed'].forEach((key) => page.otherTab(key, null));
+  },
+};
+Object.entries(clearedInOtherTab).forEach(([how, tell]) => {
+  test(`a storage cleared in another tab empties nothing here, ${how}`, (t) => {
+    const page = withPage(t, { words: '["a"]', closed: '["b"]' });
+    const words = wordsAtom();
+    const closed = wordsAtom('closed');
+    const store = createStore();
+    let told = 0;
+    const tellMe = () => {
+      told += 1;
+    };
+    const stop = store.sub(words, tellMe);
+    page.stored.clear();
+    tell(page);
+    assert.deepEqual(store.get(words), ['a']);
+    assert.deepEqual(store.get(closed), ['b']);
+    assert.equal(told, 0);
+    // Nor when nothing was shown for a while.
+    stop();
+    const stopAgain = store.sub(words, tellMe);
+    assert.deepEqual(store.get(words), ['a']);
+    assert.equal(page.stored.size, 0, 'the storage stays empty');
+    // A change goes on from what is shown.
+    store.set(words, [...store.get(words), 'c']);
+    assert.equal(page.stored.get('words'), '["a","c"]');
+    stopAgain();
   });
-  assert.deepEqual(store.get(closed), ['b']);
-  page.stored.clear();
-  window.dispatchEvent(Object.assign(new Event('storage'), { key: null, newValue: null }));
-  assert.deepEqual(store.get(words), []);
-  assert.deepEqual(store.get(closed), []);
-  assert.equal(told, 1);
-  assert.equal(page.writes, 0);
+});
+
+test('a value that cannot be read leaves the last one on the screen', (t) => {
+  const page = withPage(t, { closed: '["a"]' });
+  const closed = atomWithLocalStorage<Set<string>>(
+    'closed',
+    (key) => new Set(getLocalStorageItem<string[]>(key, [])),
+    (key, value) => setLocalStorageItem(key, Array.from(value))
+  );
+  const store = createStore();
+  const stop = store.sub(closed, () => undefined);
+  page.otherTab('closed', '["a","b"]');
+  const last = store.get(closed);
+  assert.deepEqual(last, new Set(['a', 'b']));
+  page.otherTab('closed', '5');
+  assert.equal(store.get(closed), last);
+  assert.equal(page.stored.get('closed'), '5', 'nothing is written by reading');
+  page.otherTab('closed', '["c"]');
+  assert.deepEqual(store.get(closed), new Set(['c']), 'the next change is read again');
   stop();
+});
+
+test('who is told can tell a change of another tab from one made here', (t) => {
+  const page = withPage(t, { words: '["a"]' });
+  const words = wordsAtom();
+  const store = createStore();
+  const elsewhere: boolean[] = [];
+  const stop = store.sub(words, () => elsewhere.push(changedInOtherTab()));
+  store.set(words, ['b']);
+  page.otherTab('words', '["c"]');
+  store.set(words, ['d']);
+  assert.deepEqual(elsewhere, [false, true, false]);
+  assert.equal(changedInOtherTab(), false);
+  stop();
+});
+
+test('a value the storage refused is still there when it is shown again', (t) => {
+  const page = withPage(t, { words: '["a"]' });
+  const words = wordsAtom();
+  const store = createStore();
+  const stop = store.sub(words, () => undefined);
+  page.full = true;
+  assert.throws(() => store.set(words, ['b']), /the storage is full/);
+  stop();
+  store.sub(words, () => undefined)();
+  assert.deepEqual(store.get(words), ['b']);
+  // What another tab stored since is newer.
+  page.otherTab('words', '["c"]');
+  const stopAgain = store.sub(words, () => undefined);
+  assert.deepEqual(store.get(words), ['c']);
+  stopAgain();
 });
 
 test('a value the storage refused stays while other keys change', (t) => {

@@ -482,6 +482,58 @@ const setupMirror = async (options: {
   };
 };
 
+const spoiledInOtherTab: Record<string, () => [string | null, string | null]> = {
+  removed: () => {
+    storage.delete(OVERRIDES_KEY);
+    return [OVERRIDES_KEY, null];
+  },
+  'cleared with the whole storage': () => {
+    storage.clear();
+    return [null, null];
+  },
+  ...Object.fromEntries(
+    ['5', '[]', '{"!a:test"'].map((text) => [
+      `replaced by ${text}`,
+      () => {
+        storage.set(OVERRIDES_KEY, text);
+        return [OVERRIDES_KEY, text];
+      },
+    ])
+  ),
+};
+Object.entries(spoiledInOtherTab).forEach(([what, spoil]) => {
+  test(`settings ${what} in another tab neither unmute nor reset a room`, async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const listeners = new Set<(event: { key: string | null; newValue: string | null }) => void>();
+    const page = globals.window as { addEventListener: unknown };
+    const { addEventListener } = page;
+    page.addEventListener = (type: string, listener: () => void) => {
+      if (type === 'storage') listeners.add(listener);
+    };
+    t.after(() => Object.assign(page, { addEventListener }));
+
+    const local = { '!a:test': { muted: true }, '!b:test': { regularMessages: 'ignore' } };
+    const { mirror, client, read } = await setupMirror({
+      local,
+      rules: [muteRule('!a:test')],
+      dirac: { rooms: { '!b:test': { regular: 'ignore' } } },
+      joined: true,
+    });
+    t.after(() => mirror.dispose());
+
+    const [key, newValue] = spoil();
+    listeners.forEach((listener) => listener({ key, newValue }));
+    t.mock.timers.tick(5000);
+    // The requests of a push go out one after another.
+    await new Promise((resolve) => {
+      setImmediate(resolve);
+    });
+    assert.deepEqual(client.setAccountDataCalls, []);
+    assert.deepEqual(client.pushRuleCalls, []);
+    assert.deepEqual(read(), local);
+  });
+});
+
 test("join('local') writes the dirac slice and the mute rules", async () => {
   const { mirror, client, switchCalls, read, joined } = await setupMirror({
     local: { '!a:test': { muted: true }, '!b:test': { regularMessages: 'ignore' } },

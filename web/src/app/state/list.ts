@@ -1,4 +1,5 @@
-import { atom } from 'jotai';
+import { WritableAtom } from 'jotai';
+import { atomWithReducer } from 'jotai/utils';
 
 export type ListAction<T> =
   | { type: 'PUT'; item: T | T[] }
@@ -7,6 +8,13 @@ export type ListAction<T> =
   // `index` is the place in the finished list. The item is found by a function,
   // as it may have been replaced since the move began.
   | { type: 'MOVE'; match: (item: T) => boolean; index: number };
+
+/** A copy of `items` with `added` in the place of the `count` items from `at` on. */
+const spliced = <T>(items: T[], at: number, count: number, ...added: T[]): T[] => [
+  ...items.slice(0, at),
+  ...added,
+  ...items.slice(at + count),
+];
 
 /** `items` after `action`: a new list, or the same one when nothing changes. */
 const changed = <T>(items: T[], action: ListAction<T>): T[] => {
@@ -21,18 +29,14 @@ const changed = <T>(items: T[], action: ListAction<T>): T[] => {
       return rest.length === items.length ? items : rest;
     }
     case 'REPLACE': {
-      const { item: replaced, replacement } = action;
-      if (!items.includes(replaced)) return items;
-      return items.map((item) => (item === replaced ? replacement : item));
+      const at = items.indexOf(action.item);
+      return at < 0 ? items : spliced(items, at, 1, action.replacement);
     }
     case 'MOVE': {
-      const from = items.findIndex(action.match);
-      if (from === -1) return items;
-      const moved = [...items];
-      const [item] = moved.splice(from, 1);
-      // Below zero is the start: `splice` would count from the end.
-      moved.splice(Math.max(action.index, 0), 0, item);
-      return moved;
+      const at = items.findIndex((item) => action.match(item));
+      return at < 0
+        ? items
+        : spliced(spliced(items, at, 1), Math.max(0, action.index), 0, items[at]);
     }
     default:
       return items;
@@ -40,14 +44,7 @@ const changed = <T>(items: T[], action: ListAction<T>): T[] => {
 };
 
 /** A list of its own that starts empty; its items are told apart by identity. */
-export const createListAtom = <T>() => {
-  const itemsAtom = atom<T[]>([]);
-  return atom<T[], [ListAction<T>], undefined>(
-    (get) => get(itemsAtom),
-    (get, set, action) => {
-      set(itemsAtom, changed(get(itemsAtom), action));
-    }
-  );
-};
+export const createListAtom = <T>() =>
+  atomWithReducer<T[], ListAction<T>>([], changed) as WritableAtom<T[], [ListAction<T>], undefined>;
 
 export type TListAtom<T> = ReturnType<typeof createListAtom<T>>;
