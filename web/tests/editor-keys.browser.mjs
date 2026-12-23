@@ -691,6 +691,84 @@ await textEditorSuite((check) => {
     }
   });
 
+  check('what the system corrects while one types is taken over', {}, async (editor) => {
+    /**
+     * Plays the events of a system that puts curly quotes and dashes, as macOS
+     * does: the browser has put the next letter on the page, and corrects the
+     * characters from `start` to `end` of the text before it tells so
+     * (`between`), after it (`after`), or without telling beforehand (`untold`).
+     */
+    const correct = (when, start, end, text) =>
+      editor.field.evaluate(
+        (field, [order, from, to, instead]) => {
+          const selection = getSelection();
+          const node = /** @type {Text} */ (selection.anchorNode);
+          const caretAtEnd = () => selection.collapse(node, node.data.length);
+          const tell = (type, inputType, data, ...range) =>
+            field.dispatchEvent(
+              new InputEvent(type, {
+                bubbles: true,
+                cancelable: type === 'beforeinput',
+                inputType,
+                data,
+                targetRanges: range.length
+                  ? [
+                      new StaticRange({
+                        startContainer: node,
+                        startOffset: range[0],
+                        endContainer: node,
+                        endOffset: range[1],
+                      }),
+                    ]
+                  : [],
+              })
+            );
+          const correctIt = () => {
+            const told = order !== 'untold';
+            if (told && !tell('beforeinput', 'insertReplacementText', instead, from, to)) return;
+            node.replaceData(from, to - from, instead);
+            caretAtEnd();
+            if (told) tell('input', 'insertReplacementText', instead);
+          };
+          const { length } = node.data;
+          if (tell('beforeinput', 'insertText', 'h', length, length)) {
+            node.insertData(length, 'h');
+            caretAtEnd();
+          }
+          if (order !== 'after') correctIt();
+          tell('input', 'insertText', 'h');
+          if (order === 'after') correctIt();
+        },
+        [when, start, end, text]
+      );
+    for (const when of ['between', 'after', 'untold']) {
+      for (const [before, start, end, text, after] of [
+        ['say "', 4, 5, '“', 'say “hi now'],
+        ['so--', 2, 4, '—', 'so—hi now'],
+      ]) {
+        await editor.fill([['p', '']]);
+        await editor.type(before);
+        await editor.has([['p', before]]);
+        await editor.page.waitForTimeout(160);
+        await correct(when, start, end, text);
+        await editor.type('i now');
+        await editor.has([['p', after]], `${before} corrected ${when}`);
+        assert.equal(await editor.field.innerText(), after);
+        await editor.press('Home');
+        await editor.type('x');
+        await editor.has([['p', `x${after}`]], 'the box takes more');
+      }
+    }
+  });
+
+  check('a caret beyond the text comes back to its end', {}, async (editor) => {
+    await editor.fill([['p', 'one']]);
+    await editor.call('select', { path: [0, 0], offset: 9 }, { path: [0, 0], offset: 9 });
+    await editor.drawn();
+    await editor.type(' two');
+    await editor.has([['p', 'one two']]);
+  });
+
   check('Tab leaves the box when nothing is suggested', {}, async (editor) => {
     await editor.fill([['ul', 'one']]);
     await editor.press('Tab');
