@@ -230,6 +230,36 @@ const late = async () => {
   console.log('late: a spinner until the rooms are there');
 };
 
+/** While it still searches it does not say that nothing was found, nor that there are no rooms. */
+const searching = async () => {
+  const page = await open({});
+  await eventually(() => rows(page).count(), 10);
+  await page.evaluate(() => {
+    const said = [];
+    Object.assign(window, { said });
+    new MutationObserver((changes) =>
+      changes.forEach(({ addedNodes }) =>
+        addedNodes.forEach((node) => {
+          const words = node.textContent?.match(/No Rooms (Yet|Found)|No rooms matched ".*"/g);
+          if (words) said.push(...words);
+        })
+      )
+    ).observe(document.body, { childList: true, subtree: true });
+  });
+  const said = () => page.evaluate(() => /** @type {any} */ (window).said.splice(0));
+  for (const query of ['t', 'trail', '#trail', '@ada', 'looms']) {
+    await page.getByRole('textbox').fill(query);
+    await eventually(() => rows(page).count(), query === 't' ? 4 : 1, query);
+    assert.deepEqual(await said(), [], query);
+  }
+  // The answer that there is none is said once it is there.
+  await page.getByRole('textbox').fill('nowhere');
+  await page.getByText('No rooms matched "nowhere".', { exact: true }).waitFor();
+  assert.deepEqual(await said(), ['No Rooms Found', 'No rooms matched "nowhere"']);
+  await close(page);
+  console.log('searching: nothing is said before the search is done');
+};
+
 /** The dialog, the search box, the rows and the foot. */
 const looks = async () => {
   for (const name of THEMES) {
@@ -443,6 +473,7 @@ try {
   await other();
   await late();
   await marks();
+  await searching();
   await keys();
   await looks();
   await sizes();
