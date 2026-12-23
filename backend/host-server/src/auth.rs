@@ -78,8 +78,8 @@ pub(crate) fn same(a: &[u8; 32], b: &[u8; 32]) -> bool {
 /// Reads the secret from `path`, making it first if there is none. The
 /// secret itself is never logged.
 pub fn load_or_make_secret(path: &Path) -> Result<String, String> {
-    match std::fs::read_to_string(path) {
-        Ok(text) => {
+    match read_made(path) {
+        Ok(Some(text)) => {
             let secret = text.trim().to_owned();
             if secret.len() < 16 {
                 return Err(format!(
@@ -89,7 +89,7 @@ pub fn load_or_make_secret(path: &Path) -> Result<String, String> {
             }
             Ok(secret)
         }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+        Ok(None) => {
             let secret = random_token();
             write_private(path, &format!("{secret}\n"), true).map_err(|e| {
                 format!(
@@ -104,6 +104,18 @@ pub fn load_or_make_secret(path: &Path) -> Result<String, String> {
             "could not read the sign-in secret from {}: {error}",
             path.display()
         )),
+    }
+}
+
+/// Reads a file the server makes at its first start; None when it is to be
+/// made. An empty one, whose making was cut off by a crash or a full disk,
+/// is taken away first.
+pub(crate) fn read_made(path: &Path) -> std::io::Result<Option<String>> {
+    match std::fs::read_to_string(path) {
+        Ok(text) if text.is_empty() => std::fs::remove_file(path).map(|()| None),
+        Ok(text) => Ok(Some(text)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
     }
 }
 
@@ -431,6 +443,23 @@ mod tests {
             let mode = std::fs::metadata(&path).unwrap().permissions().mode();
             assert_eq!(mode & 0o777, 0o600);
         }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A disk that was full, or a crash, as the secret was made: the next
+    /// start makes it, instead of refusing to start for good.
+    #[test]
+    fn a_secret_whose_making_was_cut_off_is_made_again() {
+        let dir = dir();
+        let path = dir.join("secret");
+        std::fs::write(&path, "").unwrap();
+        let made = load_or_make_secret(&path).unwrap();
+        assert_eq!(made.len(), 43);
+        assert_eq!(load_or_make_secret(&path).unwrap(), made);
+        // One the owner chose is never replaced.
+        std::fs::write(&path, "too short\n").unwrap();
+        assert!(load_or_make_secret(&path).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "too short\n");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

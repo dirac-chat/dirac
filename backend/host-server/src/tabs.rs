@@ -51,7 +51,7 @@ use std::{
 };
 
 use crate::{
-    auth::{hash, random_token, same, write_private},
+    auth::{hash, random_token, read_made, same, write_private},
     https::Offer,
 };
 
@@ -98,10 +98,10 @@ fn new_name() -> String {
 
 /// The tabs' name kept in `path`, or a new one written there (mode 600).
 pub fn load_or_make_name(path: &Path) -> Result<String, String> {
-    match std::fs::read_to_string(path) {
-        Ok(text) if valid_name(text.trim()) => Ok(text.trim().to_owned()),
-        Ok(_) => Err(format!("{} does not hold a tabs' name", path.display())),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+    match read_made(path) {
+        Ok(Some(text)) if valid_name(text.trim()) => Ok(text.trim().to_owned()),
+        Ok(Some(_)) => Err(format!("{} does not hold a tabs' name", path.display())),
+        Ok(None) => {
             let name = new_name();
             write_private(path, &format!("{name}\n"), true)
                 .map_err(|e| format!("could not keep the tabs' name in {}: {e}", path.display()))?;
@@ -424,6 +424,11 @@ mod tests {
         assert_ne!(first, other);
         std::fs::write(&path, "localhost\n").unwrap();
         assert!(load_or_make_name(&path).is_err());
+        // Its making was cut off, by a crash or a full disk.
+        std::fs::write(&path, "").unwrap();
+        let again = load_or_make_name(&path).unwrap();
+        assert!(valid_name(&again), "{again}");
+        assert_eq!(load_or_make_name(&path).unwrap(), again);
         let _ = std::fs::remove_dir_all(dir);
     }
 }

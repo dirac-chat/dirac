@@ -10,6 +10,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - A Dirac server lets go of a tab the browser froze in the background, instead of keeping everything it could not send it. The tab connects again when you come back to it.
 - A Dirac server stops its accounts in order also while a browser holds a paused video or download open. It waited for the browser until Docker ended it by force.
 - `DIRAC_SERVER_ORIGIN` may name the usual port, as in `https://dirac.example.org:443`. The server started with it, but refused every sign-in.
+- A Dirac server whose very first start was cut off, by a full disk or a crash, starts the next time. So do the desktop app's browser tabs.
 
 ### Everything else
 
