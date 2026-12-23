@@ -300,7 +300,17 @@ impl Auth {
 
     /// A new session, for a browser the caller has let in: its cookie value.
     pub fn new_session(&self) -> String {
-        let token = random_token();
+        self.begin(random_token())
+    }
+
+    /// A new session of a browser whose session so far has the key `before`
+    /// ([`Auth::session_key`]). Its cookie names that one ([`came_after`]),
+    /// so that signing out ends both, whenever that is.
+    pub fn new_session_after(&self, before: &str) -> String {
+        self.begin(format!("{}.{before}", random_token()))
+    }
+
+    fn begin(&self, token: String) -> String {
         let mut sessions = self.sessions.lock().unwrap();
         let time = now();
         sessions.insert(
@@ -359,16 +369,30 @@ impl Auth {
 
     /// Ends the session of a cookie value.
     pub fn sign_out(&self, token: &str) {
+        self.end(&Self::session_key(token));
+    }
+
+    /// Ends the session known by `key` ([`Auth::session_key`]), if there is
+    /// one still.
+    pub fn end(&self, key: &str) -> bool {
         let mut sessions = self.sessions.lock().unwrap();
-        if sessions.remove(&hex(&hash(token))).is_some() {
+        let ended = sessions.remove(key).is_some();
+        if ended {
             self.save(&sessions);
         }
+        ended
     }
 
     /// The key a session is known by, for what belongs to it (staged files).
     pub fn session_key(token: &str) -> String {
         hex(&hash(token))
     }
+}
+
+/// The key of the session that the one of `token` came after, if it came
+/// after one ([`Auth::new_session_after`]).
+pub(crate) fn came_after(token: &str) -> Option<&str> {
+    token.split_once('.').map(|(_, before)| before)
 }
 
 /// The session cookie's value in a `Cookie` header, by either name.

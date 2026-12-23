@@ -26,7 +26,7 @@ use dirac_core::protocol::{Down, Up};
 use futures_util::{SinkExt, StreamExt};
 use tokio::sync::{broadcast, mpsc};
 
-use crate::{Server, Session, auth::Auth};
+use crate::{Reached, Server, Session, auth::Auth};
 
 /// How many messages at most go to a tab in one frame.
 const BATCH: usize = 512;
@@ -43,11 +43,40 @@ enum Out {
 pub(crate) async fn upgrade(
     State(server): State<Arc<Server>>,
     Extension(Session(session)): Extension<Session>,
+    Extension(reached): Extension<Reached>,
     ws: WebSocketUpgrade,
 ) -> Response<Body> {
     ws.max_message_size(MAX_FRAME)
         .max_frame_size(MAX_FRAME)
-        .on_upgrade(move |socket| run(server, session, socket))
+        .on_upgrade(move |socket| async move {
+            let plain = !reached.https;
+            let _open = plain.then(|| Plain::new(server.clone(), &session));
+            run(server, session, socket).await;
+        })
+}
+
+/// A socket of the desktop app's tabs over HTTP, while it is open.
+struct Plain {
+    server: Arc<Server>,
+    session: String,
+}
+
+impl Plain {
+    fn new(server: Arc<Server>, session: &str) -> Self {
+        let session = Auth::session_key(session);
+        if let Some(tabs) = server.tabs() {
+            tabs.socket(&session, true);
+        }
+        Self { server, session }
+    }
+}
+
+impl Drop for Plain {
+    fn drop(&mut self) {
+        if let Some(tabs) = self.server.tabs() {
+            tabs.socket(&self.session, false);
+        }
+    }
 }
 
 async fn run(server: Arc<Server>, session: String, socket: WebSocket) {

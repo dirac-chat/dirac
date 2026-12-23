@@ -659,7 +659,7 @@ async fn a_tab_moves_to_https_with_its_session_and_what_it_kept() {
     assert_eq!(again.status(), 303);
     assert!(cookie_of(&again).is_none());
 
-    // It is the session it had, with the app's page, which asks no more.
+    // It is let in, with the app's page, which asks no more.
     let app = client
         .get(format!("{secure}/"))
         .header("cookie", &secure_cookie)
@@ -682,8 +682,171 @@ async fn a_tab_moves_to_https_with_its_session_and_what_it_kept() {
     assert_eq!(
         page().await.status(),
         401,
-        "the session is one, over either"
+        "a browser signs out as one, over either"
     );
+
+    tabs.stop().await;
+    backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(root);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A browser that moves to HTTPS has a session of its own there. The one it
+/// had over HTTP stays as long as a tab over HTTP uses it, and signing out
+/// anywhere signs the browser out.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_browser_has_a_session_of_its_own_over_https() {
+    let root = temp("backend-own");
+    let dir = temp("browser-own");
+    let host = Arc::new(DirHost::new(&root, String::from("Dirac test")));
+    let backend = Backend::start(host.clone()).await.unwrap();
+    let mut tabs = Tabs::start(&backend, &host, &dir, 0).await;
+    let port = tabs.addr.port();
+    let site = https::new_site();
+    let name = https::new_name(&site);
+    let secure = format!("https://{name}:{port}");
+    let certificate = Certificate::new(&site, https::now() + 86_400, None).unwrap();
+    let offer = Offer::new(name.clone(), &certificate).unwrap();
+    tabs.server.tabs().unwrap().offer(Some(offer.clone()));
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .tls_danger_accept_invalid_certs(true)
+        .resolve(tabs.server.tabs().unwrap().name(), tabs.addr)
+        .resolve(&name, tabs.addr)
+        .build()
+        .unwrap();
+    let get = async |url: String, cookie: &str| {
+        client
+            .get(url)
+            .header("cookie", cookie)
+            .header("accept", "text/html")
+            .send()
+            .await
+            .unwrap()
+    };
+    let stands = async |origin: &str, cookie: &str| {
+        let answer = get(format!("{origin}/_dirac/session"), cookie).await;
+        answer.status() == 204
+    };
+    let open = async |tabs: &Tabs, cookie: &str| {
+        let state = tabs.server.tabs().unwrap();
+        let opened = get(state.opening_address(&state.mint()), cookie).await;
+        assert_eq!(opened.status(), 303);
+        cookie_of(&opened).unwrap()
+    };
+    let go = async |tabs: &Tabs, cookie: &str| {
+        let address = client
+            .post(tabs.url("/_dirac/move"))
+            .header("cookie", cookie)
+            .header("origin", tabs.origin())
+            .body("{}")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(address.status(), 200);
+        get(address.text().await.unwrap(), "").await
+    };
+    let value = |cookie: &str| cookie.split_once('=').unwrap().1.to_owned();
+    let plain = tabs.origin();
+
+    let http = open(&tabs, "").await;
+    let first = cookie_of(&go(&tabs, &http).await).unwrap();
+    assert_ne!(value(&first), value(&http));
+    assert!(stands(&secure, &first).await);
+
+    // Another tab over HTTP goes on as it was, also once the app started
+    // again, and an address opened anew keeps the browser's session.
+    let mut request = format!("ws://{}/_dirac/ws", tabs.addr)
+        .into_client_request()
+        .unwrap();
+    for (header, value) in [("host", tabs.host()), ("origin", plain.clone())] {
+        request.headers_mut().insert(header, value.parse().unwrap());
+    }
+    request
+        .headers_mut()
+        .insert("cookie", http.parse().unwrap());
+    let (mut other, _) = tokio_tungstenite::connect_async(request.clone())
+        .await
+        .unwrap();
+    tabs.server.end_left_sessions(Duration::ZERO);
+    assert!(stands(&plain, &http).await);
+    assert_eq!(value(&open(&tabs, &http).await), value(&http));
+    tabs.stop().await;
+    tabs = Tabs::start(&backend, &host, &dir, port).await;
+    tabs.server.tabs().unwrap().offer(Some(offer.clone()));
+    let _ = other.close(None).await;
+    let (other, _) = tokio_tungstenite::connect_async(request).await.unwrap();
+    assert!(stands(&secure, &first).await);
+    tabs.server.end_left_sessions(Duration::ZERO);
+    assert!(stands(&plain, &http).await);
+
+    // Once it is closed, the session over HTTP ends; not before its time.
+    drop(other);
+    tabs.server.end_left_sessions(Duration::from_secs(60));
+    assert!(stands(&plain, &http).await);
+    for _ in 0..100 {
+        tabs.server.end_left_sessions(Duration::ZERO);
+        if !stands(&plain, &http).await {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(!stands(&plain, &http).await);
+    assert!(stands(&secure, &first).await);
+    // A bookmark of the address over HTTP leads to the one over HTTPS.
+    let page = get(tabs.url("/"), &http).await;
+    assert_eq!(page.headers()["location"], "/_dirac/signin");
+    let page = get(tabs.url("/_dirac/signin"), &http).await;
+    let policy = policies(&page).concat();
+    assert!(
+        policy.contains(&format!("connect-src {secure}")),
+        "{policy}"
+    );
+    let page = page.text().await.unwrap();
+    assert!(page.contains("Open in Browser"), "{page}");
+    assert!(page.contains(&format!("data-to=\"{secure}\"")), "{page}");
+    let page = get(format!("{secure}/_dirac/signin"), "").await;
+    assert!(!page.text().await.unwrap().contains("<script"));
+
+    // Signing out ends every session of the browser, and no other's.
+    let stranger = open(&tabs, "").await;
+    for over_https in [true, false] {
+        let http = open(&tabs, "").await;
+        let one = cookie_of(&go(&tabs, &http).await).unwrap();
+        let two = cookie_of(&go(&tabs, &http).await).unwrap();
+        // A tab on its way when the browser signs out does not arrive.
+        let state = tabs.server.tabs().unwrap();
+        let late = state.depart(value(&http), "{}".to_owned()).unwrap();
+        let (origin, cookie) = if over_https {
+            (&secure, &two)
+        } else {
+            (&plain, &http)
+        };
+        let out = client
+            .post(format!("{origin}/_dirac/signout"))
+            .header("cookie", cookie)
+            .header("origin", origin)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(out.status(), 303);
+        assert!(!stands(&secure, &one).await && !stands(&secure, &two).await);
+        assert!(!stands(&plain, &http).await);
+        assert!(cookie_of(&get(late, "").await).is_none());
+    }
+    assert!(stands(&plain, &stranger).await && stands(&secure, &first).await);
+
+    // A browser that came to HTTPS with its session over HTTP, as in earlier
+    // versions, gets its own with the next page.
+    let http = open(&tabs, "").await;
+    let shared = format!("__Host-dirac-desktop={}", value(&http));
+    let page = get(format!("{secure}/"), &shared).await;
+    assert_eq!(page.status(), 200);
+    let own = cookie_of(&page).unwrap();
+    assert_ne!(own, shared);
+    assert!(cookie_of(&get(format!("{secure}/"), &own).await).is_none());
+    tabs.server.end_left_sessions(Duration::ZERO);
+    assert!(stands(&secure, &own).await && !stands(&secure, &shared).await);
 
     tabs.stop().await;
     backend.shutdown().await;

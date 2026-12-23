@@ -60,15 +60,20 @@ fn page(status: StatusCode, mark: &str, error: Option<&str>) -> Response<Body> {
     )
 }
 
+const TABS_TEXT: &str = "<p>This browser is not connected to Dirac. To use Dirac here, choose Open in Browser in Dirac: in the menu of its tray icon, or in Settings, Desktop.</p>";
+
 /// What a browser the desktop app has not let in sees.
 fn tabs_page(status: StatusCode, mark: &str, error: Option<&str>) -> Response<Body> {
     let error = error
         .map(|e| format!("<p class=\"error\" role=\"alert\">{}</p>", escape(e)))
         .unwrap_or_default();
-    let body = format!(
-        "<p>This browser is not connected to Dirac. To use Dirac here, choose Open in Browser in Dirac: in the menu of its tray icon, or in Settings, Desktop.</p>{error}"
-    );
-    document(status, mark, "Dirac", "Dirac", &body)
+    document(
+        status,
+        mark,
+        "Dirac",
+        "Dirac",
+        &format!("{TABS_TEXT}{error}"),
+    )
 }
 
 fn document(
@@ -126,15 +131,38 @@ fn see_other(to: &str) -> axum::http::response::Builder {
 
 pub(crate) async fn sign_in_page(
     State(server): State<Arc<Server>>,
+    Extension(reached): Extension<Reached>,
     headers: HeaderMap,
 ) -> Response<Body> {
     if server.session(&headers).is_some() {
         return see_other("/").body(Body::empty()).unwrap();
     }
-    if server.tabs().is_some() {
-        return tabs_page(StatusCode::OK, &server.mark, None);
+    if let Some(tabs) = server.tabs() {
+        let to = tabs.secure_origin().filter(|_| !reached.https);
+        return match to {
+            Some(to) => tabs_page_leading(&server.mark, &to),
+            None => tabs_page(StatusCode::OK, &server.mark, None),
+        };
     }
     page(StatusCode::OK, &server.mark, None)
+}
+
+/// [`tabs_page`] over HTTP, at which a browser that went on to HTTPS may
+/// still have a bookmark or a tab: it goes there if it takes the certificate.
+fn tabs_page_leading(mark: &str, to: &str) -> Response<Body> {
+    let nonce = auth::random_token();
+    let body = format!(
+        "{TABS_TEXT}<script nonce=\"{nonce}\" data-to=\"{to}\">{}</script>",
+        include_str!("leading.js")
+    );
+    document_under(
+        &format!("{PAGE_CSP}; script-src 'nonce-{nonce}'; connect-src {to}"),
+        StatusCode::OK,
+        mark,
+        "Dirac",
+        "Dirac",
+        &body,
+    )
 }
 
 #[derive(Deserialize)]
@@ -198,13 +226,14 @@ pub(crate) async fn sign_out(
         .get::<Reached>()
         .is_some_and(|r| r.https);
     if let Some(Session(token)) = request.extensions().get::<Session>() {
-        server.auth.sign_out(token);
-        // Nobody may be listening.
-        let told = server
-            .signed_out
-            .send(auth::Auth::session_key(token))
-            .unwrap_or(0);
-        tracing::info!(sockets = told, "a browser signed out");
+        let sessions = match server.tabs() {
+            Some(tabs) => tabs.of_one_browser(token),
+            None => vec![auth::Auth::session_key(token)],
+        };
+        for session in sessions {
+            server.end_session(session);
+        }
+        tracing::info!("a browser signed out");
     }
     see_other("/_dirac/signin")
         .header(header::SET_COOKIE, server.set_cookie(None, https))
@@ -257,7 +286,10 @@ pub(crate) async fn open(
             ),
         );
     }
-    let token = server.auth.new_session();
+    // One that is let in already keeps its session, which its other tabs use.
+    let token = server
+        .session(request.headers())
+        .unwrap_or_else(|| server.auth.new_session());
     tracing::info!("a browser was let in to Dirac's tabs");
     let to = if !https && tabs.offered().is_some() {
         OPENING_PATH
@@ -366,9 +398,10 @@ pub(crate) async fn depart(
     }
 }
 
-/// Where a tab arrives over HTTPS: its browser gets the cookie of the
-/// session it had, and the page puts what it kept in its place and goes on
-/// to the app.
+/// Where a tab arrives over HTTPS: its browser gets a session of its own for
+/// HTTPS, and the page puts what it kept in its place and goes on to the app.
+/// The session it had over HTTP ends once none of its tabs uses it
+/// ([`Server::end_left_sessions`]).
 pub(crate) async fn arrive(
     State(server): State<Arc<Server>>,
     Query(opening): Query<Opening>,
@@ -381,11 +414,16 @@ pub(crate) async fn arrive(
     let Some(tabs) = server.tabs().filter(|_| https) else {
         return crate::web::status(StatusCode::NOT_FOUND, "not found");
     };
-    let Some(arrival) = tabs.arrive(&opening.token) else {
-        // Used already (a reload, the browser's Back): the app's page, or
-        // how to open it.
+    let arrived = tabs.arrive(&opening.token);
+    let Some(arrival) = arrived.filter(|arrival| server.auth.check(&arrival.session)) else {
+        // Used already (a reload, the browser's Back), or signed out on the
+        // way: the app's page, or how to open it.
         return see_other("/").body(Body::empty()).unwrap();
     };
+    let session = server
+        .auth
+        .new_session_after(&auth::Auth::session_key(&arrival.session));
+    tabs.used(&session, true);
     let nonce = auth::random_token();
     let kept = arrival.kept.replace('<', "\\u003c");
     let html = format!(
@@ -404,7 +442,7 @@ pub(crate) async fn arrive(
         .header(header::X_FRAME_OPTIONS, "DENY")
         .header(
             header::SET_COOKIE,
-            server.set_cookie(Some(&arrival.session), true),
+            server.set_cookie(Some(&session), true),
         )
         .body(Body::from(html))
         .unwrap()

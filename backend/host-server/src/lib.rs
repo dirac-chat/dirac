@@ -67,6 +67,12 @@ pub use config::Config;
 /// data folder.
 const ROOT_LOCK_PATIENCE: Duration = Duration::from_secs(10);
 
+/// How long the session a browser had over HTTP outlasts the last tab that
+/// used it, once the browser went on to HTTPS: a tab may be loading again,
+/// or be on its way too.
+const LEFT_WITHIN: Duration = Duration::from_secs(5 * 60);
+const LEFT_EVERY: Duration = Duration::from_secs(30);
+
 /// Who the server serves.
 pub enum Mode {
     /// A server of one's own: browsers sign in with its secret.
@@ -509,6 +515,30 @@ impl Server {
             .find_map(|token| Some((token.to_owned(), self.auth.live(token)?)))
     }
 
+    /// Ends the session known by `key`, and closes its sockets.
+    pub(crate) fn end_session(&self, key: String) {
+        self.auth.end(&key);
+        // Nobody may be listening.
+        let _ = self.signed_out.send(key);
+    }
+
+    /// Ends the sessions over HTTP of browsers that went on to HTTPS, once no
+    /// tab used them for `within`.
+    pub fn end_left_sessions(&self, within: Duration) {
+        for key in self.tabs().into_iter().flat_map(|tabs| tabs.left(within)) {
+            self.end_session(key);
+            tracing::debug!("a browser is over HTTPS alone now");
+        }
+    }
+
+    /// Does so for as long as the tabs are served.
+    async fn end_left_sessions_in_time(&self) -> ! {
+        loop {
+            tokio::time::sleep(LEFT_EVERY).await;
+            self.end_left_sessions(LEFT_WITHIN);
+        }
+    }
+
     /// Stops every account's sync, before the process exits.
     pub async fn shutdown(&self) {
         #[cfg(feature = "turn")]
@@ -622,14 +652,14 @@ async fn guard(
         .extensions()
         .get::<Reached>()
         .expect("the transport layer runs first");
+    let wants_page = request.method() == Method::GET
+        && !request.uri().path().starts_with("/_dirac/")
+        && request
+            .headers()
+            .get(header::ACCEPT)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|accept| accept.contains("text/html"));
     let Some((session, live)) = server.live_session(request.headers()) else {
-        let wants_page = request.method() == Method::GET
-            && !request.uri().path().starts_with("/_dirac/")
-            && request
-                .headers()
-                .get(header::ACCEPT)
-                .and_then(|v| v.to_str().ok())
-                .is_some_and(|accept| accept.contains("text/html"));
         if wants_page {
             return Response::builder()
                 .status(StatusCode::SEE_OTHER)
@@ -646,6 +676,9 @@ async fn guard(
     if let Some(ConnectInfo(peer)) = request.extensions().get::<ConnectInfo<https::Peer>>() {
         peer.stays();
     }
+    if let Some(tabs) = server.tabs() {
+        tabs.used(&session, reached.https);
+    }
     let reads = matches!(*request.method(), Method::GET | Method::HEAD);
     let upgrade = request.headers().contains_key(header::UPGRADE);
     if (!reads || upgrade) && !server.same_origin(&reached, request.headers()) {
@@ -656,6 +689,22 @@ async fn guard(
     }
     request.extensions_mut().insert(Session(session.clone()));
     let mut response = next.run(request).await;
+    // A browser that went on to HTTPS with the session it had over HTTP, as
+    // in earlier versions, gets its own with the app's page.
+    if wants_page
+        && reached.https
+        && auth::came_after(&session).is_none()
+        && let Some(tabs) = server.tabs()
+    {
+        let own = server
+            .auth
+            .new_session_after(&auth::Auth::session_key(&session));
+        tabs.used(&own, true);
+        if let Ok(value) = server.set_cookie(Some(&own), true).parse() {
+            response.headers_mut().insert(header::SET_COOKIE, value);
+        }
+        return response;
+    }
     // A browser in use gets its cookie again now and then, so that the
     // browser's own cap on a cookie's life is never reached. Not on a
     // socket's handshake, nor where the route set the cookie itself.
@@ -793,6 +842,7 @@ pub async fn serve_tabs(
     tokio::select! {
         served = serving => served,
         never = server.forget_left_files() => never,
+        never = server.end_left_sessions_in_time() => never,
     }
 }
 

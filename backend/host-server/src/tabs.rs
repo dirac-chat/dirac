@@ -26,9 +26,10 @@
 //! the same port answers HTTPS too, under a name of its own
 //! ([`Tabs::offer`]). Tabs still open over HTTP, at a page that asks first
 //! whether this browser takes the certificate, as the app's page there does
-//! for a tab that came another way: only then does the tab move, with its
-//! session and what the browser kept for it ([`Tabs::depart`]). The cookie
-//! there is `__Host-` and never sent over HTTP.
+//! for a tab that came another way: only then does the tab move, with what the
+//! browser kept for it ([`Tabs::depart`]). The browser gets a session of its
+//! own there, whose cookie is `__Host-` and never sent over HTTP, and the one
+//! it had over HTTP ends once no tab uses it ([`Tabs::left`]).
 //!
 //! A browser that runs while the system is told to trust the certificate
 //! notices a moment later, so the page opened right after that asks until it
@@ -43,7 +44,7 @@
 //! something must come with this listener's `Origin`.
 
 use std::{
-    collections::VecDeque,
+    collections::{HashMap, HashSet, VecDeque},
     path::Path,
     pin::Pin,
     sync::{
@@ -54,7 +55,7 @@ use std::{
 };
 
 use crate::{
-    auth::{hash, random_token, same, write_private},
+    auth::{Auth, came_after, hash, random_token, same, write_private},
     https::{Newcomers, Offer},
 };
 
@@ -129,6 +130,21 @@ pub struct Tabs {
     departed: Mutex<VecDeque<Departed>>,
     /// The new connections of its listeners, together.
     pub(crate) newcomers: Newcomers,
+    /// The sessions of the tabs over HTTP that were used since the app
+    /// started, by their keys.
+    plain: Mutex<HashMap<String, Plain>>,
+}
+
+/// A session over HTTP. One whose browser went on to HTTPS ends once no tab
+/// uses it ([`Tabs::left`]).
+struct Plain {
+    /// When a tab last asked for something with it.
+    used: Instant,
+    /// How many tabs have their socket open with it.
+    sockets: usize,
+    /// The keys of the sessions over HTTPS that came after it.
+    after: HashSet<String>,
+    ended: bool,
 }
 
 /// See [`Tabs::before_asking`].
@@ -163,7 +179,78 @@ impl Tabs {
             before_asking: OnceLock::new(),
             departed: Mutex::new(VecDeque::new()),
             newcomers: Newcomers::default(),
+            plain: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// Changes what is known of the session over HTTP with the key `key`.
+    fn plain<T>(&self, key: &str, change: impl FnOnce(&mut Plain) -> T) -> T {
+        let mut plain = self.plain.lock().unwrap();
+        change(plain.entry(key.to_owned()).or_insert_with(|| Plain {
+            used: Instant::now(),
+            sockets: 0,
+            after: HashSet::new(),
+            ended: false,
+        }))
+    }
+
+    /// Notes a request of a tab with the session `token`, over HTTPS or not.
+    /// The first one over HTTPS after a start of the app says that its
+    /// browser moved.
+    pub(crate) fn used(&self, token: &str, https: bool) {
+        let key = Auth::session_key(token);
+        if !https {
+            self.plain(&key, |session| session.used = Instant::now());
+        } else if let Some(before) = came_after(token) {
+            self.plain(before, |session| session.after.insert(key));
+        }
+    }
+
+    /// Notes that a tab opened its socket over HTTP with the session `key`,
+    /// or that it closed.
+    pub(crate) fn socket(&self, key: &str, open: bool) {
+        self.plain(key, |session| {
+            session.used = Instant::now();
+            session.sockets = if open {
+                session.sockets + 1
+            } else {
+                session.sockets.saturating_sub(1)
+            };
+        });
+    }
+
+    /// The keys of the sessions over HTTP whose browser went on to HTTPS and
+    /// has used them for nothing since `within` ago: they are over.
+    pub(crate) fn left(&self, within: Duration) -> Vec<String> {
+        let mut plain = self.plain.lock().unwrap();
+        plain
+            .iter_mut()
+            .filter(|(_, session)| {
+                !session.ended
+                    && !session.after.is_empty()
+                    && session.sockets == 0
+                    && session.used.elapsed() >= within
+            })
+            .map(|(key, session)| {
+                session.ended = true;
+                key.clone()
+            })
+            .collect()
+    }
+
+    /// The keys of every session of the browser that has the session
+    /// `token`, over HTTP and over HTTPS: they end together.
+    pub(crate) fn of_one_browser(&self, token: &str) -> Vec<String> {
+        let key = Auth::session_key(token);
+        let first = came_after(token).unwrap_or(&key).to_owned();
+        let mut all = vec![key.clone()];
+        if let Some(session) = self.plain.lock().unwrap().remove(&first) {
+            all.extend(session.after.into_iter().filter(|each| *each != key));
+        }
+        if first != key {
+            all.push(first);
+        }
+        all
     }
 
     /// Answers HTTPS with `offer` from now on, or with `None` not at all.
