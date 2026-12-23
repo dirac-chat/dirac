@@ -1592,7 +1592,7 @@ export function RoomTimeline({
         return;
       }
     }
-    const { top } = scroll.getBoundingClientRect();
+    const { top, height } = scroll.getBoundingClientRect();
     const elements = content.querySelectorAll<HTMLElement>('[data-item-id]');
     // The rows are in order, so the first one that reaches into the view is
     // found by halving.
@@ -1612,7 +1612,13 @@ export function RoomTimeline({
       anchorRef.current = undefined;
       return;
     }
-    const element = elements[found];
+    // The first whole row holds: one cut off above it can get a reaction, an
+    // edit or a picture and must not push all the others. Not where the one
+    // cut off fills the view, and is what is read.
+    let whole = found;
+    while (whole < elements.length && elements[whole].getBoundingClientRect().top < top) whole += 1;
+    const next = elements[whole]?.getBoundingClientRect().top ?? Infinity;
+    const element = elements[next - top < height / 2 ? whole : found];
     const id = element.getAttribute('data-item-id');
     anchorRef.current = id ? { id, ...place.of(element) } : undefined;
   }, [place]);
