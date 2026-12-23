@@ -4,6 +4,10 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+### Search
+
+- Searching messages in all rooms at once is fast in an account with hundreds of encrypted rooms. A common word took several seconds.
+
 ## [v2.0.0-alpha.19] - 2026-12-23
 
 ### Recent mentions and pinned messages

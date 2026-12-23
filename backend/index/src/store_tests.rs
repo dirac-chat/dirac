@@ -143,6 +143,35 @@ fn words_are_found_whole_in_any_case_and_accent() {
     assert_eq!(find(&index, only), Vec::<String>::new());
 }
 
+/// How often a search looks into the narrow index does not grow with the
+/// rooms it asks for: an account can be in hundreds.
+#[test]
+fn a_hit_is_looked_up_once_however_many_rooms_are_asked_for() {
+    let index = Index::in_memory().unwrap();
+    let rooms = (0..300).map(|n| format!("!{n}:example.org")).collect();
+    let filter = SearchFilter {
+        rooms,
+        ..filter("lighthouse")
+    };
+    let (conditions, bind, fts) = Index::conditions(&filter).unwrap();
+    let sql = format!(
+        "EXPLAIN QUERY PLAN SELECT COUNT(*) FROM {FTS_FROM} WHERE fts MATCH ? AND {}",
+        conditions.join(" AND ")
+    );
+    let bind = std::iter::once(Value::Text(fts.unwrap())).chain(bind);
+    let plan: Vec<String> = index
+        .conn
+        .prepare(&sql)
+        .unwrap()
+        .query_map(params_from_iter(bind), |r| r.get(3))
+        .unwrap()
+        .collect::<Result<_>>()
+        .unwrap();
+    let hits = plan.iter().find(|step| step.contains("messages_hits"));
+    let hits = hits.expect("the narrow index is used");
+    assert!(hits.ends_with("(id=?)"), "{plan:?}");
+}
+
 #[test]
 fn match_diagnostics_use_the_same_text_and_filters_as_search() {
     let mut index = Index::in_memory().unwrap();

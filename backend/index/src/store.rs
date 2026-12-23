@@ -1556,8 +1556,12 @@ impl Index {
         };
         let mut sql = Vec::new();
         let mut bind: Vec<Value> = Vec::new();
+        // The `+` keeps SQLite from looking up each hit of a word once for
+        // every room asked for, in `messages_hits`: the hit is looked up once
+        // and its room among those.
         sql.push(format!(
-            "m.room_id IN ({})",
+            "{}m.room_id IN ({})",
+            if fts.is_some() { "+" } else { "" },
             placeholders(filter.rooms.len())
         ));
         bind.extend(filter.rooms.iter().cloned().map(Value::Text));
