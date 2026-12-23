@@ -64,6 +64,7 @@ import {
 } from './sideSearch';
 import type { HeaderSearchBarMenu as HeaderSearchBarMenuComponent } from './HeaderSearchBarMenu';
 import { LazyPartBoundary, lazyPart } from '../../../components/lazy-part';
+import { TouchReach } from '../../../styles/TouchReach.css';
 
 /** What of the address the bar edits before a search is sent: its scope, filters and order. */
 const DRAFT_PARAMS = ['rooms', 'global', 'order', ...FILTER_PARAMS];
@@ -445,6 +446,7 @@ export function HeaderSearchBar({ room, direct, autoFocus, onDone }: HeaderSearc
       )}
       {chips.length > chipsShown && (
         <Chip
+          className={TouchReach}
           size="400"
           radii="Pill"
           variant="Secondary"

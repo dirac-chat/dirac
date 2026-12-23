@@ -94,6 +94,7 @@ import {
 } from '../../../hooks/useRoomsNotificationPreferences';
 import { usePinnedRoomIds, usePinnedRooms } from '../../../hooks/usePinnedRooms';
 import { PopOut } from '../../../components/popout';
+import { TouchReach } from '../../../styles/TouchReach.css';
 import { UnreadBadge } from '../../../components/unread-badge';
 import { WarmInviteSenders } from '../inbox/Invites';
 
@@ -295,6 +296,7 @@ type SectionAddProps = {
 function SectionAdd({ label, pressed, onClick }: SectionAddProps) {
   return (
     <IconButton
+      className={TouchReach}
       size="300"
       radii="300"
       variant="Background"

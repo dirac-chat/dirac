@@ -1,12 +1,13 @@
 import React from 'react';
 import { as, Chip, Icon, Icons, Text } from 'folds';
 import classNames from 'classnames';
+import { TouchReach } from '../../styles/TouchReach.css';
 import * as css from './styles.css';
 
 export const RoomNavCategoryButton = as<'button', { closed?: boolean }>(
   ({ className, closed, children, ...props }, ref) => (
     <Chip
-      className={classNames(css.CategoryButton, className)}
+      className={classNames(css.CategoryButton, TouchReach, className)}
       variant="Background"
       radii="Pill"
       before={
