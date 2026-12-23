@@ -47,12 +47,15 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - In a private window of Safari, files are sent, and so is every message written after one. Before, a file there held back itself and all that followed. What still waits when the page is loaded again goes out then, the file too.
 - In a private window of Safari, images can be added to an emoji or sticker pack. Their upload never came to an end.
 - When you go from one text file to another, or a message with code changes, the last lines always get their numbers and colors. Now and then they did not, and Dirac kept the processor busy until you left.
+- Notifications no longer give away what a message hides as a spoiler: the hidden part reads "Spoiler".
+- Pinning a message no longer marks newer messages in the room as read. A pin that Dirac had to send again at its next start could hide that something new had come.
 
 ### Writing messages
 
 - What you type right after you click the message field is no longer lost while the room is still loading. Now and then the field took no letters until you clicked it again, or a selection or a moved cursor in it jumped back, mostly in Firefox, in Safari and in the iPad and iPhone app.
 - In Safari, the message box takes the cursor back after you pick an emoji. Now and then it did not.
 - In every browser, picking an emoji or choosing Reply puts the cursor into the message box. Rarely it did not, and you had to click the box before you could write.
+- In a browser, what you are writing in the open room is still there after you load the page again or close it. Only what waited in other rooms was.
 
 ### Rooms and search
 
@@ -67,6 +70,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 ### Phones and tablets
 
 - On an iPad or iPhone, a flick through a room's history runs on to its end, back and forward. When older or newer messages were added on the way, the view jumped away, at times past hundreds of messages at once.
+- On Android, new messages are there when you open Dirac. After notifications, Dirac fetches what is new for a few seconds in the background, also from muted rooms, so it opens on the latest messages and shows them without a connection too. It does so at most once a minute for each account and never holds up a notification. Nobody sees you as online for it.
 
 ### Screen readers and the keyboard
 
@@ -82,14 +86,29 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 - Verifying a device or a person by emoji no longer stops at "Getting ready to compare..." when both sides choose emoji at the same moment. It ended after a minute with "It took too long."
 - The questions Dirac asks by itself, such as whether to verify a new device, wait until you stop typing. They took the letters you were typing. When another device asks to be verified while you write, what you type still goes into your message.
-### Phones and tablets
 
-- On Android, new messages are there when you open Dirac. After notifications, Dirac fetches what is new for a few seconds in the background, also from muted rooms, so it opens on the latest messages and shows them without a connection too. It does so at most once a minute for each account and never holds up a notification. Nobody sees you as online for it.
+### Attaching files
 
-### Messages and pictures
+- When you attach several files and one of them is a folder or can no longer be read, the others are attached, and Dirac says which one is not. Before, none was, and nothing was said.
+- Files you paste or drop into a room that is still loading are attached once it is there. They were lost.
+- A message you send right after choosing a large picture goes out with it. The words could go alone, and the picture stayed behind.
+- The closed list of files above the message box no longer says "0%" beside a turning circle, as if your files were being uploaded. They are once you send them.
+- When a file is too large to be sent and the list of files is closed, sending opens it, so that you see why nothing goes out.
+- A file exactly as large as your homeserver allows can be sent.
+- When you reply with files and a command that writes, such as `/me` or `/shrug`, only the words are the reply. The files were a second reply to the same message.
+- The browser asks before it closes Dirac or loads it again while files wait to be sent. They were lost without a word.
+- When you cancel a message that is still being prepared, or remove one that failed, its files come back to the message box with its words and its reply, unless you have begun another message there. The files had to be chosen again.
+- When you send many pictures at once, each goes out as soon as it is ready. None did before all of them were, and Dirac hardly answered meanwhile.
+- Sending a picture that is much taller than it is wide, such as a long strip, no longer freezes Dirac, and every other picture is ready to be sent sooner.
+- Dirac no longer holds on to every video you sent until you close it.
+- Why a message could not be sent can be read to its end. A long reason ran out of its card, and on a narrow phone so did the button that cancels the message.
+- The browser no longer opens a file that you drop beside the room, on the list of rooms for example.
 
-- Notifications no longer give away what a message hides as a spoiler: the hidden part reads "Spoiler".
-- Pinning a message no longer marks newer messages in the room as read. A pin that Dirac had to send again at its next start could hide that something new had come.
+### On a bad network
+
+- On a network that comes and goes, such as a plane's or a train's Wi-Fi, Dirac notices sooner that it is back while you look at the app. What you wrote meanwhile goes out right after messages come in again, where it could wait up to a minute longer.
+- The Wi-Fi of a plane or a hotel answers everything with its sign-in page until you signed in there. Dirac no longer takes that page for your homeserver's answer: no message, reaction or deletion is given up for it, and no picture is replaced by it. If the homeserver's certificate is refused on such a Wi-Fi, Dirac says that its sign-in page may be why.
+- A picture that cannot load without a connection says so and loads by itself once there is one, instead of asking you to press Retry.
 
 ## [v2.0.0-alpha.18] - 2026-12-23
 
@@ -158,26 +177,8 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - `/delete` deletes only what people sent, such as messages, stickers, polls and reactions. The name, topic and permissions they set for the room stay, unless you name their type with `-t`.
 - Calls work through a Dirac server and in the desktop app's browser tabs also where a homeserver's call server is under a path of its address, such as `example.org/livekit/sfu`.
 
-### Attaching files
-
-- When you attach several files and one of them is a folder or can no longer be read, the others are attached, and Dirac says which one is not. Before, none was, and nothing was said.
-- Files you paste or drop into a room that is still loading are attached once it is there. They were lost.
-- A message you send right after choosing a large picture goes out with it. The words could go alone, and the picture stayed behind.
-- The closed list of files above the message box no longer says "0%" beside a turning circle, as if your files were being uploaded. They are once you send them.
-- When a file is too large to be sent and the list of files is closed, sending opens it, so that you see why nothing goes out.
-- A file exactly as large as your homeserver allows can be sent.
-- When you reply with files and a command that writes, such as `/me` or `/shrug`, only the words are the reply. The files were a second reply to the same message.
-- The browser asks before it closes Dirac or loads it again while files wait to be sent. They were lost without a word.
-- When you cancel a message that is still being prepared, or remove one that failed, its files come back to the message box with its words and its reply, unless you have begun another message there. The files had to be chosen again.
-- When you send many pictures at once, each goes out as soon as it is ready. None did before all of them were, and Dirac hardly answered meanwhile.
-- Sending a picture that is much taller than it is wide, such as a long strip, no longer freezes Dirac, and every other picture is ready to be sent sooner.
-- Dirac no longer holds on to every video you sent until you close it.
-- Why a message could not be sent can be read to its end. A long reason ran out of its card, and on a narrow phone so did the button that cancels the message.
-- The browser no longer opens a file that you drop beside the room, on the list of rooms for example.
-
 ### Writing messages
 
-- In a browser, what you are writing in the open room is still there after you load the page again or close it. Only what waited in other rooms was.
 - Backspace at the start of a line in a list, a quote or a code block, and of a line right after one or after a heading, joins it to the line above. It deleted the words of that line.
 - Backspace right after an emoji or a mention deletes it in headings, lists and quotes too, instead of ending the heading, the list or the quote.
 - Taking a suggestion for a person, a room, an emoji or a command no longer deletes an emoji or a mention that stands right before the word you typed.
@@ -255,11 +256,6 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - On a Mac with several users, each of them can have Dirac open at the same time.
 - `/acl` works in a room that has no server rules yet. Before, homeservers refused it, as it left no server allowed. It now changes only what you name, and says why when a change would let no server in or would shut out your own.
 - `/kick` and `/ban` say so, and for whom, when the homeserver refuses them. Before, nothing was said.
-### On a bad network
-
-- On a network that comes and goes, such as a plane's or a train's Wi-Fi, Dirac notices sooner that it is back while you look at the app. What you wrote meanwhile goes out right after messages come in again, where it could wait up to a minute longer.
-- The Wi-Fi of a plane or a hotel answers everything with its sign-in page until you signed in there. Dirac no longer takes that page for your homeserver's answer: no message, reaction or deletion is given up for it, and no picture is replaced by it. If the homeserver's certificate is refused on such a Wi-Fi, Dirac says that its sign-in page may be why.
-- A picture that cannot load without a connection says so and loads by itself once there is one, instead of asking you to press Retry.
 
 ## [v2.0.0-alpha.16] - 2026-12-22
 
