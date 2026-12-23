@@ -255,6 +255,24 @@ await callSuite((check) => {
     await view.seesNot(elsewhere);
   });
 
+  check('a room says it too when a call cannot start for another', inHarbor, async (view, call) => {
+    const elsewhere = view.page.getByText(
+      'You are in a call in another window — End it there to call here!'
+    );
+    await call.calls('refuse', 'conflict');
+    await view.button('Start Call').click();
+    await view.sees(elsewhere);
+    await call.over();
+    await view.sees(view.message(PIER));
+    await view.button('Dismiss').click();
+    await view.seesNot(elsewhere);
+    await view.button('Start Call').click();
+    await view.sees(elsewhere);
+    await call.calls('refuse');
+    await call.start();
+    await view.seesNot(elsewhere);
+  });
+
   check('a call that does not get through is tried three times', inHarbor, async (view, call) => {
     await call.plan({ failures: 3 });
     await view.button('Start Call').click();

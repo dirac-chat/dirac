@@ -26,15 +26,15 @@ export function RelayUnreachableMessage({ port }: { port?: number }) {
 }
 
 /**
- * In a room's chat: the call the account answered there was over by the
- * time the answer reached it, or the call could not reach the Dirac server's
- * call relay and ended. A call room says so in its call view.
+ * In a room's chat, why the call the user asked for there is not running: it
+ * was over by the time the answer reached it, the account is in a call in
+ * another window, or the call could not reach the Dirac server's call relay
+ * and ended. A call room says so in its call view.
  */
 export function CallEndedNotice({ roomId }: { roomId: string }) {
   const callEmbed = useCallEmbed();
   const [refusal, setRefusal] = useAtom(callRefusedAtom);
   if (callEmbed || refusal?.roomId !== roomId) return null;
-  if (refusal.reason !== 'ended' && refusal.reason !== 'relay') return null;
   const dismiss = (
     <Button size="300" variant="Secondary" fill="Soft" onClick={() => setRefusal(undefined)}>
       <Text size="B300">Dismiss</Text>
@@ -63,7 +63,9 @@ export function CallEndedNotice({ roomId }: { roomId: string }) {
       style={{ padding: `${config.space.S200} ${config.space.S400}` }}
     >
       <Text style={{ color: color.Warning.Main }} size="L400">
-        This call has ended.
+        {refusal.reason === 'elsewhere'
+          ? 'You are in a call in another window — End it there to call here!'
+          : 'This call has ended.'}
       </Text>
       {dismiss}
     </Box>
