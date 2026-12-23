@@ -69,8 +69,7 @@ import { roomToUnreadAtom } from '../../state/room/roomToUnread';
 import { UnreadBadge, UnreadBadgeCenter } from '../../components/unread-badge';
 import { searchModalAtom } from '../../state/searchModal';
 import { useKeyDown } from '../../hooks/useKeyDown';
-import { KeySymbol } from '../../utils/key-symbol';
-import { isMacOS } from '../../utils/user-agent';
+import { modKeyLabel } from '../../utils/modKey';
 import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
 import { FullScreenView } from '../../components/FullScreenView';
 import { DialogErrorBoundary } from '../../components/error-boundary';
@@ -661,7 +660,7 @@ export function Search({
                 {footer ?? (
                   <>
                     Type <b>#</b> for rooms, <b>@</b> for DMs and <b>*</b> for spaces. Hotkey:{' '}
-                    <b>{isMacOS() ? KeySymbol.Command : 'Ctrl'} + k</b>
+                    <b>{modKeyLabel()} + k</b>
                   </>
                 )}
               </Text>

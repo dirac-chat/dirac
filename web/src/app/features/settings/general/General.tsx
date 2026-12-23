@@ -43,8 +43,7 @@ import {
   SettingMenuChip,
   SettingSwitch,
 } from '../../../components/setting-tile';
-import { KeySymbol } from '../../../utils/key-symbol';
-import { isMacOS } from '../../../utils/user-agent';
+import { modKeyLabel } from '../../../utils/modKey';
 import {
   DarkTheme,
   getTheme,
@@ -868,7 +867,7 @@ function Editor() {
         <SettingTile
           title="ENTER for Newline"
           description={`Use ${
-            isMacOS() ? KeySymbol.Command : 'Ctrl'
+            modKeyLabel()
           } + ENTER to send message and ENTER for newline.`}
           after={
             <SettingSwitch

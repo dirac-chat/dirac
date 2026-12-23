@@ -31,7 +31,7 @@ import {
 import * as css from './Editor.css';
 import { BlockType, MarkType } from './types';
 import { HeadingLevel } from './slate';
-import { isMacOS } from '../../utils/user-agent';
+import { modKeyLabel } from '../../utils/modKey';
 import { KeySymbol } from '../../utils/key-symbol';
 import { useSetting } from '../../state/hooks/settings';
 import { settingsAtom } from '../../state/settings';
@@ -125,7 +125,7 @@ export function HeadingBlockButton() {
   const level = headingLevel(editor);
   const [anchor, setAnchor] = useState<RectCords>();
   const isActive = isBlockActive(editor, BlockType.Heading);
-  const modKey = isMacOS() ? KeySymbol.Command : 'Ctrl';
+  const modKey = modKeyLabel();
 
   const handleMenuSelect = (selectedLevel: HeadingLevel) => {
     setAnchor(undefined);
@@ -261,7 +261,7 @@ export function ExitFormatting({ text, shortCode }: ButtonWords) {
 
 export function Toolbar() {
   const editor = useSlate();
-  const modKey = isMacOS() ? KeySymbol.Command : 'Ctrl';
+  const modKey = modKeyLabel();
   const disableInline = isBlockActive(editor, BlockType.CodeBlock);
 
   const canEscape = isBlockActive(editor, BlockType.Paragraph)

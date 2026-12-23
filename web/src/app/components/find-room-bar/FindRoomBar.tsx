@@ -2,17 +2,17 @@ import React from 'react';
 import { Icon, Icons, Text } from 'folds';
 import { useAtom } from 'jotai';
 import { searchModalAtom } from '../../state/searchModal';
-import { isMacOS } from '../../utils/user-agent';
+import { commandShortcuts } from '../../utils/modKey';
 import { KeySymbol } from '../../utils/key-symbol';
 import * as css from './FindRoomBar.css';
 
 /**
  * A slim bar at the top of the room list: it opens Find Rooms, the same
- * dialog as Ctrl+K (Cmd+K on a Mac). It stays put while the list scrolls.
+ * dialog as Ctrl+K (Cmd+K on a Mac or an iPad). It stays put while the list scrolls.
  */
 export function FindRoomBar() {
   const [opened, setOpen] = useAtom(searchModalAtom);
-  const mac = isMacOS();
+  const mac = commandShortcuts();
 
   return (
     <div className={css.Row}>
