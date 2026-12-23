@@ -493,7 +493,7 @@ export const useCommands = (roomId: string): CommandRecord => {
           };
 
           try {
-            await deleteMessages(
+            const { asked, failures } = await deleteMessages(
               context.start,
               users,
               messageTypes,
@@ -505,6 +505,11 @@ export const useCommands = (roomId: string): CommandRecord => {
                 ])) as MessagesPage,
               redact
             );
+            if (failures.length > 0)
+              fail(
+                `${failures.length} of ${asked} messages could not be deleted`,
+                failures[0].error
+              );
           } catch (error) {
             fail("Couldn't finish deleting messages", error);
           }

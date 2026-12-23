@@ -367,6 +367,24 @@ await check('/delete deletes what the users wrote since then', async () => {
   assert.ok(Math.abs(Date.now() - 2 * 3_600_000 - since) < 60_000, `since ${since}`);
 });
 
+await check('/delete says how many messages stay, and why', async () => {
+  await app('answerRequest', '/timestamp_to_event', { result: { event_id: '$start' } });
+  await app('answerRequest', '/context/', { result: { start: 'from-here' } });
+  await app('answerRequest', '/messages', {
+    result: {
+      chunk: ['$one', '$two'].map((id) => ({
+        event_id: id,
+        sender: ALICE,
+        type: 'm.room.message',
+      })),
+    },
+  });
+  await app('answerRequest', 'two/', { error: { code: 'forbidden', message: 'Too old' } });
+  await app('answerRequest', '/redact/%24one/', { result: {} });
+  await run('delete', `${ALICE} -past 2h`);
+  await said('1 of 2 messages could not be deleted: Too old');
+});
+
 await check('/delete without a time deletes nothing', async () => {
   const from = await run('delete', ALICE);
   await page.waitForTimeout(300);

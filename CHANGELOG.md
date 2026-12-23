@@ -47,6 +47,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - In the developer tools, the cursor goes to the mistake in the JSON in every browser.
 - Lists in Developer Tools stay on screen when reading them again fails. The error shows beside them instead of in their place.
 - A reason after `-r` in `/kick`, `/ban` and other commands may hold words that start with a hyphen. It was cut off there.
+- `/delete` says how many messages could not be deleted, and why.
 
 ## [v2.0.0-alpha.17] - 2026-12-22
 

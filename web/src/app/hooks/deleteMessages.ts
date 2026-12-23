@@ -10,14 +10,17 @@ export type MessagesPage = {
   }[];
 };
 
+/** Deletes what the users wrote from `start` on; gives how many that were, and which failed. */
 export const deleteMessages = async (
   start: string | undefined,
   users: string[],
   messageTypes: string[],
   readPage: (token: string) => Promise<MessagesPage>,
   redact: (eventId: string) => Promise<unknown>
-): Promise<void> => {
+): Promise<{ asked: number; failures: { item: string; error: unknown }[] }> => {
   const seen = new Set<string>();
+  const failures: { item: string; error: unknown }[] = [];
+  let asked = 0;
   let token = start;
   while (token) {
     if (seen.has(token)) throw new Error('the server repeated a history page');
@@ -35,7 +38,9 @@ export const deleteMessages = async (
       .map((event) => event.event_id);
 
     // eslint-disable-next-line no-await-in-loop
-    await rateLimited(eventIds, redact);
+    failures.push(...(await rateLimited(eventIds, redact)));
+    asked += eventIds.length;
     token = page.end;
   }
+  return { asked, failures };
 };

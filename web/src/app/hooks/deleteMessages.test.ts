@@ -61,3 +61,28 @@ test('delete stops on a repeated continuation or a failed page', async () => {
     (error) => error === failed
   );
 });
+
+test('messages that cannot be deleted are counted, and hold back none', async () => {
+  const chunk = ['$one', '$two', '$three'].map((id) => ({
+    event_id: id,
+    type: 'm.room.message',
+    sender: user,
+  }));
+  const redacted: string[] = [];
+  const { asked, failures } = await deleteMessages(
+    'first',
+    [user],
+    [],
+    async () => ({ chunk }),
+    async (id) => {
+      if (id === '$two') throw new Error('too old');
+      redacted.push(id);
+    }
+  );
+  assert.equal(asked, 3);
+  assert.deepEqual(redacted, ['$one', '$three']);
+  assert.deepEqual(
+    failures.map(({ item, error }) => [item, (error as Error).message]),
+    [['$two', 'too old']]
+  );
+});
