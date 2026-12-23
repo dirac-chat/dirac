@@ -21,6 +21,7 @@ import { flushSync } from 'react-dom';
 import { useTextMarks } from '../../components/NotificationText';
 import { TextMark, markedText, marksWithin } from '../../components/textMarks';
 import { Block, ColoredCode, Kind, Part, colorCode } from './colored';
+import { NEWLINE } from './scanner';
 import { whenIdle } from './idle';
 import './CodeText.css';
 
@@ -49,6 +50,49 @@ const FIRST_LENGTH = 6000;
 const FRAME_MS = 6;
 /** How many blocks are colored ahead of what is seen, on each side. */
 const AHEAD = 5;
+
+/**
+ * The same as `drawPart` with the number of each line before it. The numbers
+ * stand beside the text and are no part of it, so they are not copied.
+ */
+const drawNumbered = (
+  colored: ColoredCode,
+  part: Part,
+  allMarks: TextMark[],
+  firstLine: number
+): ReactNode => {
+  const { code } = colored;
+  const marks = marksWithin(allMarks, part.from, part.to);
+  const children: ReactNode[] = [];
+  let line = firstLine;
+  colored.tokens(part, (from, to, kind) => {
+    const pieces: ReactNode[] = [];
+    for (let at = from; at < to; ) {
+      if (at === 0 || code.charCodeAt(at - 1) === NEWLINE) {
+        pieces.push(<span key={`line-${at}`} className="code-line-number" data-line={line} />);
+        line += 1;
+      }
+      const eol = code.indexOf('\n', at);
+      const end = eol < 0 ? to : Math.min(eol + 1, to);
+      pieces.push(
+        <React.Fragment key={at}>
+          {marks.length > 0 ? markedText(code, at, end, marks) : code.slice(at, end)}
+        </React.Fragment>
+      );
+      at = end;
+    }
+    children.push(
+      kind === Kind.Plain ? (
+        <React.Fragment key={from}>{pieces}</React.Fragment>
+      ) : (
+        <span key={from} className={CLASS_NAMES[kind]}>
+          {pieces}
+        </span>
+      )
+    );
+  });
+  return children;
+};
 
 const drawPart = (colored: ColoredCode, part: Part, allMarks: TextMark[]): ReactNode => {
   const { code } = colored;
@@ -81,10 +125,15 @@ type PartProps = {
   part: Part;
   marks: TextMark[];
   reached: boolean;
+  /** The number of its first line, when the lines have numbers. */
+  firstLine?: number;
 };
 const PartText = memo((props: PartProps): ReactNode => {
-  const { colored, part, marks, reached } = props;
-  return reached ? drawPart(colored, part, marks) : colored.code.slice(part.from, part.to);
+  const { colored, part, marks, reached, firstLine } = props;
+  if (!reached) return colored.code.slice(part.from, part.to);
+  return firstLine === undefined
+    ? drawPart(colored, part, marks)
+    : drawNumbered(colored, part, marks, firstLine);
 });
 
 type BlockProps = {
@@ -93,15 +142,29 @@ type BlockProps = {
   marks: TextMark[];
   /** How many of its parts have their colors. */
   reached: number;
+  firstLine?: number;
 };
-const BlockText = memo(({ colored, block, marks, reached }: BlockProps) => (
+const BlockText = memo(({ colored, block, marks, reached, firstLine }: BlockProps) => (
   <span className="code-block-lines">
     {block.parts.length === 1 ? (
-      <PartText colored={colored} part={block.parts[0]} marks={marks} reached={reached > 0} />
+      <PartText
+        colored={colored}
+        part={block.parts[0]}
+        marks={marks}
+        reached={reached > 0}
+        firstLine={firstLine}
+      />
     ) : (
+      // One long line: only its first part has its start.
       block.parts.map((part, i) => (
         <span key={part.from} className="code-line-part">
-          <PartText colored={colored} part={part} marks={marks} reached={reached > i} />
+          <PartText
+            colored={colored}
+            part={part}
+            marks={marks}
+            reached={reached > i}
+            firstLine={firstLine}
+          />
         </span>
       ))
     )}
@@ -109,8 +172,13 @@ const BlockText = memo(({ colored, block, marks, reached }: BlockProps) => (
 ));
 
 /** How many parts of each block are colored when the text is first drawn. */
-const firstReached = (colored: ColoredCode, marks: TextMark[], lines: number): number[] => {
-  if (!colored.colorful && marks.length === 0)
+const firstReached = (
+  colored: ColoredCode,
+  marks: TextMark[],
+  lines: number,
+  numbered: boolean
+): number[] => {
+  if (!colored.colorful && marks.length === 0 && !numbered)
     return colored.blocks.map(({ parts }) => parts.length);
   let seen = 0;
   let length = 0;
@@ -175,6 +243,8 @@ type CodeTextProps = Omit<ComponentProps<'code'>, 'children' | 'ref'> & {
   language?: string;
   /** How many lines can be seen at first, at most. */
   firstLines?: number;
+  /** Whether each line has its number beside it. */
+  numbered?: boolean;
   highlightRegex?: RegExp;
 };
 
@@ -183,12 +253,13 @@ export function CodeText({
   code,
   language,
   firstLines = 24,
+  numbered = false,
   highlightRegex,
   ...props
 }: CodeTextProps) {
   const colored = useMemo(() => colorCode(code, language), [code, language]);
   const marks = useTextMarks(code, highlightRegex);
-  const first = () => ({ colored, reached: firstReached(colored, marks, firstLines) });
+  const first = () => ({ colored, reached: firstReached(colored, marks, firstLines, numbered) });
   const [kept, setKept] = useState(first);
   // Another text (an edit): its own blocks, with colors at once like the first.
   let shown = kept;
@@ -199,6 +270,15 @@ export function CodeText({
   const { reached } = shown;
   const { blocks } = colored;
   const left = reached.some((count, i) => count < blocks[i].parts.length);
+  /** The number of the first line of each block. */
+  const lineOf = useMemo(() => {
+    if (!numbered) return [];
+    let line = 1;
+    return blocks.map((block) => {
+      line += block.lines;
+      return line - block.lines;
+    });
+  }, [blocks, numbered]);
 
   const codeRef = useRef<HTMLElement>(null);
   const reachedRef = useRef(reached);
@@ -302,6 +382,7 @@ export function CodeText({
           part={blocks[0].parts[0]}
           marks={marks}
           reached={reached[0] > 0}
+          firstLine={lineOf[0]}
         />
       ) : (
         blocks.map((block, i) => (
@@ -311,6 +392,7 @@ export function CodeText({
             block={block}
             marks={marks}
             reached={reached[i]}
+            firstLine={lineOf[i]}
           />
         ))
       )}
