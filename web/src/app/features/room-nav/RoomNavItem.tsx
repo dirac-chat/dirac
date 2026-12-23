@@ -36,14 +36,10 @@ import { RoomAvatar, RoomIcon } from '../../components/room-avatar';
 import { nameInitials } from '../../utils/common';
 import { useRoomUnread } from '../../state/hooks/unread';
 import { roomToUnreadAtom } from '../../state/room/roomToUnread';
-import { copyToClipboard } from '../../utils/dom';
-import { copyRoomLinkWithVia } from '../../utils/copyRoomLink';
-import { usePushNotice } from '../../hooks/useNotice';
+import { useCopyRoomLink } from '../../hooks/useCopyRoomLink';
 import { UseStateProvider } from '../../components/UseStateProvider';
 import { LeaveRoomPrompt } from '../../components/leave-room-prompt';
 import { stopPropagation } from '../../utils/keyboard';
-import { getMatrixToRoom } from '../../plugins/matrix-to';
-import { isRoomAlias } from '../../utils/matrix';
 import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
 import { useSelectedRoom } from '../../hooks/router/useSelectedRoom';
 import {
@@ -60,15 +56,15 @@ import { useSpaceIdOptionally } from '../../hooks/useSpaceRooms';
 import { usePinnedRooms, usePinnedRoomsActions } from '../../hooks/usePinnedRooms';
 import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
 import { PopOut } from '../../components/popout';
-import { useAccount, useCommand, useStreamItem } from '../../../backend/hooks';
+import { useAccount, useStreamItem } from '../../../backend/hooks';
 import { TypingIndicator } from '../../components/typing-indicator';
 import { useWarmRoom } from '../../hooks/useWarmRoom';
 import { useSetting } from '../../state/hooks/settings';
 import { settingsAtom } from '../../state/settings';
 import { RoomSummary } from '../../../backend/protocol.gen';
-import { useRoomSummary, useRooms } from '../../hooks/useRooms';
+import { useRoomSummary } from '../../hooks/useRooms';
 import { useMarkAsRead } from '../../hooks/useMarkAsRead';
-import { aliasOrRoomId, isCallRoom, roomAvatarMxc } from '../../state/rooms';
+import { isCallRoom, roomAvatarMxc } from '../../state/rooms';
 import { RoomSettingsPage } from '../../state/roomSettings';
 import { useEncryptedSearchAvailability } from '../message-search/searchIndex';
 import { useOwnPermissions, useRoomDetails } from '../../hooks/useRoomDetails';
@@ -109,8 +105,6 @@ type RoomNavItemMenuProps = {
 };
 const RoomNavItemMenu = forwardRef<HTMLDivElement, RoomNavItemMenuProps>(
   ({ room, requestClose }, ref) => {
-    const rooms = useRooms();
-    const command = useCommand();
     const markAsRead = useMarkAsRead();
     const unread = useRoomUnread(room.roomId, roomToUnreadAtom);
     const notificationPreferences = useRoomsNotificationPreferencesContext();
@@ -153,18 +147,9 @@ const RoomNavItemMenu = forwardRef<HTMLDivElement, RoomNavItemMenuProps>(
       setInvitePrompt(true);
     };
 
-    const pushNotice = usePushNotice();
-    // Within the click, as in v1.9.3: a browser may refuse a later write. A
-    // link by room ID only works with servers to reach the room through, so
-    // the clipboard gets it once they are looked up, never without them.
+    const copyLink = useCopyRoomLink('room');
     const handleCopyLink = () => {
-      const roomIdOrAlias = aliasOrRoomId(rooms, room.roomId);
-      const copied = isRoomAlias(roomIdOrAlias)
-        ? copyToClipboard(getMatrixToRoom(roomIdOrAlias))
-        : copyRoomLinkWithVia(roomIdOrAlias, command('room.via', { roomId: room.roomId }));
-      copied.then((done) => {
-        if (!done) pushNotice('Could not copy the link to the room.', 'error');
-      });
+      copyLink(room.roomId);
       requestClose();
     };
 

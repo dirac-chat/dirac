@@ -67,7 +67,6 @@ import {
 } from '../../../components/sidebar';
 import { useSelectedSpace } from '../../../hooks/router/useSelectedSpace';
 import { UnreadBadge } from '../../../components/unread-badge';
-import { isRoomAlias } from '../../../utils/matrix';
 import { RoomAvatar } from '../../../components/room-avatar';
 import { nameInitials, randomStr } from '../../../utils/common';
 import {
@@ -87,7 +86,7 @@ import { useNavToActivePathAtom } from '../../../state/hooks/navToActivePath';
 import { useOpenedSidebarFolderAtom } from '../../../state/hooks/openedSidebarFolder';
 import { useRoomsUnread } from '../../../state/hooks/unread';
 import { roomToUnreadAtom } from '../../../state/room/roomToUnread';
-import { copyToClipboard } from '../../../utils/dom';
+import { useCopyRoomLink } from '../../../hooks/useCopyRoomLink';
 import { stopPropagation } from '../../../utils/keyboard';
 import {
   TouchDropKind,
@@ -97,7 +96,6 @@ import {
   useTouchDrag,
   useTouchReorder,
 } from './touchReorder';
-import { getMatrixToRoom } from '../../../plugins/matrix-to';
 import { aggregateNotificationUnread } from '../../../hooks/useRoomsNotificationPreferences';
 import { mobileOrTablet } from '../../../utils/user-agent';
 import { MobileActionMenu } from '../../../components/mobile-action-menu';
@@ -118,7 +116,6 @@ type SpaceMenuProps = {
 const SpaceMenu = forwardRef<HTMLDivElement, SpaceMenuProps>(
   ({ room, requestClose, onUnpin, mobile }, ref) => {
     const rooms = useRooms();
-    const command = useCommand();
     const roomToParents = useAtomValue(roomToParentsAtom);
     const permissions = useOwnPermissions(useRoomDetails(room.roomId));
     const canInvite = permissions.action('invite');
@@ -145,13 +142,9 @@ const SpaceMenu = forwardRef<HTMLDivElement, SpaceMenuProps>(
       requestClose();
     };
 
-    const handleCopyLink = async () => {
-      const roomIdOrAlias = aliasOrRoomId(rooms, room.roomId);
-      // A link by room ID only works with servers to reach the space through.
-      const viaServers = isRoomAlias(roomIdOrAlias)
-        ? undefined
-        : await command('room.via', { roomId: room.roomId }).catch(() => undefined);
-      copyToClipboard(getMatrixToRoom(roomIdOrAlias, viaServers));
+    const copyLink = useCopyRoomLink('space');
+    const handleCopyLink = () => {
+      copyLink(room.roomId);
       requestClose();
     };
 

@@ -40,7 +40,6 @@ import {
   NavLink,
 } from '../../../components/nav';
 import { getSpaceLobbyPath, getSpaceRoomPath, getSpaceSearchPath } from '../../pathUtils';
-import { isRoomAlias } from '../../../utils/matrix';
 import { useSelectedRoom } from '../../../hooks/router/useSelectedRoom';
 import { useSelectedThread } from '../../../hooks/router/useSelectedThread';
 import { useRoomThreadNavigation } from '../../../hooks/router/useRoomThreadNavigation';
@@ -67,10 +66,8 @@ import { roomToParentsAtom } from '../../../state/room/roomToParents';
 import { useRoomsUnread } from '../../../state/hooks/unread';
 import { UseStateProvider } from '../../../components/UseStateProvider';
 import { LeaveSpacePrompt } from '../../../components/leave-space-prompt';
-import { copyToClipboard } from '../../../utils/dom';
 import { useClosedNavCategoriesAtom } from '../../../state/hooks/closedNavCategories';
 import { stopPropagation } from '../../../utils/keyboard';
-import { getMatrixToRoom } from '../../../plugins/matrix-to';
 import {
   getRoomNotificationMode,
   shouldShowRoomWhenSectionCollapsed,
@@ -84,6 +81,7 @@ import { BreakWord } from '../../../styles/Text.css';
 import { usePinnedRoomIds, usePinnedRooms } from '../../../hooks/usePinnedRooms';
 import { PopOut } from '../../../components/popout';
 import { useCommand } from '../../../../backend/hooks';
+import { useCopyRoomLink } from '../../../hooks/useCopyRoomLink';
 import { useListOrigins } from '../../../hooks/useListOrigins';
 import { useRoomSummary, useRooms } from '../../../hooks/useRooms';
 import { useOpenSpaceSettings } from '../../../state/hooks/spaceSettings';
@@ -101,7 +99,6 @@ type SpaceMenuProps = {
 };
 const SpaceMenu = forwardRef<HTMLDivElement, SpaceMenuProps>(({ spaceId, requestClose }, ref) => {
   const rooms = useRooms();
-  const command = useCommand();
   const roomToParents = useAtomValue(roomToParentsAtom);
   const [developerTools] = useSetting(settingsAtom, 'developerTools');
   const permissions = useOwnPermissions(useRoomDetails(spaceId));
@@ -122,13 +119,9 @@ const SpaceMenu = forwardRef<HTMLDivElement, SpaceMenuProps>(({ spaceId, request
     requestClose();
   };
 
-  const handleCopyLink = async () => {
-    const roomIdOrAlias = aliasOrRoomId(rooms, spaceId);
-    // A link by room ID only works with servers to reach the space through.
-    const viaServers = isRoomAlias(roomIdOrAlias)
-      ? undefined
-      : await command('room.via', { roomId: spaceId }).catch(() => undefined);
-    copyToClipboard(getMatrixToRoom(roomIdOrAlias, viaServers));
+  const copyLink = useCopyRoomLink('space');
+  const handleCopyLink = () => {
+    copyLink(spaceId);
     requestClose();
   };
 
