@@ -144,6 +144,32 @@ const other = async () => {
   console.log('accounts: another one is searched without opening anything for it');
 };
 
+/** The foot names the key as it is written on the keyboard of the device. */
+const keys = async () => {
+  for (const [platform, key] of [
+    ['Win32', 'Ctrl'],
+    ['Linux x86_64', 'Ctrl'],
+    ['MacIntel', '⌘'],
+    ['iPad', '⌘'],
+  ]) {
+    const page = await browser.newPage();
+    await page.addInitScript((name) => {
+      Object.defineProperty(Navigator.prototype, 'platform', { get: () => name });
+    }, platform);
+    await page.goto(`${base}/tests/quick-switcher.html`);
+    await page.waitForFunction(() => window.quickSwitcher);
+    await page.evaluate(() => window.quickSwitcher.show({}));
+    const foot = page.getByText('Type # for rooms');
+    assert.equal(
+      (await foot.innerText()).replace(/\s+/g, ' '),
+      `Type # for rooms, @ for DMs and * for spaces. Hotkey: ${key} + k`,
+      platform
+    );
+    await page.close();
+  }
+  console.log('keys: named as on the keyboard of the device');
+};
+
 /** While the rooms are on their way it says so, and never that there are none. */
 const late = async () => {
   const page = await open({}, { query: '&late=1' });
@@ -370,6 +396,7 @@ try {
   await back();
   await other();
   await late();
+  await keys();
   await looks();
   await sizes();
   assert.deepEqual(errors, []);

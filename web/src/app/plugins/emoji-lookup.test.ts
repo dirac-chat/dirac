@@ -34,11 +34,12 @@ test('the groups of the board have their names and their order', async () => {
 
 test('the emoji data loads once, on demand, and is the same for all', async () => {
   const { getLoadedEmojiCatalog, loadEmojiCatalog } = await freshPage();
-  assert.equal(getLoadedEmojiCatalog(), undefined);
+  // Compared here and not by `equal`, which would print all of the data.
+  assert.ok(getLoadedEmojiCatalog() === undefined);
   const [first, second] = await Promise.all([loadEmojiCatalog(), loadEmojiCatalog()]);
-  assert.equal(first, second);
-  assert.equal(getLoadedEmojiCatalog(), first);
-  assert.equal(await loadEmojiCatalog(), first);
+  assert.ok(first === second);
+  assert.ok(getLoadedEmojiCatalog() === first);
+  assert.ok((await loadEmojiCatalog()) === first);
 });
 
 test('data that is handed in is what everyone gets, without a load', async () => {
@@ -51,8 +52,8 @@ test('data that is handed in is what everyone gets, without a load', async () =>
     nativeEmojiByKey: new Map([['🚀', only]]),
   };
   registerEmojiCatalog(catalog);
-  assert.equal(getLoadedEmojiCatalog(), catalog);
-  assert.equal(await loadEmojiCatalog(), catalog);
+  assert.ok(getLoadedEmojiCatalog() === catalog);
+  assert.ok((await loadEmojiCatalog()) === catalog);
   assert.equal(lookupRecentNativeEmoji('🚀'), only);
   assert.equal(lookupRecentNativeEmoji('👍'), undefined);
 });
