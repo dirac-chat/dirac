@@ -155,6 +155,7 @@ import { cacheMessage, getCachedMessage } from '../../plugins/message-cache';
 import { useTimelineImageViewer } from './timelineImageViewer';
 import { CompactedImageGroup } from './message/CompactedImageGroup';
 import { MediaShownForProvider } from '../../hooks/useMediaShownFor';
+import { nameInWords } from '../../utils/nameInWords';
 
 /** What the user reads when the message a link or a quote leads to cannot be shown. */
 const unreachableText = (error: BackendError): string =>
@@ -332,7 +333,7 @@ function ThreadSummaryChip({ eventId, summary, nameOf, onOpen }: ThreadSummaryCh
       </Text>
       {latest && preview && (
         <Text size="T200" priority="300" truncate>
-          {`${nameOf(latest.sender, latest.senderProfile)}: ${preview}`}
+          {`${nameInWords(nameOf(latest.sender, latest.senderProfile))}: ${preview}`}
         </Text>
       )}
     </Chip>

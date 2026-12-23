@@ -143,6 +143,7 @@ import { useAccount, useCommand, useRetainStream, useSignIn } from '../../../bac
 import { isSignInRetired } from '../../state/signIns';
 import { memberName, useMember } from '../../hooks/useMembers';
 import { useIgnoredUsers } from '../../hooks/useIgnoredUsers';
+import { nameInWords } from '../../utils/nameInWords';
 
 // Sends are fire-and-forget by design (the composer frees on submit, never on
 // completion), so every send promise needs a terminal handler or the rejection
@@ -1727,7 +1728,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
               >
                 <Icon size="600" src={Icons.File} />
                 <Text size="H4" align="Center">
-                  {`Drop Files in "${roomName || 'Room'}"`}
+                  {`Drop Files in "${nameInWords(roomName || 'Room')}"`}
                 </Text>
                 <Text align="Center">Drag and drop files here or click for selection dialog</Text>
               </Box>

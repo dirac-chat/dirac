@@ -54,6 +54,28 @@ const focused = (view) =>
     );
   });
 
+/**
+ * Whether the words of a line, from the one it names, stand one after the
+ * other from left to right.
+ */
+const runsOn = (line, from) =>
+  line.evaluate((element, start) => {
+    const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+    const places = [];
+    let begun = false;
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      for (const { 0: word, index } of (node.nodeValue ?? '').matchAll(/\S+/g)) {
+        begun ||= word === start;
+        if (!begun) continue;
+        const range = document.createRange();
+        range.setStart(node, index);
+        range.setEnd(node, index + word.length);
+        places.push(range.getBoundingClientRect().left);
+      }
+    }
+    return places.length > 1 && places.every((x, at) => at === 0 || x > places[at - 1]);
+  }, from);
+
 /** Remembers everything the rows are made of, to tell later what is new or gone. */
 const remember = (view) =>
   view.page.evaluate(() => {
@@ -204,6 +226,40 @@ await mainViewSuite((check) => {
     await rowOf(view, '$waves').getByText('waves').click({ button: 'right' });
     await view.choose('Copy Text');
     await view.copies('waves');
+  });
+
+  check('a name keeps to its own place in a line', { at }, async (view) => {
+    const { page } = view;
+    // One that runs from the right on purpose, and one with a sign that turns what follows.
+    for (const [index, name] of ['דוד 2', 'Dov \u202EAshby', 'Dov \u2067Ashby'].entries()) {
+      await view.world('setMembers', HARBOR, [{ userId: BRAM, displayName: name }]);
+      const id = `$joined${index}`;
+      await view.world('push', HARBOR, {
+        id,
+        sender: BRAM,
+        body: {
+          t: 'membership',
+          userId: BRAM,
+          change: 'joined',
+          content: { membership: 'join', displayname: name },
+          prevContent: null,
+        },
+      });
+      const line = rowOf(view, id).getByText('joined the room');
+      assert.ok(await runsOn(line, 'joined'), `the line of ${JSON.stringify(name)}`);
+
+      await view.world('type', HARBOR, [BRAM]);
+      const typing = page.getByTestId('room-view-typing').getByText('is typing...').locator('..');
+      assert.ok(await runsOn(typing, 'is'), `the typing of ${JSON.stringify(name)}`);
+      await view.world('type', HARBOR, []);
+
+      await view.world('patch', HARBOR, '$pier', { reactions: [reacted('🎉', BRAM)] });
+      await view.timeline.getByRole('button', { name: '🎉 1' }).hover();
+      const tooltip = page.getByText('reacted with').locator('..');
+      assert.ok(await runsOn(tooltip, 'reacted'), `the reaction of ${JSON.stringify(name)}`);
+      await page.mouse.move(0, 0);
+      await tooltip.waitFor({ state: 'detached' });
+    }
   });
 
   check('a message sent while its menu is open moves nothing in it', { at }, async (view) => {

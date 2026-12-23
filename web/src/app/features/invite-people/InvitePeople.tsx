@@ -20,6 +20,7 @@ import { Person, PeopleFinder, Standing, usePeopleFinder } from '../people-finde
 import { Reach } from '../space-rooms/page.css';
 import { Outcome, inviteAll } from './inviteAll';
 import * as css from './invite.css';
+import { nameInWords } from '../../utils/nameInWords';
 
 const SCOPE = 'invite-people';
 const TITLE = 'Invite people';
@@ -54,8 +55,8 @@ function Outcomes({
           <span className={css.OutcomeWords}>
             <Text as="span" size="T300">
               {problem === undefined
-                ? `${nameOf(userId)} is invited.`
-                : `${nameOf(userId)} was not invited. ${problem}`}
+                ? `${nameInWords(nameOf(userId))} is invited.`
+                : `${nameInWords(nameOf(userId))} was not invited. ${problem}`}
             </Text>
             {problem === undefined && <HistoryShareNotice roomId={roomId} userId={userId} />}
           </span>

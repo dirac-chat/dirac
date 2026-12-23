@@ -101,3 +101,14 @@ test('a change the app has no words for is still said to be one', () => {
 test('without power levels before, the room was set up', () => {
   assert.equal(line({}, { users }), 'ada set up the room permissions: Everyone joins as Member');
 });
+
+test('a name in a line runs its own way, and the words around it theirs', () => {
+  const parsed = parse({
+    type: 'm.room.name',
+    stateKey: '',
+    sender: '@ada:example.org',
+    content: { name: 'Plans' },
+    prevContent: { name: '\u202Esnalp' },
+  });
+  assert.equal(parsed?.details, '\u2068\u202Esnalp\u2069 → Plans');
+});

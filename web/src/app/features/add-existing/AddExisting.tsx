@@ -48,6 +48,7 @@ import { addChildren } from './addChildren';
 import { RoomSummary } from '../../../backend/protocol.gen';
 import { useRooms } from '../../hooks/useRooms';
 import { byName, isChatRoom, isSpaceRoom, roomAvatarMxc } from '../../state/rooms';
+import { nameInWords } from '../../utils/nameInWords';
 
 const SEARCH_OPTS: UseAsyncSearchOptions = {
   limit: 500,
@@ -142,7 +143,7 @@ export function AddExistingModal({ parentId, space, requestClose }: AddExistingM
         if (failures.length > 0) {
           // What was added is done; what failed stays selected to try again.
           setSelected(failures.map(({ room }) => room.roomId));
-          const names = failures.map(({ room }) => room.name).join(', ');
+          const names = failures.map(({ room }) => nameInWords(room.name)).join(', ');
           throw new Error(
             `${failures.length} of ${selectedRooms.length} could not be added: ${names}.`
           );

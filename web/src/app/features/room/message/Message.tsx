@@ -101,6 +101,7 @@ import { useQuickReactions } from '../../../hooks/useRecentEmoji';
 import { PackMedia } from '../../../components/PackMedia';
 import { SwipeReply, SwipeReplyHandle } from './SwipeReply';
 import { ToolbarReactions, createFlag } from './ToolbarReactions';
+import { nameInWords } from '../../../utils/nameInWords';
 
 export type ReactionHandler = (keyOrMxc: string, shortcode: string) => void;
 
@@ -673,7 +674,7 @@ function MessageKeyForwarder({ forwarder }: MessageKeyForwarderProps) {
       alignItems="Center"
       gap="100"
       role="note"
-      aria-label={`Keys shared by ${name}. ${caveat}`}
+      aria-label={`Keys shared by ${nameInWords(name)}. ${caveat}`}
       title={caveat}
     >
       <Icon size="50" src={Icons.ShieldUser} />

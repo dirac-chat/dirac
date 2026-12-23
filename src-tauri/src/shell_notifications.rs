@@ -10,7 +10,7 @@ use std::{
 
 use base64::{engine::general_purpose::STANDARD, Engine};
 use dirac_host_tauri::{
-    notifier::{cut_text, sender_name, Close, Key, Settings, Shown},
+    notifier::{cut_text, name_in_words, sender_name, Close, Key, Settings, Shown},
     protocol::notifications::Notification,
 };
 use serde::Serialize;
@@ -60,13 +60,16 @@ fn message_body(notification: &Notification, direct: bool) -> String {
     if direct {
         text
     } else {
-        format!("{}: {text}", sender_name(notification))
+        format!("{}: {text}", name_in_words(&sender_name(notification)))
     }
 }
 
 /// The body while messages are not to show what they say.
 fn plain_message_body(notification: &Notification) -> String {
-    format!("New inbox notification from {}", sender_name(notification))
+    format!(
+        "New inbox notification from {}",
+        name_in_words(&sender_name(notification))
+    )
 }
 
 fn invites_body(count: usize) -> String {

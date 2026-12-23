@@ -13,6 +13,7 @@ import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
 import { mobileOrTablet } from '../../utils/user-agent';
 import { DrawerOrModal } from '../drawer/DrawerOrModal';
 import * as css from './LeavePrompt.css';
+import { nameInWords } from '../../utils/nameInWords';
 
 /** Asks before a room or a space is left; leaving a space leaves the rooms in it alone. */
 export function LeavePrompt({
@@ -33,7 +34,8 @@ export function LeavePrompt({
   const { name, joinRule, isSpace } = known.current ?? {};
   const leaving = useAct();
   const sheet = useScreenSizeContext() === ScreenSize.Mobile || mobileOrTablet();
-  const title = `Leave ${name ?? (isSpace ? 'this space' : 'this room')}?`;
+  const what = isSpace ? 'this space' : 'this room';
+  const title = `Leave ${name === undefined ? what : nameInWords(name)}?`;
 
   const leave = async () => {
     if (await leaving.run(() => command('room.leave', { roomId }))) onDone();
