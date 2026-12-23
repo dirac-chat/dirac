@@ -53,6 +53,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 - The profile that opens when you click a person is new: their picture, name, status, role and the rooms you share are on one card, and everything rarer is in its menu. On a phone it opens from the bottom.
 - Profiles have a banner, a wide picture at the top. You see the one a person has set, in Dirac or in another app that has them, and set your own with Add banner on your own profile. It is there if your homeserver takes one.
+- A banner can move: a GIF, WebP or PNG that moves does so for everyone who looks at it in Dirac, whatever homeserver they are on. You choose the part of it to show as with any other picture, and Dirac makes one that is too large smaller. With reduced motion it stands still.
 - Kick, Ban and Report ask first, on the card. Before you give up your own role, or make someone as powerful as you are, Dirac says that you cannot undo it.
 - For someone who was kicked, banned or invited, the profile says by whom, when and why.
 - With several accounts, a profile shows which of them you are looking with.

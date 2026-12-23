@@ -10,6 +10,8 @@ export type Cut = { x: number; y: number; zoom: number };
 export type Rect = Size & { left: number; top: number };
 
 export const START: Cut = { x: 0.5, y: 0.5, zoom: 1 };
+/** Whether the frame holds what a banner shows of the whole picture anyway: its middle. */
+export const isWhole = ({ x, y, zoom }: Cut): boolean => x === 0.5 && y === 0.5 && zoom === 1;
 
 const between = (low: number, value: number, high: number) => Math.min(high, Math.max(low, value));
 

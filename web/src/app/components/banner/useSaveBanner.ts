@@ -8,7 +8,12 @@ import { useUploader } from '../../utils/upload';
 import { prepareBanner } from './bannerFile';
 
 /** A banner on its way to the homeserver; what is done of it is not done twice. */
-export type BannerUpload = { file: File; prepared?: PreparedPackMedia; mxc?: string };
+export type BannerUpload = {
+  file: File;
+  moving: boolean;
+  prepared?: Pick<PreparedPackMedia, 'file' | 'info'>;
+  mxc?: string;
+};
 
 /**
  * Takes a picture all the way to being the account's banner, saying how far
@@ -27,7 +32,7 @@ export const useSaveBanner = () => {
     };
     /* eslint-disable no-param-reassign -- the upload remembers what is done of it */
     check();
-    upload.prepared ??= await prepareBanner(upload.file, signal);
+    upload.prepared ??= await prepareBanner(upload.file, upload.moving, signal);
     check();
     const { file, info } = upload.prepared;
     const limit = await askLimit();
