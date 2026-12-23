@@ -175,6 +175,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - With a contrast theme of Windows, every switch shows whether it is on. All had the same tick, on or off, and the table of what notifies you was empty. What is chosen in a list, a menu or a row of buttons has a frame, and so do text fields and dialogs.
 - On a phone with large letters, a notice such as "Notifications could not be loaded" is read in lines, with its button below. It stood in a column one letter wide. "Mark all as read" and the choices of Explore Rooms no longer reach past the edge of the screen.
 - On a phone with large letters, rooms marked "Suggested" or "Space" and the groups in Browse Rooms and Explore Rooms have their names. Nothing was left of them beside the label or the button. The rooms in Notifications have theirs too.
+- On a phone with large letters, Message Search can be read: the filters no longer lie over one another, the title no longer lies over the way back, and every result says who wrote it.
 - A name in Arabic, Hebrew or another script that runs from the right is cut at its end where it is too long. Its beginning was cut off, so that rooms could not be told apart.
 - Who is online, away or offline shows by the shape of the dot too: a full dot, a moon and a ring. Only the color told it.
 - The keyboard goes on from where it was after "Arrange", "Done" or a move that was refused in Browse Rooms, and after the list of members is closed. It started over at the top of the window.

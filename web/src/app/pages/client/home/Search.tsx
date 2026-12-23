@@ -17,7 +17,7 @@ export function HomeSearch() {
     <Page>
       <PageHeader balance>
         <Box grow="Yes" alignItems="Center" gap="200">
-          <Box grow="Yes" basis="No">
+          <Box grow="Yes" basis="No" style={{ minWidth: 'min-content' }}>
             {screenSize === ScreenSize.Mobile && (
               <IconButton onClick={() => setMobileNavOpen(true)} aria-label="Back">
                 <Icon src={Icons.ArrowLeft} />

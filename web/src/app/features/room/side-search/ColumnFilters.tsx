@@ -60,7 +60,9 @@ function Switch({ children, on, onTurn }: { children: string; on: boolean; onTur
       before={on && <Icon size="100" src={Icons.Check} />}
       onClick={onTurn}
     >
-      <Text size="T200">{children}</Text>
+      <Text size="T200" truncate>
+        {children}
+      </Text>
     </Chip>
   );
 }

@@ -3,6 +3,7 @@
 // and shadow away, with letters twice as large on a phone, with names written
 // from right to left, and by whoever does not tell colors apart.
 import assert from 'node:assert/strict';
+import { lostNames } from './support/largeLetters.mjs';
 import { eventually, mainViewSuite } from './support/mainView.mjs';
 import { openPage, openSettings, settingRow } from './support/openSettings.mjs';
 
@@ -11,6 +12,8 @@ const ADA = '@ada:example.org';
 const BRAM = '@bram:example.org';
 const CLEO = '@cleo:example.org';
 const ARABIC = 'غرفة النقاش العامة لمحبي الطيور والطبيعة في المدينة القديمة';
+
+const RESULT = '[data-testid="search-result"]';
 
 const contrast = { screen: { forcedColors: 'active', colorScheme: 'dark' } };
 /** Twice as large by the setting "Zoom", on a phone without its touches. */
@@ -127,6 +130,44 @@ mainViewSuite((check) => {
       await view.button('Refresh').click();
       await page.getByRole('alert').waitFor();
       assert.deepEqual(await crowded(page), []);
+    }
+  );
+
+  check(
+    'with large letters nothing of Message Search is squeezed or covered',
+    { ...LARGE, at: '/home/search/' },
+    async (view) => {
+      const { page } = view;
+      const field = page.getByRole('textbox', { name: 'Search for keyword' });
+      await field.waitFor();
+      const back = await view.button('Back').boundingBox();
+      const title = await page.getByText('Message Search', { exact: true }).last().boundingBox();
+      assert.ok(title.x >= back.x + back.width, 'the title stands beside the way back');
+      const filters = page.getByTestId('search-page-filters');
+      assert.deepEqual(await crowded(filters), []);
+      /** What stands in the field is on one line in it. */
+      const inField = (button) =>
+        button.evaluate((one) => {
+          const [inner, outer] = [one, one.closest('[data-ui-after]')].map((box) =>
+            box.getBoundingClientRect()
+          );
+          return inner.top >= outer.top && inner.bottom <= outer.bottom;
+        });
+      assert.equal(await inField(view.button('Enter')), true);
+      await field.fill('the');
+      await field.press('Enter');
+      const results = page.getByTestId('search-result');
+      await results.first().waitFor();
+      assert.equal(await inField(view.button('Clear')), true);
+      assert.deepEqual(await lostNames(page.locator('body'), `${RESULT} [class*=Username]`), []);
+      const covered = await results.evaluateAll((all) =>
+        all.filter((one) => {
+          const [time, open] = [one.querySelector('time'), one.querySelector('[data-event-id]')];
+          const [a, b] = [time, open].map((part) => part.getBoundingClientRect());
+          return a.right > b.left && a.left < b.right && a.bottom > b.top && a.top < b.bottom;
+        })
+      );
+      assert.equal(covered.length, 0, 'the time and "Open"');
     }
   );
 

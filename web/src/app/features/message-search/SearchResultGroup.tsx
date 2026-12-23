@@ -75,6 +75,7 @@ import { useLinkPreviews } from '../../state/hooks/encUrlPreview';
 import { readPollStart } from '../../utils/pollContent';
 import { plainBodyOf } from '../../utils/room';
 import { MediaShownForProvider } from '../../hooks/useMediaShownFor';
+import * as css from './SearchResultGroup.css';
 
 const POLL_START_TYPES = ['m.poll.start', 'org.matrix.msc3381.poll.start'];
 
@@ -489,7 +490,13 @@ function SearchResultGroupView({
   }, [command, closeDebugMenu, debugFilter, debugSelection, highlights, indexStateRef, searchTerm]);
 
   return (
-    <Box direction="Column" gap="200" data-testid="search-result-group" data-room-id={room.roomId}>
+    <Box
+      className={css.Group}
+      direction="Column"
+      gap="200"
+      data-testid="search-result-group"
+      data-room-id={room.roomId}
+    >
       <Header size="300" style={compactHeader ? { minHeight: 0 } : undefined}>
         <Box gap="200" grow="Yes" alignItems="Center">
           <Avatar
@@ -574,8 +581,14 @@ function SearchResultGroupView({
                   </AvatarBase>
                 }
               >
-                <Box gap="300" justifyContent="SpaceBetween" alignItems="Center" grow="Yes">
-                  <Box gap="200" alignItems="Baseline">
+                <Box
+                  className={css.Head}
+                  gap="300"
+                  justifyContent="SpaceBetween"
+                  alignItems="Center"
+                  grow="Yes"
+                >
+                  <Box className={css.Head} gap="200" alignItems="Baseline">
                     <ResultSender
                       roomId={room.roomId}
                       userId={event.sender}

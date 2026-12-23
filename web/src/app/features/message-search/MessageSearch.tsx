@@ -124,7 +124,7 @@ export function MessageSearch({
   );
 
   return (
-    <Box direction="Column" gap="400">
+    <Box className={css.Page} direction="Column" gap="400">
       <SearchInput
         active={!!term}
         value={term}

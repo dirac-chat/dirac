@@ -133,7 +133,9 @@ export function Picker({
           before={<Icon size="100" src={Icons.PlusCircle} />}
           onClick={onOpen}
         >
-          <Text size="T200">{title}</Text>
+          <Text size="T200" truncate>
+            {title}
+          </Text>
         </Chip>
       )}
     </PopOut>
