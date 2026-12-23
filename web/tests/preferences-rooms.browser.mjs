@@ -4,6 +4,7 @@
 // in a wide window, on a tablet and on a phone. PREFERENCES_ONLY and
 // PREFERENCES_SHOTS as in `support/preferencesSuite.mjs`.
 import assert from 'node:assert/strict';
+import { listen } from './support/controls.mjs';
 import { pasted } from './support/pasted.mjs';
 import { PLACED_PHOTO, uploadsTell } from './support/placedPicture.mjs';
 import { MIKA, preferencesSuite } from './support/preferencesSuite.mjs';
@@ -122,6 +123,52 @@ check('the keyboard goes back to what was changed once it is saved', async (view
     await eventually(async () => /^Invite: /.test(await label(at_.page)()), true);
   }
   await at_.done();
+});
+
+check('a screen reader says that something was saved, and only then', async (view) => {
+  /** Opens the page again with what a screen reader is given to say kept. */
+  const hear = async (address) => {
+    const at_ = await open(view, { at: address });
+    await listen(at_.context);
+    await at_.page.reload();
+    const said = () =>
+      at_.page.evaluate(() =>
+        window.said.map(({ text }) => text).filter((text) => /saved|applied/i.test(text))
+      );
+    return { ...at_, said };
+  };
+  const overview = await hear(at(ASTRO, 'overview'));
+  const name = overview.settings.getByRole('textbox', { name: 'Name of the room' });
+  await eventually(() => name.inputValue(), 'Astrophotography');
+  for (const [words, times] of [
+    ['Night photos', 1],
+    ['Star photos', 2],
+  ]) {
+    await name.fill(words);
+    await name.press('Enter');
+    await eventually(overview.said, Array(times).fill('Saved'));
+  }
+  // Nobody sees it: it is there for a screen reader alone.
+  const { width } = await overview.settings.getByText('Saved', { exact: true }).boundingBox();
+  assert.equal(width, 1);
+  await inWorld(overview.page, `world.refuse('room.setState', 'You do not have permission')`);
+  await name.fill('Moon photos');
+  await name.press('Enter');
+  await overview.settings.getByRole('alert').getByText('You do not have permission').waitFor();
+  assert.deepEqual(await overview.said(), ['Saved', 'Saved']);
+  await overview.done();
+
+  const permissions = await hear(at(ASTRO, 'permissions'));
+  await permissions.settings.getByText('44 people').waitFor();
+  await pick(permissions, 'Invite', 'Moderators');
+  await bar(permissions.settings).getByRole('button', { name: 'Discard' }).click();
+  await bar(permissions.settings).waitFor({ state: 'detached' });
+  await permissions.page.waitForTimeout(100);
+  assert.deepEqual(await permissions.said(), []);
+  await pick(permissions, 'Invite', 'Moderators');
+  await bar(permissions.settings).getByRole('button', { name: 'Apply' }).click();
+  await eventually(permissions.said, ['Applied']);
+  await permissions.done();
 });
 
 check(

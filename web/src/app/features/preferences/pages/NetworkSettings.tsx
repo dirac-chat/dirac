@@ -10,7 +10,7 @@ function ProxySetting({ app }: { app: DesktopSettings }) {
   const kept = app.proxyUrl ?? '';
   // Chosen, before an address is kept.
   const [wanted, setWanted] = useState(false);
-  const [saving, restarting] = [useAct(), useAct()];
+  const [saving, restarting] = [useAct('Saved'), useAct()];
   const uses = kept !== '' || wanted;
 
   if (!app.proxySupported) {

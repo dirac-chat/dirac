@@ -22,7 +22,7 @@ const textOf = (content: Content | undefined, key: string): string => {
 function NameRow() {
   const { room, can, what } = useRoomHere();
   const change = useChangeState();
-  const saving = useAct();
+  const saving = useAct('Saved');
   const name = textOf(useStateContent(StateEvent.RoomName), 'name');
   return (
     <EditableProvider value={can.stateEvent(StateEvent.RoomName)}>
@@ -45,7 +45,7 @@ function NameRow() {
 function TopicRow() {
   const { can, what } = useRoomHere();
   const change = useChangeState();
-  const saving = useAct();
+  const saving = useAct('Saved');
   const content = useStateContent(StateEvent.RoomTopic);
   const topic = textOf(content, 'topic');
   if (!can.stateEvent(StateEvent.RoomTopic)) {

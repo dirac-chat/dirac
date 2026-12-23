@@ -125,7 +125,7 @@ export function PermissionsPage() {
     JSON.stringify(['permissions', who.account, room.roomId])
   );
   const change = useChangeState();
-  const saving = useAct();
+  const saving = useAct('Applied');
   const [asking, setAsking] = useState(false);
   const groups = what === 'space' ? SPACE_PERMISSIONS : ROOM_PERMISSIONS;
   const all = groups.flatMap(({ permissions }) => permissions);

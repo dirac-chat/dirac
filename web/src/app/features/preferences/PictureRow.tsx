@@ -4,6 +4,7 @@ import type { SettingId } from './catalogue';
 import { Act } from './controls';
 import { useEditable } from './editable';
 import { Row } from './rows';
+import { useSay } from './said';
 import { Problem, useAct } from './useAct';
 import { usePictureUpload } from './usePictureUpload';
 
@@ -15,6 +16,7 @@ export function PictureRow({
   note,
   face,
   has,
+  waits,
   save,
 }: {
   s?: SettingId;
@@ -25,11 +27,18 @@ export function PictureRow({
   face: ReactNode;
   /** Whether there is a picture to remove. */
   has: boolean;
+  /** Whether it is only saved with what else is changed there. */
+  waits?: boolean;
   /** Keeps a picture by its `mxc:` address, or none. */
   save: (mxc?: string) => Promise<unknown>;
 }) {
   const editable = useEditable();
-  const upload = usePictureUpload(save);
+  const say = useSay();
+  const keep = async (mxc?: string) => {
+    await save(mxc);
+    if (!waits) say(mxc ? 'Saved' : 'Removed');
+  };
+  const upload = usePictureUpload(keep);
   const removing = useAct();
   const { step } = upload;
   const problem = upload.problem ?? removing.problem;
@@ -69,7 +78,7 @@ export function PictureRow({
             <Act
               label={`Remove the picture of ${of}`}
               busy={removing.busy}
-              onClick={() => removing.run(() => save(undefined))}
+              onClick={() => removing.run(() => keep())}
             >
               Remove
             </Act>
