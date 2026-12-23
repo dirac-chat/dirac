@@ -174,4 +174,17 @@ mainViewSuite((check) => {
       assert.equal(new Set(shapes).size, 3, shapes.join('\n'));
     }
   );
+
+  check(
+    'a contrast theme shows whom the arrow keys are at',
+    { ...contrast, at: '/home/new-chat/' },
+    async (view) => {
+      if (!(await hasContrast(view))) return;
+      const people = view.page.getByRole('option');
+      await people.nth(1).waitFor();
+      await view.page.getByRole('combobox').press('ArrowDown');
+      await eventually(async () => (await outlineOf(people.first())) !== 'none', true, 'the first');
+      assert.equal(await outlineOf(people.nth(1)), 'none');
+    }
+  );
 });

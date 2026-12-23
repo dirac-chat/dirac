@@ -192,6 +192,12 @@ audio:not([controls]) {
     outline-offset: -3px;
   }
 
+  /* The one of a list that the arrows are at, while the field keeps the focus. */
+  :root [role='option'][data-active='true'] {
+    outline: 2px dashed Highlight;
+    outline-offset: -2px;
+  }
+
   /* A switch: a track with a line around it, filled when it is on, and its knob. */
   :root [role='switch'] {
     border: 1px solid ButtonText;
