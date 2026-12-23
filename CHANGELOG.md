@@ -27,6 +27,14 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Long messages with many marked words show faster. The first 500 places of a message are marked.
 - The first five links of a message have a preview.
 - Where Dirac cannot read a room's own names for its power levels, it uses the usual ones.
+### Touch, mouse and keyboard on one device
+
+- On a tablet with a mouse or trackpad, a right click opens a menu beside the pointer instead of a sheet at the bottom, buttons and messages react to the pointer as on a computer, and text in a message can be selected by dragging over it.
+- On a laptop or tablet with a touch screen, nothing stays highlighted after a tap as if a mouse were still on it.
+- In Safari on an iPad or iPhone, a long press on a room or a space opens its menu, as on Android, instead of Safari's preview of a link. An iPad gets the menus and dialogs made for touch, and nothing of Dirac is under the bar at the bottom of the screen.
+- With a keyboard on a tablet, Escape closes the emoji board, and on an iPad shortcuts are named with ⌘.
+- The emoji board keeps its height after you turn a phone or tablet.
+- The small buttons of the room list, the member list and reactions are easier to hit with a finger.
 
 ## [v2.0.0-alpha.16] - 2026-12-22
 
