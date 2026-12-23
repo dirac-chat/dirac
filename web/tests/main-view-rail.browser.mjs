@@ -3,6 +3,7 @@
 // what is dragged there.
 import assert from 'node:assert/strict';
 import { eventually, mainViewSuite } from './support/mainView.mjs';
+import { fingerOn } from './support/touch.mjs';
 import {
   CRAFTS,
   GUILD,
@@ -283,7 +284,7 @@ await mainViewSuite((check) => {
       await keyboard.press('Alt+ArrowUp');
       await page.waitForTimeout(150);
       assert.equal((await listedTiles(view))[0], 'Cedar');
-      await keyboard.press('Shift+F10');
+      await view.menuByKey();
       await over.getByRole('button', { name: 'Space Settings' }).waitFor();
       await keyboard.press('Escape');
       await eventually(() => over.getByRole('button').count(), 0);
@@ -390,10 +391,10 @@ await mainViewSuite((check) => {
       await view.world('refuse', 'accounts.reorder', 'Not now');
       await tile(view, 'Robin at Work: Home').waitFor();
       const at0 = await middle(tile(view, 'Robin at Work: Home'));
-      const cdp = await page.context().newCDPSession(page);
-      await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [at0] });
+      const touch = await fingerOn(page);
+      await touch('touchStart', [at0.x, at0.y]);
       await page.locator('[data-drag-source="true"]').first().waitFor();
-      await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+      await touch('touchEnd');
       await page.getByRole('button', { name: 'Reorder Accounts' }).tap();
       const sheet = page.getByTestId('reorder-accounts');
       await sheet.getByRole('button', { name: /^Move Robin at Work/ }).focus();
@@ -412,12 +413,10 @@ await mainViewSuite((check) => {
     { world: grove, phone: true },
     async (view) => {
       const { page } = view;
-      const cdp = await page.context().newCDPSession(page);
-      const touch = (type, ...touchPoints) =>
-        cdp.send('Input.dispatchTouchEvent', { type, touchPoints });
+      const touch = await fingerOn(page);
       const hold = async (name) => {
         const at0 = await middle(tile(view, name));
-        await touch('touchStart', at0);
+        await touch('touchStart', [at0.x, at0.y]);
         await page.locator('[data-drag-source="true"]').waitFor();
         return at0;
       };
@@ -425,7 +424,7 @@ await mainViewSuite((check) => {
         const { x, y } = await hold(name);
         const box = await tile(view, onto).boundingBox();
         for (let step = 1; step <= 8; step += 1) {
-          await touch('touchMove', { x, y: y + ((box.y + 3 - y) * step) / 8 });
+          await touch('touchMove', [x, y + ((box.y + 3 - y) * step) / 8]);
           await page.waitForTimeout(16);
         }
         await page.waitForTimeout(80);

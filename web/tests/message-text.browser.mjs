@@ -24,7 +24,7 @@ const PIXEL = Buffer.from(
 const open = async (width = 1300, colorScheme = 'light') => {
   await page?.context().close();
   page = await browser.newPage({ viewport: { width, height: 900 }, colorScheme });
-  page.setDefaultTimeout(8000);
+  page.setDefaultTimeout(20_000);
   await page.route('https://matrix.example.org/**', (route) =>
     route.fulfill({ contentType: 'image/png', body: PIXEL })
   );

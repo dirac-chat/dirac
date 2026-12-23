@@ -118,6 +118,26 @@ class MainView {
     await locator.hover();
   }
 
+  /**
+   * Opens the menu of what has the focus by the keyboard. WebKit knows no key
+   * for it, and in Firefox the tests' key makes no menu: there the page gets
+   * the event that the key makes.
+   */
+  async menuByKey() {
+    if (isChromium(this.context.browser())) {
+      await this.page.keyboard.press('Shift+F10');
+      return;
+    }
+    await this.page.evaluate(() => {
+      const place = document.activeElement;
+      const { x, y, width, height } = place.getBoundingClientRect();
+      const [clientX, clientY] = [x + width / 2, y + height / 2];
+      place.dispatchEvent(
+        new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX, clientY })
+      );
+    });
+  }
+
   /** The buttons of the menu, picker or dialog that is open, from top to bottom. */
   async offered() {
     const buttons = await this.over.getByRole('button').all();

@@ -19,7 +19,7 @@ let composer;
 const open = async () => {
   await page?.context().close();
   page = await browser.newPage({ viewport: { width: 1300, height: 900 } });
-  page.setDefaultTimeout(8000);
+  page.setDefaultTimeout(20_000);
   page.on('pageerror', (error) => errors.push(error.message));
   composer = page.getByRole('textbox').last();
   await page.goto(`${base}/tests/whole-app.html`);

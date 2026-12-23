@@ -167,7 +167,8 @@ await mainViewSuite((check) => {
         let last = await seen.screenshot();
         let same = 0;
         for (let look = 0; look < 40; look += 1) {
-          await page.waitForTimeout(100);
+          // Not in step with the picture, which begins again every 300 ms.
+          await page.waitForTimeout(50 + ((look * 70) % 280));
           const now = await seen.screenshot();
           same = now.equals(last) ? same + 1 : 0;
           if (same === 10) return false;
@@ -402,9 +403,11 @@ await mainViewSuite((check) => {
     await open('notes').click();
     await over.getByText('Low tide at six.').waitFor();
     await over.getByText('<b>No picture</b>').waitFor();
-    await over.getByRole('button', { name: 'Copy All', exact: true }).click();
+    await Promise.all([
+      over.getByRole('button', { name: 'Copied', exact: true }).waitFor(),
+      over.getByRole('button', { name: 'Copy All', exact: true }).click(),
+    ]);
     await view.copies('Low tide at six.\n<b>No picture</b>');
-    await over.getByRole('button', { name: 'Copied', exact: true }).waitFor();
     // Said for a moment, and not where the browser refuses to copy.
     await over.getByRole('button', { name: 'Copy All', exact: true }).waitFor();
     await view.page.evaluate(() => {

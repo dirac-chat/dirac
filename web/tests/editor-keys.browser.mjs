@@ -580,7 +580,8 @@ await textEditorSuite((check) => {
     await editor.press('Control+a', 'ArrowLeft');
     await editor.type('zero ');
     await editor.has([['p', 'zero one two!']], 'nor at the start');
-    await editor.press('End', 'Control+Shift+ArrowLeft', 'Control+Shift+ArrowLeft', 'Control+b');
+    // By letters: the browsers do not agree on whether a word ends before the sign.
+    await editor.press('End', ...Array(4).fill('Shift+ArrowLeft'), 'Control+b');
     await editor.press('End', 'Enter');
     const [message] = await editor.sent(1);
     assert.equal(message.formatted_body, 'zero one <strong>two!</strong>');

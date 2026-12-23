@@ -176,6 +176,22 @@ const inView = (view) =>
 /** The words of what has the focus. */
 const focused = (page) => page.evaluate(() => document.activeElement.innerText.trim());
 
+/** Turns the wheel over the list, and waits until it stands still again. */
+const wheel = async (view, by) => {
+  const from = await listOf(view).evaluate((list) => list.parentElement.scrollTop);
+  await view.page.mouse.wheel(0, by);
+  await listOf(view).evaluate(async (list, before) => {
+    const scroll = list.parentElement;
+    const frame = () => new Promise((resolve) => requestAnimationFrame(resolve));
+    const until = performance.now() + 1000;
+    while (scroll.scrollTop === before && performance.now() < until) await frame();
+    for (let last = -1, same = 0; same < 3; last = scroll.scrollTop) {
+      await frame();
+      same = scroll.scrollTop === last ? same + 1 : 0;
+    }
+  }, from);
+};
+
 /** Scrolls the whole list down, and says what was seen in it on the way. */
 const readThrough = async (view) => {
   const { x, y, width } = await listOf(view).boundingBox();
@@ -191,8 +207,7 @@ const readThrough = async (view) => {
     });
     if (at < 0 || at === last) return seen;
     last = at;
-    await view.page.mouse.wheel(0, 400);
-    await view.page.waitForTimeout(80);
+    await wheel(view, 400);
   }
 };
 
@@ -472,9 +487,10 @@ await mainViewSuite((check) => {
       const { page, over } = view;
       const { keyboard } = page;
       await view.row('Garden Club').waitFor();
-      /** Opens the menu of what has the focus, and goes to its second entry. */
+      /** Opens the menu of what has the focus, by a key if named, and goes to its second entry. */
       const into = async (key) => {
-        await keyboard.press(key);
+        if (key) await keyboard.press(key);
+        else await view.menuByKey();
         await over.getByRole('button').first().waitFor();
         await keyboard.press('ArrowDown');
         await keyboard.press('ArrowDown');
@@ -489,15 +505,15 @@ await mainViewSuite((check) => {
         await eventually(() => isFocused(place), true, what);
       };
       const menus = {
-        'the open account': [tileOf(view, 'Robin Vale: Home'), 'Shift+F10'],
-        'another account': [tileOf(view, 'Robin at Work: Home'), 'Shift+F10'],
-        'its space': [tileOf(view, 'Second Floor'), 'Shift+F10'],
-        'a space': [tileOf(view, 'Makers Guild'), 'Shift+F10'],
+        'the open account': [tileOf(view, 'Robin Vale: Home')],
+        'another account': [tileOf(view, 'Robin at Work: Home')],
+        'its space': [tileOf(view, 'Second Floor')],
+        'a space': [tileOf(view, 'Makers Guild')],
         Add: [tileOf(view, 'Add').first(), 'Enter'],
         Home: [view.button('Home options'), 'Enter'],
         'the section Rooms': [view.button('Add a room'), 'Enter'],
-        'a person': [view.row('Ada Quill'), 'Shift+F10'],
-        'a room': [view.row('Garden Club'), 'Shift+F10'],
+        'a person': [view.row('Ada Quill')],
+        'a room': [view.row('Garden Club')],
       };
       for (const [what, [place, key]] of Object.entries(menus)) {
         await place.focus();
@@ -513,7 +529,7 @@ await mainViewSuite((check) => {
       // An entry that is pressed: the row stays, or stands in another section.
       const entry = async (name) => {
         await view.row('Garden Club').focus();
-        await into('Shift+F10');
+        await into();
         await over.getByRole('button', { name, exact: true }).focus();
         await keyboard.press('Enter');
         await back(view.row('Garden Club'), name);
@@ -522,7 +538,7 @@ await mainViewSuite((check) => {
       await entry('Mark as Read');
       await entry('Pin Room');
       // A dialog that a menu opens has the focus, and gives it back.
-      await into('Shift+F10');
+      await into();
       await over.getByRole('button', { name: 'Room Settings' }).focus();
       await keyboard.press('Enter');
       await over.getByRole('button', { name: 'Close' }).first().waitFor();
@@ -554,7 +570,7 @@ await mainViewSuite((check) => {
       );
     const leave = async (name) => {
       await view.row(name).focus();
-      await keyboard.press('Shift+F10');
+      await view.menuByKey();
       await over.getByRole('button', { name: 'Leave Room' }).focus();
       await keyboard.press('Enter');
       const answer = over.getByRole('button', { name: 'Leave', exact: true });
@@ -630,8 +646,7 @@ await mainViewSuite((check) => {
     for (let step = 0; step < 150; step += 1) {
       for (const name of await rows.allInnerTexts()) met.add(name.trim());
       if (met.has('Trail Notes')) break;
-      await page.mouse.wheel(0, 800);
-      await page.waitForTimeout(30);
+      await wheel(view, 800);
     }
     await page.mouse.wheel(0, 2000);
     await eventually(() => view.inSight(view.row('Trail Notes')), true);

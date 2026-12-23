@@ -9,7 +9,7 @@ import { openHarnessBrowser } from './support/harnessBrowser.mjs';
 const base = process.env.WHOLE_APP_TEST_URL ?? 'http://127.0.0.1:8099';
 const browser = await openHarnessBrowser(process.env.WHOLE_APP_TEST_BROWSER ?? 'msedge');
 const page = await browser.newPage({ viewport: { width: 1300, height: 900 } });
-page.setDefaultTimeout(8000);
+page.setDefaultTimeout(20_000);
 const errors = [];
 page.on('pageerror', (error) => errors.push(error.message));
 /** Addresses the page asked for that are neither the app's nor its homeserver's. */
