@@ -710,10 +710,29 @@ check(
 
 check('a button at the side says its name after a moment', {}, async (board, page) => {
   const tip = page.locator('#portalContainer').getByText('Tools', { exact: true });
+  // Timed in the page, however slow the browser answers the suite.
+  await page.evaluate(() => {
+    window.tipAfter = new Promise((resolve) => {
+      let from;
+      const start = () => {
+        from ??= performance.now();
+      };
+      window.addEventListener('mouseover', start, true);
+      const named = (/** @type {Element} */ one) =>
+        one.childElementCount === 0 && one.textContent === 'Tools';
+      new MutationObserver((_, observer) => {
+        const tips = document.querySelectorAll('#portalContainer *');
+        if (from === undefined || !Array.from(tips).some(named)) return;
+        observer.disconnect();
+        window.removeEventListener('mouseover', start, true);
+        resolve(performance.now() - from);
+      }).observe(document.body, { childList: true, subtree: true, characterData: true });
+    });
+  });
   await board.button('Tools').hover();
-  await page.waitForTimeout(200);
-  assert.equal(await tip.count(), 0);
   await tip.waitFor();
+  const after = await page.evaluate(() => window.tipAfter);
+  assert.ok(after >= 200, `it came after ${after} ms`);
   const [text, button] = [await tip.boundingBox(), await board.button('Tools').boundingBox()];
   assert.ok(text.x + text.width < button.x, 'it stands to the left');
   await page.mouse.move(5, 700);

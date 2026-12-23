@@ -93,6 +93,8 @@ declare global {
     touchList: (touches: Touch[]) => Touch[];
     /** The emoji board suite's: what the line at the bottom of the board shows. */
     shownLine: () => string | undefined;
+    /** And after how many ms a button at its side said its name. */
+    tipAfter: Promise<number>;
     /**
      * The switch action of a development build (`useSwitchAccount`), for
      * the account-switch suite.
