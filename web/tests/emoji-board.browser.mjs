@@ -595,6 +595,28 @@ check(
   }
 );
 
+check(
+  'the column at the side goes to a group also below what was found',
+  {},
+  async (board, page) => {
+    await board.search.fill('e');
+    await eventually(async () => (await board.found())?.length, 100);
+    for (const name of ['Flags', 'Food & Drinks', 'House', 'Symbols', 'Recent']) {
+      await board.button(name).click();
+      await eventually(() => board.offset(name), 8, name);
+      await eventually(() => board.marked(), [name]);
+    }
+    // Fewer rows above them move the groups, and the way to them.
+    await board.search.fill('zebra');
+    await board.finds('zebra', 'zebra');
+    await board.button('Flags').click();
+    await eventually(() => board.offset('Flags'), 8);
+    // Resting there, the board stays there.
+    await page.waitForTimeout(100);
+    assert.equal(await board.offset('Flags'), 8);
+  }
+);
+
 check('a button at the side says its name after a moment', {}, async (board, page) => {
   const tip = page.locator('#portalContainer').getByText('Tools', { exact: true });
   await board.button('Tools').hover();
