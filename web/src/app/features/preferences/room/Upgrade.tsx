@@ -114,7 +114,7 @@ function Founders({ all, onChange }: { all: string[]; onChange: (all: string[]) 
 export function Upgrade({ onClose, onDone }: { onClose: () => void; onDone: () => void }) {
   const { room, who, what, details } = useRoomHere();
   const command = useCommand();
-  const { allowed, asking, ask } = useAllowedRead();
+  const { allowed, asking, failed, ask } = useAllowedRead();
   const versions = versionsOf(allowed);
   const doing = useAct();
   const [chosen, setChosen] = useState<string>();
@@ -171,9 +171,11 @@ export function Upgrade({ onClose, onDone }: { onClose: () => void; onDone: () =
                 ? 'Asking your homeserver which versions it has.'
                 : 'Your homeserver did not say which versions it has.'}
             </Text>
-            <Act icon={Icons.Reload} busy={asking} onClick={ask}>
-              Try again
-            </Act>
+            {(asking || failed) && (
+              <Act icon={Icons.Reload} busy={asking} onClick={ask}>
+                Try again
+              </Act>
+            )}
           </Box>
         )}
         {version !== undefined && creatorsSupported(version) && (

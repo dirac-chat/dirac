@@ -11,12 +11,14 @@ export const useAllowedRead = (): {
   /** Undefined until it said so. */
   allowed: Capabilities | undefined;
   asking: boolean;
+  /** It did not answer: it can be asked again. */
+  failed: boolean;
   ask: () => Promise<unknown>;
 } => {
   const command = useCommand();
   const account = useAccount();
   const queries = useQueryClient();
-  const { data, refreshing, refetch } = useKeptRead({
+  const { data, refreshing, error, refetch } = useKeptRead({
     view: [account, 'allowed'],
     fresh: Infinity,
     read: () =>
@@ -30,6 +32,7 @@ export const useAllowedRead = (): {
   return {
     allowed: (data as { capabilities?: Capabilities } | null | undefined)?.capabilities,
     asking: refreshing,
+    failed: !!error,
     ask: refetch,
   };
 };

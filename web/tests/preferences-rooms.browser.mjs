@@ -1362,6 +1362,25 @@ check('Advanced: no upgrade before the homeserver said which versions it has', a
   await done();
 });
 
+check('Advanced: a homeserver that names no versions is not asked in vain', async (view) => {
+  const { page, settings, done } = await open(view, { at: at(HARBOR, 'overview') });
+  const path = '/_matrix/client/v3/capabilities';
+  await inWorld(
+    page,
+    `const { backend } = world;
+     const answer = backend.handlers.get('raw.request');
+     backend.handle('raw.request', (params, ...rest) =>
+       params.path === value ? { capabilities: {} } : answer(params, ...rest));`,
+    path
+  );
+  if (view === 'phone') await settings.getByRole('button', { name: 'All settings' }).click();
+  await settings.getByRole('button', { name: 'Advanced', exact: true }).click();
+  await settings.getByRole('button', { name: 'Upgrade this space' }).click();
+  await question(page).getByText('Your homeserver did not say which versions it has.').waitFor();
+  assert.equal(await question(page).getByRole('button', { name: 'Try again' }).count(), 0);
+  await done();
+});
+
 check('Advanced: a refused upgrade stays open and says why', async (view) => {
   const { page, settings, done } = await open(view, { at: at(HARBOR, 'advanced') });
   await inWorld(page, `world.refuse('raw.request', 'Not while it is snowing')`);
