@@ -252,6 +252,41 @@ composerSuite((check) => {
     assert.equal(await quote(view).count(), 0);
   });
 
+  check('and what is being written in the open one', {}, async (composer) => {
+    const { page } = composer;
+    const written = async () =>
+      page.evaluate(() =>
+        Object.entries(localStorage)
+          .filter(([key]) => key.startsWith('dirac.draft.text:'))
+          .map(([, text]) => text)
+          .join()
+      );
+    await composer.open('Attic');
+    await composer.write('Half a thought');
+    await page.reload();
+    await composer.open('Attic');
+    await composer.holds('Half a thought');
+    // It is there once, and goes on from there.
+    await page.reload();
+    await composer.open('Attic');
+    await composer.holds('Half a thought');
+    // A page the browser brings back has its words in the box already.
+    const turn = (type) =>
+      page.evaluate((name) => {
+        window.dispatchEvent(new PageTransitionEvent(name, { persisted: true }));
+      }, type);
+    await turn('pagehide');
+    assert.match(await written(), /Half a thought/);
+    await turn('pageshow');
+    assert.doesNotMatch(await written(), /Half a thought/);
+    await composer.holds('Half a thought');
+    await composer.send();
+    await composer.sent([ATTIC, 'Half a thought']);
+    await page.reload();
+    await composer.open('Attic');
+    await composer.holds('');
+  });
+
   check('a room whose permissions take long takes words', {}, async (composer, view) => {
     await composer.open('Attic');
     await view.world('holdRoom', TRAIL);
