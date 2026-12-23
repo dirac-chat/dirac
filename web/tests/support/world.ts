@@ -195,6 +195,9 @@ export class World {
   /** The rooms muted by the account's push rules. */
   private readonly muted = new Set<string>();
 
+  /** The users on the account's ignored list. */
+  private readonly ignored = new Set<string>();
+
   /** Commands whose answers wait for the suite. */
   private readonly held = new Map<string, Deferred<void>>();
 
@@ -991,6 +994,14 @@ export class World {
             conditions: [{ kind: 'event_match', key: 'room_id', pattern: id }],
           })),
         },
+      });
+      return null;
+    });
+    this.on('homeserver.features', () => ({ reportRoom: false, reportRoomUnstable: false }));
+    this.on('user.ignore', ({ userIds }) => {
+      userIds.forEach((userId) => this.ignored.add(userId));
+      this.accountData('m.ignored_user_list', {
+        ignored_users: Object.fromEntries(Array.from(this.ignored, (userId) => [userId, {}])),
       });
       return null;
     });
