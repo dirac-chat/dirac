@@ -694,7 +694,7 @@ async fn waiting_edits(client: &Client) -> Vec<(OwnedRoomId, EditTarget, Option<
         // The newest edit of a message is the one it goes out with.
         waiting.sort_by_key(|request| request.created_at);
         for request in waiting {
-            let DependentQueuedRequestKind::EditEvent { new_content } = request.kind else {
+            let DependentQueuedRequestKind::EditEvent { new_content, .. } = request.kind else {
                 continue;
             };
             let Some(content) = raw_value(&new_content.into_raw().0) else {
@@ -2313,6 +2313,7 @@ mod tests {
                 old,
                 DependentQueuedRequestKind::EditEvent {
                     new_content: text("second"),
+                    extra_content: None,
                 },
             )
             .await
