@@ -1126,20 +1126,62 @@ fn zone_stream(path: &Path) -> std::ffi::OsString {
     stream
 }
 
-/// Marks a saved file as downloaded from the internet, on Windows. A file
-/// system without streams (FAT) keeps no mark, which is logged; the file is
+/// The attribute that tells macOS that a file was downloaded, as browsers set
+/// it: macOS then checks a program before it first opens.
+#[cfg(target_os = "macos")]
+const QUARANTINE: &std::ffi::CStr = c"com.apple.quarantine";
+
+/// What that attribute says: a download (1) not yet looked at (80), when
+/// (seconds since 1970) and by which app, and no record of where from.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn quarantined(at: u64) -> String {
+    format!("0081;{at:08x};Dirac;")
+}
+
+#[cfg(target_os = "macos")]
+fn quarantine(path: &Path) -> std::io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let path = std::ffi::CString::new(path.as_os_str().as_bytes())?;
+    let at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs());
+    let said = quarantined(at);
+    // SAFETY: the path and the name end in a zero, and the value has the
+    // length given.
+    let set = unsafe {
+        libc::setxattr(
+            path.as_ptr(),
+            QUARANTINE.as_ptr(),
+            said.as_ptr().cast(),
+            said.len(),
+            0,
+            0,
+        )
+    };
+    if set == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+/// Marks a saved file as downloaded from the internet, on Windows and macOS.
+/// A file system that keeps no such mark (FAT) has it logged; the file is
 /// saved all the same.
 fn mark_from_the_internet(path: &Path) {
     #[cfg(windows)]
-    if let Err(error) = std::fs::write(zone_stream(path), FROM_THE_INTERNET) {
+    let marked = std::fs::write(zone_stream(path), FROM_THE_INTERNET);
+    #[cfg(target_os = "macos")]
+    let marked = quarantine(path);
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let marked = std::io::Result::Ok(());
+    if let Err(error) = marked {
         tracing::warn!(
             path = %path.display(),
             %error,
             "could not mark a saved file as downloaded from the internet"
         );
     }
-    #[cfg(not(windows))]
-    let _ = path;
 }
 
 /// The message of a failed save: `cancelled` for a cancel, so the page
@@ -1365,6 +1407,8 @@ mod tests {
             zone_stream(Path::new("C:/Users/a/Downloads/photo.jpg")),
             std::ffi::OsString::from("C:/Users/a/Downloads/photo.jpg:Zone.Identifier")
         );
+        // macOS reads this as a browser's download.
+        assert_eq!(quarantined(0x6512_3abc), "0081;65123abc;Dirac;");
         assert!(Content::Bytes(b"a picture".to_vec()).came_from_the_internet());
         // A recovery key or exported keys are the app's own.
         assert!(!Content::Secret(b"key".to_vec()).came_from_the_internet());
@@ -1372,6 +1416,35 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let (part, _) = Saves::new(dir.clone()).new_part().unwrap();
         assert!(Content::Downloaded(part).came_from_the_internet());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The mark is on the file itself, as the system reads it.
+    #[test]
+    #[cfg(any(windows, target_os = "macos"))]
+    fn a_marked_file_says_so_to_the_system() {
+        let dir = std::env::temp_dir().join(format!("dirac-marked-{}", new_handle()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("notes 2.txt");
+        std::fs::write(&path, b"notes").unwrap();
+        mark_from_the_internet(&path);
+        #[cfg(windows)]
+        assert_eq!(
+            std::fs::read_to_string(zone_stream(&path)).unwrap(),
+            FROM_THE_INTERNET
+        );
+        #[cfg(target_os = "macos")]
+        {
+            let said = std::process::Command::new("/usr/bin/xattr")
+                .args(["-p", QUARANTINE.to_str().unwrap()])
+                .arg(&path)
+                .output()
+                .unwrap();
+            let said = String::from_utf8(said.stdout).unwrap();
+            assert!(said.starts_with("0081;"), "{said}");
+            assert!(said.trim_end().ends_with(";Dirac;"), "{said}");
+        }
+        assert_eq!(std::fs::read(&path).unwrap(), b"notes");
         let _ = std::fs::remove_dir_all(dir);
     }
 
