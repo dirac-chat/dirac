@@ -96,7 +96,7 @@ import { usePinnedRoomIds, usePinnedRooms } from '../../../hooks/usePinnedRooms'
 import { PopOut } from '../../../components/popout';
 import { TouchReach } from '../../../styles/TouchReach.css';
 import { UnreadBadge } from '../../../components/unread-badge';
-import { WarmInviteSenders } from '../inbox/Invites';
+import { WarmInviteSenders } from '../inbox/useInvitations';
 
 type HomeMenuProps = {
   requestClose: () => void;
