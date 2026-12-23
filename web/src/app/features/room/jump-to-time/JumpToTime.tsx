@@ -18,6 +18,7 @@ import {
   RectCords,
 } from 'folds';
 import { OverlayCenter } from '../../../components/OverlayCenter';
+import { DialogTrap } from '../../../components/DialogTrap';
 import {
   drawerAwareAllowOutsideClick,
   drawerAwareClickOutsideDeactivates,
@@ -35,6 +36,7 @@ import { PopOut } from '../../../components/popout';
 import { Drawer } from '../../../components/drawer/Drawer';
 import { ScreenSize, useScreenSizeContext } from '../../../hooks/useScreenSize';
 import { mobileOrTablet } from '../../../utils/user-agent';
+import { DIALOG_START } from '../../../utils/dialogFocus';
 
 type JumpToTimeProps = {
   roomId: string;
@@ -264,6 +266,7 @@ export function JumpToTime({ roomId, onCancel, onSubmit }: JumpToTimeProps) {
           </Text>
         )}
         <Button
+          {...DIALOG_START}
           type="submit"
           variant="Primary"
           before={
@@ -294,17 +297,15 @@ export function JumpToTime({ roomId, onCancel, onSubmit }: JumpToTimeProps) {
   return (
     <Overlay open backdrop={<OverlayBackdrop />}>
       <OverlayCenter>
-        <FocusTrap
+        <DialogTrap
+          requestClose={onCancel}
           focusTrapOptions={{
-            initialFocus: false,
-            onDeactivate: onCancel,
             clickOutsideDeactivates: drawerAwareClickOutsideDeactivates,
             allowOutsideClick: drawerAwareAllowOutsideClick,
-            escapeDeactivates: stopPropagation,
           }}
         >
           <Dialog variant="Surface">{content}</Dialog>
-        </FocusTrap>
+        </DialogTrap>
       </OverlayCenter>
     </Overlay>
   );

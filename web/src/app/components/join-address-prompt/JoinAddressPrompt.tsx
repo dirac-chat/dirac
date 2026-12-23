@@ -1,5 +1,4 @@
 import React, { FormEventHandler, useState, useId } from 'react';
-import { FocusTrap } from 'focus-trap-react';
 import {
   Dialog,
   Overlay,
@@ -17,7 +16,7 @@ import {
   Scroll,
 } from 'folds';
 import { OverlayCenter } from '../OverlayCenter';
-import { stopPropagation } from '../../utils/keyboard';
+import { DialogTrap } from '../DialogTrap';
 import { isRoomAlias, isRoomId } from '../../utils/matrix';
 import { parseMatrixToRoom, parseMatrixToRoomEvent, testMatrixTo } from '../../plugins/matrix-to';
 import { tryDecodeURIComponent } from '../../utils/dom';
@@ -126,14 +125,7 @@ export function JoinAddressPrompt({ onOpen, onCancel }: JoinAddressProps) {
   return (
     <Overlay open backdrop={<OverlayBackdrop />}>
       <OverlayCenter>
-        <FocusTrap
-          focusTrapOptions={{
-            initialFocus: false,
-            onDeactivate: onCancel,
-            clickOutsideDeactivates: true,
-            escapeDeactivates: stopPropagation,
-          }}
-        >
+        <DialogTrap requestClose={onCancel}>
           <Dialog variant="Surface">
             <Header
               style={{
@@ -151,7 +143,7 @@ export function JoinAddressPrompt({ onOpen, onCancel }: JoinAddressProps) {
             </Header>
             {content}
           </Dialog>
-        </FocusTrap>
+        </DialogTrap>
       </OverlayCenter>
     </Overlay>
   );

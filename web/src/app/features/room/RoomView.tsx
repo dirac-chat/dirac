@@ -19,7 +19,7 @@ import { ThreadRootHeader } from './ThreadRootHeader';
 import { RoomViewFollowing, RoomViewFollowingPlaceholder } from './RoomViewFollowing';
 import { Page } from '../../components/page';
 import { useMarkAsRead } from '../../hooks/useMarkAsRead';
-import { editableActiveElement, overlayOpen } from '../../utils/dom';
+import { editableActiveElement, overlayOpen, sheetOpen } from '../../utils/dom';
 import { escapeTaken as escapeUsed } from '../../utils/escapeTaken';
 import { settingsAtom } from '../../state/settings';
 import { useSetting } from '../../state/hooks/settings';
@@ -282,6 +282,7 @@ export function RoomView({
       if (!roomInputRef.current || editableActiveElement()) return;
       const portalContainer = document.getElementById('portalContainer');
       if (portalContainer && portalContainer.children.length > 0) return;
+      if (sheetOpen()) return;
       // A paste into an already focused editor belongs there. Page-level
       // paste only redirects to the editor once its timeline has appeared.
       if (shouldFocusMessageField(evt) || (view?.painted && isKeyHotkey('mod+v', evt))) {

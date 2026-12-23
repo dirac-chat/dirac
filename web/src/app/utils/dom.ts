@@ -3,6 +3,10 @@ import { jsonMistake } from './jsonMistake';
 
 // Events, focus and what lies over the page
 
+/** Whether a sheet or a full-screen view is open: outside `#portalContainer`. */
+export const sheetOpen = (): boolean =>
+  !!document.querySelector('[data-vaul-drawer][data-state="open"], [data-mobile-fullscreen]');
+
 /**
  * The innermost element an event passed that matches, its target included.
  * Only known while the event is handled.

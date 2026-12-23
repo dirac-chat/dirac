@@ -1,9 +1,8 @@
-import React, { ReactNode, Suspense, useRef } from 'react';
-import { FocusTrap } from 'focus-trap-react';
+import React, { ReactNode, Suspense } from 'react';
 import { Modal, Overlay, OverlayBackdrop } from 'folds';
 import { OverlayCenter } from './OverlayCenter';
+import { DialogTrap } from './DialogTrap';
 import { ScreenSize, useScreenSizeContext } from '../hooks/useScreenSize';
-import { stopPropagation } from '../utils/keyboard';
 import {
   drawerAwareAllowOutsideClick,
   drawerAwareClickOutsideDeactivates,
@@ -22,7 +21,6 @@ function SettingsModalContent({ requestClose, children }: SettingsModalProps) {
   const hasOpenDrawer = useHasOpenDrawer();
   const screenSize = useScreenSizeContext();
   const fullScreen = screenSize === ScreenSize.Mobile;
-  const frameRef = useRef<HTMLDivElement>(null);
   // The settings' code loads on first use: the frame shows at once, and a
   // load that failed says so in it, with Try again. Until the settings show,
   // their own Back handling (`useSettingsBackNav`) is not there: full screen,
@@ -56,6 +54,7 @@ function SettingsModalContent({ requestClose, children }: SettingsModalProps) {
         label="Settings"
         requestClose={requestClose}
         manageHistory={false}
+        startAtFrame
       >
         {content}
       </FullScreenView>
@@ -65,23 +64,19 @@ function SettingsModalContent({ requestClose, children }: SettingsModalProps) {
   return (
     <Overlay open backdrop={<OverlayBackdrop />}>
       <OverlayCenter>
-        <FocusTrap
+        <DialogTrap
           paused={hasOpenDrawer}
+          requestClose={requestClose}
+          startAtFrame
           focusTrapOptions={{
-            initialFocus: false,
             clickOutsideDeactivates: drawerAwareClickOutsideDeactivates,
             allowOutsideClick: drawerAwareAllowOutsideClick,
-            onDeactivate: requestClose,
-            escapeDeactivates: stopPropagation,
-            // focus-trap throws on activate without a tabbable node, as while
-            // the settings load: the frame holds focus then.
-            fallbackFocus: () => frameRef.current as HTMLDivElement,
           }}
         >
-          <Modal ref={frameRef} tabIndex={-1} size="500" variant="Background">
+          <Modal size="500" variant="Background">
             {content}
           </Modal>
-        </FocusTrap>
+        </DialogTrap>
       </OverlayCenter>
     </Overlay>
   );

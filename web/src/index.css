@@ -178,3 +178,8 @@ textarea {
 audio:not([controls]) {
   display: none !important;
 }
+
+/* An open dialog holds the focus itself where none of its answers should. */
+[data-dialog-frame]:focus {
+  outline: none;
+}

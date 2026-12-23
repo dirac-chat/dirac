@@ -24,7 +24,6 @@ export function PackDestructiveAction({
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
   const running = useRef(false);
-  const dialogRef = useRef<HTMLDivElement>(null);
   const personal = !imagePack.address;
   const label = personal ? 'Reset personal pack' : 'Delete pack';
   const imageCount = reviewed?.images.collection.size ?? 0;
@@ -87,11 +86,9 @@ export function PackDestructiveAction({
               return !running.current;
             },
             clickOutsideDeactivates: () => !running.current,
-            fallbackFocus: () => dialogRef.current as HTMLDivElement,
-            returnFocusOnDeactivate: true,
           }}
         >
-          <Dialog ref={dialogRef} tabIndex={-1} variant="Surface" aria-label={label}>
+          <Dialog variant="Surface" aria-label={label}>
             <Box direction="Column" gap="400" style={{ padding: config.space.S400 }}>
               <Text size="H4">{label}</Text>
               <Text size="T300">

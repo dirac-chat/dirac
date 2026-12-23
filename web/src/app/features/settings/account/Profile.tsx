@@ -27,7 +27,7 @@ import { UserAvatar } from '../../../components/user-avatar';
 import { nameInitials } from '../../../utils/common';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
 import { useFilePicker } from '../../../hooks/useFilePicker';
-import { markSaved, stopPropagation } from '../../../utils/keyboard';
+import { markSaved } from '../../../utils/keyboard';
 import {
   AvatarUpload,
   AvatarUploadItem,
@@ -149,12 +149,6 @@ function ProfileAvatar({ profile, userId }: ProfileProps) {
         desktopContent
         scope="remove-avatar"
         requestClose={() => setAlertRemove(false)}
-        focusTrapOptions={{
-          initialFocus: false,
-          onDeactivate: () => setAlertRemove(false),
-          clickOutsideDeactivates: true,
-          escapeDeactivates: stopPropagation,
-        }}
       >
         <Dialog variant="Surface">
           <Header

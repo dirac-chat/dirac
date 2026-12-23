@@ -75,10 +75,10 @@ export function ReportViewer({
       >
         <Text priority="400">{description}</Text>
         <Box direction="Column" gap="100">
-          <Text id={`${id}reason`} size="L400">
+          <Text as="label" htmlFor={`${id}reason`} size="L400">
             Reason
           </Text>
-          <Input aria-labelledby={`${id}reason`} name="reasonInput" variant="Background" required />
+          <Input id={`${id}reason`} name="reasonInput" variant="Background" required />
           {reportState.status === AsyncStatus.Error && (
             <Text style={{ color: color.Critical.Main }} size="T300">
               {failed(reportState.error)}

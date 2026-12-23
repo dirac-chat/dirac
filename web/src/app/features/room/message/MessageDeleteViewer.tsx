@@ -93,13 +93,13 @@ export const MessageDeleteViewer = as<'div', MessageDeleteViewerProps>(
             This action is irreversible! Are you sure that you want to delete this message?
           </Text>
           <Box direction="Column" gap="100">
-            <Text id={`${id}reason`} size="L400">
+            <Text as="label" htmlFor={`${id}reason`} size="L400">
               Reason{' '}
               <Text as="span" size="T200">
                 (optional)
               </Text>
             </Text>
-            <Input name="reasonInput" aria-labelledby={`${id}reason`} variant="Background" />
+            <Input id={`${id}reason`} name="reasonInput" variant="Background" />
             {deleteState.status === AsyncStatus.Error && (
               <Text style={{ color: color.Critical.Main }} size="T300">
                 Failed to delete message! Please try again.

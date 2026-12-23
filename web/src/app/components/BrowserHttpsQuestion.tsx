@@ -1,5 +1,4 @@
 import React, { useEffect, useState } from 'react';
-import { FocusTrap } from 'focus-trap-react';
 import {
   Box,
   Button,
@@ -15,9 +14,10 @@ import {
   config,
 } from 'folds';
 import { OverlayCenter } from './OverlayCenter';
+import { DialogTrap } from './DialogTrap';
 import { onBrowserHttpsQuestion, onBrowserTabsFailed, openInBrowser } from '../utils/desktop';
 import { systemName } from '../utils/user-agent';
-import { stopPropagation } from '../utils/keyboard';
+import { DIALOG_START } from '../utils/dialogFocus';
 
 /**
  * What Open in Browser asks the first time on Windows and macOS, from the
@@ -70,14 +70,7 @@ export function BrowserHttpsQuestion() {
   return (
     <Overlay open backdrop={<OverlayBackdrop />}>
       <OverlayCenter>
-        <FocusTrap
-          focusTrapOptions={{
-            initialFocus: false,
-            onDeactivate: close,
-            clickOutsideDeactivates: true,
-            escapeDeactivates: stopPropagation,
-          }}
-        >
+        <DialogTrap requestClose={close}>
           <Dialog
             variant="Surface"
             data-testid={asking ? 'browser-https-question' : 'browser-tabs-failed'}
@@ -135,14 +128,20 @@ export function BrowserHttpsQuestion() {
                     </Button>
                   </>
                 ) : (
-                  <Button variant="Primary" size="400" radii="300" onClick={close}>
+                  <Button
+                    {...DIALOG_START}
+                    variant="Primary"
+                    size="400"
+                    radii="300"
+                    onClick={close}
+                  >
                     <Text size="B400">Close</Text>
                   </Button>
                 )}
               </Box>
             </Box>
           </Dialog>
-        </FocusTrap>
+        </DialogTrap>
       </OverlayCenter>
     </Overlay>
   );

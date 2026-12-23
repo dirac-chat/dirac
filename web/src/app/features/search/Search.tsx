@@ -1,4 +1,3 @@
-import { FocusTrap } from 'focus-trap-react';
 import {
   Avatar,
   Box,
@@ -29,6 +28,7 @@ import React, {
 import { isKeyHotkey } from 'is-hotkey';
 import { useAtom, useAtomValue } from 'jotai';
 import { OverlayCenter } from '../../components/OverlayCenter';
+import { DialogTrap } from '../../components/DialogTrap';
 import { normalize } from '../../utils/AsyncSearch';
 import { guessBestParent } from '../../utils/bestParent';
 import {
@@ -392,6 +392,8 @@ export function SearchContent({
   const handleInputKeyDown: KeyboardEventHandler<HTMLInputElement> = (evt) => {
     const roomId = roomsToRender[listFocus.index];
     if (isKeyHotkey('enter', evt)) {
+      // The focus goes back to the message box at once: this Enter is not for it.
+      evt.preventDefault();
       if (roomId && evt.currentTarget.value.trim() === input) {
         openRoomId(roomId, spaces.includes(roomId));
       }
@@ -629,13 +631,10 @@ export function Search({
   return (
     <Overlay open>
       <OverlayCenter>
-        <FocusTrap
+        <DialogTrap
+          requestClose={requestClose}
           focusTrapOptions={{
-            initialFocus: () => inputRef.current,
-            returnFocusOnDeactivate: false,
             allowOutsideClick: true,
-            clickOutsideDeactivates: true,
-            onDeactivate: requestClose,
             escapeDeactivates: (evt) => {
               evt.stopPropagation();
               return true;
@@ -666,7 +665,7 @@ export function Search({
               </Text>
             </Box>
           </Modal>
-        </FocusTrap>
+        </DialogTrap>
       </OverlayCenter>
     </Overlay>
   );

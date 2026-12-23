@@ -32,6 +32,7 @@ import {
 import { isKeyHotkey } from 'is-hotkey';
 import { FocusTrap } from 'focus-trap-react';
 import { OverlayCenter } from '../OverlayCenter';
+import { DialogTrap } from '../DialogTrap';
 import { stopPropagation } from '../../utils/keyboard';
 import { useDirectUsers } from '../../hooks/useDirectUsers';
 import { getMxIdLocalPart, getMxIdServer, isUserId } from '../../utils/matrix';
@@ -314,16 +315,9 @@ export function InviteUserPrompt({ roomId, requestClose }: InviteUserProps) {
   return (
     <Overlay open backdrop={<OverlayBackdrop />}>
       <OverlayCenter>
-        <FocusTrap
-          focusTrapOptions={{
-            initialFocus: () => inputRef.current,
-            clickOutsideDeactivates: true,
-            onDeactivate: requestClose,
-            escapeDeactivates: stopPropagation,
-          }}
-        >
+        <DialogTrap requestClose={requestClose}>
           <Dialog>{content}</Dialog>
-        </FocusTrap>
+        </DialogTrap>
       </OverlayCenter>
     </Overlay>
   );

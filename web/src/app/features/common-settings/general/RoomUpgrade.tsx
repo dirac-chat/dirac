@@ -24,7 +24,6 @@ import { useRoomStateContent, useSettingsCreators, useSettingsRoom } from '../se
 import { navigateAfterModalHistory } from '../../../hooks/useModalHistoryClose';
 import { useRoomNavigate } from '../../../hooks/useRoomNavigate';
 import { useCapabilities } from '../../../hooks/useCapabilities';
-import { stopPropagation } from '../../../utils/keyboard';
 import { RoomPermissionsAPI } from '../../../hooks/useRoomPermissions';
 import {
   AdditionalCreatorInput,
@@ -84,18 +83,7 @@ function RoomUpgradeDialog({ requestClose }: { requestClose: () => void }) {
   };
 
   return (
-    <DrawerOrModal
-      open
-      desktopContent
-      scope="room-upgrade"
-      requestClose={requestClose}
-      focusTrapOptions={{
-        initialFocus: false,
-        onDeactivate: requestClose,
-        clickOutsideDeactivates: true,
-        escapeDeactivates: stopPropagation,
-      }}
-    >
+    <DrawerOrModal open desktopContent scope="room-upgrade" requestClose={requestClose}>
       <Dialog variant="Surface">
         <Header
           style={{

@@ -1,4 +1,3 @@
-import { notifier, notifiesHere } from '../../host/ways';
 import {
   Box,
   Button,
@@ -28,7 +27,9 @@ import React, {
   useSyncExternalStore,
 } from 'react';
 import { Navigate, useBlocker, useLocation, useNavigate } from 'react-router-dom';
+import { notifier, notifiesHere } from '../../host/ways';
 import { OverlayCenter } from '../../components/OverlayCenter';
+import { DialogTrap } from '../../components/DialogTrap';
 import { cancelPendingNavigation } from '../../hooks/useRoomNavigate';
 import {
   drawerAwareAllowOutsideClick,
@@ -109,6 +110,7 @@ import {
 } from '../auth/addAccountPath';
 import { setOverlayBackHandler } from './androidBack';
 import { getMxIdLocalPart } from '../../utils/matrix';
+import { DIALOG_START } from '../../utils/dialogFocus';
 
 function ClientRootOptions() {
   const backend = useAppBackend();
@@ -224,16 +226,9 @@ function ClientRootOptions() {
         {asking && (
           <Overlay open backdrop={<OverlayBackdrop />}>
             <OverlayCenter>
-              <FocusTrap
-                focusTrapOptions={{
-                  initialFocus: false,
-                  onDeactivate: () => setAsking(false),
-                  clickOutsideDeactivates: true,
-                  escapeDeactivates: stopPropagation,
-                }}
-              >
+              <DialogTrap requestClose={() => setAsking(false)}>
                 <LogoutDialog handleClose={() => setAsking(false)} />
-              </FocusTrap>
+              </DialogTrap>
             </OverlayCenter>
           </Overlay>
         )}
@@ -485,7 +480,7 @@ function SessionEnded({ summary, dismiss }: { summary: AccountSummary; dismiss?:
         {state.status === AsyncStatus.Error && (
           <Text size="T300">{`Couldn't remove it from this device: ${state.error.message}`}</Text>
         )}
-        <Button variant="Primary" onClick={resume} disabled={busy}>
+        <Button {...DIALOG_START} variant="Primary" onClick={resume} disabled={busy}>
           <Text as="span" size="B400">
             Log In Again
           </Text>
@@ -521,7 +516,7 @@ function SessionEnded({ summary, dismiss }: { summary: AccountSummary; dismiss?:
       {state.status === AsyncStatus.Error && (
         <Text size="T300">{`Couldn't sign it out of this device: ${state.error.message}`}</Text>
       )}
-      <Button variant="Primary" onClick={resume} disabled={busy}>
+      <Button {...DIALOG_START} variant="Primary" onClick={resume} disabled={busy}>
         <Text as="span" size="B400">
           Log in again
         </Text>
@@ -563,10 +558,10 @@ function AccountProblem({ summary, dismiss }: { summary: AccountSummary; dismiss
             if (event.target === event.currentTarget) dismiss();
           }}
         >
-          <FocusTrap
+          <DialogTrap
             focusTrapOptions={{
-              fallbackFocus: '[data-testid="account-recovery"]',
               delayInitialFocus: false,
+              clickOutsideDeactivates: false,
               allowOutsideClick: true,
               escapeDeactivates: (event) => {
                 if (!event.isComposing) {
@@ -578,7 +573,6 @@ function AccountProblem({ summary, dismiss }: { summary: AccountSummary; dismiss
             }}
           >
             <Dialog
-              tabIndex={-1}
               role="dialog"
               aria-modal
               aria-label={summary.userId ?? 'This account'}
@@ -586,7 +580,7 @@ function AccountProblem({ summary, dismiss }: { summary: AccountSummary; dismiss
             >
               {content}
             </Dialog>
-          </FocusTrap>
+          </DialogTrap>
         </OverlayCenter>
       </Overlay>
     );

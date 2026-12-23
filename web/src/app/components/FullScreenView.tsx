@@ -1,5 +1,4 @@
 import React, { ComponentProps, ReactNode } from 'react';
-import { FocusTrap } from 'focus-trap-react';
 import * as Dialog from '@radix-ui/react-dialog';
 import classNames from 'classnames';
 import { Box, Icon, IconButton, Icons, Modal, Text } from 'folds';
@@ -7,6 +6,9 @@ import { Page, PageHeader } from './page';
 import { ModalFullScreen } from '../styles/Modal.css';
 import { useModalHistoryClose } from '../hooks/useModalHistoryClose';
 import * as css from './FullScreenView.css';
+import type { DialogTrapOptions } from './DialogTrap';
+import { useSheetFocus } from '../hooks/useSheetFocus';
+import { DIALOG_FRAME_ATTRIBUTE } from '../utils/dialogFocus';
 import { FOCUS_HOLDER_ATTRIBUTE, holdFocus, touchFocusUi } from '../utils/touchFocusGuard';
 
 type FullScreenViewProps = {
@@ -19,7 +21,10 @@ type FullScreenViewProps = {
   variant?: ComponentProps<typeof Modal>['variant'];
   /** Some existing viewers own their history entry in the content. */
   manageHistory?: boolean;
-  focusTrapOptions?: ComponentProps<typeof FocusTrap>['focusTrapOptions'];
+  /** Whether Escape closes it, or what decides that. */
+  escapeCloses?: DialogTrapOptions['escapeDeactivates'];
+  /** See `DialogTrap`. */
+  startAtFrame?: boolean;
 };
 
 /** Full-screen presentation sharing Radix's focus and dismissal stack with drawers. */
@@ -31,8 +36,10 @@ export function FullScreenView({
   children,
   variant = 'Background',
   manageHistory = true,
-  focusTrapOptions,
+  escapeCloses = true,
+  startAtFrame,
 }: FullScreenViewProps) {
+  const focus = useSheetFocus(startAtFrame);
   useModalHistoryClose(scope, requestClose, manageHistory);
 
   return (
@@ -47,26 +54,25 @@ export function FullScreenView({
           asChild
           aria-describedby={undefined}
           onOpenAutoFocus={(event) => {
-            event.preventDefault();
             // On touch the view takes the focus, so that a text field behind
             // it neither keeps a keyboard up nor raises one on the next tap.
-            // Elsewhere the focus stays where it was (on the picture that
-            // opened a viewer) and comes back there.
             if (touchFocusUi() && event.currentTarget instanceof HTMLElement) {
+              event.preventDefault();
               holdFocus(event.currentTarget);
-            }
+            } else focus.onOpenAutoFocus(event);
           }}
-          onCloseAutoFocus={(event) => event.preventDefault()}
+          onCloseAutoFocus={focus.onCloseAutoFocus}
           onPointerDownOutside={(event) => event.preventDefault()}
           onEscapeKeyDown={(event) => {
-            const option = focusTrapOptions?.escapeDeactivates ?? true;
-            if (!(typeof option === 'function' ? option(event) : option)) event.preventDefault();
+            const closes = typeof escapeCloses === 'function' ? escapeCloses(event) : escapeCloses;
+            if (!closes) event.preventDefault();
             event.stopPropagation();
           }}
         >
           <Modal
             data-mobile-fullscreen
-            {...{ [FOCUS_HOLDER_ATTRIBUTE]: '' }}
+            {...{ [FOCUS_HOLDER_ATTRIBUTE]: '', [DIALOG_FRAME_ATTRIBUTE]: '' }}
+            tabIndex={-1}
             onContextMenu={(event: React.MouseEvent<HTMLDivElement>) => event.stopPropagation()}
             className={classNames(ModalFullScreen, css.Frame)}
             size="500"

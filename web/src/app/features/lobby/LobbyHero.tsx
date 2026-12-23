@@ -9,7 +9,7 @@ import { UseStateProvider } from '../../components/UseStateProvider';
 import { RoomTopicViewer } from '../../components/room-topic-viewer';
 import * as css from './LobbyHero.css';
 import { PageHero } from '../../components/page';
-import { onEnterOrSpace, stopPropagation } from '../../utils/keyboard';
+import { onEnterOrSpace } from '../../utils/keyboard';
 
 export function LobbyHero() {
   const spaceId = useSpaceId();
@@ -42,12 +42,6 @@ export function LobbyHero() {
                   desktopContent
                   scope="space-topic"
                   requestClose={() => setViewTopic(false)}
-                  focusTrapOptions={{
-                    initialFocus: false,
-                    clickOutsideDeactivates: true,
-                    onDeactivate: () => setViewTopic(false),
-                    escapeDeactivates: stopPropagation,
-                  }}
                 >
                   <RoomTopicViewer
                     name={name}

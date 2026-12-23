@@ -8,7 +8,6 @@ import React, {
   useState,
   useId,
 } from 'react';
-import { FocusTrap } from 'focus-trap-react';
 import {
   Box,
   Button,
@@ -26,6 +25,7 @@ import {
   config,
 } from 'folds';
 import { OverlayCenter } from '../../components/OverlayCenter';
+import { DialogTrap } from '../../components/DialogTrap';
 import { deviceVerification, recoveryNeed, verificationCheckDescription } from './recoveryNeed';
 import { PasswordInput } from '../../components/password-input';
 import { UiaStep, useUia } from '../../components/uia';
@@ -62,6 +62,7 @@ import { chosenPassphrase } from './passphrase';
 import { BackupProgress } from './BackupProgress';
 import { IDENTITY_REPLACED_NOTICE, messageKeysDescription } from './messageKeys';
 import { useMessageKeys } from './MessageKeysProvider';
+import { DIALOG_START } from '../../utils/dialogFocus';
 
 /**
  * Whether the account is set not to use a key backup, here or in another
@@ -107,7 +108,6 @@ function DesktopRecoveryDialog({
   // user closing it.
   const dismissed = useRef(false);
   const [focusTrapOptions] = useState(() => ({
-    initialFocus: false as const,
     onDeactivate: () => {
       if (!dismissed.current) return;
       dismissed.current = false;
@@ -134,7 +134,6 @@ function DesktopRecoveryDialog({
   }, [aboveClient]);
   const dialog = (
     <Dialog
-      tabIndex={-1}
       role="dialog"
       aria-modal
       aria-label={title}
@@ -169,7 +168,7 @@ function DesktopRecoveryDialog({
       backdrop={<OverlayBackdrop />}
     >
       <OverlayCenter>
-        <FocusTrap focusTrapOptions={focusTrapOptions}>{dialog}</FocusTrap>
+        <DialogTrap focusTrapOptions={focusTrapOptions}>{dialog}</DialogTrap>
       </OverlayCenter>
     </Overlay>
   );
@@ -376,7 +375,7 @@ export function VerifyWithRecovery({
         </Text>
         {keys.progress && <BackupProgress {...keys.progress} />}
         <Actions>
-          <Button variant="Primary" onClick={onClose}>
+          <Button {...DIALOG_START} variant="Primary" onClick={onClose}>
             <Text size="B400">Done</Text>
           </Button>
         </Actions>

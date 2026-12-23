@@ -1,5 +1,4 @@
 import React, { useEffect, useState } from 'react';
-import { FocusTrap } from 'focus-trap-react';
 import {
   Box,
   Button,
@@ -17,7 +16,7 @@ import {
   config,
 } from 'folds';
 import { OverlayCenter } from '../../../components/OverlayCenter';
-import { stopPropagation } from '../../../utils/keyboard';
+import { DialogTrap } from '../../../components/DialogTrap';
 import { Page, PageContent, PageHeader } from '../../../components/page';
 import { SettingsHeaderClose } from '../../../components/SettingsHeaderClose';
 import { SequenceCard } from '../../../components/sequence-card';
@@ -72,14 +71,7 @@ function SignOutBrowserTabsPrompt({
   return (
     <Overlay open backdrop={<OverlayBackdrop />}>
       <OverlayCenter>
-        <FocusTrap
-          focusTrapOptions={{
-            initialFocus: false,
-            onDeactivate: onCancel,
-            clickOutsideDeactivates: true,
-            escapeDeactivates: stopPropagation,
-          }}
-        >
+        <DialogTrap requestClose={onCancel}>
           <Dialog variant="Surface" data-testid="sign-out-browser-tabs">
             <Header
               style={{
@@ -106,7 +98,7 @@ function SignOutBrowserTabsPrompt({
               </Button>
             </Box>
           </Dialog>
-        </FocusTrap>
+        </DialogTrap>
       </OverlayCenter>
     </Overlay>
   );
