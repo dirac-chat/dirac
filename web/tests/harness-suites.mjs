@@ -80,6 +80,7 @@ const SUITES = {
   'editor-keys': { prefix: 'TEXT_EDITOR', html: ['tests/text-editor.html'] },
   'editor-looks': { prefix: 'TEXT_EDITOR', html: ['tests/text-editor.html'] },
   'editor-toolbar': { prefix: 'TEXT_EDITOR', html: ['tests/text-editor.html'] },
+  'emoji-board': { prefix: 'EMOJI_BOARD', html: ['tests/emoji-board.html'] },
   editor: { prefix: 'EDITOR', html: ['tests/editor.html'] },
   'shared-helpers': { prefix: 'SHARED_HELPERS', html: ['tests/shared-helpers.html'] },
   'received-pictures': { prefix: 'RECEIVED_PICTURES', html: ['tests/received-pictures.html'] },

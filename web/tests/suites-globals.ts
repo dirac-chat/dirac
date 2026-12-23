@@ -12,6 +12,7 @@ import type {} from './code-blocks.harness';
 import type {} from './card-parts.harness';
 import type {} from './crypto-dialogs.harness';
 import type {} from './device-settings.harness';
+import type {} from './emoji-board.harness';
 import type {} from './emoji-usage.harness';
 import type {} from './hooks.harness';
 import type {} from './inline-preview.harness';

@@ -1,0 +1,828 @@
+// The emoji and sticker board: what it offers and in which order, what a pick
+// tells its host, its search, its tabs, its groups, the keyboard, and what
+// changes in it while it is open. `EMOJI_BOARD_ONLY` runs only the checks
+// whose name contains it.
+
+import assert from 'node:assert/strict';
+import { openHarnessBrowser } from './support/harnessBrowser.mjs';
+import { eventually } from './support/mainView.mjs';
+
+const browser = await openHarnessBrowser(process.env.EMOJI_BOARD_TEST_BROWSER ?? 'msedge');
+const base = process.env.EMOJI_BOARD_TEST_URL ?? 'http://127.0.0.1:8099';
+const only = process.env.EMOJI_BOARD_ONLY;
+const PHONE =
+  'Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Mobile Safari/537.36';
+const TABLET =
+  'Mozilla/5.0 (Linux; Android 15; Pixel Tablet) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36';
+const WRITING_GROUPS = [
+  'Smileys & People',
+  'Animals & Nature',
+  'Food & Drinks',
+  'Activity',
+  'Travel & Places',
+  'Objects',
+  'Symbols',
+  'Flags',
+];
+const OWN = 'Personal Pack';
+const ACORN = ['onCustomEmojiSelect', 'mxc://example.org/acorn', 'acorn'];
+
+/** An open board, and the ways a person looks at it. */
+class Board {
+  constructor(page) {
+    this.page = page;
+    this.search = page.getByRole('textbox');
+  }
+
+  /** Opens the board with these props, and waits until it is there. */
+  async show(props = {}) {
+    await this.page.evaluate((given) => window.emojiBoard.show(given), props);
+    await this.search.waitFor();
+    await this.group(props.tab === 'Sticker' ? OWN : 'Recent').waitFor();
+  }
+
+  async hide() {
+    await this.page.evaluate(() => window.emojiBoard.hide());
+    await this.search.waitFor({ state: 'detached' });
+  }
+
+  /** The name over a group of the board. */
+  group(name) {
+    return this.page.getByText(name, { exact: true });
+  }
+
+  /** An emoji or a sticker, by its name and not its shortcode. */
+  item(name) {
+    return this.page.getByRole('button', { name: `${name} emoji`, exact: true });
+  }
+
+  /** A button in the column at the side, or a tab. */
+  button(name) {
+    return this.page.getByRole('button', { name, exact: true });
+  }
+
+  /** The groups drawn now, from top to bottom: their names and their first shortcodes. */
+  groups(items = 3) {
+    return this.page
+      .locator('[data-group-id]')
+      .evaluateAll(
+        (groups, count) =>
+          groups.map((group) => [
+            group.querySelector('label').textContent,
+            ...Array.from(group.querySelectorAll('button'), (one) =>
+              one.getAttribute('data-emoji-shortcode')
+            ).slice(0, count),
+          ]),
+        items
+      );
+  }
+
+  /** The shortcodes of what a search found; none while nothing is searched. */
+  async found() {
+    const [[name, ...shortcodes]] = await this.groups(1000);
+    if (name === 'No Results found') return [];
+    return name === 'Search Results' ? shortcodes : undefined;
+  }
+
+  async finds(...expected) {
+    await eventually(() => this.found(), expected, 'what the search found');
+  }
+
+  /** The names of the column's buttons, from top to bottom. */
+  sidebar() {
+    return this.page
+      .locator('button[aria-pressed]')
+      .evaluateAll((buttons) => buttons.map((one) => one.getAttribute('aria-label')));
+  }
+
+  /** The column's button that is marked as where the board stands. */
+  marked() {
+    return this.page
+      .locator('button[aria-pressed="true"]')
+      .evaluateAll((buttons) => buttons.map((one) => one.getAttribute('aria-label')));
+  }
+
+  /** What the line at the bottom shows: the text in colons. */
+  preview() {
+    return this.page.evaluate(() => {
+      const walker = document.createTreeWalker(
+        document.querySelector('[data-testid="host"]'),
+        NodeFilter.SHOW_ELEMENT
+      );
+      let shown;
+      while (walker.nextNode()) {
+        const one = /** @type {Element} */ (walker.currentNode);
+        // A picture that is still loading shows its name the same way.
+        const words = one.childElementCount === 0 && !one.closest('button, [data-mxc]');
+        if (words && /^:.+:$/.test(one.textContent)) shown = one.textContent;
+      }
+      return shown;
+    });
+  }
+
+  /** What the board told its host since the last time this was asked. */
+  told() {
+    return this.page.evaluate(() => {
+      const told = window.emojiBoard.told();
+      window.emojiBoard.forget();
+      return told;
+    });
+  }
+
+  /** What has the focus: the search box, or a button by its name. */
+  focus() {
+    return this.page.evaluate(() => {
+      const { activeElement } = document;
+      if (activeElement === document.body) return 'nothing';
+      if (activeElement.tagName === 'INPUT') return 'search';
+      return activeElement.getAttribute('aria-label') ?? activeElement.innerText;
+    });
+  }
+
+  /** How far a group's name stands from the upper edge of what scrolls. */
+  offset(name) {
+    return this.group(name).evaluate((label) => {
+      const group = label.closest('[data-group-id]');
+      let view = group.parentElement;
+      while (!/auto|scroll/.test(getComputedStyle(view).overflowY)) view = view.parentElement;
+      return Math.round(group.getBoundingClientRect().top - view.getBoundingClientRect().top);
+    });
+  }
+
+  /** Longer than a search waits for more typing. */
+  async quiet() {
+    await this.page.waitForTimeout(300);
+  }
+}
+
+const checks = [];
+/** @typedef {{ query?: string, options?: import('playwright-core').BrowserContextOptions, open?: object | false }} Setup */
+const check = (
+  /** @type {string} */ name,
+  /** @type {Setup} */ setup,
+  /** @type {(board: Board, page: import('playwright-core').Page) => Promise<unknown>} */ run
+) => checks.push({ name, setup, run });
+
+check('groups stand in their order, each with its emoji', {}, async (board, page) => {
+  assert.deepEqual(await board.groups(), [
+    ['Recent'],
+    [OWN, 'acorn', 'zebra'],
+    ['Tools', 'hammer'],
+    ['Tea Club', 'teapot'],
+    ['House', 'chimney'],
+    ['Smileys & People', 'grinning', 'smiley', 'smile'],
+  ]);
+  assert.deepEqual(await board.sidebar(), [
+    'Recent',
+    OWN,
+    'Tools',
+    'Tea Club',
+    'House',
+    ...WRITING_GROUPS,
+  ]);
+  // Without a room, only the user's own packs and those enabled everywhere.
+  await page.evaluate(() => window.emojiBoard.props({ roomId: undefined }));
+  await eventually(() => board.sidebar(), ['Recent', OWN, 'Tools', ...WRITING_GROUPS]);
+});
+
+check('an emoji says what it is', {}, async (board) => {
+  const read = (locator) =>
+    locator.evaluate((one) =>
+      [
+        'type',
+        'title',
+        'aria-label',
+        'data-emoji-type',
+        'data-emoji-data',
+        'data-emoji-shortcode',
+      ].map((name) => one.getAttribute(name))
+    );
+  assert.deepEqual(await read(board.item('grinning face')), [
+    'button',
+    'grinning face',
+    'grinning face emoji',
+    'emoji',
+    '😀',
+    'grinning',
+  ]);
+  // A custom one by its description, else by its shortcode.
+  assert.deepEqual(await read(board.item('A striped horse')), [
+    'button',
+    'A striped horse',
+    'A striped horse emoji',
+    'customEmoji',
+    'mxc://example.org/zebra',
+    'zebra',
+  ]);
+  assert.equal((await read(board.item('acorn')))[1], 'acorn');
+  const picture = board.item('A striped horse').getByRole('img');
+  assert.equal(await picture.getAttribute('alt'), 'A striped horse');
+  assert.equal(await board.item('grinning face').innerText(), '😀');
+});
+
+check('stickers have a tab of their own', { open: { tab: 'Sticker' } }, async (board, page) => {
+  // A pack that does not say what it is for is for both.
+  assert.deepEqual(await board.groups(), [
+    [OWN, 'acorn', 'zebra'],
+    ['Tea Club', 'teapot'],
+    ['Stamps', 'bow', 'wave'],
+    ['House', 'chimney'],
+  ]);
+  assert.deepEqual(await board.sidebar(), [OWN, 'Tea Club', 'Stamps', 'House']);
+  assert.equal(await board.item('Waving').getAttribute('data-emoji-type'), 'sticker');
+  assert.equal(await board.item('Waving').getAttribute('title'), 'Waving');
+  // Nothing is shown at the bottom until a sticker is pointed at.
+  assert.equal(await board.preview(), undefined);
+  await board.item('Waving').hover();
+  await eventually(() => board.preview(), ':wave:');
+  await page.getByRole('img', { name: 'wave', exact: true }).waitFor();
+});
+
+check(
+  'without packs the sticker tab says where to add them',
+  { query: '?packs=none', open: false },
+  async (board, page) => {
+    await page.evaluate(() => window.emojiBoard.show({ tab: 'Sticker' }));
+    await page.getByText('No Sticker Packs!', { exact: true }).waitFor();
+    await page
+      .getByText('Add stickers from user, room or space settings.', { exact: true })
+      .waitFor();
+    assert.deepEqual(await board.sidebar(), []);
+    // The emoji tab needs no such words: it has the emoji of the writing systems.
+    await page.evaluate(() => window.emojiBoard.props({ tab: 'Emoji' }));
+    await eventually(() => board.sidebar(), ['Recent', ...WRITING_GROUPS]);
+    assert.equal(await page.getByText('No Sticker Packs!').count(), 0);
+  }
+);
+
+check('the emoji used most lead the board', { open: false }, async (board, page) => {
+  const set = (reaction, message) =>
+    page.evaluate(([r, m]) => window.emojiBoard.setRecent(r, m), [reaction, message]);
+  const recent = async () => (await board.groups(100))[0];
+  await set(['👍'], ['😂', 'party=mxc://example.org/party', 'nope', '❤']);
+  await board.show();
+  assert.deepEqual(await recent(), ['Recent', 'joy', 'party', 'heart']);
+  // An open board keeps its order.
+  await set(['👍'], ['🎉']);
+  await board.quiet();
+  assert.deepEqual(await recent(), ['Recent', 'joy', 'party', 'heart']);
+  await board.item('party').click();
+  assert.deepEqual((await board.told())[0], [
+    'onCustomEmojiSelect',
+    'mxc://example.org/party',
+    'party',
+  ]);
+  await board.show({ suggestionContext: 'reaction' });
+  assert.deepEqual(await recent(), ['Recent', 'thumbsup']);
+});
+
+check('no more than twenty emoji lead the board', { open: false }, async (board, page) => {
+  const many = Array.from({ length: 25 }, (_, index) => String.fromCodePoint(0x1f600 + index));
+  await page.evaluate((keys) => window.emojiBoard.setRecent([], keys), many);
+  await board.show();
+  await eventually(async () => (await board.groups(100))[0].length, 21);
+  assert.deepEqual((await board.groups(2))[0], ['Recent', 'grinning', 'grin']);
+});
+
+check('emoji used most that come late are shown', { open: false }, async (board, page) => {
+  await page.evaluate(() => {
+    window.emojiBoard.holdRecent(true);
+    window.emojiBoard.setRecent([], ['🎉']);
+  });
+  await board.show();
+  assert.deepEqual((await board.groups())[0], ['Recent']);
+  await page.evaluate(() => window.emojiBoard.holdRecent(false));
+  await eventually(async () => (await board.groups())[0], ['Recent', 'tada']);
+});
+
+check('a pick is told to the host, and closes the board', {}, async (board, page) => {
+  await board.item('acorn').click();
+  await board.search.waitFor({ state: 'detached' });
+  const [picked, closed] = await board.told();
+  assert.deepEqual(picked, ACORN);
+  assert.deepEqual(closed, ['requestClose']);
+
+  // With Shift or Alt the board stays, for another one.
+  await board.show({ stays: true });
+  const grin = ['onEmojiSelect', '😀', 'grinning'];
+  for (const [modifier, expected] of /** @type {['Shift' | 'Alt' | 'Control', string[][]][]} */ ([
+    ['Shift', [grin]],
+    ['Alt', [grin]],
+    ['Control', [grin, ['requestClose']]],
+  ])) {
+    await board.item('grinning face').click({ modifiers: [modifier] });
+    assert.deepEqual(await board.told(), expected, `with ${modifier}`);
+  }
+  // Beside the emoji nothing is picked.
+  await board.group('House').click();
+  assert.deepEqual(await board.told(), []);
+  // A host that takes no emoji of a kind has the board closed all the same.
+  await page.evaluate(() => window.emojiBoard.props({ onEmojiSelect: undefined }));
+  await board.item('grinning face').click();
+  assert.deepEqual(await board.told(), [['requestClose']]);
+});
+
+check(
+  'a sticker is told whole, and its host may close the board itself',
+  { open: { tab: 'Sticker', stays: true } },
+  async (board, page) => {
+    const wave = [
+      'onStickerSelect',
+      'mxc://example.org/wave',
+      'wave',
+      'Waving',
+      { url: 'mxc://example.org/wave', body: 'Waving' },
+    ];
+    await board.item('Waving').click();
+    assert.deepEqual(await board.told(), [wave, ['requestClose']]);
+    await page.evaluate(() => window.emojiBoard.props({ ownsClosing: true }));
+    await board.item('Waving').click();
+    assert.deepEqual(await board.told(), [wave]);
+  }
+);
+
+check('a search finds emoji by their names', {}, async (board) => {
+  assert.equal(await board.search.getAttribute('placeholder'), 'Search');
+  assert.equal(await board.search.getAttribute('maxlength'), '50');
+  await board.search.fill('thumbs');
+  // Not at once: more typing may follow.
+  await board.page.waitForTimeout(60);
+  assert.equal(await board.found(), undefined);
+  await board.finds('thumbsup', 'thumbsdown');
+  // What was found stands above the groups, which stay.
+  assert.deepEqual((await board.groups(0)).slice(0, 3), [['Search Results'], ['Recent'], [OWN]]);
+  // By a custom emoji's description, whatever the case and the spaces.
+  await board.search.fill('STRIPED h');
+  await board.finds('zebra');
+  // By a name it had before.
+  await board.search.fill('person_walking_right');
+  await board.finds('person_walking_facing_right');
+  // By its label, not only its shortcode.
+  await board.search.fill('slightly smiling');
+  await board.finds('slight_smile');
+  await board.search.fill('no such emoji');
+  await board.finds();
+  await board.group('No Results found').waitFor();
+  await board.search.fill('');
+  await eventually(() => board.found(), undefined, 'no search any more');
+  // A word that starts the name comes before one inside it; a hundred at most.
+  await board.search.fill('e');
+  await eventually(async () => (await board.found())?.length, 100);
+  assert.deepEqual((await board.found()).slice(0, 4), [
+    'e-mail',
+    'regional_indicator_e',
+    'ear',
+    'eye',
+  ]);
+});
+
+check('letters typed quickly are searched once', {}, async (board, page) => {
+  await page.evaluate(() => window.emojiBoard.watchHead());
+  await board.search.pressSequentially('zebra', { delay: 40 });
+  await eventually(async () => (await board.found())?.length, 2);
+  assert.deepEqual(await page.evaluate(() => window.emojiBoard.heads()), [
+    'Recent 0',
+    'Search Results 2',
+  ]);
+});
+
+check('a new search starts at the top', {}, async (board, page) => {
+  await board.search.fill('e');
+  await eventually(async () => (await board.found())?.length, 100);
+  await page.mouse.move(150, 300);
+  await page.mouse.wheel(0, 300);
+  await eventually(() => board.offset('Search Results'), -300);
+  await board.search.fill('ea');
+  await eventually(() => board.offset('Search Results'), 0);
+});
+
+check(
+  'a reaction can be text',
+  { open: { allowTextCustomEmoji: true, stays: true } },
+  async (board) => {
+    assert.equal(await board.search.getAttribute('placeholder'), 'Search or Text Reaction ');
+    const react = board.button('React');
+    assert.equal(await react.count(), 0);
+    await board.search.fill('  ship it ');
+    await react.click();
+    assert.deepEqual(await board.told(), [
+      ['onCustomEmojiSelect', 'ship it', 'ship it'],
+      ['requestClose'],
+    ]);
+    // Return does not send it, and there is nothing to send of spaces alone.
+    await board.search.press('Enter');
+    await board.search.fill('   ');
+    await react.waitFor({ state: 'detached' });
+    assert.deepEqual(await board.told(), []);
+  }
+);
+
+check('text is no reaction where the host does not take it', {}, async (board) => {
+  await board.search.fill('ship');
+  await eventually(async () => (await board.found())?.length > 0, true);
+  assert.equal(await board.button('React').count(), 0);
+});
+
+check('the tabs start each other anew', { open: { tabs: true } }, async (board, page) => {
+  await board.search.fill('acorn');
+  await board.finds('acorn');
+  await board.button('Sticker').click();
+  assert.deepEqual(await board.told(), [['onTabChange', 'Sticker']]);
+  await eventually(() => board.sidebar(), [OWN, 'Tea Club', 'Stamps', 'House']);
+  assert.equal(await board.search.inputValue(), '');
+  assert.equal(await board.focus(), 'search');
+  await eventually(() => board.found(), undefined);
+  // From far down one tab to the top of the other.
+  await page.mouse.move(150, 300);
+  await page.mouse.wheel(0, 200);
+  await eventually(async () => (await board.offset(OWN)) < 0, true);
+  await board.button('Emoji').click();
+  assert.deepEqual(await board.told(), [['onTabChange', 'Emoji']]);
+  await eventually(() => board.offset('Recent'), 8);
+  assert.equal(await board.preview(), ':slight_smile:');
+});
+
+check('without a host for them there are no tabs', {}, async (board) => {
+  assert.equal(await board.button('Sticker').count(), 0);
+  assert.equal(await board.button('Emoji').count(), 0);
+});
+
+check(
+  'a board in the page itself stays through picks and tabs',
+  { open: { inline: true, host: 'panel', tabs: true, stays: true } },
+  async (board, page) => {
+    const box = page.getByTestId('panel');
+    const [outer, inner] = await box.evaluate((panel) =>
+      [panel, panel.firstElementChild].map((one) => {
+        const { width, height } = one.getBoundingClientRect();
+        return [width, height];
+      })
+    );
+    assert.deepEqual(inner, outer, 'it fills its place');
+
+    await board.search.fill('w');
+    await eventually(async () => (await board.found())?.length, 100);
+    await board.search.evaluate((one) => one.setAttribute('data-same', ''));
+    // As a finger does it: the search box keeps the focus.
+    await board.button('Sticker').evaluate((one) => one.click());
+    await board.finds('wave', 'bow');
+    assert.equal(await board.search.inputValue(), 'w');
+    assert.equal(await board.search.getAttribute('data-same'), '', 'the same box');
+    assert.equal(await board.focus(), 'search');
+    await board.told();
+
+    await board.item('Waving').first().click();
+    assert.deepEqual(
+      (await board.told()).map(([name]) => name),
+      ['onStickerSelect', 'requestClose']
+    );
+    await board.button('Emoji').click();
+    await board.search.fill('acorn');
+    await board.finds('acorn');
+    await board.told();
+    await board.item('acorn').first().click();
+    assert.deepEqual(await board.told(), [ACORN]);
+
+    // Neither Escape nor a click beside it is the board's to answer.
+    await page.keyboard.press('Escape');
+    await page.locator('#before').click();
+    assert.deepEqual(await board.told(), [['before']]);
+    assert.equal(await board.focus(), 'Before');
+    await board.hide();
+    assert.deepEqual(await board.told(), []);
+  }
+);
+
+check(
+  'the keyboard goes through the board and not out of it',
+  { open: { tabs: true } },
+  async (board, page) => {
+    const press = async (key, expected) => {
+      await page.keyboard.press(key);
+      assert.equal(await board.focus(), expected, key);
+    };
+    assert.equal(await board.focus(), 'search');
+    // In the search box the arrows are the box's own.
+    await press('ArrowDown', 'search');
+    await press('Tab', 'acorn emoji');
+    assert.equal(await board.preview(), ':acorn:');
+    await press('ArrowRight', 'A striped horse emoji');
+    await press('ArrowDown', 'hammer emoji');
+    await press('ArrowLeft', 'A striped horse emoji');
+    await press('ArrowUp', 'acorn emoji');
+    assert.equal(await board.preview(), ':acorn:');
+    assert.equal(await board.offset('Recent'), 8, 'the arrows do not scroll');
+    await press('Shift+Tab', 'search');
+    await press('Shift+Tab', 'Emoji');
+    await press('Shift+Tab', 'Sticker');
+    // At its edge Tab stays, and an arrow goes on at the other end.
+    await press('Shift+Tab', 'Sticker');
+    await press('ArrowLeft', 'Flags');
+    await press('ArrowRight', 'Sticker');
+    await board.item('hammer').focus();
+    await page.keyboard.press('Enter');
+    await board.search.waitFor({ state: 'detached' });
+    assert.deepEqual((await board.told()).slice(0, 2), [
+      ['onCustomEmojiSelect', 'mxc://example.org/hammer', 'hammer'],
+      ['requestClose'],
+    ]);
+  }
+);
+
+check('Escape and a click beside it close the board', { open: false }, async (board, page) => {
+  const before = page.locator('#before');
+  await before.focus();
+  await board.show();
+  await page.keyboard.press('Escape');
+  await board.search.waitFor({ state: 'detached' });
+  assert.deepEqual(await board.told(), [['requestClose']]);
+  assert.equal(await board.focus(), 'nothing');
+
+  // The focus comes back only where the host wants it.
+  await before.focus();
+  await board.show({ returnFocusOnDeactivate: true });
+  await page.keyboard.press('Escape');
+  await board.search.waitFor({ state: 'detached' });
+  await eventually(() => board.focus(), 'Before');
+  await board.told();
+
+  // The click also does what it does beside the board.
+  await board.show();
+  await before.click();
+  await board.search.waitFor({ state: 'detached' });
+  assert.deepEqual(await board.told(), [['requestClose'], ['before']]);
+
+  // Escape does not take what was typed.
+  await board.show();
+  await board.search.pressSequentially('ab');
+  await page.keyboard.press('Escape');
+  await eventually(async () => (await board.found())?.length > 0, true);
+  assert.equal(await board.search.inputValue(), 'ab');
+  assert.deepEqual(await board.told(), []);
+  await page.keyboard.press('Backspace');
+  await page.keyboard.press('Backspace');
+  await page.keyboard.press('Escape');
+  await board.search.waitFor({ state: 'detached' });
+  assert.deepEqual(await board.told(), [['requestClose']]);
+
+  // A host that takes the board away is told the same.
+  await board.show();
+  await board.hide();
+  assert.deepEqual(await board.told(), [['requestClose']]);
+});
+
+check(
+  'the column at the side goes to a group, and marks where the board stands',
+  {},
+  async (board, page) => {
+    assert.deepEqual(await board.marked(), ['Recent']);
+    for (const name of ['Flags', 'Food & Drinks', 'House', 'Recent', 'Symbols']) {
+      await board.button(name).click();
+      await eventually(() => board.marked(), [name]);
+      // Its name stands at the top of what scrolls.
+      await eventually(() => board.offset(name), 8, name);
+    }
+    // Only what is in sight, and a little more, is drawn.
+    assert.ok((await board.groups()).length <= 6);
+    await board.button('Recent').click();
+    await eventually(() => board.marked(), ['Recent']);
+    await page.mouse.move(150, 300);
+    await page.mouse.wheel(0, 150);
+    await eventually(() => board.marked(), [OWN]);
+    await page.mouse.wheel(0, 5000);
+    await eventually(() => board.marked(), ['Animals & Nature']);
+  }
+);
+
+check('a button at the side says its name after a moment', {}, async (board, page) => {
+  const tip = page.locator('#portalContainer').getByText('Tools', { exact: true });
+  await board.button('Tools').hover();
+  await page.waitForTimeout(200);
+  assert.equal(await tip.count(), 0);
+  await tip.waitFor();
+  const [text, button] = [await tip.boundingBox(), await board.button('Tools').boundingBox()];
+  assert.ok(text.x + text.width < button.x, 'it stands to the left');
+  await page.mouse.move(5, 700);
+  await tip.waitFor({ state: 'detached' });
+});
+
+check('a pack is shown by its picture', {}, async (board, page) => {
+  const drawn = (name) => board.button(name).getByRole('img').getAttribute('data-mxc');
+  assert.equal(await drawn('Tools'), 'mxc://example.org/hammer');
+  await page.evaluate(() =>
+    window.emojiBoard.setOwnPack({
+      pack: { display_name: 'Mine', avatar_url: 'mxc://example.org/face' },
+      images: { zebra: { url: 'mxc://example.org/zebra' } },
+    })
+  );
+  await board.button('Mine').waitFor();
+  assert.equal(await drawn('Mine'), 'mxc://example.org/face');
+  assert.equal(await board.button('Mine').getByRole('img').getAttribute('alt'), 'Mine');
+});
+
+check(
+  'the line at the bottom shows what is pointed at',
+  { open: { stays: true } },
+  async (board, page) => {
+    assert.equal(await board.preview(), ':slight_smile:');
+    await board.item('acorn').hover();
+    assert.equal(await board.preview(), ':acorn:');
+    await page.getByRole('img', { name: 'acorn', exact: true }).last().waitFor();
+    // The next one follows a moment later, and the last one stays.
+    await board.item('A striped horse').hover();
+    assert.equal(await board.preview(), ':acorn:');
+    await eventually(() => board.preview(), ':zebra:');
+    await page.mouse.move(900, 700);
+    await board.quiet();
+    assert.equal(await board.preview(), ':zebra:');
+    await board.item('grinning face').focus();
+    assert.equal(await board.preview(), ':grinning:');
+  }
+);
+
+check('a change of a pack takes nothing off the screen', {}, async (board, page) => {
+  await board.search.fill('a');
+  await eventually(async () => (await board.found())?.length, 100);
+  await board.search.fill('acor');
+  await board.finds('acorn');
+  await page.evaluate(() => {
+    window.emojiBoard.watchHead();
+    window.emojiBoard.setOwnPack({
+      images: {
+        acorn: { url: 'mxc://example.org/acorn' },
+        acorns: { url: 'mxc://example.org/acorns' },
+      },
+    });
+  });
+  await board.finds('acorn', 'acorns');
+  assert.deepEqual(await page.evaluate(() => window.emojiBoard.heads()), [
+    'Search Results 1',
+    'Search Results 2',
+  ]);
+  assert.equal(await board.search.inputValue(), 'acor');
+  // A pack that comes is offered at once.
+  await page.evaluate(() =>
+    window.emojiBoard.setRoomPack('!club:example.org', 'new', {
+      pack: { display_name: 'Spoons' },
+      images: { ladle: { url: 'mxc://example.org/ladle' } },
+    })
+  );
+  await board.button('Spoons').waitFor();
+});
+
+check('the search box waits for a tap on a phone and a tablet', { open: false }, async () => {
+  for (const [userAgent, expected] of [
+    [PHONE, 'nothing'],
+    [TABLET, 'nothing'],
+    [undefined, 'search'],
+  ]) {
+    const context = await browser.newContext({ userAgent });
+    const page = await context.newPage();
+    await page.goto(`${base}/tests/emoji-board.html`);
+    const board = new Board(page);
+    await page.waitForFunction(() => window.emojiBoard);
+    await board.show();
+    assert.equal(await board.focus(), expected, userAgent);
+    await context.close();
+  }
+});
+
+check('in a sheet the sheet takes the keys', { open: { host: 'drawer' } }, async (board, page) => {
+  await page.keyboard.press('Escape');
+  await board.search.waitFor({ state: 'detached' });
+  await board.show({ host: 'drawer' });
+  await page.locator('[data-vaul-overlay]').click({ position: { x: 5, y: 5 } });
+  await board.search.waitFor({ state: 'detached' });
+});
+
+check('the board closes on Escape also while it loads', { open: false }, async (board, page) => {
+  /** @type {() => void} */
+  let go;
+  const held = new Promise((resolve) => {
+    go = () => resolve(undefined);
+  });
+  await page.route(/\/EmojiBoard(-[^/]*\.js|\.tsx)/, async (route) => {
+    await held;
+    await route.continue();
+  });
+  await page.evaluate(() => window.emojiBoard.show());
+  await page.waitForTimeout(100);
+  await page.keyboard.press('Escape');
+  await eventually(() => board.told(), [['requestClose']]);
+  go();
+  await board.show();
+});
+
+check(
+  'a board that cannot be loaded closes, and loads the next time',
+  { open: false },
+  async (board, page) => {
+    const code = /\/EmojiBoard(-[^/]*\.js|\.tsx)/;
+    await page.route(code, (route) => route.abort());
+    await page.evaluate(() => window.emojiBoard.show());
+    await eventually(() => board.told(), [['requestClose']]);
+    assert.deepEqual(await page.evaluate(() => window.emojiBoard.notices()), [
+      "The emoji picker couldn't be loaded. Check your connection and try again.",
+    ]);
+    await page.unroute(code);
+    await board.show();
+  }
+);
+
+check('opening the board looks for pictures nobody needs, once', {}, async (board, page) => {
+  const asked = () =>
+    page.evaluate(
+      () =>
+        window.mockBackend
+          .calls()
+          .filter(({ params }) => /** @type {any} */ (params)?.path?.endsWith('/joined_rooms'))
+          .length
+    );
+  await eventually(asked, 1);
+  await board.hide();
+  await board.show();
+  await board.quiet();
+  assert.equal(await asked(), 1);
+});
+
+check(
+  'the emoji data is read when it is wanted, and kept',
+  { query: '?catalog=1', open: false },
+  async (_, page) => {
+    const renders = () => page.evaluate(() => window.emojiBoard.catalog.renders());
+    const loaded = () => page.evaluate(() => window.emojiBoard.catalog.loaded());
+    await page.getByText('none', { exact: true }).waitFor();
+    await page.waitForTimeout(100);
+    assert.equal(await loaded(), false, 'nobody asked for it');
+    // A load that fails leaves the reader without it, and the next one loads.
+    const code = /\/emoji-catalog(-[^/]*\.js|\.ts)/;
+    await page.route(code, (route) => route.abort());
+    await page.getByRole('button', { name: 'Enable' }).click();
+    await page.waitForTimeout(100);
+    assert.equal(await loaded(), false);
+    await page.getByText('none', { exact: true }).waitFor();
+    await page.unroute(code);
+    await page.evaluate(() => window.emojiBoard.catalog.forget());
+    const mount = page.getByRole('button', { name: 'Mount' });
+    await mount.click();
+    await mount.click();
+    await page.getByText('true', { exact: true }).waitFor();
+    const given = await renders();
+    assert.equal(given[0], 'none');
+    assert.equal(given.at(-1), 'data');
+    assert.equal(await page.evaluate(() => window.emojiBoard.catalog.same()), true);
+    // From now on it is there from the first render.
+    await page.evaluate(() => window.emojiBoard.catalog.forget());
+    await mount.click();
+    await mount.click();
+    await page.getByText('true', { exact: true }).waitFor();
+    assert.deepEqual(new Set(await renders()), new Set(['data']));
+  }
+);
+
+check(
+  'emoji data that others loaded is given also where it is not wanted yet',
+  { query: '?catalog=1', open: false },
+  async (_, page) => {
+    await page.getByText('none', { exact: true }).waitFor();
+    assert.equal(await page.evaluate(() => window.emojiBoard.catalog.load()), true);
+    await page.getByRole('button', { name: 'Mount' }).click();
+    await page.getByRole('button', { name: 'Mount' }).click();
+    await page.getByText('true', { exact: true }).waitFor();
+  }
+);
+
+const failed = [];
+try {
+  for (const { name, setup, run } of checks) {
+    if (only && !name.includes(only)) continue;
+    const context = await browser.newContext({
+      viewport: { width: 1280, height: 800 },
+      locale: 'en-US',
+      ...setup.options,
+    });
+    const page = await context.newPage();
+    page.setDefaultTimeout(10_000);
+    const errors = [];
+    page.on('pageerror', (error) => errors.push(error.message));
+    const started = Date.now();
+    try {
+      await page.goto(`${base}/tests/emoji-board.html${setup.query ?? ''}`);
+      await page.waitForFunction(() => window.emojiBoard);
+      const board = new Board(page);
+      if (setup.open !== false) await board.show(setup.open);
+      await run(board, page);
+      assert.deepEqual(errors, []);
+      assert.deepEqual(await page.evaluate(() => window.mockBackend.unhandled()), []);
+      console.log(`PASS ${name} (${Date.now() - started} ms)`);
+    } catch (error) {
+      failed.push(name);
+      console.error(`FAIL ${name}`);
+      console.error(error);
+    }
+    await context.close();
+  }
+} finally {
+  await browser.close();
+}
+assert.deepEqual(failed, []);
