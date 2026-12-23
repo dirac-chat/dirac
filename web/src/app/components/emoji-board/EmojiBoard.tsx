@@ -4,6 +4,7 @@ import React, {
   MouseEventHandler,
   ReactNode,
   RefObject,
+  memo,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -141,7 +142,11 @@ const useGroups = (
   return [emojiGroupItems, stickerGroupItems];
 };
 
-const useItemRenderer = (tab: EmojiBoardTab) => {
+type GroupItemsProps = {
+  tab: EmojiBoardTab;
+  items: Array<IEmoji | PackImageReader>;
+};
+function AllItems({ tab, items }: GroupItemsProps) {
   const renderItem = (emoji: IEmoji | PackImageReader, index: number) => {
     if ('unicode' in emoji) {
       return <EmojiItem key={emoji.unicode + index} emoji={emoji} />;
@@ -151,9 +156,10 @@ const useItemRenderer = (tab: EmojiBoardTab) => {
     }
     return <CustomEmojiItem key={emoji.shortcode + index} image={emoji} />;
   };
-
-  return renderItem;
-};
+  return <>{items.map(renderItem)}</>;
+}
+/** The items of a group, which can be thousands: drawn again only when they change. */
+const GroupItems = memo(AllItems);
 
 // Sidebar avatars share the same visibility, animation and cache policy as items.
 type PackAvatarIconProps = {
@@ -329,8 +335,9 @@ export function EmojiGroupHolder({
 
 const DefaultEmojiPreview: PreviewData = { key: '🙂', shortcode: 'slight_smile' };
 
+// Without a limit: it would end the search at so many hits in the packs, with
+// better ones among the emoji behind them.
 const SEARCH_OPTIONS: UseAsyncSearchOptions = {
-  limit: 1000,
   matchOptions: {
     contain: true,
   },
@@ -436,7 +443,6 @@ export function EmojiBoard({
     schedulePackMediaSweep(replica);
   }, [replica]);
   const groups = emojiTab ? emojiGroupItems : stickerGroupItems;
-  const renderItem = useItemRenderer(tab);
 
   const searchList = useMemo(() => {
     let list: Array<PackImageReader | IEmoji> = [];
@@ -639,7 +645,7 @@ export function EmojiBoard({
                 id={SEARCH_GROUP_ID}
                 label={searchedItems.length ? 'Search Results' : 'No Results found'}
               >
-                {searchedItems.map(renderItem)}
+                <GroupItems tab={tab} items={searchedItems} />
               </EmojiGroup>
             )}
             <div
@@ -660,7 +666,7 @@ export function EmojiBoard({
                     key={vItem.key}
                   >
                     <EmojiGroup key={group.id} id={group.id} label={group.name}>
-                      {group.items.map(renderItem)}
+                      <GroupItems tab={tab} items={group.items} />
                     </EmojiGroup>
                   </VirtualTile>
                 );
