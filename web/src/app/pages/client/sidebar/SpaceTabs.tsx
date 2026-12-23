@@ -96,7 +96,10 @@ import {
   useTouchDrag,
   useTouchReorder,
 } from './touchReorder';
-import { aggregateNotificationUnread } from '../../../hooks/useRoomsNotificationPreferences';
+import {
+  aggregateNotificationUnread,
+  unreadOfSpaces,
+} from '../../../hooks/useRoomsNotificationPreferences';
 import { mobileOrTablet } from '../../../utils/user-agent';
 import { MobileActionMenu } from '../../../components/mobile-action-menu';
 import { PopOut } from '../../../components/popout';
@@ -652,7 +655,7 @@ function ClosedSpaceFolder({
   const rooms = useRooms();
   const handlerRef = useRef<HTMLButtonElement | null>(null);
   const roomToUnread = useAtomValue(roomToUnreadAtom);
-  const unread = aggregateNotificationUnread(folder.content, roomToUnread);
+  const unread = unreadOfSpaces(folder.content, roomToUnread);
 
   const spaceDraggable: FolderDraggable = useMemo(() => ({ folder }), [folder]);
   const dragging = useDraggableItem(spaceDraggable, handlerRef, onDragging);

@@ -3,10 +3,19 @@
 // what is dragged there.
 import assert from 'node:assert/strict';
 import { eventually, mainViewSuite } from './support/mainView.mjs';
-import { GUILD, KILNS, LOOMS, threeAccounts } from './support/spaceTree.mjs';
+import { CRAFTS, GUILD, KILNS, LOOMS, OFFICE, ROBIN, threeAccounts } from './support/spaceTree.mjs';
 
 const at = '/home/!harbor:example.org';
 const TIDES = 'High tide is at noon';
+
+/** Puts these spaces of an account, by default the one shown, in a folder "Fold". */
+const folderOf = (content, account = ROBIN) => [
+  'setAccountData',
+  'in.cinny.spaces',
+  { sidebar: [{ id: 'fold', name: 'Fold', content }] },
+  null,
+  account,
+];
 
 /** A button of the rail, by its whole name. */
 const tile = (view, name) =>
@@ -62,6 +71,31 @@ await mainViewSuite((check) => {
     await page.waitForTimeout(200);
     assert.equal(page.url(), lobby);
   });
+
+  check(
+    'a closed folder counts a room once that is in two of its spaces',
+    {
+      world: [
+        ...threeAccounts,
+        folderOf([GUILD, CRAFTS]),
+        folderOf(['!floor:example.net', '!wing:example.net'], OFFICE),
+      ],
+    },
+    async (view) => {
+      const counts = (count) =>
+        eventually(
+          () => view.page.getByRole('button', { name: 'Fold' }).allInnerTexts(),
+          [`Ma\n\nCr${count}`, `Se\n\nWe${count}`]
+        );
+      await counts('');
+      await view.world('unread', KILNS, { messages: 2, mentions: 1 });
+      await view.world('unread', '!plans:example.net', { messages: 2 });
+      await counts('\n\n2');
+      await view.world('unread', KILNS, {});
+      await view.world('unread', '!plans:example.net', {});
+      await counts('');
+    }
+  );
 
   check(
     'the link to a space is copied, or it says that it was not',

@@ -61,7 +61,7 @@ export const threeAccounts = [
       ],
       spaces: [
         spaceOf('!floor:example.net', ['!plans:example.net']),
-        spaceOf('!wing:example.net', []),
+        spaceOf('!wing:example.net', ['!plans:example.net']),
       ],
     },
   ],

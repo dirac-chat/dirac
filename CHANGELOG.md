@@ -43,6 +43,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Spaces you have never arranged, rooms with the same name and chats with the same time keep their order. They could change places when Dirac loaded its lists again.
 - Copy Link in the menu of a space says when the link could not be copied, and offers Retry. The menu of a room in the list now says it also while no room is open.
 - What you choose in the menu of a space or of your picture on the rail no longer opens that space or Home too.
+- A closed folder on the rail counts a room once that is in several of its spaces.
 
 ## [v2.0.0-alpha.18] - 2026-12-23
 

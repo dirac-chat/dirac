@@ -1336,8 +1336,9 @@ export class World {
     this.presences.forEach((refresh) => refresh());
   }
 
-  setAccountData(type: string, content: JsonValue, roomId?: string, account?: string) {
-    this.accountData(type, content, roomId, account);
+  /** Without a room (`null`), the data of the whole account. */
+  setAccountData(type: string, content: JsonValue, roomId?: string | null, account?: string) {
+    this.accountData(type, content, roomId ?? undefined, account);
   }
 
   setSpaces(nodes: SpaceNode[]) {
