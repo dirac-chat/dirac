@@ -1,10 +1,11 @@
 import React, { MouseEventHandler, useMemo, useState } from 'react';
-import { Box, Button, config, Icon, Icons, Menu, MenuItem, RectCords, Text } from 'folds';
+import { Box, config, Icon, Icons, Menu, MenuItem, RectCords, Text } from 'folds';
 import { FocusTrap } from 'focus-trap-react';
 import { drawerAwareAllowOutsideClick, drawerAwareClickOutsideDeactivates } from '../drawer/focusTrap';
 import { ImageUsage } from '../../plugins/custom-emoji';
 import { stopPropagation } from '../../utils/keyboard';
 import { PopOut } from '../popout';
+import { SettingMenuButton } from '../setting-tile';
 
 export const useUsageStr = (): ((usage: ImageUsage[]) => string) => {
   const getUsageStr = (usage: ImageUsage[]): string => {
@@ -55,11 +56,13 @@ export function UsageSelector({ selected, onChange }: UsageSelectorProps) {
 }
 
 type UsageSwitcherProps = {
+  /** What is chosen here, where no row of settings says it. */
+  label?: string;
   usage: ImageUsage[];
   canEdit?: boolean;
   onChange: (usage: ImageUsage[]) => void;
 };
-export function UsageSwitcher({ usage, onChange, canEdit }: UsageSwitcherProps) {
+export function UsageSwitcher({ label, usage, onChange, canEdit }: UsageSwitcherProps) {
   const getUsageStr = useUsageStr();
 
   const [menuCords, setMenuCords] = useState<RectCords>();
@@ -70,19 +73,20 @@ export function UsageSwitcher({ usage, onChange, canEdit }: UsageSwitcherProps) 
 
   return (
     <>
-      <Button
+      <SettingMenuButton
         variant="Secondary"
         fill="Soft"
         size="300"
         radii="300"
         type="button"
         outlined
+        aria-label={label && `${label} ${getUsageStr(usage)}`}
         aria-disabled={!canEdit}
         after={canEdit && <Icon src={Icons.ChevronBottom} size="100" />}
         onClick={canEdit ? handleSelectUsage : undefined}
       >
         <Text size="B300">{getUsageStr(usage)}</Text>
-      </Button>
+      </SettingMenuButton>
       <PopOut
         anchor={menuCords}
         offset={5}

@@ -38,7 +38,7 @@ export function JoinBeforeNavigate({
         <Box grow="Yes" gap="200">
           <Box shrink="No">
             {screenSize === ScreenSize.Mobile && (
-              <IconButton onClick={() => setMobileNavOpen(true)}>
+              <IconButton onClick={() => setMobileNavOpen(true)} aria-label="Back">
                 <Icon src={Icons.ArrowLeft} />
               </IconButton>
             )}

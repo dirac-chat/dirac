@@ -22,7 +22,9 @@ export const parseSidebarItems = (
   orphanSpaces: string[],
   content?: InCinnySpacesContent
 ) => {
-  const sidebar = content?.sidebar ?? content?.shortcut ?? [];
+  // Any app of the account may have written it, so nothing about it is certain.
+  const stored: unknown = content?.sidebar ?? content?.shortcut;
+  const sidebar: (TSidebarItem | null)[] = Array.isArray(stored) ? stored : [];
   const orphans = new Set(orphanSpaces);
 
   const items: SidebarItems = [];
@@ -42,6 +44,7 @@ export const parseSidebarItems = (
       return;
     }
     if (
+      item !== null &&
       typeof item === 'object' &&
       typeof item.id === 'string' &&
       Array.isArray(item.content) &&
@@ -51,6 +54,7 @@ export const parseSidebarItems = (
       safeContent.forEach((i) => orphans.delete(i));
       items.push({
         ...item,
+        name: typeof item.name === 'string' ? item.name : undefined,
         content: Array.from(new Set(safeContent)),
       });
     }

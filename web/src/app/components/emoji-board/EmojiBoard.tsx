@@ -4,10 +4,13 @@ import React, {
   MouseEventHandler,
   ReactNode,
   RefObject,
+  memo,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
+  useState,
 } from 'react';
 import { Box, config, Icons, Scroll } from 'folds';
 import { FocusTrap } from 'focus-trap-react';
@@ -139,7 +142,11 @@ const useGroups = (
   return [emojiGroupItems, stickerGroupItems];
 };
 
-const useItemRenderer = (tab: EmojiBoardTab) => {
+type GroupItemsProps = {
+  tab: EmojiBoardTab;
+  items: Array<IEmoji | PackImageReader>;
+};
+function AllItems({ tab, items }: GroupItemsProps) {
   const renderItem = (emoji: IEmoji | PackImageReader, index: number) => {
     if ('unicode' in emoji) {
       return <EmojiItem key={emoji.unicode + index} emoji={emoji} />;
@@ -149,9 +156,10 @@ const useItemRenderer = (tab: EmojiBoardTab) => {
     }
     return <CustomEmojiItem key={emoji.shortcode + index} image={emoji} />;
   };
-
-  return renderItem;
-};
+  return <>{items.map(renderItem)}</>;
+}
+/** The items of a group, which can be thousands: drawn again only when they change. */
+const GroupItems = memo(AllItems);
 
 // Sidebar avatars share the same visibility, animation and cache policy as items.
 type PackAvatarIconProps = {
@@ -327,14 +335,51 @@ export function EmojiGroupHolder({
 
 const DefaultEmojiPreview: PreviewData = { key: '🙂', shortcode: 'slight_smile' };
 
+// Without a limit: it would end the search at so many hits in the packs, with
+// better ones among the emoji behind them.
 const SEARCH_OPTIONS: UseAsyncSearchOptions = {
-  limit: 1000,
   matchOptions: {
     contain: true,
   },
 };
 
 const VIRTUAL_OVER_SCAN = 2;
+
+/**
+ * Notes which items are in sight, before packs change. The answer brings the
+ * top one that is still there back to where it stood; at the very top, the
+ * board stays at the top.
+ */
+const keepView = (view: HTMLElement): (() => void) => {
+  if (view.scrollTop <= 0) {
+    return () => {
+      view.scrollTo({ top: 0 });
+    };
+  }
+  const edge = view.getBoundingClientRect();
+  const seen: [selector: string, top: number][] = [];
+  view.querySelectorAll('[data-group-id]').forEach((group) => {
+    const box = group.getBoundingClientRect();
+    if (box.bottom <= edge.top || box.top >= edge.bottom) return;
+    group.querySelectorAll('[data-emoji-data]').forEach((item) => {
+      const { top, bottom } = item.getBoundingClientRect();
+      if (bottom <= edge.top || top >= edge.bottom) return;
+      const is = (element: Element, name: string) =>
+        `[${name}="${CSS.escape(element.getAttribute(name) ?? '')}"]`;
+      const selector = `${is(item, 'data-emoji-data')}${is(item, 'data-emoji-shortcode')}`;
+      seen.push([`${is(group, 'data-group-id')} ${selector}`, top - edge.top]);
+    });
+  });
+  return () => {
+    seen.some(([selector, top]) => {
+      const item = view.querySelector(selector);
+      if (!item) return false;
+      const moved = item.getBoundingClientRect().top - view.getBoundingClientRect().top - top;
+      if (Math.abs(moved) >= 1) view.scrollBy({ top: moved });
+      return true;
+    });
+  };
+};
 
 export type EmojiBoardProps = {
   tab?: EmojiBoardTab;
@@ -398,7 +443,6 @@ export function EmojiBoard({
     schedulePackMediaSweep(replica);
   }, [replica]);
   const groups = emojiTab ? emojiGroupItems : stickerGroupItems;
-  const renderItem = useItemRenderer(tab);
 
   const searchList = useMemo(() => {
     let list: Array<PackImageReader | IEmoji> = [];
@@ -424,6 +468,8 @@ export function EmojiBoard({
   const handleOnChange: ChangeEventHandler<HTMLInputElement> = useDebounce(
     useCallback(
       (evt) => {
+        // The box of a tab that was left meanwhile: its text went with it.
+        if (!evt.target.isConnected) return;
         const term = evt.target.value;
         if (term) search(term);
         else resetSearch();
@@ -435,13 +481,47 @@ export function EmojiBoard({
 
   const contentScrollRef = useRef<HTMLDivElement>(null);
   const virtualBaseRef = useRef<HTMLDivElement>(null);
+  // How far down the groups start: below what a search found.
+  const [groupsTop, setGroupsTop] = useState(0);
   const virtualizer = useVirtualizer({
     count: groups.length,
     getScrollElement: () => contentScrollRef.current,
     estimateSize: () => 40,
     overscan: VIRTUAL_OVER_SCAN,
+    scrollMargin: groupsTop,
+    // A group keeps its size and its elements when packs above it come or go.
+    getItemKey: useCallback((index: number) => `${tab} ${groups[index].id}`, [tab, groups]),
   });
   const vItems = virtualizer.getVirtualItems();
+  useLayoutEffect(() => {
+    const scrollElement = contentScrollRef.current;
+    const base = virtualBaseRef.current;
+    if (!scrollElement || !base) return;
+    const { top } = scrollElement.getBoundingClientRect();
+    setGroupsTop(Math.round(base.getBoundingClientRect().top - top + scrollElement.scrollTop));
+  }, [result, vItems]);
+
+  // Packs that change leave the board where the user has scrolled to. Only
+  // the user's own act, another query or another tab, takes it to the top.
+  const drawn = useRef({ groups, result });
+  const kept = useRef<() => void>(undefined);
+  const changed =
+    (drawn.current.groups !== groups || drawn.current.result !== result) &&
+    drawn.current.result?.query === result?.query;
+  const keep = changed && contentScrollRef.current ? keepView(contentScrollRef.current) : undefined;
+  useLayoutEffect(() => {
+    drawn.current = { groups, result };
+    if (keep) {
+      kept.current = keep;
+      // The groups are measured, and moved for it, by the next frame.
+      requestAnimationFrame(() =>
+        requestAnimationFrame(() => {
+          if (kept.current === keep) kept.current = undefined;
+        })
+      );
+    }
+    kept.current?.();
+  });
 
   const handleGroupItemClick: MouseEventHandler = (evt) => {
     const targetEl = targetFromEvent(evt.nativeEvent, 'button');
@@ -481,9 +561,8 @@ export function EmojiBoard({
   useEffect(() => {
     const scrollElement = contentScrollRef.current;
     if (scrollElement) {
-      const scrollTop = scrollElement.offsetTop + scrollElement.scrollTop;
-      const offsetTop = virtualBaseRef.current?.offsetTop ?? 0;
-      const inViewVItem = vItems.find((vItem) => scrollTop < offsetTop + vItem.end);
+      const { scrollTop } = scrollElement;
+      const inViewVItem = vItems.find((vItem) => scrollTop < vItem.end);
 
       const group = inViewVItem ? groups[inViewVItem?.index] : undefined;
       setActiveGroupId(group?.id);
@@ -500,10 +579,8 @@ export function EmojiBoard({
 
   // reset scroll position on tab change
   useEffect(() => {
-    if (groups.length > 0) {
-      virtualizer.scrollToIndex(0, { align: 'start' });
-    }
-  }, [tab, virtualizer, groups]);
+    virtualizer.scrollToOffset(0);
+  }, [tab, virtualizer]);
 
   return (
     <FocusTrap
@@ -568,7 +645,7 @@ export function EmojiBoard({
                 id={SEARCH_GROUP_ID}
                 label={searchedItems.length ? 'Search Results' : 'No Results found'}
               >
-                {searchedItems.map(renderItem)}
+                <GroupItems tab={tab} items={searchedItems} />
               </EmojiGroup>
             )}
             <div
@@ -584,12 +661,12 @@ export function EmojiBoard({
                 return (
                   <VirtualTile
                     virtualItem={vItem}
-                    style={{ paddingTop: config.space.S200 }}
+                    style={{ top: vItem.start - groupsTop, paddingTop: config.space.S200 }}
                     ref={virtualizer.measureElement}
-                    key={vItem.index}
+                    key={vItem.key}
                   >
                     <EmojiGroup key={group.id} id={group.id} label={group.name}>
-                      {group.items.map(renderItem)}
+                      <GroupItems tab={tab} items={group.items} />
                     </EmojiGroup>
                   </VirtualTile>
                 );

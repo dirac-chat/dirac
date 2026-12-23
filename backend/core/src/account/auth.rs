@@ -3152,6 +3152,14 @@ impl Inner {
             .open_url(&url)
             .map_err(|error| BackendError::unsupported(format!("opening the browser: {error}")))?;
 
+        // Also when this ends without an answer: a sign-in given up.
+        struct Browser(Arc<dyn crate::host::Host>);
+        impl Drop for Browser {
+            fn drop(&mut self) {
+                self.0.close_browser();
+            }
+        }
+        let _browser = Browser(self.host.clone());
         let (token, arrival) = tokio::select! {
             arrived = tokio::time::timeout(PATIENCE, loopback.token()) => match arrived {
                 Ok(arrived) => arrived?,
@@ -3882,6 +3890,8 @@ impl Inner {
             identity_damaged: eyeball::SharedObservable::new(false),
             identity_missing: eyeball::SharedObservable::new(false),
             dropped: eyeball::SharedObservable::new(Vec::new()),
+            kept: Default::default(),
+            pins: Default::default(),
             served_own_keys: Default::default(),
             served_own_keys_answers: eyeball::SharedObservable::new(0),
             key_looks: eyeball::SharedObservable::new(0),
@@ -3998,10 +4008,12 @@ impl Inner {
 
         self.publish_media_session(&sign_in, &client).await;
         // The rooms show what they showed when the account last ran, as
-        // their records come in: nothing waits for them, and a room counted
+        // their records come in, with what the user did then that the
+        // homeserver has not taken: nothing waits for them, and a room counted
         // first keeps its count. Records are kept only where no other
         // backend can write them meanwhile.
         if self.host.fences_store_writers() {
+            active.take_up_kept().await;
             active.book.keep_records(&client);
             let book = active.book.clone();
             let (restoring, rules) = (client.clone(), active.rules());

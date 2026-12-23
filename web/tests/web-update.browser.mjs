@@ -80,8 +80,8 @@ try {
   await cp(b, rawB, { recursive: true });
   const aFiles = await readdir(join(a, 'assets'));
   const bFiles = new Set(await readdir(join(b, 'assets')));
-  const lazyA = aFiles.find((file) => /^ReactPrism-.*\.js$/.test(file));
-  assert.ok(lazyA && !bFiles.has(lazyA), 'A and B must have different highlighter chunks');
+  const lazyA = aFiles.find((file) => /^EmojiBoard-.*\.js$/.test(file));
+  assert.ok(lazyA && !bFiles.has(lazyA), 'A and B must have different emoji picker chunks');
 
   await showBuild(a);
   stop = await serveDist(serving, port);
@@ -131,25 +131,19 @@ try {
   await peer.getByTestId('home-tab').waitFor(PATIENCE);
   await page.waitForFunction(() => /** @type {any} */ (window).diracUpdateProbe === null);
   await peer.waitForFunction(() => /** @type {any} */ (window).diracUpdateProbe === null);
-  assert.ok(!requests.has(`/assets/${lazyA}`), 'the highlighter was loaded before the deployment');
+  assert.ok(!requests.has(`/assets/${lazyA}`), 'the emoji picker was loaded before the deployment');
 
   await showBuild(negativeControl ? rawB : b);
   if (!negativeControl) await verifyAssets(base, plan, 0);
   await page.bringToFront();
   await page.evaluate(() => window.dispatchEvent(new Event('focus')));
 
-  // The old tab requests actual code from A for the first time, after the swap.
-  const source = 'const lantern = 1;';
-  await me.sendEvent(room, 'm.room.message', {
-    msgtype: 'm.text',
-    body: source,
-    format: 'org.matrix.custom.html',
-    formatted_body: `<pre><code class="language-javascript">${source}</code></pre>`,
-  });
+  // The old tab requests a part of A for the first time, after the swap.
   const chunk = page.waitForResponse(
     (response) => new URL(response.url()).pathname === `/assets/${lazyA}`
   );
   await roomRow.click();
+  await page.getByRole('button', { name: 'Emoji', exact: true }).click(PATIENCE);
   const lazyResponse = await chunk;
   assert.match(
     lazyResponse.headers()['content-type'],
@@ -157,9 +151,11 @@ try {
     'the old lazy chunk must still be served'
   );
   await page.waitForFunction(
-    (version) => /** @type {any} */ (window).diracLoadedHighlighter === version,
+    (version) => /** @type {any} */ (window).diracLoadedEmojiBoard === version,
     versions[0]
   );
+  await page.locator('[data-emoji-type="emoji"]').first().waitFor(PATIENCE);
+  await page.keyboard.press('Escape');
 
   await waitForUpdate(page, false);
   await waitForUpdate(peer, false);
@@ -209,11 +205,11 @@ try {
   await page.locator(`[data-room-id="${otherRoom}"]`).first().waitFor(PATIENCE);
   assert.equal((await snapshot(page))?.reloadRequired, false);
 
-  // Expire the original files while the peer has yet to load Prism. Even
-  // if the fallback can render the code as plain text, the broken import
-  // must mark both tabs as requiring a reload.
+  // Expire the original files while the peer has yet to load the emoji
+  // picker. The broken import must mark both tabs as requiring a reload.
   await showBuild(rawB);
   await peer.locator(`[data-room-id="${room}"]`).first().click(PATIENCE);
+  await peer.getByRole('button', { name: 'Emoji', exact: true }).click(PATIENCE);
   await waitForUpdate(peer, true, false);
   await waitForUpdate(page, true, false);
 

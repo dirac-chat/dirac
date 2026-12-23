@@ -1,4 +1,4 @@
-import React, { FormEventHandler, useCallback, useEffect, useState } from 'react';
+import React, { FormEventHandler, useCallback, useEffect, useState, useId } from 'react';
 import {
   Box,
   Button,
@@ -9,13 +9,12 @@ import {
   Icons,
   Input,
   Spinner,
-  Switch,
   Text,
   TextArea,
 } from 'folds';
 import { useSetAtom } from 'jotai';
 import { atomsOwnerKey } from '../../state/hooks/useBindAtoms';
-import { SettingTile } from '../../components/setting-tile';
+import { SettingTile, SettingSwitch } from '../../components/setting-tile';
 import { SequenceCard } from '../../components/sequence-card';
 import {
   creatorsSupported,
@@ -25,7 +24,7 @@ import {
 } from '../../utils/matrix';
 import { useAccount, useCommand, useSignIn } from '../../../backend/hooks';
 import { BackendError } from '../../../backend/client';
-import { millisecondsToMinutes, replaceSpaceWithDash } from '../../utils/common';
+import { replaceSpaceWithDash, waitInWords } from '../../utils/common';
 import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
 import { useCapabilities } from '../../hooks/useCapabilities';
 import { useAlive } from '../../hooks/useAlive';
@@ -60,6 +59,7 @@ type CreateSpaceFormProps = {
   onCreate?: (roomId: string) => void;
 };
 export function CreateSpaceForm({ defaultAccess, spaceId: space, onCreate }: CreateSpaceFormProps) {
+  const id = useId();
   const command = useCommand();
   const ownUserId = useAccount();
   const alive = useAlive();
@@ -171,8 +171,11 @@ export function CreateSpaceForm({ defaultAccess, spaceId: space, onCreate }: Cre
         />
       </Box>
       <Box shrink="No" direction="Column" gap="100">
-        <Text size="L400">Name</Text>
+        <Text id={`${id}name`} size="L400">
+          Name
+        </Text>
         <Input
+          aria-labelledby={`${id}name`}
           required
           before={<Icon size="100" src={getCreateSpaceAccessToIcon(access)} />}
           name="nameInput"
@@ -185,8 +188,11 @@ export function CreateSpaceForm({ defaultAccess, spaceId: space, onCreate }: Cre
         />
       </Box>
       <Box shrink="No" direction="Column" gap="100">
-        <Text size="L400">Topic (Optional)</Text>
+        <Text id={`${id}topic`} size="L400">
+          Topic (Optional)
+        </Text>
         <TextArea
+          aria-labelledby={`${id}topic`}
           name="topicTextAria"
           size="500"
           variant="SurfaceVariant"
@@ -236,7 +242,12 @@ export function CreateSpaceForm({ defaultAccess, spaceId: space, onCreate }: Cre
               title="Knock to Join"
               description="Anyone can send request to join this space."
               after={
-                <Switch variant="Primary" value={knock} onChange={setKnock} disabled={disabled} />
+                <SettingSwitch
+                  variant="Primary"
+                  value={knock}
+                  onChange={setKnock}
+                  disabled={disabled}
+                />
               }
             />
           </SequenceCard>
@@ -252,7 +263,7 @@ export function CreateSpaceForm({ defaultAccess, spaceId: space, onCreate }: Cre
             title="Allow Federation"
             description="Users from other servers can join."
             after={
-              <Switch
+              <SettingSwitch
                 variant="Primary"
                 value={federation}
                 onChange={setFederation}
@@ -280,9 +291,7 @@ export function CreateSpaceForm({ defaultAccess, spaceId: space, onCreate }: Cre
           <Text size="T300" style={{ color: color.Critical.Main }}>
             <b>
               {error instanceof BackendError && error.errcode === ErrorCode.M_LIMIT_EXCEEDED
-                ? `Server rate-limited your request for ${millisecondsToMinutes(
-                    error.matrix?.retryAfterMs ?? 0
-                  )} minutes!`
+                ? `Server rate-limited your request for ${waitInWords(error.matrix?.retryAfterMs)}!`
                 : error.message}
             </b>
           </Text>

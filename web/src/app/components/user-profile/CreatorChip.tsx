@@ -9,7 +9,7 @@ import {
 } from '../drawer/focusTrap';
 import { useRoomCreatorsTag } from '../../hooks/useRoomCreatorsTag';
 import { PowerColorBadge, PowerIcon } from '../power';
-import { powerTagIconSrc } from '../../hooks/usePowerTags';
+import { powerTagIconSrc } from '../../utils/powerTagIcon';
 import { useMediaUrl } from '../../hooks/useMediaClient';
 import { stopPropagation } from '../../utils/keyboard';
 import { useProfileRoom } from './context';

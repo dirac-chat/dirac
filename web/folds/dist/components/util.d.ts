@@ -4,9 +4,9 @@ export interface PositionCSS {
     bottom?: string;
     left?: string;
 }
-export declare type Position = "Top" | "Right" | "Bottom" | "Left";
-export declare type Align = "Start" | "Center" | "End";
-export declare type RectCords = {
+export type Position = "Top" | "Right" | "Bottom" | "Left";
+export type Align = "Start" | "Center" | "End";
+export type RectCords = {
     x: number;
     y: number;
     width: number;

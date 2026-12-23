@@ -1,0 +1,451 @@
+// The timeline of the whole app, on the mock backend: what a room shows when
+// it is opened, how it follows new messages, pages through its history, marks
+// what is unread and jumps to a message.
+
+import assert from 'node:assert/strict';
+import { eventually, mainViewSuite } from './support/mainView.mjs';
+
+const HARBOR = '!harbor:example.org';
+const GARDEN = '!garden:example.org';
+const TRAIL = '!trail:example.org';
+const live = (roomId) => ({ roomId, focus: { t: 'live' }, showHidden: false });
+
+await mainViewSuite((check) => {
+  check('a room shows its messages under their days, and is read', {}, async (view) => {
+    const { page } = view;
+    await view.openRoom('Harbor Plans');
+    await view.sees(view.message('See you at the pier'), 'the newest message');
+    assert.equal(await view.title.innerText(), 'Harbor Plans');
+    const lines = await view.lines();
+    const from = lines.indexOf('Ada Quill');
+    assert.deepEqual(lines.slice(from), [
+      'Ada Quill',
+      '11 May 2031 10:00 AM',
+      'The dock survey is back',
+      'Yesterday',
+      'Bram Tenfold',
+      'Yesterday 09:00 AM',
+      'Two berths need planks',
+      'The third one is fine',
+      'Robin Vale',
+      'Yesterday 01:00 PM',
+      'I can order the planks',
+      'Today',
+      'Cleo Marsh',
+      '09:00 AM',
+      'Robin Vale',
+      'I can order the planks',
+      'That would help a lot',
+      'Ada Quill',
+      '10:00 AM',
+      'High tide is at noon',
+      '👍',
+      '2',
+      'Robin Vale',
+      '11:00 AM',
+      'See you at the pier',
+    ]);
+    // What the start of the room says about it.
+    assert.deepEqual(
+      ['Harbor Plans', 'Repairs before the summer season', 'Created by @Ada Quill'].filter(
+        (line) => !lines.includes(line)
+      ),
+      []
+    );
+    await eventually(async () => (await view.asked('timeline.markRead')).length, 1);
+    const [{ seenAgo, ...read }] = await view.asked('timeline.markRead');
+    assert.deepEqual(read, { ...live(HARBOR), private: false, upTo: '$pier' });
+    assert.ok(seenAgo >= 0);
+    assert.equal(await page.getByText('New Messages', { exact: true }).count(), 0);
+  });
+
+  check('new messages are followed at the bottom and wait when it is left', {}, async (view) => {
+    const { page } = view;
+    await view.openRoom('Trail Notes');
+    await view.sees(view.message('Trail note 260'));
+    await view.world('push', TRAIL, { id: '$fresh', sender: '@ada:example.org', text: 'Fresh' });
+    await view.sees(view.message('Fresh'), 'a message that arrives');
+
+    await view.wheel(-900);
+    await view.seesNot(view.message('Fresh'));
+    const latest = view.button('Jump to Latest');
+    await latest.waitFor();
+    const before = await view.settled('Trail note');
+    await view.world('push', TRAIL, { id: '$later', sender: '@bram:example.org', text: 'Later' });
+    await view.message('Later').waitFor({ state: 'attached' });
+    assert.deepEqual(await view.settled('Trail note'), before, 'what is read does not move');
+    assert.equal(await view.inSight(view.message('Later')), false);
+    // The message below is not read by being there.
+    await page.waitForTimeout(1000);
+    const reads = await view.asked('timeline.markRead');
+    assert.ok(!reads.some(({ upTo }) => upTo === '$later'));
+
+    await latest.click();
+    await view.sees(view.message('Later'));
+    await latest.waitFor({ state: 'detached' });
+    await eventually(async () => (await view.asked('timeline.markRead')).at(-1).upTo, '$later');
+  });
+
+  check('unread messages come under a line that stays until Escape', {}, async (view) => {
+    const { page } = view;
+    await view.openRoom('Garden Club 2');
+    await view.sees(view.message('Rain is due tonight'));
+    const shown = ['The seeds arrived', 'New Messages', 'Beans go in first', 'Rain is due tonight'];
+    assert.deepEqual(await view.order(...shown), shown);
+    await eventually(async () => (await view.asked('timeline.markRead')).at(-1)?.upTo, '$rain');
+    await page.waitForTimeout(200);
+    assert.deepEqual(await view.order(...shown), shown, 'reading leaves the line');
+
+    await page.keyboard.press('Escape');
+    await page.getByText('New Messages', { exact: true }).waitFor({ state: 'detached' });
+    await view.askedFor('room.markRead', {
+      roomId: GARDEN,
+      private: false,
+      mainOnly: false,
+      keepMarkedUnread: false,
+    });
+  });
+
+  /** Trail Notes with this many unread messages, 60 of them loaded at first. */
+  const unreadTrail = async (view, messages) => {
+    await view.world('unread', TRAIL, { messages });
+    await view.world('change', TRAIL, {}, { fullyReadEventId: `$note-${260 - messages}` });
+  };
+
+  check('a room with a screen of unread messages opens at its line', {}, async (view) => {
+    await unreadTrail(view, 30);
+    await view.openRoom('Trail Notes 30');
+    await view.sees(view.message('New Messages'));
+    await view.sees(view.message('Trail note 231'), 'the first unread message');
+    await view.button('Jump to Latest').waitFor();
+    await view.page.waitForTimeout(1200);
+    assert.deepEqual(await view.asked('timeline.markRead'), [], 'not read before its end is seen');
+    await view.link('Trail Notes 30').waitFor();
+
+    await view.button('Jump to Latest').click();
+    await view.sees(view.message('Trail note 260'));
+    await view.link('Trail Notes').waitFor();
+    assert.equal((await view.asked('timeline.markRead')).at(-1).upTo, '$note-260');
+  });
+
+  check('unread messages from far back are offered, not read unseen', {}, async (view) => {
+    await unreadTrail(view, 110);
+    await view.inUse(false);
+    await view.openRoom('Trail Notes 110');
+    await view.sees(view.message('Trail note 260'));
+    await view.button('Mark as Read').waitFor();
+    assert.deepEqual(await view.asked('timeline.markRead'), [], 'not read in a window not in use');
+    await view.button('Jump to Unread').click();
+    await view.sees(view.message('Trail note 151'), 'the first unread message');
+    assert.deepEqual(await view.order('Trail note 150', 'New Messages', 'Trail note 151'), [
+      'Trail note 150',
+      'New Messages',
+      'Trail note 151',
+    ]);
+    await view.button('Jump to Unread').waitFor({ state: 'detached' });
+    await view.link('Trail Notes 110').waitFor();
+  });
+
+  check('a room is marked as read from where it stands', {}, async (view) => {
+    await unreadTrail(view, 110);
+    await view.inUse(false);
+    await view.openRoom('Trail Notes 110');
+    await view.world('refuse', 'timeline.markRead');
+    await view.button('Mark as Read').click();
+    await view.askedFor('timeline.markRead', { ...live(TRAIL), private: false });
+    // Refused: the room stays unread, says so and can be asked again.
+    await view.page
+      .getByText(/Could not mark/)
+      .first()
+      .waitFor();
+    await view.link('Trail Notes 110').waitFor();
+    await view.world('allow', 'timeline.markRead');
+    await view.button('Mark as Read').click();
+    await view.link('Trail Notes').waitFor();
+    await view.button('Jump to Unread').waitFor({ state: 'detached' });
+  });
+
+  check('older messages load as the timeline is scrolled up, in place', {}, async (view) => {
+    await view.world('hold', 'timeline.paginate');
+    await view.openRoom('Trail Notes');
+    await view.sees(view.message('Trail note 260'));
+    await eventually(async () => {
+      await view.wheel(-600);
+      return view.inSight(view.message('Trail note 203'));
+    }, true);
+    assert.deepEqual(await view.asked('timeline.paginate'), [
+      { ...live(TRAIL), dir: 'back', count: 80 },
+    ]);
+    const before = await view.settled('Trail note');
+    await view.world('release', 'timeline.paginate');
+    await view.message('Trail note 200').waitFor({ state: 'attached' });
+    const after = await view.settled('Trail note');
+    for (const line of before) {
+      assert.ok(
+        after.some(({ text, top }) => text === line.text && Math.abs(top - line.top) <= 1),
+        `${line.text} stays where it was`
+      );
+    }
+    // Up to the first message, above which the room says what it is.
+    await eventually(async () => {
+      await view.wheel(-20_000);
+      return view.inSight(view.message('Trail note 1'));
+    }, true);
+    assert.ok((await view.lines()).includes('Created by @Ada Quill'));
+  });
+
+  check('older messages that do not load can be asked for again', {}, async (view) => {
+    await view.world('refuse', 'timeline.paginate');
+    await view.openRoom('Trail Notes');
+    await view.sees(view.message('Trail note 260'));
+    const refused = view.page.getByText('Could not load older messages. Try again');
+    await eventually(async () => {
+      await view.wheel(-20_000);
+      return refused.count();
+    }, 1);
+    await view.message('Trail note 201').waitFor({ state: 'attached' });
+    await view.world('allow', 'timeline.paginate');
+    await refused.click();
+    await view.message('Trail note 200').waitFor({ state: 'attached' });
+    await refused.waitFor({ state: 'detached' });
+  });
+
+  check(
+    'a link to an old message opens around it, and leads on to the newest',
+    { at: `/home/${TRAIL}/$note-40` },
+    async (view) => {
+      await view.sees(view.message('Trail note 40'), 'the linked message');
+      const { page } = view;
+      assert.equal(await view.message('Trail note 260').count(), 0);
+      await eventually(async () => {
+        await view.wheel(600);
+        return view.inSight(view.message('Trail note 70'));
+      }, true);
+      const pages = (await view.asked('timeline.paginate')).filter(
+        ({ focus }) => focus.t !== 'live'
+      );
+      assert.ok(pages.some(({ dir }) => dir === 'forward'));
+      assert.ok(
+        pages.every(({ roomId, focus }) => roomId === TRAIL && focus.eventId === '$note-40')
+      );
+      await view.button('Jump to Latest').click();
+      await view.sees(view.message('Trail note 260'));
+      assert.ok(!decodeURIComponent(page.url()).includes('$note-40'), 'the address follows');
+    }
+  );
+
+  check('the message a reply quotes is a press away, loaded or not', {}, async (view) => {
+    await view.world('push', TRAIL, {
+      id: '$answer',
+      sender: '@ada:example.org',
+      text: 'As I said then',
+      inReplyTo: {
+        eventId: '$note-20',
+        event: {
+          t: 'ready',
+          event: {
+            eventId: '$note-20',
+            sender: '@bram:example.org',
+            senderProfile: { userId: '@bram:example.org', displayName: 'Bram Tenfold' },
+            ts: 0,
+            body: {
+              t: 'message',
+              eventType: 'm.room.message',
+              content: { msgtype: 'm.text', body: 'Trail note 20' },
+            },
+            local: false,
+            failed: false,
+          },
+        },
+      },
+    });
+    await view.openRoom('Trail Notes');
+    await view.sees(view.message('As I said then'));
+    await view.button('Bram Tenfold Trail note 20').click();
+    await view.sees(view.message('Trail note 20'), 'a message that was not loaded');
+    await view.message('Trail note 21').waitFor({ state: 'attached' });
+
+    await view.openRoom('Harbor Plans');
+    await view.sees(view.message('See you at the pier'));
+    await view.page.setViewportSize({ width: 1280, height: 320 });
+    await view.seesNot(view.message('I can order the planks'));
+    await view.button('Robin Vale I can order the planks').click();
+    await eventually(async () => (await view.shown('I can order the planks')).length > 0, true);
+  });
+
+  check('missing messages are said to be missing, and load', {}, async (view) => {
+    await view.world('hold', 'timeline.fillGap');
+    await view.world('patch', HARBOR, '$tides', { gapBefore: true });
+    await view.openRoom('Harbor Plans');
+    await view.message('Loading missing messages…').waitFor();
+    assert.deepEqual(
+      await view.order(
+        'That would help a lot',
+        'Loading missing messages…',
+        'High tide is at noon'
+      ),
+      ['That would help a lot', 'Loading missing messages…', 'High tide is at noon']
+    );
+    await view.world('refuse', 'timeline.fillGap');
+    await view.world('release', 'timeline.fillGap');
+    const failed = view.message('Could not load the missing messages. Try again');
+    await failed.waitFor({ timeout: 15_000 });
+    await view.sees(view.message('That would help a lot'));
+    await view.world('allow', 'timeline.fillGap');
+    await failed.click();
+    await failed.waitFor({ state: 'detached' });
+    const [first] = await view.asked('timeline.fillGap');
+    assert.equal(first.eventId, '$tides');
+    assert.equal(first.after, false);
+    assert.equal(first.roomId, HARBOR);
+  });
+
+  const ADA = '@ada:example.org';
+  const BRAM = '@bram:example.org';
+
+  const event = (id, sender, body) => ({ id, sender, body });
+  const HAPPENED = [
+    event('$join', '@dov:example.org', {
+      t: 'membership',
+      userId: '@dov:example.org',
+      change: 'joined',
+      content: { membership: 'join', displayname: 'Dov Ashby' },
+    }),
+    event('$topic', ADA, {
+      t: 'state',
+      eventType: 'm.room.topic',
+      stateKey: '',
+      content: { topic: 'Planks first' },
+      prevContent: { topic: 'Repairs before the summer season' },
+    }),
+    event('$name', ADA, {
+      t: 'state',
+      eventType: 'm.room.name',
+      stateKey: '',
+      content: { name: 'Harbor Works' },
+    }),
+    event('$secret', BRAM, { t: 'utd', cause: 'unknown' }),
+    event('$gone', BRAM, { t: 'redacted' }),
+    event('$odd', BRAM, { t: 'other', eventType: 'org.example.odd', content: {} }),
+    event('$end', BRAM, {
+      t: 'message',
+      eventType: 'm.room.message',
+      content: { msgtype: 'm.emote', body: 'waves' },
+    }),
+  ];
+  const linesAfter = async (view, text) => {
+    const lines = await view.lines();
+    return lines.slice(lines.indexOf(text) + 1);
+  };
+
+  check('what else happens in a room has its own lines', {}, async (view) => {
+    await view.world('push', HARBOR, ...HAPPENED);
+    await view.openRoom('Harbor Plans');
+    await view.sees(view.timeline.getByText('waves'));
+    assert.deepEqual(await linesAfter(view, 'See you at the pier'), [
+      'Dov Ashby joined the room',
+      '03:00 PM',
+      'Ada Quill changed the room topic',
+      'Planks first',
+      '03:00 PM',
+      'Ada Quill set the room name',
+      'Harbor Works',
+      '03:00 PM',
+      'Bram Tenfold',
+      '03:00 PM',
+      'This device does not yet have the room key for this message.',
+      'Bram Tenfold',
+      '03:00 PM',
+      'Bram Tenfold waves',
+    ]);
+    // The message arrives readable once its key does.
+    await view.world('patch', HARBOR, '$secret', {
+      body: {
+        t: 'message',
+        eventType: 'm.room.message',
+        content: { msgtype: 'm.text', body: 'The gate code changed' },
+      },
+    });
+    await view.sees(view.message('The gate code changed'));
+  });
+
+  check(
+    'settings decide which lines show, and how times are written',
+    { settings: { hideMembershipEvents: true, showHiddenEvents: true, hour24Clock: true } },
+    async (view) => {
+      await view.world('push', HARBOR, ...HAPPENED);
+      await view.openRoom('Harbor Plans');
+      await view.sees(view.timeline.getByText('waves'));
+      const lines = await linesAfter(view, 'See you at the pier');
+      assert.ok(!lines.includes('Dov Ashby joined the room'));
+      assert.deepEqual(lines.slice(0, 3), [
+        'Ada Quill changed the room topic',
+        'Planks first',
+        '15:00',
+      ]);
+      assert.ok(lines.includes('This message has been deleted'));
+      assert.ok(lines.includes('org.example.odd'), 'an event the app has no words for');
+      const said = (await view.timeline.innerText()).replace(/\s+/g, ' ');
+      assert.ok(said.includes('Bram Tenfold sent an Org example odd event'), said);
+      // The timeline that is asked for holds the hidden events too.
+      await eventually(
+        async () => (await view.asked('timeline.markRead')).at(-1)?.showHidden,
+        true
+      );
+    }
+  );
+
+  check(
+    'changed roles are called what the room calls them',
+    { settings: { showHiddenEvents: true } },
+    async (view) => {
+      const TAGS = 'in.cinny.room.power_level_tags';
+      const levels = { users: { [ADA]: 100 }, users_default: 0 };
+      const roles = (id, users, before) =>
+        event(id, ADA, {
+          t: 'state',
+          eventType: 'm.room.power_levels',
+          stateKey: '',
+          content: { ...levels, users: { ...levels.users, ...users } },
+          prevContent: { ...levels, users: { ...levels.users, ...before } },
+        });
+      await view.world('setState', HARBOR, TAGS, '', { 50: { name: 'Harbor Mate' } });
+      await view.world(
+        'push',
+        HARBOR,
+        roles('$mate', { [BRAM]: 50 }, {}),
+        roles('$muted', { [BRAM]: -1 }, { [BRAM]: 50 }),
+        roles('$chief', { [BRAM]: 150 }, { [BRAM]: -1 })
+      );
+      await view.openRoom('Harbor Plans');
+      const says = (mate) => [
+        `Ada Quill promoted Bram Tenfold to ${mate}`,
+        `Member → ${mate}`,
+        'Ada Quill demoted Bram Tenfold to Muted',
+        `${mate} → Muted`,
+        'Ada Quill promoted Bram Tenfold to Manager',
+        'Muted → Manager',
+      ];
+      const shown = async () =>
+        (await linesAfter(view, 'See you at the pier')).filter(
+          (line) => !/^\d+:\d+ [AP]M$/.test(line)
+        );
+      await eventually(shown, says('Harbor Mate'));
+      // Renamed, the lines on screen follow.
+      await view.world('setState', HARBOR, TAGS, '', { 50: { name: 'Pilot' } });
+      await eventually(shown, says('Pilot'));
+    }
+  );
+
+  check('the messages stay while the backend starts over', {}, async (view) => {
+    await view.openRoom('Harbor Plans');
+    await view.sees(view.message('See you at the pier'));
+    const before = await view.settled('');
+    await view.world('interrupt', HARBOR);
+    await view.page.waitForTimeout(400);
+    assert.deepEqual(await view.settled(''), before);
+    await view.world('resume', HARBOR);
+    await view.world('push', HARBOR, { id: '$back', sender: ADA, text: 'Back again' });
+    await view.sees(view.message('Back again'));
+  });
+});

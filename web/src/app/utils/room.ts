@@ -1,6 +1,4 @@
-import { IconName, IconSrc } from 'folds';
-import type { Mentions } from '../../types/matrix/events';
-
+import type { IconName, IconSrc } from 'folds';
 import {
   JoinRule,
   MessageEvent,
@@ -11,170 +9,118 @@ import {
 } from '../../types/matrix/room';
 import { readPollStart, textOf } from './pollContent';
 
+/**
+ * Every space the room is in, directly or around those, never the room itself.
+ * Each comes with all that is around it before the next: a room opens in the
+ * first of its spaces.
+ */
 export const getAllParents = (roomToParents: RoomToParents, roomId: string): Set<string> => {
-  const allParents = new Set<string>();
-
-  const addAllParentIds = (rId: string) => {
-    if (allParents.has(rId)) return;
-    allParents.add(rId);
-
-    const parents = roomToParents.get(rId);
-    parents?.forEach((id) => addAllParentIds(id));
-  };
-  addAllParentIds(roomId);
-  allParents.delete(roomId);
-  return allParents;
+  const found = new Set<string>();
+  const parentsOf = (id: string) => Array.from(roomToParents.get(id) ?? []).reverse();
+  /** The next at the end. */
+  const waiting = parentsOf(roomId);
+  for (let id = waiting.pop(); id !== undefined; id = waiting.pop()) {
+    if (id !== roomId && !found.has(id)) {
+      found.add(id);
+      waiting.push(...parentsOf(id));
+    }
+  }
+  return found;
 };
 
+/** Adds a space to the parents of its rooms, in the map given. */
 export const mapParentWithChildren = (
   roomToParents: RoomToParents,
   roomId: string,
   children: string[]
-) => {
-  const allParents = getAllParents(roomToParents, roomId);
-  children.forEach((childId) => {
-    if (allParents.has(childId)) {
-      // Space cycle detected.
-      return;
-    }
-    const parents = roomToParents.get(childId) ?? new Set<string>();
-    parents.add(roomId);
-    roomToParents.set(childId, parents);
+): void => {
+  const around = getAllParents(roomToParents, roomId);
+  children.forEach((child) => {
+    // A space inside itself would be in no list of outermost spaces.
+    if (child === roomId || around.has(child)) return;
+    const parents = roomToParents.get(child);
+    if (parents) parents.add(roomId);
+    else roomToParents.set(child, new Set([roomId]));
   });
 };
 
-export const getOrphanParents = (roomToParents: RoomToParents, roomId: string): string[] => {
-  const parents = getAllParents(roomToParents, roomId);
-  const orphanParents = Array.from(parents).filter(
-    (parentRoomId) => !roomToParents.has(parentRoomId)
+/** The outermost of the spaces the room is in. */
+export const getOrphanParents = (roomToParents: RoomToParents, roomId: string): string[] =>
+  Array.from(getAllParents(roomToParents, roomId)).filter(
+    (parent) => !roomToParents.get(parent)?.size
   );
 
-  return orphanParents;
-};
+type RoomIcons = { open: IconName; closed: IconName; other: IconName };
 
-export const joinRuleToIconSrc = (
-  icons: Record<IconName, IconSrc>,
-  joinRule: JoinRule,
-  space: boolean
-): IconSrc | undefined => {
-  if (joinRule === JoinRule.Restricted) {
-    return space ? icons.Space : icons.Hash;
-  }
-  if (joinRule === JoinRule.Knock) {
-    return space ? icons.SpaceLock : icons.HashLock;
-  }
-  if (joinRule === JoinRule.Invite) {
-    return space ? icons.SpaceLock : icons.HashLock;
-  }
-  if (joinRule === JoinRule.Public) {
-    return space ? icons.SpaceGlobe : icons.HashGlobe;
-  }
-  return undefined;
-};
+const ROOM_ICONS: RoomIcons = { open: 'HashGlobe', closed: 'HashLock', other: 'Hash' };
+const SPACE_ICONS: RoomIcons = { open: 'SpaceGlobe', closed: 'SpaceLock', other: 'Space' };
+const CLOSED_RULES: (string | undefined)[] = [JoinRule.Invite, JoinRule.Knock, JoinRule.Private];
 
+/** The icon that tells the kind of a room and who may join it. */
 export const getRoomIconSrc = (
   icons: Record<IconName, IconSrc>,
   roomType?: string,
   joinRule?: string
 ): IconSrc => {
-  if (roomType === RoomType.Space) {
-    if (joinRule === JoinRule.Public) return icons.SpaceGlobe;
-    if (
-      joinRule === JoinRule.Invite ||
-      joinRule === JoinRule.Knock ||
-      joinRule === JoinRule.Private
-    ) {
-      return icons.SpaceLock;
-    }
-    return icons.Space;
-  }
-
-  if (roomType === RoomType.Call) {
-    return icons.VolumeHigh;
-  }
-
-  if (joinRule === JoinRule.Public) return icons.HashGlobe;
-  if (
-    joinRule === JoinRule.Invite ||
-    joinRule === JoinRule.Knock ||
-    joinRule === JoinRule.Private
-  ) {
-    return icons.HashLock;
-  }
-  return icons.Hash;
+  if (roomType === RoomType.Call) return icons.VolumeHigh;
+  const { open, closed, other } = roomType === RoomType.Space ? SPACE_ICONS : ROOM_ICONS;
+  if (joinRule === JoinRule.Public) return icons[open];
+  return icons[CLOSED_RULES.includes(joinRule) ? closed : other];
 };
 
+/**
+ * A message without the quote that older clients put before a reply:
+ * `> <someone> text`, any further lines that start with `>`, and an empty
+ * line. The text comes from strangers and is read once, line by line.
+ */
 export const trimReplyFromBody = (body: string): string => {
-  // Only at the start: a quote further down is the message's own.
-  const match = body.match(/^(?=> <.+?> .).+\n(?:>.*\n)*\n/);
-  if (!match) return body;
-  return body.slice(match[0].length);
-};
-
-export const trimReplyFromFormattedBody = (formattedBody: string): string => {
-  const suffix = '</mx-reply>';
-  const i = formattedBody.lastIndexOf(suffix);
-  if (i < 0) {
-    return formattedBody;
+  if (!body.startsWith('> <')) return body;
+  let end = body.indexOf('\n');
+  // The name has at least one character, so its end is at 4 or later.
+  const named = body.slice(0, Math.max(end, 0)).indexOf('> ', 4);
+  if (named === -1) return body;
+  while (body[end + 1] === '>') {
+    end = body.indexOf('\n', end + 1);
+    if (end === -1) return body;
   }
-  return formattedBody.slice(i + suffix.length);
+  return body[end + 1] === '\n' ? body.slice(end + 2) : body;
 };
 
+/**
+ * A formatted message without the quote that older clients put before a reply:
+ * what follows the last end of one.
+ */
+export const trimReplyFromFormattedBody = (formattedBody: string): string =>
+  formattedBody.split('</mx-reply>').pop() ?? '';
+
+type EventContent = Record<string, unknown>;
+
+const pollWords = (content: EventContent) =>
+  ['Poll', readPollStart(content)?.question].filter(Boolean).join(': ');
+const pollEndWords = (content: EventContent) => textOf(content) ?? 'Poll ended';
+
+/** What is said of an event that has no text of its own, by its type. */
+const EVENT_WORDS = new Map<string, (content: EventContent) => string>([
+  [StablePollStart, pollWords],
+  [MessageEvent.PollStart, pollWords],
+  [StablePollEnd, pollEndWords],
+  [MessageEvent.PollEnd, pollEndWords],
+  [MessageEvent.Sticker, () => 'Sticker'],
+]);
+
+/** The words that stand for an event where only its text is shown. */
 export const getEventDisplayBody = (
   eventType: string,
-  content: Record<string, unknown>
+  content: EventContent
 ): string | undefined => {
-  const body = typeof content.body === 'string' ? content.body : undefined;
-  if (body) return body;
-
-  if (eventType === MessageEvent.PollStart || eventType === StablePollStart) {
-    const question = readPollStart(content)?.question;
-    return question ? `Poll: ${question}` : 'Poll';
-  }
-
-  if (eventType === MessageEvent.PollEnd || eventType === StablePollEnd) {
-    return textOf(content) ?? 'Poll ended';
-  }
-
-  if (eventType === MessageEvent.Sticker) return 'Sticker';
-
-  return undefined;
+  const { body } = content;
+  return body && typeof body === 'string' ? body : EVENT_WORDS.get(eventType)?.(content);
 };
 
-export const parseReplyBody = (userId: string, body: string) =>
-  `> <${userId}> ${body.replace(/\n/g, '\n> ')}\n\n`;
+type Mentions = { user_ids?: string[]; room?: boolean };
 
-export const parseReplyFormattedBody = (
-  roomId: string,
-  userId: string,
-  eventId: string,
-  formattedBody: string
-): string => {
-  const replyToLink = `<a href="https://matrix.to/#/${encodeURIComponent(
-    roomId
-  )}/${encodeURIComponent(eventId)}">In reply to</a>`;
-  const userLink = `<a href="https://matrix.to/#/${encodeURIComponent(userId)}">${userId}</a>`;
-
-  return `<mx-reply><blockquote>${replyToLink}${userLink}<br />${formattedBody}</blockquote></mx-reply>`;
-};
-
-export const getReactionContent = (eventId: string, key: string, shortcode?: string) => ({
-  'm.relates_to': {
-    event_id: eventId,
-    key,
-    rel_type: 'm.annotation',
-  },
-  shortcode,
+/** The `m.mentions` of a message. */
+export const getMentionContent = (userIds: string[], room: boolean): Mentions => ({
+  ...(userIds.length > 0 && { user_ids: userIds }),
+  ...(room && { room: true }),
 });
-
-export const getMentionContent = (userIds: string[], room: boolean): Mentions => {
-  const mMentions: Mentions = {};
-  if (userIds.length > 0) {
-    mMentions.user_ids = userIds;
-  }
-  if (room) {
-    mMentions.room = true;
-  }
-
-  return mMentions;
-};

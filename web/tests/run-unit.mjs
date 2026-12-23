@@ -53,6 +53,7 @@ const ISOLATE_NAME = [
   'movedTexts',
   'accountOverview',
   'videoVolume',
+  'storedValues',
   'nameHueStore',
   'signInVerificationState',
   'lastActivePath',

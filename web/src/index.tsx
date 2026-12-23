@@ -15,11 +15,17 @@ import { AppErrorBoundary } from './app/components/error-boundary';
 import { setUpdateReload, startWebUpdateChecks } from './app/state/webUpdate';
 import { carryOverAndReload, restoreCarriedOver } from './app/state/updateCarry';
 import { installTouchFocusGuard } from './app/utils/touchFocusGuard';
+import './app/utils/pointerInput';
+import { holdSendsNoMenu, openMenusOnHold } from './app/utils/touchHoldMenu';
+import { keepPageInPlace } from './app/utils/pageStaysPut';
+import { onTouchWebKit } from './app/utils/user-agent';
 
 document.body.classList.add(configClass, varsClass);
 if (/Android/i.test(window.navigator.userAgent)) {
   document.body.dataset.platform = 'android';
 }
+if (holdSendsNoMenu()) openMenusOnHold();
+if (onTouchWebKit()) keepPageInPlace();
 window.addEventListener('pageshow', revalidateRestoredSso);
 // The activity asks the page to handle each committed system Back.
 (window as Window & { __diracHandleBack?: () => boolean }).__diracHandleBack = handleAndroidBack;

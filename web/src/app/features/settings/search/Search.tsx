@@ -1,5 +1,5 @@
 import { backendRuns } from '../../../host/ways';
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState, useId } from 'react';
 import {
   Box,
   Button,
@@ -16,7 +16,7 @@ import {
 import { Page, PageContent, PageHeader } from '../../../components/page';
 import { SettingsHeaderClose } from '../../../components/SettingsHeaderClose';
 import { SequenceCard } from '../../../components/sequence-card';
-import { SettingTile } from '../../../components/setting-tile';
+import { SettingSwitch, SettingTile } from '../../../components/setting-tile';
 import { useCommand } from '../../../../backend/hooks';
 import type { IndexedRoom } from '../../../../backend/protocol.gen';
 import { useRooms, useRoomSummary } from '../../../hooks/useRooms';
@@ -106,6 +106,7 @@ function IndexedRoomRow({
   onToggleBackfetch,
   onDeleteRoom,
 }: IndexedRoomRowProps) {
+  const id = useId();
   const buttonText = deleting ? 'Deleting...' : 'Delete';
   // The backend's last fetching error, while it tries again.
   const shownError = toggleError ?? status.error;
@@ -124,7 +125,7 @@ function IndexedRoomRow({
     >
       <Box style={layout.grid}>
         <Box direction="Column" gap="100" style={{ minWidth: 0, ...layout.info }}>
-          <Text size="T300" truncate title={name}>
+          <Text id={`${id}room`} size="T300" truncate title={name}>
             {name}
           </Text>
           {/* An error replaces the count so the row keeps its height. */}
@@ -156,8 +157,11 @@ function IndexedRoomRow({
           >
             {(triggerRef) => (
               <Box ref={triggerRef} alignItems="Center" justifyContent="Center" gap="200">
-                <Text size="T300">Backfetch</Text>
+                <Text id={`${id}backfetch`} size="T300">
+                  Backfetch
+                </Text>
                 <Switch
+                  aria-labelledby={`${id}backfetch ${id}room`}
                   variant="Primary"
                   value={status.picked}
                   onChange={(enabled) => onToggleBackfetch(status.roomId, enabled)}
@@ -645,7 +649,7 @@ export function Search({ requestClose }: SearchProps) {
                     title="Encrypted Room Search Index"
                     description={description}
                     after={
-                      <Switch
+                      <SettingSwitch
                         variant="Primary"
                         value={storageUnavailable ? false : encryptedSearchIndex}
                         onChange={setEncryptedSearchIndex}

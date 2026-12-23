@@ -1,4 +1,4 @@
-import React, { useCallback, useMemo, useState } from 'react';
+import React, { useCallback, useMemo, useState, useId } from 'react';
 import {
   Box,
   Button,
@@ -51,6 +51,7 @@ const HISTORY_TEXT: Record<HistoryState, string> = {
 };
 
 export function SearchIndex({ requestClose }: SearchIndexProps) {
+  const id = useId();
   const { roomId, summary } = useSettingsRoom();
   const [dateFormatString] = useSetting('dateFormat');
   const [hour24Clock] = useSetting('clock24');
@@ -191,8 +192,11 @@ export function SearchIndex({ requestClose }: SearchIndexProps) {
               <Box direction="Column" gap="300">
                 {roomsKnown && (
                   <Box alignItems="Center" justifyContent="SpaceBetween">
-                    <Text size="T300">Enable continuous backfetching</Text>
+                    <Text id={`${id}backfetch`} size="T300">
+                      Enable continuous backfetching
+                    </Text>
                     <Switch
+                      aria-labelledby={`${id}backfetch`}
                       variant="Primary"
                       value={status?.picked ?? false}
                       onChange={handleToggleBackfetch}

@@ -56,7 +56,7 @@ export const Chip = recipe({
       },
       // Hover background only on true-hover (mouse) devices; see MenuItem.css.ts.
       "@media": {
-        "(hover: hover) and (pointer: fine)": {
+        "(hover: hover) and (pointer: fine), (any-hover: hover) and (any-pointer: fine)": {
           selectors: {
             "&:hover": {
               backgroundColor: ContainerHover,

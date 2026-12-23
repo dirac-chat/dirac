@@ -96,25 +96,30 @@ const transformSpanTag: Transformer = (tagName, attribs) => ({
   },
 });
 
-const transformATag: Transformer = (tagName, attribs) => ({
+/**
+ * The attributes of a link to an address on the web or the like. An address
+ * without a scheme would lead into the app itself; which schemes are taken
+ * is for `allowedSchemes`.
+ */
+const linkAttributes = (href: string | undefined): Record<string, string> => ({
+  ...(href && /^[a-z][a-z0-9+.-]*:/i.test(href.trim()) ? { href } : {}),
+  rel: 'noreferrer noopener',
+  target: '_blank',
+});
+
+const transformATag: Transformer = (tagName, { href, ...attribs }) => ({
   tagName,
-  attribs: {
-    ...attribs,
-    rel: 'noreferrer noopener',
-    target: '_blank',
-  },
+  attribs: { ...attribs, ...linkAttributes(href) },
 });
 
 const transformImgTag: Transformer = (tagName, attribs) => {
   const { src } = attribs;
-  if (typeof src === 'string' && src.startsWith('mxc://') === false) {
+  // Without an address there is no picture, only what it says instead.
+  if (!src) return { tagName: 'span', attribs: {}, text: attribs.alt ?? '' };
+  if (src.startsWith('mxc://') === false) {
     return {
       tagName: 'a',
-      attribs: {
-        href: src,
-        rel: 'noreferrer noopener',
-        target: '_blank',
-      },
+      attribs: linkAttributes(src),
       text: attribs.alt || src,
     };
   }
@@ -126,8 +131,44 @@ const transformImgTag: Transformer = (tagName, attribs) => {
   };
 };
 
-export const sanitizeCustomHtml = (customHtml: string): string =>
-  sanitizeHtml(customHtml, {
+/** The permitted tags that a browser opens again by itself, in every block after them. */
+const FORMATTING = 'a|b|code|em|font|i|s|strike|strong|u';
+const TAG = new RegExp(`<(/?)(?:(${FORMATTING})(?![a-z0-9]))?`, 'g');
+const FORMATTING_TAG = new RegExp(`</?(?:${FORMATTING})(?![a-z0-9])[^>]*>`, 'g');
+
+/** The most elements a browser may have to open again for one message. */
+const MAX_REOPENED = 30_000;
+
+/**
+ * Cleaned HTML, without its formatting where a browser would make far more
+ * elements of it than it has tags. In cleaned HTML every tag is closed, in
+ * order, so that what is open at each tag can be counted.
+ */
+const withBoundedFormatting = (html: string): string => {
+  let open = 0;
+  let reopened = 0;
+  Array.from(html.matchAll(TAG)).forEach(([, closes, formatting]) => {
+    reopened += open;
+    if (formatting) open += closes ? -1 : 1;
+  });
+  return reopened > MAX_REOPENED ? html.replace(FORMATTING_TAG, '') : html;
+};
+
+/** How many elements within each other `sanitize-html` reads; it drops all that follows. */
+const MOST_NESTED = 1000;
+
+/** Cleaned HTML, or nothing when it could not be read to its end. */
+const clean = (customHtml: string): string => {
+  let nested = 0;
+  let deepest = 0;
+  const cleaned = sanitizeHtml(customHtml, {
+    onOpenTag: () => {
+      nested += 1;
+      deepest = Math.max(deepest, nested);
+    },
+    onCloseTag: () => {
+      nested -= 1;
+    },
     allowedTags: permittedHtmlTags,
     allowedAttributes: permittedTagToAttributes,
     disallowedTagsMode: 'discard',
@@ -155,6 +196,15 @@ export const sanitizeCustomHtml = (customHtml: string): string =>
     nonTextTags: ['style', 'script', 'textarea', 'option', 'noscript', 'mx-reply'],
     nestingLimit: MAX_TAG_NESTING,
   });
+  return deepest < MOST_NESTED ? cleaned : '';
+};
+
+/**
+ * HTML from others as it may be shown. Empty when nothing of it can be, or
+ * not all: the message's plain text then says what it says.
+ */
+export const sanitizeCustomHtml = (customHtml: string): string =>
+  withBoundedFormatting(clean(customHtml));
 
 export const sanitizeText = (body: string) => {
   const tagsToReplace: Record<string, string> = {

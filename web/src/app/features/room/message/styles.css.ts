@@ -1,11 +1,12 @@
-import { keyframes, style } from '@vanilla-extract/css';
+import { globalStyle, keyframes, style } from '@vanilla-extract/css';
 import { DefaultReset, FocusOutline, color, config, toRem } from 'folds';
 
 // Gate for the hover-revealed message toolbar: desktop viewport with a real
-// (non-touch) pointer that supports hover. The CSS reveal rules and the
-// mount check in Message.tsx share this breakpoint.
+// (non-touch) pointer that supports hover, as the main one or beside a touch
+// screen. The CSS reveal rules and the mount check in Message.tsx share this
+// breakpoint.
 export const MESSAGE_TOOLBAR_AUTO_REVEAL_QUERY =
-  '(min-width: 751px) and (hover: hover) and (pointer: fine)';
+  '(min-width: 751px) and (hover: hover) and (pointer: fine), (min-width: 751px) and (any-hover: hover) and (any-pointer: fine)';
 
 export const MessageBase = style({
   position: 'relative',
@@ -20,13 +21,23 @@ export const MessageBase = style({
     // menu's "Select Text" item, which opens the body in a selectable box.
     // Links / usernames / avatars still take their taps — this only affects
     // text selection, not click/pointer handlers. Pointer-fine devices (desktop,
-    // hybrids with a mouse) keep normal drag-to-select.
+    // hybrids with a mouse) keep normal drag-to-select, and so does a trackpad
+    // beside a touch screen, while it is what the user points with.
     '(hover: none) and (pointer: coarse)': {
       userSelect: 'none',
       WebkitUserSelect: 'none',
       WebkitTouchCallout: 'none',
+      selectors: {
+        ':root[data-pointer=mouse] &': {
+          userSelect: 'text',
+          WebkitUserSelect: 'text',
+        },
+      },
     },
   },
+});
+globalStyle(`${MessageBase} a`, {
+  '@media': { '(hover: none) and (pointer: coarse)': { WebkitTouchCallout: 'none' } },
 });
 // Signal the first CSS hover even if layout changes under a stationary pointer
 // and no pointerenter reaches React. The invisible pseudo-element lets the

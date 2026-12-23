@@ -1,6 +1,7 @@
-import { Avatar, AvatarImage, Box, Button, Text, color } from 'folds';
+import { Avatar, Box, Button, Text, color } from 'folds';
 import React, { useEffect, useRef, useState } from 'react';
 import { noteSsoDeparture } from './authHistory';
+import { ProviderIcon } from './ProviderIcon';
 import { homeserverReachedThroughServer } from '../../../backend/serverHost';
 
 /** The window single sign-on runs in, where it has one of its own. */
@@ -138,7 +139,7 @@ export function SSOLogin({
                   size="300"
                   radii="300"
                 >
-                  <AvatarImage src={icon} alt={name} title={buttonTitle} />
+                  <ProviderIcon src={icon} name={name} title={buttonTitle} />
                 </Avatar>
               );
             }
@@ -155,7 +156,7 @@ export function SSOLogin({
                 before={
                   icon && (
                     <Avatar size="200" radii="300">
-                      <AvatarImage src={icon} alt={name} />
+                      <ProviderIcon src={icon} name={name} />
                     </Avatar>
                   )
                 }

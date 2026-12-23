@@ -29,6 +29,14 @@ test('it says what was not done and whether it was refused or given up', () => {
     'Your reaction was not sent: your homeserver refused it.'
   );
   assert.match(droppedText({ what: 'deletion', gaveUp: true }, false), /seven days.*gave up\.$/);
+  assert.equal(
+    droppedText({ what: 'pin' }, true),
+    'This was not pinned: your homeserver refused it.'
+  );
+  assert.equal(
+    droppedText({ what: 'unpin' }, false),
+    'A message you unpinned is still pinned: your homeserver refused it.'
+  );
 });
 
 test('a refused deletion is told where the row that comes back can show it', () => {

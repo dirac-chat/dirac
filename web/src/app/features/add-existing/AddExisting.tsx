@@ -16,6 +16,7 @@ import {
 } from 'folds';
 import React, {
   ChangeEventHandler,
+  KeyboardEventHandler,
   MouseEventHandler,
   useCallback,
   useMemo,
@@ -23,9 +24,9 @@ import React, {
   useState,
 } from 'react';
 import { useAtomValue } from 'jotai';
+import { isKeyHotkey } from 'is-hotkey';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { DrawerOrModal } from '../../components/drawer/DrawerOrModal';
-import { stopPropagation } from '../../utils/keyboard';
 import { allRoomsAtom } from '../../state/room-list/roomList';
 import { mDirectAtom } from '../../state/mDirectList';
 import { roomToParentsAtom } from '../../state/room/roomToParents';
@@ -181,6 +182,12 @@ export function AddExistingModal({ parentId, space, requestClose }: AddExistingM
     );
   };
 
+  const handleSearchKeyDown: KeyboardEventHandler<HTMLInputElement> = (evt) => {
+    if (!isKeyHotkey('enter', evt)) return;
+    evt.preventDefault();
+    if (selected.length > 0 && !applyingChanges) handleApplyChanges();
+  };
+
   const resetChanges = () => {
     setSelected([]);
   };
@@ -191,12 +198,6 @@ export function AddExistingModal({ parentId, space, requestClose }: AddExistingM
       mobilePresentation="fullscreen"
       scope="add-existing"
       requestClose={requestClose}
-      focusTrapOptions={{
-        initialFocus: false,
-        clickOutsideDeactivates: true,
-        onDeactivate: requestClose,
-        escapeDeactivates: stopPropagation,
-      }}
     >
       <Box grow="Yes" direction="Column">
         <Header
@@ -210,7 +211,7 @@ export function AddExistingModal({ parentId, space, requestClose }: AddExistingM
             <Text size="H4">Add Existing</Text>
           </Box>
           <Box shrink="No">
-            <IconButton size="300" radii="300" onClick={requestClose}>
+            <IconButton size="300" radii="300" onClick={requestClose} aria-label="Close">
               <Icon src={Icons.Cross} />
             </IconButton>
           </Box>
@@ -228,6 +229,7 @@ export function AddExistingModal({ parentId, space, requestClose }: AddExistingM
               >
                 <Input
                   onChange={handleSearchChange}
+                  onKeyDown={handleSearchKeyDown}
                   before={<Icon size="200" src={Icons.Search} />}
                   placeholder="Search"
                   size="400"

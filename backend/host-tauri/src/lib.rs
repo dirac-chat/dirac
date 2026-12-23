@@ -16,7 +16,9 @@
 //!   share target copied into the app's cache and named by an ID: it hands
 //!   the copy itself to the backend, which deletes it once read. The page
 //!   never holds the file: it shows it from the media scheme, which serves
-//!   the copy a range at a time (`<base>/share/<ID>`).
+//!   the copy a range at a time (`<base>/share/<ID>`). `amend_share` writes
+//!   over a few bytes of the copy before, where a film says where it was
+//!   taken.
 //!
 //! Media loads by URL from the `dirac-media` scheme ([`media`]), which the
 //! backend answers from the account's media cache or its homeserver.
@@ -35,6 +37,10 @@ pub mod browser;
 mod conditions;
 #[cfg(target_os = "android")]
 mod documents;
+#[cfg(target_os = "ios")]
+pub mod ios;
+#[cfg(target_os = "ios")]
+pub mod ios_keyboard;
 #[cfg(desktop)]
 mod keeper;
 mod link;
@@ -155,6 +161,14 @@ pub struct Options {
     pub device_name: Option<String>,
     /// The proxy every request to a homeserver goes through.
     pub proxy: Option<String>,
+    /// Never has the system trust a certificate for the app in browser tabs,
+    /// which then stays on HTTP: for an installation nothing of the app's
+    /// runs at the end of, to take the certificate away again.
+    pub no_tabs_certificate: bool,
+    /// A folder to run the thumbnail worker from a copy in, where the app's
+    /// own folder lets nobody open it to the worker's container (Windows'
+    /// folder of packaged apps).
+    pub thumbnail_worker_copy: Option<std::path::PathBuf>,
 }
 
 /// A window's connection, with the number `connect` gave it.
@@ -553,6 +567,47 @@ impl HostState {
         Ok(FileRef { id })
     }
 
+    /// Writes `changes` over the copy of a shared file, which keeps its
+    /// length. A copy the backend took already is gone by its ID.
+    fn amend_share(&self, share: &str, changes: &[ShareChange]) -> Result<(), String> {
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        use std::io::{Read, Seek, SeekFrom, Write};
+        let path = self.share_path(share)?;
+        let failed = |error: std::io::Error| format!("the shared file cannot be written: {error}");
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .open(path)
+            .map_err(failed)?;
+        let size = file.metadata().map_err(failed)?.len();
+        for change in changes {
+            let bytes = change
+                .bytes
+                .as_deref()
+                .map(|text| STANDARD.decode(text))
+                .transpose()
+                .map_err(|error| format!("a change is not base64: {error}"))?;
+            let fits = change
+                .start
+                .checked_add(change.length)
+                .is_some_and(|end| end <= size)
+                && bytes
+                    .as_ref()
+                    .is_none_or(|bytes| bytes.len() as u64 == change.length);
+            if !fits {
+                return Err("a change does not fit the shared file".to_owned());
+            }
+            file.seek(SeekFrom::Start(change.start)).map_err(failed)?;
+            match bytes {
+                Some(bytes) => file.write_all(&bytes),
+                None => {
+                    std::io::copy(&mut std::io::repeat(0).take(change.length), &mut file).map(drop)
+                }
+            }
+            .map_err(failed)?;
+        }
+        Ok(())
+    }
+
     fn new(process: Arc<process::Process>, downloads: PathBuf, shares: Option<PathBuf>) -> Self {
         let media = process.media.clone();
         Self {
@@ -698,7 +753,16 @@ async fn restart<R: Runtime>(
             .await
             .map_err(|error| error.to_string())?
     }
-    #[cfg(not(target_os = "android"))]
+    // An app cannot start itself again on iOS: a new page makes a new way to
+    // the backend, and takes what this one kept.
+    #[cfg(target_os = "ios")]
+    {
+        app.get_webview_window(media::MAIN_WEBVIEW)
+            .ok_or("there is no window")?
+            .reload()
+            .map_err(|error| error.to_string())
+    }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
         app.request_restart();
         Ok(())
@@ -1231,6 +1295,26 @@ async fn stage_share(state: State<'_, HostState>, share: String) -> Result<FileR
     state.stage_share(&share)
 }
 
+/// Bytes to write over a shared file from `start`: `length` zeros unless
+/// `bytes` (base64) is given.
+#[derive(serde::Deserialize)]
+struct ShareChange {
+    start: u64,
+    length: u64,
+    bytes: Option<String>,
+}
+
+/// Changes the app's copy of a file shared to it, by its ID, before
+/// [`stage_share`] hands it over.
+#[tauri::command]
+async fn amend_share(
+    state: State<'_, HostState>,
+    share: String,
+    changes: Vec<ShareChange>,
+) -> Result<(), String> {
+    state.amend_share(&share, &changes)
+}
+
 /// Removes the folder of the app's cache where builds that staged files on
 /// disk kept them (`staging`): a file such a build left after a crash holds
 /// what was being attached, unencrypted. Files are staged in memory now, so
@@ -1468,6 +1552,7 @@ pub fn init<R: Runtime>(options: Options) -> TauriPlugin<R> {
             save,
             cancel_save,
             stage_share,
+            amend_share,
             store_encryption,
             set_aside_unreadable_data,
             page_storage_load,
@@ -1593,7 +1678,8 @@ pub fn init<R: Runtime>(options: Options) -> TauriPlugin<R> {
                     process
                 } else {
                     process.not_encrypted_yet()
-                };
+                }
+                .copying_thumbnail_worker_to(options.thumbnail_worker_copy.clone());
                 #[cfg(target_os = "android")]
                 let process = match tls {
                     Ok(()) => process,
@@ -1622,6 +1708,14 @@ pub fn init<R: Runtime>(options: Options) -> TauriPlugin<R> {
             // Single sign-on opens the system's browser, which comes back
             // to the backend on a loopback address.
             let opener = app.clone();
+            #[cfg(target_os = "ios")]
+            {
+                drop(opener);
+                process.set_opener(Arc::new(ios::open_sheet));
+                ios::keep_out_of_backups(&root);
+                ios::follow(process.clone());
+            }
+            #[cfg(not(target_os = "ios"))]
             process.set_opener(Arc::new(move |url: &str| {
                 use tauri_plugin_opener::OpenerExt;
                 opener
@@ -1653,6 +1747,7 @@ pub fn init<R: Runtime>(options: Options) -> TauriPlugin<R> {
             {
                 app.manage(browser::Browser::new(
                     &app.path().app_data_dir()?,
+                    options.no_tabs_certificate,
                 ));
                 browser::bridge(app);
                 browser::resume(app);
@@ -1726,21 +1821,6 @@ pub fn init<R: Runtime>(options: Options) -> TauriPlugin<R> {
             } => {
                 tracing::info!("the last window closed; the app keeps running");
                 api.prevent_exit();
-            }
-            // iOS suspends the app on its way to the background, and freezes
-            // the page before it can say it is hidden. On Android the
-            // activity's own resume and pause say it, also for an activity
-            // Tauri has no window for (`process::set_on_screen`).
-            #[cfg(target_os = "ios")]
-            RunEvent::WindowEvent {
-                event: event @ (WindowEvent::Suspended | WindowEvent::Resumed),
-                ..
-            } => {
-                let background = matches!(event, WindowEvent::Suspended);
-                match app.state::<HostState>().process.started() {
-                    Some(backend) => backend.set_in_background(background),
-                    None => dirac_core::set_in_background(background),
-                }
             }
             RunEvent::Exit => end(app),
             _ => {}
@@ -2015,6 +2095,38 @@ mod tests {
             .is_err()
         );
         assert!(part_of(&InvokeBody::Json(serde_json::json!([1, 2, 3]))).is_err());
+    }
+
+    #[tokio::test]
+    async fn a_shared_file_is_changed_in_place_before_it_is_staged() {
+        let (state, dir) = state();
+        let shares = dir.join("shares");
+        std::fs::create_dir_all(&shares).unwrap();
+        std::fs::write(shares.join("4f0c-film"), b"a film of a place").unwrap();
+        let change = |start, length, bytes: Option<&str>| ShareChange {
+            start,
+            length,
+            bytes: bytes.map(str::to_owned),
+        };
+        // "sea", then zeros.
+        let changes = [change(2, 3, Some("c2Vh")), change(12, 5, None)];
+        state.amend_share("4f0c-film", &changes).unwrap();
+        // Nothing makes the file longer, and nothing else can be named.
+        for refused in [
+            change(16, 2, None),
+            change(u64::MAX, 2, None),
+            change(0, 2, Some("c2Vh")),
+            change(0, 3, Some("?")),
+        ] {
+            assert!(state.amend_share("4f0c-film", &[refused]).is_err());
+        }
+        assert!(state.amend_share("../keys", &[]).is_err());
+        let staged = state.stage_share("4f0c-film").unwrap();
+        assert_eq!(
+            state.host.take_file(&staged.id).await.as_deref(),
+            Some(&b"a seam of a \0\0\0\0\0"[..])
+        );
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]

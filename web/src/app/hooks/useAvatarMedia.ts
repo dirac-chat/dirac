@@ -1,9 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useState, useSyncExternalStore } from 'react';
-import { isAppMediaUrl } from '../utils/media/receivedMedia';
 import { useMediaClient } from './useMediaClient';
 import { useReducedMotion } from './useCachedMediaSrc';
 import { observeIntersection } from '../utils/media/packMediaVisibility';
-import { avatarMxc, avatarSize } from '../utils/media/avatarSource';
+import { avatarMxc, avatarSize, localAvatar } from '../utils/media/avatarSource';
 import {
   avatarClientScope,
   avatarGeneration,
@@ -91,9 +90,7 @@ export const useAvatarMedia = (
     return observeIntersection(null, element, setVisible);
   }, [element]);
   const mxc = avatarMxc(mx, source);
-  const direct =
-    !mxc && source && /^(blob:|data:image\/|https?:\/|\/)/i.test(source) ? source : undefined;
-  const localSource = direct && isAppMediaUrl(direct) ? direct : undefined;
+  const localSource = mxc ? undefined : localAvatar(source);
   const size = fixedSize ?? (eager ? avatarSize(64, dpr) : pixels);
   const original = !!options?.original;
   const animated = original || !reduced;
@@ -176,10 +173,9 @@ export const useAvatarMedia = (
       navigator.serviceWorker?.removeEventListener('controllerchange', retry);
     };
   }, [failedKey, key]);
-  const directSrc = active && failedKey !== key && !cacheable ? direct : undefined;
   return {
     ref,
-    src: shown?.image.src ?? directSrc,
+    src: shown?.image.src,
     error: failedKey === key,
     onError: () => setFailedKey(key),
     retry: () => setAttempt((value) => value + 1),

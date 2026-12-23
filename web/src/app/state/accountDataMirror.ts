@@ -46,7 +46,11 @@ export type MirrorLocalStore<TLocal> = {
    * state back to the account.
    */
   write: (local: TLocal) => void;
-  subscribe: (listener: () => void) => () => void;
+  /**
+   * `lost` says that nobody chose the new picture: another tab left the
+   * storage without one, or with one that cannot be read.
+   */
+  subscribe: (listener: (lost?: boolean) => void) => () => void;
 };
 
 export type AccountDataMirrorConfig<TLocal> = {
@@ -135,6 +139,13 @@ type Unsent<TLocal> = { base: TLocal; local: TLocal };
 /** How long after a failed push the next one: doubling, up to the second. */
 const RETRY_MS: [least: number, most: number] = [5_000, 60 * 60_000];
 
+/**
+ * How long a lost picture waits to be taken from the account again. An account
+ * that another tab removes from the device loses its keys one by one, the
+ * joined marker last, and nothing may be written for it after that.
+ */
+const LOST_SETTLE_MS = 1000;
+
 type AccountDataMirrorOptions = {
   syncEnabled: boolean;
   onStatusChange?: (status: MirrorStatus) => void;
@@ -170,6 +181,11 @@ type AccountDataMirrorOptions = {
  * - **Echo suppression** by whole-picture equality on both sides: adopting
  *   leaves local equal to remote so the push that follows the local write is
  *   skipped, and our own push echoes back an event whose adoption is a no-op.
+ * - **Lost storage** is no choice of the user's and is never pushed. A picture
+ *   lost on its own is taken from the account again, with the unsent changes
+ *   whose record is still there; once the joined marker is gone too, as after
+ *   clearing the site's data, nothing moves either way until the next reconcile,
+ *   and what was unsent is given up.
  * - **Offline push failure** leaves local applied and retries once the
  *   account is reached again (`retry`), after a while, on the next change and
  *   at the next start.
@@ -214,6 +230,14 @@ export class AccountDataMirror<TLocal> {
 
   private failures = 0;
 
+  /** Whether the marker was there in this run: gone since, the storage was cleared. */
+  private wasJoined: boolean;
+
+  /** Whether the local picture is lost and waits for the account's. */
+  private localLost = false;
+
+  private lostTimer: ReturnType<typeof setTimeout> | undefined;
+
   /**
    * The local picture as it stood before the server-truth gate opened, kept
    * only while the gate is shut. The startup table's "has this device been
@@ -241,6 +265,7 @@ export class AccountDataMirror<TLocal> {
     this.syncEnabled = options.syncEnabled;
     this.serverTruthReady = source.ready();
     this.shown = config.local.read();
+    this.wasJoined = this.isJoined();
     // The UI is live on what the device stored before the first sync, so the
     // user can be hiding things before this gate opens. Remember what they
     // started from.
@@ -267,6 +292,7 @@ export class AccountDataMirror<TLocal> {
   dispose(): void {
     this.unsubscribeSource();
     this.stopLocalSubscription();
+    this.settleLost();
     this.disposed = true;
     clearTimeout(this.retryTimer);
   }
@@ -366,6 +392,7 @@ export class AccountDataMirror<TLocal> {
     this.stopLocalSubscription();
     this.localDirty = false;
     this.forgetUnsent();
+    this.settleLost();
     if (keep === 'none') this.config.local.write(this.config.empty);
     this.setStatus('off');
     this.config.setSyncEnabled(false);
@@ -399,8 +426,16 @@ export class AccountDataMirror<TLocal> {
     else this.sendUnsent();
   };
 
-  private handleLocalChange = () => {
-    if (!this.syncEnabled || this.adopting) return;
+  private handleLocalChange = (lost = false) => {
+    if (!this.syncEnabled || this.adopting || this.isCleared()) return;
+    if (lost) {
+      this.localDirty = false;
+      this.localLost = true;
+      this.lostTimer ??= setTimeout(this.recoverLost, LOST_SETTLE_MS);
+      return;
+    }
+    // Not even with a change the user makes to it: the rest is missing.
+    if (this.localLost) return;
     const { shown } = this;
     const now = this.config.local.read();
     this.shown = now;
@@ -427,6 +462,25 @@ export class AccountDataMirror<TLocal> {
     this.push();
   };
 
+  private recoverLost = () => {
+    this.lostTimer = undefined;
+    // The reconcile at the gate adopts what the account has.
+    if (!this.serverTruthReady || !this.syncEnabled || !this.isJoined()) return;
+    this.settleLost();
+    if (this.unsent() !== undefined) {
+      this.sendUnsent();
+      return;
+    }
+    const remote = this.config.readRemote(this.source, true);
+    if (remote !== undefined) this.adopt(remote);
+  };
+
+  private settleLost(): void {
+    clearTimeout(this.lostTimer);
+    this.lostTimer = undefined;
+    this.localLost = false;
+  }
+
   private startLocalSubscription(): void {
     if (this.unsubscribeLocal) return;
     this.shown = this.config.local.read();
@@ -444,12 +498,18 @@ export class AccountDataMirror<TLocal> {
     this.onStatusChange?.(status);
   }
 
+  /** Whether the storage was cleared in this run: nothing moves until a reconcile. */
+  private isCleared(): boolean {
+    return this.wasJoined && !this.isJoined();
+  }
+
   private isJoined(): boolean {
     return localStorage.getItem(syncJoinedKey(this.config.feature, this.config.userId)) !== null;
   }
 
   private setJoined(): void {
     localStorage.setItem(syncJoinedKey(this.config.feature, this.config.userId), 'true');
+    this.wasJoined = true;
   }
 
   /**
@@ -492,6 +552,8 @@ export class AccountDataMirror<TLocal> {
   /** Makes this device's unsent change to what the account has now, and pushes that. */
   private sendUnsent(): void {
     if (!this.serverTruthReady || !this.syncEnabled || this.currentStatus !== 'synced') return;
+    // What was lost settles first (`recoverLost`).
+    if (this.localLost || this.isCleared()) return;
     const unsent = this.unsent();
     if (unsent === undefined) return;
     const remote = this.config.readRemote(this.source, this.isJoined());
@@ -516,6 +578,8 @@ export class AccountDataMirror<TLocal> {
   }
 
   private push(): void {
+    // What is shown now is not what the user has.
+    if (this.localLost || this.isCleared()) return;
     const local = this.config.local.read();
     const remote = this.config.readRemote(this.source, this.isJoined());
     if (remote !== undefined && this.config.equals(local, remote)) {
@@ -580,6 +644,9 @@ export class AccountDataMirror<TLocal> {
    */
   private reconcile(): void {
     if (!this.serverTruthReady || !this.syncEnabled) return;
+    this.settleLost();
+    // What waited before the storage was cleared went with it.
+    if (!this.isJoined()) this.forgetUnsent();
 
     const remote = this.config.readRemote(this.source, this.isJoined());
     const local = this.config.local.read();
@@ -588,7 +655,8 @@ export class AccountDataMirror<TLocal> {
       this.localDirty = false;
       this.setJoined();
       this.setStatus('synced');
-      if (!this.config.isEmpty(local)) {
+      if (this.unsent() !== undefined) this.sendUnsent();
+      else if (!this.config.isEmpty(local)) {
         this.record();
         this.push();
       }

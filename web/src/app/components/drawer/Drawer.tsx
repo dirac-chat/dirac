@@ -3,11 +3,19 @@ import { Drawer as Vaul } from 'vaul';
 import { color, toRem } from 'folds';
 
 import * as css from './Drawer.css';
+import { useSheetFocus } from '../../hooks/useSheetFocus';
 import { useModalHistoryClose } from '../../hooks/useModalHistoryClose';
 import { useAndroidSafeAreaBackground } from '../../hooks/useAndroidSafeAreaBackground';
+import { isPhoneTouchScreen } from '../../hooks/useScreenSize';
 
 const DrawerContext = createContext(false);
 export const useInDrawer = () => useContext(DrawerContext);
+
+/**
+ * How wide a sheet gets, in px at the default text size: on a wider window it
+ * stands in the middle, so that a row's label and its icon stay together.
+ */
+const SHEET_WIDTH = 640;
 
 type DrawerProps = {
   open: boolean;
@@ -23,7 +31,15 @@ type DrawerProps = {
    * Accessible label for the underlying Radix dialog title. Visually hidden.
    */
   label?: string;
+  /**
+   * How wide the sheet gets, on phones too. Without it a sheet spans a phone's
+   * screen and is at most `SHEET_WIDTH` wide elsewhere.
+   */
   maxWidth?: number;
+  /** Spans every window: for what fills the width, as the emoji board does. */
+  wide?: boolean;
+  /** See `DialogTrap`. */
+  startAtFrame?: boolean;
 };
 
 /**
@@ -44,7 +60,10 @@ export function Drawer({
   scope = 'drawer',
   label = 'Menu',
   maxWidth,
+  wide = false,
+  startAtFrame,
 }: DrawerProps) {
+  const focus = useSheetFocus(startAtFrame);
   const close = useCallback(() => {
     requestClose?.();
   }, [requestClose]);
@@ -55,7 +74,12 @@ export function Drawer({
 
   // Blend the Android bottom safe-area inset with the drawer surface while it
   // is open, so the gesture bar area matches the sheet rather than the page.
-  useAndroidSafeAreaBackground(open ? color.Surface.Container : color.Background.Container);
+  // Not where the page shows on both sides of the sheet.
+  const spans = wide || isPhoneTouchScreen();
+  const widest = maxWidth ?? (spans ? undefined : SHEET_WIDTH);
+  useAndroidSafeAreaBackground(
+    open && spans ? color.Surface.Container : color.Background.Container
+  );
 
   const handleOpenChange = useCallback(
     (next: boolean) => {
@@ -74,11 +98,7 @@ export function Drawer({
   // bubbles here, and presses on non-editable areas still drag the sheet.
   const handleBodyPointerDown = useCallback((evt: React.PointerEvent) => {
     const target = evt.target as HTMLElement | null;
-    if (
-      target?.closest(
-        'input, textarea, select, [contenteditable="true"], [role="textbox"]'
-      )
-    ) {
+    if (target?.closest('input, textarea, select, [contenteditable="true"], [role="textbox"]')) {
       evt.stopPropagation();
     }
   }, []);
@@ -115,8 +135,10 @@ export function Drawer({
         />
         <Vaul.Content
           className={css.DrawerContent}
-          style={maxWidth ? { maxWidth: toRem(maxWidth), marginInline: 'auto' } : undefined}
+          style={widest ? { maxWidth: toRem(widest), marginInline: 'auto' } : undefined}
           aria-describedby={undefined}
+          onOpenAutoFocus={focus.onOpenAutoFocus}
+          onCloseAutoFocus={focus.onCloseAutoFocus}
           // Radix dismisses a drawer on any pointer-down outside its content.
           // Child drawers (e.g. the emoji board opened from the edit drawer)
           // portal to <body> as siblings, so interacting with one counts as
@@ -129,7 +151,15 @@ export function Drawer({
           {/* preventCycle: with no snap points a handle tap is a no-op rather
               than triggering vaul's snap-cycle path. */}
           <Vaul.Handle preventCycle className={css.DrawerHandle} />
-          <Vaul.Title style={{ position: 'absolute', width: 1, height: 1, overflow: 'hidden', clip: 'rect(0 0 0 0)' }}>
+          <Vaul.Title
+            style={{
+              position: 'absolute',
+              width: 1,
+              height: 1,
+              overflow: 'hidden',
+              clip: 'rect(0 0 0 0)',
+            }}
+          >
             {label}
           </Vaul.Title>
           <div className={css.DrawerBody} onPointerDown={handleBodyPointerDown}>

@@ -1,14 +1,14 @@
-import { Box, Button, color, config, Icon, Icons, Input, Spinner, Switch, Text } from 'folds';
-import React, { FormEventHandler, useCallback, useState } from 'react';
+import { Box, Button, color, config, Icon, Icons, Input, Spinner, Text } from 'folds';
+import React, { FormEventHandler, useCallback, useState, useId } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { SettingTile } from '../../components/setting-tile';
+import { SettingTile, SettingSwitch } from '../../components/setting-tile';
 import { SequenceCard } from '../../components/sequence-card';
 import { isUserId } from '../../utils/matrix';
 import { useCommand } from '../../../backend/hooks';
 import { BackendError } from '../../../backend/client';
 import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
 import { ErrorCode } from '../../cs-errorcode';
-import { millisecondsToMinutes } from '../../utils/common';
+import { waitInWords } from '../../utils/common';
 import { createRoomEncryptionState } from '../../components/create-room';
 import { useAlive } from '../../hooks/useAlive';
 import { getHomeRoomPath } from '../../pages/pathUtils';
@@ -17,6 +17,7 @@ type CreateChatProps = {
   defaultUserId?: string;
 };
 export function CreateChat({ defaultUserId }: CreateChatProps) {
+  const id = useId();
   const command = useCommand();
   const alive = useAlive();
   const navigate = useNavigate();
@@ -74,8 +75,11 @@ export function CreateChat({ defaultUserId }: CreateChatProps) {
   return (
     <Box as="form" onSubmit={handleSubmit} grow="Yes" direction="Column" gap="500">
       <Box direction="Column" gap="100">
-        <Text size="L400">User ID</Text>
+        <Text id={`${id}user`} size="L400">
+          User ID
+        </Text>
         <Input
+          aria-labelledby={`${id}user`}
           defaultValue={defaultUserId}
           placeholder="@username:server"
           name="userIdInput"
@@ -108,7 +112,7 @@ export function CreateChat({ defaultUserId }: CreateChatProps) {
             title="End-to-End Encryption"
             description="Once this feature is enabled, it can't be disabled after the room is created."
             after={
-              <Switch
+              <SettingSwitch
                 variant="Primary"
                 value={encryption}
                 onChange={setEncryption}
@@ -124,9 +128,7 @@ export function CreateChat({ defaultUserId }: CreateChatProps) {
           <Text size="T300" style={{ color: color.Critical.Main }}>
             <b>
               {error instanceof BackendError && error.errcode === ErrorCode.M_LIMIT_EXCEEDED
-                ? `Server rate-limited your request for ${millisecondsToMinutes(
-                    error.matrix?.retryAfterMs ?? 0
-                  )} minutes!`
+                ? `Server rate-limited your request for ${waitInWords(error.matrix?.retryAfterMs)}!`
                 : error.message}
             </b>
           </Text>

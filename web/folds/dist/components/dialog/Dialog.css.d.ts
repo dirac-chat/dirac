@@ -12,4 +12,4 @@ export declare const Dialog: import("@vanilla-extract/recipes").RuntimeFn<{
         Critical: ComplexStyleRule;
     };
 }>;
-export declare type DialogVariants = RecipeVariants<typeof Dialog>;
+export type DialogVariants = RecipeVariants<typeof Dialog>;

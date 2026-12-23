@@ -9,156 +9,121 @@ export enum AsyncStatus {
   Error = 'error',
 }
 
-export type AsyncIdle = {
-  status: AsyncStatus.Idle;
-};
-
 /**
- * A call on its way. When the same callback answered before, `previous` is
- * that answer, for a view to keep showing (`data ?? previous`) instead of
- * a loading state while it reads again.
+ * Where an asynchronous call stands. While it runs again, and after it failed,
+ * `previous` is the last answer it had: read it with `lastData`.
  */
-export type AsyncLoading<D = unknown> = {
-  status: AsyncStatus.Loading;
-  previous?: D;
-};
-
-export type AsyncSuccess<D> = {
-  status: AsyncStatus.Success;
-  data: D;
-};
-
-export type AsyncError<E = unknown> = {
-  status: AsyncStatus.Error;
-  error: E;
-};
-
 export type AsyncState<D, E = unknown> =
-  | AsyncIdle
-  | AsyncLoading<D>
-  | AsyncSuccess<D>
-  | AsyncError<E>;
+  | { status: AsyncStatus.Idle }
+  | { status: AsyncStatus.Loading; previous?: D }
+  | { status: AsyncStatus.Success; data: D }
+  | { status: AsyncStatus.Error; error: E; previous?: D };
 
-/** The last answer a state carries: its data, or what it is reloading. */
+type AsyncCallback<TArgs extends unknown[], TData> = (...args: TArgs) => Promise<TData>;
+
+/** The newest answer a state has, to show until the next one arrives. */
 export const lastData = <D, E>(state: AsyncState<D, E>): D | undefined => {
-  if (state.status === AsyncStatus.Success) return state.data;
-  if (state.status === AsyncStatus.Loading) return state.previous;
-  return undefined;
+  if (state.status === AsyncStatus.Idle) return undefined;
+  return state.status === AsyncStatus.Success ? state.data : state.previous;
 };
 
 /**
- * The next state. A call on its way keeps the last answer when `same`: the
- * call is the one that gave it (an answer of another room or account is
- * never kept).
+ * The state after `last`, for a component that keeps it itself: loading takes
+ * over the last answer, unless it is for something else (`same` is false).
  */
-export const nextAsyncState = <D, E>(
+export function nextAsyncState<D, E>(
   last: AsyncState<D, E>,
   next: AsyncState<D, E>,
   same = true
-): AsyncState<D, E> =>
-  next.status === AsyncStatus.Loading
-    ? { status: AsyncStatus.Loading, previous: same ? lastData(last) : undefined }
-    : next;
+): AsyncState<D, E> {
+  if (next.status !== AsyncStatus.Loading) return next;
+  const previous = same ? lastData(last) : undefined;
+  return { status: next.status, previous };
+}
 
-export type AsyncCallback<TArgs extends unknown[], TData> = (...args: TArgs) => Promise<TData>;
+/**
+ * What a call answers with. Its failure is in the state, so a caller that does
+ * not wait for it, as a button, leaves no uncaught error behind.
+ */
+const reported = <T>(answer: Promise<T>): Promise<T> => {
+  answer.catch(() => undefined);
+  return answer;
+};
 
+/**
+ * Wraps `asyncCallback` so that `onStateChange` hears how the newest call goes.
+ * A call made before it falls silent, and rejects for whoever waits for it.
+ */
 export const useAsync = <TData, TError, TArgs extends unknown[]>(
   asyncCallback: AsyncCallback<TArgs, TData>,
   onStateChange: (state: AsyncState<TData, TError>) => void
 ): AsyncCallback<TArgs, TData> => {
   const alive = useAlive();
+  const newestCall = useRef(0);
+  const answer = useRef<{ of: typeof asyncCallback; data: TData }>(undefined);
 
-  // Tracks the request number.
-  // If two or more requests are made subsequently
-  // we will throw all old request's response after they resolved.
-  const reqNumberRef = useRef(0);
-
-  const callback: AsyncCallback<TArgs, TData> = useCallback(
+  const run: AsyncCallback<TArgs, TData> = useCallback(
     async (...args) => {
-      queueMicrotask(() => {
-        // Warning: flushSync was called from inside a lifecycle method.
-        // React cannot flush when React is already rendering.
-        // Consider moving this call to a scheduler task or micro task.
-        flushSync(() => {
-          // flushSync because
-          // https://github.com/facebook/react/issues/26713#issuecomment-1872085134
-          onStateChange({
-            status: AsyncStatus.Loading,
-          });
-        });
-      });
+      newestCall.current += 1;
+      const call = newestCall.current;
+      const tell = (state: AsyncState<TData, TError>) => {
+        if (alive() && newestCall.current === call) onStateChange(state);
+      };
+      /** What a state without an answer of its own still carries. */
+      const kept = () =>
+        answer.current?.of === asyncCallback ? { previous: answer.current.data } : undefined;
 
-      reqNumberRef.current += 1;
+      // Starts now. One that throws before it has a promise fails like any other.
+      const work = (async () => asyncCallback(...args))();
+      // After the caller's own turn, where React can draw. It has to at once:
+      // a button is disabled before a second click arrives.
+      await null;
+      flushSync(() => tell({ status: AsyncStatus.Loading, ...kept() }));
 
-      const currentReqNumber = reqNumberRef.current;
+      const refuseOlder = () => {
+        if (newestCall.current !== call) throw new Error('A newer call replaced this one');
+      };
+      let data: TData;
       try {
-        const data = await asyncCallback(...args);
-        if (currentReqNumber !== reqNumberRef.current) {
-          throw new Error('AsyncCallbackHook: Request replaced!');
-        }
-        if (alive()) {
-          queueMicrotask(() => {
-            onStateChange({
-              status: AsyncStatus.Success,
-              data,
-            });
-          });
-        }
-        return data;
-      } catch (e) {
-        if (currentReqNumber !== reqNumberRef.current) {
-          throw new Error('AsyncCallbackHook: Request replaced!');
-        }
-
-        if (alive()) {
-          queueMicrotask(() => {
-            onStateChange({
-              status: AsyncStatus.Error,
-              error: e as TError,
-            });
-          });
-        }
-        throw e;
+        data = await work;
+      } catch (error) {
+        refuseOlder();
+        tell({ status: AsyncStatus.Error, error: error as TError, ...kept() });
+        throw error;
       }
+      refuseOlder();
+      answer.current = { of: asyncCallback, data };
+      tell({ status: AsyncStatus.Success, data });
+      return data;
     },
-    [asyncCallback, alive, onStateChange]
+    [asyncCallback, onStateChange, alive]
   );
 
-  return callback;
+  return useCallback((...args: TArgs) => reported(run(...args)), [run]);
 };
 
+/** The state of an asynchronous callback, and the function that calls it. */
 export const useAsyncCallback = <TData, TError, TArgs extends unknown[]>(
   asyncCallback: AsyncCallback<TArgs, TData>
 ): [AsyncState<TData, TError>, AsyncCallback<TArgs, TData>] => {
-  const [state, setState] = useState<AsyncState<TData, TError>>({
-    status: AsyncStatus.Idle,
-  });
-  // Which callback gave the last answer: a new one (another room, another
-  // account) starts without it.
-  const answeredBy = useRef<AsyncCallback<TArgs, TData>>(undefined);
-  const keepPrevious = useCallback(
-    (next: AsyncState<TData, TError>) => {
-      const same = answeredBy.current === asyncCallback;
-      if (next.status === AsyncStatus.Success) answeredBy.current = asyncCallback;
-      setState((last) => nextAsyncState(last, next, same));
-    },
-    [asyncCallback]
-  );
-
-  const callback = useAsync(asyncCallback, keepPrevious);
-
-  return [state, callback];
+  const [state, setState] = useState<AsyncState<TData, TError>>({ status: AsyncStatus.Idle });
+  return [state, useAsync(asyncCallback, setState)];
 };
 
-export const useAsyncCallbackValue = <TData, TError>(
-  asyncCallback: AsyncCallback<[], TData>
-): [AsyncState<TData, TError>, AsyncCallback<[], TData>] => {
-  const [state, load] = useAsyncCallback<TData, TError, []>(asyncCallback);
+/**
+ * What `read` answers, for a view that shows it from the start: asked on
+ * mounting and for each new `read`. The function asks once more.
+ */
+export function useAsyncCallbackValue<TData, TError>(read: AsyncCallback<[], TData>) {
+  const asked = useAsyncCallback<TData, TError, []>(read);
+  const ask = asked[1];
 
   useEffect(() => {
-    // The state already carries the error; the rejection has no other consumer.
-    load().catch(() => undefined);
-  }, [load]);
+    const failed = () => {
+      // Nobody waits for this call: the view finds the error in the state.
+    };
+    ask().then(undefined, failed);
+  }, [ask]);
 
-  return [state, load];
-};
+  return asked;
+}

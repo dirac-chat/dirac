@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { namingType, resolveDownloadName } from './downloadName';
+import { namingType, resolveDownloadName, shownFileName } from './downloadName';
 
 test('downloads preserve long extensions from attachment filenames and message bodies', () => {
   ['My Modpack.mrpack', 'My Modpack.MRPACK', 'archive.torrent'].forEach((name) => {
@@ -10,6 +10,28 @@ test('downloads preserve long extensions from attachment filenames and message b
         name
       );
     });
+  });
+});
+
+test('a file name reads in the order of its characters', () => {
+  const controls = [0x61c, 0x200e, 0x200f, 0x202a, 0x202c, 0x202e, 0x2066, 0x2069];
+  controls.forEach((code) => {
+    const mark = String.fromCodePoint(code);
+    const name = `notes${mark}2024.txt${mark}`;
+    assert.equal(shownFileName(name), 'notes2024.txt');
+    assert.equal(resolveDownloadName({ filename: name, kind: 'file' }), 'notes2024.txt');
+    assert.equal(
+      resolveDownloadName({
+        url: `https://example.com/${encodeURIComponent(`a${mark}b.txt`)}`,
+        kind: 'file',
+      }),
+      'ab.txt'
+    );
+  });
+  // Names in other scripts, and emoji of several parts, stay as they are.
+  ['מסמך.pdf', 'مستند.pdf', '👩‍👩‍👧.png'].forEach((name) => {
+    assert.equal(shownFileName(name), name);
+    assert.equal(resolveDownloadName({ filename: name }), name);
   });
 });
 

@@ -96,6 +96,9 @@ pub enum Https {
     /// It cannot be had, for now or on this system.
     #[default]
     Off,
+    /// This installation of the app never asks for it
+    /// ([`Options::no_tabs_certificate`](crate::Options)).
+    Never,
 }
 
 /// What Open in Browser did.
@@ -170,6 +173,7 @@ pub(crate) struct Browser {
     /// What a sign-out deletes.
     dir: PathBuf,
     certificate: CertificateDir,
+    no_certificate: bool,
     running: tokio::sync::Mutex<Option<Running>>,
     status: Mutex<BrowserTabsStatus>,
     /// The system being asked to trust the certificate, if it is now.
@@ -179,10 +183,11 @@ pub(crate) struct Browser {
 
 impl Browser {
     /// `data` is the app's own folder.
-    pub(crate) fn new(data: &Path) -> Self {
+    pub(crate) fn new(data: &Path, no_certificate: bool) -> Self {
         Self {
             dir: data.join("browser"),
             certificate: CertificateDir::new(data),
+            no_certificate,
             running: tokio::sync::Mutex::new(None),
             status: Mutex::new(BrowserTabsStatus::default()),
             asking: Asking::default(),
@@ -414,6 +419,9 @@ async fn spread<R: Runtime>(app: &AppHandle<R>) {
 /// Answers HTTPS if the system trusts the certificate there is, and says
 /// how HTTPS stands. Changes nothing of the system's and asks nothing.
 async fn offer(browser: &Browser, server: &Server) -> (Https, Found) {
+    if browser.no_certificate {
+        return (Https::Never, Found::Nothing);
+    }
     let unasked = (Https::Unasked, Found::Nothing);
     let (Some(tabs), Some(secured)) = (server.tabs(), browser.certificate.read()) else {
         return unasked;
@@ -473,6 +481,9 @@ fn answer_https(browser: &Browser, tabs: &Tabs, site: &str, certificate: &Certif
 /// new one, and answers HTTPS with it. On Windows and macOS this waits for
 /// the user's answer to the system.
 async fn secure(browser: &Browser, server: &Server) -> Https {
+    if browser.no_certificate {
+        return Https::Never;
+    }
     let now = https::now();
     let mut secured = browser.certificate.read().unwrap_or_else(Secured::new);
     let key_file = browser.certificate.key();
@@ -890,7 +901,8 @@ pub async fn open<R: Runtime>(app: &AppHandle<R>, answer: Option<bool>) -> Resul
         return Err(problem);
     }
     // The first time of all, nothing listens before the answer.
-    if answer.is_none() && system_asks() && app.state::<Browser>().certificate.read().is_none() {
+    let may_ask = system_asks() && !app.state::<Browser>().no_certificate;
+    if answer.is_none() && may_ask && app.state::<Browser>().certificate.read().is_none() {
         let _ = app.emit(QUESTION_EVENT, ());
         return Ok(Opened::Question);
     }
@@ -937,11 +949,54 @@ pub async fn open<R: Runtime>(app: &AppHandle<R>, answer: Option<bool>) -> Resul
             .map(|()| Opened::Browser)
             .map_err(|e| format!("could not note the address: {e}"));
     }
+    open_address(app, &address)
+        .map(|()| Opened::Browser)
+        .map_err(|e| format!("could not open the browser: {e}"))
+}
+
+/// Opens an opening address in the default browser.
+#[cfg(not(target_os = "macos"))]
+fn open_address<R: Runtime>(app: &AppHandle<R>, address: &str) -> Result<(), String> {
     use tauri_plugin_opener::OpenerExt;
     app.opener()
         .open_url(address, None::<&str>)
-        .map(|()| Opened::Browser)
-        .map_err(|e| format!("could not open the browser: {e}"))
+        .map_err(|e| e.to_string())
+}
+
+/// Opens an opening address in the default browser: the app asks the system
+/// itself, with no other program in between that is given the address.
+#[cfg(target_os = "macos")]
+fn open_address<R: Runtime>(_app: &AppHandle<R>, address: &str) -> Result<(), String> {
+    use core_foundation::{
+        base::TCFType,
+        string::CFString,
+        url::{CFURL, CFURLCreateWithString, CFURLRef},
+    };
+
+    #[link(name = "CoreServices", kind = "framework")]
+    unsafe extern "C" {
+        fn LSOpenCFURLRef(url: CFURLRef, launched: *mut CFURLRef) -> i32;
+    }
+
+    let address = CFString::new(address);
+    // SAFETY: what each call is given lives through it, and the address made
+    // is ours to release, if it is not null.
+    let status = unsafe {
+        let url = CFURLCreateWithString(
+            std::ptr::null(),
+            address.as_concrete_TypeRef(),
+            std::ptr::null(),
+        );
+        if url.is_null() {
+            return Err("not an address".to_owned());
+        }
+        let url = CFURL::wrap_under_create_rule(url);
+        LSOpenCFURLRef(url.as_concrete_TypeRef(), std::ptr::null_mut())
+    };
+    match status {
+        0 => Ok(()),
+        status => Err(format!("the system refused ({status})")),
+    }
 }
 
 /// Turns the browser tabs on (listening, without opening a browser) or off:
@@ -1145,7 +1200,7 @@ mod tests {
     fn a_sign_out_ends_the_tabs_name_and_not_the_certificate() {
         let data = std::env::temp_dir().join(format!("dirac-browser-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&data);
-        let browser = Browser::new(&data);
+        let browser = Browser::new(&data, false);
         let mut secured = Secured::new();
         secured.declined = true;
         browser.certificate.save(&secured).unwrap();

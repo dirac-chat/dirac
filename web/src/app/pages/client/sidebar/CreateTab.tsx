@@ -39,12 +39,13 @@ import { useCreateSelected } from '../../../hooks/router/useCreateSelected';
 import { JoinAddressPrompt } from '../../../components/join-address-prompt';
 import { _RoomSearchParams } from '../../paths';
 import { ScreenSize, useScreenSizeContext } from '../../../hooks/useScreenSize';
-import { mobileOrTablet } from '../../../utils/user-agent';
+import { useMenuInDrawer } from '../../../hooks/usePointerInput';
 import { MobileActionMenu } from '../../../components/mobile-action-menu';
 import { PopOut } from '../../../components/popout';
 import { useSwitchAccount } from '../../../hooks/useSwitchAccount';
 import { useAccount } from '../../../../backend/hooks';
 import { useClientConfig } from '../../../hooks/useClientConfig';
+import { useSetMobileNavOpen } from '../../../state/mobileNav';
 import { readNavToActivePath } from '../../../state/navToActivePath';
 import { getMxIdServer } from '../../../utils/matrix';
 
@@ -75,10 +76,11 @@ export function CreateTab({ account: fixed, choices }: CreateTabProps = {}) {
   const foreign = account !== undefined;
   const createSelected = useCreateSelected() && !foreign;
   const screenSize = useScreenSizeContext();
-  const mobileMenu = screenSize === ScreenSize.Mobile || mobileOrTablet();
 
   const navigate = useNavigate();
+  const setMobileNavOpen = useSetMobileNavOpen();
   const [menuCords, setMenuCords] = useState<RectCords>();
+  const mobileMenu = useMenuInDrawer(menuCords);
   const [joinAddress, setJoinAddress] = useState(false);
 
   const handleMenu: MouseEventHandler<HTMLButtonElement> = (evt) => {
@@ -91,12 +93,16 @@ export function CreateTab({ account: fixed, choices }: CreateTabProps = {}) {
     if (account !== undefined) {
       switchTo(account, { kind: 'path', path }).catch(() => undefined);
     } else {
-      navigate(path);
+      // Open already, it is no second step for Back.
+      const same = (one: string) => one.replace(/\/+$/, '');
+      navigate(path, { replace: same(path) === same(location.pathname) });
     }
   };
 
   const handleCreateSpace = () => {
     openPage(getCreatePath());
+    // Asked for from the list lying over that very page.
+    if (createSelected) setMobileNavOpen(false);
     setMenuCords(undefined);
   };
 

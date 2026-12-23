@@ -8,6 +8,7 @@ import React, {
   useMemo,
   useRef,
   useState,
+  useId,
 } from 'react';
 import {
   Box,
@@ -24,7 +25,6 @@ import {
   Scroll,
   Input,
   Badge,
-  RectCords,
   Button,
   Spinner,
 } from 'folds';
@@ -64,6 +64,7 @@ import { TimeZone, parseDateTimeLocal, timeDateAndTime } from '../../utils/time'
 import { useSetting, useTimeZone } from '../../state/preferences';
 import { PopOut } from '../../components/popout';
 import { FILTER_NAMES, HAS_OPTIONS } from './filterValues';
+import { useBoxAnchor } from './filterBoxes';
 import { SearchFieldText } from './searchField.css';
 import { userIdName } from '../../hooks/useMembers';
 
@@ -146,7 +147,7 @@ export function OrderButton({
   oldestNote,
   asButton,
 }: OrderButtonProps) {
-  const [menuAnchor, setMenuAnchor] = useState<RectCords>();
+  const [menuAnchor, setMenuAnchor] = useBoxAnchor();
   const rankOrder = order === SearchOrderBy.Rank;
   const oldestOrder = order === SearchOrderOldest;
   let orderLabel = 'Newest';
@@ -362,7 +363,7 @@ function ReactionGlyph({
   if (reaction.reactionKind === 'custom' && reaction.reactionMxcUrl) {
     return (
       <img
-        src={media.mxcUrlToHttp(reaction.reactionMxcUrl) ?? reaction.reactionMxcUrl}
+        src={media.mxcUrlToHttp(reaction.reactionMxcUrl) ?? undefined}
         alt={reaction.shortcode ?? reaction.reactionMxcUrl}
         style={{ width: toRem(16), height: toRem(16), objectFit: 'contain' }}
       />
@@ -386,8 +387,10 @@ export function SelectRoomButton({
   trigger,
 }: SelectRoomButtonProps) {
   const roomStore = useRooms();
-  const scrollRef = useRef<HTMLDivElement>(null);
-  const [menuAnchor, setMenuAnchor] = useState<RectCords>();
+  // State, not a ref: a sheet may draw its content after this has rendered, and
+  // the list then has to render again to fill it.
+  const [scroller, setScroller] = useState<HTMLDivElement | null>(null);
+  const [menuAnchor, setMenuAnchor] = useBoxAnchor();
 
   const getRoomNameStr: SearchItemStrGetter<string> = useCallback(
     (rId) => roomStore.get(rId)?.name ?? rId,
@@ -403,7 +406,7 @@ export function SelectRoomButton({
 
   const virtualizer = useVirtualizer({
     count: rooms.length,
-    getScrollElement: () => scrollRef.current,
+    getScrollElement: () => scroller,
     estimateSize: () => 32,
     overscan: 5,
   });
@@ -479,7 +482,7 @@ export function SelectRoomButton({
                   }
                 />
               </Box>
-              <Scroll ref={scrollRef} size="300" hideTrack>
+              <Scroll ref={setScroller} size="300" hideTrack>
                 <Box
                   direction="Column"
                   gap="100"
@@ -571,8 +574,8 @@ export function SelectAuthorButton({
   trigger,
 }: SelectAuthorButtonProps) {
   const command = useCommand();
-  const scrollRef = useRef<HTMLDivElement>(null);
-  const [menuAnchor, setMenuAnchor] = useState<RectCords>();
+  const [scroller, setScroller] = useState<HTMLDivElement | null>(null);
+  const [menuAnchor, setMenuAnchor] = useBoxAnchor();
   const [query, setQuery] = useState('');
   const [foundAuthors, setAuthors, stamp, failAuthors, authorsFailed] = useStampedState<string[]>(
     []
@@ -622,7 +625,7 @@ export function SelectAuthorButton({
 
   const virtualizer = useVirtualizer({
     count: authors.length,
-    getScrollElement: () => scrollRef.current,
+    getScrollElement: () => scroller,
     estimateSize: () => 32,
     overscan: 5,
   });
@@ -676,7 +679,7 @@ export function SelectAuthorButton({
                   placeholder={FILTER_NAMES.senders}
                 />
               </Box>
-              <Scroll ref={scrollRef} size="300" hideTrack>
+              <Scroll ref={setScroller} size="300" hideTrack>
                 <Box
                   direction="Column"
                   gap="100"
@@ -763,8 +766,8 @@ export function SelectMentionButton({
   trigger,
 }: SelectMentionButtonProps) {
   const command = useCommand();
-  const scrollRef = useRef<HTMLDivElement>(null);
-  const [menuAnchor, setMenuAnchor] = useState<RectCords>();
+  const [scroller, setScroller] = useState<HTMLDivElement | null>(null);
+  const [menuAnchor, setMenuAnchor] = useBoxAnchor();
   const [query, setQuery] = useState('');
   const [foundMentioned, setMentionedUsers, stamp, failMentioned, mentionedFailed] =
     useStampedState<string[]>([]);
@@ -813,7 +816,7 @@ export function SelectMentionButton({
 
   const virtualizer = useVirtualizer({
     count: mentionedUsers.length,
-    getScrollElement: () => scrollRef.current,
+    getScrollElement: () => scroller,
     estimateSize: () => 32,
     overscan: 5,
   });
@@ -867,7 +870,7 @@ export function SelectMentionButton({
                   placeholder={FILTER_NAMES.mentions}
                 />
               </Box>
-              <Scroll ref={scrollRef} size="300" hideTrack>
+              <Scroll ref={setScroller} size="300" hideTrack>
                 <Box
                   direction="Column"
                   gap="100"
@@ -954,8 +957,8 @@ export function SelectDomainButton({
   trigger,
 }: SelectDomainButtonProps) {
   const command = useCommand();
-  const scrollRef = useRef<HTMLDivElement>(null);
-  const [menuAnchor, setMenuAnchor] = useState<RectCords>();
+  const [scroller, setScroller] = useState<HTMLDivElement | null>(null);
+  const [menuAnchor, setMenuAnchor] = useBoxAnchor();
   const [query, setQuery] = useState('');
   const [foundDomains, setDomains, stamp, failDomains, domainsFailed] = useStampedState<string[]>(
     []
@@ -1000,7 +1003,7 @@ export function SelectDomainButton({
 
   const virtualizer = useVirtualizer({
     count: domains.length,
-    getScrollElement: () => scrollRef.current,
+    getScrollElement: () => scroller,
     estimateSize: () => 32,
     overscan: 5,
   });
@@ -1054,7 +1057,7 @@ export function SelectDomainButton({
                   placeholder={FILTER_NAMES.domains}
                 />
               </Box>
-              <Scroll ref={scrollRef} size="300" hideTrack>
+              <Scroll ref={setScroller} size="300" hideTrack>
                 <Box
                   direction="Column"
                   gap="100"
@@ -1135,7 +1138,7 @@ export function ReactionFilterButton({
   const command = useCommand();
   const media = useMediaClient();
   const scrollRef = useRef<HTMLDivElement>(null);
-  const [menuAnchor, setMenuAnchor] = useState<RectCords>();
+  const [menuAnchor, setMenuAnchor] = useBoxAnchor();
   const emojiCatalog = useEmojiCatalog(!!menuAnchor);
   const [reactionQuery, setReactionQuery] = useState('');
   const [reactorQuery, setReactorQuery] = useState('');
@@ -1459,9 +1462,7 @@ export function ReactionFilterButton({
                           before={
                             option.reactionKind === 'custom' && option.reactionMxcUrl ? (
                               <img
-                                src={
-                                  media.mxcUrlToHttp(option.reactionMxcUrl) ?? option.reactionMxcUrl
-                                }
+                                src={media.mxcUrlToHttp(option.reactionMxcUrl) ?? undefined}
                                 alt={option.shortcode}
                                 style={{
                                   width: toRem(18),
@@ -1622,7 +1623,7 @@ type HasButtonProps = {
   trigger?: PickerTrigger;
 };
 export function HasButton({ selectedHasTypes, onChange, trigger }: HasButtonProps) {
-  const [menuAnchor, setMenuAnchor] = useState<RectCords>();
+  const [menuAnchor, setMenuAnchor] = useBoxAnchor();
 
   const handleOpenMenu: MouseEventHandler<HTMLButtonElement> = (evt) => {
     setMenuAnchor(evt.currentTarget.getBoundingClientRect());
@@ -1724,7 +1725,8 @@ export function DateFilterButton({
   onChange,
   trigger,
 }: DateFilterButtonProps) {
-  const [menuAnchor, setMenuAnchor] = useState<RectCords>();
+  const id = useId();
+  const [menuAnchor, setMenuAnchor] = useBoxAnchor();
   const [draftValue, setDraftValue] = useState(value ?? '');
   const [dateFormatString] = useSetting('dateFormat');
   const [hour24Clock] = useSetting('clock24');
@@ -1787,8 +1789,11 @@ export function DateFilterButton({
         >
           <Menu variant="Surface" style={{ width: toRem(280) }}>
             <Box direction="Column" gap="200" style={{ padding: config.space.S200 }}>
-              <Text size="L400">{label}</Text>
+              <Text id={`${id}label`} size="L400">
+                {label}
+              </Text>
               <Input
+                aria-labelledby={`${id}label`}
                 type="datetime-local"
                 size="300"
                 variant="Background"

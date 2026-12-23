@@ -1,5 +1,4 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { FocusTrap } from 'focus-trap-react';
 import {
   Box,
   Button,
@@ -14,13 +13,14 @@ import {
   Text,
 } from 'folds';
 import { OverlayCenter } from './OverlayCenter';
+import { DialogTrap } from './DialogTrap';
 import { useDesktopExternalLinks } from '../hooks/useDesktopExternalLinks';
 import { useElementSizeObserver } from '../hooks/useElementSizeObserver';
 import { ScreenSize, useScreenSizeContext } from '../hooks/useScreenSize';
 import { useSetting } from '../state/preferences';
 import { setExternalUrlConfirmationHandler } from '../utils/desktop';
 import { appAnswers } from '../host/ways';
-import { stopPropagation } from '../utils/keyboard';
+import { DIALOG_START } from '../utils/dialogFocus';
 
 const COMPACT_DIALOG_BREAKPOINT = 520;
 
@@ -93,14 +93,7 @@ export function DesktopExternalLinkManager() {
   return (
     <Overlay open backdrop={<OverlayBackdrop />}>
       <OverlayCenter>
-        <FocusTrap
-          focusTrapOptions={{
-            initialFocus: false,
-            onDeactivate: handleCancel,
-            clickOutsideDeactivates: true,
-            escapeDeactivates: stopPropagation,
-          }}
-        >
+        <DialogTrap requestClose={handleCancel}>
           <Dialog
             variant="Surface"
             style={{
@@ -123,7 +116,7 @@ export function DesktopExternalLinkManager() {
               <Box grow="Yes">
                 <Text size="H4">Open Link in Browser?</Text>
               </Box>
-              <IconButton size="300" onClick={handleCancel} radii="300">
+              <IconButton size="300" onClick={handleCancel} radii="300" aria-label="Close">
                 <Icon src={Icons.Cross} />
               </IconButton>
             </Header>
@@ -166,6 +159,7 @@ export function DesktopExternalLinkManager() {
                   </Text>
                 </Button>
                 <Button
+                  {...DIALOG_START}
                   size="300"
                   variant="Primary"
                   radii="300"
@@ -191,7 +185,7 @@ export function DesktopExternalLinkManager() {
               </Box>
             </Box>
           </Dialog>
-        </FocusTrap>
+        </DialogTrap>
       </OverlayCenter>
     </Overlay>
   );

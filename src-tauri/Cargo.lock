@@ -1508,7 +1508,7 @@ dependencies = [
 
 [[package]]
 name = "dirac"
-version = "2.0.0-alpha.16"
+version = "2.0.0-alpha.17"
 dependencies = [
  "base64 0.23.1",
  "block2",
@@ -1607,6 +1607,7 @@ dependencies = [
  "futures-util",
  "getrandom 0.4.3",
  "http",
+ "libc",
  "matrix-sdk",
  "percent-encoding",
  "rcgen",
@@ -1643,6 +1644,9 @@ dependencies = [
  "libloading 0.8.9",
  "matrix-sdk",
  "ndk-context",
+ "objc2",
+ "objc2-foundation",
+ "objc2-ui-kit",
  "percent-encoding",
  "rustls-platform-verifier",
  "security-framework",
@@ -7084,6 +7088,7 @@ dependencies = [
 name = "tauri-plugin-single-instance"
 version = "2.5.5"
 dependencies = [
+ "libc",
  "tauri",
  "tokio",
  "tracing",

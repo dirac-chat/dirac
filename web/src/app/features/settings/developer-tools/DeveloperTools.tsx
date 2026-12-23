@@ -1,11 +1,11 @@
 import { notifier } from '../../../host/ways';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Box, Text, Scroll, Switch, Button } from 'folds';
+import { Box, Text, Scroll, Button } from 'folds';
 import { Page, PageContent, PageHeader } from '../../../components/page';
 import { SettingsHeaderClose } from '../../../components/SettingsHeaderClose';
 import { SequenceCard } from '../../../components/sequence-card';
 import { SequenceCardStyle, SettingsPageContent } from '../styles.css';
-import { SettingTile } from '../../../components/setting-tile';
+import { SettingTile, SettingSwitch } from '../../../components/setting-tile';
 import { useSetting } from '../../../state/hooks/settings';
 import { settingsAtom } from '../../../state/settings';
 import { loggedInAccounts } from '../../../state/backend';
@@ -175,9 +175,8 @@ export function DeveloperTools({ requestClose }: DeveloperToolsProps) {
                   <SettingTile
                     title="Enable Developer Tools"
                     after={
-                      <Switch
+                      <SettingSwitch
                         variant="Primary"
-                        aria-label="Enable Developer Tools"
                         value={developerTools}
                         onChange={setDeveloperTools}
                       />

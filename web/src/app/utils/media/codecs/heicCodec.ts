@@ -59,16 +59,27 @@ export const sniffIsHeicFile = async (file: Blob): Promise<boolean> => {
   return isHeicBytes(head);
 };
 
-const decodeToImageData = async (file: Blob): Promise<ImageData> => {
+/**
+ * How large a HEIC may be and how long it may take: one received, which
+ * decodes by itself as its message is shown, and one of this person's own,
+ * on its way out. Phones make them of up to 50 megapixels, some of 200.
+ */
+const RECEIVED_LIMITS = { maxPixels: 64_000_000, timeLimitMs: 30_000 };
+const OWN_LIMITS = { maxPixels: 256_000_000, timeLimitMs: 120_000 };
+
+const decodeToImageData = async (
+  file: Blob,
+  limits: typeof RECEIVED_LIMITS
+): Promise<ImageData> => {
   const buffer = await file.arrayBuffer();
-  const { width, height, rgba } = await getHeicDecoderClient().decode(buffer);
+  const { width, height, rgba } = await getHeicDecoderClient().decode(buffer, limits);
   return new ImageData(rgba, width, height);
 };
 
 // Decode a HEIC into an ImageBitmap the existing canvas compression path can
 // consume exactly like a `createImageBitmap(file)` result.
 export const decodeHeicToImageBitmap = async (file: Blob): Promise<ImageBitmap> => {
-  const imageData = await decodeToImageData(file);
+  const imageData = await decodeToImageData(file, OWN_LIMITS);
   return createImageBitmap(imageData);
 };
 
@@ -83,9 +94,10 @@ const canvasToBlob = (canvas: HTMLCanvasElement, type: string, quality?: number)
 
 // Decode a HEIC to a browser-displayable blob (JPEG) for inline rendering on the
 // receive side, where the webview can't show image/heic itself. Full resolution
-// is preserved; the caller owns the returned object URL.
+// is preserved; the caller owns the returned object URL. Rejects with
+// `MediaTooLargeError` when it is too large to be decoded here.
 export const decodeHeicToDisplayBlob = async (file: Blob): Promise<Blob> => {
-  const imageData = await decodeToImageData(file);
+  const imageData = await decodeToImageData(file, RECEIVED_LIMITS);
   const canvas = document.createElement('canvas');
   canvas.width = imageData.width;
   canvas.height = imageData.height;
@@ -101,7 +113,10 @@ export const decodeHeicToDisplayBlob = async (file: Blob): Promise<Blob> => {
  */
 export const decodeHeicPreview = async (file: Blob, maxSize: number): Promise<Blob> => {
   const buffer = await file.arrayBuffer();
-  const { width, height, rgba } = await getHeicDecoderClient().decode(buffer, maxSize);
+  const { width, height, rgba } = await getHeicDecoderClient().decode(buffer, {
+    ...OWN_LIMITS,
+    maxSize,
+  });
   const canvas = document.createElement('canvas');
   canvas.width = width;
   canvas.height = height;
@@ -111,19 +126,8 @@ export const decodeHeicPreview = async (file: Blob, maxSize: number): Promise<Bl
   return canvasToBlob(canvas, 'image/jpeg', 0.85);
 };
 
-// Receive-side pass-through: given the raw bytes of an inbound media blob (and
-// its declared mime), return a displayable JPEG blob if it is HEIC/HEIF, or the
-// original blob untouched otherwise. Sniffs the bytes when the mime is missing
-// or non-committal, since senders frequently mislabel HEIC.
-export const maybeDecodeHeicForDisplay = async (
-  blob: Blob,
-  mimeType?: string
-): Promise<Blob> => {
-  // Trust a committal image mime; only sniff bytes when the label is missing or
-  // generic (senders routinely ship HEIC as application/octet-stream).
-  const type = mimeType?.split(';')[0].trim().toLowerCase();
-  const shouldSniff = !type || type === 'application/octet-stream';
-  const heic = isHeicMimeType(type) || (shouldSniff && (await sniffIsHeicFile(blob)));
-  if (!heic) return blob;
-  return decodeHeicToDisplayBlob(blob);
-};
+// Receive-side pass-through: given the raw bytes of an inbound media blob,
+// return a displayable JPEG blob if they are HEIC/HEIF, or the original blob
+// untouched otherwise. The bytes decide, as senders frequently mislabel HEIC.
+export const maybeDecodeHeicForDisplay = async (blob: Blob): Promise<Blob> =>
+  (await sniffIsHeicFile(blob)) ? decodeHeicToDisplayBlob(blob) : blob;

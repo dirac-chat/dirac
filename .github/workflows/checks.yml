@@ -17,10 +17,11 @@ jobs:
   checks:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           submodules: true
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
           cache: npm
@@ -50,8 +51,10 @@ jobs:
       run:
         working-directory: web
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
           cache: npm
@@ -75,8 +78,9 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           submodules: true
       - name: Install the system libraries the Tauri host links
         run: |
@@ -87,7 +91,7 @@ jobs:
         run: |
           rustup show active-toolchain || rustup toolchain install
           rustc --version
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: backend
       - name: Formatting
@@ -104,6 +108,13 @@ jobs:
           cargo clippy -p dirac-host-web --target wasm32-unknown-unknown -- -D warnings
           # SQLite in it is compiled from C, with the runner's clang.
           cargo clippy -p dirac-index-web --target wasm32-unknown-unknown -- -D warnings
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+      - name: The list of licenses is current
+        # The crates of every app, read again; the script tests compare what
+        # needs no Rust.
+        run: node ../scripts/licenses.mjs check
       - name: The UI's generated types are current
         run: |
           cargo run -p dirac-protocol --bin gen_ts -- "$RUNNER_TEMP/protocol.gen.ts"

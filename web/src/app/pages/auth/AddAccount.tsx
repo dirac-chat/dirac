@@ -13,10 +13,10 @@ import {
   color,
   config,
 } from 'folds';
-import { FocusTrap } from 'focus-trap-react';
 import { NavigationType, useLocation, useNavigate, useNavigationType } from 'react-router-dom';
 import { useAuthKeyboard } from './useAuthKeyboard';
 import { OverlayCenter } from '../../components/OverlayCenter';
+import { DialogTrap } from '../../components/DialogTrap';
 import { useAppBackend } from '../../components/BackendLoader';
 import { FullScreenView } from '../../components/FullScreenView';
 import {
@@ -31,7 +31,6 @@ import { SwitchOutcome, useSwitchAccount } from '../../hooks/useSwitchAccount';
 import { getLastActivePath } from '../lastActivePath';
 import { AppBackend, isLoggedIn, pickActiveAccount, waitForAccount } from '../../state/backend';
 import { tellAlreadySignedIn } from '../../utils/alreadySignedIn';
-import { stopPropagation } from '../../utils/keyboard';
 import { mobileOrTablet } from '../../utils/user-agent';
 import {
   AddAccountView,
@@ -168,7 +167,6 @@ function AddAccountDialog({ view, backend, shown: stillShown }: DialogProps) {
   const switchTo = useSwitchAccount();
   const screenSize = useScreenSizeContext();
   const fullScreen = screenSize === ScreenSize.Mobile || mobileOrTablet();
-  const frameRef = useRef<HTMLDivElement>(null);
   const [failure, setFailure] = useState<string | undefined>(() => {
     const carried = carriedFailure;
     carriedFailure = undefined;
@@ -521,20 +519,14 @@ function AddAccountDialog({ view, backend, shown: stillShown }: DialogProps) {
   return (
     <Overlay open backdrop={<OverlayBackdrop />}>
       <OverlayCenter>
-        <FocusTrap
+        <DialogTrap
+          requestClose={cancel}
           focusTrapOptions={{
-            initialFocus: false,
-            returnFocusOnDeactivate: false,
-            onDeactivate: cancel,
             // A click beside the dialog does not throw away what was typed.
             clickOutsideDeactivates: false,
-            escapeDeactivates: stopPropagation,
-            fallbackFocus: () => frameRef.current as HTMLDivElement,
           }}
         >
           <Modal
-            ref={frameRef}
-            tabIndex={-1}
             size="300"
             variant="Surface"
             flexHeight
@@ -543,7 +535,7 @@ function AddAccountDialog({ view, backend, shown: stillShown }: DialogProps) {
           >
             {frame}
           </Modal>
-        </FocusTrap>
+        </DialogTrap>
       </OverlayCenter>
     </Overlay>
   );

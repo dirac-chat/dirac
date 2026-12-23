@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Box, Button, Switch, Text } from 'folds';
+import { Box, Button, Text } from 'folds';
 import { useSetting } from '../../state/preferences';
-import { SettingTile } from '../setting-tile';
+import { SettingTile, SettingSwitch } from '../setting-tile';
 import { usePackUploadClient } from '../../hooks/usePackClient';
 import { useMediaConfig } from '../../hooks/useMediaConfig';
 import { useMediaAuthentication } from '../../hooks/useMediaAuthentication';
@@ -20,14 +20,7 @@ export function PackOptimizationSwitch() {
     <SettingTile
       title="Optimize emojis & stickers"
       description="Reduce upload size while keeping transparency and animation. Applies to newly selected files."
-      after={
-        <Switch
-          aria-label="Optimize emojis & stickers"
-          variant="Primary"
-          value={enabled}
-          onChange={setEnabled}
-        />
-      }
+      after={<SettingSwitch variant="Primary" value={enabled} onChange={setEnabled} />}
     />
   );
 }

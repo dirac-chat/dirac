@@ -1,10 +1,10 @@
 import React from 'react';
-import { FocusTrap } from 'focus-trap-react';
 import { Box, Button, Dialog, Header, Overlay, OverlayBackdrop, Text, config } from 'folds';
 import { OverlayCenter } from '../../components/OverlayCenter';
+import { DialogTrap } from '../../components/DialogTrap';
 import { useModalHistoryClose } from '../../hooks/useModalHistoryClose';
-import { stopPropagation } from '../../utils/keyboard';
 import type { RefusedItem } from '../../utils/shareTarget';
+import { DIALOG_START } from '../../utils/dialogFocus';
 
 type ShareRefusedProps = {
   items: RefusedItem[];
@@ -30,14 +30,13 @@ export function ShareRefused({ items, onClose }: ShareRefusedProps) {
   return (
     <Overlay open backdrop={<OverlayBackdrop />} onClick={onClose}>
       <OverlayCenter>
-        <FocusTrap
+        <DialogTrap
+          requestClose={onClose}
           focusTrapOptions={{
-            initialFocus: false,
-            onDeactivate: onClose,
             // A system Back swipe can begin with a touch on the backdrop.
             // Dismiss on the click, after the gesture has completed.
+            clickOutsideDeactivates: false,
             allowOutsideClick: true,
-            escapeDeactivates: stopPropagation,
           }}
         >
           <Dialog
@@ -74,12 +73,12 @@ export function ShareRefused({ items, onClose }: ShareRefusedProps) {
                   </Box>
                 ))}
               </Box>
-              <Button variant="Primary" onClick={onClose}>
+              <Button {...DIALOG_START} variant="Primary" onClick={onClose}>
                 <Text size="B400">OK</Text>
               </Button>
             </Box>
           </Dialog>
-        </FocusTrap>
+        </DialogTrap>
       </OverlayCenter>
     </Overlay>
   );

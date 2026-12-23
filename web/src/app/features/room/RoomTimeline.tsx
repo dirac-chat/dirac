@@ -63,6 +63,7 @@ import { mobileOrTablet } from '../../utils/user-agent';
 import { replyDraftOf } from './message/replyDraft';
 import { useEditNewestOnUp } from './editNewestOnUp';
 import { makeStateEventParser, humanizeEventType, StateEventLike } from './stateEventParser';
+import { indefiniteArticle } from '../../utils/article';
 import { parseMembership, parseProfileChange } from './memberEventParser';
 import * as css from './RoomTimeline.css';
 import { markAsReadFailure, roomSetKey } from '../../utils/markRoomsRead';
@@ -92,8 +93,9 @@ import {
   TimedRead,
   withRead,
 } from './timelineRead';
-import { getPowerLevelTag, PowerLevelTags } from '../../hooks/usePowerLevelTags';
-import { SenderLook, useSenderLook } from '../../hooks/usePowerTags';
+import { getPowerLevelTag } from '../../hooks/usePowerLevelTags';
+import { IPowerLevels } from '../../hooks/usePowerLevels';
+import { SenderLook, usePowerTags, useSenderLook } from '../../hooks/usePowerTags';
 import {
   EventItem,
   Focus,
@@ -144,7 +146,6 @@ import { OwnReads, onlyOwnSince } from './ownReads';
 import { PollView } from './message/PollView';
 import { RoomIntro } from '../../components/room-intro';
 import { usePushNotice } from '../../hooks/useNotice';
-import { changePins, pinsShown } from '../../utils/changePins';
 import { wasCancelled } from '../../utils/quietRetry';
 import { cacheMessage, getCachedMessage } from '../../plugins/message-cache';
 import { useTimelineImageViewer } from './timelineImageViewer';
@@ -359,7 +360,7 @@ type TimelineRowContext = {
   onUsernameClick: MouseEventHandler<HTMLButtonElement>;
   onReply: (item: EventItem, startThread?: boolean) => void;
   /** Answering has somewhere to go: the composer is there, and not busy with an edit. */
-  canSwipeReply: boolean;
+  offersReply: boolean;
   onReactionToggle: (itemId: string, key: string, shortcode?: string, source?: 'join') => void;
   onEdit: (item?: EventItem) => void;
   onPinToggle: (eventId: string) => void;
@@ -671,13 +672,14 @@ const describeEvent = (
     };
   }
   const type = body.t === 'other' || body.t === 'failedToParse' ? body.eventType : body.t;
+  const typeName = humanizeEventType(type);
   return {
     icon: Icons.Code,
     body: (
       <>
         <b>{senderName}</b>
-        {' sent a '}
-        <b>{humanizeEventType(type)}</b>
+        {` sent ${indefiniteArticle(typeName)} `}
+        <b>{typeName}</b>
         {' event'}
       </>
     ),
@@ -730,7 +732,7 @@ function TimelineRowInner({
         onUserClick={ctx.onUserClick}
         onUsernameClick={ctx.onUsernameClick}
         onReply={ctx.onReply}
-        canSwipeReply={ctx.canSwipeReply}
+        offersReply={ctx.offersReply}
         onReactionToggle={ctx.onReactionToggle}
         onEdit={ctx.onEdit}
         onPinToggle={ctx.onPinToggle}
@@ -755,6 +757,7 @@ function TimelineRowInner({
           isPinned={(eventId) => ctx.pinned.has(eventId)}
           canDelete={(image) => ctx.canRedact || (ctx.canDeleteOwn && image.isOwn)}
           onReply={ctx.onReply}
+          offersReply={ctx.offersReply}
           onReactionToggle={ctx.onReactionToggle}
           onEdit={ctx.onEdit}
           onPinToggle={ctx.onPinToggle}
@@ -792,7 +795,7 @@ function TimelineRowInner({
         onUserClick={ctx.onUserClick}
         onUsernameClick={ctx.onUsernameClick}
         onReply={ctx.onReply}
-        canSwipeReply={ctx.canSwipeReply}
+        offersReply={ctx.offersReply}
         onReactionToggle={ctx.onReactionToggle}
         onEdit={item.body.t === 'message' ? ctx.onEdit : undefined}
         onPinToggle={ctx.onPinToggle}
@@ -929,12 +932,6 @@ const TimelineRowView = memo(
     prev.ctx === next.ctx
 );
 
-const DEFAULT_POWER_TAGS: PowerLevelTags = {
-  100: { name: 'Admin' },
-  50: { name: 'Moderator' },
-  0: { name: 'Member' },
-};
-
 // The place reading stopped that the user was already offered, by sign-in
 // and room: it
 // is not offered again when the room's timeline is built anew.
@@ -1051,6 +1048,7 @@ export function RoomTimeline({
   // Names in the color of their power tag; in a direct chat, and with the
   // legacy setting, in a color of each user's own.
   const senderLook = useSenderLook(roomId, details, direct);
+  const powerTags = usePowerTags(roomId, details.powerLevels as IPowerLevels);
 
   // ---- what the room holds
 
@@ -2068,10 +2066,11 @@ export function RoomTimeline({
 
   const [painted, setPainted] = useState(false);
   useEffect(() => {
-    if (!painted || counted || !synced) return undefined;
+    // Without a connection nothing counts the room: the wait starts with it.
+    if (!painted || counted || !synced || !syncCounting) return undefined;
     const timer = window.setTimeout(() => setCounted(true), COUNT_WAIT_MS);
     return () => window.clearTimeout(timer);
-  }, [painted, counted, synced]);
+  }, [painted, counted, synced, syncCounting]);
   const paintedRef = useRef(false);
   const paintFrameRef = useRef<number>(undefined);
   const onPaintedRef = useRef(onPainted);
@@ -2980,12 +2979,12 @@ export function RoomTimeline({
       makeStateEventParser({
         memberName: nameOf,
         roomName: (id) => rooms.get(id)?.name,
-        powerName: (power) => getPowerLevelTag(DEFAULT_POWER_TAGS, power).name,
+        powerName: (power) => getPowerLevelTag(powerTags, power).name,
         renderEvents: (eventIds) => (
           <EventPreviewList roomId={roomId} eventIds={eventIds} onClick={handleOpenReply} />
         ),
       }),
-    [nameOf, rooms, roomId, handleOpenReply]
+    [nameOf, rooms, powerTags, roomId, handleOpenReply]
   );
 
   const handleJumpToUnread = () => {
@@ -3040,7 +3039,7 @@ export function RoomTimeline({
     [setReplyDraft, editor, editId]
   );
 
-  const canSwipeReply = canMessage && !room.tombstoned && !(editId && mobileOrTablet());
+  const offersReply = canMessage && !room.tombstoned && !(editId && mobileOrTablet());
 
   const handleReactionToggle = useCallback(
     (itemId: string, key: string, shortcode?: string, source?: 'join') => {
@@ -3066,17 +3065,16 @@ export function RoomTimeline({
 
   const pinnedIds = details.pinnedEventIds;
   const pinned = useMemo(() => new Set(pinnedIds), [pinnedIds]);
-  useEffect(() => pinsShown(account, roomId, pinnedIds), [account, roomId, pinnedIds]);
   const handlePinToggle = useCallback(
     (targetId: string) => {
       const pin = !pinnedIds.includes(targetId);
-      changePins(command, account, roomId, targetId, pin, pinnedIds).catch((error) => {
+      command('room.setPinned', { roomId, eventId: targetId, pinned: pin }).catch((error) => {
         console.error('[RoomTimeline] Failed to change the pinned messages:', error);
         if (wasCancelled(error)) return;
         pushNotice(pin ? 'Could not pin the message.' : 'Could not unpin the message.', 'error');
       });
     },
-    [command, account, roomId, pinnedIds, pushNotice]
+    [command, roomId, pinnedIds, pushNotice]
   );
 
   // The message being edited comes into view, its rows mounted first if the
@@ -3198,7 +3196,7 @@ export function RoomTimeline({
       onUserClick: handleUserClick,
       onUsernameClick: handleUsernameClick,
       onReply: handleReply,
-      canSwipeReply,
+      offersReply,
       onReactionToggle: handleReactionToggle,
       onEdit: handleEdit,
       onPinToggle: handlePinToggle,
@@ -3235,7 +3233,7 @@ export function RoomTimeline({
       handleUserClick,
       handleUsernameClick,
       handleReply,
-      canSwipeReply,
+      offersReply,
       handleReactionToggle,
       handleEdit,
       handlePinToggle,

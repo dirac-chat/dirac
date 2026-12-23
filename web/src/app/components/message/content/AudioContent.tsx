@@ -134,6 +134,7 @@ export function AudioContent({
   return renderMediaControl({
     after: (
       <Range
+        label="Position"
         step={1}
         min={0}
         max={duration || 1}
@@ -200,10 +201,12 @@ export function AudioContent({
           radii="Pill"
           onClick={() => setMute(!mute)}
           aria-pressed={mute}
+          aria-label="Mute"
         >
           <Icon src={mute ? Icons.VolumeMute : Icons.VolumeHigh} size="50" />
         </IconButton>
         <Range
+          label="Volume"
           step={0.1}
           min={0}
           max={1}

@@ -47,6 +47,18 @@ test('a list written since the merge is read as it is', (t) => {
   assert.deepEqual([...closed].sort(), ['home|muted', 'home|pinned']);
 });
 
+test('an empty storage stays empty when the closed sections are read', (t) => {
+  const storage = withStorage(t, {});
+  const closed = createStore().get(makeClosedNavCategoriesAtom('@riley:example.org'));
+  assert.deepEqual(closed, new Set());
+  assert.equal(storage.size, 0);
+  // So a storage that is full does not stop them from being read either.
+  localStorage.setItem = () => {
+    throw new Error('the storage is full');
+  };
+  assert.deepEqual(createStore().get(makeClosedNavCategoriesAtom('@riley:example.org')), new Set());
+});
+
 test('closing a section after the merge is kept as it is', (t) => {
   const storage = withStorage(t, {});
   const store = createStore();

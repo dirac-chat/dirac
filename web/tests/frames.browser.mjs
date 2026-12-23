@@ -129,6 +129,53 @@ try {
     console.log(`element call ${path} started: ${booted}`);
     assert.equal(booted, 'booted', path);
   }
+  // It starts again when its frame is loaded again.
+  const again = page
+    .frames()
+    .filter((f) => f !== page.mainFrame())
+    .pop();
+  await again.evaluate(() => window.location.reload()).catch(() => undefined);
+  await again.waitForFunction(
+    () => (document.getElementById('root')?.childElementCount ?? 0) > 0,
+    null,
+    { timeout: 20_000 }
+  );
+  assert.match(again.url(), /\/public\/element-call\//);
+  console.log('element call in a frame loaded again: started');
+
+  // Outside a frame Element Call does not start: the client opens instead.
+  // eslint-disable-next-line no-restricted-syntax
+  for (const path of [
+    '/public/element-call/index.html',
+    '/public/element-call/index.html?widgetId=w&roomId=!a:example.org&userId=@a:example.org',
+    '/public/element-call/',
+    '/public/element-call',
+  ]) {
+    // eslint-disable-next-line no-await-in-loop
+    const alone = await context.newPage();
+    // What the page at Element Call's address built, if it built anything.
+    const started = [];
+    alone.on('console', (message) => {
+      if (message.text().startsWith('call page built')) started.push(message.text());
+    });
+    // eslint-disable-next-line no-await-in-loop
+    await alone.addInitScript(() => {
+      if (!window.location.pathname.startsWith('/public/element-call')) return;
+      new MutationObserver(() => {
+        if (document.getElementById('root')?.childElementCount)
+          console.log(`call page built at ${window.location.pathname}`);
+      }).observe(document, { childList: true, subtree: true });
+    });
+    // eslint-disable-next-line no-await-in-loop
+    await alone.goto(`${app}${path}`, { waitUntil: 'commit' }).catch(() => undefined);
+    // eslint-disable-next-line no-await-in-loop
+    await alone.waitForURL((url) => !url.pathname.startsWith('/public/'), { timeout: 20_000 });
+    assert.deepEqual(started, [], path);
+    console.log(`element call ${path} outside a frame: ${new URL(alone.url()).pathname}`);
+    // eslint-disable-next-line no-await-in-loop
+    await alone.close();
+  }
+
   // The client itself is framed by no page, not even one of its own.
   const self = await frame(page, `${app}/`);
   console.log(`the client in the client: ${self}`);

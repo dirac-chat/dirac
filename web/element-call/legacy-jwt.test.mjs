@@ -26,9 +26,11 @@ const frame = (
   search = `?roomId=${encodeURIComponent(ROOM)}&userId=${encodeURIComponent(
     USER
   )}&deviceId=${DEVICE}`,
-  FrameRequest = Request
+  FrameRequest = Request,
+  frameElement = {}
 ) => {
   const calls = [];
+  const page = [];
   const nativeFetch = (input, init) => {
     calls.push({ input, init });
     let next = answers.shift();
@@ -38,7 +40,13 @@ const frame = (
   };
   const window = {
     fetch: nativeFetch,
-    location: { search, href: `https://app.example.org/public/element-call/index.html${search}` },
+    frameElement,
+    stop: () => page.push('stop'),
+    location: {
+      search,
+      href: `https://app.example.org/public/element-call/index.html${search}`,
+      replace: (address) => page.push(address),
+    },
   };
   const context = vm.createContext({
     window,
@@ -55,7 +63,7 @@ const frame = (
     Array,
   });
   vm.runInContext(SCRIPT, context);
-  return { fetch: window.fetch, calls, nativeFetch };
+  return { fetch: window.fetch, calls, nativeFetch, page };
 };
 
 /** Element Call 0.29's direct subscriber request, as it sends it. */
@@ -102,6 +110,20 @@ const isProtected = async (call, body = subscriber()[1].body) => {
   assert.equal(what.body, body, 'its body as Element Call made it');
   return what;
 };
+
+test("Element Call runs in the app's frame and gives way to the app outside it", () => {
+  const framed = frame([]);
+  assert.deepEqual(framed.page, [], 'left alone in the frame');
+  assert.notEqual(framed.fetch, framed.nativeFetch);
+  // In the frame it is left alone whatever its address says.
+  assert.deepEqual(frame([], '').page, []);
+
+  ['?roomId=!a:b&userId=@a:b&deviceId=A', '?x=1', ''].forEach((search) => {
+    const alone = frame([], search, Request, null);
+    assert.deepEqual(alone.page, ['stop', '/'], `outside the frame: ${search}`);
+    assert.equal(alone.fetch, alone.nativeFetch);
+  });
+});
 
 test('a service that answers the current request is asked nothing else', async () => {
   const token = json(200, { url: 'wss://sfu.example.net', jwt: 'jwt-modern' });

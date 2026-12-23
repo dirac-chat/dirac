@@ -3,10 +3,11 @@ import { TooltipProvider } from 'folds';
 import { PackMedia, PackMediaProps } from '../PackMedia';
 import { EmojiTooltip } from '../EmojiTooltip';
 import { useMediaQuery } from '../../hooks/useMediaQuery';
+import { HOVER_POINTER } from '../../utils/pointerInput';
 import * as css from '../../styles/CustomHtml.css';
 
 export function CustomEmoji({ title, alt, ...props }: PackMediaProps) {
-  const showTooltip = useMediaQuery('(hover: hover) and (pointer: fine)');
+  const showTooltip = useMediaQuery(HOVER_POINTER);
   const [touch, setTouch] = useState(false);
   const shortcode = (alt || title || '').replace(/^:|:$/g, '');
   const renderEmoji = (ref?: RefCallback<HTMLSpanElement>) => (

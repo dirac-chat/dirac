@@ -1,4 +1,4 @@
-import React, { FormEventHandler, useCallback, useMemo, useRef, useState } from 'react';
+import React, { FormEventHandler, useCallback, useMemo, useRef, useState, useId } from 'react';
 import {
   Box,
   Text,
@@ -44,6 +44,7 @@ type CreatePackTileProps = {
   roomId: string;
 };
 function CreatePackTile({ packs, roomId }: CreatePackTileProps) {
+  const id = useId();
   const mx = usePackClient();
   const alive = useAlive();
 
@@ -108,8 +109,11 @@ function CreatePackTile({ packs, roomId }: CreatePackTileProps) {
           alignItems="End"
         >
           <Box direction="Column" gap="100" grow="Yes">
-            <Text size="L400">Name</Text>
+            <Text id={`${id}name`} size="L400">
+              Name
+            </Text>
             <Input
+              aria-labelledby={`${id}name`}
               name="nameInput"
               required
               size="400"

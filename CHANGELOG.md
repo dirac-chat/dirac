@@ -10,12 +10,153 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Changing different settings in two windows or tabs at the same time keeps both changes.
 - After you sign out of the last account, the next change of a setting no longer brings back all the settings from before.
 - When Dirac cannot reach your homeserver as you change a room's notifications or whose media is hidden, it sends the change once it can, also after a restart. Such a change used to be undone at the next start.
+### Phones and tablets
+
+- On an iPad or iPhone, the message field stands above the keyboard, and the page no longer jumps with every key you type. With a keyboard attached to an iPad, Dirac keeps its full height, and the message field stands above the system's bar.
+- On an iPad or iPhone, a long message, the suggestions while you type and the search stay above the keyboard instead of reaching behind it.
+- On a phone or tablet, what you choose in a sheet from the bottom stays when it changes the page behind it: a date or the order of a message search was lost as the sheet closed. After it, one press of Back is enough again.
+- On a phone, the filter "In rooms" of a message search lists your rooms. It could stay empty.
+- On the page of a message search, you can choose several people, sites or kinds of messages one after the other. The list closed after the first.
+
+### Messages and pictures
+
+- Videos you send no longer get a black preview because their first picture was not ready yet, and very wide or narrow videos get a preview too.
+- In a room you may not write in, a message no longer offers Reply and Reply in Thread, which did nothing there.
+- The emoji picker no longer runs out of the window the first time you open it.
+- A link to a room that you undo and redo in the message box still says which servers can find the room.
+- The line of an event Dirac has no words for says "sent an" before a vowel.
+- An audio message no longer shows "0:60", or "NaN:NaN" when its length is unknown, and sizes just below a megabyte or gigabyte are written as one.
+- Messages dated far beyond any calendar no longer have a date line between each two of them.
+- Where the browser refuses Dirac the clipboard, or a page has none, copied text keeps its line breaks and its full length, and the focus stays where it was.
+- Bold text from some other apps and bridges is as bold as Dirac's own. It could hardly be told from normal text.
+- Lines that start with `-` make a bulleted list. They went out as a numbered one.
+- A numbered list you type goes on after 9, and keeps its numbers when you edit it.
+- Editing a message keeps what another app wrote a spoiler is about.
+- A room you open without a connection gets its New Messages line once you are back online, also when you looked at it for more than a few seconds before.
+- Videos you send (MP4, MOV, WebM and MKV) no longer say where they were taken; picture and sound stay as they are. The same goes for the video inside a motion photo, for GIFs, and for the city and country in the caption of a photo. A track in which an action camera or a drone recorded its position is left out.
+
+### Dialogs
+
+- A dialog now takes the keyboard as soon as it opens: you can type in its field right away, for example a reason after you choose Delete. Before, what you typed went to the message box behind it, and Enter sent it to the room. When the dialog closes, you go on writing where you were.
+- In a dialog that deletes, leaves, signs out or does something else that cannot be undone, no answer is preselected, so a key pressed by habit does nothing.
+- When a dialog opens by itself while you write, such as a request to verify a device, no key you type answers it. When it closes, you go on writing where you were, also on phones and tablets.
+- Escape closes every dialog. In a field you have typed in, the first Escape leaves the field and keeps your text; the next one closes the dialog.
+
+### Rooms and search
+
+- A pinned room dragged to another place stays there when you let go. Before, it could vanish from the list, and its new place was not saved, until you moved the mouse again. Let go outside the list, it returns to where it was. A space dragged a long way in a lobby no longer keeps all rooms folded after you let go.
+- Invite Member at the beginning of a room is disabled when you may not invite, as in the room's menu.
+- In the room switcher (Ctrl+K), pressing the up arrow before anything is listed no longer leaves the results without a chosen room.
+- Typing only spaces in the member filter or the emoji search shows the whole list instead of nothing.
+- Names with the Turkish letters İ and ı are found with a plain i, and the other way round.
+- A name made of nothing but accents can no longer make a search stall.
+- A date that does not exist, such as February 31, is refused in the search filters instead of being taken for another day.
+- A flag, a family or a letter with an accent in front of a name is shown whole in an avatar without a picture, and spaces before a name no longer leave it blank.
+- Block All in the spam invites also blocks senders with a space in their user ID.
+- Commands that take server names, such as `/kick` and `/ban`, also take `localhost` and IP addresses.
+- A message search in one room suggests the people, sites and reactions of that room, no longer those of the whole space.
+- In rooms whose permissions do not spell out the level of ordinary members, they are called Member and stand in one group. Each stood alone as "Team 0". Levels a room leaves at their usual value can now be chosen on the permissions page and in a profile.
+- With hidden events shown, the lines about changed roles and permissions in a room use the room's own names for its levels, and the same usual names as the member list, such as Muted.
+- With hidden events shown, a room's line about changed permissions names only what really changed. Permissions that were only written down at their usual level showed as changes, such as from Member to Moderator.
+
+### Everything else
+
+- A page lists every library, font and sound Dirac includes, with its license: open `/licenses.html` on the web client or your Dirac server. You can filter it by name.
+- With Dirac open in several tabs or windows, one no longer undoes what another stored while it did not show it, such as a section closed in a space's lobby or a folder opened on the rail.
+- When the browser loses what it stored for Dirac while a tab is open, the people and rooms whose media you hide and your room notification settings are no longer emptied in your account, and so on all your devices.
+- When a homeserver asks you to wait before you create another chat, room or space, Dirac says for how many seconds instead of "0 minutes".
+- In the developer tools, the cursor goes to the mistake in the JSON in every browser.
+- Lists in Developer Tools stay on screen when reading them again fails. The error shows beside them instead of in their place.
+- A reason after `-r` in `/kick`, `/ban` and other commands may hold words that start with a hyphen. It was cut off there.
+- `/delete` says how many messages could not be deleted, and why.
+- Commands such as `/invite`, `/kick`, `/join` and `/delete` say what they cannot use or what is missing, instead of doing nothing.
+- Screen readers find the headings in a message.
+- `/kick` and `/ban` with the name of your own server leave you out.
+- `/delete` deletes only what people sent, such as messages, stickers, polls and reactions. The name, topic and permissions they set for the room stay, unless you name their type with `-t`.
+- Calls work through a Dirac server and in the desktop app's browser tabs also where a homeserver's call server is under a path of its address, such as `example.org/livekit/sfu`.
+### Fixed
+
+- Backspace at the start of a line in a list, a quote or a code block, and of a line right after one or after a heading, joins it to the line above. It deleted the words of that line.
+- Backspace right after an emoji or a mention deletes it in headings, lists and quotes too, instead of ending the heading, the list or the quote.
+- Taking a suggestion for a person, a room, an emoji or a command no longer deletes an emoji or a mention that stands right before the word you typed.
+- When you write a new message, Escape ends formatting and leaves a list, a quote, a code block or a heading, as the Exit button says, before it drops a reply. When you edit a message, Escape closes open suggestions first, and otherwise cancels the edit at once, as before.
+### Fixed
+
+- Dirac no longer freezes when you find a room, or choose rooms to add to a space, and type a space before, after or twice between words, such as `# n`.
+- While you search in the emoji board, the buttons at its side go to the right group.
+- Choosing another tab of the emoji board right after typing no longer shows "No Results found" over an empty search field.
+- Finding a room no longer says "No Rooms Yet" for a moment while it is still searching.
+- Closing the emoji board no longer holds up Dirac for seconds when you have thousands of custom emoji.
+- The emoji board stays where you scrolled to when an emoji pack changes. It jumped back to the top.
+- With more than a thousand custom emoji that match, a search in the emoji board finds the ordinary emoji as well.
+- Screen readers are told which tab of the emoji board is chosen.
+
+### When your homeserver is slow or refuses requests
+
+- When your homeserver refuses requests or cannot be reached and you close Dirac, what you read and the messages you pinned or unpinned are no longer lost. The next start shows the rooms read and the pins in place, and finishes them once your homeserver answers. A pin your homeserver refuses for good is dropped, and Dirac tells you.
+
+## [v2.0.0-alpha.17] - 2026-12-22
+
+### Code
+
+- Code shows with its colors from the first moment you see it, however long it is, in messages and in opened files, also on phones and in rooms with many code blocks. Long code blocks have their colors again.
+- More languages have colors, among them Vue, Svelte, Astro, Prisma, Thrift, Starlark, Blade and Typst, and all are found by the short names people write, such as `jsonc`, `console`, `ps1`, `bat`, `c++`, `golang`, `proto`, `tf` or `psql`.
+- Many more kinds of text files open in Dirac, among them `.toml`, `.yml`, `.patch`, `.ps1`, `.vue` and files without an ending such as `Dockerfile`, each with the colors of its language.
+- Code sent without a language has colors when it is plainly JSON, a diff, a web page or a script that starts with `#!`.
+- A code block names its language in full (`TypeScript` for `ts`), and a folded one says how many lines it has. Screen readers are told whether it is folded.
+- Tabs in code blocks are four characters wide instead of eight, so that more of the code fits on a phone.
+- Opened text files have line numbers, which are not copied with the text, and the Copy All button says when it has copied.
+
+### Phones and tablets
+
+- On a phone and in a narrow window, you see the people in a call again. They were hidden behind the page.
+- On a phone and in a narrow window, Create Space and the page of a space you have not joined yet open in front, with your rooms behind them. They opened behind an empty list that could not be closed.
+- On a tablet with a mouse or trackpad, a right click opens a menu beside the pointer instead of a sheet at the bottom, buttons and messages react to the pointer as on a computer, and text in a message can be selected by dragging over it.
+- On a laptop or tablet with a touch screen, nothing stays highlighted after a tap as if a mouse were still on it.
+- In Safari on an iPad or iPhone, a long press on a room or a space opens its menu, as on Android, instead of Safari's preview of a link. An iPad gets the menus and dialogs made for touch, and nothing of Dirac is under the bar at the bottom of the screen.
+- With a keyboard on a tablet, Escape closes the emoji board, and on an iPad shortcuts are named with ⌘.
+- On a tablet, a menu or dialog that opens from the bottom no longer stretches across the whole screen: it stands in the middle, with each entry's text and icon close together. Phones stay as they are.
+- The emoji board keeps its height after you turn a phone or tablet.
+- The small buttons of the room list, the member list and reactions are easier to hit with a finger.
+
+### Messages and pictures
+
+- What you type right after choosing another room no longer lands in the room you left, or gets sent there. It waits in the message field of the room you chose, and Enter sends nothing until that room is open.
+- Pictures you set for yourself, a room or a pack no longer keep the place they were taken. In messages, Dirac now also removes it from AVIF and TIFF pictures and from pictures sent as a file, and where a drone or an editing program wrote it.
+- Enter compresses the picture when Dirac asks whether to, and brings you back to the message field: paste, Enter, Enter sends it.
+- Long messages with your name or one of your keywords in them show faster.
+- Long messages with many marked words show faster. The first 500 places of a message are marked.
+- Pictures within the text of a message follow Media Auto Load as well: with it off, their description shows, and loads them when pressed.
+- Very large pictures from others are offered as a download instead of being opened: over 128 megapixels, or over 64 for HEIC. HEIC pictures are opened one at a time, and one that takes longer than half a minute is given up.
+- Loading the extra details of a picture in the viewer is faster and more reliable. Up to 8 MB of text is read.
+- The first five links of a message have a preview.
+- File names show and are saved without invisible characters that change the order they are read in, so the ending you read is the one the file has.
+- Avatars and the icons of power levels come from your homeserver only. One that names another website shows as initials, or not at all.
+- A message with a picture that has no address shows its text instead of an error.
+- A link in a message that names no website or mail address, only a place such as `/settings`, is no longer a link. It led into Dirac itself.
+- A message whose formatting cannot be read shows its plain text instead of nothing.
+- Editing a message keeps the indentation of a code block's first line, and the numbers of a list.
+
+### Everything else
+
+- Screen readers now say what a button does when it shows only an icon or a picture, such as Close, Back, Delete, the microphone, sound and camera buttons of a call, the groups of the emoji board, the formatting toolbar and the pictures beside messages. They also say the names of switches, checkboxes, fields and drop-downs, in the settings and elsewhere, and in the settings the explanation beside them.
+- Where Dirac cannot read all of a sidebar arrangement stored by another app, it uses what it can.
+- Where Dirac cannot read a room's own names for its power levels, it uses the usual ones.
+- Settings > About says where what you see comes from: "Messages, rooms and profiles come from the Matrix homeservers you connect to. They are run by others, and their rules apply."
+- On Linux, Open in Browser works only for the user of the computer who runs Dirac.
+- On a Dirac server, someone else's wrong tries at the sign-in secret no longer keep you from signing in.
+- On a Mac with several users, each of them can have Dirac open at the same time.
+- `/acl` works in a room that has no server rules yet. Before, homeservers refused it, as it left no server allowed. It now changes only what you name, and says why when a change would let no server in or would shut out your own.
+- `/kick` and `/ban` say so, and for whom, when the homeserver refuses them. Before, nothing was said.
 
 ## [v2.0.0-alpha.16] - 2026-12-22
 
 ### Security
 
 - This release closes security gaps in how Dirac verifies devices and people, in how it keeps a new encrypted chat encrypted, and in who can read earlier messages after a verification request, most of them found in the Matrix library Dirac is built on. They needed a dishonest homeserver or a dishonest contact. Please update on all your devices. Most people need to do nothing more. If you have a reason to doubt your homeserver, look through Settings > Devices, sign out any device you do not know, and verify your own again: with your Recovery Key at hand, sign out and back in on each.
+- A Dirac server is stricter about what it passes on during calls, and so are the desktop app's browser tabs. If you run a Dirac server, please update it.
+- Calls run only inside Dirac: the page Dirac shows a call with no longer opens by itself in a browser tab.
+- SVG pictures from others are now offered as files to download and no longer drawn, in messages, stickers, custom emoji and avatars. One sent with a small preview of itself still shows that.
 
 ### Fewer requests to your homeserver
 
@@ -76,11 +217,13 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Recent Mentions scans until a mention is found or you stop it, and goes on from where it was. It goes by the name you use in each room.
 - Messages deleted while Dirac was offline are found also in very busy rooms, and old encrypted messages can be found by the search sooner.
 - Pinning messages from two places at once no longer undoes one of the pins.
+- An emoji or sticker pack with an entry Dirac cannot read shows its other emoji and stickers, and no longer breaks the emoji board, the emoji suggestions and the pack settings.
 - On Android, notifications are no longer held back or left out because your homeserver is busy or one room cannot be read.
 - An invite from someone who left the last room you shared moves out of "Known", and a room you were removed from while your homeserver was refusing requests is noticed soon after.
 - Escape closes the emoji picker also while it loads.
 - Long messages show faster, and a message that quotes an older one further down no longer loses its first words.
 - Long code blocks in some languages are shown without colors, so that rooms with them open faster.
+- Messages with a very large amount of formatting no longer slow Dirac down, also when it starts.
 
 ## [v2.0.0-alpha.15] - 2026-12-21
 

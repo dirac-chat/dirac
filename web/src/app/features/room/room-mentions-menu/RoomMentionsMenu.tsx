@@ -1,4 +1,12 @@
-import React, { UIEventHandler, forwardRef, useCallback, useEffect, useRef, useState } from 'react';
+import React, {
+  UIEventHandler,
+  forwardRef,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  useId,
+} from 'react';
 import {
   Button,
   Box,
@@ -25,8 +33,7 @@ import { useSetting } from '../../../state/preferences';
 import { useOpenRoomSettings } from '../../../state/hooks/roomSettings';
 import { RoomSettingsPage } from '../../../state/roomSettings';
 import { useSpaceIdOptionally } from '../../../hooks/useSpaceRooms';
-import { ScreenSize, useScreenSizeContext } from '../../../hooks/useScreenSize';
-import { mobileOrTablet } from '../../../utils/user-agent';
+import { useInDrawer } from '../../../components/drawer/Drawer';
 import { formatDurationShort } from '../../../utils/time';
 import * as css from '../room-pin-menu/RoomPinMenu.css';
 import {
@@ -197,6 +204,7 @@ const RoomMentionsContent = forwardRef<
     focusTab: boolean;
   }
 >(({ room, direct, requestClose, includeNames, displayName, setIncludeNames, focusTab }, ref) => {
+  const id = useId();
   const scrollRef = useRef<HTMLDivElement>(null);
   const selectedTabRef = useRef<HTMLButtonElement>(null);
   useEffect(() => {
@@ -455,8 +463,14 @@ const RoomMentionsContent = forwardRef<
                       else startAutoScan().catch(() => undefined);
                     }}
                   >
-                    <Checkbox size="300" variant="Primary" checked={autoScanning} readOnly />
-                    <Text size="T200">
+                    <Checkbox
+                      aria-labelledby={`${id}scan`}
+                      size="300"
+                      variant="Primary"
+                      checked={autoScanning}
+                      readOnly
+                    />
+                    <Text id={`${id}scan`} size="T200">
                       {autoScanning
                         ? 'Scanning until a new mention is found…'
                         : 'Scan until a new mention is found'}
@@ -473,11 +487,10 @@ const RoomMentionsContent = forwardRef<
 });
 
 export const RoomMentionsMenu = forwardRef<HTMLDivElement, RoomMentionsMenuProps>((props, ref) => {
-  // On mobile this menu is rendered inside a bottom-sheet drawer that scrolls
+  // In a bottom-sheet drawer this menu is inside something that scrolls
   // on its own. The menu's fixed 90vh height can exceed the sheet, pushing the
   // footer controls below the visible area — so fill the drawer instead.
-  const screenSize = useScreenSizeContext();
-  const mobile = screenSize === ScreenSize.Mobile || mobileOrTablet();
+  const mobile = useInDrawer();
   const [includeNames, setIncludeNames] = useSetting('mentionNames');
   // The user's nickname in the room: none (`''`) once the member is known
   // without one, as after it was taken away.

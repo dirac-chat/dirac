@@ -17,6 +17,12 @@ start = ["dep:tokio"]
 name = "dirac-thumbnails"
 path = "src/main.rs"
 
+# Only in the Microsoft Store's package (docs/windows-store.md).
+[[bin]]
+name = "dirac-thumbnails-relay"
+path = "src/relay.rs"
+required-features = ["start"]
+
 [[test]]
 name = "worker"
 required-features = ["start"]

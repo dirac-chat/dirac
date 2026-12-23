@@ -25,6 +25,12 @@ type ExifTagMap = {
   software?: string;
 };
 
+/**
+ * The most text read from one picture, in bytes once unpacked: several times
+ * what a large workflow takes. What goes beyond it is left out.
+ */
+const MAX_TEXT_BYTES = 8 * 1024 * 1024;
+
 const PNG_SIGNATURE = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
 
 const toAscii = (bytes: Uint8Array): string => String.fromCharCode(...Array.from(bytes));
@@ -200,9 +206,37 @@ const readUInt32BE = (bytes: Uint8Array, offset: number): number =>
   0;
 
 const readUInt32LE = (bytes: Uint8Array, offset: number): number =>
-  bytes[offset] | (bytes[offset + 1] << 8) | (bytes[offset + 2] << 16) | (bytes[offset + 3] << 24);
+  (bytes[offset] |
+    (bytes[offset + 1] << 8) |
+    (bytes[offset + 2] << 16) |
+    (bytes[offset + 3] << 24)) >>>
+  0;
 
-const inflateZlib = async (compressed: Uint8Array): Promise<string | undefined> => {
+class TextTooLongError extends Error {}
+
+/** `stream` as text, if that is at most `limit` bytes. */
+const readTextWithin = async (
+  stream: ReadableStream<Uint8Array>,
+  limit: number
+): Promise<string> => {
+  const reader = stream.getReader();
+  const decoder = new TextDecoder('utf-8', { fatal: false });
+  let bytes = 0;
+  let text = '';
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) return text + decoder.decode();
+    bytes += value.byteLength;
+    if (bytes > limit) {
+      reader.cancel().catch(() => undefined);
+      throw new TextTooLongError();
+    }
+    text += decoder.decode(value, { stream: true });
+  }
+};
+
+/** Rejects with {@link TextTooLongError} when it unpacks to more than `limit` bytes. */
+const inflateZlib = async (compressed: Uint8Array, limit: number): Promise<string | undefined> => {
   if (compressed.length === 0) return '';
   const maybeDecompressionStream = (globalThis as { DecompressionStream?: unknown })
     .DecompressionStream;
@@ -216,29 +250,31 @@ const inflateZlib = async (compressed: Uint8Array): Promise<string | undefined> 
     const blobInput = new Uint8Array(compressed.byteLength);
     blobInput.set(compressed);
     const stream = new Blob([blobInput]).stream().pipeThrough(decompressor);
-    const inflatedArrayBuffer = await new Response(stream).arrayBuffer();
-    return decodeUtf8(new Uint8Array(inflatedArrayBuffer));
-  } catch {
+    return await readTextWithin(stream, limit);
+  } catch (error) {
+    if (error instanceof TextTooLongError) throw error;
     return undefined;
   }
 };
 
 const parseZTextChunk = async (
-  data: Uint8Array
+  data: Uint8Array,
+  limit: number
 ): Promise<{ keyword: string; text: string } | null> => {
   const nul = data.indexOf(0);
   if (nul <= 0 || nul + 2 > data.length) return null;
 
   const keyword = cleanText(decodeUtf8(data.subarray(0, nul))).toLowerCase();
   const compressed = data.subarray(nul + 2);
-  const inflated = await inflateZlib(compressed);
+  const inflated = await inflateZlib(compressed, limit);
   const text = normalizeMetadataText(inflated ?? decodeUtf8(compressed));
   if (!keyword || !text) return null;
   return { keyword, text };
 };
 
 const parseITextChunk = async (
-  data: Uint8Array
+  data: Uint8Array,
+  limit: number
 ): Promise<{ keyword: string; text: string } | null> => {
   const keywordEnd = data.indexOf(0);
   if (keywordEnd <= 0 || keywordEnd + 3 > data.length) return null;
@@ -256,7 +292,7 @@ const parseITextChunk = async (
   cursor = translatedKeywordEnd + 1;
 
   const textBytes = data.subarray(cursor);
-  const inflated = compressionFlag === 1 ? await inflateZlib(textBytes) : undefined;
+  const inflated = compressionFlag === 1 ? await inflateZlib(textBytes, limit) : undefined;
   const text = normalizeMetadataText(inflated ?? decodeUtf8(textBytes));
   if (!keyword || !text) return null;
 
@@ -269,6 +305,22 @@ const parsePngKeywordChunks = async (
   const keywordValues = new Map<string, string[]>();
   let exifChunk: Uint8Array | undefined;
   let offset = 8;
+  let textLeft = MAX_TEXT_BYTES;
+  const add = ({ keyword, text }: { keyword: string; text: string }) => {
+    textLeft -= text.length;
+    const values = keywordValues.get(keyword);
+    if (values) values.push(text);
+    else keywordValues.set(keyword, [text]);
+  };
+  const addUnpacked = async (parse: typeof parseZTextChunk, data: Uint8Array) => {
+    try {
+      const parsed = await parse(data, textLeft);
+      if (parsed) add(parsed);
+    } catch (error) {
+      if (!(error instanceof TextTooLongError)) throw error;
+      textLeft = 0;
+    }
+  };
 
   while (offset + 12 <= bytes.length) {
     const length = readUInt32BE(bytes, offset);
@@ -279,33 +331,22 @@ const parsePngKeywordChunks = async (
 
     const data = bytes.subarray(dataStart, dataEnd);
 
-    if (chunkType === 'tEXt') {
+    if (chunkType === 'eXIf') {
+      exifChunk = data;
+    } else if (length > textLeft) {
+      // Packed or not, a text is at least about as long as what holds it.
+      if (chunkType === 'tEXt' || chunkType === 'zTXt' || chunkType === 'iTXt') textLeft = 0;
+    } else if (chunkType === 'tEXt') {
       const nul = data.indexOf(0);
       if (nul > 0) {
         const keyword = cleanText(decodeUtf8(data.subarray(0, nul))).toLowerCase();
         const text = normalizeMetadataText(decodeUtf8(data.subarray(nul + 1)));
-        if (keyword && text) {
-          keywordValues.set(keyword, [...(keywordValues.get(keyword) ?? []), text]);
-        }
+        if (keyword && text) add({ keyword, text });
       }
     } else if (chunkType === 'zTXt') {
-      const parsed = await parseZTextChunk(data);
-      if (parsed) {
-        keywordValues.set(parsed.keyword, [
-          ...(keywordValues.get(parsed.keyword) ?? []),
-          parsed.text,
-        ]);
-      }
+      await addUnpacked(parseZTextChunk, data);
     } else if (chunkType === 'iTXt') {
-      const parsed = await parseITextChunk(data);
-      if (parsed) {
-        keywordValues.set(parsed.keyword, [
-          ...(keywordValues.get(parsed.keyword) ?? []),
-          parsed.text,
-        ]);
-      }
-    } else if (chunkType === 'eXIf') {
-      exifChunk = data;
+      await addUnpacked(parseITextChunk, data);
     }
 
     offset = dataEnd + 4;
@@ -331,6 +372,9 @@ const decodeExifUserComment = (bytes: Uint8Array): string => {
   }
   return normalizeMetadataText(decodeUtf8(bytes));
 };
+
+/** Description, maker, software, the address of the Exif directory, user comment. */
+const READ_EXIF_TAGS = new Set([0x010e, 0x010f, 0x0131, 0x8769, 0x9286]);
 
 const parseTiffExif = (bytes: Uint8Array): ExifTagMap => {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -379,6 +423,8 @@ const parseTiffExif = (bytes: Uint8Array): ExifTagMap => {
       if (entryOffset + 12 > view.byteLength) break;
 
       const tag = getUint16(entryOffset);
+      // Each tag stands in a directory once; only the first is read.
+      if (!READ_EXIF_TAGS.has(tag) || tag in entries) continue;
       const type = getUint16(entryOffset + 2);
       const count = getUint32(entryOffset + 4);
       const valueOffset = getUint32(entryOffset + 8);

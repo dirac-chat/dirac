@@ -1,5 +1,5 @@
 import { sessionsKeptBy } from '../host/ways';
-import { ua, isAndroid } from './user-agent';
+import { ua, isAndroid, isTablet } from './user-agent';
 
 // Two small wordlists combined into a "brave-otter" style id. ~70×70 ≈ 4900
 // combinations — more than enough to keep a handful of same-platform instances
@@ -160,6 +160,7 @@ const platformDescriptor = (): string => {
   // shows it.
   const keeper = sessionsKeptBy();
   if (keeper === 'android') return 'Android';
+  if (keeper === 'ios') return isTablet() ? 'iPad' : 'iPhone';
   if (keeper === 'desktop') return osName ? `Desktop (${osName})` : 'Desktop';
   if (keeper === 'server') return 'Server';
 

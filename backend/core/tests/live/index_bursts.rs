@@ -55,7 +55,13 @@ async fn bodies_now(ui: &mut Ui, account: &str, room_id: &str) -> BTreeSet<Strin
 }
 
 /// Waits until the index holds every one of `want`; says which never came.
-async fn index_has_all(ui: &mut Ui, account: &str, room_id: &str, want: &[String], what: &str) {
+pub(super) async fn index_has_all(
+    ui: &mut Ui,
+    account: &str,
+    room_id: &str,
+    want: &[String],
+    what: &str,
+) {
     let deadline = tokio::time::Instant::now() + PATIENCE;
     loop {
         let have = bodies_now(ui, account, room_id).await;

@@ -18,6 +18,8 @@ export type FormattedText = Text & {
   strikeThrough?: boolean;
   code?: boolean;
   spoiler?: boolean;
+  /** What the spoiler is about, where another app gave it one. */
+  spoilerReason?: string;
 };
 
 export type LinkElement = {

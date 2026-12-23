@@ -1,7 +1,7 @@
 import React, { MouseEventHandler, useCallback, useMemo, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { Box, Chip, Icon, IconButton, Icons, Line, Scroll, Spinner, Text, config } from 'folds';
-import { useVirtualizer } from '@tanstack/react-virtual';
+import { defaultRangeExtractor, useVirtualizer } from '@tanstack/react-virtual';
 import { useAtom, useAtomValue } from 'jotai';
 import { useNavigate } from 'react-router-dom';
 import { NotListedNotice, unlistedRoomsAtom } from '../../components/create-room';
@@ -233,6 +233,16 @@ function LobbyContent({ onTopChange }: { onTopChange: (onTop: boolean) => void }
     estimateSize: () => 1,
     overscan: 2,
     paddingStart: heroSectionHeight ?? 258,
+    // What is dragged stays in the page, wherever the list scrolls: a browser
+    // tells only the element that a drag began on that it ended.
+    rangeExtractor: (range) => {
+      const indexes = defaultRangeExtractor(range);
+      if (!draggingItem) return indexes;
+      const holder = 'space' in draggingItem ? draggingItem.roomId : draggingItem.parentId;
+      const index = hierarchy.findIndex(({ space }) => space.roomId === holder);
+      if (index === -1 || indexes.includes(index)) return indexes;
+      return [...indexes, index].sort((a, b) => a - b);
+    },
   });
   const vItems = virtualizer.getVirtualItems();
 

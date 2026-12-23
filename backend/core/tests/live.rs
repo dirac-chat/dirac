@@ -37,6 +37,9 @@ mod prefetch;
 // The search index takes in every message of an encrypted room.
 #[path = "live/index_bursts.rs"]
 mod index_bursts;
+
+#[path = "live/large_html.rs"]
+mod large_html;
 // What another of the user's devices did, and calls in rooms not opened here.
 #[path = "live/joined_elsewhere.rs"]
 mod joined_elsewhere;
@@ -55,6 +58,9 @@ mod quiet_sends;
 
 #[path = "live/restarts.rs"]
 mod restarts;
+// What the homeserver did not take before Dirac was closed.
+#[path = "live/kept.rs"]
+mod kept;
 // Deleting an account on its homeserver.
 #[path = "live/deactivate.rs"]
 mod deactivate;

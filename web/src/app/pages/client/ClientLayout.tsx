@@ -7,6 +7,7 @@ import React, {
   useRef,
   useState,
 } from 'react';
+import classNames from 'classnames';
 import { Box, color } from 'folds';
 import { useStore } from 'jotai';
 import { useNavigate } from 'react-router-dom';
@@ -17,15 +18,13 @@ import {
   useSetMobileNavOpen,
 } from '../../state/mobileNav';
 import { useSwipeToRevealNav } from '../../hooks/useSwipeToRevealNav';
-import {
-  useCloseMobileNavOnRoute,
-  useIsMobileIndexRoute,
-} from '../../hooks/useCloseMobileNavOnRoute';
+import { useCloseMobileNavOnRoute } from '../../hooks/useCloseMobileNavOnRoute';
 import { hasEarlierRoute } from '../../hooks/useModalHistoryClose';
 import { setClientBackHandler } from './androidBack';
 import { getHomePath } from '../pathUtils';
 import { useAndroidSafeAreaBackground } from '../../hooks/useAndroidSafeAreaBackground';
 import * as css from './MobileLayout.css';
+import * as wideCss from './WideLayout.css';
 
 /**
  * Context that provides a DOM node for page-level nav (channel list)
@@ -39,27 +38,49 @@ export const useMobileNavPortal = () => useContext(MobileNavPortalContext);
 type ClientLayoutProps = {
   nav: ReactNode;
   children: ReactNode;
+  /**
+   * The running call's frame (`CallFrame`), which lies over the page: part of
+   * the page's layer, so that it moves with it and stays under what covers it.
+   */
+  call?: ReactNode;
 };
 
-function MobileClientLayout({ nav, children }: ClientLayoutProps) {
-  const isNavOpen = useMobileNavOpenValue();
-  const setNavOpen = useSetMobileNavOpen();
+/** The system's Back in the client, by layout. */
+function useClientBack(phone: boolean, isIndexRoute: boolean) {
   const store = useStore();
-  const [pageNavPortal, setPageNavPortal] = useState<HTMLElement | null>(null);
-
-  // Auto-open/close nav based on route
-  const isIndexRoute = useCloseMobileNavOnRoute();
-
+  const navigate = useNavigate();
   useLayoutEffect(
     () =>
       setClientBackHandler(() => {
-        if (isIndexRoute || store.get(mobileNavOpenAtom)) return false;
+        if (phone && (isIndexRoute || store.get(mobileNavOpenAtom))) return false;
         if (hasEarlierRoute(window.history.state)) window.history.back();
-        else store.set(mobileNavOpenAtom, true);
+        else if (phone) store.set(mobileNavOpenAtom, true);
+        else if (!isIndexRoute) navigate(getHomePath(), { replace: true });
+        else return false;
         return true;
       }),
-    [isIndexRoute, store]
+    [phone, isIndexRoute, store, navigate]
   );
+}
+
+/**
+ * The rail, the list and the page: side by side, or on a phone's width in
+ * layers, the page over the rail and the list.
+ *
+ * Both are one set of elements. A window that grows or shrinks past a phone's
+ * width, or a phone that is turned, then only changes their styles: the frame
+ * of a running call is among them, and a frame that is moved in the document
+ * loads again, which would drop the call.
+ */
+export function ClientLayout({ nav, children, call }: ClientLayoutProps) {
+  const phone = useScreenSizeContext() === ScreenSize.Mobile;
+  const isNavOpen = useMobileNavOpenValue() && phone;
+  const setNavOpen = useSetMobileNavOpen();
+  const [pageNavPortal, setPageNavPortal] = useState<HTMLElement | null>(null);
+
+  // Auto-open/close nav based on route
+  const isIndexRoute = useCloseMobileNavOnRoute(phone);
+  useClientBack(phone, isIndexRoute);
 
   // Swipe right on the content reveals the nav; swipe left on the nav (or on
   // the peeking content sliver) brings the content back — except on index
@@ -70,7 +91,9 @@ function MobileClientLayout({ nav, children }: ClientLayoutProps) {
 
   // Set safe area background to match what's visually dominant.
   // Nav open → nav background color; nav closed → content/Surface color.
-  useAndroidSafeAreaBackground(isNavOpen ? color.Background.Container : color.Surface.Container);
+  // Side by side, the page itself sets it.
+  const phoneBackground = isNavOpen ? color.Background.Container : color.Surface.Container;
+  useAndroidSafeAreaBackground(phone ? phoneBackground : undefined);
 
   const handleOverlayTap = useCallback(() => {
     setNavOpen(false);
@@ -119,70 +142,54 @@ function MobileClientLayout({ nav, children }: ClientLayoutProps) {
   }, []);
 
   return (
-    <MobileNavPortalContext.Provider value={pageNavPortal}>
-      <div ref={rootRef} className={css.mobileLayoutRoot} data-testid="client-layout">
+    <MobileNavPortalContext.Provider value={phone ? pageNavPortal : null}>
+      <div
+        ref={phone ? rootRef : undefined}
+        className={phone ? css.mobileLayoutRoot : classNames(css.wideLayoutRoot, wideCss.wideLayout)}
+        data-testid="client-layout"
+      >
         {/* Nav layer: SidebarNav + page nav portal target */}
         {/* Whichever layer is out of sight takes no focus and no input: a
             hidden list cannot be tabbed into, and a room slid aside lets go
             of the keyboard. */}
-        <div className={css.mobileNavLayer} inert={!isNavOpen}>
-          <Box shrink="No" className={css.mobileRail} data-testid="client-rail">
+        <div
+          className={phone ? css.mobileNavLayer : classNames(css.wideRail, wideCss.wideRail)}
+          inert={phone && !isNavOpen}
+        >
+          <Box shrink="No" className={phone ? css.mobileRail : undefined} data-testid="client-rail">
             {nav}
           </Box>
-          <div ref={pageNavPortalRef} className={css.mobilePageNavPortal} />
+          {phone && <div ref={pageNavPortalRef} className={css.mobilePageNavPortal} />}
         </div>
 
         {/* Content layer: slides right to reveal nav */}
-        <div ref={contentRef} className={css.mobileContentLayer} data-testid="client-content">
-          <Box grow="Yes" direction="Column" inert={isNavOpen}>
+        <div
+          ref={phone ? contentRef : undefined}
+          className={phone ? css.mobileContentLayer : css.widePage}
+          data-testid={phone ? 'client-content' : undefined}
+        >
+          <Box grow="Yes" direction={phone ? 'Column' : undefined} inert={isNavOpen}>
             {children}
           </Box>
+          <div className={css.callSlot} inert={isNavOpen}>
+            {call}
+          </div>
           {/* Tap-to-close scrim overlay — covers the content sliver that peeks
               out beside the open nav */}
-          <button
-            ref={scrimRef}
-            type="button"
-            className={css.mobileContentOverlay}
-            data-visible={isNavOpen}
-            onClick={handleOverlayTap}
-            disabled={!isNavOpen || isIndexRoute}
-            tabIndex={isNavOpen && !isIndexRoute ? 0 : -1}
-            aria-label="Close navigation"
-          />
+          {phone && (
+            <button
+              ref={scrimRef}
+              type="button"
+              className={css.mobileContentOverlay}
+              data-visible={isNavOpen}
+              onClick={handleOverlayTap}
+              disabled={!isNavOpen || isIndexRoute}
+              tabIndex={isNavOpen && !isIndexRoute ? 0 : -1}
+              aria-label="Close navigation"
+            />
+          )}
         </div>
       </div>
     </MobileNavPortalContext.Provider>
   );
-}
-
-function WideClientLayout({ nav, children }: ClientLayoutProps) {
-  const navigate = useNavigate();
-  const isIndexRoute = useIsMobileIndexRoute();
-  useLayoutEffect(
-    () =>
-      setClientBackHandler(() => {
-        if (hasEarlierRoute(window.history.state)) window.history.back();
-        else if (!isIndexRoute) navigate(getHomePath(), { replace: true });
-        else return false;
-        return true;
-      }),
-    [isIndexRoute, navigate]
-  );
-
-  return (
-    <Box grow="Yes" data-testid="client-layout">
-      <Box shrink="No" data-testid="client-rail">
-        {nav}
-      </Box>
-      <Box grow="Yes">{children}</Box>
-    </Box>
-  );
-}
-
-export function ClientLayout({ nav, children }: ClientLayoutProps) {
-  const screenSize = useScreenSizeContext();
-  if (screenSize === ScreenSize.Mobile) {
-    return <MobileClientLayout nav={nav}>{children}</MobileClientLayout>;
-  }
-  return <WideClientLayout nav={nav}>{children}</WideClientLayout>;
 }

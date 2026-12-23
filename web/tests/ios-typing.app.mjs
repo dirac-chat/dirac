@@ -1,0 +1,302 @@
+// Typing in the iOS app: while a key is typed nothing on the screen moves, not
+// by one pixel in one frame, and what is typed into stands above the keyboard.
+// In an empty composer, in several lines, at the composer's largest height,
+// while a message is edited, in a thread and in a dialog's field, with the
+// device upright and on its side. A room and its composer stay in the window
+// as they were once the keyboard is gone.
+//
+// It types on the on-screen keyboard, or with IOS_TEST_KEYBOARD=attached on a
+// keyboard attached to the simulator (which must have one: Simulator, I/O,
+// Keyboard, Connect Hardware Keyboard). iOS and iPadOS answer the two
+// differently, and so do their versions (before 27.3 WebKit does not know
+// `interactive-widget`): run it for both, on the oldest and the newest runtime.
+// The accounts have no other sign-in: the question to verify would take the
+// focus. The rest is as for `ios.app.mjs`, with one simulator.
+
+import assert from 'node:assert/strict';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { device } from './support/homeserver.mjs';
+import { iosApp } from './support/iosApp.mjs';
+import { scrubber } from './support/scrub.mjs';
+import { eventually } from './support/webdriver.mjs';
+
+const homeserver = process.env.DIRAC_TEST_HOMESERVER;
+const accounts = JSON.parse(process.env.DIRAC_TEST_ACCOUNTS ?? '[]');
+const { IOS_TEST_IPAD: udid, IOS_TEST_APP: app } = process.env;
+if (!homeserver || accounts.length < 2 || !udid || !app) {
+  console.log(
+    'skipped: DIRAC_TEST_HOMESERVER, two DIRAC_TEST_ACCOUNTS, IOS_TEST_IPAD and IOS_TEST_APP are needed'
+  );
+  process.exit(0);
+}
+const attached = process.env.IOS_TEST_KEYBOARD === 'attached';
+const shots = process.env.IOS_TEST_SCREENSHOTS;
+if (shots) mkdirSync(shots, { recursive: true });
+const { scrub } = scrubber(homeserver);
+const PATIENCE = { timeout: 90_000 };
+const COMPOSER = '[data-editable-name="RoomInput"]';
+
+const sleep = (ms) =>
+  new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+
+// In the page: where everything is in this frame, and all the places it was in
+// since the last look.
+const WATCH = `
+  if (!window.__places) {
+    window.__places = [];
+    window.__place = () => {
+      const view = window.visualViewport;
+      const field = document.activeElement;
+      let box = field;
+      // A long message scrolls inside the composer: its frame must stand still.
+      while (box && box !== document.body && !/auto|scroll/.test(getComputedStyle(box).overflowY)) box = box.parentElement;
+      if (!box || box === document.body || !field.isContentEditable) box = field;
+      const range = field?.isContentEditable && document.getSelection()?.rangeCount
+        ? document.getSelection().getRangeAt(0).getClientRects()[0] : undefined;
+      const caret = range?.height ? range : field?.getBoundingClientRect();
+      const top = (el) => (el ? el.getBoundingClientRect().top : null);
+      const frame = box?.getBoundingClientRect();
+      return {
+        page: [view.offsetTop, view.pageTop, window.scrollY, view.height],
+        title: top(document.querySelector('[data-testid="room-title"]')),
+        fieldTop: frame?.top, fieldBottom: frame?.bottom,
+        caret: caret?.bottom, shown: view.height,
+      };
+    };
+    let last = '';
+    const look = () => {
+      const { caret, ...place } = window.__place();
+      const now = JSON.stringify(place);
+      if (now !== last) window.__places.push(now);
+      last = now;
+      requestAnimationFrame(look);
+    };
+    look();
+    // A page scrolled and put back within a frame is seen to shake all the
+    // same: each such scroll says so.
+    const scrolled = () => window.__places.push('"scrolled"');
+    window.addEventListener('scroll', scrolled);
+    window.visualViewport.addEventListener('scroll', scrolled);
+  }
+  return true;`;
+
+const KEY_A = 0x04; // By its number among the keys of a keyboard (USB HID).
+
+const run = async () => {
+  const me = await device(homeserver, accounts[0]);
+  const friend = await device(homeserver, accounts[1]);
+  const harbor = await me.createRoom({ name: 'Harbor', preset: 'public_chat' });
+  await friend.join(harbor);
+  for (let i = 0; i < 24; i += 1) await friend.send(harbor, `Boat ${i} is in`);
+  const asked = await friend.send(harbor, 'Who has the rope?');
+  await friend.sendEvent(harbor, 'm.room.message', {
+    msgtype: 'm.text',
+    body: 'Not me',
+    'm.relates_to': { rel_type: 'm.thread', event_id: asked },
+  });
+  await me.send(harbor, 'I do');
+
+  const it = await iosApp({
+    url: process.env.APPIUM_URL ?? 'http://127.0.0.1:4723',
+    udid,
+    app,
+    bundleId: process.env.IOS_TEST_BUNDLE ?? 'chat.dirac.dev',
+    port: Number(process.env.IOS_TEST_PORT ?? 8101),
+    derivedData: process.env.IOS_TEST_DERIVED_DATA,
+    hardwareKeyboard: attached,
+  });
+  const shot = async (name) => {
+    if (shots) writeFileSync(join(shots, `${name}.png`), await it.screenshot());
+  };
+
+  const typeKeys = async (letters) => {
+    if (attached) {
+      await it.press(...Array.from(letters, (letter) => KEY_A + letter.charCodeAt(0) - 97));
+      await sleep(300);
+      return;
+    }
+    await it.outside(async () => {
+      for (const letter of letters) {
+        const [key] = await it.session.find(
+          `//XCUIElementTypeKey[@name="${letter}" or @name="${letter.toUpperCase()}"]`,
+          'xpath'
+        );
+        assert.ok(key, 'the on-screen keyboard is up');
+        await it.session.click(key);
+        await sleep(150);
+      }
+      await sleep(300);
+    });
+    await it.toPage();
+  };
+  const tap = async (css) => {
+    const [x, y] = await it.js(
+      `const box = document.querySelector(arguments[0]).getBoundingClientRect();
+       return [box.x + Math.min(40, box.width / 2), box.y + box.height / 2];`,
+      css
+    );
+    await it.outside(async () => {
+      const [page] = await it.session.find('XCUIElementTypeWebView', 'class name');
+      await it.native('tap', { elementId: page, x, y });
+      await sleep(1_500);
+    });
+    await it.toPage();
+  };
+  const place = () => it.js('return window.__place()');
+  const places = () => it.js('const seen = window.__places.splice(0); return seen;');
+  const blur = async () => {
+    await it.js('document.activeElement?.blur()');
+    await sleep(1_200);
+  };
+
+  const failures = [];
+  const check = (ok, what, seen) => {
+    console.log(`${ok ? 'ok ' : 'NOT'} ${what}${ok ? '' : ` ${JSON.stringify(seen)}`}`);
+    if (!ok) failures.push(what);
+  };
+  /** Types into what has the focus and says whether anything moved. */
+  const still = async (what) => {
+    await places();
+    await typeKeys('sea');
+    const moved = await places();
+    check(moved.length === 0, `${what}: nothing moves while typing`, moved.slice(0, 6));
+    const now = await place();
+    check(now.caret <= now.shown + 0.5, `${what}: the caret is above the keyboard`, now);
+    check(now.page[0] === 0 && now.page[2] === 0, `${what}: the page is in its place`, now);
+    await shot(`${what}`.replace(/[^a-z]+/gi, '-'));
+  };
+  const paste = (text) =>
+    it.js(
+      `const data = new DataTransfer();
+       data.setData('text/plain', arguments[0]);
+       document.activeElement.dispatchEvent(
+         new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));`,
+      text
+    );
+  const empty = async () => {
+    await it.js(
+      `document.querySelector(arguments[0]).focus();
+       document.execCommand('selectAll'); document.execCommand('delete');`,
+      COMPOSER
+    );
+    await sleep(500);
+  };
+  const press = (key) =>
+    it.js(
+      `document.activeElement.dispatchEvent(new KeyboardEvent('keydown',
+         { key: arguments[0], code: arguments[0], bubbles: true, cancelable: true,
+           keyCode: arguments[1], which: arguments[1] }));`,
+      key,
+      { ArrowUp: 38, Escape: 27 }[key]
+    );
+
+  try {
+    await it.toPage();
+    await it.waitFor('input[name="usernameInput"]', 'the first login page');
+    await it.js('location.hash = arguments[0]', `#/login/${encodeURIComponent(homeserver)}/`);
+    await eventually(
+      () =>
+        it.js(
+          `return !!document.querySelector('input[name="usernameInput"]') &&
+             Array.from(document.querySelectorAll('input')).some((i) => i.value === arguments[0]) &&
+             !document.querySelector('[aria-label="Looking for homeserver"]');`,
+          homeserver
+        ),
+      { ...PATIENCE, what: "the homeserver's login form" }
+    );
+    await it.type('input[name="usernameInput"]', accounts[0].user);
+    await it.type('input[name="passwordInput"]', accounts[0].password);
+    await it.click('button[type="submit"]');
+    await it.waitFor(`[data-room-id="${harbor}"]`, 'the room list');
+    const openHarbor = async () => {
+      await it.clickText(`[data-room-id="${harbor}"] *`, 'Harbor');
+      await it.waitFor(COMPOSER);
+      await sleep(1_500);
+    };
+    await openHarbor();
+    await it.js(WATCH);
+
+    for (const way of ['PORTRAIT', 'LANDSCAPE']) {
+      const name = way.toLowerCase();
+      await blur();
+      await it.turn(way);
+      await sleep(1_500);
+      const before = await place();
+      await places();
+      await tap(COMPOSER);
+      const opening = (await places())
+        .map((seen) => JSON.parse(seen))
+        .filter((seen) => seen !== 'scrolled');
+      check(
+        opening.every((seen) => seen.title === before.title && seen.page[0] === 0),
+        `${name}, opening the keyboard: the page does not move`,
+        opening.slice(0, 6)
+      );
+      await still(`${name}, empty composer`);
+      await paste('\none\ntwo\nthree ');
+      await sleep(500);
+      await still(`${name}, several lines`);
+      await paste(`${'\nand one more'.repeat(40)} `);
+      await sleep(700);
+      await still(`${name}, the largest height`);
+      await empty();
+      await press('ArrowUp');
+      await eventually(
+        () =>
+          it.js(`return document.body.innerText.includes('Editing Message') ||
+        document.querySelectorAll('[contenteditable="true"]').length > 1`),
+        {
+          ...PATIENCE,
+          what: 'the message being edited',
+        }
+      );
+      await sleep(800);
+      await still(`${name}, editing`);
+      await press('Escape');
+      await blur();
+      const after = await place();
+      check(
+        after.title === before.title && after.page[3] === before.page[3],
+        `${name}: without the keyboard all is as before`,
+        { before, after }
+      );
+
+      await it.click(`[data-thread-id="${asked}"] button`);
+      await it.waitFor('[data-testid="thread-header"]', 'the thread');
+      await sleep(800);
+      await tap(COMPOSER);
+      await still(`${name}, thread`);
+      await empty();
+      await blur();
+      await openHarbor();
+
+      await it.click('button[aria-label="Add a room"]');
+      await it.clickText('button, [role="menuitem"]', 'Join with Address');
+      await it.waitFor('[role="dialog"] input, form input[name="addressInput"]', 'the dialog');
+      await sleep(600);
+      await tap('[role="dialog"] input, form input[name="addressInput"]');
+      await still(`${name}, a dialog's field`);
+      await blur();
+      await press('Escape');
+      await it.js(`document.querySelector('[role="dialog"] button[aria-label="Close"]')?.click()`);
+      await sleep(600);
+    }
+  } catch (error) {
+    await shot('failed').catch(() => undefined);
+    throw error;
+  } finally {
+    await it.end().catch(() => undefined);
+  }
+  assert.deepEqual(failures, []);
+};
+
+try {
+  await run();
+} catch (error) {
+  console.error(scrub(String(error?.stack ?? error)));
+  process.exit(1);
+}
+console.log(`ios-typing (${attached ? 'attached' : 'on-screen'} keyboard): ok`);

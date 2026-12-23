@@ -1,4 +1,5 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState, useId } from 'react';
+import { isKeyHotkey } from 'is-hotkey';
 import {
   Box,
   Text,
@@ -16,7 +17,6 @@ import {
   config,
   color,
 } from 'folds';
-import { FocusTrap } from 'focus-trap-react';
 import {
   draggable,
   dropTargetForElements,
@@ -27,12 +27,12 @@ import { attachClosestEdge } from '@atlaskit/pragmatic-drag-and-drop-hitbox/clos
 import { extractClosestEdge } from '@atlaskit/pragmatic-drag-and-drop-hitbox/closest-edge/extract-closest-edge';
 import type { Edge } from '@atlaskit/pragmatic-drag-and-drop-hitbox/types';
 import { OverlayCenter } from '../OverlayCenter';
+import { DialogTrap } from '../DialogTrap';
 import { SettingsHeaderClose } from '../SettingsHeaderClose';
 import { Page, PageHeader } from '../page/Page';
 import { useModalHistoryClose } from '../../hooks/useModalHistoryClose';
 import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
 import { FullScreenView } from '../FullScreenView';
-import { stopPropagation } from '../../utils/keyboard';
 import { useConnected } from '../../state/hooks/connectionState';
 import { useCommand } from '../../../backend/hooks';
 import { Focus, JsonValue } from '../../../backend/protocol.gen';
@@ -44,6 +44,7 @@ import {
 } from './pollPermission';
 import { pollAnswerIds } from './pollAnswers';
 import { pollEditEvent, pollStartEvent, readPollStart } from '../../utils/pollContent';
+import { shownHeight } from '../../styles/shownHeight';
 
 const MIN_OPTIONS = 2;
 const MAX_OPTIONS = 20;
@@ -194,6 +195,7 @@ export function PollCreateDialog({
   onSent,
   edit,
 }: PollCreateDialogProps) {
+  const labelId = useId();
   const command = useCommand();
   const editing = !!edit;
   const idRef = useRef(0);
@@ -254,7 +256,6 @@ export function PollCreateDialog({
   const [sending, setSending] = useState(false);
   const [refusal, setRefusal] = useState<string>();
   const connected = useConnected();
-  const modalRef = useRef<HTMLDivElement>(null);
 
   useModalHistoryClose('poll-create', onClose);
 
@@ -368,24 +369,30 @@ export function PollCreateDialog({
           flexDirection: 'column',
           minHeight: 0,
           overflowY: 'auto',
-          ...(fullScreen ? { flex: '1 1 0' } : { maxHeight: '60vh' }),
+          ...(fullScreen ? { flex: '1 1 0' } : { maxHeight: shownHeight(60) }),
         }}
       >
         <Box direction="Column" gap="400" style={{ padding: config.space.S400 }}>
           <Box direction="Column">
-            <Text size="L400" style={sectionLabelStyle}>
+            <Text id={`${labelId}question`} size="L400" style={sectionLabelStyle}>
               Question
             </Text>
             <Input
               variant="SurfaceVariant"
               size="500"
               radii="300"
+              aria-labelledby={`${labelId}question`}
               placeholder="Ask a question…"
               value={question}
               disabled={sending}
               autoFocus
               autoComplete="off"
               onChange={(e: React.ChangeEvent<HTMLInputElement>) => setQuestion(e.target.value)}
+              onKeyDown={(e: React.KeyboardEvent) => {
+                if (!isKeyHotkey('enter', e)) return;
+                e.preventDefault();
+                handleSubmit();
+              }}
             />
           </Box>
 
@@ -425,12 +432,20 @@ export function PollCreateDialog({
           <Box direction="Column" gap="300">
             <Box direction="Row" alignItems="Center" gap="200">
               <Box grow="Yes" direction="Column">
-                <Text size="T300">Allow multiple answers</Text>
-                <Text size="T200" priority="300">
+                <Text id={`${labelId}multiple`} size="T300">
+                  Allow multiple answers
+                </Text>
+                <Text id={`${labelId}multipleHint`} size="T200" priority="300">
                   Let voters pick more than one option
                 </Text>
               </Box>
-              <Switch value={multiAnswer} onChange={setMultiAnswer} disabled={sending} />
+              <Switch
+                aria-labelledby={`${labelId}multiple`}
+                aria-describedby={`${labelId}multipleHint`}
+                value={multiAnswer}
+                onChange={setMultiAnswer}
+                disabled={sending}
+              />
             </Box>
 
             {multiAnswer && (
@@ -470,12 +485,20 @@ export function PollCreateDialog({
 
             <Box direction="Row" alignItems="Center" gap="200">
               <Box grow="Yes" direction="Column">
-                <Text size="T300">Hide results until poll closes</Text>
-                <Text size="T200" priority="300">
+                <Text id={`${labelId}undisclosed`} size="T300">
+                  Hide results until poll closes
+                </Text>
+                <Text id={`${labelId}undisclosedHint`} size="T200" priority="300">
                   Voters won&apos;t see the tally until you end the poll
                 </Text>
               </Box>
-              <Switch value={undisclosed} onChange={setUndisclosed} disabled={sending} />
+              <Switch
+                aria-labelledby={`${labelId}undisclosed`}
+                aria-describedby={`${labelId}undisclosedHint`}
+                value={undisclosed}
+                onChange={setUndisclosed}
+                disabled={sending}
+              />
             </Box>
           </Box>
         </Box>
@@ -541,28 +564,11 @@ export function PollCreateDialog({
   return (
     <Overlay open backdrop={<OverlayBackdrop />}>
       <OverlayCenter>
-        <FocusTrap
-          focusTrapOptions={{
-            initialFocus: false,
-            clickOutsideDeactivates: true,
-            onDeactivate: onClose,
-            escapeDeactivates: stopPropagation,
-            // Every control but the header close disables while sending; keep
-            // focus-trap from throwing if the dialog ever has no tabbable node.
-            fallbackFocus: () => modalRef.current as HTMLDivElement,
-          }}
-        >
-          <Modal
-            ref={modalRef}
-            tabIndex={-1}
-            variant="Surface"
-            size="400"
-            flexHeight
-            style={{ maxHeight: '90vh' }}
-          >
+        <DialogTrap requestClose={onClose}>
+          <Modal variant="Surface" size="400" flexHeight style={{ maxHeight: shownHeight(90) }}>
             {content}
           </Modal>
-        </FocusTrap>
+        </DialogTrap>
       </OverlayCenter>
     </Overlay>
   );

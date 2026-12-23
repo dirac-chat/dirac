@@ -1,4 +1,4 @@
-import React, { FormEventHandler, useCallback, useState } from 'react';
+import React, { FormEventHandler, useCallback, useState, useId } from 'react';
 import {
   Badge,
   Box,
@@ -145,11 +145,13 @@ function LocalAddressInput({ addLocalAlias }: { addLocalAlias: (alias: string) =
     const alias = replaceSpaceWithDash(aliasInput.value.trim());
     if (!alias) return;
 
-    addAlias(`#${alias}:${server}`).then(() => {
-      if (alive()) {
-        aliasInput.value = '';
-      }
-    });
+    addAlias(`#${alias}:${server}`)
+      .then(() => {
+        if (alive()) {
+          aliasInput.value = '';
+        }
+      })
+      .catch(() => undefined);
   };
 
   return (
@@ -158,6 +160,7 @@ function LocalAddressInput({ addLocalAlias }: { addLocalAlias: (alias: string) =
         <Box grow="Yes" direction="Column">
           <Input
             name="aliasInput"
+            aria-label="Local address"
             variant="Secondary"
             size="400"
             radii="300"
@@ -203,6 +206,7 @@ function LocalAddressesList({
   removeLocalAlias: (alias: string) => Promise<void>;
   canEditCanonical?: boolean;
 }) {
+  const id = useId();
   const { roomId } = useSettingsRoom();
   const alive = useAlive();
 
@@ -244,13 +248,13 @@ function LocalAddressesList({
   const [unpublishState, unpublish] = useAsyncCallback(unpublishAliases);
 
   const handleDelete = () => {
-    deleteAliases(selectedAliases).then(clearSelected);
+    deleteAliases(selectedAliases).then(clearSelected, () => undefined);
   };
   const handlePublish = () => {
-    publish(selectedAliases).then(clearSelected);
+    publish(selectedAliases).then(clearSelected, () => undefined);
   };
   const handleUnpublish = () => {
-    unpublish(selectedAliases).then(clearSelected);
+    unpublish(selectedAliases).then(clearSelected, () => undefined);
   };
 
   const loading =
@@ -316,7 +320,7 @@ function LocalAddressesList({
           </Box>
         </Box>
       )}
-      {localAliases.map((alias) => {
+      {localAliases.map((alias, index) => {
         const published = publishedAliases.includes(alias);
         const selected = selectedAliases.includes(alias);
 
@@ -324,6 +328,7 @@ function LocalAddressesList({
           <Box key={alias} as="span" alignItems="Center" gap="200">
             <Box shrink="No">
               <Checkbox
+                aria-labelledby={`${id}${index}`}
                 checked={selected}
                 onClick={() => toggleSelect(alias)}
                 size="50"
@@ -332,7 +337,7 @@ function LocalAddressesList({
               />
             </Box>
             <Box grow="Yes">
-              <Text size="T300" truncate>
+              <Text id={`${id}${index}`} size="T300" truncate>
                 {alias}
               </Text>
             </Box>

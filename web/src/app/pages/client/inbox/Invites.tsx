@@ -31,7 +31,7 @@ import { nameInitials } from '../../../utils/common';
 import { RoomAvatar } from '../../../components/room-avatar';
 import { Time } from '../../../components/message';
 import { useElementSizeObserver } from '../../../hooks/useElementSizeObserver';
-import { onEnterOrSpace, stopPropagation } from '../../../utils/keyboard';
+import { onEnterOrSpace } from '../../../utils/keyboard';
 import { RoomTopicViewer } from '../../../components/room-topic-viewer';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
 import { useRoomNavigate } from '../../../hooks/useRoomNavigate';
@@ -48,7 +48,7 @@ import {
   useStreamItems,
   useStreamValuesOfMany,
 } from '../../../../backend/hooks';
-import { useAccountDataContent } from '../../../hooks/useRooms';
+import { useIgnoredUsers } from '../../../hooks/useIgnoredUsers';
 import { useMediaUrl } from '../../../hooks/useMediaClient';
 import { memberName } from '../../../hooks/useMembers';
 import { roomAvatarMxc } from '../../../state/rooms';
@@ -216,12 +216,6 @@ function InviteCard({
                 desktopContent
                 scope="invite-topic"
                 requestClose={closeTopic}
-                focusTrapOptions={{
-                  initialFocus: false,
-                  clickOutsideDeactivates: true,
-                  onDeactivate: closeTopic,
-                  escapeDeactivates: stopPropagation,
-                }}
               >
                 <RoomTopicViewer
                   name={invite.roomName}
@@ -534,18 +528,15 @@ function SpamInvites({
     }, [command, invites, reportRoomPathOf])
   );
 
-  const ignored = useAccountDataContent<{ ignored_users?: Record<string, unknown> }>(
-    'm.ignored_user_list'
-  );
-  const ignoredUsers = Object.keys(ignored?.ignored_users ?? {});
-  const unignoredUsers = Array.from(new Set(invites.map((invite) => invite.senderId))).filter(
-    (user) => user !== 'Unknown' && !ignoredUsers.includes(user)
-  );
-  const unignoredKey = unignoredUsers.join(' ');
+  const ignoredUsers = useIgnoredUsers();
+  const unignoredUsers = useMemo(() => {
+    const senders = new Set(invites.map((invite) => invite.senderId));
+    return [...senders].filter((user) => user !== 'Unknown' && !ignoredUsers.includes(user));
+  }, [invites, ignoredUsers]);
   const [blockAllStatus, blockAll] = useAsyncCallback(
     useCallback(
-      () => command('user.ignore', { userIds: unignoredKey ? unignoredKey.split(' ') : [] }),
-      [command, unignoredKey]
+      () => command('user.ignore', { userIds: unignoredUsers }),
+      [command, unignoredUsers]
     )
   );
 
@@ -785,7 +776,7 @@ export function Invites() {
         <Box grow="Yes" gap="200">
           <Box grow="Yes" basis="No">
             {screenSize === ScreenSize.Mobile && (
-              <IconButton onClick={() => setMobileNavOpen(true)}>
+              <IconButton onClick={() => setMobileNavOpen(true)} aria-label="Back">
                 <Icon src={Icons.ArrowLeft} />
               </IconButton>
             )}

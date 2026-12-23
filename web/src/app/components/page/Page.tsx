@@ -4,6 +4,7 @@ import { Box, Header, Line, Scroll, Text, as, color } from 'folds';
 import classNames from 'classnames';
 import { ContainerColor } from '../../styles/ContainerColor.css';
 import * as css from './style.css';
+import { Garland } from '../../styles/christmas.css';
 import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
 import { useAndroidSafeAreaBackground } from '../../hooks/useAndroidSafeAreaBackground';
 import { useMobileNavPortal } from '../../pages/client/ClientLayout';
@@ -20,6 +21,24 @@ export function PageNav({ size, children }: ClientDrawerLayoutProps & css.PageNa
         {children}
       </Box>
     </Box>
+  );
+}
+
+/**
+ * A phone's list in the layer behind the page, beside the rail. The
+ * mobileNavWrapper makes PageNav fill the available width (overriding its
+ * desktop fixed-width class). Nothing in the layouts without that layer.
+ */
+export function PhoneNav({ children }: { children: ReactNode }) {
+  const target = useMobileNavPortal();
+  if (!target) return null;
+  return createPortal(
+    <div className={classNames(mobileNavWrapper, ContainerColor({ variant: 'Background' }))}>
+      <PanelErrorBoundary label="Navigation" fallbackContainer={PageNav}>
+        {children}
+      </PanelErrorBoundary>
+    </div>,
+    target
   );
 }
 
@@ -44,20 +63,9 @@ export function PageRoot({ nav, children, mobileNavPortal = true }: PageRootProp
     // On mobile: portal the nav (channel list) into the nav layer
     // and render only the room content here in the content layer.
     // If the portal target isn't mounted yet, render nav inline as fallback.
-    // The mobileNavWrapper forces PageNav to fill the available width
-    // (overriding its desktop fixed-width class).
     return (
       <>
-        {mobileNavPortal && mobileNavPortalTarget
-          ? createPortal(
-              <div
-                className={classNames(mobileNavWrapper, ContainerColor({ variant: 'Background' }))}
-              >
-                {navContent}
-              </div>,
-              mobileNavPortalTarget
-            )
-          : navContent}
+        {mobileNavPortal && mobileNavPortalTarget ? <PhoneNav>{nav}</PhoneNav> : navContent}
         <Box grow="Yes" className={ContainerColor({ variant: 'Background' })}>
           {pageContent}
         </Box>
@@ -77,7 +85,7 @@ export function PageRoot({ nav, children, mobileNavPortal = true }: PageRootProp
 export const PageNavHeader = as<'header', css.PageNavHeaderVariants>(
   ({ className, outlined, ...props }, ref) => (
     <Header
-      className={classNames(css.PageNavHeader({ outlined }), className)}
+      className={classNames(css.PageNavHeader({ outlined }), Garland, className)}
       variant="Background"
       size="600"
       {...props}
@@ -120,7 +128,7 @@ export const Page = as<'div'>(({ className, ...props }, ref) => {
     <Box
       grow="Yes"
       direction="Column"
-      className={classNames(ContainerColor({ variant: 'Surface' }), className)}
+      className={classNames(ContainerColor({ variant: 'Surface' }), css.Column, className)}
       {...props}
       ref={ref}
     />
@@ -132,7 +140,11 @@ export const PageHeader = as<'div', css.PageHeaderVariants>(
     <Header
       as="header"
       size="600"
-      className={classNames(css.PageHeader({ balance, outlined }), className)}
+      className={classNames(
+        css.PageHeader({ balance, outlined }),
+        outlined !== false && Garland,
+        className
+      )}
       {...props}
       ref={ref}
     />

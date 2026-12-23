@@ -40,3 +40,12 @@ test('attribute name is matched case-insensitively', () => {
     true
   );
 });
+
+test('markup left open is read once', () => {
+  const start = performance.now();
+  const urls = getSpoileredUrls(
+    `<span data-mx-spoiler>https://a.example</span>${'<p><b>word</p>'.repeat(4000)}`
+  );
+  assert.deepEqual([...urls.keys()], ['https://a.example']);
+  assert.ok(performance.now() - start < 1000);
+});

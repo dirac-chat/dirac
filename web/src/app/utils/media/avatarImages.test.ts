@@ -5,7 +5,14 @@ import { avatarClientScope } from './avatarSession';
 
 // The module decodes through an image element, which Node does not have.
 class FakeImage {
-  src = '';
+  onload?: () => void;
+
+  set src(_url: string) {
+    queueMicrotask(() => this.onload?.());
+  }
+
+  // eslint-disable-next-line class-methods-use-this
+  removeAttribute = () => undefined;
 
   naturalWidth = 1;
 

@@ -237,9 +237,19 @@ try {
   await submitAnyway();
   assert.equal(await pickLogin.isDisabled(), true, 'an empty field signs in nowhere');
   assert.deepEqual(await lookups(), ['one.example', 'two.example']);
-  await pickServer.fill('three.example');
-  await pick.getByRole('button', { name: 'Choose homeserver' }).click();
-  await pick.locator('button[data-server="one.example"]').click();
+  // In the page, so that the pick comes within the second after the typing
+  // that starts a lookup, however busy the machine is.
+  await pickServer.focus();
+  await pick.evaluate(async () => {
+    document.execCommand('insertText', false, 'three.example');
+    /** @type {HTMLElement | null} */ (
+      document.querySelector('button[aria-label="Choose homeserver"]')
+    )?.click();
+    /** @returns {HTMLElement | null} */
+    const entry = () => document.querySelector('button[data-server="one.example"]');
+    while (!entry()) await new Promise(requestAnimationFrame);
+    entry()?.click();
+  });
   await loginEnabled(pick);
   await pick.waitForTimeout(1_200);
   assert.deepEqual(await lookups(), ['one.example', 'two.example', 'one.example']);

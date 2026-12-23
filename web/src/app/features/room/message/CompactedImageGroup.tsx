@@ -58,6 +58,8 @@ type GroupActions = {
   canDelete: (item: EventItem) => boolean;
   /** Picks the message to answer; `startThread` answers it in its thread. */
   onReply: (item: EventItem, startThread?: boolean) => void;
+  /** Whether answering is possible here at all: the user may write. */
+  offersReply: boolean;
   onReactionToggle: (itemId: string, key: string, shortcode?: string) => void;
   onEdit?: (item?: EventItem) => void;
   onPinToggle?: (eventId: string) => void;
@@ -100,6 +102,7 @@ function CompactedImageTile({
   isPinned,
   canDelete,
   onReply,
+  offersReply,
   onReactionToggle,
   onEdit,
   onPinToggle,
@@ -117,7 +120,7 @@ function CompactedImageTile({
   const failed = isFailedToSend(item);
   const redacted = item.body.t === 'redacted';
   const canReact = !!canSendReaction && !localEcho && !redacted;
-  const canReply = !localEcho && item.canReply;
+  const canReply = offersReply && !localEcho && item.canReply;
   // A thread starts at a message that is not itself in one. As in v1.9.3,
   // "Reply in thread" picks the message as the one answered, in its thread;
   // the thread opens once the answer is sent.
@@ -377,6 +380,7 @@ function CompactedImageTile({
           </IconButton>
         </PopOut>
         <PopOut
+          wideSheet
           position="Bottom"
           align={emojiBoardAnchor?.width === 0 ? 'Start' : 'End'}
           offset={emojiBoardAnchor?.width === 0 ? 0 : undefined}

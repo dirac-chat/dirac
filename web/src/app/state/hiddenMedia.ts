@@ -2,6 +2,7 @@ import { WritableAtom, atom } from 'jotai';
 import {
   atomWithLocalStorage,
   getLocalStorageItem,
+  readStored,
   setLocalStorageItem,
 } from './utils/atomWithLocalStorage';
 
@@ -93,6 +94,10 @@ export const UNHIDE_USER_MEDIA_TITLE = "Stop blurring this user's media and link
  */
 export const storedHiddenMedia = (userId: string): Set<string> =>
   new Set(getLocalStorageItem<string[]>(`${HIDDEN_MEDIA}${userId}`, []));
+
+/** Whether the storage has a hidden-media list of the account, be it an empty one. */
+export const hasStoredHiddenMedia = (userId: string): boolean =>
+  Array.isArray(readStored(`${HIDDEN_MEDIA}${userId}`)?.value);
 
 export const makeHiddenMediaAtom = (userId: string): HiddenMediaAtom => {
   const storeKey = `${HIDDEN_MEDIA}${userId}`;

@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
-import { Spinner, Switch } from 'folds';
-import { SettingTile } from './setting-tile';
+import { Spinner } from 'folds';
+import { SettingTile, SettingSwitch } from './setting-tile';
 import { DesktopSettings, setCallsDisabled } from '../utils/desktop';
 
 type DisableCallsSettingProps = {
@@ -35,7 +35,7 @@ export function DisableCallsSetting({ settings }: DisableCallsSettingProps) {
         updating ? (
           <Spinner variant="Secondary" />
         ) : (
-          <Switch variant="Primary" value={settings.callsDisabled} onChange={handleChange} />
+          <SettingSwitch variant="Primary" value={settings.callsDisabled} onChange={handleChange} />
         )
       }
     />

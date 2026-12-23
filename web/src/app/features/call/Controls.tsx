@@ -34,6 +34,7 @@ export function MicrophoneButton({ enabled, onToggle }: MicrophoneButtonProps) {
           size="400"
           onClick={() => onToggle()}
           outlined
+          aria-label={enabled ? 'Turn Off Microphone' : 'Turn On Microphone'}
         >
           <Icon size="400" src={enabled ? Icons.Mic : Icons.MicMute} filled={!enabled} />
         </IconButton>
@@ -66,6 +67,7 @@ export function SoundButton({ enabled, onToggle }: SoundButtonProps) {
           size="400"
           onClick={() => onToggle()}
           outlined
+          aria-label={enabled ? 'Turn Off Sound' : 'Turn On Sound'}
         >
           <Icon
             size="400"
@@ -102,6 +104,7 @@ export function VideoButton({ enabled, onToggle }: VideoButtonProps) {
           size="400"
           onClick={() => onToggle()}
           outlined
+          aria-label={enabled ? 'Stop Camera' : 'Start Camera'}
         >
           <Icon
             size="400"
@@ -169,6 +172,7 @@ export function ChatButton() {
           size="400"
           onClick={() => setChat(!chat)}
           outlined
+          aria-label={chat ? 'Close Chat' : 'Open Chat'}
         >
           <Icon size="400" src={Icons.Message} filled={chat} />
         </IconButton>

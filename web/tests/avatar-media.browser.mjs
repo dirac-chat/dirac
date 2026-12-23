@@ -37,12 +37,13 @@ await context.route('**/_matrix/**', async (route) => {
   const url = new URL(request.url());
   requests.push({ url: request.url(), auth: request.headers().authorization });
   if (url.pathname.endsWith('/slow')) await new Promise((resolve) => setTimeout(resolve, 500));
-  if (url.pathname.endsWith('/bmp')) {
+  if (url.pathname.endsWith('/very-slow-red')) {
+    await new Promise((resolve) => setTimeout(resolve, 2_500));
+  }
+  // One red pixel.
+  if (url.pathname.endsWith('/bmp') || url.pathname.endsWith('red')) {
     await route.fulfill({ contentType: 'image/bmp', body: bmp });
     return;
-  }
-  if (url.pathname.endsWith('/very-slow-svg')) {
-    await new Promise((resolve) => setTimeout(resolve, 2_500));
   }
   if (url.pathname.endsWith('svg')) {
     await route.fulfill({
@@ -128,8 +129,10 @@ try {
   );
   assert.equal(await run('load', 'mxc://server/bmp', { original: true }), bmp.length);
   await run('load', 'mxc://server/bmp', { animated: false });
-  await run('load', 'mxc://server/svg', { original: true });
-  await run('load', 'mxc://server/svg', { animated: false });
+  // An SVG of someone else's is not drawn, whichever way it is asked for.
+  const notDrawn = /Not a picture that can be shown/;
+  await assert.rejects(run('load', 'mxc://server/svg', { original: true }), notDrawn);
+  await assert.rejects(run('load', 'mxc://server/svg', { animated: false }), notDrawn);
   const deniedBefore = requests.length;
   await assert.rejects(run('load', 'mxc://server/denied'));
   assert.equal(
@@ -229,14 +232,16 @@ try {
   // once, one that takes longer after the initial, which also stands for a
   // picture that cannot be had.
   const red = [255, 0, 0, 255];
-  const cold = await run('notificationPicture', 'mxc://server/svg');
+  const cold = await run('notificationPicture', 'mxc://server/red');
   assert.deepEqual([cold.size, cold.now, cold.later], [[128, 128], red, undefined]);
   const none = await run('notificationPicture');
   assert.notDeepEqual(none.now, red);
   assert.equal(none.now[3], 255);
   const failed = await run('notificationPicture', 'mxc://server/denied');
   assert.deepEqual(failed.now, none.now);
-  const late = await run('notificationPicture', 'mxc://server/very-slow-svg');
+  const drawing = await run('notificationPicture', 'mxc://server/svg');
+  assert.deepEqual(drawing.now, none.now);
+  const late = await run('notificationPicture', 'mxc://server/very-slow-red');
   assert.ok(late.waited < 2_000, `the notification waited ${late.waited} ms`);
   assert.deepEqual([late.now, late.later], [none.now, red]);
   const peer = await context.newPage();

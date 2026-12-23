@@ -1,5 +1,6 @@
 import { ComplexStyleRule } from "@vanilla-extract/css";
 import { RecipeVariants } from "@vanilla-extract/recipes";
+declare const ScrollTrackColor: `var(--${string})`;
 export declare const Scroll: import("@vanilla-extract/recipes").RuntimeFn<{
     variant: {
         Background: ComplexStyleRule;
@@ -13,26 +14,26 @@ export declare const Scroll: import("@vanilla-extract/recipes").RuntimeFn<{
     };
     visibility: {
         Always: {
-            scrollbarColor: `var(--${string}) var(--${string})` | `var(--${string}) var(--${string}, ${string})` | `var(--${string}) var(--${string}, ${number})` | `var(--${string}, ${string}) var(--${string})` | `var(--${string}, ${string}) var(--${string}, ${string})` | `var(--${string}, ${string}) var(--${string}, ${number})` | `var(--${string}, ${number}) var(--${string})` | `var(--${string}, ${number}) var(--${string}, ${string})` | `var(--${string}, ${number}) var(--${string}, ${number})`;
+            scrollbarColor: `var(--${string}) var(--${string})`;
             selectors: {
                 "&::-webkit-scrollbar-thumb": {
-                    backgroundColor: `var(--${string})` | `var(--${string}, ${string})` | `var(--${string}, ${number})`;
+                    backgroundColor: `var(--${string})`;
                 };
                 "&::-webkit-scrollbar-track": {
-                    backgroundColor: `var(--${string})` | `var(--${string}, ${string})` | `var(--${string}, ${number})`;
+                    backgroundColor: `var(--${string})`;
                 };
             };
         };
         Hover: {
             selectors: {
                 "&:hover": {
-                    scrollbarColor: `var(--${string}) var(--${string})` | `var(--${string}) var(--${string}, ${string})` | `var(--${string}) var(--${string}, ${number})` | `var(--${string}, ${string}) var(--${string})` | `var(--${string}, ${string}) var(--${string}, ${string})` | `var(--${string}, ${string}) var(--${string}, ${number})` | `var(--${string}, ${number}) var(--${string})` | `var(--${string}, ${number}) var(--${string}, ${string})` | `var(--${string}, ${number}) var(--${string}, ${number})`;
+                    scrollbarColor: `var(--${string}) var(--${string})`;
                 };
                 "&:hover::-webkit-scrollbar-thumb": {
-                    backgroundColor: `var(--${string})` | `var(--${string}, ${string})` | `var(--${string}, ${number})`;
+                    backgroundColor: `var(--${string})`;
                 };
                 "&:hover::-webkit-scrollbar-track": {
-                    backgroundColor: `var(--${string})` | `var(--${string}, ${string})` | `var(--${string}, ${number})`;
+                    backgroundColor: `var(--${string})`;
                 };
             };
         };
@@ -40,7 +41,7 @@ export declare const Scroll: import("@vanilla-extract/recipes").RuntimeFn<{
     hideTrack: {
         true: {
             vars: {
-                [x: string]: string;
+                [ScrollTrackColor]: string;
             };
         };
     };
@@ -104,4 +105,5 @@ export declare const Scroll: import("@vanilla-extract/recipes").RuntimeFn<{
         };
     };
 }>;
-export declare type ScrollVariants = RecipeVariants<typeof Scroll>;
+export type ScrollVariants = RecipeVariants<typeof Scroll>;
+export {};

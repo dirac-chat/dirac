@@ -4,19 +4,36 @@
 // (`declare global`), and these imports bring those declarations in, from
 // the harness project's output (`tsconfig.harness.json`): a suite calling a
 // helper that is gone, or with the wrong arguments, fails the check.
+import type {} from './app-screens.harness';
 import type {} from './backend.harness';
 import type {} from './call-share.harness';
+import type {} from './client-pages.harness';
+import type {} from './code-blocks.harness';
+import type {} from './card-parts.harness';
 import type {} from './crypto-dialogs.harness';
+import type {} from './device-settings.harness';
+import type {} from './emoji-board.harness';
 import type {} from './emoji-usage.harness';
+import type {} from './hooks.harness';
 import type {} from './inline-preview.harness';
 import type {} from './login-switch.harness';
+import type {} from './main-view.harness';
 import type {} from './near-viewport.harness';
 import type {} from './pack-management.harness';
 import type {} from './pack-media.harness';
+import type {} from './quick-switcher.harness';
+import type {} from './received-pictures.harness';
+import type {} from './page-parts.harness';
+import type {} from './room-options.harness';
 import type {} from './search-settings.harness';
+import type {} from './shared-helpers.harness';
+import type {} from './shared-state.harness';
+import type {} from './settings-values.harness';
 import type {} from './support/mockBackend';
+import type {} from './text-editor.harness';
 import type {} from './top-banner.harness';
 import type {} from './uia-fallback.harness';
+import type {} from './whole-app.harness';
 
 // What is left is untyped: the records and hooks a suite installs on
 // `window` itself before the app loads, and the APIs of harness pages that
@@ -71,6 +88,7 @@ declare global {
      */
     calledFrames: boolean[];
     contextHits: (string | null)[];
+    clipboardAsked: string[];
     copies: any;
     copied: any;
     composerCopy: any;
@@ -112,6 +130,9 @@ declare global {
     logout: any;
     lookedUp: any;
     lookup: any;
+    /** The call-layers suite's stand-in for Element Call: when it loaded, and the presses it took. */
+    loadedAt: number;
+    presses: number;
     mentionHarness: any;
     messageEditTests: any;
     mobileSurfaceTests: any;

@@ -7,13 +7,18 @@ import { useAccount, useSignIn } from '../../backend/hooks';
 import { setLastActivePath } from '../pages/lastActivePath';
 import { searchWithoutAddAccount } from '../pages/auth/addAccountPath';
 
-export const useNavToActivePathMapper = (navId: string) => {
+/**
+ * Keeps the address as the place last open under `navId`. Not without one:
+ * a list can lie behind a page that is not its own.
+ */
+export const useNavToActivePathMapper = (navId: string | undefined) => {
   const location = useLocation();
   const account = useAccount();
   const signIn = useSignIn();
   const setNavToActivePath = useSetAtom(useNavToActivePathAtom());
 
   useEffect(() => {
+    if (navId === undefined) return;
     const { pathname, hash } = location;
     // Add Account over the page is not part of the place kept.
     const path = { pathname, search: searchWithoutAddAccount(location.search), hash };

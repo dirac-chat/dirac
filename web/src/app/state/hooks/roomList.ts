@@ -1,32 +1,31 @@
-import { Atom, useAtomValue } from 'jotai';
-import { selectAtom } from 'jotai/utils';
 import { useMemo } from 'react';
+import { Atom, atom, useAtomValue } from 'jotai';
 import { compareRoomsEqual } from '../room-list/utils';
 
 export type RoomsAtom = Atom<string[]>;
 export type RoomSelector = (roomId: string) => boolean | undefined;
-
-export const selectedRoomsAtom = (
-  roomsAtom: RoomsAtom,
-  selector: (roomId: string) => boolean | undefined
-) => selectAtom(roomsAtom, (rooms) => rooms.filter(selector), compareRoomsEqual);
-
-export const useSelectedRooms = (roomsAtom: RoomsAtom, selector: RoomSelector) => {
-  const anAtom = useMemo(() => selectedRoomsAtom(roomsAtom, selector), [roomsAtom, selector]);
-
-  return useAtomValue(anAtom);
-};
-
 export type SpaceChildSelectorFactory = (parentId: string) => RoomSelector;
 
+/**
+ * The rooms of `roomsAtom` that `selectorFactory` chooses for the space, in
+ * their order there. The list is the same array until other rooms are chosen,
+ * so a change to the rest of the rooms does not draw it again; the factory must
+ * keep its identity for that.
+ */
 export const useSpaceChildren = (
   roomsAtom: RoomsAtom,
   spaceId: string,
   selectorFactory: SpaceChildSelectorFactory
-) => {
-  const recursiveChildRoomSelector = useMemo(
-    () => selectorFactory(spaceId),
-    [selectorFactory, spaceId]
-  );
-  return useSelectedRooms(roomsAtom, recursiveChildRoomSelector);
+): string[] => {
+  const childrenAtom = useMemo(() => {
+    const isChild = selectorFactory(spaceId);
+    let children: string[] = [];
+    return atom((get) => {
+      const now = get(roomsAtom).filter((roomId) => isChild(roomId));
+      if (!compareRoomsEqual(children, now)) children = now;
+      return children;
+    });
+  }, [roomsAtom, spaceId, selectorFactory]);
+
+  return useAtomValue(childrenAtom);
 };

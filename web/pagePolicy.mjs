@@ -39,6 +39,9 @@ export const differencesFor = (host, page, mode) =>
  * The policy `host` sends with `page` (`app` or `call`), as a map of
  * directive to sources. `mode` is the call mode of a server's frame
  * (`off`, `relayed`), `socket` its WebSocket origin.
+ * @param {string} host
+ * @param {string} page
+ * @param {{ mode?: string, socket?: string }} [given]
  */
 export function policy(host, page, { mode, socket } = {}) {
   if (!definition.hosts[host]) throw new Error(`no host ${host}`);

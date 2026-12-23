@@ -18,6 +18,7 @@ use crate::update_window;
 use crate::{
     desktop,
     message_box::{self, Manner, Question},
+    store::{store, Store},
     update,
     update_checks::{By, Checks, Choice, Item, Pending, Show, Stage, EVERY},
 };
@@ -57,8 +58,12 @@ impl Updates {
 /// build, whose configuration names no feed, and on Linux only one of the
 /// packages a release has, installed as that package: a distribution's own
 /// build is the distribution's to update, and the updater would put an
-/// AppImage in the place of its program.
+/// AppImage in the place of its program. Never a copy from a store, which the
+/// store updates.
 pub(crate) fn supported(app: &AppHandle) -> bool {
+    if store().is_some() {
+        return false;
+    }
     if cfg!(feature = "update-test") {
         return true;
     }
@@ -107,6 +112,9 @@ fn told_to_test(name: &str) -> Option<String> {
 /// Begins looking for updates, now and from time to time. Once the menus
 /// are there.
 pub(crate) fn start(app: &AppHandle) {
+    if store().is_some() {
+        return;
+    }
     #[cfg(windows)]
     let failed = {
         update_window::tidy(&app.package_info().version.to_string());
@@ -227,6 +235,9 @@ pub struct UpdatesItem {
     downloading: bool,
     /// It is in place, and runs once the app restarts.
     restart: bool,
+    /// The store that updates this copy, by its name: the button opens it.
+    #[serde(rename = "byStore", skip_serializing_if = "Option::is_none")]
+    by_store: Option<&'static str>,
 }
 
 impl UpdatesItem {
@@ -242,6 +253,19 @@ impl UpdatesItem {
             version,
             downloading: stage == Some(Stage::Downloading),
             restart: stage == Some(Stage::Installed),
+            by_store: None,
+        }
+    }
+
+    /// In a copy that `store` updates.
+    fn by(store: &'static Store) -> Self {
+        Self {
+            label: format!("Open {}", store.name),
+            enabled: true,
+            version: None,
+            downloading: false,
+            restart: false,
+            by_store: Some(store.name),
         }
     }
 }
@@ -253,11 +277,21 @@ fn shown(app: &AppHandle) -> Option<UpdatesItem> {
 
 #[tauri::command]
 pub fn updates_item(app: AppHandle) -> Option<UpdatesItem> {
-    shown(&app)
+    match store() {
+        Some(store) => Some(UpdatesItem::by(store)),
+        None => shown(&app),
+    }
 }
 
 #[tauri::command]
 pub fn updates_choose(app: AppHandle) {
+    if let Some(store) = store() {
+        use tauri_plugin_opener::OpenerExt;
+        if let Err(err) = app.opener().open_url(store.updates, None::<&str>) {
+            eprintln!("failed to open the {}: {err}", store.name);
+        }
+        return;
+    }
     choose(&app);
 }
 
@@ -677,6 +711,25 @@ impl update::Steps for AppUpdate {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_copy_from_a_store_names_the_store_that_updates_it() {
+        static STORE: Store = Store {
+            name: "Example Store",
+            updates: "example-store://updates",
+        };
+        assert_eq!(
+            serde_json::to_value(UpdatesItem::by(&STORE)).unwrap(),
+            serde_json::json!({
+                "label": "Open Example Store",
+                "enabled": true,
+                "version": null,
+                "downloading": false,
+                "restart": false,
+                "byStore": "Example Store",
+            })
+        );
+    }
 
     #[test]
     fn the_page_hears_the_update_not_yet_in_place() {

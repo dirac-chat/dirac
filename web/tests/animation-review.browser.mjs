@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { openHarnessBrowser } from './support/harnessBrowser.mjs';
+import { eventually } from './support/homeserver.mjs';
 
 const fixture = (name) => readFile(new URL(`./fixtures/pack-media/${name}`, import.meta.url));
 const [webp, avif, huge, still] = await Promise.all([
@@ -78,12 +79,15 @@ try {
     return values.size;
   };
   const animatedReady = () =>
-    page.waitForFunction(async () => {
-      const img = document.querySelector('#root img:not([data-pack-poster])');
-      if (!img?.complete) return false;
-      const type = (await (await fetch(img.src)).blob()).type;
-      return type === 'image/webp' || type === 'image/avif';
-    });
+    // `waitForFunction` takes the promise of an async condition for a yes.
+    eventually(() =>
+      page.evaluate(async () => {
+        const img = document.querySelector('#root img:not([data-pack-poster])');
+        if (!img?.complete) return false;
+        const type = (await (await fetch(img.src)).blob()).type;
+        return type === 'image/webp' || type === 'image/avif';
+      })
+    );
 
   await reset();
   await run('mountReaction');

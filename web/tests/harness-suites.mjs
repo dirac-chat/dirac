@@ -13,36 +13,82 @@
 // when a suite fails.
 
 import { spawn } from 'node:child_process';
-import fs from 'node:fs';
-import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { wasm } from '@rollup/plugin-wasm';
-import { vanillaExtractPlugin } from '@vanilla-extract/vite-plugin';
-import react from '@vitejs/plugin-react';
 import { chromium, firefox, webkit } from 'playwright-core';
-import { build } from 'vite';
-import { compiledEmojiData } from '../emojiDataPlugin.mjs';
+import { serveHarnesses } from './support/harnessBuild.mjs';
 
 /**
  * Each suite, its `*_TEST_URL`/`*_TEST_BROWSER` prefix, and the harness HTML
  * entries it loads. Heavier suites come first so concurrent workers finish
- * together instead of idling behind one straggler.
+ * together instead of idling behind one straggler. Those that open many pages
+ * at once (page-addresses, icon-button-names, hooks, shared-helpers) stand
+ * apart from each other: together they leave the pages of the other suites no processor to
+ * load with. With `development` its pages run React's development build: only
+ * there does strict mode mount everything twice.
  */
 const SUITES = {
+  'page-addresses': { prefix: 'CLIENT_PAGES', html: ['tests/client-pages.html'] },
   'crypto-dialogs': { prefix: 'CRYPTO_DIALOGS', html: ['tests/crypto-dialogs.html'] },
+  'message-markdown': { prefix: 'WHOLE_APP', html: ['tests/whole-app.html'] },
+  'slash-commands': { prefix: 'WHOLE_APP', html: ['tests/whole-app.html'] },
+  'main-view-timeline': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
+  'main-view-phone': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
+  'main-view-messages': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
+  'main-view-rooms': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
+  'main-view-switch': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
+  'main-view-header': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
+  'main-view-dialogs': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
+  'main-view-members': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
+  christmas: { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
+  'icon-button-names': {
+    prefix: 'ICON_NAMES',
+    html: [
+      'tests/mobile-surfaces.html',
+      'tests/call-share.html',
+      'tests/copy-chat-log.html',
+      'tests/message-edit.html',
+      'tests/pack-media.html',
+      'tests/pack-management.html',
+      'tests/crypto-dialogs.html',
+      'tests/search-settings.html',
+      'tests/recent-mentions.html',
+      'tests/login-switch.html',
+      'tests/sign-out.html',
+      'tests/settings-pages.html',
+    ],
+  },
+  'device-settings': { prefix: 'DEVICE_SETTINGS', html: ['tests/device-settings.html'] },
   'mobile-surfaces': { prefix: 'MOBILE_SURFACES', html: ['tests/mobile-surfaces.html'] },
   'search-settings': { prefix: 'SEARCH_SETTINGS', html: ['tests/search-settings.html'] },
+  'search-filters': { prefix: 'WHOLE_APP', html: ['tests/whole-app.html'] },
+  'settings-stored': { prefix: 'SETTINGS_VALUES', html: ['tests/settings-values.html'] },
+  'settings-sent': { prefix: 'SETTINGS_VALUES', html: ['tests/settings-values.html'] },
+  'settings-questions': { prefix: 'SETTINGS_VALUES', html: ['tests/settings-values.html'] },
+  'settings-desktop': { prefix: 'SETTINGS_VALUES', html: ['tests/settings-values.html'] },
   'pack-media': { prefix: 'PACK', html: ['tests/pack-media.html'] },
+  'call-layers': { prefix: 'CLIENT_PAGES', html: ['tests/client-pages.html'] },
+  hooks: { prefix: 'HOOKS', html: ['tests/hooks.html'], development: true },
   'near-viewport': { prefix: 'NEAR_VIEWPORT', html: ['tests/near-viewport.html'] },
   'inline-preview': { prefix: 'INLINE_PREVIEW', html: ['tests/inline-preview.html'] },
   'settings-navigation': {
     prefix: 'SETTINGS_NAV',
     html: ['tests/settings-navigation.html'],
   },
+  'editor-completions': { prefix: 'TEXT_EDITOR', html: ['tests/text-editor.html'] },
+  'editor-keys': { prefix: 'TEXT_EDITOR', html: ['tests/text-editor.html'] },
+  'editor-looks': { prefix: 'TEXT_EDITOR', html: ['tests/text-editor.html'] },
+  'editor-toolbar': { prefix: 'TEXT_EDITOR', html: ['tests/text-editor.html'] },
+  'emoji-board': { prefix: 'EMOJI_BOARD', html: ['tests/emoji-board.html'] },
+  'main-view-find': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
+  'emoji-board-looks': { prefix: 'EMOJI_BOARD', html: ['tests/emoji-board.html'] },
+  'quick-switcher': { prefix: 'QUICK_SWITCHER', html: ['tests/quick-switcher.html'] },
   editor: { prefix: 'EDITOR', html: ['tests/editor.html'] },
+  'shared-helpers': { prefix: 'SHARED_HELPERS', html: ['tests/shared-helpers.html'] },
+  'received-pictures': { prefix: 'RECEIVED_PICTURES', html: ['tests/received-pictures.html'] },
   'message-edit': { prefix: 'EDITOR', html: ['tests/message-edit.html'] },
+  'pack-changes': { prefix: 'PACK', html: ['tests/pack-management.html'] },
   'pack-management': { prefix: 'PACK', html: ['tests/pack-management.html'] },
   'phone-pages': { prefix: 'CRYPTO_DIALOGS', html: ['tests/crypto-dialogs.html'] },
   'sign-in-request': { prefix: 'CRYPTO_DIALOGS', html: ['tests/crypto-dialogs.html'] },
@@ -53,16 +99,21 @@ const SUITES = {
   'recent-mentions': { prefix: 'MENTIONS', html: ['tests/recent-mentions.html'] },
   'indexed-mentions': { prefix: 'MENTIONS', html: ['tests/recent-mentions.html'] },
   'mentions-blocking': { prefix: 'MENTIONS', html: ['tests/recent-mentions.html'] },
+  'room-display-name': { prefix: 'MENTIONS', html: ['tests/recent-mentions.html'] },
+  'card-parts': { prefix: 'CARD_PARTS', html: ['tests/card-parts.html'] },
+  'page-parts': { prefix: 'PAGE_PARTS', html: ['tests/page-parts.html'] },
   'top-banner': { prefix: 'TOP_BANNER', html: ['tests/top-banner.html'] },
   'notification-highlights': {
     prefix: 'NOTIFICATION',
     html: ['tests/notification-highlights.html'],
   },
   'sticker-animation': { prefix: 'PACK', html: ['tests/pack-media.html'] },
+  'code-blocks': { prefix: 'CODE_BLOCKS', html: ['tests/code-blocks.html'] },
   'timeline-touch': { prefix: 'TOUCH', html: ['tests/timeline-touch.html'] },
   'client-layout': { prefix: 'CLIENT_LAYOUT', html: ['tests/client-layout.html'] },
   'error-boundaries': { prefix: 'ERROR_BOUNDARY', html: ['tests/error-boundaries.html'] },
   'lazy-frames': { prefix: 'LAZY_FRAMES', html: ['tests/lazy-frames.html'] },
+  licenses: { prefix: 'LICENSES', html: ['tests/licenses.html'] },
   'uia-fallback': {
     prefix: 'UIA',
     html: ['tests/uia-fallback.html', 'tests/uia-fallback-page.html'],
@@ -70,7 +121,13 @@ const SUITES = {
   'call-share': { prefix: 'CALL_SHARE', html: ['tests/call-share.html'] },
   'emoji-usage': { prefix: 'EMOJI', html: ['tests/emoji-usage.html'] },
   'login-switch': { prefix: 'LOGIN', html: ['tests/login-switch.html'] },
+  'message-html': { prefix: 'WHOLE_APP', html: ['tests/whole-app.html'] },
   'copy-chat-log': { prefix: 'COPY_LOG', html: ['tests/copy-chat-log.html'] },
+  'shared-state': { prefix: 'SHARED_STATE', html: ['tests/shared-state.html'] },
+  'room-general': { prefix: 'ROOM_OPTIONS', html: ['tests/room-options.html'] },
+  'room-permissions': { prefix: 'ROOM_OPTIONS', html: ['tests/room-options.html'] },
+  'room-tools': { prefix: 'ROOM_OPTIONS', html: ['tests/room-options.html'] },
+  'room-menus': { prefix: 'ROOM_OPTIONS', html: ['tests/room-options.html'] },
 };
 
 /**
@@ -204,143 +261,20 @@ const run = (name, base, wsEndpoint, bufferOutput) =>
     });
   });
 
-const CONTENT_TYPES = new Map([
-  ['.html', 'text/html; charset=utf-8'],
-  ['.js', 'text/javascript; charset=utf-8'],
-  ['.mjs', 'text/javascript; charset=utf-8'],
-  ['.css', 'text/css; charset=utf-8'],
-  ['.json', 'application/json; charset=utf-8'],
-  ['.wasm', 'application/wasm'],
-  ['.svg', 'image/svg+xml'],
-  ['.png', 'image/png'],
-  ['.jpg', 'image/jpeg'],
-  ['.jpeg', 'image/jpeg'],
-  ['.gif', 'image/gif'],
-  ['.webp', 'image/webp'],
-  ['.avif', 'image/avif'],
-  ['.woff2', 'font/woff2'],
-  ['.woff', 'font/woff'],
-  ['.ttf', 'font/ttf'],
-  ['.ogg', 'audio/ogg'],
-  ['.mp3', 'audio/mpeg'],
-  ['.wav', 'audio/wav'],
-]);
-
-/**
- * Bundles the requested harness HTML pages once in memory and serves them as
- * static assets with long-lived caching on hashed chunks, avoiding per-navigation
- * unbundled ESM overhead and dev-server reloads.
- */
-const buildAndServeHarnesses = async () => {
-  const pkg = JSON.parse(fs.readFileSync(path.join(web, 'package.json'), 'utf8'));
-  const htmlInputs = [...new Set(suites.flatMap((name) => SUITES[name].html))].map((rel) =>
-    path.join(web, rel)
-  );
-  const built = await build({
-    configFile: false,
-    root: web,
-    publicDir: false,
-    logLevel: 'error',
-    define: {
-      __APP_VERSION__: JSON.stringify(pkg.version),
-      __APP_COMMIT__: JSON.stringify(''),
-    },
-    resolve: {
-      dedupe: ['react', 'react-dom'],
-      alias: [
-        {
-          find: /^.*\/backend\/webTransport$/,
-          replacement: path.join(web, 'src/backend/webTransport.app.ts'),
-        },
-      ],
-    },
-    plugins: [compiledEmojiData(), vanillaExtractPlugin({ identifiers: 'debug' }), wasm(), react()],
-    build: {
-      write: false,
-      minify: false,
-      cssMinify: false,
-      copyPublicDir: false,
-      rolldownOptions: {
-        input: htmlInputs,
-        output: {
-          codeSplitting: {
-            groups: [
-              {
-                name: 'folds-style',
-                test: /folds[\\/]dist[\\/]style\.css$/,
-                priority: 20,
-              },
-            ],
-          },
-        },
-        transform: {
-          inject: {
-            Buffer: ['buffer', 'Buffer'],
-          },
-        },
-      },
-    },
-    worker: { format: 'es' },
-  });
-  const memory = new Map();
-  for (const bundle of Array.isArray(built) ? built : [built]) {
-    if (!('output' in bundle)) continue;
-    for (const entry of bundle.output) {
-      let source = entry.type === 'asset' ? entry.source : entry.code;
-      // Ensure base design-system styles load before app overrides regardless of
-      // multi-entry CSS chunk ordering.
-      if (entry.fileName.endsWith('.html') && typeof source === 'string') {
-        const links = [...source.matchAll(/<link\s+rel="stylesheet"[^>]*>/g)];
-        const foldsLink = links.find((m) => m[0].includes('folds-style'));
-        if (foldsLink && links[0] && foldsLink[0] !== links[0][0]) {
-          source = source.replace(foldsLink[0], '');
-          source = source.replace(links[0][0], `${foldsLink[0]}\n    ${links[0][0]}`);
-        }
-      }
-      memory.set(
-        entry.fileName,
-        typeof source === 'string' ? Buffer.from(source) : Buffer.from(source)
-      );
-    }
-  }
-  const httpServer = http.createServer((req, res) => {
-    const { pathname } = new URL(req.url ?? '/', `http://127.0.0.1:${port}`);
-    const rel = decodeURIComponent(pathname.replace(/^\/+/, ''));
-    const contentType =
-      CONTENT_TYPES.get(path.extname(rel).toLowerCase()) ?? 'application/octet-stream';
-    const inMemory = memory.get(rel);
-    if (inMemory) {
-      const cache = rel.startsWith('assets/') ? 'public, max-age=3600, immutable' : 'no-cache';
-      res.writeHead(200, { 'Content-Type': contentType, 'Cache-Control': cache });
-      res.end(inMemory);
-      return;
-    }
-    for (const candidate of [path.join(web, 'public', rel), path.join(web, rel)]) {
-      const resolved = path.resolve(candidate);
-      if (!resolved.startsWith(web + path.sep)) continue;
-      if (fs.existsSync(resolved) && fs.statSync(resolved).isFile()) {
-        res.writeHead(200, {
-          'Content-Type': contentType,
-          'Cache-Control': 'public, max-age=3600',
-        });
-        res.end(fs.readFileSync(resolved));
-        return;
-      }
-    }
-    res.writeHead(404);
-    res.end('Not found');
-  });
-  await new Promise((resolve, reject) => {
-    httpServer.once('error', reject);
-    httpServer.listen(port, '127.0.0.1', () => resolve(undefined));
-  });
-  return {
-    close: () => new Promise((resolve) => httpServer.close(() => resolve(undefined))),
-  };
-};
+/** The pages of the requested suites that want this build of React. */
+const pagesOf = (development) => [
+  ...new Set(
+    suites
+      .filter((name) => !!SUITES[name].development === development)
+      .flatMap((name) => SUITES[name].html)
+  ),
+];
 
 const failed = [];
-const [builtServer, shared] = await Promise.all([buildAndServeHarnesses(), launchSharedBrowser()]);
+const [builtServer, shared] = await Promise.all([
+  serveHarnesses(web, pagesOf(false), port, pagesOf(true)),
+  launchSharedBrowser(),
+]);
 server = builtServer;
 browserServer = shared;
 try {

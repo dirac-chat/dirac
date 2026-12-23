@@ -559,6 +559,15 @@ pub struct SetStateParams {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
+pub struct SetPinnedParams {
+    pub room_id: String,
+    pub event_id: String,
+    pub pinned: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(rename_all = "camelCase")]
 pub struct EventIdResult {
     pub event_id: String,
 }

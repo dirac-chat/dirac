@@ -111,7 +111,7 @@ function Harness() {
         {parse('<pre><code>if x:\n    y()\n</code></pre>')}
         <img alt=":wave:" src="data:," width={16} height={16} /> ok
       </Row>
-      <textarea id="composer" defaultValue="typed text" />
+      <textarea id="composer" aria-label="Composer" defaultValue="typed text" />
     </>
   );
 }

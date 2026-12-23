@@ -21,7 +21,6 @@ import { useAccount } from '../../../../backend/hooks';
 import { useSendRoomState, useSettingsRoom } from '../settingsRoom';
 import { StateEvent } from '../../../../types/matrix/room';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
-import { stopPropagation } from '../../../utils/keyboard';
 import { RoomPermissionsAPI } from '../../../hooks/useRoomPermissions';
 
 const ROOM_ENC_ALGO = 'm.megolm.v1.aes-sha2';
@@ -98,12 +97,6 @@ export function RoomEncryption({ permissions }: RoomEncryptionProps) {
             desktopContent
             scope="room-encryption"
             requestClose={() => setPrompt(false)}
-            focusTrapOptions={{
-              initialFocus: false,
-              onDeactivate: () => setPrompt(false),
-              clickOutsideDeactivates: true,
-              escapeDeactivates: stopPropagation,
-            }}
           >
             <Dialog variant="Surface">
               <Header
@@ -117,7 +110,12 @@ export function RoomEncryption({ permissions }: RoomEncryptionProps) {
                 <Box grow="Yes">
                   <Text size="H4">Enable Encryption</Text>
                 </Box>
-                <IconButton size="300" onClick={() => setPrompt(false)} radii="300">
+                <IconButton
+                  size="300"
+                  onClick={() => setPrompt(false)}
+                  radii="300"
+                  aria-label="Close"
+                >
                   <Icon src={Icons.Cross} />
                 </IconButton>
               </Header>

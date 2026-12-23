@@ -1,4 +1,11 @@
-import React, { FormEventHandler, MouseEventHandler, useCallback, useMemo, useState } from 'react';
+import React, {
+  FormEventHandler,
+  MouseEventHandler,
+  useCallback,
+  useMemo,
+  useState,
+  useId,
+} from 'react';
 import {
   Box,
   Text,
@@ -24,7 +31,8 @@ import { SequenceCard } from '../../../components/sequence-card';
 import { SequenceCardStyle } from '../styles.css';
 import { SettingTile } from '../../../components/setting-tile';
 import { getPowers, getUsedPowers, PowerLevelTags } from '../../../hooks/usePowerLevelTags';
-import { powerTagIconSrc, usePowerTags } from '../../../hooks/usePowerTags';
+import { usePowerTags } from '../../../hooks/usePowerTags';
+import { powerTagIconSrc } from '../../../utils/powerTagIcon';
 import { useMediaUrl } from '../../../hooks/useMediaClient';
 import { useSendRoomState, useSettingsRoom } from '../settingsRoom';
 import { HexColorPickerPopOut } from '../../../components/HexColorPickerPopOut';
@@ -32,6 +40,7 @@ import { PowerColorBadge, PowerIcon } from '../../../components/power';
 import { UseStateProvider } from '../../../components/UseStateProvider';
 import { EmojiBoard } from '../../../components/emoji-board';
 import { useFilePicker } from '../../../hooks/useFilePicker';
+import { withoutPlace } from '../../../utils/media/withoutPlace';
 import { CompactUploadCardRenderer } from '../../../components/upload-card';
 import { createUploadAtom, UploadSuccess } from '../../../state/upload';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
@@ -49,12 +58,13 @@ type EditPowerProps = {
   onClose: () => void;
 };
 function EditPower({ maxPower, power, tag, onSave, onClose }: EditPowerProps) {
+  const id = useId();
   const mediaUrl = useMediaUrl();
   const { roomId, details } = useSettingsRoom();
   const supportCreators = creatorsSupported(details.version ?? '1');
 
   const [iconFile, setIconFile] = useState<File>();
-  const pickFile = useFilePicker(setIconFile, false);
+  const pickFile = useFilePicker(async (file) => setIconFile(await withoutPlace(file)), false);
 
   const [tagColor, setTagColor] = useState<string | undefined>(tag?.color);
   const [tagIcon, setTagIcon] = useState<MemberPowerTagIcon | undefined>(tag?.icon);
@@ -131,8 +141,11 @@ function EditPower({ maxPower, power, tag, onSave, onClose }: EditPowerProps) {
             </Box>
           </Box>
           <Box grow="Yes" direction="Column" gap="100">
-            <Text size="L400">Name</Text>
+            <Text id={`${id}name`} size="L400">
+              Name
+            </Text>
             <Input
+              aria-labelledby={`${id}name`}
               name="nameInput"
               defaultValue={tag?.name}
               placeholder="Bot"
@@ -143,8 +156,11 @@ function EditPower({ maxPower, power, tag, onSave, onClose }: EditPowerProps) {
             />
           </Box>
           <Box style={{ maxWidth: toRem(74) }} grow="Yes" direction="Column" gap="100">
-            <Text size="L400">Power</Text>
+            <Text id={`${id}power`} size="L400">
+              Power
+            </Text>
             <Input
+              aria-labelledby={`${id}power`}
               defaultValue={power}
               name="powerInput"
               size="300"
@@ -189,6 +205,7 @@ function EditPower({ maxPower, power, tag, onSave, onClose }: EditPowerProps) {
                 <UseStateProvider initial={undefined}>
                   {(cords: RectCords | undefined, setCords) => (
                     <PopOut
+                      wideSheet
                       position="Bottom"
                       anchor={cords}
                       content={
@@ -329,11 +346,13 @@ export function PowersEditor({ powerLevels, requestClose }: PowersEditorProps) {
   }, []);
 
   const handleApplyChanges = () => {
-    applyChanges().then(() => {
-      if (alive()) {
-        resetChanges();
-      }
-    });
+    applyChanges()
+      .then(() => {
+        if (alive()) {
+          resetChanges();
+        }
+      })
+      .catch(() => undefined);
   };
 
   const applyingChanges = applyState.status === AsyncStatus.Loading;
@@ -355,7 +374,7 @@ export function PowersEditor({ powerLevels, requestClose }: PowersEditorProps) {
             </Chip>
           </Box>
           <Box shrink="No">
-            <IconButton onClick={requestClose} variant="Surface">
+            <IconButton onClick={requestClose} variant="Surface" aria-label="Close">
               <Icon src={Icons.Cross} />
             </IconButton>
           </Box>
@@ -480,6 +499,7 @@ export function PowersEditor({ powerLevels, requestClose }: PowersEditorProps) {
                                               ? undefined
                                               : () => handleToggleDelete(power)
                                           }
+                                          aria-label="Delete"
                                         >
                                           <Icon size="50" src={Icons.Delete} />
                                         </Chip>

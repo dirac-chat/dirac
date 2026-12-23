@@ -1,354 +1,417 @@
 import { hostFileUrl } from '../../backend/hostFile';
-import { playWhenLoaded } from './media/videoLoop';
+import { jsonMistake } from './jsonMistake';
 
-export const targetFromEvent = (evt: Event, selector: string): Element | undefined => {
-  const targets = evt.composedPath() as Element[];
-  return targets.find((target) => target.matches?.(selector));
-};
+// Events, focus and what lies over the page
 
-export const editableActiveElement = (): boolean =>
-  !!document.activeElement &&
-  (document.activeElement.nodeName.toLowerCase() === 'input' ||
-    document.activeElement.nodeName.toLowerCase() === 'textarea' ||
-    document.activeElement.getAttribute('contenteditable') === 'true' ||
-    document.activeElement.getAttribute('role') === 'input' ||
-    document.activeElement.getAttribute('role') === 'textarea');
+/** Whether a sheet or a full-screen view is open: outside `#portalContainer`. */
+export const sheetOpen = (): boolean =>
+  !!document.querySelector('[data-vaul-drawer][data-state="open"], [data-mobile-fullscreen]');
 
 /**
- * Whether something is open above the page that an Escape closes: a dialog,
- * a menu or the image viewer (in `#portalContainer`; a tooltip does not
- * count), or a sheet.
+ * The innermost element an event passed that matches, its target included.
+ * Only known while the event is handled.
  */
+export const targetFromEvent = (evt: Event, selector: string): Element | undefined =>
+  evt
+    .composedPath()
+    .find((target): target is Element => target instanceof Element && target.matches(selector));
+
+const EDITABLE = 'input, textarea, [contenteditable="true"], [role="input"], [role="textarea"]';
+
+/** Whether the focus is where keys are typed into. */
+export const editableActiveElement = (): boolean =>
+  document.activeElement?.matches(EDITABLE) ?? false;
+
+const isTooltip = (element: Element): boolean =>
+  element.getAttribute('role') === 'tooltip' ||
+  (element.childElementCount === 1 &&
+    element.firstElementChild?.getAttribute('role') === 'tooltip');
+
+/** Whether a dialog, a menu or a sheet is open: an Escape is theirs then. */
 export const overlayOpen = (): boolean => {
-  const portal = document.getElementById('portalContainer');
-  const inPortal = Array.from(portal?.children ?? []).some((child) => {
-    const tooltip =
-      child.matches('[role="tooltip"]') ||
-      (child.children.length === 1 && !!child.firstElementChild?.matches('[role="tooltip"]'));
-    return !tooltip;
-  });
-  return inPortal || !!document.querySelector('[data-vaul-drawer][data-state="open"]');
+  const overlays = Array.from(document.getElementById('portalContainer')?.children ?? []);
+  return (
+    overlays.some((overlay) => !isTooltip(overlay)) ||
+    document.querySelector('[data-vaul-drawer][data-state="open"]') !== null
+  );
 };
 
+// Scrolling, in layout offsets: the list and its child must have the same
+// offset parent.
+
+/** Where a child starts and ends, from the top of what the list shows. */
+const inView = (scrollElement: HTMLElement, childElement: HTMLElement) => {
+  const top = childElement.offsetTop - scrollElement.offsetTop - scrollElement.scrollTop;
+  return { top, bottom: top + childElement.offsetHeight };
+};
+
+/** Whether any part of the child is in view. */
 export const isIntersectingScrollView = (
   scrollElement: HTMLElement,
   childElement: HTMLElement
 ): boolean => {
-  const scrollTop = scrollElement.offsetTop + scrollElement.scrollTop;
-  const scrollBottom = scrollTop + scrollElement.offsetHeight;
-
-  const childTop = childElement.offsetTop;
-  const childBottom = childTop + childElement.clientHeight;
-
-  if (childTop >= scrollTop && childTop < scrollBottom) return true;
-  if (childBottom > scrollTop && childBottom <= scrollBottom) return true;
-  if (childTop < scrollTop && childBottom > scrollBottom) return true;
-  return false;
+  const { top, bottom } = inView(scrollElement, childElement);
+  return top < scrollElement.offsetHeight && bottom > 0;
 };
 
+/** Whether the whole child is in view. */
 export const isInScrollView = (scrollElement: HTMLElement, childElement: HTMLElement): boolean => {
-  const scrollTop = scrollElement.offsetTop + scrollElement.scrollTop;
-  const scrollBottom = scrollTop + scrollElement.offsetHeight;
-  return (
-    childElement.offsetTop >= scrollTop &&
-    childElement.offsetTop + childElement.offsetHeight <= scrollBottom
-  );
+  const { top, bottom } = inView(scrollElement, childElement);
+  return top >= 0 && bottom <= scrollElement.offsetHeight;
 };
 
+/** Whether the child is shorter than the view. */
 export const canFitInScrollView = (
   scrollElement: HTMLElement,
   childElement: HTMLElement
 ): boolean => childElement.offsetHeight < scrollElement.offsetHeight;
 
-export type FilesOrFile<T extends boolean | undefined = undefined> = T extends true ? File[] : File;
-
-export const getFilesFromFileList = (fileList: FileList): File[] => {
-  const files: File[] = [];
-
-  for (let i = 0; i < fileList.length; i += 1) {
-    const file: File | undefined = fileList[i];
-    if (file instanceof File) files.push(file);
-  }
-
-  return files;
-};
-
-export const selectFile = <M extends boolean | undefined = undefined>(
-  accept: string,
-  multiple?: M
-): Promise<FilesOrFile<M> | undefined> =>
-  new Promise((resolve) => {
-    const input = document.createElement('input');
-    input.type = 'file';
-    if (accept) input.accept = accept;
-    if (multiple) input.multiple = true;
-
-    const changeHandler = () => {
-      const fileList = input.files;
-      if (!fileList) {
-        resolve(undefined);
-      } else {
-        const files: File[] = getFilesFromFileList(fileList);
-        resolve((multiple ? files : files[0]) as FilesOrFile<M>);
-      }
-      input.removeEventListener('change', changeHandler);
-    };
-
-    input.addEventListener('change', changeHandler);
-    input.click();
-  });
-
-export const getDataTransferFiles = (dataTransfer: DataTransfer): File[] | undefined => {
-  const fileList = dataTransfer.files;
-  const files: File[] = getFilesFromFileList(fileList);
-  if (files.length === 0) return undefined;
-  return files;
-};
-
-export const renameFile = (file: File, name: string): File =>
-  new File([file], name, { type: file.type });
-
-export const getImageUrlBlob = async (url: string) => {
-  const res = await fetch(url);
-  const blob = await res.blob();
-  return blob;
-};
-
-/**
- * The address a file to show loads from: an object URL, or for a file the
- * app's host keeps (a shared file) the address it serves it at, which
- * `URL.revokeObjectURL` leaves alone.
- */
-export const getImageFileUrl = (fileOrBlob: File | Blob) =>
-  hostFileUrl(fileOrBlob) ?? URL.createObjectURL(fileOrBlob);
-
-export const getVideoFileUrl = (fileOrBlob: File | Blob) =>
-  hostFileUrl(fileOrBlob) ?? URL.createObjectURL(fileOrBlob);
-
-/**
- * Lets the page draw what `url` loads (a thumbnail, a blurhash): the app's
- * host serves a file it keeps from another origin, with CORS headers, which
- * an element must ask for to keep a canvas it is drawn on readable.
- */
-const crossOriginFor = (url: string): string | null =>
-  /^(blob|data):/i.test(url) ? null : 'anonymous';
-
-export const loadImageElement = (url: string): Promise<HTMLImageElement> =>
-  new Promise((resolve, reject) => {
-    const img = document.createElement('img');
-    img.onload = () => resolve(img);
-    img.onerror = (err) => reject(err);
-    img.crossOrigin = crossOriginFor(url);
-    img.src = url;
-  });
-
-export const loadVideoElement = (url: string): Promise<HTMLVideoElement> =>
-  new Promise((resolve, reject) => {
-    const video = document.createElement('video');
-    video.preload = 'metadata';
-    video.playsInline = true;
-    video.muted = true;
-
-    video.onloadeddata = () => {
-      resolve(video);
-      video.pause();
-    };
-    video.onerror = (e) => {
-      reject(e);
-    };
-
-    video.crossOrigin = crossOriginFor(url);
-    video.src = url;
-    video.load();
-    playWhenLoaded(video);
-  });
-
-export const getThumbnailDimensions = (width: number, height: number): [number, number] => {
-  const MAX_WIDTH = 400;
-  const MAX_HEIGHT = 300;
-  let targetWidth = width;
-  let targetHeight = height;
-  if (targetHeight > MAX_HEIGHT) {
-    targetWidth = Math.floor(targetWidth * (MAX_HEIGHT / targetHeight));
-    targetHeight = MAX_HEIGHT;
-  }
-  if (targetWidth > MAX_WIDTH) {
-    targetHeight = Math.floor(targetHeight * (MAX_WIDTH / targetWidth));
-    targetWidth = MAX_WIDTH;
-  }
-  return [targetWidth, targetHeight];
-};
-
-export const getThumbnail = (
-  img: HTMLImageElement | SVGImageElement | HTMLVideoElement,
-  width: number,
-  height: number,
-  thumbnailMimeType?: string
-): Promise<Blob | undefined> =>
-  new Promise((resolve) => {
-    const canvas = document.createElement('canvas');
-    canvas.width = width;
-    canvas.height = height;
-    const context = canvas.getContext('2d');
-    if (!context) {
-      resolve(undefined);
-      return;
-    }
-    context.drawImage(img, 0, 0, width, height);
-
-    canvas.toBlob((thumbnail) => {
-      resolve(thumbnail ?? undefined);
-    }, thumbnailMimeType ?? 'image/jpeg');
-  });
-
-export type ScrollInfo = {
+type ScrollInfo = {
   offsetTop: number;
   top: number;
   height: number;
   viewHeight: number;
   scrollable: boolean;
 };
+
+/** The measures of a list, in whole pixels. */
 export const getScrollInfo = (target: HTMLElement): ScrollInfo => ({
-  offsetTop: Math.round(target.offsetTop),
+  offsetTop: target.offsetTop,
   top: Math.round(target.scrollTop),
-  height: Math.round(target.scrollHeight),
-  viewHeight: Math.round(target.offsetHeight),
+  height: target.scrollHeight,
+  viewHeight: target.offsetHeight,
   scrollable: target.scrollHeight > target.offsetHeight,
 });
 
-export const scrollToBottom = (scrollEl: HTMLElement, behavior?: 'auto' | 'instant' | 'smooth') => {
-  scrollEl.scrollTo({
-    top: Math.round(scrollEl.scrollHeight - scrollEl.offsetHeight),
-    behavior,
+export const scrollToBottom = (
+  scrollEl: HTMLElement,
+  behavior: 'auto' | 'instant' | 'smooth' = 'instant'
+): void => scrollEl.scrollTo({ top: scrollEl.scrollHeight, behavior });
+
+// Files
+
+/** The picker that is open. Safari forgets an input that nothing holds. */
+const openPickers = new Set<HTMLInputElement>();
+
+/**
+ * Opens the system's file picker, for the types of `accept` if there are any,
+ * and answers what was picked. A picker closed without a file never answers:
+ * browsers tell of it in their own ways, one of them also before the files.
+ */
+export const selectFile = <M extends boolean | undefined = undefined>(
+  accept: string,
+  multiple?: M
+): Promise<(M extends true ? File[] : File) | undefined> =>
+  new Promise((resolve) => {
+    // The input stays out of the page: a dialog that holds the focus would
+    // take the click from one outside of it.
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.multiple = multiple ?? false;
+    if (accept) input.accept = accept;
+    input.addEventListener('change', () => {
+      openPickers.delete(input);
+      const files = Array.from(input.files ?? []);
+      const picked = multiple && files.length > 0 ? files : files[0];
+      resolve(picked as (M extends true ? File[] : File) | undefined);
+    });
+    // The one before was closed, or this one could not open.
+    openPickers.clear();
+    openPickers.add(input);
+    input.click();
+  });
+
+/** The files that were dropped or pasted; undefined when there are none. */
+export const getDataTransferFiles = (dataTransfer: DataTransfer): File[] | undefined =>
+  dataTransfer.files.length > 0 ? Array.from(dataTransfer.files) : undefined;
+
+const getFileUrl = (fileOrBlob: File | Blob): string =>
+  hostFileUrl(fileOrBlob) ?? URL.createObjectURL(fileOrBlob);
+
+/** Where a picture loads from; an object URL is the caller's to revoke. */
+export const getImageFileUrl = getFileUrl;
+
+/** Where a video loads from; an object URL is the caller's to revoke. */
+export const getVideoFileUrl = getFileUrl;
+
+// Pictures and videos
+
+/**
+ * Loads a picture or video. Other origins are asked to allow it, or a canvas
+ * it is drawn on could not be read; what the page holds itself is not asked.
+ */
+const setSource = (element: HTMLImageElement | HTMLVideoElement, url: string): void => {
+  const { protocol } = new URL(url, window.location.href);
+  if (!['blob:', 'data:'].includes(protocol)) element.setAttribute('crossorigin', 'anonymous');
+  element.setAttribute('src', url);
+};
+
+/** Waits for an event of a picture or video; one that cannot be loaded rejects. */
+const reaches = (element: HTMLImageElement | HTMLVideoElement, event: string): Promise<void> =>
+  new Promise((resolve, reject) => {
+    element.addEventListener(event, () => resolve(), { once: true });
+    element.addEventListener(
+      'error',
+      () => reject(new Error(`the ${element.localName} could not be loaded`)),
+      { once: true }
+    );
+  });
+
+export const loadImageElement = async (url: string): Promise<HTMLImageElement> => {
+  const picture = new Image();
+  const loaded = reaches(picture, 'load');
+  setSource(picture, url);
+  await loaded;
+  return picture;
+};
+
+/** A picture or a video's frame drawn at a size; undefined without a canvas. */
+const drawn = (
+  source: HTMLImageElement | SVGImageElement | HTMLVideoElement,
+  width: number,
+  height: number,
+  settings?: CanvasRenderingContext2DSettings
+): { canvas: HTMLCanvasElement; context: CanvasRenderingContext2D } | undefined => {
+  const canvas = Object.assign(document.createElement('canvas'), { width, height });
+  const context = canvas.getContext('2d', settings);
+  context?.drawImage(source, 0, 0, width, height);
+  return context ? { canvas, context } : undefined;
+};
+
+const FRAME_SAMPLE = 8;
+
+/**
+ * Whether a video draws its frame. Until it has one ready it draws nothing,
+ * also when its data is there, and the canvas stays empty.
+ */
+const drawsFrame = (video: HTMLVideoElement): boolean => {
+  const sample = drawn(video, FRAME_SAMPLE, FRAME_SAMPLE, { willReadFrequently: true });
+  const pixels = sample?.context.getImageData(0, 0, FRAME_SAMPLE, FRAME_SAMPLE).data;
+  return pixels?.some((value, i) => i % 4 === 3 && value > 0) ?? false;
+};
+
+/** How long a frame may take to be drawn once its data is there. */
+const FRAME_PATIENCE_MS = 5000;
+/** How long it may take once the browser says that it showed one. */
+const SHOWN_PATIENCE_MS = 200;
+const FRAME_CHECK_MS = 20;
+
+/**
+ * Waits until the video draws its frame, and tells whether it does. One that
+ * was shown and still draws nothing is transparent. The browser does not
+ * always say that it showed one: never in a hidden tab.
+ */
+const frameReady = async (video: HTMLVideoElement, shown: Promise<void>): Promise<boolean> => {
+  // A file with sound alone, or with a picture this browser cannot show.
+  if (video.videoWidth === 0) return false;
+  let until = performance.now() + FRAME_PATIENCE_MS;
+  shown.then(() => {
+    until = Math.min(until, performance.now() + SHOWN_PATIENCE_MS);
+  });
+  while (!drawsFrame(video)) {
+    if (performance.now() > until) return false;
+    // eslint-disable-next-line no-await-in-loop
+    await new Promise((resolve) => {
+      setTimeout(resolve, FRAME_CHECK_MS);
+    });
+  }
+  return true;
+};
+
+/**
+ * Has a video in the page, unseen, while `run` needs its picture: WebKit
+ * draws none of a video outside of it.
+ */
+const inPage = async <T>(video: HTMLVideoElement, run: () => Promise<T>): Promise<T> => {
+  if (video.isConnected) return run();
+  Object.assign(video.style, {
+    position: 'fixed',
+    top: '0',
+    width: '1px',
+    height: '1px',
+    opacity: '0',
+    pointerEvents: 'none',
+  });
+  document.body.append(video);
+  try {
+    return await run();
+  } finally {
+    video.remove();
+  }
+};
+
+/**
+ * A video at its first frame, silent and paused, ready to be drawn. Where the
+ * frame does not come the video is given all the same, for its size and
+ * length: `getThumbnail` then makes nothing of it.
+ */
+export const loadVideoElement = async (url: string): Promise<HTMLVideoElement> => {
+  const video = document.createElement('video');
+  video.muted = true;
+  video.playsInline = true;
+  // In WebKitGTK files fail to load, or the page's process ends, when more
+  // is loaded or the video is started before its metadata is there.
+  video.preload = 'metadata';
+  const shown = new Promise<void>((resolve) => {
+    if ('requestVideoFrameCallback' in video) video.requestVideoFrameCallback(() => resolve());
+  });
+  return inPage(video, async () => {
+    const described = reaches(video, 'loadedmetadata');
+    setSource(video, url);
+    await described;
+    const begun = reaches(video, 'loadeddata');
+    // Safari loads no frame before it plays. Pausing ends the promise.
+    video.play().catch(() => undefined);
+    await begun;
+    video.pause();
+    await frameReady(video, shown);
+    return video;
   });
 };
 
-/**
- * Puts text on the clipboard, and says whether it got there. Never rejects:
- * a browser can refuse the write, for example when the copy no longer follows
- * the user's click closely enough.
- */
-export const copyToClipboard = async (text: string): Promise<boolean> => {
-  if (navigator.clipboard) {
-    try {
-      await navigator.clipboard.writeText(text);
-      return true;
-    } catch {
-      // Refused: the older way below may still be allowed.
-    }
-  }
-  const host = document.body;
-  const copyInput = document.createElement('input');
-  copyInput.style.position = 'fixed';
-  copyInput.style.opacity = '0';
-  copyInput.value = text;
-  host.append(copyInput);
+const THUMBNAIL_WIDTH = 400;
+const THUMBNAIL_HEIGHT = 300;
 
-  copyInput.select();
-  copyInput.setSelectionRange(0, 99999);
-  let copied = false;
-  try {
-    copied = document.execCommand('Copy');
-  } catch {
-    copied = false;
-  }
-  copyInput.remove();
-  return copied;
+/**
+ * The size of a video's thumbnail: within 400 by 300, in the shape of the
+ * video, never larger than it, and at least a pixel each way.
+ */
+export const getThumbnailDimensions = (width: number, height: number): [number, number] => {
+  if (width <= 0 || height <= 0) return [0, 0];
+  if (width <= THUMBNAIL_WIDTH && height <= THUMBNAIL_HEIGHT) return [width, height];
+  return width * THUMBNAIL_HEIGHT > height * THUMBNAIL_WIDTH
+    ? [THUMBNAIL_WIDTH, Math.max(1, Math.floor((height * THUMBNAIL_WIDTH) / width))]
+    : [Math.max(1, Math.floor((width * THUMBNAIL_HEIGHT) / height)), THUMBNAIL_HEIGHT];
 };
 
-/**
- * Copies a text that is not known yet, from within the click that asks for
- * it, since a browser may refuse a write that starts later: the clipboard is
- * given an item that becomes the text once it is known. A browser without
- * such items gets the text when it is known. Says whether the clipboard took
- * it; false also when the text could not be had, and then nothing is copied.
- */
-export const copyToClipboardWhenReady = (text: Promise<string>): Promise<boolean> => {
-  const later = () => text.then(copyToClipboard, () => false);
-  if (typeof ClipboardItem === 'undefined' || !navigator.clipboard?.write) return later();
-  const blob = text.then((value) => new Blob([value], { type: 'text/plain' }));
-  // Handled where the write fails; the clipboard may never ask for it.
-  blob.catch(() => undefined);
-  let item: ClipboardItem;
-  try {
-    item = new ClipboardItem({ 'text/plain': blob });
-  } catch {
-    return later();
-  }
-  return navigator.clipboard.write([item]).then(
-    () => true,
-    () => later()
-  );
+/** The whole picture at a size; undefined where none can be made. */
+export const getThumbnail = async (
+  img: HTMLImageElement | SVGImageElement | HTMLVideoElement,
+  width: number,
+  height: number,
+  thumbnailMimeType = 'image/jpeg'
+): Promise<Blob | undefined> => {
+  const picture =
+    img instanceof HTMLVideoElement
+      ? // Its frame was shown when it was loaded.
+        await inPage(img, async () =>
+          (await frameReady(img, Promise.resolve())) ? drawn(img, width, height) : undefined
+        )
+      : drawn(img, width, height);
+  const file = await new Promise<Blob | null | undefined>((made) => {
+    if (picture) picture.canvas.toBlob(made, thumbnailMimeType);
+    else made(undefined);
+  });
+  return file ?? undefined;
 };
 
+// The clipboard
+
 /**
- * Copies `text` to the clipboard and says whether the clipboard took it:
- * the browser's clipboard first, then the older copy command.
+ * Copies as browsers did before they had a clipboard to write to: what is
+ * selected in a field. The focus and the selection are put back.
  */
-export const copyText = async (text: string): Promise<boolean> => {
-  if (navigator.clipboard?.writeText) {
-    try {
-      await navigator.clipboard.writeText(text);
-      return true;
-    } catch {
-      // The older way below may still work.
-    }
-  }
-  const copyInput = document.createElement('input');
-  copyInput.style.position = 'fixed';
-  copyInput.style.opacity = '0';
-  copyInput.value = text;
-  document.body.append(copyInput);
+const copyFromField = (text: string): boolean => {
+  // Without a selection nothing is copied, whatever the browser answers.
+  if (!text) return false;
+  const focused = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  const selection = document.getSelection();
+  const range = selection?.rangeCount ? selection.getRangeAt(0) : undefined;
+
+  // Lines are only kept by a text area.
+  const field = document.createElement('textarea');
+  field.value = text;
+  field.readOnly = true;
+  field.style.position = 'fixed';
+  field.style.top = '0';
+  field.style.opacity = '0';
+  // A dialog that holds the focus only lets go of it to what is inside.
+  const inside = focused && focused !== document.body ? focused.parentElement : null;
+  (inside ?? document.body).append(field);
   try {
-    copyInput.select();
-    copyInput.setSelectionRange(0, text.length);
-    return document.execCommand('copy');
+    field.focus({ preventScroll: true });
+    field.select();
+    return document.activeElement === field && document.execCommand('copy');
   } catch {
     return false;
   } finally {
-    copyInput.remove();
+    field.remove();
+    focused?.focus({ preventScroll: true });
+    // A field has its own selection, and has kept it.
+    if (selection && range && !focused?.matches('input, textarea')) {
+      selection.removeAllRanges();
+      selection.addRange(range);
+    }
   }
+};
+
+/** Copies a text, and tells whether the clipboard took it. Never rejects. */
+export const copyToClipboard = async (text: string): Promise<boolean> => {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    // Refused, or missing: a page served without HTTPS has no clipboard.
+    return copyFromField(text);
+  }
+};
+
+export const copyText = copyToClipboard;
+
+/**
+ * Copies a text that is still to come. Browsers refuse a write long after
+ * the click, so the clipboard is promised the text at once; where it takes
+ * no promise, the text is written when it is there.
+ */
+export const copyToClipboardWhenReady = async (text: Promise<string>): Promise<boolean> => {
+  const blob = text.then((ready) => new Blob([ready], { type: 'text/plain' }));
+  // A text that cannot be had is told by the answer below.
+  blob.catch(() => undefined);
+  try {
+    await navigator.clipboard.write([new ClipboardItem({ 'text/plain': blob })]);
+    return true;
+  } catch {
+    return text.then(copyToClipboard, () => false);
+  }
+};
+
+// The rest
+
+/** Changes the icon of the tab, and names what it says. */
+export const setFavicon = (url: string, state: 'none' | 'unread' | 'highlight' = 'none'): void => {
+  const link = document.querySelector<HTMLLinkElement>('link#favicon');
+  if (!link) return;
+  link.href = url;
+  link.dataset.state = state;
+};
+
+/** The text decoded, or as it is when it cannot be. */
+export const tryDecodeURIComponent = (encodedURIComponent: string): string => {
+  let text = encodedURIComponent;
+  try {
+    text = decodeURIComponent(text);
+  } catch {
+    // A `%` that begins no character: it is meant as it stands.
+  }
+  return text;
 };
 
 /**
- * Changes the tab's icon. `state` names what the icon says: a build inlines
- * the icons, so their addresses do not tell them apart.
+ * Where the mistake is that `JSON.parse` found: in `text` if it is given, or
+ * else where the browser's message says, which many do not.
  */
-export const setFavicon = (url: string, state: 'none' | 'unread' | 'highlight' = 'none'): void => {
-  const favicon = document.querySelector('#favicon');
-  if (!favicon) return;
-  favicon.setAttribute('href', url);
-  favicon.setAttribute('data-state', state);
+export const syntaxErrorPosition = (error: SyntaxError, text?: string): number | undefined => {
+  if (text !== undefined) return jsonMistake(text);
+  const [, position] = /\bposition (\d+)/.exec(error.message) ?? [];
+  return position === undefined ? undefined : Number(position);
 };
 
-export const tryDecodeURIComponent = (encodedURIComponent: string): string => {
-  try {
-    return decodeURIComponent(encodedURIComponent);
-  } catch {
-    return encodedURIComponent;
-  }
+/** Whether the browser's present permission to notify is this one. */
+export const notificationPermission = (permission: NotificationPermission): boolean =>
+  'Notification' in window && window.Notification.permission === permission;
+
+/** The place of the pointer, for a menu to open at. */
+export const getMouseEventCords = ({ clientX: x, clientY: y }: MouseEvent) => {
+  const noSize = { width: 0, height: 0 };
+  return { x, y, ...noSize };
 };
-
-export const syntaxErrorPosition = (error: SyntaxError): number | undefined => {
-  const match = error.message.match(/position\s(\d+)\s/);
-  if (!match) return undefined;
-
-  const posStr = match[1];
-  const position = parseInt(posStr, 10);
-  if (Number.isNaN(position)) return undefined;
-  return position;
-};
-
-export const notificationPermission = (permission: NotificationPermission) => {
-  if ('Notification' in window) {
-    return window.Notification.permission === permission;
-  }
-  return false;
-};
-
-export const getMouseEventCords = (event: MouseEvent) => ({
-  x: event.clientX,
-  y: event.clientY,
-  width: 0,
-  height: 0,
-});

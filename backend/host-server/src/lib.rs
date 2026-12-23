@@ -31,6 +31,7 @@ pub mod config;
 pub mod https;
 mod linked;
 pub mod media;
+mod neighbor;
 mod page;
 pub mod relay;
 mod socket;
@@ -565,6 +566,7 @@ async fn transport(
     } else {
         web::Host::Server
     };
+    let own_route = request.uri().path().starts_with("/_dirac/");
     let policy = web::host_policy(
         host,
         server.origin(&reached, request.headers()).as_deref(),
@@ -575,6 +577,18 @@ async fn transport(
     let headers = response.headers_mut();
     for (name, value) in web::host_headers(host) {
         headers.insert(name, value);
+    }
+    // Every answer is what its type says and nothing else, and one of the
+    // server's routes that brings no policy of its own is no page.
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    if own_route && !headers.contains_key(header::CONTENT_SECURITY_POLICY) {
+        headers.insert(
+            header::CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static(web::NO_PAGE),
+        );
     }
     // Beside the web client's own policy, which the browser holds too.
     if let Some(policy) = policy.and_then(|policy| HeaderValue::from_str(&policy).ok()) {

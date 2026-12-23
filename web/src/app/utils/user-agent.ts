@@ -69,6 +69,16 @@ const detectDeviceType = (
   return undefined;
 };
 
+/**
+ * Safari on an iPad asks for pages made for a computer and calls itself a
+ * Mac. A Mac has no touch screen as its main pointer.
+ */
+export const isMacThatIsAnIPad = (
+  userAgent: string,
+  touchPoints: number,
+  fingerFirst: boolean
+): boolean => /Macintosh/.test(userAgent) && touchPoints > 1 && fingerFirst;
+
 export const parseUserAgent = (userAgent = '', uaData?: UserAgentDataHint): ParsedUA => ({
   os: { name: detectOs(userAgent, uaData) },
   browser: { name: detectBrowser(userAgent, uaData) },
@@ -84,7 +94,18 @@ export const ua = (): ParsedUA => {
     const nav = typeof window === 'undefined' ? undefined : window.navigator;
     const uaData = (nav as (Navigator & { userAgentData?: UserAgentDataHint }) | undefined)
       ?.userAgentData;
-    cachedUA = parseUserAgent(nav?.userAgent ?? '', uaData);
+    const userAgent = nav?.userAgent ?? '';
+    cachedUA = parseUserAgent(
+      nav &&
+        isMacThatIsAnIPad(
+          userAgent,
+          nav.maxTouchPoints,
+          !!window.matchMedia?.('(pointer: coarse)').matches
+        )
+        ? userAgent.replace('Macintosh; Intel Mac OS X', 'iPad; CPU OS')
+        : userAgent,
+      uaData
+    );
   }
   return cachedUA;
 };
@@ -99,6 +120,15 @@ export const systemName = (): string => {
 };
 
 export const isAndroid = () => ua().os.name === 'Android';
+
+/** An iPhone or iPad, by what the browser or the app's webview says. */
+export const isIOS = () => ua().os.name === 'iOS';
+
+/** WebKit on an iPhone or iPad, also in Safari, where an iPad calls itself a Mac. */
+export const onTouchWebKit = (): boolean =>
+  isIOS() || (isMacOS() && window.navigator.maxTouchPoints > 1);
+
+export const isTablet = () => ua().device.type === 'tablet';
 
 export const mobileOrTablet = (): boolean => {
   const { os, device } = ua();

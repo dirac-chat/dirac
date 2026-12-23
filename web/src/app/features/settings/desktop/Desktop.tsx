@@ -1,5 +1,4 @@
 import React, { useEffect, useState } from 'react';
-import { FocusTrap } from 'focus-trap-react';
 import {
   Box,
   Button,
@@ -12,17 +11,16 @@ import {
   OverlayBackdrop,
   Scroll,
   Spinner,
-  Switch,
   Text,
   color,
   config,
 } from 'folds';
 import { OverlayCenter } from '../../../components/OverlayCenter';
-import { stopPropagation } from '../../../utils/keyboard';
+import { DialogTrap } from '../../../components/DialogTrap';
 import { Page, PageContent, PageHeader } from '../../../components/page';
 import { SettingsHeaderClose } from '../../../components/SettingsHeaderClose';
 import { SequenceCard } from '../../../components/sequence-card';
-import { SettingTile } from '../../../components/setting-tile';
+import { SettingTile, SettingSwitch } from '../../../components/setting-tile';
 import { SettingsPageContent, SequenceCardStyle } from '../styles.css';
 import { useSetting } from '../../../state/hooks/settings';
 import { settingsAtom } from '../../../state/settings';
@@ -73,14 +71,7 @@ function SignOutBrowserTabsPrompt({
   return (
     <Overlay open backdrop={<OverlayBackdrop />}>
       <OverlayCenter>
-        <FocusTrap
-          focusTrapOptions={{
-            initialFocus: false,
-            onDeactivate: onCancel,
-            clickOutsideDeactivates: true,
-            escapeDeactivates: stopPropagation,
-          }}
-        >
+        <DialogTrap requestClose={onCancel}>
           <Dialog variant="Surface" data-testid="sign-out-browser-tabs">
             <Header
               style={{
@@ -107,7 +98,7 @@ function SignOutBrowserTabsPrompt({
               </Button>
             </Box>
           </Dialog>
-        </FocusTrap>
+        </DialogTrap>
       </OverlayCenter>
     </Overlay>
   );
@@ -204,33 +195,35 @@ function BrowserTabsSetting() {
               </Button>
             }
           />
-          <SettingTile
-            title="HTTPS"
-            description={
-              status.https === 'on'
-                ? 'Tabs use HTTPS, with a certificate Dirac made for this computer alone. A browser that does not accept it yet stays on HTTP, and moves over by itself once it does.'
-                : `Tabs use HTTP, over which a browser loads only six things at once. HTTPS has no such limit. ${
-                    status.https === 'off'
-                      ? 'It needs this system to trust a certificate that Dirac makes for this computer alone.'
-                      : `${systemName()} asks you to trust a certificate that Dirac makes for this computer alone.`
-                  }`
-            }
-            after={
-              status.https !== 'on' && (
-                <Button
-                  size="300"
-                  variant="Secondary"
-                  fill="Soft"
-                  outlined
-                  radii="300"
-                  disabled={busy}
-                  onClick={() => act(turnOnBrowserHttps)}
-                >
-                  <Text size="B300">Use HTTPS</Text>
-                </Button>
-              )
-            }
-          />
+          {status.https !== 'never' && (
+            <SettingTile
+              title="HTTPS"
+              description={
+                status.https === 'on'
+                  ? 'Tabs use HTTPS, with a certificate Dirac made for this computer alone. A browser that does not accept it yet stays on HTTP, and moves over by itself once it does.'
+                  : `Tabs use HTTP, over which a browser loads only six things at once. HTTPS has no such limit. ${
+                      status.https === 'off'
+                        ? 'It needs this system to trust a certificate that Dirac makes for this computer alone.'
+                        : `${systemName()} asks you to trust a certificate that Dirac makes for this computer alone.`
+                    }`
+              }
+              after={
+                status.https !== 'on' && (
+                  <Button
+                    size="300"
+                    variant="Secondary"
+                    fill="Soft"
+                    outlined
+                    radii="300"
+                    disabled={busy}
+                    onClick={() => act(turnOnBrowserHttps)}
+                  >
+                    <Text size="B300">Use HTTPS</Text>
+                  </Button>
+                )
+              }
+            />
+          )}
         </SequenceCard>
       )}
       {asking && (
@@ -303,7 +296,7 @@ export function Desktop({ requestClose }: DesktopProps) {
                     description="When enabled, closing the window keeps Dirac running in the tray. Disable this to quit when the window is closed."
                     after={
                       settings ? (
-                        <Switch
+                        <SettingSwitch
                           disabled={updating || !settings.traySupported}
                           variant="Primary"
                           value={settings.traySupported && settings.closeToTrayEnabled}
@@ -343,7 +336,7 @@ export function Desktop({ requestClose }: DesktopProps) {
                     title="Warn Before Opening Links"
                     description="Show a confirmation dialog before Dirac opens an external link in your browser. Users can also disable this from the prompt itself."
                     after={
-                      <Switch
+                      <SettingSwitch
                         variant="Primary"
                         value={confirmExternalLinks}
                         onChange={setConfirmExternalLinks}
@@ -391,7 +384,7 @@ export function Desktop({ requestClose }: DesktopProps) {
                     title="Ask Where to Save"
                     description="Show a Save As dialog for each download so you can choose the location. Turn off to save silently to your default downloads folder."
                     after={
-                      <Switch
+                      <SettingSwitch
                         variant="Primary"
                         value={downloadSaveMode === 'ask'}
                         onChange={(value) => setDownloadSaveMode(value ? 'ask' : 'default')}

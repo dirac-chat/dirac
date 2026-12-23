@@ -1,5 +1,6 @@
 import { ComplexStyleRule } from "@vanilla-extract/css";
 import { RecipeVariants } from "@vanilla-extract/recipes";
+declare const BorderWidth: `var(--${string})`;
 export declare const Line: import("@vanilla-extract/recipes").RuntimeFn<{
     variant: {
         Inherit: {
@@ -16,11 +17,11 @@ export declare const Line: import("@vanilla-extract/recipes").RuntimeFn<{
     };
     direction: {
         Horizontal: {
-            borderBottomWidth: `var(--${string})` | `var(--${string}, ${string})` | `var(--${string}, ${number})`;
+            borderBottomWidth: `var(--${string})`;
             height: number;
         };
         Vertical: {
-            borderLeftWidth: `var(--${string})` | `var(--${string}, ${string})` | `var(--${string}, ${number})`;
+            borderLeftWidth: `var(--${string})`;
             width: number;
             flexDirection: "column";
         };
@@ -28,29 +29,30 @@ export declare const Line: import("@vanilla-extract/recipes").RuntimeFn<{
     size: {
         "300": {
             vars: {
-                [x: string]: `var(--${string})` | `var(--${string}, ${string})` | `var(--${string}, ${number})`;
+                [BorderWidth]: `var(--${string})`;
             };
         };
         "400": {
             vars: {
-                [x: string]: `var(--${string})` | `var(--${string}, ${string})` | `var(--${string}, ${number})`;
+                [BorderWidth]: `var(--${string})`;
             };
         };
         "500": {
             vars: {
-                [x: string]: `var(--${string})` | `var(--${string}, ${string})` | `var(--${string}, ${number})`;
+                [BorderWidth]: `var(--${string})`;
             };
         };
         "600": {
             vars: {
-                [x: string]: `var(--${string})` | `var(--${string}, ${string})` | `var(--${string}, ${number})`;
+                [BorderWidth]: `var(--${string})`;
             };
         };
         "700": {
             vars: {
-                [x: string]: `var(--${string})` | `var(--${string}, ${string})` | `var(--${string}, ${number})`;
+                [BorderWidth]: `var(--${string})`;
             };
         };
     };
 }>;
-export declare type LineVariants = RecipeVariants<typeof Line>;
+export type LineVariants = RecipeVariants<typeof Line>;
+export {};

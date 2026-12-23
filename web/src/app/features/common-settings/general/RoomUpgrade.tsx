@@ -24,7 +24,6 @@ import { useRoomStateContent, useSettingsCreators, useSettingsRoom } from '../se
 import { navigateAfterModalHistory } from '../../../hooks/useModalHistoryClose';
 import { useRoomNavigate } from '../../../hooks/useRoomNavigate';
 import { useCapabilities } from '../../../hooks/useCapabilities';
-import { stopPropagation } from '../../../utils/keyboard';
 import { RoomPermissionsAPI } from '../../../hooks/useRoomPermissions';
 import {
   AdditionalCreatorInput,
@@ -84,18 +83,7 @@ function RoomUpgradeDialog({ requestClose }: { requestClose: () => void }) {
   };
 
   return (
-    <DrawerOrModal
-      open
-      desktopContent
-      scope="room-upgrade"
-      requestClose={requestClose}
-      focusTrapOptions={{
-        initialFocus: false,
-        onDeactivate: requestClose,
-        clickOutsideDeactivates: true,
-        escapeDeactivates: stopPropagation,
-      }}
-    >
+    <DrawerOrModal open desktopContent scope="room-upgrade" requestClose={requestClose}>
       <Dialog variant="Surface">
         <Header
           style={{
@@ -108,7 +96,7 @@ function RoomUpgradeDialog({ requestClose }: { requestClose: () => void }) {
           <Box grow="Yes">
             <Text size="H4">{summary.isSpace ? 'Space Upgrade' : 'Room Upgrade'}</Text>
           </Box>
-          <IconButton size="300" onClick={requestClose} radii="300">
+          <IconButton size="300" onClick={requestClose} radii="300" aria-label="Close">
             <Icon src={Icons.Cross} />
           </IconButton>
         </Header>

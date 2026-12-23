@@ -1,11 +1,12 @@
 import React, { ReactNode, useCallback, useState } from 'react';
-import { Box, Button, Icon, Icons, Switch, Text, config } from 'folds';
+import { Box, Button, Icon, Icons, Text, config } from 'folds';
 
-import { SettingTile } from './setting-tile';
+import { SettingTile, SettingSwitch } from './setting-tile';
 import { DrawerOrModal } from './drawer/DrawerOrModal';
 import { SyncJoinPromptContent } from './SyncJoinPromptContent';
 import { SyncController } from '../state/accountDataMirror';
 import { SyncPromptCopy } from '../state/syncAcrossDevices';
+import { DIALOG_START } from '../utils/dialogFocus';
 
 type SyncAcrossDevicesTileProps = {
   title?: string;
@@ -85,7 +86,7 @@ export function SyncAcrossDevicesTile({
         title={title}
         description={description}
         after={
-          <Switch
+          <SettingSwitch
             variant="Primary"
             value={enabled}
             onChange={handleSwitch}
@@ -143,7 +144,12 @@ export function SyncAcrossDevicesTile({
               >
                 <Text size="B400">{copy.startFreshLabel}</Text>
               </Button>
-              <Button variant="Primary" radii="300" onClick={() => handleLeave('current')}>
+              <Button
+                {...DIALOG_START}
+                variant="Primary"
+                radii="300"
+                onClick={() => handleLeave('current')}
+              >
                 <Text size="B400">{copy.keepCurrentLabel}</Text>
               </Button>
             </Box>

@@ -16,10 +16,6 @@ export const isSpaceRoom = (room: RoomSummary | undefined): boolean => !!room &&
 /** Anything that is not a space: a room people talk in. */
 export const isChatRoom = (room: RoomSummary | undefined): boolean => !!room && !room.isSpace;
 
-/** A room type this client does not know how to show. */
-export const isUnsupportedRoom = (room: RoomSummary | undefined): boolean =>
-  !!room && room.roomType !== undefined && !room.isSpace;
-
 export const CALL_ROOM_TYPE = 'org.matrix.msc3417.call';
 
 export const isCallRoom = (room: RoomSummary | undefined): boolean =>

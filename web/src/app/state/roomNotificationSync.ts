@@ -7,10 +7,12 @@ import {
 import { RoomNotificationOverride, RoomNotificationOverrides } from '../notifications/types';
 import {
   RoomNotificationOverridesAtom,
+  hasStoredRoomNotificationOverrides,
   sameRoomNotificationOverrides,
   sanitizeRoomNotificationOverrides,
 } from './roomNotificationOverrides';
 import { AccountDataMirrorConfig, AccountDataSource } from './accountDataMirror';
+import { changedInOtherTab } from './utils/atomWithLocalStorage';
 
 /** Feature key: names the joined marker and the join prompt's entry. */
 export const ROOM_NOTIFICATION_SYNC_FEATURE = 'roomNotifications';
@@ -340,7 +342,10 @@ export const makeRoomNotificationMirrorConfig = ({
   local: {
     read: () => store.get(overridesAtom),
     write: (overrides) => store.set(overridesAtom, { type: 'SET_SYNCED', overrides }),
-    subscribe: (listener) => store.sub(overridesAtom, listener),
+    subscribe: (listener) =>
+      store.sub(overridesAtom, () =>
+        listener(changedInOtherTab() && !hasStoredRoomNotificationOverrides(userId))
+      ),
   },
   readRemote: (source, joined) => readRemoteOverrides(source, joined),
   pushRemote: (source, local, remote) => pushRemoteOverrides(source, setRoomMuted, local, remote),

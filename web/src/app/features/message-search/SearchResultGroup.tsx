@@ -120,7 +120,7 @@ function SearchResultReactions({ reactions }: { reactions: ReactionCount[] }) {
           <Box alignItems="Center" gap="100">
             {reaction.key.startsWith('mxc://') ? (
               <img
-                src={media.mxcUrlToHttp(reaction.key) ?? reaction.key}
+                src={media.mxcUrlToHttp(reaction.key) ?? undefined}
                 alt={reaction.shortcode ?? reaction.key}
                 style={{ width: 16, height: 16, objectFit: 'contain' }}
               />

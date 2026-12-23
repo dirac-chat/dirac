@@ -25,6 +25,7 @@ export type MediaFailureCause =
   | 'http-4xx'
   | 'http-5xx'
   | 'too-large'
+  | 'not-a-picture'
   | 'decrypt'
   | 'undecodable'
   | 'revoked'
@@ -126,6 +127,7 @@ export const mediaFailureCause = (error: unknown): MediaFailureCause => {
   if (!error) return 'other';
   const { name } = error as { name?: unknown };
   if (name === 'MediaTooLargeError') return 'too-large';
+  if (name === 'NotAPictureError') return 'not-a-picture';
   const { message: said } = error as { message?: unknown };
   const message = String(said ?? error);
   const status = /failed: (\d{3})/.exec(message)?.[1];
@@ -147,7 +149,11 @@ export const mediaFailureCause = (error: unknown): MediaFailureCause => {
 
 /** Whether trying the same load again later may work. */
 export const mediaFailureLasting = (cause: MediaFailureCause): boolean =>
-  cause === 'http-403' || cause === 'http-404' || cause === 'too-large' || cause === 'http-4xx';
+  cause === 'http-403' ||
+  cause === 'http-404' ||
+  cause === 'too-large' ||
+  cause === 'not-a-picture' ||
+  cause === 'http-4xx';
 
 export const diagnostics = {
   /** A picture's bytes came. */

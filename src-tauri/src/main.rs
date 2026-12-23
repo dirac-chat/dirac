@@ -21,6 +21,10 @@ mod message_box;
 #[cfg(desktop)]
 mod shell_notifications;
 #[cfg(desktop)]
+mod store;
+#[cfg(windows)]
+mod store_package;
+#[cfg(desktop)]
 mod update;
 #[cfg(desktop)]
 mod update_checks;
@@ -57,6 +61,17 @@ fn main() {
     // `mut` is only needed on desktop (the proxy below).
     #[cfg_attr(not(desktop), allow(unused_mut))]
     let mut context = tauri::generate_context!();
+
+    #[cfg(desktop)]
+    let from_a_store = store::store().is_some();
+    #[cfg(not(desktop))]
+    let from_a_store = false;
+    // Before anything asks for the app's folders.
+    #[cfg(windows)]
+    if from_a_store {
+        let identifier = store_package::own_identifier(&context.config().identifier);
+        context.config_mut().identifier = identifier;
+    }
 
     // The uninstaller's, which opens nothing.
     #[cfg(desktop)]
@@ -198,6 +213,9 @@ fn main() {
     };
     let builder = builder.plugin(dirac_host_tauri::init(dirac_host_tauri::Options {
         proxy,
+        no_tabs_certificate: from_a_store,
+        #[cfg(windows)]
+        thumbnail_worker_copy: store_package::worker_folder(),
         ..Default::default()
     }));
 
@@ -221,15 +239,17 @@ fn main() {
     );
 
     let app = builder
-        .setup(|app| {
+        .setup(move |app| {
             #[cfg(desktop)]
             appearance::setup(app);
             #[cfg(desktop)]
             desktop::setup(app)?;
 
             #[cfg(desktop)]
-            app.handle()
-                .plugin(tauri_plugin_updater::Builder::new().build())?;
+            if !from_a_store {
+                app.handle()
+                    .plugin(tauri_plugin_updater::Builder::new().build())?;
+            }
 
             #[cfg(desktop)]
             updates::start(app.handle());

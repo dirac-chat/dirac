@@ -2,7 +2,7 @@
 
 [package]
 name = "dirac"
-version = "2.0.0-alpha.16"
+version = "2.0.0-alpha.17"
 description = "A Matrix chat client for desktop, Android and the web"
 authors = ["Marduk Institute, LLC", "Ajay Bura"]
 license = "AGPL-3.0-only"
@@ -88,8 +88,9 @@ webview2-com = "0.39.1"
 # Com and Win32_UI_Notifications for the COM class that takes clicks on
 # them, which `windows-core`'s `implement` builds.
 # Controls, Threading and WindowsAndMessaging for the update boxes
-# (src/message_box.rs).
-windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Com", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Registry", "Win32_System_Threading", "Win32_Graphics_Direct2D", "Win32_Graphics_Direct2D_Common", "Win32_Graphics_DirectWrite", "Win32_Graphics_Dwm", "Win32_Graphics_Dxgi_Common", "Win32_Graphics_Gdi", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_LibraryLoader", "Win32_System_Shutdown", "Win32_UI_Controls", "Win32_UI_HiDpi", "Win32_UI_Shell", "Win32_UI_Notifications", "Win32_UI_WindowsAndMessaging", "Data_Xml_Dom", "Foundation_Collections", "UI_Notifications"] }
+# (src/message_box.rs). Packaging_Appx and Storage_Search for the package of
+# the Microsoft Store (src/store_package.rs).
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Storage_Packaging_Appx", "Win32_System_Com", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Registry", "Win32_System_Threading", "Win32_Graphics_Direct2D", "Win32_Graphics_Direct2D_Common", "Win32_Graphics_DirectWrite", "Win32_Graphics_Dwm", "Win32_Graphics_Dxgi_Common", "Win32_Graphics_Gdi", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_LibraryLoader", "Win32_System_Shutdown", "Win32_UI_Controls", "Win32_UI_HiDpi", "Win32_UI_Shell", "Win32_UI_Notifications", "Win32_UI_WindowsAndMessaging", "Data_Xml_Dom", "Foundation_Collections", "Storage_Search", "UI_Notifications"] }
 windows-core = "0.62"
 # The points of the update window's drawing (src/bin/dirac-update.rs).
 windows-numerics = "0.3"
@@ -138,6 +139,11 @@ jni = "0.21.1"
 # Sends what a process without an activity logs to the system log
 # (src/android_log.rs).
 libc = "0.2"
+
+[target.'cfg(target_os = "ios")'.dependencies]
+# Asks UIKit whether the device is an iPad (src/ios_webview.rs); already in
+# the graph through Wry.
+objc2 = "0.6"
 
 [dev-dependencies]
 # The http plugin's scope matching, to test what the capabilities let the page fetch.

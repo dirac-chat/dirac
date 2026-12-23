@@ -257,6 +257,7 @@ A push writes the account data event first, and only if the three controls diffe
 - **Remote change** while synced: the device adopts the whole account picture, with its unsent changes made to it. A change to either `chat.dirac.room_notifications` or `m.push_rules` triggers this.
 - **Local change** while synced: the device pushes.
 - Both are skipped when the two pictures are already equal. This is what stops echoes.
+- **Lost storage** (another tab or the user removed what this device stored) is no change and is never pushed. While the joined marker is there, the account's picture is taken again after a second, with the unsent changes whose record is still there made to it. Once the marker is gone too, nothing is adopted or pushed until the next start or until sync is turned on, and unsent changes are given up.
 - **Failed push**: the change stays applied and recorded. It is retried after 5 seconds, then after twice as long each time, up to an hour; when the homeserver is reached again; on the next local or remote change; and at the next start.
 
 The account is "never seeded" when it has no `chat.dirac.room_notifications` event and no mute rule, and this device has not joined sync. After the device has joined, an account with neither is read as seeded and empty.

@@ -1,15 +1,16 @@
 import { useCallback, useEffect, useRef } from 'react';
 
+/** Whether the component is still mounted, to ask after waiting for something. */
 export const useAlive = (): (() => boolean) => {
-  const aliveRef = useRef<boolean>(true);
+  const alive = useRef(true);
 
   useEffect(() => {
-    aliveRef.current = true;
+    // Strict mode unmounts once for trial, then mounts the same component.
+    alive.current = true;
     return () => {
-      aliveRef.current = false;
+      alive.current = false;
     };
   }, []);
 
-  const alive = useCallback(() => aliveRef.current, []);
-  return alive;
+  return useCallback(() => alive.current, []);
 };

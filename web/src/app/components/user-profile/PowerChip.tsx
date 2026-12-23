@@ -33,7 +33,8 @@ import { StateEvent } from '../../../types/matrix/room';
 import { CutoutCard } from '../cutout-card';
 import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
 import { BreakWord } from '../../styles/Text.css';
-import { powerTagIconSrc, useGetPowerTag, usePowerTags } from '../../hooks/usePowerTags';
+import { useGetPowerTag, usePowerTags } from '../../hooks/usePowerTags';
+import { powerTagIconSrc } from '../../utils/powerTagIcon';
 import { useMediaUrl } from '../../hooks/useMediaClient';
 import { useRoomPermissions } from '../../hooks/useRoomPermissions';
 import { useAccount, useCommand } from '../../../backend/hooks';
@@ -60,11 +61,8 @@ function SelfDemoteAlert({ power, onCancel, onChange }: SelfDemoteAlertProps) {
       scope="self-demotion"
       requestClose={onCancel}
       focusTrapOptions={{
-        initialFocus: false,
-        onDeactivate: onCancel,
         clickOutsideDeactivates: drawerAwareClickOutsideDeactivates,
         allowOutsideClick: drawerAwareAllowOutsideClick,
-        escapeDeactivates: stopPropagation,
       }}
     >
       <Dialog variant="Surface">
@@ -76,7 +74,7 @@ function SelfDemoteAlert({ power, onCancel, onChange }: SelfDemoteAlertProps) {
           <Box grow="Yes">
             <Text size="H4">Self Demotion</Text>
           </Box>
-          <IconButton size="300" onClick={onCancel} radii="300">
+          <IconButton size="300" onClick={onCancel} radii="300" aria-label="Close">
             <Icon src={Icons.Cross} />
           </IconButton>
         </Header>
@@ -111,11 +109,8 @@ function SharedPowerAlert({ power, onCancel, onChange }: SharedPowerAlertProps) 
       scope="shared-power"
       requestClose={onCancel}
       focusTrapOptions={{
-        initialFocus: false,
-        onDeactivate: onCancel,
         clickOutsideDeactivates: drawerAwareClickOutsideDeactivates,
         allowOutsideClick: drawerAwareAllowOutsideClick,
-        escapeDeactivates: stopPropagation,
       }}
     >
       <Dialog variant="Surface">
@@ -127,7 +122,7 @@ function SharedPowerAlert({ power, onCancel, onChange }: SharedPowerAlertProps) 
           <Box grow="Yes">
             <Text size="H4">Shared Power</Text>
           </Box>
-          <IconButton size="300" onClick={onCancel} radii="300">
+          <IconButton size="300" onClick={onCancel} radii="300" aria-label="Close">
             <Icon src={Icons.Cross} />
           </IconButton>
         </Header>

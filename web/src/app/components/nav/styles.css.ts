@@ -29,6 +29,13 @@ export const NavLink = style({
   ':focus': {
     outline: 'none',
   },
+  selectors: {
+    // Held by a finger, a row opens its menu: it is not selected as text.
+    ':root[data-pointer=touch] &': {
+      userSelect: 'none',
+      WebkitUserSelect: 'none',
+    },
+  },
 });
 
 const Container = createVar();

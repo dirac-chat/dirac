@@ -1,0 +1,16 @@
+{
+    "identifier": "ios-window",
+    "description": "Capabilities for the iPhone and iPad app. The page has no file system access and opens no dialog: the backend saves files itself, where the user picks in the system's dialog, which it opens. It has no native HTTP client of its own: every request to a homeserver goes through the backend.",
+    "platforms": [
+        "iOS"
+    ],
+    "windows": [
+        "main"
+    ],
+    "permissions": [
+        "core:default",
+        "dirac-host-tauri:default",
+        "opener:allow-open-url",
+        "opener:allow-default-urls"
+    ]
+}

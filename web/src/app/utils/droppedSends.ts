@@ -12,6 +12,8 @@ const FAILED: Record<DroppedSendKind, { here: string; elsewhere: string }> = {
   deletion: { here: 'This was not deleted', elsewhere: 'Something you deleted is still there' },
   vote: { here: 'Your vote was not counted', elsewhere: 'A vote in a poll was not counted' },
   pollEnd: { here: 'This poll was not ended', elsewhere: 'A poll you ended goes on' },
+  pin: { here: 'This was not pinned', elsewhere: 'A message you pinned is not pinned' },
+  unpin: { here: 'This was not unpinned', elsewhere: 'A message you unpinned is still pinned' },
 };
 
 /** What the user reads about it: under the message (`here`), or anywhere. */

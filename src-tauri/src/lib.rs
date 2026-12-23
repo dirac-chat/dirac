@@ -6,6 +6,12 @@ mod media_permission;
 #[cfg(target_os = "android")]
 mod android_log;
 
+#[cfg(target_os = "ios")]
+mod ios_log;
+
+#[cfg(any(target_os = "ios", test))]
+mod ios_webview;
+
 /// What the backend and the Matrix SDK log goes to stderr, filtered by
 /// RUST_LOG (warnings and errors by default, and how the backend started in
 /// this process). Once per process: on Android loading the library already
@@ -19,7 +25,12 @@ fn init_logging() {
             }),
         )
         .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stderr()))
-        .with_writer(|| dirac_host_tauri::Redacting(std::io::stderr()))
+        .with_writer(|| {
+            #[cfg(target_os = "ios")]
+            return dirac_host_tauri::Redacting(ios_log::Log);
+            #[cfg(not(target_os = "ios"))]
+            dirac_host_tauri::Redacting(std::io::stderr())
+        })
         .try_init();
 }
 
@@ -40,15 +51,23 @@ pub fn run() {
         option_env!("DIRAC_WEBVIEW_INSPECTION"),
     );
     context.config_mut().app.windows[0].devtools = Some(inspectable);
+    #[cfg(target_os = "ios")]
+    if let Some(user_agent) = ios_webview::user_agent() {
+        context.config_mut().app.windows[0].user_agent = Some(user_agent.to_owned());
+    }
 
     let builder = tauri::Builder::default()
         .plugin(dirac_host_tauri::init(dirac_host_tauri::Options::default()));
+    // The page's process may end while the app is off the screen.
+    #[cfg(target_os = "ios")]
+    let builder = builder.on_web_content_process_terminate(dirac_host_tauri::ios::page_ended);
 
     // Dev: point the webview at the Vite dev server over loopback. A USB-connected
     // device reaches it via `adb reverse` (set up by the Android dev script).
     // Tauri otherwise picks a network address the phone may not be able to reach.
-    // DIRAC_DEV_URL is injected at build time by the dev wrapper.
-    #[cfg(debug_assertions)]
+    // DIRAC_DEV_URL is injected at build time by the dev wrapper. A debug
+    // build for iOS shows the page it is packed with, as a release build does.
+    #[cfg(all(debug_assertions, target_os = "android"))]
     let builder = {
         let dev_url = option_env!("DIRAC_DEV_URL").unwrap_or("http://localhost:9080");
         context.config_mut().app.windows[0].url =
@@ -71,7 +90,13 @@ pub fn run() {
             media_permission::capture_begin,
             media_permission::capture_end
         ])
-        .on_page_load(|webview, payload| media_permission::page_loaded(webview, payload))
+        .on_page_load(|webview, payload| {
+            #[cfg(target_os = "ios")]
+            if payload.event() == tauri::webview::PageLoadEvent::Finished {
+                ios_webview::settle(webview);
+            }
+            media_permission::page_loaded(webview, payload);
+        })
         .on_permission_request(media_permission::on_mobile);
 
     let builder = builder
@@ -98,7 +123,7 @@ pub fn run() {
 }
 
 /// The mobile window's capability, for the dev server's page.
-#[cfg(all(mobile, debug_assertions))]
+#[cfg(all(target_os = "android", debug_assertions))]
 fn dev_server_capability(dev_url: &str) -> String {
     let mut capability: serde_json::Value =
         serde_json::from_str(include_str!("../capabilities/mobile-window.json"))
@@ -209,6 +234,10 @@ mod tests {
                 "mobile-window",
                 include_str!("../capabilities/mobile-window.json"),
             ),
+            (
+                "ios-window",
+                include_str!("../capabilities/ios-window.json"),
+            ),
         ] {
             let capability: serde_json::Value = serde_json::from_str(text).unwrap();
             let permissions = capability["permissions"].as_array().unwrap();
@@ -224,14 +253,14 @@ mod tests {
                 "{name}"
             );
 
-            // The Android app has no native HTTP client for the page: the
+            // The mobile apps have no native HTTP client for the page: the
             // backend fetches what the page cannot, under its own rules.
             let http = permissions.iter().find(|p| {
                 p.as_str()
                     .or_else(|| p["identifier"].as_str())
                     .is_some_and(|id| id.starts_with("http:"))
             });
-            if name == "mobile-window" {
+            if name != "main-window" {
                 assert!(http.is_none(), "{name}: {http:?}");
                 continue;
             }

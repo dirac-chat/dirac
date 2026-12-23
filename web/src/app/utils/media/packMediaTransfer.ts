@@ -2,7 +2,7 @@
 import { MediaClient } from './mediaClient';
 import { cacheMedia, getCachedMedia } from '../media-cache';
 import { packMediaGeneration, subscribePackMedia } from './packMediaRegistry';
-import { validatePackMedia, packBlobDimensions } from './validatePackMedia';
+import { PackMediaTooLargeError, validatePackMedia, packBlobDimensions } from './validatePackMedia';
 import { inspectAnimatedImageBytes, isPathologicalResolution } from './animatedImage';
 
 export class PackMediaLoadError extends Error {
@@ -10,7 +10,7 @@ export class PackMediaLoadError extends Error {
     super(message);
   }
 }
-export class PackMediaTooLargeError extends Error {}
+export { PackMediaTooLargeError };
 
 // Metadata is absent from reactions and many inline emoji. Bound automatic
 // original probes by bytes received, including servers without Content-Length.

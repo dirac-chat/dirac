@@ -89,6 +89,24 @@ const api = {
     element.style.width = `${width}px`;
     element.style.height = `${height}px`;
   },
+  /**
+   * The tile resized again and again, as by a window that is dragged: the next
+   * size about 40 ms after the last, in a frame of the page's own. Steps sent
+   * one by one from outside pause for as long as a busy machine takes.
+   */
+  async drag(widths: number[], height: number): Promise<void> {
+    const frame = () =>
+      new Promise<number>((resolve) => {
+        requestAnimationFrame(resolve);
+      });
+    let last = await frame();
+    for (const width of widths) {
+      api.resize(width, height);
+      const from = last;
+      // eslint-disable-next-line no-await-in-loop
+      while (last - from < 40) last = await frame();
+    }
+  },
   /** The picture drawn, in pixels, or undefined while there is none. */
   drawn() {
     const img = picture();

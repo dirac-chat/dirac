@@ -1,66 +1,50 @@
-import { atom } from 'jotai';
+import { WritableAtom } from 'jotai';
+import { atomWithReducer } from 'jotai/utils';
 
 export type ListAction<T> =
-  | {
-      type: 'PUT';
-      item: T | T[];
-    }
-  | {
-      type: 'REPLACE';
-      item: T;
-      replacement: T;
-    }
-  | {
-      type: 'DELETE';
-      item: T | T[];
-    }
-  | {
-      // Move the first item matching `match` so that it ends up at `index` in
-      // the resulting list (i.e. the index it has once it has been taken out and
-      // put back). Out-of-range indexes clamp to the ends; no match is a no-op.
-      // A predicate rather than the item itself, because the other actions
-      // (REPLACE in particular) swap objects from async work, so a caller's
-      // reference can be stale by the time the move is dispatched.
-      type: 'MOVE';
-      match: (item: T) => boolean;
-      index: number;
-    };
+  | { type: 'PUT'; item: T | T[] }
+  | { type: 'REPLACE'; item: T; replacement: T }
+  | { type: 'DELETE'; item: T | T[] }
+  // `index` is the place in the finished list. The item is found by a function,
+  // as it may have been replaced since the move began.
+  | { type: 'MOVE'; match: (item: T) => boolean; index: number };
 
-export const createListAtom = <T>() => {
-  const baseListAtom = atom<T[]>([]);
-  return atom<T[], [ListAction<T>], undefined>(
-    (get) => get(baseListAtom),
-    (get, set, action) => {
-      const items = get(baseListAtom);
-      if (action.type === 'MOVE') {
-        const from = items.findIndex(action.match);
-        if (from === -1) return;
-        const moved = items[from];
-        const next = items.filter((_, i) => i !== from);
-        const index = Math.max(0, Math.min(next.length, action.index));
-        next.splice(index, 0, moved);
-        set(baseListAtom, next);
-        return;
-      }
-      const newItems = Array.isArray(action.item) ? action.item : [action.item];
-      if (action.type === 'DELETE') {
-        set(
-          baseListAtom,
-          items.filter((item) => !newItems.includes(item))
-        );
-        return;
-      }
-      if (action.type === 'PUT') {
-        set(baseListAtom, [...items, ...newItems]);
-        return;
-      }
-      if (action.type === 'REPLACE') {
-        set(
-          baseListAtom,
-          items.map((item) => (item === action.item ? action.replacement : item))
-        );
-      }
+/** A copy of `items` with `added` in the place of the `count` items from `at` on. */
+const spliced = <T>(items: T[], at: number, count: number, ...added: T[]): T[] => [
+  ...items.slice(0, at),
+  ...added,
+  ...items.slice(at + count),
+];
+
+/** `items` after `action`: a new list, or the same one when nothing changes. */
+const changed = <T>(items: T[], action: ListAction<T>): T[] => {
+  switch (action.type) {
+    case 'PUT': {
+      const added = items.concat(action.item);
+      return added.length === items.length ? items : added;
     }
-  );
+    case 'DELETE': {
+      const gone = new Set(Array.isArray(action.item) ? action.item : [action.item]);
+      const rest = items.filter((item) => !gone.has(item));
+      return rest.length === items.length ? items : rest;
+    }
+    case 'REPLACE': {
+      const at = items.indexOf(action.item);
+      return at < 0 ? items : spliced(items, at, 1, action.replacement);
+    }
+    case 'MOVE': {
+      const at = items.findIndex((item) => action.match(item));
+      return at < 0
+        ? items
+        : spliced(spliced(items, at, 1), Math.max(0, action.index), 0, items[at]);
+    }
+    default:
+      return items;
+  }
 };
+
+/** A list of its own that starts empty; its items are told apart by identity. */
+export const createListAtom = <T>() =>
+  atomWithReducer<T[], ListAction<T>>([], changed) as WritableAtom<T[], [ListAction<T>], undefined>;
+
 export type TListAtom<T> = ReturnType<typeof createListAtom<T>>;

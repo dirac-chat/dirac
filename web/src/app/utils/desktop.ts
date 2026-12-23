@@ -14,6 +14,7 @@ import type { DownloadSaveMode } from '../state/downloads';
 import { followHold } from './updateHold';
 import type { RingRef } from '../../backend/protocol.gen';
 import { ownerCallMode } from '../../backend/serverHost';
+import { isIOS } from './user-agent';
 import { flushPageStorage } from '../../backend/pageStorage';
 
 export type DesktopSettings = {
@@ -225,6 +226,14 @@ export const onNavigationRefused = (hear: (address: string) => void): (() => voi
  */
 export const pagesOpenInSystemBrowser = (): boolean => isTauriApp();
 
+/**
+ * Whether another page of the client itself (`/licenses.html`) is shown in a
+ * frame over this one: in the apps, whose window has no tabs, and where
+ * leaving this page would end a call. A browser opens it in a tab, and no
+ * page a browser is served may be framed (`web/public/_headers`).
+ */
+export const ownPagesOpenInFrame = (): boolean => isTauriApp();
+
 export const openExternalUrl = async (url: string | URL): Promise<boolean> => {
   const normalizedUrl = url instanceof URL ? url : new URL(url);
 
@@ -355,13 +364,15 @@ export type UpdatesItem = {
   downloading?: boolean;
   /** That update is installed, and runs once the app restarts. */
   restart?: boolean;
+  /** The store that updates this copy of the app, by its name; the button opens it. */
+  byStore?: string;
 };
 
 /**
  * Follows the menu item of the desktop app that looks for updates, for the
  * button in Settings and the rail's update tile: what it is when this is
- * called, then each change. Never called back where the app does not update
- * itself.
+ * called, then each change. Never called back where neither the app nor a
+ * store updates it.
  */
 export const followUpdates = (onChange: (item: UpdatesItem) => void): (() => void) => {
   if (!appAnswers()) return () => undefined;
@@ -398,9 +409,10 @@ export type BrowserTabsStatus = {
   /**
    * Whether tabs go on over HTTPS: `on`, once the system trusts the
    * certificate Dirac made; `unasked` and `declined` where the system asks
-   * the user for that; `off` where it cannot be had for now.
+   * the user for that; `off` where it cannot be had for now; `never` where
+   * this installation does not do it (the app from the Microsoft Store).
    */
-  https: 'on' | 'unasked' | 'declined' | 'off';
+  https: 'on' | 'unasked' | 'declined' | 'off' | 'never';
 };
 
 export const browserTabsChangedEvent = 'browser-tabs-changed';
@@ -588,6 +600,9 @@ export const subscribeDesktopSettings = (listener: () => void): (() => void) => 
 
 export const getDesktopSettingsSnapshot = (): DesktopSettings | undefined => desktopSettings;
 
+/** Whether the app leaves calls out: on iOS, for now. Their buttons are then not shown. */
+export const callsLeftOut = (): boolean => isTauriApp() && isIOS();
+
 // Fail closed: in the desktop shell, "settings not loaded yet (or failed to
 // load)" must count as disabled — this is the kill switch that keeps WebRTC
 // from leaking the real IP, and an unresolved fetch is not proof that calls
@@ -596,7 +611,8 @@ export const getDesktopSettingsSnapshot = (): DesktopSettings | undefined => des
  * Whether the web engine can make calls at all: some builds of WebKitGTK,
  * Ubuntu's among them, come without WebRTC.
  */
-export const webrtcMissing = (): boolean => typeof window.RTCPeerConnection !== 'function';
+export const webrtcMissing = (): boolean =>
+  callsLeftOut() || typeof window.RTCPeerConnection !== 'function';
 
 export const areCallsDisabled = (): boolean => {
   if (ownerCallMode() === 'off') return true;

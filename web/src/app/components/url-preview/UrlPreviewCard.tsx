@@ -3191,6 +3191,7 @@ export const UrlPreviewHolder = as<'div', UrlPreviewHolderProps>(
                       size="300"
                       outlined
                       onClick={handleScrollBack}
+                      aria-label="Scroll Back"
                     >
                       <Icon size="300" src={Icons.ArrowLeft} />
                     </IconButton>
@@ -3209,6 +3210,7 @@ export const UrlPreviewHolder = as<'div', UrlPreviewHolderProps>(
                         size="300"
                         outlined
                         onClick={handleScrollFront}
+                        aria-label="Scroll Forward"
                       >
                         <Icon size="300" src={Icons.ArrowRight} />
                       </IconButton>

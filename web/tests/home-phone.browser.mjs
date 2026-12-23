@@ -118,7 +118,7 @@ try {
   // eslint-disable-next-line no-restricted-syntax
   for (const section of ['People', 'Rooms']) {
     // eslint-disable-next-line no-await-in-loop
-    await eventuallyOnScreen(list().getByText(section, { exact: true }));
+    await eventuallyOnScreen(list().getByRole('button', { name: section, exact: true }));
   }
   const notificationsRow = list().getByRole('link', { name: 'Notifications', exact: true });
   const invitesRow = list().getByRole('link', { name: /^Invites/ });

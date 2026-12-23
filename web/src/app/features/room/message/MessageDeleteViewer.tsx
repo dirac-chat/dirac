@@ -1,4 +1,4 @@
-import React, { FormEventHandler, useCallback } from 'react';
+import React, { FormEventHandler, useCallback, useId } from 'react';
 import {
   Box,
   Button,
@@ -33,6 +33,7 @@ export type MessageDeleteViewerProps = {
  */
 export const MessageDeleteViewer = as<'div', MessageDeleteViewerProps>(
   ({ roomId, focus, showHidden, itemId, requestClose, ...props }, ref) => {
+    const id = useId();
     const command = useCommand();
 
     const [deleteState, deleteMessage] = useAsyncCallback(
@@ -77,7 +78,7 @@ export const MessageDeleteViewer = as<'div', MessageDeleteViewerProps>(
           <Box grow="Yes">
             <Text size="H4">Delete Message</Text>
           </Box>
-          <IconButton size="300" onClick={requestClose} radii="300">
+          <IconButton size="300" onClick={requestClose} radii="300" aria-label="Close">
             <Icon src={Icons.Cross} />
           </IconButton>
         </Header>
@@ -92,13 +93,13 @@ export const MessageDeleteViewer = as<'div', MessageDeleteViewerProps>(
             This action is irreversible! Are you sure that you want to delete this message?
           </Text>
           <Box direction="Column" gap="100">
-            <Text size="L400">
+            <Text as="label" htmlFor={`${id}reason`} size="L400">
               Reason{' '}
               <Text as="span" size="T200">
                 (optional)
               </Text>
             </Text>
-            <Input name="reasonInput" variant="Background" />
+            <Input id={`${id}reason`} name="reasonInput" variant="Background" />
             {deleteState.status === AsyncStatus.Error && (
               <Text style={{ color: color.Critical.Main }} size="T300">
                 Failed to delete message! Please try again.

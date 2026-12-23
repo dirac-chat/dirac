@@ -1,6 +1,5 @@
-import React, { FormEventHandler, useRef, useState } from 'react';
+import React, { FormEventHandler, useRef, useState, useId } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { FocusTrap } from 'focus-trap-react';
 import {
   Avatar,
   Box,
@@ -18,6 +17,7 @@ import {
   Scroll,
 } from 'folds';
 import { OverlayCenter } from '../../../components/OverlayCenter';
+import { DialogTrap } from '../../../components/DialogTrap';
 import {
   NavCategory,
   NavCategoryHeader,
@@ -36,12 +36,12 @@ import { useAccount } from '../../../../backend/hooks';
 import { useNavToActivePathMapper } from '../../../hooks/useNavToActivePathMapper';
 import { FindRoomBar } from '../../../components/find-room-bar/FindRoomBar';
 import { PageNav, PageNavContent, PageNavHeader } from '../../../components/page';
-import { stopPropagation } from '../../../utils/keyboard';
 import { FullScreenView } from '../../../components/FullScreenView';
 import { ScreenSize, useScreenSizeContext } from '../../../hooks/useScreenSize';
 import { navigateAfterModalHistory } from '../../../hooks/useModalHistoryClose';
 
 export function AddServer() {
+  const id = useId();
   const mobile = useScreenSizeContext() === ScreenSize.Mobile;
   const navigate = useNavigate();
   const [dialog, setDialog] = useState(false);
@@ -76,8 +76,16 @@ export function AddServer() {
     >
       <Text priority="400">Add server name to explore public communities.</Text>
       <Box direction="Column" gap="100">
-        <Text size="L400">Server Name</Text>
-        <Input ref={serverInputRef} name="serverInput" variant="Background" required />
+        <Text id={`${id}server`} size="L400">
+          Server Name
+        </Text>
+        <Input
+          aria-labelledby={`${id}server`}
+          ref={serverInputRef}
+          name="serverInput"
+          variant="Background"
+          required
+        />
       </Box>
       <Box direction="Column" gap="200">
         <Button type="submit" variant="Secondary" fill="Soft">
@@ -106,14 +114,7 @@ export function AddServer() {
       ) : (
         <Overlay open={dialog} backdrop={<OverlayBackdrop />}>
           <OverlayCenter>
-            <FocusTrap
-              focusTrapOptions={{
-                initialFocus: false,
-                clickOutsideDeactivates: true,
-                onDeactivate: () => setDialog(false),
-                escapeDeactivates: stopPropagation,
-              }}
-            >
+            <DialogTrap requestClose={() => setDialog(false)}>
               <Dialog variant="Surface">
                 <Header
                   style={{
@@ -126,13 +127,18 @@ export function AddServer() {
                   <Box grow="Yes">
                     <Text size="H4">Add Server</Text>
                   </Box>
-                  <IconButton size="300" onClick={() => setDialog(false)} radii="300">
+                  <IconButton
+                    size="300"
+                    onClick={() => setDialog(false)}
+                    radii="300"
+                    aria-label="Close"
+                  >
                     <Icon src={Icons.Cross} />
                   </IconButton>
                 </Header>
                 {content}
               </Dialog>
-            </FocusTrap>
+            </DialogTrap>
           </OverlayCenter>
         </Overlay>
       )}

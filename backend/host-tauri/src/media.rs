@@ -574,7 +574,7 @@ impl Kept {
     /// of memory (Android's `onTrimMemory` at a level of real pressure).
     /// Never merely because the app is hidden: a paused video's body would
     /// then be downloaded again. Fetches in flight are left untouched.
-    #[cfg(any(target_os = "android", test))]
+    #[cfg(any(target_os = "android", target_os = "ios", test))]
     pub(crate) fn release_under_pressure(&self) {
         let entries = std::mem::take(&mut *self.entries.lock().unwrap());
         let large = self.large.lock().unwrap().take();

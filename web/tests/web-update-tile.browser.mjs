@@ -177,8 +177,8 @@ try {
   }
   await cp(b, rawB, { recursive: true });
   const bFiles = new Set(await readdir(join(b, 'assets')));
-  const lazyA = (await readdir(join(a, 'assets'))).find((file) => /^ReactPrism-.*\.js$/.test(file));
-  assert.ok(lazyA && !bFiles.has(lazyA), 'A and B must have different highlighter chunks');
+  const lazyA = (await readdir(join(a, 'assets'))).find((file) => /^EmojiBoard-.*\.js$/.test(file));
+  assert.ok(lazyA && !bFiles.has(lazyA), 'A and B must have different emoji picker chunks');
   await showBuild(a);
   stop = await serveDist(serving, port);
   await mergeAssets({ dir: a, origin: base, target: 'staging' });
@@ -385,15 +385,9 @@ try {
     await unhover(page);
     await shot(hand, `phone-${scheme}-3-stale`);
 
-    // Code this build had not loaded yet fails to load in the second tab;
-    // every tab of the build hears it.
-    const source = 'const tide = 1;';
-    await me.sendEvent(railway, 'm.room.message', {
-      msgtype: 'm.text',
-      body: source,
-      format: 'org.matrix.custom.html',
-      formatted_body: `<pre><code class="language-javascript">${source}</code></pre>`,
-    });
+    // The emoji picker, which this build had not loaded yet, fails to load in
+    // the second tab; every tab of the build hears it.
+    await peer.getByRole('button', { name: 'Emoji', exact: true }).last().click(PATIENCE);
     await eventually(async () => (await snapshot(page))?.reloadRequired === true, PATIENCE);
     await tooltip(page, 'Reload to Update');
     await page.getByText(/Part of Dirac failed to load/).waitFor(PATIENCE);
@@ -560,7 +554,16 @@ try {
     await eventually(
       async () => (await me.latest(harbor)).some((event) => event.content?.body === afterMove),
       PATIENCE
-    );
+    ).catch(async () => {
+      // Whether it is still in the composer, waits or failed, or is gone.
+      const now = await left.evaluate(() => ({
+        composer: document.querySelector('[data-editable-name="RoomInput"]')?.textContent,
+        focus: document.activeElement?.outerHTML.slice(0, 120),
+        dialog: document.querySelector('[role="dialog"]')?.textContent?.slice(0, 120),
+        page: document.body.innerText.slice(-600),
+      }));
+      throw new Error(`"${afterMove}" is not on the homeserver: ${JSON.stringify(now)}`);
+    });
     await left.getByTestId('timeline').getByText(afterMove).waitFor(PATIENCE);
     await left.locator(`[data-room-id="${railway}"]`).first().click();
     await left

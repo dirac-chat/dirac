@@ -29,6 +29,8 @@ import { AccountDataEvent } from '../src/types/matrix/accountData';
 import { useAccount, useStreamItem, useStreamValue } from '../src/backend/hooks';
 import type { JsonValue, RoomStateEvent, RoomSummary } from '../src/backend/protocol.gen';
 import {
+  exposeMockBackend,
+  type Call,
   Deferred,
   MockBackend,
   MockBackendProvider,
@@ -64,11 +66,25 @@ type StateContent =
   | Record<string, never>;
 type AccountContent = PackContent | EmoteRoomsContent;
 
+/** What the homeserver has at first, where a suite wants something else. */
+type Seed = {
+  /** The room's packs by state key. */
+  packs?: Record<string, JsonValue>;
+  /** The packs of a second room, "Other room", which only then exists. */
+  otherPacks?: Record<string, JsonValue>;
+  /** The personal pack; null for an account that never had one. */
+  personal?: JsonValue;
+  /** The packs enabled everywhere; null for an account that never chose any. */
+  favorites?: JsonValue;
+};
+
+const otherRoomId = '!other:example.org';
+
 /** One homeserver and the backend in front of it; a new one per mount. */
 class World {
   readonly backend = new MockBackend({ account: userId });
 
-  /** The room's state on the homeserver, by type and state key. */
+  /** The rooms' state on the homeserver, by room and type, then state key. */
   private readonly state = new Map<string, Map<string, RoomStateEvent>>();
 
   private readonly accountData = new Map<string, JsonValue>();
@@ -77,6 +93,9 @@ class World {
 
   writes: Write[] = [];
 
+  uploads: { size: number; type: string; url: string }[] = [];
+
+  /** What fails: a pack's state key, a type of account data, or `upload`. */
   failure: string | undefined;
 
   /** While set, reads of the room's state wait for it: the suite releases them. */
@@ -89,10 +108,11 @@ class World {
 
   private readonly details: ValueFixture<'room'>;
 
-  constructor(editable: boolean) {
+  constructor(editable: boolean, rooms: readonly string[]) {
     const { backend } = this;
     const summary = roomSummary({ roomId, name: 'Test space' });
-    backend.keyed('rooms', {}, [summary]);
+    const other = roomSummary({ roomId: otherRoomId, name: 'Other room' });
+    backend.keyed('rooms', {}, rooms.includes(otherRoomId) ? [summary, other] : [summary]);
     const powerLevels = { users: { [userId]: editable ? 100 : 0 } };
     this.details = backend.value(
       'room',
@@ -100,8 +120,12 @@ class World {
       roomDetails(summary, { version: '10', powerLevels })
     );
     backend.onStream('roomState', (params, _account, b) =>
-      params.roomId === roomId
-        ? b.keyed('roomState', params, Array.from(this.eventsOf(params.type).values()))
+      rooms.includes(params.roomId)
+        ? b.keyed(
+            'roomState',
+            params,
+            Array.from(this.eventsOf(params.type, params.roomId).values())
+          )
         : undefined
     );
     backend.onStream('accountData', (params, _account, b) => {
@@ -149,33 +173,46 @@ class World {
       return null;
     });
     backend.handle('room.getState', async ({ roomId: room, type }) =>
-      room === roomId
-        ? Array.from(this.eventsOf(type).values()).map((event) => ({
-            type,
-            state_key: event.stateKey,
-            event_id: event.eventId,
-            sender: event.sender,
-            content: event.content,
-          }))
-        : []
+      Array.from(this.eventsOf(type, room).values()).map((event) => ({
+        type,
+        state_key: event.stateKey,
+        event_id: event.eventId,
+        sender: event.sender,
+        content: event.content,
+      }))
     );
+    backend.handle('media.upload', async ({ file, mimeType }) => {
+      const staged = backend.staged.get(file.id);
+      if (!staged) throw backend.unsupported(`media.upload of an unstaged file ${file.id}`);
+      if (this.failure === 'upload') throw new Error('Simulated upload failure');
+      const url = `mxc://example.org/uploaded${this.uploads.length + 1}`;
+      this.uploads.push({ size: staged.size, type: mimeType, url });
+      return { url };
+    });
   }
 
   private notFound() {
     return backendError('matrix', 'Event not found.', { errcode: 'M_NOT_FOUND', status: 404 });
   }
 
-  private eventsOf(type: string): Map<string, RoomStateEvent> {
-    let events = this.state.get(type);
+  private eventsOf(type: string, room = roomId): Map<string, RoomStateEvent> {
+    const place = `${room} ${type}`;
+    let events = this.state.get(place);
     if (!events) {
       events = new Map();
-      this.state.set(type, events);
+      this.state.set(place, events);
     }
     return events;
   }
 
-  /** Changes the room's state on the homeserver; `sync` also tells the device. */
-  setState(type: string, key: string, content: StateContent, sync = true): RoomStateEvent {
+  /** Changes a room's state on the homeserver; `sync` also tells the device. */
+  setState(
+    type: string,
+    key: string,
+    content: StateContent | JsonValue,
+    sync = true,
+    room = roomId
+  ): RoomStateEvent {
     const event: RoomStateEvent = {
       stateKey: key,
       eventId: `$state${this.version}`,
@@ -184,9 +221,9 @@ class World {
       content,
     };
     this.version += 1;
-    this.eventsOf(type).set(key, event);
+    this.eventsOf(type, room).set(key, event);
     if (sync) {
-      this.backend.fixture('roomState', { roomId, type })?.upsert(event);
+      this.backend.fixture('roomState', { roomId: room, type })?.upsert(event);
       if (type === StateEvent.RoomPowerLevels) {
         this.details.set({ ...this.details.get(), powerLevels: content });
       }
@@ -194,9 +231,10 @@ class World {
     return event;
   }
 
-  setAccount(type: string, content: AccountContent) {
+  /** Changes account data on the homeserver; `sync` also tells the device. */
+  setAccount(type: string, content: AccountContent | JsonValue, sync = true) {
     this.accountData.set(type, content);
-    this.accountFixtures.get(type)?.set(content);
+    if (sync) this.accountFixtures.get(type)?.set(content);
   }
 }
 
@@ -284,27 +322,40 @@ const current = (): World => {
 };
 
 const api = {
-  mount(mode = 'room', editable = true) {
+  mount(mode = 'room', editable = true, seed: Seed = {}) {
     if (world) earlier.push(...world.backend.unhandled);
-    world = new World(editable);
-    world.setState(StateEvent.RoomCreate, '', { room_version: '10' }, false);
-    world.setState(
+    const rooms = seed.otherPacks ? [roomId, otherRoomId] : [roomId];
+    const made = new World(editable, rooms);
+    world = made;
+    made.setState(StateEvent.RoomCreate, '', { room_version: '10' }, false);
+    made.setState(
       StateEvent.RoomPowerLevels,
       '',
       { users: { [userId]: editable ? 100 : 0 } },
       false
     );
-    world.setState(StateEvent.PoniesRoomEmotes, '', content('Cats'), false);
-    world.setState(StateEvent.PoniesRoomEmotes, 'dogs', content('Dogs'), false);
-    world.setAccount(AccountDataEvent.PoniesUserEmotes, content('Personal'));
-    world.setAccount(AccountDataEvent.PoniesEmoteRooms, { rooms: { [roomId]: { '': {} } } });
+    const {
+      packs = { '': content('Cats'), dogs: content('Dogs') },
+      otherPacks = {},
+      personal = content('Personal'),
+      favorites = { rooms: { [roomId]: { '': {} } } },
+    } = seed;
+    Object.entries(packs).forEach(([key, pack]) =>
+      made.setState(StateEvent.PoniesRoomEmotes, key, pack, false)
+    );
+    Object.entries(otherPacks).forEach(([key, pack]) =>
+      made.setState(StateEvent.PoniesRoomEmotes, key, pack, false, otherRoomId)
+    );
+    if (personal !== null) made.setAccount(AccountDataEvent.PoniesUserEmotes, personal);
+    if (favorites !== null) made.setAccount(AccountDataEvent.PoniesEmoteRooms, favorites);
+    exposeMockBackend(made.backend);
     const store = createStore();
-    store.set(allRoomsAtom, { type: 'INITIALIZE', rooms: [roomId] });
+    store.set(allRoomsAtom, { type: 'INITIALIZE', rooms });
     instance += 1;
     root.render(
       <Provider store={store} key={instance}>
         <ScreenSizeProvider value={getScreenSize(window.innerWidth)}>
-          <MockBackendProvider backend={world.backend} media={fixtureMediaClient(userId)}>
+          <MockBackendProvider backend={made.backend} media={fixtureMediaClient(userId)}>
             <MediaConfigProvider value={{}}>
               <HiddenMediaProvider value={makeHiddenMediaAtom(userId)}>
                 <App mode={mode} />
@@ -316,6 +367,15 @@ const api = {
     );
   },
   writes: () => current().writes,
+  uploads: () => current().uploads,
+  /** Everything the page asked of the backend, in order. */
+  calls: () => JSON.parse(JSON.stringify(current().backend.calls)) as Call[],
+  /** A pack changed from another device; `sync` also tells this one. */
+  putPack: (key: string, pack: JsonValue, sync = true) =>
+    current().setState(StateEvent.PoniesRoomEmotes, key, pack, sync),
+  /** Account data changed from another device; `sync` also tells this one. */
+  putAccount: (type: string, data: JsonValue, sync = true) =>
+    current().setAccount(type, data, sync),
   unhandled: () => [...earlier, ...current().backend.unhandled],
   fail: (key?: string) => {
     current().failure = key;

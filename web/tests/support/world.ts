@@ -1,0 +1,1283 @@
+// A small invented world behind the whole app: one account, its rooms, their
+// people and their messages, played by the mock backend. It answers commands
+// the way the real backend does (a sent message comes back through the
+// timeline, a reaction joins its group, a read clears the count), so a suite
+// sees what a person would see after acting, and `window.mockBackend.calls()`
+// has what the app asked for.
+//
+// A suite changes the world from outside through `window.world`.
+
+import type { CommandName } from '../../src/backend/client';
+import type {
+  Commands,
+  EventItem,
+  EventSummary,
+  JsonValue,
+  ListOp,
+  Member,
+  PresenceState,
+  ReactionGroup,
+  RoomDetails,
+  RoomStateEvent,
+  RoomSummary,
+  RoomThread,
+  SpaceNode,
+  TimelineItem,
+  TimelineParams,
+  Unread,
+  UserPresence,
+  UserRooms,
+} from '../../src/backend/protocol.gen';
+import {
+  KeyedFixture,
+  ListFixture,
+  MockBackend,
+  ValueFixture,
+  backendError,
+  deferred,
+} from './mockBackend';
+import type { CommandHandler, Deferred } from './mockBackend';
+import { eventItem, member, noUnread, roomDetails, roomSummary, textBody } from './fixtures';
+
+export const ME = '@robin:example.org';
+const ADA = '@ada:example.org';
+const BRAM = '@bram:example.org';
+const CLEO = '@cleo:example.org';
+const DOV = '@dov:example.org';
+const EDDA = '@edda:example.org';
+
+const NAMES: Record<string, string> = {
+  [ME]: 'Robin Vale',
+  [ADA]: 'Ada Quill',
+  [BRAM]: 'Bram Tenfold',
+  [CLEO]: 'Cleo Marsh',
+  [DOV]: 'Dov Ashby',
+  [EDDA]: 'Edda Finch',
+};
+
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+const DAY = 24 * HOUR;
+
+/** Everyone may talk; only a moderator removes others' messages, and so on. */
+const POWER_LEVELS = {
+  users: { [ADA]: 100, [ME]: 50 },
+  users_default: 0,
+  events: { 'm.room.name': 50, 'm.room.topic': 50, 'm.room.pinned_events': 50 },
+  events_default: 0,
+  state_default: 50,
+  invite: 0,
+  kick: 50,
+  ban: 50,
+  redact: 50,
+};
+
+/** An event as a suite writes it; the rest gets its usual value. */
+export type EventFields = Partial<EventItem> & {
+  id: string;
+  sender: string;
+  /** A text message's words, in place of a whole `body`. */
+  text?: string;
+};
+
+/** One room: what the backend knows, and what of its history is loaded. */
+type RoomWorld = {
+  summary: RoomSummary;
+  details: Omit<RoomDetails, 'summary'>;
+  members: Member[];
+  events: EventItem[];
+  /** How many of the newest events the live timeline holds. */
+  loaded: number;
+  state: Record<string, RoomStateEvent[]>;
+  typing: string[];
+};
+
+type RoomFields = {
+  summary: Partial<RoomSummary> & Pick<RoomSummary, 'roomId' | 'name'>;
+  details?: Partial<Omit<RoomDetails, 'summary'>>;
+  members?: Member[];
+  events?: EventItem[];
+  loaded?: number;
+};
+
+const person = (userId: string, fields: Partial<Member> = {}): Member =>
+  member({
+    userId,
+    displayName: NAMES[userId],
+    powerLevel: 0,
+    ...fields,
+  });
+
+const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
+
+const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+
+const eventOf = (item: TimelineItem): EventItem | undefined =>
+  item.kind === 'event' ? item : undefined;
+
+/** The whole event for what a suite wrote. */
+const fullEvent = ({ text, ...fields }: EventFields): EventItem => {
+  const isOwn = fields.sender === ME;
+  const { kind, ...item } = eventItem({
+    eventId: fields.id,
+    senderProfile: { userId: fields.sender, displayName: NAMES[fields.sender] },
+    isOwn,
+    editable: isOwn && (fields.body === undefined || fields.body.t === 'message'),
+    ...(text === undefined ? {} : { body: textBody(text) }),
+    ...fields,
+  }) as { kind: 'event' } & EventItem;
+  return item;
+};
+
+const summaryOf = (event: EventItem): EventSummary => ({
+  eventId: event.eventId,
+  sender: event.sender,
+  senderProfile: event.senderProfile,
+  ts: event.ts,
+  body: event.body,
+  local: event.eventId === undefined,
+  failed: event.sendState?.t === 'failed',
+});
+
+/** What a room with this many unread messages says; every one is counted. */
+const unreadOf = (fields: Partial<Unread>): Unread => {
+  const messages = fields.messages ?? 0;
+  const notifications = fields.notifications ?? messages;
+  const seen = messages > 0 && !fields.muted;
+  return {
+    ...noUnread(),
+    notifications,
+    listed: notifications,
+    server: { notifications, highlights: fields.mentions ?? 0 },
+    dot: seen,
+    activity: seen,
+    ...fields,
+  };
+};
+
+const dayOf = (ts: number) => new Date(ts).toDateString();
+
+/** How many events around a message its own timeline starts with, each way. */
+const AROUND = 12;
+
+type OpenTimeline = {
+  params: TimelineParams;
+  fixture: ListFixture<'timeline'>;
+  /** The span of the room's events shown, for a timeline around an event. */
+  from?: number;
+  /** How many of the newest events are not in it yet. */
+  behind?: number;
+};
+
+export class World {
+  readonly backend = new MockBackend({ account: ME, displayName: NAMES[ME] });
+
+  readonly now = Date.now();
+
+  private readonly rooms = new Map<string, RoomWorld>();
+
+  private readonly timelines: OpenTimeline[] = [];
+
+  private readonly roomList: KeyedFixture<'rooms'>;
+
+  private readonly spaces: KeyedFixture<'spaces'>;
+
+  private readonly typingRooms: KeyedFixture<'typingRooms'>;
+
+  private verification?: ValueFixture<'verification'>;
+
+  /** The open lists of a room's threads. */
+  private readonly threads = new Map<string, KeyedFixture<'threads'>>();
+
+  private presence: UserPresence[] = [];
+
+  /** Brings each open list of who is there up to date. */
+  private readonly presences: (() => void)[] = [];
+
+  /** The rooms muted by the account's push rules. */
+  private readonly muted = new Set<string>();
+
+  /** The users on the account's ignored list. */
+  private readonly ignored = new Set<string>();
+
+  /** Commands whose answers wait for the suite. */
+  private readonly held = new Map<string, Deferred<void>>();
+
+  /** Rooms whose details wait for the suite. */
+  private readonly heldRooms = new Set<string>();
+
+  /** Commands refused until the suite says otherwise, with the message. */
+  private readonly refused = new Map<string, string>();
+
+  private nextId = 1;
+
+  constructor() {
+    this.fill();
+    this.roomList = this.backend.keyed(
+      'rooms',
+      {},
+      Array.from(this.rooms.values(), ({ summary }) => summary)
+    );
+    this.spaces = this.backend.keyed('spaces', {}, this.spaceNodes());
+    this.typingRooms = this.backend.keyed('typingRooms', {}, []);
+    this.streams();
+    this.commands();
+  }
+
+  // --- The world itself ---------------------------------------------------
+
+  private add({ summary, details = {}, members, events = [], loaded }: RoomFields) {
+    const people = members ?? [
+      person(ME, { powerLevel: 50 }),
+      person(ADA, { powerLevel: 100 }),
+      person(BRAM),
+      person(CLEO),
+    ];
+    const newest = events[events.length - 1];
+    const full = roomSummary({
+      joinedCount: people.filter(({ membership }) => membership === 'joined').length,
+      recencyTs: newest?.ts ?? this.now - 30 * DAY,
+      joinRule: 'invite',
+      ...(newest ? { latest: summaryOf(newest) } : {}),
+      ...summary,
+    });
+    const { summary: unused, ...rest } = roomDetails(full, {
+      creators: [ADA],
+      powerLevels: POWER_LEVELS,
+      ownPowerLevel: people.find(({ userId }) => userId === ME)?.powerLevel ?? 0,
+      ...(newest?.eventId ? { fullyReadEventId: newest.eventId } : {}),
+      ...details,
+    });
+    this.rooms.set(full.roomId, {
+      summary: full,
+      details: rest,
+      members: people,
+      events,
+      loaded: loaded ?? events.length,
+      state: {},
+      typing: [],
+    });
+  }
+
+  private fill() {
+    const today = new Date(this.now);
+    today.setHours(0, 0, 0, 0);
+    const at = (days: number, hours: number, minutes = 0) =>
+      today.getTime() + days * DAY + hours * HOUR + minutes * MINUTE;
+
+    const order = fullEvent({
+      id: '$order',
+      sender: ME,
+      text: 'I can order the planks',
+      ts: at(-1, 13),
+    });
+    this.add({
+      summary: {
+        roomId: '!harbor:example.org',
+        name: 'Harbor Plans',
+        topic: 'Repairs before the summer season',
+        canonicalAlias: '#harbor:example.org',
+      },
+      members: [
+        person(ME, { powerLevel: 50 }),
+        person(ADA, { powerLevel: 100 }),
+        person(BRAM),
+        person(CLEO),
+        person(DOV),
+        person(EDDA, { membership: 'invited' }),
+      ],
+      events: [
+        fullEvent({ id: '$survey', sender: ADA, text: 'The dock survey is back', ts: at(-3, 10) }),
+        fullEvent({ id: '$planks', sender: BRAM, text: 'Two berths need planks', ts: at(-1, 9) }),
+        fullEvent({ id: '$third', sender: BRAM, text: 'The third one is fine', ts: at(-1, 9, 1) }),
+        order,
+        fullEvent({
+          id: '$thanks',
+          sender: CLEO,
+          text: 'That would help a lot',
+          ts: at(0, 9),
+          inReplyTo: { eventId: '$order', event: { t: 'ready', event: summaryOf(order) } },
+        }),
+        fullEvent({
+          id: '$tides',
+          sender: ADA,
+          text: 'High tide is at noon',
+          ts: at(0, 10),
+          reactions: [
+            {
+              key: '👍',
+              senders: [
+                { userId: BRAM, ts: at(0, 10, 1), pending: false },
+                { userId: CLEO, ts: at(0, 10, 2), pending: false },
+              ],
+            },
+          ],
+        }),
+        fullEvent({ id: '$pier', sender: ME, text: 'See you at the pier', ts: at(0, 11) }),
+      ],
+    });
+
+    this.add({
+      summary: {
+        roomId: '!garden:example.org',
+        name: 'Garden Club',
+        unread: unreadOf({ messages: 2 }),
+      },
+      details: { fullyReadEventId: '$seeds' },
+      events: [
+        fullEvent({ id: '$seeds', sender: CLEO, text: 'The seeds arrived', ts: at(-1, 12) }),
+        fullEvent({ id: '$beans', sender: CLEO, text: 'Beans go in first', ts: at(0, 8) }),
+        fullEvent({ id: '$rain', sender: BRAM, text: 'Rain is due tonight', ts: at(0, 8, 30) }),
+      ],
+    });
+
+    this.add({
+      summary: {
+        roomId: '!ledger:example.org',
+        name: 'Ledger',
+        unread: unreadOf({ messages: 4, mentions: 1 }),
+      },
+      details: { fullyReadEventId: '$sums' },
+      events: [
+        fullEvent({ id: '$sums', sender: ADA, text: 'The sums add up', ts: at(-1, 7) }),
+        fullEvent({ id: '$fees', sender: ADA, text: 'Fees are due', ts: at(-1, 7, 10) }),
+        fullEvent({ id: '$fund', sender: ADA, text: 'The fund is open', ts: at(-1, 7, 20) }),
+        fullEvent({ id: '$audit', sender: BRAM, text: 'The audit is done', ts: at(-1, 7, 30) }),
+        fullEvent({
+          id: '$sign',
+          sender: ADA,
+          text: 'Robin Vale, please sign',
+          ts: at(-1, 7, 40),
+          highlighted: true,
+        }),
+      ],
+    });
+
+    // Long enough to page through; its live timeline starts with the newest.
+    this.add({
+      summary: { roomId: '!trail:example.org', name: 'Trail Notes' },
+      loaded: 60,
+      events: Array.from({ length: 260 }, (_, index) =>
+        fullEvent({
+          id: `$note-${index + 1}`,
+          sender: [ADA, BRAM, CLEO][index % 3],
+          text: `Trail note ${index + 1}`,
+          ts: at(-1, 12) - (260 - index) * HOUR,
+        })
+      ),
+    });
+
+    this.add({
+      summary: { roomId: '!attic:example.org', name: 'Attic' },
+      events: [
+        fullEvent({ id: '$boxes', sender: DOV, text: 'Boxes are upstairs', ts: at(-2, 12) }),
+      ],
+    });
+
+    // A room to read only: the account may not post here.
+    this.add({
+      summary: { roomId: '!notices:example.org', name: 'Notices' },
+      details: {
+        powerLevels: { ...POWER_LEVELS, users: { [ADA]: 100 }, events_default: 50, invite: 50 },
+        ownPowerLevel: 0,
+      },
+      members: [person(ME), person(ADA, { powerLevel: 100 })],
+      events: [
+        fullEvent({ id: '$notice', sender: ADA, text: 'Gates close at six', ts: at(-4, 9) }),
+      ],
+    });
+
+    this.add({
+      summary: {
+        roomId: '!ada:example.org',
+        name: 'Ada Quill',
+        isDirect: true,
+        directTargets: [ADA],
+        dmPartner: ADA,
+      },
+      members: [person(ME, { powerLevel: 100 }), person(ADA, { powerLevel: 100 })],
+      events: [fullEvent({ id: '$hello', sender: ADA, text: 'Hello Robin', ts: at(-1, 18) })],
+    });
+    this.add({
+      summary: {
+        roomId: '!dov:example.org',
+        name: 'Dov Ashby',
+        isDirect: true,
+        directTargets: [DOV],
+        dmPartner: DOV,
+      },
+      members: [person(ME, { powerLevel: 100 }), person(DOV, { powerLevel: 100 })],
+      events: [fullEvent({ id: '$lamp', sender: DOV, text: 'The lamp works', ts: at(-2, 18) })],
+    });
+
+    this.add({
+      summary: { roomId: '!guild:example.org', name: 'Makers Guild', isSpace: true },
+    });
+    this.add({
+      summary: { roomId: '!crafts:example.org', name: 'Crafts', isSpace: true },
+    });
+    this.add({
+      summary: { roomId: '!looms:example.org', name: 'Looms' },
+      events: [fullEvent({ id: '$warp', sender: EDDA, text: 'The warp is set', ts: at(-1, 6) })],
+    });
+    this.add({
+      summary: { roomId: '!kilns:example.org', name: 'Kilns' },
+      events: [fullEvent({ id: '$fire', sender: EDDA, text: 'Firing on Friday', ts: at(-1, 5) })],
+    });
+  }
+
+  private spaceNodes(): SpaceNode[] {
+    const child = (roomId: string, order: string) => ({
+      roomId,
+      via: ['example.org'],
+      order,
+      suggested: false,
+      ts: this.now - 90 * DAY,
+    });
+    return [
+      {
+        roomId: '!guild:example.org',
+        children: [child('!looms:example.org', 'a'), child('!crafts:example.org', 'b')],
+      },
+      { roomId: '!crafts:example.org', children: [child('!kilns:example.org', 'a')] },
+    ];
+  }
+
+  // --- Streams --------------------------------------------------------------
+
+  private room(roomId: string): RoomWorld {
+    const room = this.rooms.get(roomId);
+    if (!room) throw new Error(`No room ${roomId} in this world`);
+    return room;
+  }
+
+  private streams() {
+    const { backend } = this;
+    const accounts = backend.fixture('accounts', {}, null);
+    if (accounts) accounts.upsert({ ...accounts.all()[0], signIn: 'sign-in-1' });
+    backend.value(
+      'session',
+      {},
+      {
+        userId: ME,
+        deviceId: 'MOCKDEVICE',
+        homeserver: 'https://matrix.example.org',
+        sync: 'running',
+        refused: false,
+        roomListLoaded: true,
+        roomCount: this.rooms.size,
+        recovery: 'enabled',
+        verified: true,
+        verificationError: false,
+        verificationChecking: false,
+        identityReplaced: false,
+        identityDamaged: false,
+        identityMissing: false,
+      }
+    );
+    backend.onStream('room', ({ roomId }) => {
+      const room = this.rooms.get(roomId);
+      if (!room) return undefined;
+      const fixture = new ValueFixture<'room'>(backend, this.detailsOf(room));
+      if (this.heldRooms.has(roomId)) fixture.gap();
+      return fixture;
+    });
+    backend.onStream('members', ({ roomId }) => {
+      const room = this.rooms.get(roomId);
+      return room && new KeyedFixture<'members'>(backend, 'userId', room.members);
+    });
+    backend.onStream('timeline', (params) => {
+      const room = this.rooms.get(params.roomId);
+      if (!room) return undefined;
+      const open: OpenTimeline = { params, fixture: new ListFixture<'timeline'>(backend, []) };
+      if (params.focus.t === 'event') {
+        const { eventId } = params.focus;
+        const index = room.events.findIndex((event) => event.eventId === eventId);
+        if (index < 0) return undefined;
+        open.from = Math.max(0, index - AROUND);
+        open.behind = Math.max(0, room.events.length - 1 - index - AROUND);
+      }
+      open.fixture = new ListFixture<'timeline'>(backend, this.itemsOf(open));
+      this.timelines.push(open);
+      return open.fixture;
+    });
+    backend.onStream('roomState', ({ roomId, type }) => {
+      const room = this.rooms.get(roomId);
+      return room && new KeyedFixture<'roomState'>(backend, 'stateKey', room.state[type] ?? []);
+    });
+    backend.onStream(
+      'typing',
+      ({ roomId }) => new ValueFixture<'typing'>(backend, this.rooms.get(roomId)?.typing ?? [])
+    );
+    backend.onStream(
+      'eventChanges',
+      () => new ValueFixture<'eventChanges'>(backend, { seq: 0, recent: [], missed: 0 })
+    );
+    this.verification = backend.value('verification', {}, null);
+    backend.value('notifications', {}, null);
+    backend.value('readElsewhere', {}, null);
+    backend.value('incomingCalls', {}, []);
+    backend.value('ownPresence', {}, { presence: 'online', disabled: false, untold: false });
+    backend.value('recentEmoji', {}, { reaction: [], message: [] });
+    backend.value('devices', {}, { devices: [], status: 'ready' });
+    backend.value(
+      'keyBackup',
+      {},
+      {
+        state: 'enabled',
+        waiting: 0,
+        uploadFailed: false,
+        restored: true,
+        recovering: false,
+        restoreFailed: false,
+      }
+    );
+    backend.value(
+      'searchIndex',
+      {},
+      {
+        enabled: false,
+        settled: true,
+        roomsKnown: true,
+        rooms: [],
+        stamp: { revision: 1, session: 'index-1' },
+        withheld: 0,
+      }
+    );
+    backend.onStream('mentionRecency', () => new ValueFixture<'mentionRecency'>(backend, []));
+    backend.onStream('threads', ({ roomId }) => {
+      const fixture = new KeyedFixture<'threads'>(backend, 'rootId', this.threadsOf(roomId));
+      this.threads.set(roomId, fixture);
+      return fixture;
+    });
+    backend.onStream(
+      'userRooms',
+      ({ userId }) => new ValueFixture<'userRooms'>(backend, this.roomsWith(userId))
+    );
+    backend.onStream('presence', ({ roomId, users }) => {
+      const read = () => {
+        const asked = users ?? this.rooms.get(roomId ?? '')?.members.map(({ userId }) => userId);
+        return this.presence.filter(({ userId }) => asked?.includes(userId));
+      };
+      const fixture = new KeyedFixture<'presence'>(backend, 'userId', read());
+      this.presences.push(() => fixture.reset(read()));
+      return fixture;
+    });
+    backend.onStream('readers', ({ roomId, eventId }) => {
+      const event = this.rooms.get(roomId)?.events.find((one) => one.eventId === eventId);
+      return new ValueFixture<'readers'>(
+        backend,
+        (event?.receipts ?? []).map(({ userId }) => userId)
+      );
+    });
+    backend.onStream(
+      'userVerification',
+      () => new ValueFixture<'userVerification'>(backend, { hasIdentity: true, verified: false })
+    );
+    backend.onStream('accountData', () => new ValueFixture<'accountData'>(backend, null));
+  }
+
+  private detailsOf({ summary, details }: RoomWorld): RoomDetails {
+    return { summary, ...details };
+  }
+
+  /** A room's threads, the one written in last first. */
+  private threadsOf(roomId: string): RoomThread[] {
+    const events = this.rooms.get(roomId)?.events ?? [];
+    const latest = new Map<string, EventItem>();
+    events.forEach((event) => {
+      if (event.threadRoot !== undefined) latest.set(event.threadRoot, event);
+    });
+    return Array.from(latest, ([rootId, event]) => {
+      const root = events.find(({ eventId }) => eventId === rootId);
+      return {
+        rootId,
+        ...(root ? { root: summaryOf(root) } : {}),
+        latest: summaryOf(event),
+        ts: event.ts,
+        unread: { messages: 0, notifications: 0, mentions: 0 },
+      };
+    }).sort((a, b) => b.ts - a.ts);
+  }
+
+  /** What a timeline holds now: its events, and the lines between them. */
+  private itemsOf({ params, from, behind }: OpenTimeline): TimelineItem[] {
+    const { events, loaded, details } = this.room(params.roomId);
+    const { focus } = params;
+    if (focus.t === 'pinned') {
+      return details.pinnedEventIds.flatMap((id) => {
+        const event = events.find(({ eventId }) => eventId === id);
+        return event ? [{ kind: 'event' as const, ...clone(event) }] : [];
+      });
+    }
+    let shown = events;
+    let start = true;
+    if (focus.t === 'thread') {
+      shown = events.filter(
+        (event) => event.eventId === focus.rootId || event.threadRoot === focus.rootId
+      );
+    } else {
+      const first = focus.t === 'event' ? from ?? 0 : Math.max(0, events.length - loaded);
+      const end = focus.t === 'event' ? events.length - (behind ?? 0) : events.length;
+      start = first === 0;
+      shown = events.slice(first, end).filter(({ threadRoot }) => threadRoot === undefined);
+    }
+    const items: TimelineItem[] = [];
+    if (start) items.push({ kind: 'virtual', id: 'start', v: { t: 'timelineStart' } });
+    let day: string | undefined;
+    shown.forEach((event, index) => {
+      if (day !== dayOf(event.ts)) {
+        day = dayOf(event.ts);
+        items.push({ kind: 'virtual', id: `day ${day}`, v: { t: 'dateDivider', ts: event.ts } });
+      }
+      items.push({ kind: 'event', ...clone(event) });
+      if (event.eventId === details.fullyReadEventId && index < shown.length - 1) {
+        items.push({ kind: 'virtual', id: `read ${event.id}`, v: { t: 'readMarker' } });
+      }
+    });
+    return items;
+  }
+
+  /** Brings the open timelines of a room up to date, change by change. */
+  private refresh(roomId: string) {
+    this.threads.get(roomId)?.reset(this.threadsOf(roomId));
+    this.timelines
+      .filter(({ params }) => params.roomId === roomId)
+      .forEach((open) => {
+        const next = this.itemsOf(open);
+        const held = open.fixture.items();
+        const wanted = new Set(next.map(({ id }) => id));
+        const ops: ListOp<TimelineItem>[] = [];
+        for (let index = held.length - 1; index >= 0; index -= 1) {
+          if (!wanted.has(held[index].id)) {
+            ops.push({ op: 'remove', index });
+            held.splice(index, 1);
+          }
+        }
+        next.forEach((value, index) => {
+          if (held[index]?.id !== value.id) {
+            ops.push({ op: 'insert', index, value });
+            held.splice(index, 0, value);
+          } else if (!same(held[index], value)) {
+            ops.push({ op: 'set', index, value });
+          }
+        });
+        if (ops.length > 0) open.fixture.apply(...ops);
+      });
+  }
+
+  private publishRoom(roomId: string) {
+    const room = this.room(roomId);
+    this.roomList.upsert(room.summary);
+    this.backend.fixture('room', { roomId })?.set(this.detailsOf(room));
+  }
+
+  // --- Commands -------------------------------------------------------------
+
+  /** Answers a command as `handler` does, unless the suite holds or refuses it. */
+  private on<M extends CommandName>(method: M, handler: CommandHandler<M>) {
+    this.backend.handle(method, async (params, account, id) => {
+      await this.held.get(method)?.promise;
+      const refusal = this.refused.get(method);
+      if (refusal !== undefined) throw backendError('matrix', refusal);
+      return handler(params, account, id);
+    });
+  }
+
+  private find(roomId: string, itemId: string): EventItem {
+    const event = this.room(roomId).events.find(({ id }) => id === itemId);
+    if (!event) throw backendError('not_found', `No event ${itemId}`);
+    return event;
+  }
+
+  /** An event as the homeserver serves it. */
+  private raw(roomId: string, eventId: string): JsonValue {
+    const event = this.find(roomId, eventId);
+    return {
+      event_id: eventId,
+      room_id: roomId,
+      sender: event.sender,
+      origin_server_ts: event.ts,
+      type: 'm.room.message',
+      content: event.body.t === 'message' ? event.body.content : {},
+    };
+  }
+
+  /** A space and the rooms in it, as the homeserver tells of them. */
+  private hierarchy(spaceId: string): JsonValue {
+    const children = this.spaces.all().find(({ roomId }) => roomId === spaceId)?.children ?? [];
+    return {
+      rooms: [spaceId, ...children.map(({ roomId }) => roomId)].map((roomId) => {
+        const { summary } = this.room(roomId);
+        return {
+          room_id: roomId,
+          name: summary.name,
+          num_joined_members: summary.joinedCount,
+          join_rule: 'invite',
+          guest_can_join: false,
+          world_readable: false,
+          children_state: [],
+          ...(summary.isSpace ? { room_type: 'm.space' } : {}),
+        };
+      }),
+    };
+  }
+
+  /** The homeserver's search for words in the rooms the filter names. */
+  private search(body: JsonValue | undefined): JsonValue {
+    const { search_term: term, filter } = (
+      body as {
+        search_categories: { room_events: { search_term: string; filter: { rooms: string[] } } };
+      }
+    ).search_categories.room_events;
+    const results = filter.rooms.flatMap((roomId) =>
+      this.room(roomId)
+        .events.filter(({ body: said }) => {
+          const { body: text = '' } =
+            said.t === 'message' ? (said.content as { body?: string }) : {};
+          return text.toLowerCase().includes(term.toLowerCase());
+        })
+        .reverse()
+        .map(({ id }) => ({ rank: 1, result: this.raw(roomId, id) }))
+    );
+    return {
+      search_categories: {
+        room_events: { count: results.length, results, highlights: [term] },
+      },
+    };
+  }
+
+  private roomsWith(userId: string): UserRooms {
+    return {
+      shared: Array.from(this.rooms.values())
+        .filter(({ members }) => members.some((one) => one.userId === userId))
+        .map(({ summary }) => summary.roomId),
+      bannedIn: [],
+    };
+  }
+
+  private commands() {
+    const done = () => null;
+    this.on('accounts.setActive', done);
+
+    this.on('timeline.paginate', ({ roomId, focus, dir, count }) => {
+      const room = this.room(roomId);
+      if (focus.t === 'live' && dir === 'back') {
+        room.loaded = Math.min(room.events.length, room.loaded + count);
+        this.refresh(roomId);
+        return { reachedEnd: room.loaded === room.events.length };
+      }
+      const open = this.timelines.find(
+        ({ params }) => params.roomId === roomId && same(params.focus, focus)
+      );
+      if (focus.t !== 'event' || !open) return { reachedEnd: true };
+      if (dir === 'back') open.from = Math.max(0, (open.from ?? 0) - count);
+      else open.behind = Math.max(0, (open.behind ?? 0) - count);
+      this.refresh(roomId);
+      return { reachedEnd: (dir === 'back' ? open.from : open.behind) === 0 };
+    });
+
+    this.on('timeline.send', ({ roomId, focus, content, eventType, replyTo, txnId }) => {
+      const txn = txnId ?? `txn-${this.nextId}`;
+      const eventId = `$sent-${this.nextId}`;
+      this.nextId += 1;
+      const target = this.room(roomId).events.find((event) => event.eventId === replyTo);
+      this.push(roomId, {
+        id: txn,
+        eventId: undefined,
+        txnId: txn,
+        sender: ME,
+        ts: Date.now(),
+        body: { t: 'message', eventType: eventType ?? 'm.room.message', content },
+        sendState: { t: 'pending', since: Date.now() },
+        ...(replyTo && target
+          ? { inReplyTo: { eventId: replyTo, event: { t: 'ready', event: summaryOf(target) } } }
+          : {}),
+        ...(focus.t === 'thread' ? { threadRoot: focus.rootId } : {}),
+      });
+      setTimeout(() => this.patch(roomId, txn, { eventId, sendState: { t: 'sent' } }), 0);
+      return { txnId: txn, already: false };
+    });
+
+    this.on('timeline.react', ({ roomId, itemId, key, shortcode, join }) => {
+      const event = this.find(roomId, itemId);
+      const mine = { userId: ME, ts: Date.now(), pending: false };
+      const group = event.reactions.find((one) => one.key === key);
+      let reactions: ReactionGroup[];
+      if (!group) {
+        reactions = [...event.reactions, { key, shortcode, senders: [mine] }];
+      } else if (!group.senders.some(({ userId }) => userId === ME)) {
+        reactions = event.reactions.map((one) =>
+          one === group ? { ...one, senders: [...one.senders, mine] } : one
+        );
+      } else {
+        reactions = event.reactions
+          .map((one) =>
+            one === group
+              ? { ...one, senders: one.senders.filter(({ userId }) => userId !== ME) }
+              : one
+          )
+          .filter(({ senders }) => senders.length > 0);
+      }
+      if (join && !group) throw backendError('not_found', 'The reaction is gone');
+      this.patch(roomId, itemId, { reactions });
+      return null;
+    });
+
+    this.on('timeline.edit', ({ roomId, itemId, content }) => {
+      const event = this.find(roomId, itemId);
+      const before = event.body.t === 'message' ? [event.body.content] : [];
+      this.patch(roomId, itemId, {
+        body: { t: 'message', eventType: 'm.room.message', content },
+        edited: true,
+        previousContents: [...event.previousContents, ...before],
+      });
+      const eventId = `$edit-${this.nextId}`;
+      this.nextId += 1;
+      return { eventId };
+    });
+    this.on('timeline.cancelEdit', done);
+
+    this.on('timeline.redact', ({ roomId, itemId, reason }) => {
+      this.patch(roomId, itemId, {
+        body: { t: 'redacted', reason },
+        reactions: [],
+        editable: false,
+        canReply: false,
+      });
+      return null;
+    });
+
+    this.on('timeline.retry', ({ roomId, itemId }) => {
+      this.patch(roomId, itemId, { eventId: `$retried-${itemId}`, sendState: { t: 'sent' } });
+      return null;
+    });
+    this.on('timeline.cancel', ({ roomId, itemId }) => {
+      this.remove(roomId, itemId);
+      return { cancelled: true };
+    });
+    this.on('timeline.fillGap', ({ roomId, eventId, after }) => {
+      this.patch(roomId, eventId, after ? { gapAfter: undefined } : { gapBefore: undefined });
+      return { closed: true };
+    });
+
+    this.on('timeline.markRead', ({ roomId, upTo }) => {
+      this.read(roomId, upTo);
+      return null;
+    });
+    this.on('room.markRead', ({ roomId }) => {
+      this.read(roomId);
+      return null;
+    });
+    this.on('rooms.markRead', ({ roomIds }) => {
+      roomIds.forEach((roomId) => this.read(roomId));
+      return [];
+    });
+
+    this.on('event.item', ({ roomId, eventId }) => this.find(roomId, eventId));
+    this.on('event.raw', ({ roomId, eventId }) => this.raw(roomId, eventId));
+
+    this.on('room.eventAt', ({ roomId, ts }) => {
+      const found = this.room(roomId).events.find((event) => event.ts >= ts);
+      if (!found?.eventId) throw backendError('not_found', 'No event then');
+      return { eventId: found.eventId };
+    });
+    this.on('room.setState', ({ roomId, type, content }) => {
+      if (type === 'm.room.pinned_events') {
+        const { pinned } = content as { pinned: string[] };
+        this.change(roomId, {}, { pinnedEventIds: pinned });
+      }
+      const eventId = `$state-${this.nextId}`;
+      this.nextId += 1;
+      return { eventId };
+    });
+    this.on('room.getState', ({ roomId, type }) => {
+      const { details, events } = this.room(roomId);
+      if (type === 'm.room.create') {
+        return [{ type, state_key: '', sender: ADA, content: {}, origin_server_ts: events[0]?.ts }];
+      }
+      if (type !== 'm.room.pinned_events') return [];
+      return [
+        { type, state_key: '', sender: ADA, content: { pinned: details.pinnedEventIds } },
+      ] as JsonValue[];
+    });
+    this.on('room.getStates', ({ roomIds }) => roomIds.map((roomId) => ({ roomId, events: [] })));
+    this.on('room.via', () => ['example.org']);
+    this.on('room.leave', ({ roomId }) => {
+      this.change(roomId, { membership: 'left' });
+      this.roomList.remove(roomId);
+      return null;
+    });
+    this.on('room.invite', ({ roomId, userId }) => {
+      const { members } = this.room(roomId);
+      this.setMembers(roomId, [...members, person(userId, { membership: 'invited' })]);
+      return {};
+    });
+    this.on('room.kick', ({ roomId, userId }) => {
+      const { members } = this.room(roomId);
+      this.setMembers(
+        roomId,
+        members.map((one) =>
+          one.userId === userId ? { ...one, membership: 'left', changedBy: ME } : one
+        )
+      );
+      return null;
+    });
+    const mentions = (roomId: string) => {
+      const { events } = this.room(roomId);
+      const found = events.flatMap(({ eventId, ts, highlighted }) =>
+        eventId && highlighted ? [{ eventId, ts }] : []
+      );
+      return {
+        found: found.reverse(),
+        scanned: events.length,
+        undecryptable: 0,
+        newest: events[events.length - 1]?.eventId,
+        oldestTs: events[0]?.ts,
+        reached: false,
+        changed: [],
+        names: [],
+      };
+    };
+    this.on('room.mentions', ({ roomId }) => mentions(roomId));
+    this.on('room.mentionsLoaded', ({ roomId }) => mentions(roomId));
+    this.on('room.stopMentions', done);
+    this.on('room.mention', ({ roomId, eventId }) => ({
+      item: this.find(roomId, eventId),
+      stamp: { revision: 1, session: 'index-1' },
+      withheld: false,
+    }));
+    this.on('user.rooms', ({ userId }) => this.roomsWith(userId));
+    this.on('threads.more', () => ({ reachedEnd: true }));
+    this.on('call.transports', () => ({ transports: [], livekit: false }));
+    this.on('search.setIndexing', done);
+    this.on('raw.request', ({ method, path, body }) => {
+      if (method === 'POST' && path.includes('/report/')) return {};
+      if (method === 'POST' && path === '/_matrix/client/v3/search') return this.search(body);
+      if (method !== 'GET') throw this.backend.unsupported(`raw.request ${method} ${path}`);
+      if (path === '/_matrix/client/v3/capabilities') return { capabilities: {} };
+      if (path === '/_matrix/client/v1/media/config') return {};
+      if (path.startsWith('/_matrix/client/v3/directory/list/room/')) {
+        return { visibility: 'private' };
+      }
+      if (/\/rooms\/[^/]+\/aliases$/.test(path)) return { aliases: [] };
+      if (path === '/_matrix/client/v3/joined_rooms') {
+        return { joined_rooms: this.roomList.all().map(({ roomId }) => roomId) };
+      }
+      const event = /^\/_matrix\/client\/v3\/rooms\/([^/]+)\/event\/([^/]+)$/.exec(path);
+      if (event) return this.raw(decodeURIComponent(event[1]), decodeURIComponent(event[2]));
+      const space = /^\/_matrix\/client\/v1\/rooms\/([^/]+)\/hierarchy$/.exec(path);
+      if (space) return this.hierarchy(decodeURIComponent(space[1]));
+      // No emoji packs and no earlier versions kept on the homeserver.
+      if (/\/(account_data|state|relations|room_summary)\//.test(path)) {
+        throw backendError('matrix', 'Not found', { errcode: 'M_NOT_FOUND', status: 404 });
+      }
+      throw this.backend.unsupported(`raw.request ${method} ${path}`);
+    });
+    this.on('room.setTyping', done);
+    this.on('room.dropTyping', ({ roomId }) => {
+      this.type(roomId, []);
+      return null;
+    });
+    this.on('room.warm', done);
+    this.on('room.prepareToEncrypt', () => false);
+    this.on('room.checkMembership', done);
+    this.on('notifications.setRules', done);
+    this.on('notifications.muteRoom', ({ roomId, muted }) => {
+      if (muted) this.muted.add(roomId);
+      else this.muted.delete(roomId);
+      this.accountData('m.push_rules', {
+        global: {
+          override: Array.from(this.muted, (id) => ({
+            rule_id: id,
+            default: false,
+            enabled: true,
+            actions: [],
+            conditions: [{ kind: 'event_match', key: 'room_id', pattern: id }],
+          })),
+        },
+      });
+      return null;
+    });
+    this.on('homeserver.features', () => ({ reportRoom: false, reportRoomUnstable: false }));
+    this.on('user.ignore', ({ userIds }) => {
+      userIds.forEach((userId) => this.ignored.add(userId));
+      this.accountData('m.ignored_user_list', {
+        ignored_users: Object.fromEntries(Array.from(this.ignored, (userId) => [userId, {}])),
+      });
+      return null;
+    });
+    this.on('notifications.inFront', done);
+    this.on('notifications.local', () => []);
+    this.on('presence.inUse', done);
+    this.on('account.setData', ({ type, content, roomId }) => {
+      this.accountData(type, content, roomId);
+      return null;
+    });
+  }
+
+  private accountData(type: string, content: JsonValue, roomId?: string) {
+    [{}, { afterSync: true }, { afterSync: false }].forEach((extra) => {
+      const params = { type, ...(roomId === undefined ? {} : { roomId }), ...extra };
+      const fixture = this.backend.fixture('accountData', params);
+      fixture?.set(content);
+    });
+  }
+
+  private read(roomId: string, upTo?: string) {
+    const room = this.room(roomId);
+    const { events } = room;
+    const last = upTo ?? events[events.length - 1]?.eventId;
+    const index = events.findIndex(({ eventId }) => eventId === last);
+    const rest = events.slice(index + 1).filter(({ isOwn }) => !isOwn).length;
+    this.change(roomId, { unread: unreadOf({ messages: rest }) }, { fullyReadEventId: last });
+  }
+
+  // --- What a suite changes ---------------------------------------------------
+
+  /** Another device of the account asks to be verified, or no longer does. */
+  verify(asks: boolean) {
+    this.verification?.set(
+      asks
+        ? {
+            flowId: 'flow',
+            incoming: true,
+            otherUserId: ME,
+            otherDeviceId: 'OTHERDEVICE',
+            phase: 'requested',
+            canScan: false,
+            cancelledHere: false,
+            keysMismatched: false,
+            deviceVerified: false,
+            crossed: false,
+            expired: false,
+          }
+        : null
+    );
+  }
+
+  /** Changes a room's place in the list and, with `details`, its details. */
+  change(
+    roomId: string,
+    summary: Partial<RoomSummary>,
+    details: Partial<Omit<RoomDetails, 'summary'>> = {}
+  ) {
+    const room = this.room(roomId);
+    room.summary = { ...room.summary, ...summary };
+    room.details = { ...room.details, ...details };
+    this.publishRoom(roomId);
+    this.refresh(roomId);
+  }
+
+  unread(roomId: string, fields: Partial<Unread>) {
+    this.change(roomId, { unread: unreadOf(fields) });
+  }
+
+  /** Adds events at the end of a room, as they arrive. */
+  push(roomId: string, ...added: EventFields[]) {
+    const room = this.room(roomId);
+    const events = added.map((fields) => fullEvent({ ts: Date.now(), ...fields }));
+    room.events.push(...events);
+    room.loaded += events.length;
+    // A timeline around an older message does not follow the room.
+    this.timelines.forEach((open) => {
+      if (open.params.roomId === roomId && open.behind) open.behind += events.length;
+    });
+    const newest = events[events.length - 1];
+    this.change(roomId, { latest: summaryOf(newest), recencyTs: newest.ts });
+  }
+
+  patch(roomId: string, itemId: string, fields: Partial<EventItem>) {
+    const room = this.room(roomId);
+    this.find(roomId, itemId);
+    room.events = room.events.map((event) =>
+      event.id === itemId ? { ...event, ...fields } : event
+    );
+    this.refresh(roomId);
+  }
+
+  remove(roomId: string, itemId: string) {
+    const room = this.room(roomId);
+    room.events = room.events.filter(({ id }) => id !== itemId);
+    this.refresh(roomId);
+  }
+
+  /** Replaces a room's whole history; `loaded` of it starts in the timeline. */
+  history(roomId: string, events: EventFields[], loaded?: number) {
+    const room = this.room(roomId);
+    room.events = events.map((fields) => fullEvent({ ts: this.now, ...fields }));
+    room.loaded = loaded ?? events.length;
+    this.refresh(roomId);
+  }
+
+  type(roomId: string, userIds: string[]) {
+    this.room(roomId).typing = userIds;
+    this.backend.fixture('typing', { roomId })?.set(userIds);
+    if (userIds.length > 0) this.typingRooms.upsert({ roomId, userIds });
+    else this.typingRooms.remove(roomId);
+  }
+
+  setMembers(roomId: string, members: (Partial<Member> & Pick<Member, 'userId'>)[]) {
+    const room = this.room(roomId);
+    room.members = members.map((fields) => person(fields.userId, fields));
+    this.backend.fixture('members', { roomId })?.reset(room.members);
+    const users = Object.fromEntries(
+      room.members.flatMap(({ userId, powerLevel }) => (powerLevel ? [[userId, powerLevel]] : []))
+    );
+    this.change(
+      roomId,
+      { joinedCount: room.members.filter(({ membership }) => membership === 'joined').length },
+      { powerLevels: { ...(room.details.powerLevels as object), users } }
+    );
+  }
+
+  /** Changes an event of a room's state, by its type and state key. */
+  setState(roomId: string, type: string, stateKey: string, content: JsonValue) {
+    const { state } = this.room(roomId);
+    const event: RoomStateEvent = { stateKey, sender: ADA, content };
+    state[type] = [...(state[type] ?? []).filter((had) => had.stateKey !== stateKey), event];
+    this.backend.fixture('roomState', { roomId, type })?.upsert(event);
+  }
+
+  /** Adds a room to the world, as when the account joins it elsewhere. */
+  addRoom(fields: Partial<RoomSummary> & Pick<RoomSummary, 'roomId' | 'name'>) {
+    this.add({ summary: fields });
+    this.publishRoom(fields.roomId);
+  }
+
+  forget(roomId: string) {
+    this.roomList.remove(roomId);
+  }
+
+  /** What the homeserver says of who is there, for each user given. */
+  setPresence(states: Record<string, PresenceState>) {
+    this.presence = Object.entries(states).map(([userId, presence]) => ({
+      userId,
+      presence,
+      currentlyActive: presence === 'online',
+      checkedTs: Date.now(),
+      stale: false,
+    }));
+    this.presences.forEach((refresh) => refresh());
+  }
+
+  setAccountData(type: string, content: JsonValue, roomId?: string) {
+    this.accountData(type, content, roomId);
+  }
+
+  setSpaces(nodes: SpaceNode[]) {
+    this.spaces.reset(nodes);
+  }
+
+  /** Keeps the answers to a command back until `release`. */
+  hold(method: CommandName) {
+    this.held.set(method, deferred<void>());
+  }
+
+  release(method: CommandName) {
+    this.held.get(method)?.resolve();
+    this.held.delete(method);
+  }
+
+  /** Keeps back the details of a room not asked for yet, until `releaseRoom`. */
+  holdRoom(roomId: string) {
+    this.heldRooms.add(roomId);
+  }
+
+  releaseRoom(roomId: string) {
+    this.heldRooms.delete(roomId);
+    this.backend.fixture('room', { roomId })?.resume();
+  }
+
+  /** Refuses a command with an error until `allow`. */
+  refuse(method: CommandName, message = 'Not now') {
+    this.refused.set(method, message);
+  }
+
+  allow(method: CommandName) {
+    this.refused.delete(method);
+  }
+
+  /**
+   * Loses an update of a room's timelines, so that the app asks for them
+   * again, and leaves it without the answer until `resume`.
+   */
+  interrupt(roomId: string) {
+    this.timelines
+      .filter(({ params }) => params.roomId === roomId)
+      .forEach(({ fixture }) => fixture.gap());
+  }
+
+  resume(roomId: string) {
+    this.timelines
+      .filter(({ params }) => params.roomId === roomId)
+      .forEach(({ fixture }) => fixture.resume());
+  }
+
+  /** The events of a room as the backend has them. */
+  eventsOf(roomId: string): EventItem[] {
+    return clone(this.room(roomId).events);
+  }
+}
+
+/** What a suite does to the world through `window.world`. */
+export type WorldControl = Pick<
+  World,
+  | 'now'
+  | 'change'
+  | 'unread'
+  | 'push'
+  | 'patch'
+  | 'remove'
+  | 'history'
+  | 'type'
+  | 'verify'
+  | 'setMembers'
+  | 'setState'
+  | 'addRoom'
+  | 'forget'
+  | 'setPresence'
+  | 'setAccountData'
+  | 'setSpaces'
+  | 'hold'
+  | 'release'
+  | 'holdRoom'
+  | 'releaseRoom'
+  | 'refuse'
+  | 'allow'
+  | 'interrupt'
+  | 'resume'
+  | 'eventsOf'
+> & {
+  /** The arguments of every run of a command, in order. */
+  asked: <M extends CommandName>(method: M) => Commands[M]['params'][];
+};
+
+export const controlOf = (world: World): WorldControl => ({
+  now: world.now,
+  change: world.change.bind(world),
+  unread: world.unread.bind(world),
+  push: world.push.bind(world),
+  patch: world.patch.bind(world),
+  remove: world.remove.bind(world),
+  history: world.history.bind(world),
+  type: world.type.bind(world),
+  verify: world.verify.bind(world),
+  setMembers: world.setMembers.bind(world),
+  setState: world.setState.bind(world),
+  addRoom: world.addRoom.bind(world),
+  forget: world.forget.bind(world),
+  setPresence: world.setPresence.bind(world),
+  setAccountData: world.setAccountData.bind(world),
+  setSpaces: world.setSpaces.bind(world),
+  hold: world.hold.bind(world),
+  release: world.release.bind(world),
+  holdRoom: world.holdRoom.bind(world),
+  releaseRoom: world.releaseRoom.bind(world),
+  refuse: world.refuse.bind(world),
+  allow: world.allow.bind(world),
+  interrupt: world.interrupt.bind(world),
+  resume: world.resume.bind(world),
+  eventsOf: world.eventsOf.bind(world),
+  asked: (method) => clone(world.backend.callsOf(method)),
+});

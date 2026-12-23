@@ -37,7 +37,7 @@ import {
   nativeSaveBytes,
   nativeSaveDownload,
 } from '../utils/nativeSave';
-import { namingType, resolveDownloadName } from '../utils/downloadName';
+import { namingType, resolveDownloadName, shownFileName } from '../utils/downloadName';
 import { FALLBACK_MIMETYPE } from '../utils/mimeTypes';
 
 // How long a finished/canceled bar lingers before removing itself.
@@ -295,11 +295,10 @@ export const useMediaDownload = (): ((params: StartDownloadParams) => void) => {
 
   return useCallback(
     (params: StartDownloadParams) => {
+      const initialName = shownFileName(params.filename ?? params.body ?? params.title ?? 'file');
       // The apps save it themselves; a page has its browser download it.
       if (backendRuns() !== 'app') {
-        runInBrowser(params.filename ?? params.body ?? params.title ?? 'file', (signal) =>
-          startInBrowser(params, signal)
-        );
+        runInBrowser(initialName, (signal) => startInBrowser(params, signal));
         return;
       }
 
@@ -307,7 +306,6 @@ export const useMediaDownload = (): ((params: StartDownloadParams) => void) => {
       const controller = new AbortController();
       registerDownloadController(id, controller);
 
-      const initialName = params.filename ?? params.body ?? params.title ?? 'file';
       setTasks((tasks) => [
         { id, filename: initialName, status: 'downloading', received: 0 },
         ...tasks,

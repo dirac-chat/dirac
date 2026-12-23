@@ -46,18 +46,26 @@ export const BlockQuoteRule: BlockMDRule = {
   },
 };
 
-const ORDERED_LIST_MD_1 = '-';
-const O_LIST_ITEM_PREFIX = /^(-|[\da-zA-Z]\.) */;
-const O_LIST_START = /^([\d])\./;
-const O_LIST_TYPE = /^([aAiI])\./;
+// Up to three digits: a year at the start of a line is text.
+const O_LIST_ITEM_PREFIX = /^(\d{1,3}|[a-zA-Z])\. */;
 const O_LIST_TRAILING_NEWLINE = /\n$/;
-const ORDERED_LIST_REG_1 = /(^(?:-|[\da-zA-Z]\.) +.+\n?)+/m;
+const ORDERED_LIST_REG_1 = /(^(?:\d{1,3}|[a-zA-Z])\. +.+\n?)+/m;
+
+/** How a list that starts with a marker counts: in numbers, letters or, from i, Roman numerals. */
+const orderedListAttributes = (marker: string): string => {
+  if (/^\d/.test(marker)) return ` start="${marker}"`;
+  if (/^i$/i.test(marker)) return ` type="${marker}"`;
+  const first = marker < 'a' ? 'A' : 'a';
+  const start = marker.charCodeAt(0) - first.charCodeAt(0) + 1;
+  return `${start > 1 ? ` start="${start}"` : ''} type="${first}"`;
+};
+
 export const OrderedListRule: BlockMDRule = {
   match: (text) => text.match(ORDERED_LIST_REG_1),
   html: (match, parseInline) => {
     const [listText] = match;
-    const [, listStart] = listText.match(O_LIST_START) ?? [];
-    const [, listType] = listText.match(O_LIST_TYPE) ?? [];
+    const [, marker = '1'] = listText.match(O_LIST_ITEM_PREFIX) ?? [];
+    const attributes = orderedListAttributes(marker);
 
     const lines = listText
       .replace(O_LIST_TRAILING_NEWLINE, '')
@@ -69,17 +77,14 @@ export const OrderedListRule: BlockMDRule = {
       })
       .join('');
 
-    const dataMdAtt = `data-md="${listType || listStart || ORDERED_LIST_MD_1}"`;
-    const startAtt = listStart ? ` start="${listStart}"` : '';
-    const typeAtt = listType ? ` type="${listType}"` : '';
-    return `<ol ${dataMdAtt}${startAtt}${typeAtt}>${lines}</ol>`;
+    return `<ol data-md="${marker}"${attributes}>${lines}</ol>`;
   },
 };
 
-const UNORDERED_LIST_MD_1 = '*';
-const U_LIST_ITEM_PREFIX = /^\* */;
+const U_LIST_ITEM_PREFIX = /^[*-] */;
 const U_LIST_TRAILING_NEWLINE = /\n$/;
-const UNORDERED_LIST_REG_1 = /(^\* +.+\n?)+/m;
+// A list has one marker: another one starts another list.
+const UNORDERED_LIST_REG_1 = /(?:^\* +.+\n?)+|(?:^- +.+\n?)+/m;
 export const UnorderedListRule: BlockMDRule = {
   match: (text) => text.match(UNORDERED_LIST_REG_1),
   html: (match, parseInline) => {
@@ -95,9 +100,9 @@ export const UnorderedListRule: BlockMDRule = {
       })
       .join('');
 
-    return `<ul data-md="${UNORDERED_LIST_MD_1}">${lines}</ul>`;
+    return `<ul data-md="${listText[0]}">${lines}</ul>`;
   },
 };
 
-export const UN_ESC_BLOCK_SEQ = /^\\*(#{1,6} +|```|>|(-|[\da-zA-Z]\.) +|\* +)/;
-export const ESC_BLOCK_SEQ = /^\\(\\*(#{1,6} +|```|>|(-|[\da-zA-Z]\.) +|\* +))/;
+export const UN_ESC_BLOCK_SEQ = /^\\*(#{1,6} +|```|>|(-|(\d{1,3}|[a-zA-Z])\.) +|\* +)/;
+export const ESC_BLOCK_SEQ = /^\\(\\*(#{1,6} +|```|>|(-|(\d{1,3}|[a-zA-Z])\.) +|\* +))/;

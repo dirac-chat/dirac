@@ -1,22 +1,11 @@
 import React, { MouseEventHandler, useCallback, useMemo, useRef, useState } from 'react';
-import {
-  config,
-  Box,
-  MenuItem,
-  Text,
-  Icon,
-  Icons,
-  IconSrc,
-  RectCords,
-  Menu,
-  Button,
-  Spinner,
-} from 'folds';
+import { config, Box, MenuItem, Text, Icon, Icons, IconSrc, RectCords, Menu, Spinner } from 'folds';
 import { FocusTrap } from 'focus-trap-react';
 import { JoinRule } from '../../types/matrix/room';
 import { drawerAwareAllowOutsideClick, drawerAwareClickOutsideDeactivates } from './drawer/focusTrap';
 import { stopPropagation } from '../utils/keyboard';
 import { PopOut } from './popout';
+import { SettingMenuButton } from './setting-tile';
 
 export type ExtraJoinRules = 'knock_restricted';
 export type ExtendedJoinRules = JoinRule | ExtraJoinRules;
@@ -136,7 +125,7 @@ export function JoinRulesSwitcher<T extends ExtendedJoinRules[]>({
         </FocusTrap>
       }
     >
-      <Button
+      <SettingMenuButton
         size="300"
         variant="Secondary"
         fill="Soft"
@@ -154,7 +143,7 @@ export function JoinRulesSwitcher<T extends ExtendedJoinRules[]>({
         disabled={disabled}
       >
         <Text size="B300">{labels[value] ?? 'Unsupported'}</Text>
-      </Button>
+      </SettingMenuButton>
     </PopOut>
   );
 }

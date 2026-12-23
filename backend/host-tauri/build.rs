@@ -11,6 +11,7 @@ const COMMANDS: &[&str] = &[
     "save",
     "cancel_save",
     "stage_share",
+    "amend_share",
     "store_encryption",
     "set_aside_unreadable_data",
     "page_storage_load",

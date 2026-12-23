@@ -3,6 +3,7 @@
 import { localMediaId, mediaOwner, withoutMediaOwner } from './sw-local';
 import { mediaSessionFor } from './sw-media-sessions';
 import { makeMediaFetch } from './sw-fetch';
+import { passivePicture } from './sw-picture';
 
 export type {};
 declare const self: ServiceWorkerGlobalScope;
@@ -153,40 +154,41 @@ self.addEventListener('fetch', (event: FetchEvent) => {
   if (event.request.headers.has('Authorization')) return;
   if (!event.clientId) return;
 
+  const answer = async (): Promise<Response> => {
+    const mediaId = localMediaId(url);
+    const { slot, signIn } = mediaOwner(url);
+    if (mediaId !== undefined) {
+      return slot ? localMedia(slot, signIn, mediaId) : notFound();
+    }
+    const target = withoutMediaOwner(url);
+    const { signal } = event.request;
+    // Only a request that names its account and sign-in gets a token.
+    const session = await mediaSessionFor(target, slot, signIn);
+    if (!session) return fetchMedia(target, { cache: 'no-store', signal });
+
+    // Kept only while the sign-in still holds its row: an answer that
+    // arrives after it was signed out is dropped.
+    const stillOwned = async () => (await mediaSessionFor(target, slot, signIn)) !== undefined;
+    const response = await fetchMedia(target, fetchConfig(session.accessToken, signal));
+    if (response.status !== 401) {
+      return (await stillOwned()) ? unstored(response) : notFound();
+    }
+
+    // A refreshed token of the same sign-in, never another's: one the
+    // account's worker took meanwhile, or the one it renews now. Access
+    // tokens run out every few minutes on some homeservers, and the
+    // account's own requests may not have met the refusal yet.
+    let renewed = await mediaSessionFor(target, slot, signIn);
+    if (slot && renewed?.accessToken === session.accessToken) {
+      await renewSession(slot, signIn, session.accessToken);
+      renewed = await mediaSessionFor(target, slot, signIn);
+    }
+    if (!renewed || renewed.accessToken === session.accessToken) return unstored(response);
+    const retried = await fetchMedia(target, fetchConfig(renewed.accessToken, signal));
+    return (await stillOwned()) ? unstored(retried) : notFound();
+  };
   event.respondWith(
-    (async () => {
-      const mediaId = localMediaId(url);
-      const { slot, signIn } = mediaOwner(url);
-      if (mediaId !== undefined) {
-        return slot ? localMedia(slot, signIn, mediaId) : notFound();
-      }
-      const target = withoutMediaOwner(url);
-      const { signal } = event.request;
-      // Only a request that names its account and sign-in gets a token.
-      const session = await mediaSessionFor(target, slot, signIn);
-      if (!session) return fetchMedia(target, { cache: 'no-store', signal });
-
-      // Kept only while the sign-in still holds its row: an answer that
-      // arrives after it was signed out is dropped.
-      const stillOwned = async () => (await mediaSessionFor(target, slot, signIn)) !== undefined;
-      const response = await fetchMedia(target, fetchConfig(session.accessToken, signal));
-      if (response.status !== 401) {
-        return (await stillOwned()) ? unstored(response) : notFound();
-      }
-
-      // A refreshed token of the same sign-in, never another's: one the
-      // account's worker took meanwhile, or the one it renews now. Access
-      // tokens run out every few minutes on some homeservers, and the
-      // account's own requests may not have met the refusal yet.
-      let renewed = await mediaSessionFor(target, slot, signIn);
-      if (slot && renewed?.accessToken === session.accessToken) {
-        await renewSession(slot, signIn, session.accessToken);
-        renewed = await mediaSessionFor(target, slot, signIn);
-      }
-      if (!renewed || renewed.accessToken === session.accessToken) return unstored(response);
-      const retried = await fetchMedia(target, fetchConfig(renewed.accessToken, signal));
-      return (await stillOwned()) ? unstored(retried) : notFound();
-    })()
+    answer().then((response) => passivePicture(response, event.request.destination))
   );
 });
 

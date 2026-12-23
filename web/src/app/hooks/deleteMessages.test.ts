@@ -61,3 +61,71 @@ test('delete stops on a repeated continuation or a failed page', async () => {
     (error) => error === failed
   );
 });
+
+test('messages that cannot be deleted are counted, and hold back none', async () => {
+  const chunk = ['$one', '$two', '$three'].map((id) => ({
+    event_id: id,
+    type: 'm.room.message',
+    sender: user,
+  }));
+  const redacted: string[] = [];
+  const { asked, failures } = await deleteMessages(
+    'first',
+    [user],
+    [],
+    async () => ({ chunk }),
+    async (id) => {
+      if (id === '$two') throw new Error('too old');
+      redacted.push(id);
+    }
+  );
+  assert.equal(asked, 3);
+  assert.deepEqual(redacted, ['$one', '$three']);
+  assert.deepEqual(
+    failures.map(({ item, error }) => [item, (error as Error).message]),
+    [['$two', 'too old']]
+  );
+});
+
+test('what makes up the room is deleted only when its type is named', async () => {
+  const event = (type: string, state?: string) => ({
+    event_id: state === undefined ? type : `state ${type}`,
+    type,
+    sender: user,
+    ...(state === undefined ? {} : { state_key: state }),
+  });
+  const chunk = [
+    event('m.room.message'),
+    event('m.room.encrypted'),
+    event('m.sticker'),
+    event('m.reaction'),
+    event('m.poll.start'),
+    event('org.matrix.msc3381.poll.response'),
+    event('org.matrix.msc3381.poll.end'),
+    event('org.example.other'),
+    event('m.room.create', ''),
+    event('m.room.name', ''),
+    event('m.room.power_levels', ''),
+    event('m.room.member', user),
+    event('m.room.message', ''),
+  ];
+  const deleted = async (types: string[]) => {
+    const ids: string[] = [];
+    const page = async () => ({ chunk });
+    const { asked } = await deleteMessages('first', [user], types, page, async (id) =>
+      ids.push(id)
+    );
+    assert.equal(asked, ids.length);
+    return ids;
+  };
+  assert.deepEqual(await deleted([]), [
+    'm.room.message',
+    'm.room.encrypted',
+    'm.sticker',
+    'm.reaction',
+    'm.poll.start',
+    'org.matrix.msc3381.poll.response',
+    'org.matrix.msc3381.poll.end',
+  ]);
+  assert.deepEqual(await deleted(['m.room.name']), ['state m.room.name']);
+});

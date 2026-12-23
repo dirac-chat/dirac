@@ -52,6 +52,15 @@ export const Reaction = style([
         cursor: 'not-allowed',
       },
     },
+    // A finger reaches it over half the gap to its neighbors.
+    '@media': {
+      '(pointer: coarse)': {
+        position: 'relative',
+        selectors: {
+          '&::after': { content: '', position: 'absolute', inset: toRem(-5) },
+        },
+      },
+    },
   },
 ]);
 

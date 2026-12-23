@@ -1,162 +1,84 @@
-import { useCallback } from 'react';
-import { getAllParents } from '../../utils/room';
-import { RoomToParents } from '../../../types/matrix/room';
-import { Rooms, isChatRoom, isSpaceRoom, isUnsupportedRoom } from '../rooms';
-import {
-  RoomSelector,
-  RoomsAtom,
-  SpaceChildSelectorFactory,
-  useSelectedRooms,
-  useSpaceChildren,
-} from './roomList';
-
-// The room list selectors, reading rooms from the replica. Each picks the
-// room IDs of one list out of an atom of room IDs.
+import { useMemo } from 'react';
+import type { RoomToParents } from '../../../types/matrix/room';
+import { Rooms, allParents, isSpaceRoom } from '../rooms';
+import { RoomsAtom, SpaceChildSelectorFactory, useSpaceChildren } from './roomList';
 
 export { useSpaceChildren };
-export type { RoomSelector, RoomsAtom, SpaceChildSelectorFactory };
+export type { RoomSelector, RoomsAtom, SpaceChildSelectorFactory } from './roomList';
 
-/** Rooms anywhere below a space. */
-export const useRecursiveChildScope = (
+type Place = (roomToParents: RoomToParents, roomId: string, spaceId: string) => boolean;
+
+const anywhere: Place = () => true;
+const inNoSpace: Place = (roomToParents, roomId) => !roomToParents.has(roomId);
+const belowTheSpace: Place = (roomToParents, roomId, spaceId) =>
+  allParents(roomToParents, roomId).has(spaceId);
+
+/** Which rooms a list has. `direct` left out takes direct chats and others alike. */
+type Rule = { kind: 'room' | 'space'; direct?: boolean; place: Place };
+
+const RULES = {
+  homeRooms: { kind: 'room', direct: false, place: inNoSpace },
+  people: { kind: 'room', direct: true, place: anywhere },
+  spaces: { kind: 'space', place: anywhere },
+  railSpaces: { kind: 'space', place: inNoSpace },
+  roomsBelow: { kind: 'room', place: belowTheSpace },
+  searchedBelow: { kind: 'room', direct: false, place: belowTheSpace },
+  spacesBelow: { kind: 'space', place: belowTheSpace },
+} satisfies Record<string, Rule>;
+
+// For the rules that do not ask.
+const NO_PARENTS: RoomToParents = new Map();
+const NO_DIRECTS = new Set<string>();
+
+/** `rule` for `useSpaceChildren`. A room that `rooms` does not know fits none. */
+const useRule = (
+  { kind, direct, place }: Rule,
   rooms: Rooms,
-  roomToParents: RoomToParents
+  roomToParents = NO_PARENTS,
+  mDirects = NO_DIRECTS
 ): SpaceChildSelectorFactory =>
-  useCallback(
-    (parentId: string) => (roomId) =>
-      isChatRoom(rooms.get(roomId)) &&
-      roomToParents.has(roomId) &&
-      getAllParents(roomToParents, roomId).has(parentId),
-    [rooms, roomToParents]
+  useMemo(
+    () => (spaceId) => (roomId) => {
+      const room = rooms.get(roomId);
+      if (!room || isSpaceRoom(room) !== (kind === 'space')) return false;
+      if (direct !== undefined && mDirects.has(roomId) !== direct) return false;
+      return place(roomToParents, roomId, spaceId);
+    },
+    [kind, direct, place, rooms, roomToParents, mDirects]
   );
 
-/** Spaces directly in a space. */
-export const useChildSpaceScope = (
-  rooms: Rooms,
-  roomToParents: RoomToParents
-): SpaceChildSelectorFactory =>
-  useCallback(
-    (parentId: string) => (roomId) =>
-      isSpaceRoom(rooms.get(roomId)) && roomToParents.get(roomId)?.has(parentId),
-    [rooms, roomToParents]
-  );
+/** The space of the lists that are of no space. */
+const NO_SPACE = '';
 
-/** Spaces anywhere below a space. */
-export const useRecursiveChildSpaceScope = (
-  rooms: Rooms,
-  roomToParents: RoomToParents
-): SpaceChildSelectorFactory =>
-  useCallback(
-    (parentId: string) => (roomId) =>
-      isSpaceRoom(rooms.get(roomId)) &&
-      roomToParents.has(roomId) &&
-      getAllParents(roomToParents, roomId).has(parentId),
-    [rooms, roomToParents]
-  );
-
-/** Rooms directly in a space that are not direct chats. */
-export const useChildRoomScope = (
-  rooms: Rooms,
-  mDirects: Set<string>,
-  roomToParents: RoomToParents
-): SpaceChildSelectorFactory =>
-  useCallback(
-    (parentId: string) => (roomId) =>
-      isChatRoom(rooms.get(roomId)) &&
-      !mDirects.has(roomId) &&
-      roomToParents.get(roomId)?.has(parentId),
-    [rooms, mDirects, roomToParents]
-  );
-
-/** Rooms anywhere below a space that are not direct chats. */
-export const useRecursiveChildRoomScope = (
-  rooms: Rooms,
-  mDirects: Set<string>,
-  roomToParents: RoomToParents
-): SpaceChildSelectorFactory =>
-  useCallback(
-    (parentId: string) => (roomId) =>
-      isChatRoom(rooms.get(roomId)) &&
-      !mDirects.has(roomId) &&
-      roomToParents.has(roomId) &&
-      getAllParents(roomToParents, roomId).has(parentId),
-    [rooms, mDirects, roomToParents]
-  );
-
-/** Direct chats directly in a space. */
-export const useChildDirectScope = (
-  rooms: Rooms,
-  mDirects: Set<string>,
-  roomToParents: RoomToParents
-): SpaceChildSelectorFactory =>
-  useCallback(
-    (parentId: string) => (roomId) =>
-      isChatRoom(rooms.get(roomId)) &&
-      mDirects.has(roomId) &&
-      roomToParents.get(roomId)?.has(parentId),
-    [rooms, mDirects, roomToParents]
-  );
-
-/** Direct chats anywhere below a space. */
-export const useRecursiveChildDirectScope = (
-  rooms: Rooms,
-  mDirects: Set<string>,
-  roomToParents: RoomToParents
-): SpaceChildSelectorFactory =>
-  useCallback(
-    (parentId: string) => (roomId) =>
-      isChatRoom(rooms.get(roomId)) &&
-      mDirects.has(roomId) &&
-      roomToParents.has(roomId) &&
-      getAllParents(roomToParents, roomId).has(parentId),
-    [rooms, mDirects, roomToParents]
-  );
-
-export const useSpaces = (rooms: Rooms, roomsAtom: RoomsAtom) => {
-  const selector: RoomSelector = useCallback((roomId) => isSpaceRoom(rooms.get(roomId)), [rooms]);
-  return useSelectedRooms(roomsAtom, selector);
-};
-
-/** Spaces that are in no other space: the ones the sidebar shows. */
-export const useOrphanSpaces = (
-  rooms: Rooms,
-  roomsAtom: RoomsAtom,
-  roomToParents: RoomToParents
-) => {
-  const selector: RoomSelector = useCallback(
-    (roomId) => isSpaceRoom(rooms.get(roomId)) && !roomToParents.has(roomId),
-    [rooms, roomToParents]
-  );
-  return useSelectedRooms(roomsAtom, selector);
-};
-
-/** Rooms that are in no space and are not direct chats: the home list. */
 export const useOrphanRooms = (
   rooms: Rooms,
   roomsAtom: RoomsAtom,
   mDirects: Set<string>,
   roomToParents: RoomToParents
-) => {
-  const selector: RoomSelector = useCallback(
-    (roomId) =>
-      isChatRoom(rooms.get(roomId)) && !mDirects.has(roomId) && !roomToParents.has(roomId),
-    [rooms, mDirects, roomToParents]
-  );
-  return useSelectedRooms(roomsAtom, selector);
-};
+): string[] =>
+  useSpaceChildren(roomsAtom, NO_SPACE, useRule(RULES.homeRooms, rooms, roomToParents, mDirects));
 
-/** Direct chats. */
-export const useDirects = (rooms: Rooms, roomsAtom: RoomsAtom, mDirects: Set<string>) => {
-  const selector: RoomSelector = useCallback(
-    (roomId) => isChatRoom(rooms.get(roomId)) && mDirects.has(roomId),
-    [rooms, mDirects]
-  );
-  return useSelectedRooms(roomsAtom, selector);
-};
+export const useDirects = (rooms: Rooms, roomsAtom: RoomsAtom, mDirects: Set<string>): string[] =>
+  useSpaceChildren(roomsAtom, NO_SPACE, useRule(RULES.people, rooms, undefined, mDirects));
 
-export const useUnsupportedRooms = (rooms: Rooms, roomsAtom: RoomsAtom) => {
-  const selector: RoomSelector = useCallback(
-    (roomId) => isUnsupportedRoom(rooms.get(roomId)),
-    [rooms]
-  );
-  return useSelectedRooms(roomsAtom, selector);
-};
+export const useSpaces = (rooms: Rooms, roomsAtom: RoomsAtom): string[] =>
+  useSpaceChildren(roomsAtom, NO_SPACE, useRule(RULES.spaces, rooms));
+
+export const useOrphanSpaces = (
+  rooms: Rooms,
+  roomsAtom: RoomsAtom,
+  roomToParents: RoomToParents
+): string[] =>
+  useSpaceChildren(roomsAtom, NO_SPACE, useRule(RULES.railSpaces, rooms, roomToParents));
+
+export const useRecursiveChildScope = (rooms: Rooms, roomToParents: RoomToParents) =>
+  useRule(RULES.roomsBelow, rooms, roomToParents);
+
+export const useRecursiveChildRoomScope = (
+  rooms: Rooms,
+  mDirects: Set<string>,
+  roomToParents: RoomToParents
+) => useRule(RULES.searchedBelow, rooms, roomToParents, mDirects);
+
+export const useRecursiveChildSpaceScope = (rooms: Rooms, roomToParents: RoomToParents) =>
+  useRule(RULES.spacesBelow, rooms, roomToParents);

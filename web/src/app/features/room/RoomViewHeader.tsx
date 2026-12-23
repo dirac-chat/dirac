@@ -519,11 +519,8 @@ export function RoomViewHeader({
                       scope="room-topic"
                       requestClose={() => setViewTopic(false)}
                       focusTrapOptions={{
-                        initialFocus: false,
                         clickOutsideDeactivates: drawerAwareClickOutsideDeactivates,
                         allowOutsideClick: drawerAwareAllowOutsideClick,
-                        onDeactivate: () => setViewTopic(false),
-                        escapeDeactivates: stopPropagation,
                       }}
                     >
                       <RoomTopicViewer

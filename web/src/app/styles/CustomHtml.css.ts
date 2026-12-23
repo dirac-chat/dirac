@@ -102,11 +102,15 @@ export const CodeBlockHeader = style([
     gap: config.space.S200,
   },
 ]);
+export const CodeBlockLines = style({
+  flexShrink: 0,
+});
 export const CodeBlockInternal = style([
   CodeFont,
   {
     padding: `${config.space.S200} ${config.space.S200} 0`,
     minWidth: toRem(200),
+    tabSize: 4,
   },
 ]);
 
@@ -130,14 +134,36 @@ export const List = style([
   },
 ]);
 
-export const Img = style([
+/** The widest a picture within the text of a message is, in pixels. */
+export const IMG_MAX_WIDTH = 296;
+
+export const InlinePicture = style([
   DefaultReset,
   MarginSpaced,
   {
-    maxWidth: toRem(296),
+    display: 'inline-block',
+    maxWidth: `min(100%, ${toRem(IMG_MAX_WIDTH)})`,
+  },
+]);
+
+export const InlinePictureImg = style([
+  DefaultReset,
+  {
+    maxWidth: '100%',
     borderRadius: config.radii.R300,
   },
 ]);
+
+export const InlinePictureButton = style({
+  border: 0,
+  padding: 0,
+  background: 'transparent',
+  color: 'inherit',
+  font: 'inherit',
+  textAlign: 'start',
+  textDecoration: 'underline',
+  cursor: 'pointer',
+});
 
 export const InlineChromiumBugfix = style({
   fontSize: 0,

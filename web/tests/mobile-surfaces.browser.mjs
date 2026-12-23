@@ -245,6 +245,35 @@ try {
     await historyPage.close();
   }
 
+  // A sheet spans a phone's screen, also on its side, and stands in the middle
+  // of a tablet's, no wider than its rows can be read across.
+  for (const { device, viewport, width } of [
+    { device: 'Mobile', viewport: { width: 390, height: 844 }, width: 390 },
+    { device: 'Mobile', viewport: { width: 844, height: 390 }, width: 844 },
+    { device: '', viewport: { width: 1280, height: 800 }, width: 640 },
+    { device: '', viewport: { width: 800, height: 1280 }, width: 640 },
+  ]) {
+    const context = await browser.newContext({
+      viewport,
+      screen: viewport,
+      hasTouch: true,
+      userAgent: `Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 ${device} Safari/537.36`,
+    });
+    const sheetPage = await context.newPage();
+    sheetPage.on('pageerror', (error) => errors.push(error.message));
+    await sheetPage.goto(`${base}/tests/mobile-surfaces.html`);
+    await sheetPage.getByRole('button', { name: 'menu', exact: true }).click();
+    const sheet = sheetPage.locator('[data-vaul-drawer]');
+    await sheet.waitFor();
+    const box = await sheet.evaluate((element) => {
+      const { left, right } = element.getBoundingClientRect();
+      return { left, width: right - left, beside: window.innerWidth - right };
+    });
+    assert.equal(box.width, width, `a sheet on ${viewport.width} x ${viewport.height}`);
+    assert.equal(box.left, box.beside, 'the sheet is in the middle');
+    await context.close();
+  }
+
   const desktop = await browser.newPage({ viewport: { width: 1280, height: 900 } });
   desktop.on('pageerror', (error) => errors.push(error.message));
   await desktop.goto(`${base}/tests/mobile-surfaces.html?mobile=false`);

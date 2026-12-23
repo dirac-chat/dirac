@@ -7,6 +7,7 @@ import React, {
   useMemo,
   useRef,
   useState,
+  useId,
 } from 'react';
 import { FocusTrap } from 'focus-trap-react';
 import {
@@ -140,6 +141,7 @@ type DeviceRenameProps = {
   onActionError: (error: unknown) => void;
 };
 function DeviceRename({ device, held, onDone, onActionError }: DeviceRenameProps) {
+  const id = useId();
   const command = useCommand();
   const [renameState, rename] = useAsyncCallback<void, Error, [string]>(
     useCallback(
@@ -163,10 +165,13 @@ function DeviceRename({ device, held, onDone, onActionError }: DeviceRenameProps
 
   return (
     <Box as="form" onSubmit={handleSubmit} direction="Column" gap="100">
-      <Text size="L400">Device Name</Text>
+      <Text id={`${id}name`} size="L400">
+        Device Name
+      </Text>
       <Box gap="200">
         <Box grow="Yes" direction="Column">
           <Input
+            aria-labelledby={`${id}name`}
             name="nameInput"
             size="300"
             variant="Secondary"
@@ -515,11 +520,6 @@ function SignOutBar({ deviceIds, held, onDone, onCancel, onActionError }: SignOu
         desktopContent
         scope="devices-password"
         requestClose={giveUp}
-        focusTrapOptions={{
-          onDeactivate: giveUp,
-          clickOutsideDeactivates: true,
-          escapeDeactivates: stopPropagation,
-        }}
       >
         <Dialog variant="Surface" data-testid="devices-password">
           <Header

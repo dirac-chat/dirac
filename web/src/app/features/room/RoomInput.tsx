@@ -35,6 +35,7 @@ import { PackImageReader } from '../../plugins/custom-emoji';
 import {
   CustomEditor,
   Toolbar,
+  toggleKeyboardShortcut,
   toMatrixCustomHTML,
   toPlainText,
   AUTOCOMPLETE_PREFIXES,
@@ -64,7 +65,9 @@ import { NoticeToasts } from './NoticeToasts';
 import { useTypingNotice } from '../../hooks/useTypingNotice';
 import { usePrepareToEncrypt } from '../../hooks/usePrepareToEncrypt';
 import { useEscapeWhile } from '../../hooks/useEscapeWhile';
-import { takeEscape } from '../../utils/escapeTaken';
+import { escapeTaken, takeEscape } from '../../utils/escapeTaken';
+import { overlayOpen } from '../../utils/dom';
+import { pointerInput } from '../../utils/pointerInput';
 import { useFilePicker } from '../../hooks/useFilePicker';
 import { useFilePasteHandler } from '../../hooks/useFilePasteHandler';
 import { isEditorLocked, lockEditor } from '../../components/editor/lock';
@@ -119,7 +122,7 @@ import { getMentionContent, trimReplyFromBody } from '../../utils/room';
 import { scaleSystemEmojiWithSpoilers } from '../../plugins/react-custom-html-parser';
 import { EditAborted, getMessageEditInitialValue, saveMessageEdit } from './message/messageEdit';
 import { isCancelledEdit, useEditSave } from './message/useEditSave';
-import { isAndroid, mobileOrTablet } from '../../utils/user-agent';
+import { mobileOrTablet } from '../../utils/user-agent';
 import { isInstallingUpdate } from '../../utils/desktop';
 import { onUpdateReload, takeCarriedEditText, takeCarriedFiles } from '../../state/updateCarry';
 import { useElementSizeObserver } from '../../hooks/useElementSizeObserver';
@@ -1197,6 +1200,14 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
         }
         if (isKeyHotkey('escape', evt)) {
           evt.preventDefault();
+          // One press does one thing, the innermost first: the emoji board or
+          // the toolbar's menu (they take it themselves), suggestions, then
+          // the edit, or formats, the block and at last the reply.
+          if (escapeTaken(evt.nativeEvent)) return;
+          if (evt.repeat) {
+            takeEscape(evt.nativeEvent);
+            return;
+          }
           if (autocompleteQuery) {
             const menuShown = !!document.querySelector('[data-autocomplete-menu]');
             setAutocompleteQuery(undefined);
@@ -1209,6 +1220,10 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
             // other text (ends an edit, drops a reply, or reads the room, as
             // in v1.9.3).
           }
+          if (!editing && !isEditorLocked(editor) && toggleKeyboardShortcut(editor, evt)) {
+            takeEscape(evt.nativeEvent);
+            return;
+          }
           if (editing) {
             takeEscape(evt.nativeEvent);
             // A save on its way cannot be taken back.
@@ -1220,6 +1235,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
         }
       },
       [
+        editor,
         submit,
         replyDraft,
         setReplyDraft,
@@ -1256,8 +1272,11 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       ReactEditor.focus(editor);
     }, [editor]);
 
+    // The room is left (see `leftRoom.ts`): the board above it still shows.
+    const isLeft = () => !!fileDropContainerRef.current?.inert;
+
     const handleEmoticonSelect = (key: string, shortcode: string) => {
-      if (isEditorLocked(editor)) return;
+      if (isEditorLocked(editor) || isLeft()) return;
       editor.insertNode(createEmoticonElement(key, shortcode));
       moveCursor(editor);
     };
@@ -1302,7 +1321,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       label: string,
       image?: PackImageReader
     ): boolean => {
-      if (!canSend) return false;
+      if (!canSend || isLeft()) return false;
       const reply = editing ? undefined : replyDraft;
       const content = buildStickerSend(
         { body: image?.body || label || shortcode, url: mxc, info: image?.info ?? {} },
@@ -1338,6 +1357,12 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
         requestAnimationFrame(() => ReactEditor.focus(editor));
         return;
       }
+      // With a mouse or trackpad no keyboard comes to the screen.
+      if (pointerInput() === 'mouse') {
+        unmountEmojiBoard();
+        requestAnimationFrame(() => ReactEditor.focus(editor));
+        return;
+      }
       // Raise the keyboard first, but keep the panel up until it actually
       // arrives (the effect below unmounts on keyboardHeight > 0). Fallback in
       // case focus can't raise the keyboard (then just collapse the panel).
@@ -1351,6 +1376,20 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
     useEffect(() => {
       if (closingEmojiRef.current && keyboardHeight > 0) unmountEmojiBoard();
     }, [keyboardHeight, unmountEmojiBoard]);
+
+    // Escape on an attached keyboard closes the inline board, as it does the
+    // desktop's, and does not read the room.
+    useEffect(() => {
+      if (!inlineEmoji || emojiBoardTab === undefined) return undefined;
+      const onKeyDown = (evt: KeyboardEvent) => {
+        if (!isKeyHotkey('escape', evt) || evt.isComposing || overlayOpen()) return;
+        takeEscape(evt);
+        unmountEmojiBoard();
+        requestAnimationFrame(() => ReactEditor.focus(editor));
+      };
+      window.addEventListener('keydown', onKeyDown, true);
+      return () => window.removeEventListener('keydown', onKeyDown, true);
+    }, [editor, emojiBoardTab, inlineEmoji, unmountEmojiBoard]);
 
     // Clear any pending fallback timer on unmount.
     useEffect(() => () => window.clearTimeout(closeFallbackRef.current), []);
@@ -1751,6 +1790,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
                 renderEmojiButtons(toggleInlineEmoji)
               ) : (
                 <PopOut
+                  wideSheet
                   offset={16}
                   alignOffset={-44}
                   position="Top"
@@ -1789,7 +1829,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
             toolbar && (
               <div>
                 <Line variant="SurfaceVariant" size="300" />
-                <Toolbar />
+                <Toolbar editing={editing} />
               </div>
             )
           }

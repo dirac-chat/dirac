@@ -1,5 +1,5 @@
 import React, { ReactNode } from "react";
-export declare type PortalProps = {
+export type PortalProps = {
     container?: Element | DocumentFragment;
     children: ReactNode | ReactNode[];
 };

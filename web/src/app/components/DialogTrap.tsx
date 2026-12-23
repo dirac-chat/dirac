@@ -1,0 +1,89 @@
+import React, {
+  ComponentProps,
+  ReactElement,
+  Ref,
+  cloneElement,
+  useLayoutEffect,
+  useRef,
+} from 'react';
+import { FocusTrap } from 'focus-trap-react';
+import { stopPropagation } from '../utils/keyboard';
+import {
+  DIALOG_FRAME_ATTRIBUTE,
+  dialogOpened,
+  dialogStart,
+  returnPlace,
+} from '../utils/dialogFocus';
+
+type FrameProps = { ref?: Ref<HTMLElement> };
+
+export type DialogTrapOptions = NonNullable<ComponentProps<typeof FocusTrap>['focusTrapOptions']>;
+
+type DialogTrapProps = {
+  /** Closes the dialog: on Escape and on a press beside it. */
+  requestClose?: () => void;
+  /**
+   * The dialog itself takes the focus, whatever fields it has: for one that
+   * is not opened to fill something in, such as Settings or a viewer.
+   */
+  startAtFrame?: boolean;
+  paused?: boolean;
+  focusTrapOptions?: DialogTrapOptions;
+  /** The dialog's frame. */
+  children: ReactElement;
+};
+
+/**
+ * Keeps the focus in a dialog. Every dialog uses it, never a `FocusTrap` of
+ * its own: the dialog takes the focus as it opens (`dialogStart`) and gives it
+ * back to where the user was as it closes (`returnPlace`).
+ */
+export function DialogTrap({
+  requestClose,
+  startAtFrame = false,
+  paused,
+  focusTrapOptions,
+  children,
+}: DialogTrapProps) {
+  const frameRef = useRef<HTMLElement | null>(null);
+  const beforeRef = useRef<Element | null | undefined>(undefined);
+  if (beforeRef.current === undefined) beforeRef.current = document.activeElement;
+
+  useLayoutEffect(
+    () =>
+      frameRef.current ? dialogOpened(frameRef.current, beforeRef.current ?? null) : undefined,
+    []
+  );
+
+  const { ref } = (children as ReactElement<FrameProps>).props;
+  return (
+    <FocusTrap
+      paused={paused}
+      focusTrapOptions={{
+        onDeactivate: requestClose,
+        clickOutsideDeactivates: true,
+        escapeDeactivates: stopPropagation,
+        initialFocus: () =>
+          frameRef.current ? dialogStart(frameRef.current, startAtFrame) : false,
+        // A dialog can have nothing to tab to, as while it loads.
+        fallbackFocus: () => frameRef.current ?? document.body,
+        setReturnFocus: () => returnPlace(frameRef.current, beforeRef.current ?? null) ?? false,
+        ...focusTrapOptions,
+      }}
+    >
+      {cloneElement(children as ReactElement<FrameProps>, {
+        ref: (element: HTMLElement | null) => {
+          if (element) {
+            frameRef.current = element;
+            // On the element itself: a frame can be a component that takes no
+            // attributes. With the tab index it can hold the focus.
+            element.setAttribute(DIALOG_FRAME_ATTRIBUTE, '');
+            if (!element.hasAttribute('tabindex')) element.setAttribute('tabindex', '-1');
+          }
+          if (typeof ref === 'function') ref(element);
+          else if (ref) ref.current = element;
+        },
+      })}
+    </FocusTrap>
+  );
+}

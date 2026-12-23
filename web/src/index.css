@@ -35,7 +35,8 @@ body {
 :root {
   --safe-area-top: env(safe-area-inset-top, 0px);
   --safe-area-right: env(safe-area-inset-right, 0px);
-  --safe-area-bottom: env(safe-area-inset-bottom, 0px);
+  /* With what an iPad's or iPhone's keyboard covers (utils/pageStaysPut.ts). */
+  --safe-area-bottom: max(env(safe-area-inset-bottom, 0px), var(--keyboard-cover, 0px));
   --safe-area-left: env(safe-area-inset-left, 0px);
 }
 
@@ -73,17 +74,11 @@ body {
   display: flex;
   flex-direction: column;
   --root-inset-top: var(--safe-area-top);
-  --root-inset-right: 0px;
-  --root-inset-bottom: 0px;
-  --root-inset-left: 0px;
-  padding: var(--root-inset-top) var(--root-inset-right) var(--root-inset-bottom)
-    var(--root-inset-left);
-}
-
-body[data-platform='android'] > #root {
   --root-inset-right: var(--safe-area-right);
   --root-inset-bottom: var(--safe-area-bottom);
   --root-inset-left: var(--safe-area-left);
+  padding: var(--root-inset-top) var(--root-inset-right) var(--root-inset-bottom)
+    var(--root-inset-left);
 }
 
 *,
@@ -104,6 +99,36 @@ a:hover {
 [data-mx-spoiler][aria-pressed='true'] a {
   color: transparent;
   pointer-events: none;
+}
+
+/*
+ * WebKit's own answers to a held finger (a preview of a link, a picture's
+ * menu, a selected button) would come over the app's menu. A link to another
+ * site keeps its preview, outside of messages, whose menu a hold opens.
+ */
+body {
+  -webkit-touch-callout: none;
+}
+a[target='_blank'] {
+  -webkit-touch-callout: default;
+}
+:root[data-pointer='touch'] :is(button, [role='button'], [role='menuitem'], [role='tab']) {
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+/*
+ * On an iPad or iPhone the page itself never moves; its lists do. Nor does a
+ * held finger pick up a link or a picture for the system to drag.
+ */
+@supports (-webkit-touch-callout: none) {
+  :root[data-pointer='touch'] :is(a, img) {
+    -webkit-user-drag: none;
+  }
+  html,
+  body {
+    overscroll-behavior: none;
+  }
 }
 
 b {
@@ -153,4 +178,9 @@ textarea {
 
 audio:not([controls]) {
   display: none !important;
+}
+
+/* An open dialog holds the focus itself where none of its answers should. */
+[data-dialog-frame]:focus {
+  outline: none;
 }

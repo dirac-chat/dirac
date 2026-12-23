@@ -34,7 +34,7 @@ function SpaceSearchContent({ spaceId }: { spaceId: string }) {
         <Box grow="Yes" alignItems="Center" gap="200">
           <Box grow="Yes" basis="No">
             {screenSize === ScreenSize.Mobile && (
-              <IconButton onClick={() => setMobileNavOpen(true)}>
+              <IconButton onClick={() => setMobileNavOpen(true)} aria-label="Back">
                 <Icon src={Icons.ArrowLeft} />
               </IconButton>
             )}

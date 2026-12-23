@@ -1,4 +1,4 @@
-import React, { MouseEventHandler, useCallback, useEffect, useState } from 'react';
+import React, { MouseEventHandler, useCallback, useEffect, useState, useId } from 'react';
 import { FocusTrap } from 'focus-trap-react';
 import {
   Dialog,
@@ -18,6 +18,7 @@ import {
   RectCords,
 } from 'folds';
 import { OverlayCenter } from '../../../components/OverlayCenter';
+import { DialogTrap } from '../../../components/DialogTrap';
 import {
   drawerAwareAllowOutsideClick,
   drawerAwareClickOutsideDeactivates,
@@ -34,6 +35,7 @@ import { PopOut } from '../../../components/popout';
 import { Drawer } from '../../../components/drawer/Drawer';
 import { ScreenSize, useScreenSizeContext } from '../../../hooks/useScreenSize';
 import { mobileOrTablet } from '../../../utils/user-agent';
+import { DIALOG_START } from '../../../utils/dialogFocus';
 
 type JumpToTimeProps = {
   roomId: string;
@@ -41,6 +43,7 @@ type JumpToTimeProps = {
   onSubmit: (eventId: string) => void;
 };
 export function JumpToTime({ roomId, onCancel, onSubmit }: JumpToTimeProps) {
+  const id = useId();
   const command = useCommand();
   const alive = useAlive();
 
@@ -128,14 +131,14 @@ export function JumpToTime({ roomId, onCancel, onSubmit }: JumpToTimeProps) {
         <Box grow="Yes">
           <Text size="H4">Jump to Time</Text>
         </Box>
-        <IconButton size="300" onClick={onCancel} radii="300">
+        <IconButton size="300" onClick={onCancel} radii="300" aria-label="Close">
           <Icon src={Icons.Cross} />
         </IconButton>
       </Header>
       <Box style={{ padding: config.space.S400 }} direction="Column" gap="500">
         <Box direction="Row" gap="300">
           <Box direction="Column" gap="100">
-            <Text size="L400" priority="400">
+            <Text id={`${id}time`} size="L400" priority="400">
               Time
             </Text>
             <Box gap="100" alignItems="Center">
@@ -145,6 +148,8 @@ export function JumpToTime({ roomId, onCancel, onSubmit }: JumpToTimeProps) {
                 fill="None"
                 outlined
                 radii="300"
+                id={`${id}timeButton`}
+                aria-labelledby={`${id}time ${id}timeButton`}
                 aria-pressed={!!timePickerCords}
                 after={<Icon size="50" src={Icons.ChevronBottom} />}
                 onClick={handleTimePicker}
@@ -177,7 +182,7 @@ export function JumpToTime({ roomId, onCancel, onSubmit }: JumpToTimeProps) {
             </Box>
           </Box>
           <Box direction="Column" gap="100">
-            <Text size="L400" priority="400">
+            <Text id={`${id}date`} size="L400" priority="400">
               Date
             </Text>
             <Box gap="100" alignItems="Center">
@@ -187,6 +192,8 @@ export function JumpToTime({ roomId, onCancel, onSubmit }: JumpToTimeProps) {
                 fill="None"
                 outlined
                 radii="300"
+                id={`${id}dateButton`}
+                aria-labelledby={`${id}date ${id}dateButton`}
                 aria-pressed={!!datePickerCords}
                 after={<Icon size="50" src={Icons.ChevronBottom} />}
                 onClick={handleDatePicker}
@@ -258,6 +265,7 @@ export function JumpToTime({ roomId, onCancel, onSubmit }: JumpToTimeProps) {
           </Text>
         )}
         <Button
+          {...DIALOG_START}
           type="submit"
           variant="Primary"
           before={
@@ -288,17 +296,15 @@ export function JumpToTime({ roomId, onCancel, onSubmit }: JumpToTimeProps) {
   return (
     <Overlay open backdrop={<OverlayBackdrop />}>
       <OverlayCenter>
-        <FocusTrap
+        <DialogTrap
+          requestClose={onCancel}
           focusTrapOptions={{
-            initialFocus: false,
-            onDeactivate: onCancel,
             clickOutsideDeactivates: drawerAwareClickOutsideDeactivates,
             allowOutsideClick: drawerAwareAllowOutsideClick,
-            escapeDeactivates: stopPropagation,
           }}
         >
           <Dialog variant="Surface">{content}</Dialog>
-        </FocusTrap>
+        </DialogTrap>
       </OverlayCenter>
     </Overlay>
   );

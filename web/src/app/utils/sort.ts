@@ -1,27 +1,14 @@
-
 export type SortFunc<T> = (a: T, b: T) => number;
 
-export const factoryRoomIdByUnreadCount =
-  (getUnreadCount: (roomId: string) => number): SortFunc<string> =>
-  (a, b) => {
-    const aT = getUnreadCount(a) ?? 0;
-    const bT = getUnreadCount(b) ?? 0;
-    return bT - aT;
-  };
-
+/** The oldest first. */
 export const byTsOldToNew: SortFunc<number> = (a, b) => a - b;
 
+/**
+ * The lowest order key first, by character code, and items without a key
+ * last. Equal keys give 0, so that the caller's next rule decides.
+ */
 export const byOrderKey: SortFunc<string | undefined> = (a, b) => {
-  if (!a && !b) {
-    return 0;
-  }
-
-  if (!b) return -1;
-  if (!a) return 1;
-
-  if (a < b) {
-    return -1;
-  }
-  // Equal keys leave the order to the next rule, the oldest first.
-  return a > b ? 1 : 0;
+  if (!a || !b) return Number(!a) - Number(!b);
+  if (a === b) return 0;
+  return a < b ? -1 : 1;
 };

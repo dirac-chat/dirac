@@ -14,7 +14,7 @@ import {
   searchTextRanges,
   htmlSearchTextRanges,
 } from '../notifications/textHighlights';
-import * as css from '../styles/CustomHtml.css';
+import { TextMark, composeMarks, markedText } from './textMarks';
 
 const HighlightContext = createContext<HighlightTerm[]>([]);
 const MentionHighlightSuppressedContext = createContext<boolean>(false);
@@ -82,6 +82,19 @@ export function NotificationTextProvider({
   );
 }
 
+/** The marks of a text that is drawn by other means, such as code. */
+export const useTextMarks = (text: string, highlightRegex?: RegExp): TextMark[] => {
+  const terms = useContext(HighlightContext);
+  return useMemo(
+    () =>
+      composeMarks(
+        textHighlightRanges(text, terms),
+        highlightRegex ? searchTextRanges(text, highlightRegex) : []
+      ),
+    [text, terms, highlightRegex]
+  );
+};
+
 export function NotificationText({
   text,
   node,
@@ -102,29 +115,11 @@ export function NotificationText({
     searchRanges = node
       ? htmlSearchTextRanges(node, highlightRegex)
       : searchTextRanges(text, highlightRegex);
-  const renderRange = (start: number, end: number): ReactNode => {
-    // Determine both kinds of matches on the unsplit text, then compose their
-    // overlapping intervals. A keyword or URL cannot break a search phrase.
-    const edges = [
-      ...new Set([
-        start,
-        end,
-        ...[...ranges, ...searchRanges]
-          .flatMap((range) => [range.start, range.end])
-          .filter((at) => at > start && at < end),
-      ]),
-    ].sort((a, b) => a - b);
-    const children = edges.slice(0, -1).map((left, i) => {
-      const right = edges[i + 1];
-      let child = render(text.slice(left, right));
-      if (searchRanges.some((range) => range.start <= left && range.end >= right))
-        child = <span className={css.highlightText}>{child}</span>;
-      if (ranges.some((range) => range.start <= left && range.end >= right))
-        child = <mark className={css.NotificationTextMatch}>{child}</mark>;
-      return <React.Fragment key={left}>{child}</React.Fragment>;
-    });
-    return React.createElement(React.Fragment, null, ...children);
-  };
+  // Both kinds of matches are found in the unsplit text and then composed: a
+  // keyword or URL cannot break a search phrase.
+  const marks = composeMarks(ranges, searchRanges);
+  const renderRange = (start: number, end: number): ReactNode =>
+    markedText(text, start, end, marks, render);
   if (!linkifyOpts) return <>{renderRange(0, text.length)}</>;
   // Tokenize before adding marks so a keyword inside a URL never splits its href.
   const options = new Options(linkifyOpts, ({ tagName, attributes, content }) =>

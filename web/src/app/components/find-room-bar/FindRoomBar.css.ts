@@ -68,6 +68,8 @@ export const Hint = style({
   lineHeight: toRem(18),
   opacity: 0.7,
   '@media': {
-    '(hover: hover) and (pointer: fine)': { display: 'block' },
+    '(hover: hover) and (pointer: fine), (any-hover: hover) and (any-pointer: fine)': {
+      display: 'block',
+    },
   },
 });

@@ -8,12 +8,12 @@ use std::sync::Arc;
 use axum::{
     Extension, Form,
     body::Body,
-    extract::{FromRequest, Query, Request, State},
+    extract::{ConnectInfo, FromRequest, Query, Request, State},
     http::{HeaderMap, Response, StatusCode, header},
 };
 use serde::Deserialize;
 
-use crate::{Reached, Server, Session, auth};
+use crate::{Reached, Server, Session, auth, https, neighbor};
 
 const STYLE: &str = "
 :root { color-scheme: light dark; --bg: #f2f2f2; --card: #ffffff; --line: #d9d9d9; --text: #1a1a1a; --muted: #5c5c5c; --field: #f5f5f5; --accent: #1a1a1a; --on-accent: #ffffff; --bad: #b3261e; }
@@ -220,7 +220,8 @@ pub(crate) struct Opening {
 
 /// The address the desktop app opens in the browser: its one-time token
 /// lets this browser in for good (until it signs out, or the tabs are
-/// turned off), and the page it leads to has the token no more.
+/// turned off), and the page it leads to has the token no more. Only a
+/// browser of the app's own user may use it ([`neighbor`]).
 pub(crate) async fn open(
     State(server): State<Arc<Server>>,
     Query(opening): Query<Opening>,
@@ -233,6 +234,18 @@ pub(crate) async fn open(
         .extensions()
         .get::<Reached>()
         .is_some_and(|r| r.https);
+    let own = request
+        .extensions()
+        .get::<ConnectInfo<https::Peer>>()
+        .is_some_and(|ConnectInfo(peer)| neighbor::is_own_user(peer.address, tabs.port()));
+    if !own {
+        tracing::warn!("an opening address was refused: another user of this computer opened it");
+        return tabs_page(
+            StatusCode::FORBIDDEN,
+            &server.mark,
+            Some("Dirac runs as another user of this computer."),
+        );
+    }
     if !tabs.redeem(&opening.token) {
         tracing::warn!("an opening address was refused: its token was missing, used or old");
         return tabs_page(

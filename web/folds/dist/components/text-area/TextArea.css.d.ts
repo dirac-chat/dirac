@@ -1,5 +1,8 @@
 import { ComplexStyleRule } from "@vanilla-extract/css";
 import { RecipeVariants } from "@vanilla-extract/recipes";
+declare const FontSize: `var(--${string})`;
+declare const LineHeight: `var(--${string})`;
+declare const LetterSpacing: `var(--${string})`;
 export declare const TextArea: import("@vanilla-extract/recipes").RuntimeFn<{
     variant: {
         Background: ComplexStyleRule;
@@ -14,32 +17,38 @@ export declare const TextArea: import("@vanilla-extract/recipes").RuntimeFn<{
     size: {
         "300": {
             vars: {
-                [x: string]: `var(--${string})` | `var(--${string}, ${string})` | `var(--${string}, ${number})`;
+                [FontSize]: `var(--${string})`;
+                [LineHeight]: `var(--${string})`;
+                [LetterSpacing]: `var(--${string})`;
             };
             minHeight: string;
-            padding: `calc((${string} - var(--${string})) / 2) var(--${string})` | `calc((${string} - var(--${string})) / 2) var(--${string}, ${string})` | `calc((${string} - var(--${string})) / 2) var(--${string}, ${number})` | `calc((${string} - var(--${string}, ${string})) / 2) var(--${string})` | `calc((${string} - var(--${string}, ${string})) / 2) var(--${string}, ${string})` | `calc((${string} - var(--${string}, ${string})) / 2) var(--${string}, ${number})` | `calc((${string} - var(--${string}, ${number})) / 2) var(--${string})` | `calc((${string} - var(--${string}, ${number})) / 2) var(--${string}, ${string})` | `calc((${string} - var(--${string}, ${number})) / 2) var(--${string}, ${number})`;
+            padding: `calc((${string} - var(--${string})) / 2) var(--${string})`;
             paddingRight: number;
         };
         "400": {
             vars: {
-                [x: string]: `var(--${string})` | `var(--${string}, ${string})` | `var(--${string}, ${number})`;
+                [FontSize]: `var(--${string})`;
+                [LineHeight]: `var(--${string})`;
+                [LetterSpacing]: `var(--${string})`;
             };
             minHeight: string;
-            padding: `calc((${string} - var(--${string})) / 2) var(--${string})` | `calc((${string} - var(--${string})) / 2) var(--${string}, ${string})` | `calc((${string} - var(--${string})) / 2) var(--${string}, ${number})` | `calc((${string} - var(--${string}, ${string})) / 2) var(--${string})` | `calc((${string} - var(--${string}, ${string})) / 2) var(--${string}, ${string})` | `calc((${string} - var(--${string}, ${string})) / 2) var(--${string}, ${number})` | `calc((${string} - var(--${string}, ${number})) / 2) var(--${string})` | `calc((${string} - var(--${string}, ${number})) / 2) var(--${string}, ${string})` | `calc((${string} - var(--${string}, ${number})) / 2) var(--${string}, ${number})`;
+            padding: `calc((${string} - var(--${string})) / 2) var(--${string})`;
             paddingRight: number;
         };
         "500": {
             vars: {
-                [x: string]: `var(--${string})` | `var(--${string}, ${string})` | `var(--${string}, ${number})`;
+                [FontSize]: `var(--${string})`;
+                [LineHeight]: `var(--${string})`;
+                [LetterSpacing]: `var(--${string})`;
             };
             minHeight: string;
-            padding: `calc((${string} - var(--${string})) / 2) var(--${string})` | `calc((${string} - var(--${string})) / 2) var(--${string}, ${string})` | `calc((${string} - var(--${string})) / 2) var(--${string}, ${number})` | `calc((${string} - var(--${string}, ${string})) / 2) var(--${string})` | `calc((${string} - var(--${string}, ${string})) / 2) var(--${string}, ${string})` | `calc((${string} - var(--${string}, ${string})) / 2) var(--${string}, ${number})` | `calc((${string} - var(--${string}, ${number})) / 2) var(--${string})` | `calc((${string} - var(--${string}, ${number})) / 2) var(--${string}, ${string})` | `calc((${string} - var(--${string}, ${number})) / 2) var(--${string}, ${number})`;
-            paddingRight: `var(--${string})` | `var(--${string}, ${string})` | `var(--${string}, ${number})`;
+            padding: `calc((${string} - var(--${string})) / 2) var(--${string})`;
+            paddingRight: `var(--${string})`;
         };
     };
     outlined: {
         true: {
-            boxShadow: `inset 0 0 0 var(--${string}) var(--${string})` | `inset 0 0 0 var(--${string}) var(--${string}, ${string})` | `inset 0 0 0 var(--${string}) var(--${string}, ${number})` | `inset 0 0 0 var(--${string}, ${string}) var(--${string})` | `inset 0 0 0 var(--${string}, ${string}) var(--${string}, ${string})` | `inset 0 0 0 var(--${string}, ${string}) var(--${string}, ${number})` | `inset 0 0 0 var(--${string}, ${number}) var(--${string})` | `inset 0 0 0 var(--${string}, ${number}) var(--${string}, ${string})` | `inset 0 0 0 var(--${string}, ${number}) var(--${string}, ${number})`;
+            boxShadow: `inset 0 0 0 var(--${string}) var(--${string})`;
         };
     };
     radii: {
@@ -71,4 +80,5 @@ export declare const TextArea: import("@vanilla-extract/recipes").RuntimeFn<{
         };
     };
 }>;
-export declare type TextAreaVariants = RecipeVariants<typeof TextArea>;
+export type TextAreaVariants = RecipeVariants<typeof TextArea>;
+export {};

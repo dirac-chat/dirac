@@ -11,6 +11,7 @@ permissions = [
   "allow-save",
   "allow-cancel-save",
   "allow-stage-share",
+  "allow-amend-share",
   "allow-store-encryption",
   "allow-set-aside-unreadable-data",
   "allow-page-storage-load",

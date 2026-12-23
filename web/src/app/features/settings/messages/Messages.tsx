@@ -1,17 +1,5 @@
 import React, { MouseEventHandler, useState } from 'react';
-import {
-  Box,
-  Button,
-  Icon,
-  Icons,
-  Menu,
-  MenuItem,
-  RectCords,
-  Scroll,
-  Switch,
-  Text,
-  config,
-} from 'folds';
+import { Box, Icon, Icons, Menu, MenuItem, RectCords, Scroll, Text, config } from 'folds';
 import { FocusTrap } from 'focus-trap-react';
 import {
   drawerAwareAllowOutsideClick,
@@ -21,7 +9,7 @@ import { fxTwitterAskerNote } from '../../../components/url-preview/twitterUrl';
 import { Page, PageContent, PageHeader } from '../../../components/page';
 import { SettingsHeaderClose } from '../../../components/SettingsHeaderClose';
 import { SequenceCard } from '../../../components/sequence-card';
-import { SettingTile } from '../../../components/setting-tile';
+import { SettingTile, SettingMenuButton, SettingSwitch } from '../../../components/setting-tile';
 import { ScreenSize, useScreenSizeContext } from '../../../hooks/useScreenSize';
 import { useMessageLayoutItems } from '../../../hooks/useMessageLayout';
 import { useMessageSpacingItems } from '../../../hooks/useMessageSpacing';
@@ -55,7 +43,7 @@ function SelectMessageLayout() {
 
   return (
     <>
-      <Button
+      <SettingMenuButton
         size="300"
         variant="Secondary"
         outlined
@@ -67,7 +55,7 @@ function SelectMessageLayout() {
         <Text size="T300">
           {messageLayoutItems.find((i) => i.layout === messageLayout)?.name ?? messageLayout}
         </Text>
-      </Button>
+      </SettingMenuButton>
       <PopOut
         anchor={menuCords}
         offset={5}
@@ -125,7 +113,7 @@ function SelectMessageSpacing() {
 
   return (
     <>
-      <Button
+      <SettingMenuButton
         size="300"
         variant="Secondary"
         outlined
@@ -137,7 +125,7 @@ function SelectMessageSpacing() {
         <Text size="T300">
           {messageSpacingItems.find((i) => i.spacing === messageSpacing)?.name ?? messageSpacing}
         </Text>
-      </Button>
+      </SettingMenuButton>
       <PopOut
         anchor={menuCords}
         offset={5}
@@ -195,7 +183,7 @@ function Layout() {
           title="Name Colors from Profile Pictures"
           description="Color each sender's name after their profile picture. Senders without a picture keep their role's color."
           after={
-            <Switch
+            <SettingSwitch
               variant="Primary"
               value={pictureNameColors}
               onChange={setPictureNameColors}
@@ -230,7 +218,7 @@ function Timeline() {
         <SettingTile
           title="Hide Membership Change"
           after={
-            <Switch
+            <SettingSwitch
               variant="Primary"
               value={hideMembershipEvents}
               onChange={setHideMembershipEvents}
@@ -242,7 +230,7 @@ function Timeline() {
         <SettingTile
           title="Hide Profile Change"
           after={
-            <Switch
+            <SettingSwitch
               variant="Primary"
               value={hideNickAvatarEvents}
               onChange={setHideNickAvatarEvents}
@@ -254,7 +242,11 @@ function Timeline() {
         <SettingTile
           title="Show Hidden Events"
           after={
-            <Switch variant="Primary" value={showHiddenEvents} onChange={setShowHiddenEvents} />
+            <SettingSwitch
+              variant="Primary"
+              value={showHiddenEvents}
+              onChange={setShowHiddenEvents}
+            />
           }
         />
       </SequenceCard>
@@ -262,7 +254,7 @@ function Timeline() {
         <SettingTile
           title="Show Redacted Content"
           after={
-            <Switch
+            <SettingSwitch
               variant="Primary"
               value={showRedactedContent}
               onChange={setShowRedactedContent}
@@ -295,7 +287,7 @@ function SelectDownloadFilenameSuffix() {
 
   return (
     <>
-      <Button
+      <SettingMenuButton
         size="300"
         variant="Secondary"
         outlined
@@ -307,7 +299,7 @@ function SelectDownloadFilenameSuffix() {
         <Text size="T300">
           {DOWNLOAD_SUFFIX_ITEMS.find((i) => i.mode === suffixMode)?.name ?? suffixMode}
         </Text>
-      </Button>
+      </SettingMenuButton>
       <PopOut
         anchor={menuCords}
         offset={5}
@@ -373,7 +365,7 @@ function SelectMediaAutoLoad() {
 
   return (
     <>
-      <Button
+      <SettingMenuButton
         size="300"
         variant="Secondary"
         outlined
@@ -385,7 +377,7 @@ function SelectMediaAutoLoad() {
         <Text size="T300">
           {MEDIA_AUTO_LOAD_ITEMS.find((i) => i.mode === mediaAutoLoad)?.name ?? mediaAutoLoad}
         </Text>
-      </Button>
+      </SettingMenuButton>
       <PopOut
         anchor={menuCords}
         offset={5}
@@ -437,7 +429,7 @@ function ToggleMediaAutoLoad() {
   const setMediaAutoLoadDecided = useSetSetting(settingsAtom, 'mediaAutoLoadDecided');
 
   return (
-    <Switch
+    <SettingSwitch
       variant="Primary"
       value={mediaAutoLoad === 'never'}
       onChange={(value) => {
@@ -521,14 +513,16 @@ function MediaAndPreviews() {
         <SettingTile
           title="Url Preview"
           description={fxTwitterAskerNote() ?? undefined}
-          after={<Switch variant="Primary" value={urlPreview} onChange={setUrlPreview} />}
+          after={<SettingSwitch variant="Primary" value={urlPreview} onChange={setUrlPreview} />}
         />
       </SequenceCard>
       <SequenceCard className={SequenceCardStyle} variant="SurfaceVariant" direction="Column">
         <SettingTile
           title="Url Preview in Encrypted Room"
           description={fxTwitterAskerNote() ?? undefined}
-          after={<Switch variant="Primary" value={encUrlPreview} onChange={chooseEncUrlPreview} />}
+          after={
+            <SettingSwitch variant="Primary" value={encUrlPreview} onChange={chooseEncUrlPreview} />
+          }
         />
       </SequenceCard>
       <SequenceCard className={SequenceCardStyle} variant="SurfaceVariant" direction="Column">
@@ -536,7 +530,7 @@ function MediaAndPreviews() {
           title="Compact Consecutive Image Attachments"
           description="Combine nearby image-only messages from the same user into a compact horizontal row."
           after={
-            <Switch
+            <SettingSwitch
               variant="Primary"
               value={compactImageAttachmentMessages}
               onChange={setCompactImageAttachmentMessages}
@@ -549,7 +543,7 @@ function MediaAndPreviews() {
           title="Wrap Compacted Image Attachments"
           description="Wrap compacted images into new rows instead of using horizontal carousel controls."
           after={
-            <Switch
+            <SettingSwitch
               variant="Primary"
               value={wrapCompactImageAttachmentMessages}
               onChange={setWrapCompactImageAttachmentMessages}
@@ -563,7 +557,7 @@ function MediaAndPreviews() {
           title="Use Thumbnails for Timeline Images"
           description="Prefer thumbnails in the timeline when available; full images are still used in the image viewer."
           after={
-            <Switch
+            <SettingSwitch
               variant="Primary"
               value={timelineImageThumbnails}
               onChange={setTimelineImageThumbnails}
@@ -576,7 +570,7 @@ function MediaAndPreviews() {
           title="Shrink Images to fit"
           description="Toggle between shrinking or cropping images to fit on the timeline."
           after={
-            <Switch
+            <SettingSwitch
               variant="Primary"
               value={shrinkTimelineImages}
               onChange={setShrinkTimelineImages}
@@ -589,7 +583,7 @@ function MediaAndPreviews() {
           title="Swap Image Fit on Hover"
           description="Swap between shrink/crop fit mode while hovering timeline images."
           after={
-            <Switch
+            <SettingSwitch
               variant="Primary"
               value={hoverSwapTimelineImageFit}
               onChange={setHoverSwapTimelineImageFit}
@@ -623,7 +617,7 @@ function ImageViewer() {
           title="Show Image Viewer Gallery"
           description="Show the bottom image strip in the image viewer by default."
           after={
-            <Switch
+            <SettingSwitch
               variant="Primary"
               value={imageViewerThumbnailGallery}
               onChange={setImageViewerThumbnailGallery}
@@ -636,7 +630,7 @@ function ImageViewer() {
           title="Show Image Viewer Metadata Panel"
           description="Show image metadata in a side panel in the image viewer by default."
           after={
-            <Switch
+            <SettingSwitch
               variant="Primary"
               value={imageViewerInfoPanel}
               onChange={setImageViewerInfoPanel}
@@ -649,7 +643,7 @@ function ImageViewer() {
           title="Auto Load Image Viewer Extra Metadata"
           description="Automatically attempt Character Card and Generative metadata extraction in the image viewer."
           after={
-            <Switch
+            <SettingSwitch
               variant="Primary"
               value={imageViewerAutoLoadExtraMetadata}
               onChange={setImageViewerAutoLoadExtraMetadata}

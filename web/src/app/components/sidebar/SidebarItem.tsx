@@ -2,7 +2,7 @@ import classNames from 'classnames';
 import { as, Avatar, Text, Tooltip, TooltipProvider, toRem } from 'folds';
 import React, { ComponentProps, ReactNode, RefCallback } from 'react';
 import * as css from './Sidebar.css';
-import { useMediaQuery } from '../../hooks/useMediaQuery';
+import { usePointerInput } from '../../hooks/usePointerInput';
 
 /**
  * On a touch screen a tile takes taps a little beyond its picture: the rail's
@@ -47,6 +47,17 @@ export const SidebarItemBadge = as<'div', css.SidebarItemBadgeVariants>(
   )
 );
 
+// Nothing hovers under a finger: a tap would leave the name standing over
+// the room list beside the rail.
+function TileName({ children }: { children: ReactNode }) {
+  if (usePointerInput() === 'touch') return null;
+  return (
+    <Tooltip style={{ maxWidth: toRem(280) }}>
+      <Text size="H5">{children}</Text>
+    </Tooltip>
+  );
+}
+
 export function SidebarItemTooltip({
   tooltip,
   children,
@@ -54,23 +65,12 @@ export function SidebarItemTooltip({
   tooltip?: ReactNode | string;
   children: (triggerRef: RefCallback<HTMLElement | SVGElement>) => ReactNode;
 }) {
-  // Nothing hovers on a touch screen: a tap would leave the name standing
-  // over the room list beside the rail.
-  const canHover = !useMediaQuery('(hover: none)');
-  if (!tooltip || !canHover) {
+  if (!tooltip) {
     return children(() => undefined);
   }
 
   return (
-    <TooltipProvider
-      delay={400}
-      position="Right"
-      tooltip={
-        <Tooltip style={{ maxWidth: toRem(280) }}>
-          <Text size="H5">{tooltip}</Text>
-        </Tooltip>
-      }
-    >
+    <TooltipProvider delay={400} position="Right" tooltip={<TileName>{tooltip}</TileName>}>
       {children}
     </TooltipProvider>
   );

@@ -60,7 +60,7 @@ export const MenuItem = recipe({
       // (hover: hover) but are finger-primary — the WebView leaves :hover stuck
       // on the last-tapped element, so gating it avoids stuck highlights.
       "@media": {
-        "(hover: hover) and (pointer: fine)": {
+        "(hover: hover) and (pointer: fine), (any-hover: hover) and (any-pointer: fine)": {
           selectors: {
             "&:hover": {
               backgroundColor: ContainerHover,

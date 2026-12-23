@@ -39,6 +39,7 @@ import {
   getSpaceLobbyPath,
 } from './pathUtils';
 import { LEGACY_ROUTE_PATHS, toCurrentAppPath } from './pathCompat';
+import { followAddress } from '../state/leftRoom';
 import { EntryOwner, switchState, switchedOwner } from '../state/accountSwitch';
 import { ClientBindAtoms, ClientLayout, ClientRoot } from './client';
 import { Home } from './client/home';
@@ -50,7 +51,7 @@ import { Explore, FeaturedRooms, PublicRooms } from './client/explore';
 import { Lobby } from '../features/lobby';
 import { ClientCapabilities } from './client/ClientCapabilities';
 import { ClientNonUIFeatures } from './client/ClientNonUIFeatures';
-import { CallEmbedProvider } from '../components/CallEmbedProvider';
+import { CallEmbedProvider, CallFrame } from '../components/CallEmbedProvider';
 import { CallStatusRenderer } from './CallStatusRenderer';
 import { IncomingCalls } from '../features/call/IncomingCalls';
 import { CreateRoomModalRenderer } from '../features/create-room';
@@ -75,7 +76,9 @@ import { adoptLegacyLastActivePath, getLastActivePath } from './lastActivePath';
 import { WelcomePage } from './client/WelcomePage';
 import { SidebarNav } from './client/SidebarNav';
 import { PageRoot } from '../components/page';
+import { PageOverHome } from './client/PageOverHome';
 import { ScreenSize } from '../hooks/useScreenSize';
+import { changeAddressUnderSurfaces } from '../hooks/useModalHistoryClose';
 import { MobileFriendlyPageNav, MobileFriendlyClientNav } from './MobileFriendly';
 import { ClientInitStorageAtom } from './client/ClientInitStorageAtom';
 import { AuthRouteThemeManager, UnAuthRouteThemeManager } from './ThemeManager';
@@ -245,6 +248,7 @@ export const createRouter = (
                               </PanelErrorBoundary>
                             </MobileFriendlyClientNav>
                           }
+                          call={<CallFrame />}
                         >
                           <PanelErrorBoundary label="This page">
                             <Outlet />
@@ -395,7 +399,14 @@ export const createRouter = (
           />
           <Route path={_ROOM_PATH} element={<Room scope="space" />} />
         </Route>
-        <Route path={CREATE_PATH} element={<Create />} />
+        <Route
+          path={CREATE_PATH}
+          element={
+            <PageOverHome>
+              <Create />
+            </PageOverHome>
+          }
+        />
         <Route
           path={EXPLORE_PATH}
           element={
@@ -430,8 +441,13 @@ export const createRouter = (
     : createBrowserRouter(routes, {
         basename: import.meta.env.BASE_URL,
       });
+  // Every address changed in the app comes through here.
+  router.navigate = changeAddressUnderSurfaces(
+    router.navigate as Parameters<typeof changeAddressUnderSurfaces>[0]
+  ) as typeof router.navigate;
   started = router.state.initialized;
   routerRef = router;
+  followAddress(router);
   router.subscribe((state) => {
     if (state.initialized) started = true;
     // Only a settled navigation: on Back the browser shows the old entry's

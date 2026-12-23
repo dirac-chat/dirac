@@ -5,6 +5,10 @@ use std::{
     path::PathBuf,
 };
 
+/// Whether an address is on the public internet, one an IPv6 address
+/// carries included.
+pub use dirac_core::is_public_address as public;
+
 /// The server's settings. Every one has an environment variable (see
 /// [`Config::from_env`]) and a default fit for a container.
 #[derive(Clone, Debug)]
@@ -160,37 +164,6 @@ impl Net {
     }
 }
 
-/// Whether an address is one of the public internet's: not loopback, a
-/// private or shared range, link-local, multicast, unspecified or reserved
-/// for documentation or tests.
-pub fn public(ip: IpAddr) -> bool {
-    match canonical(ip) {
-        IpAddr::V4(v4) => {
-            let [a, b, ..] = v4.octets();
-            !(v4.is_loopback()
-                || v4.is_private()
-                || v4.is_link_local()
-                || v4.is_multicast()
-                || v4.is_broadcast()
-                || v4.is_unspecified()
-                || v4.is_documentation()
-                || a == 0
-                || (a == 100 && (64..128).contains(&b))
-                || (a == 198 && (b == 18 || b == 19))
-                || a >= 240)
-        }
-        IpAddr::V6(v6) => {
-            let [first, second, ..] = v6.segments();
-            !(v6.is_loopback()
-                || v6.is_unspecified()
-                || v6.is_multicast()
-                || (first & 0xfe00) == 0xfc00
-                || (first & 0xffc0) == 0xfe80
-                || (first == 0x2001 && second == 0x0db8))
-        }
-    }
-}
-
 /// An IPv4 address that came as IPv6 (`::ffff:a.b.c.d`), as IPv4.
 pub fn canonical(ip: IpAddr) -> IpAddr {
     match ip {
@@ -221,7 +194,7 @@ impl Config {
     /// | `DIRAC_SERVER_DEVICE_NAME` | `Dirac server` |
     /// | `DIRAC_SERVER_PROXY` | none |
     /// | `DIRAC_SERVER_STORE_KEY_FILE` | none (nothing encrypted) |
-    /// | `DIRAC_SERVER_CALLS` | `direct` (or `relay`, `off`) |
+    /// | `DIRAC_SERVER_CALLS` | `relay` (or `direct`, `off`) |
     /// | `DIRAC_SERVER_TURN_LISTEN` | `0.0.0.0:3478` |
     /// | `DIRAC_SERVER_TURN_HOST` | the page's host |
     /// | `DIRAC_SERVER_TURN_RELAY_IP` | the default route's interface |
@@ -310,7 +283,12 @@ mod tests {
     #[test]
     fn public_addresses_are_the_internets() {
         let ip = |s: &str| s.parse::<IpAddr>().unwrap();
-        for open in ["93.184.215.14", "2606:4700::1111", "::ffff:93.184.215.14"] {
+        for open in [
+            "93.184.215.14",
+            "2606:4700::1111",
+            "::ffff:93.184.215.14",
+            "64:ff9b::5db8:d70e",
+        ] {
             assert!(public(ip(open)), "{open}");
         }
         for closed in [
@@ -329,6 +307,12 @@ mod tests {
             "fe80::1",
             "::ffff:10.0.0.1",
             "2001:db8::1",
+            // An IPv4 address of those in an IPv6 one: NAT64, 6to4.
+            "64:ff9b::a00:1",
+            "64:ff9b::7f00:1",
+            "2002:c0a8:705::1",
+            "64:ff9b:1::a00:1",
+            "192.0.0.1",
         ] {
             assert!(!public(ip(closed)), "{closed}");
         }

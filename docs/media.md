@@ -273,11 +273,16 @@ The first match wins.
 
 ### Metadata policy
 
-- The GPS directory, the embedded EXIF thumbnail and location XMP properties are removed from JPEG, PNG and WebP without re-encoding pixels. In HEIC the GPS directory inside the Exif item is removed in place.
-- Stripping runs for every image, including when compression is disabled, declined or not triggered. There is no off switch.
-- Camera, lens and exposure EXIF are kept. PNG text chunks are kept.
+- The GPS directory, the embedded EXIF thumbnail and location XMP properties are removed from JPEG, PNG and WebP without re-encoding pixels. In HEIC, AVIF and TIFF the GPS directory and the location XMP properties are removed in place.
+- Every picture somebody picks passes `withoutPlace` (`web/src/app/utils/media/withoutPlace.ts`) before it is uploaded: in a message or as a file, shared to the app, as a profile, room, space or pack picture, in an emoji and sticker pack, as the icon of a power level. A new way to upload pictures goes through it too.
+- It runs for every image, including when compression is disabled, declined or not triggered. There is no off switch. A picture is recognized by its bytes, not by its name or type.
+- Camera, lens and exposure EXIF are kept. PNG text chunks are kept, except compressed or hex-encoded EXIF and XMP, and coordinates.
 - Orientation is baked into pixels only when compressing. When only stripping, the orientation tag is kept.
-- SVG and unrecognized formats are neither compressed nor stripped.
+- The places an IPTC or Photoshop block names (city, state, country) go from JPEG and TIFF, and location XMP properties from GIF.
+- A JPEG keeps its length, so that what stands after its main picture is still found by its offset. The pictures there (a gain map) and the film of a motion photo, also in HEIC, are cleaned the same way.
+- Videos: MP4, MOV, 3GP, WebM and Matroska (`filmPlace.ts`). The location in their metadata and the tracks in which cameras and drones record their position (GoPro, DJI, Sony, Android, timed locations of iPhones, subtitles with GPS lines) become free space; pictures, sound and every offset stay. Only the index of a video is read, never the whole file. A video whose index is damaged or larger than 64 MiB is sent as it is.
+- A video shared to the Android app is changed in the app's own copy (`amend_share`).
+- SVG and unrecognized formats are not stripped.
 
 ## HEIC and HEIF
 

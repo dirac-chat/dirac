@@ -89,6 +89,8 @@ const getInlineMarkElement = (
   children.forEach((child) => {
     if (Text.isText(child)) {
       child[markType] = true;
+      const reason = node.attribs['data-mx-spoiler'];
+      if (markType === MarkType.Spoiler && reason) child.spoilerReason = reason;
     }
   });
   return children;
@@ -219,7 +221,11 @@ const parseBlockquoteNode = (
   ];
 };
 const parseCodeBlockNode = (node: Element): CodeBlockElement[] | ParagraphElement[] => {
-  const codeLines = getText(node).trim().split('\n');
+  // Without the empty lines around it, but with its first line's indentation.
+  const codeLines = getText(node)
+    .replace(/^(?:[^\S\n]*\n)+/, '')
+    .trimEnd()
+    .split('\n');
 
   const mdSequence = node.attribs['data-md'];
   if (mdSequence !== undefined) {
@@ -252,6 +258,15 @@ const parseCodeBlockNode = (node: Element): CodeBlockElement[] | ParagraphElemen
       })),
     },
   ];
+};
+/** What stands before an item of a list that was typed with this first marker. */
+const listMarker = (first: string, index: number): string => {
+  if (/^[*-]$/.test(first)) return first;
+  if (/^\d+$/.test(first)) return `${Number(first) + index}.`;
+  // Roman numerals are typed as the one they start with, and letters end at z.
+  if (/^i$/i.test(first)) return `${first}.`;
+  const last = first < 'a' ? 'Z' : 'z';
+  return `${String.fromCharCode(Math.min(first.charCodeAt(0) + index, last.charCodeAt(0)))}.`;
 };
 const parseListNode = (
   node: Element,
@@ -293,13 +308,9 @@ const parseListNode = (
   const mdSequence = node.attribs['data-md'];
   if (mdSequence !== undefined) {
     const prefix = mdSequence || '-';
-    const [starOrHyphen] = prefix.match(/^\*|-$/) ?? [];
-    return listLines.map((lineChildren) => ({
+    return listLines.map((lineChildren, index) => ({
       type: BlockType.Paragraph,
-      children: [
-        { text: `${starOrHyphen ? `${starOrHyphen} ` : `${prefix}. `} ` },
-        ...lineChildren,
-      ],
+      children: [{ text: `${listMarker(prefix, index)} ` }, ...lineChildren],
     }));
   }
 

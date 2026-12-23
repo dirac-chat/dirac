@@ -1,5 +1,7 @@
 import React, { ReactNode, useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Box, Text, config, toRem } from 'folds';
+import { useLocation } from 'react-router-dom';
+import { Editor, Transforms } from 'slate';
 import { ReactEditor } from 'slate-react';
 import { isKeyHotkey } from 'is-hotkey';
 import { useEditor } from '../../components/editor';
@@ -17,7 +19,8 @@ import { ThreadRootHeader } from './ThreadRootHeader';
 import { RoomViewFollowing, RoomViewFollowingPlaceholder } from './RoomViewFollowing';
 import { Page } from '../../components/page';
 import { useMarkAsRead } from '../../hooks/useMarkAsRead';
-import { editableActiveElement, overlayOpen } from '../../utils/dom';
+import { editableActiveElement, overlayOpen, sheetOpen } from '../../utils/dom';
+import { mobileOrTablet, onTouchWebKit } from '../../utils/user-agent';
 import { escapeTaken as escapeUsed } from '../../utils/escapeTaken';
 import { useSetting } from '../../state/preferences';
 import { PerfProfiler } from '../../perf/PerfProbe';
@@ -27,6 +30,9 @@ import { carriedPositionIn } from '../../state/updateCarry';
 import { useAccount, useRetainStream } from '../../../backend/hooks';
 import { EventItem, Focus, RoomDetails, RoomSummary } from '../../../backend/protocol.gen';
 import { useOwnPermissions } from '../../hooks/useRoomDetails';
+import { useRooms } from '../../hooks/useRooms';
+import { roomIdForAlias } from '../../state/rooms';
+import { showRoom } from '../../state/leftRoom';
 import { RoomVisit } from './timelineRows';
 import { CallEndedNotice } from '../call/CallEndedNotice';
 import { CallChatHeader } from './CallChatHeader';
@@ -275,10 +281,17 @@ export function RoomView({
       if (!roomInputRef.current || editableActiveElement()) return;
       const portalContainer = document.getElementById('portalContainer');
       if (portalContainer && portalContainer.children.length > 0) return;
+      if (sheetOpen()) return;
       // A paste into an already focused editor belongs there. Page-level
       // paste only redirects to the editor once its timeline has appeared.
       if (shouldFocusMessageField(evt) || (view?.painted && isKeyHotkey('mod+v', evt))) {
         ReactEditor.focus(editor);
+        // WebKit on an iPad now and then loses the key that moved the focus.
+        if (evt.key.length === 1 && !evt.ctrlKey && !evt.metaKey && onTouchWebKit()) {
+          evt.preventDefault();
+          if (!editor.selection) Transforms.select(editor, Editor.end(editor, []));
+          editor.insertText(evt.key);
+        }
       }
     };
     window.addEventListener('keydown', onKeyDownFirst, true);
@@ -288,6 +301,33 @@ export function RoomView({
       window.removeEventListener('keydown', onKeyDown);
     };
   }, [editor, markAsRead, roomId, showsChat, visit]);
+
+  // While another room is chosen and not drawn yet, this one takes nothing.
+  const rooms = useRooms();
+  const { key: locationKey } = useLocation();
+  useLayoutEffect(() => {
+    const element = roomViewRef.current;
+    if (!showsChat || !element || !account) return undefined;
+    return showRoom({
+      account,
+      roomId,
+      locationKey,
+      element,
+      isNamedBy: (idOrAlias) => idOrAlias === roomId || roomIdForAlias(rooms, idOrAlias) === roomId,
+      type: (text) => {
+        if (!roomInputRef.current) return false;
+        Transforms.select(editor, Editor.end(editor, []));
+        text.split('\n').forEach((line, index) => {
+          if (index > 0) editor.insertBreak();
+          if (line) editor.insertText(line);
+        });
+        // It would open the phone's keyboard.
+        if (mobileOrTablet()) return false;
+        ReactEditor.focus(editor);
+        return true;
+      },
+    });
+  }, [showsChat, account, roomId, locationKey, rooms, editor]);
 
   // A call with no chat shown is all there is of the room: Escape reads it
   // at once (there is no timeline to wait for), as in v1.9.3, unless
@@ -404,7 +444,15 @@ export function RoomView({
                 </RoomInputPlaceholder>
               )}
             </div>
-            <div style={inlineEmojiOpen ? { display: 'none' } : undefined}>
+            {/* Tall enough for the bar an attached keyboard brings on an iPad
+                (utils/pageStaysPut.ts): it lies below the message field, not on it. */}
+            <div
+              style={
+                inlineEmojiOpen
+                  ? { display: 'none' }
+                  : { minHeight: 'calc(var(--bar-cover, 0px) - var(--safe-area-bottom, 0px))' }
+              }
+            >
               {hideActivity ? (
                 <RoomViewFollowingPlaceholder />
               ) : (

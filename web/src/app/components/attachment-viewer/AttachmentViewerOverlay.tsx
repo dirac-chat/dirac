@@ -1,9 +1,8 @@
-import React, { ReactNode, Suspense, useRef } from 'react';
+import React, { ReactNode, Suspense } from 'react';
 import { Modal, Overlay, OverlayBackdrop } from 'folds';
-import { FocusTrap } from 'focus-trap-react';
 import { OverlayCenter } from '../OverlayCenter';
+import { DialogTrap } from '../DialogTrap';
 import { ModalWide } from '../../styles/Modal.css';
-import { stopPropagation } from '../../utils/keyboard';
 import { useMediaQuery } from '../../hooks/useMediaQuery';
 import { AttachmentViewerOverlayRoot } from './AttachmentViewerOverlay.css';
 import { FullScreenView } from '../FullScreenView';
@@ -44,7 +43,6 @@ export function AttachmentViewerOverlay({
   children,
 }: AttachmentViewerOverlayProps) {
   const fullScreen = useMediaQuery(ATTACHMENT_VIEWER_FULLSCREEN_QUERY);
-  const frameRef = useRef<HTMLDivElement>(null);
 
   if (fullScreen) {
     return open ? (
@@ -54,6 +52,7 @@ export function AttachmentViewerOverlay({
         variant="Surface"
         requestClose={requestClose}
         manageHistory={false}
+        startAtFrame
       >
         <Suspense
           fallback={
@@ -72,29 +71,23 @@ export function AttachmentViewerOverlay({
   return (
     <Overlay open={open} backdrop={<OverlayBackdrop />} className={AttachmentViewerOverlayRoot}>
       <OverlayCenter>
-        <FocusTrap
+        <DialogTrap
+          requestClose={requestClose}
+          startAtFrame
           focusTrapOptions={{
-            initialFocus: false,
-            onDeactivate: requestClose,
             // No "outside" exists when the viewer fills the viewport, and we
             // don't want an edge tap to count as one on touch devices.
             clickOutsideDeactivates: !fullScreen,
-            escapeDeactivates: stopPropagation,
-            // While a viewer's code loads the frame is empty, and focus-trap
-            // throws on activate without a tabbable node: the frame holds focus.
-            fallbackFocus: () => frameRef.current as HTMLDivElement,
           }}
         >
           <Modal
-            ref={frameRef}
-            tabIndex={-1}
             className={ModalWide}
             size="500"
             onContextMenu={(evt: React.MouseEvent<HTMLDivElement>) => evt.stopPropagation()}
           >
             <Suspense fallback={null}>{children}</Suspense>
           </Modal>
-        </FocusTrap>
+        </DialogTrap>
       </OverlayCenter>
     </Overlay>
   );

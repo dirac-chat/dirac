@@ -7,6 +7,7 @@ import { ModalFullScreen } from '../styles/Modal.css';
 import { Frame } from './FullScreenView.css';
 import { useModalHistoryClose } from '../hooks/useModalHistoryClose';
 import { setOverlayBackHandler } from '../pages/client/androidBack';
+import { DIALOG_FRAME_ATTRIBUTE, openedFrom, returnPlace } from '../utils/dialogFocus';
 import * as css from './PhonePage.css';
 
 export type PhonePageProps = {
@@ -44,6 +45,10 @@ export function PhonePage({
   phase,
 }: PhonePageProps) {
   const contentRef = useRef<HTMLDivElement>(null);
+  const frameRef = useRef<HTMLElement | null>(null);
+  // Before a field of the page asks for the focus.
+  const beforeRef = useRef<Element | null | undefined>(undefined);
+  if (beforeRef.current === undefined) beforeRef.current = document.activeElement;
   // The way back changes as the page goes through its phases.
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
@@ -78,9 +83,15 @@ export function PhonePage({
             // takes it, so that the keyboard opens only when asked for.
             event.preventDefault();
             const content = contentRef.current;
-            if (content && !content.contains(document.activeElement)) content.focus();
+            if (!content) return;
+            frameRef.current = content;
+            openedFrom(content, beforeRef.current ?? null);
+            if (!content.contains(document.activeElement)) content.focus();
           }}
-          onCloseAutoFocus={(event) => event.preventDefault()}
+          onCloseAutoFocus={(event) => {
+            event.preventDefault();
+            returnPlace(frameRef.current, beforeRef.current ?? null)?.focus();
+          }}
           onPointerDownOutside={(event) => event.preventDefault()}
           onEscapeKeyDown={(event) => event.stopPropagation()}
         >
@@ -89,6 +100,7 @@ export function PhonePage({
             tabIndex={-1}
             aria-modal
             data-mobile-fullscreen
+            {...{ [DIALOG_FRAME_ATTRIBUTE]: '' }}
             data-testid={testId}
             data-phase={phase}
             className={classNames(ModalFullScreen, Frame, above && css.Above)}

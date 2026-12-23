@@ -13,16 +13,16 @@ export declare const Modal: import("@vanilla-extract/recipes").RuntimeFn<{
     };
     size: {
         "300": {
-            maxWidth: `var(--${string})` | `var(--${string}, ${string})` | `var(--${string}, ${number})`;
-            maxHeight: `var(--${string})` | `var(--${string}, ${string})` | `var(--${string}, ${number})`;
+            maxWidth: `var(--${string})`;
+            maxHeight: `var(--${string})`;
         };
         "400": {
-            maxWidth: `var(--${string})` | `var(--${string}, ${string})` | `var(--${string}, ${number})`;
-            maxHeight: `var(--${string})` | `var(--${string}, ${string})` | `var(--${string}, ${number})`;
+            maxWidth: `var(--${string})`;
+            maxHeight: `var(--${string})`;
         };
         "500": {
-            maxWidth: `var(--${string})` | `var(--${string}, ${string})` | `var(--${string}, ${number})`;
-            maxHeight: `var(--${string})` | `var(--${string}, ${string})` | `var(--${string}, ${number})`;
+            maxWidth: `var(--${string})`;
+            maxHeight: `var(--${string})`;
         };
     };
     flexHeight: {
@@ -31,4 +31,4 @@ export declare const Modal: import("@vanilla-extract/recipes").RuntimeFn<{
         };
     };
 }>;
-export declare type ModalVariants = RecipeVariants<typeof Modal>;
+export type ModalVariants = RecipeVariants<typeof Modal>;

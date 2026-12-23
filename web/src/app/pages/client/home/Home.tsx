@@ -52,6 +52,7 @@ import {
   useHomeCreateSelected,
   useHomeNewChatSelected,
   useHomeSearchSelected,
+  useHomeSelected,
 } from '../../../hooks/router/useHomeSelected';
 import {
   useInboxInvitesSelected,
@@ -93,6 +94,7 @@ import {
 } from '../../../hooks/useRoomsNotificationPreferences';
 import { usePinnedRoomIds, usePinnedRooms } from '../../../hooks/usePinnedRooms';
 import { PopOut } from '../../../components/popout';
+import { TouchReach } from '../../../styles/TouchReach.css';
 import { UnreadBadge } from '../../../components/unread-badge';
 import { WarmInviteSenders } from '../inbox/Invites';
 
@@ -294,6 +296,7 @@ type SectionAddProps = {
 function SectionAdd({ label, pressed, onClick }: SectionAddProps) {
   return (
     <IconButton
+      className={TouchReach}
       size="300"
       radii="300"
       variant="Background"
@@ -526,7 +529,8 @@ export function Home() {
   const roomLookup = useRooms();
   const navigate = useNavigate();
   const newChatSelected = useHomeNewChatSelected();
-  useNavToActivePathMapper('home');
+  // On a phone Home is also the list behind a page of no list (PageOverHome).
+  useNavToActivePathMapper(useHomeSelected() ? 'home' : undefined);
   const scrollRef = useRef<HTMLDivElement>(null);
   const rooms = useHomeRooms();
   const directs = useDirectRooms();

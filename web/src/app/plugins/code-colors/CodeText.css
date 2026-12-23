@@ -1,0 +1,103 @@
+/* The colors of code. Only colors: nothing here may change the size of a text. */
+
+.light-theme {
+  --code-comment: #0f4777;
+  --code-property: #9b1144;
+  --code-number: #4816a3;
+  --code-string: #4d6900;
+  --code-name: #6b5b00;
+  --code-keyword: #00677d;
+  --code-regex: #80521f;
+  --code-line-number: #6a6a6a;
+}
+
+.dark-theme {
+  --code-comment: #8292a2;
+  --code-property: #ff6199;
+  --code-number: #ae81ff;
+  --code-string: #a6e22e;
+  --code-name: #e6db74;
+  --code-keyword: #66d9ef;
+  --code-regex: #fd971f;
+  --code-line-number: #8f8f8f;
+}
+
+/* Some lines of a long text, a block of their own: when they get their colors,
+   the lines around them need no new layout. */
+.code-block-lines {
+  display: block;
+}
+
+/* A part of a very long line, likewise. */
+.code-line-part {
+  display: inline-block;
+}
+
+/* Where long lines wrap nothing sticks out of a block, so a change in one
+   leaves the others alone in every step up to the painting. */
+.code-wraps .code-block-lines {
+  contain: layout style;
+}
+
+/* Where long lines wrap they go on as one text. */
+.code-wraps .code-line-part {
+  display: inline;
+}
+
+.code-numbered {
+  display: block;
+}
+
+/* The number of a line, left of the text in the room the padding leaves for it.
+   It takes no place in the line, is not selected and not read aloud. */
+.code-line-number {
+  float: left;
+  width: var(--code-gutter);
+  margin-left: calc(-16px - var(--code-gutter));
+  margin-right: 16px;
+  text-align: right;
+  user-select: none;
+  pointer-events: none;
+  color: var(--code-line-number);
+}
+
+.code-line-number::before {
+  content: attr(data-line);
+  content: attr(data-line) / '';
+}
+
+code .token.comment {
+  color: var(--code-comment);
+}
+
+code .token.keyword,
+code .token.heading {
+  color: var(--code-keyword);
+}
+
+code .token.string,
+code .token.inserted {
+  color: var(--code-string);
+}
+
+code .token.number,
+code .token.constant {
+  color: var(--code-number);
+}
+
+code .token.function,
+code .token.type {
+  color: var(--code-name);
+}
+
+code .token.property,
+code .token.tag,
+code .token.deleted {
+  color: var(--code-property);
+}
+
+code .token.variable,
+code .token.regex,
+code .token.meta {
+  color: var(--code-regex);
+}

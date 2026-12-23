@@ -323,7 +323,7 @@ const run = async (page) => {
   console.log('CASE a scroll that drifts left scrolls: pass');
 
   // A wide code block scrolls, also once it is at its end.
-  const code = rowOf('const route').locator('#code-block-content').locator('xpath=..');
+  const code = rowOf('const route').locator('[data-code-scroll]');
   await code.scrollIntoViewIfNeeded();
   await sleep(300);
   const sideways = () => code.evaluate((element) => element.scrollLeft);

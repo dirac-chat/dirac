@@ -27,7 +27,8 @@
 // environment: run it as it comes (calls through its relay, which the suite
 // puts on a free UDP port of 127.0.0.1 and lets reach the test's SFU on a
 // private address), then with DIRAC_SERVER_CALLS=direct and with
-// DIRAC_SERVER_CALLS=off.
+// DIRAC_SERVER_CALLS=off. DIRAC_TEST_SFU_PATH is the path the media server is
+// under (/livekit/sfu; empty: at its own address, as its JWT service names it).
 
 import assert from 'node:assert/strict';
 import { writeFile } from 'node:fs/promises';
@@ -67,7 +68,10 @@ const PATIENCE = { timeout: 60_000 };
 // The homeserver the app signs in to: a proxy that offers the test's JWT
 // service for calls, behind a front that answers link previews as a
 // homeserver does, with a picture elsewhere on the web.
-const rtc = await startRtcProxy({ homeserver, focus, port: 0, frontJwt: true });
+// The call's media server is under a path of its address, as where it shares
+// one with other services.
+const sfuPath = process.env.DIRAC_TEST_SFU_PATH ?? '/livekit/sfu';
+const rtc = await startRtcProxy({ homeserver, focus, port: 0, frontJwt: true, sfuPath });
 const rtcUrl = `http://127.0.0.1:${rtc.port}`;
 const front = await (async () => {
   const server = http.createServer(async (incoming, outgoing) => {
@@ -493,6 +497,13 @@ const run = async () => {
       recorder.rtc.some((entry) => entry.kind === 'pair'),
       'the call never connected'
     );
+    if (sfuPath) {
+      const signaling = `${sfuPath}/rtc`;
+      assert.ok(
+        rtc.sfuRequests.some((path) => path === signaling || path.startsWith(`${signaling}/`)),
+        'the call was not made at the media server under its path'
+      );
+    }
     await sleep(4000);
     await page.goto(`${server.base}/#/home/`);
   });

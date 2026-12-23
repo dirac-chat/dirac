@@ -181,12 +181,21 @@ const checkReceivedDocuments = async (page, friend, roomId, message) => {
   );
   const svgType = 'image/svg+xml';
   const url = await friend.upload(svg, svgType);
-  const imageName = 'vector-preview.svg';
+  // A picture made of pixels shows, under the type its bytes have.
+  const picture = png(48, [0, 0, 255]);
+  const pictureUrl = await friend.upload(picture, 'image/jpeg');
+  const imageName = 'pixel-preview.jpg';
   await friend.sendEvent(roomId, 'm.room.message', {
     msgtype: 'm.image',
     body: imageName,
-    url,
-    info: { w: 48, h: 48, mimetype: svgType, size: svg.length, thumbnail_url: url },
+    url: pictureUrl,
+    info: {
+      w: 48,
+      h: 48,
+      mimetype: 'image/jpeg',
+      size: picture.length,
+      thumbnail_url: pictureUrl,
+    },
   });
   const inlineImage = page.getByTestId('timeline').getByRole('img', { name: imageName });
   await inlineImage.waitFor(PATIENCE);
@@ -228,8 +237,23 @@ const checkReceivedDocuments = async (page, friend, roomId, message) => {
     assert.deepEqual(await readFile(await download.path()), original);
   };
   const imageDownload = page.getByRole('button', { name: /^(Download image|Download)$/ });
-  await save(imageDownload, svg);
+  await save(imageDownload, picture);
   await page.keyboard.press('Escape');
+
+  // An SVG sent as a picture is a file to download, also where it is named as
+  // its own preview.
+  const vectorName = 'vector-preview.svg';
+  await friend.sendEvent(roomId, 'm.room.message', {
+    msgtype: 'm.image',
+    body: vectorName,
+    url,
+    info: { w: 48, h: 48, mimetype: svgType, size: svg.length, thumbnail_url: url },
+  });
+  const vector = message(vectorName);
+  const vectorDownload = vector.getByRole('button', { name: /^Download / });
+  await vectorDownload.waitFor(PATIENCE);
+  assert.equal(await vector.getByRole('img', { name: vectorName }).count(), 0);
+  await save(vectorDownload, svg);
 
   const fileName = 'vector-attachment.svg';
   await friend.sendEvent(roomId, 'm.room.message', {
@@ -240,7 +264,14 @@ const checkReceivedDocuments = async (page, friend, roomId, message) => {
   });
   const svgFile = message(fileName);
   await svgFile.waitFor(PATIENCE);
-  assert.equal(await svgFile.getByRole('button', { name: 'Open File' }).count(), 0);
+  // Opened, it shows its source: text, and nothing of it drawn.
+  await svgFile.getByRole('button', { name: 'Open File' }).click(PATIENCE);
+  const svgSource = page.locator('pre').filter({ hasText: 'Vector fixture' });
+  await svgSource.waitFor(PATIENCE);
+  assert.equal(await svgSource.textContent(), svg.toString());
+  assert.equal(await svgSource.locator('svg, img, object, iframe').count(), 0);
+  await page.keyboard.press('Escape');
+  await svgSource.waitFor({ state: 'detached', ...PATIENCE });
   await save(svgFile.getByRole('button', { name: /^Download / }), svg);
 
   const html = Buffer.from('<p>Plain text viewer fixture</p>');

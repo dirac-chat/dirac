@@ -12,7 +12,6 @@ import {
   as,
   Box,
   Button,
-  Chip,
   config,
   Header,
   Icon,
@@ -23,7 +22,6 @@ import {
   MenuItem,
   RectCords,
   Scroll,
-  Switch,
   Text,
   toRem,
 } from 'folds';
@@ -38,9 +36,14 @@ import { SettingsHeaderClose } from '../../../components/SettingsHeaderClose';
 import { SequenceCard } from '../../../components/sequence-card';
 import { useSetting, useTimeZone } from '../../../state/hooks/settings';
 import { DateFormat, settingsAtom } from '../../../state/settings';
-import { SettingTile } from '../../../components/setting-tile';
-import { KeySymbol } from '../../../utils/key-symbol';
-import { isMacOS } from '../../../utils/user-agent';
+import {
+  SettingTile,
+  SettingInput,
+  SettingMenuButton,
+  SettingMenuChip,
+  SettingSwitch,
+} from '../../../components/setting-tile';
+import { modKeyLabel } from '../../../utils/modKey';
 import {
   DarkTheme,
   getTheme,
@@ -104,7 +107,7 @@ function SelectTheme({ disabled }: { disabled?: boolean }) {
 
   return (
     <>
-      <Button
+      <SettingMenuButton
         size="300"
         variant="Primary"
         outlined
@@ -115,7 +118,7 @@ function SelectTheme({ disabled }: { disabled?: boolean }) {
         aria-disabled={disabled}
       >
         <Text size="T300">{themeNames[selectedTheme.id] ?? selectedTheme.id}</Text>
-      </Button>
+      </SettingMenuButton>
       <PopOut
         anchor={menuCords}
         offset={5}
@@ -186,7 +189,7 @@ function SystemThemePreferences() {
       <SettingTile
         title="Light Theme:"
         after={
-          <Chip
+          <SettingMenuChip
             variant={themeKind === ThemeKind.Light ? 'Primary' : 'Secondary'}
             outlined={themeKind === ThemeKind.Light}
             radii="Pill"
@@ -194,7 +197,7 @@ function SystemThemePreferences() {
             onClick={handleLightThemeMenu}
           >
             <Text size="B300">{themeNames[selectedLightTheme.id] ?? selectedLightTheme.id}</Text>
-          </Chip>
+          </SettingMenuChip>
         }
       />
       <PopOut
@@ -228,7 +231,7 @@ function SystemThemePreferences() {
       <SettingTile
         title="Dark Theme:"
         after={
-          <Chip
+          <SettingMenuChip
             variant={themeKind === ThemeKind.Dark ? 'Primary' : 'Secondary'}
             outlined={themeKind === ThemeKind.Dark}
             radii="Pill"
@@ -236,7 +239,7 @@ function SystemThemePreferences() {
             onClick={handleDarkThemeMenu}
           >
             <Text size="B300">{themeNames[selectedDarkTheme.id] ?? selectedDarkTheme.id}</Text>
-          </Chip>
+          </SettingMenuChip>
         }
       />
       <PopOut
@@ -298,7 +301,7 @@ function PageZoomInput() {
   };
 
   return (
-    <Input
+    <SettingInput
       style={{ width: toRem(100) }}
       variant={pageZoom === parseInt(currentZoom, 10) ? 'Secondary' : 'Success'}
       size="300"
@@ -331,7 +334,7 @@ function Appearance() {
         <SettingTile
           title="System Theme"
           description="Choose between light and dark theme based on system preference."
-          after={<Switch variant="Primary" value={systemTheme} onChange={setSystemTheme} />}
+          after={<SettingSwitch variant="Primary" value={systemTheme} onChange={setSystemTheme} />}
         />
         {systemTheme && <SystemThemePreferences />}
       </SequenceCard>
@@ -347,7 +350,9 @@ function Appearance() {
       <SequenceCard className={SequenceCardStyle} variant="SurfaceVariant" direction="Column">
         <SettingTile
           title="Monochrome Mode"
-          after={<Switch variant="Primary" value={monochromeMode} onChange={setMonochromeMode} />}
+          after={
+            <SettingSwitch variant="Primary" value={monochromeMode} onChange={setMonochromeMode} />
+          }
         />
       </SequenceCard>
 
@@ -506,6 +511,7 @@ function DateHint({ hasChanges, handleReset }: DateHintProps) {
           variant="Secondary"
           size="300"
           radii="300"
+          aria-label="Reset"
         >
           <Icon src={Icons.Cross} size="100" />
         </IconButton>
@@ -518,6 +524,7 @@ function DateHint({ hasChanges, handleReset }: DateHintProps) {
           size="300"
           radii="300"
           aria-pressed={!!anchor}
+          aria-label="Date format help"
         >
           <Icon style={{ opacity: config.opacity.P300 }} size="100" src={Icons.Info} />
         </IconButton>
@@ -565,6 +572,7 @@ function CustomDateFormat({ value, onChange }: CustomDateFormatProps) {
           <Input
             required
             name="customDateFormatInput"
+            aria-label="Custom date format"
             value={dateFormatCustom}
             onChange={handleChange}
             maxLength={16}
@@ -614,7 +622,7 @@ function PresetDateFormat({ value, onChange }: PresetDateFormatProps) {
 
   return (
     <>
-      <Button
+      <SettingMenuButton
         size="300"
         variant="Secondary"
         outlined
@@ -626,7 +634,7 @@ function PresetDateFormat({ value, onChange }: PresetDateFormatProps) {
         <Text size="T300">
           {getDisplayDate(dateFormatItems.find((i) => i.format === value)?.format ?? value)}
         </Text>
-      </Button>
+      </SettingMenuButton>
       <PopOut
         anchor={menuCords}
         offset={5}
@@ -724,7 +732,7 @@ function SelectTimeZone() {
       description="Shows every time in this zone on this device instead of the system's. Stays in effect when developer tools are turned off."
       after={
         <>
-          <Button
+          <SettingMenuButton
             size="300"
             variant="Secondary"
             outlined
@@ -735,7 +743,7 @@ function SelectTimeZone() {
             data-testid="time-zone-button"
           >
             <Text size="T300">{chosen ?? 'System'}</Text>
-          </Button>
+          </SettingMenuButton>
           <PopOut
             anchor={menuCords}
             offset={5}
@@ -831,7 +839,7 @@ function DateAndTime() {
       <SequenceCard className={SequenceCardStyle} variant="SurfaceVariant" direction="Column">
         <SettingTile
           title="24-Hour Time Format"
-          after={<Switch variant="Primary" value={hour24Clock} onChange={setHour24Clock} />}
+          after={<SettingSwitch variant="Primary" value={hour24Clock} onChange={setHour24Clock} />}
         />
       </SequenceCard>
 
@@ -859,22 +867,30 @@ function Editor() {
         <SettingTile
           title="ENTER for Newline"
           description={`Use ${
-            isMacOS() ? KeySymbol.Command : 'Ctrl'
+            modKeyLabel()
           } + ENTER to send message and ENTER for newline.`}
-          after={<Switch variant="Primary" value={enterForNewline} onChange={setEnterForNewline} />}
+          after={
+            <SettingSwitch
+              variant="Primary"
+              value={enterForNewline}
+              onChange={setEnterForNewline}
+            />
+          }
         />
       </SequenceCard>
       <SequenceCard className={SequenceCardStyle} variant="SurfaceVariant" direction="Column">
         <SettingTile
           title="Markdown Formatting"
-          after={<Switch variant="Primary" value={isMarkdown} onChange={setIsMarkdown} />}
+          after={<SettingSwitch variant="Primary" value={isMarkdown} onChange={setIsMarkdown} />}
         />
       </SequenceCard>
       <SequenceCard className={SequenceCardStyle} variant="SurfaceVariant" direction="Column">
         <SettingTile
           title="Hide Typing & Read Receipts"
           description="Turn off both typing status and read receipts to keep your activity private."
-          after={<Switch variant="Primary" value={hideActivity} onChange={setHideActivity} />}
+          after={
+            <SettingSwitch variant="Primary" value={hideActivity} onChange={setHideActivity} />
+          }
         />
       </SequenceCard>
     </Box>
@@ -892,7 +908,9 @@ function PresenceSetting() {
         <SettingTile
           title="Show Presence"
           description="See who is active in member lists and profiles. Turned off, Dirac asks your homeserver nothing about other people's presence. Others still see yours."
-          after={<Switch variant="Primary" value={showPresence} onChange={setShowPresence} />}
+          after={
+            <SettingSwitch variant="Primary" value={showPresence} onChange={setShowPresence} />
+          }
         />
         {(own?.disabled || own?.untold) && (
           <Text size="T200" priority="300" data-testid="presence-off-note">

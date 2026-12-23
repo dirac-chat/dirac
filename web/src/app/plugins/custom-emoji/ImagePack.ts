@@ -3,7 +3,8 @@ import { PackAddress } from './PackAddress';
 import { PackImageReader } from './PackImageReader';
 import { PackImagesReader } from './PackImagesReader';
 import { PackMetaReader } from './PackMetaReader';
-import { ImageUsage, PackContent } from './types';
+import { objectOf } from './packContent';
+import { ImageUsage, PackContent, PackImages } from './types';
 
 export class ImagePack {
   public readonly content: PackContent;
@@ -30,12 +31,10 @@ export class ImagePack {
 
     this.deleted = content.pack === undefined && content.images === undefined;
 
-    this.meta = new PackMetaReader(content.pack ?? {});
-    this.images = new PackImagesReader(content.images ?? {});
-    Object.values(content.images ?? {}).forEach((image) => {
-      if (typeof image?.url === 'string') registerPackMedia(image.url, image.info);
-    });
-    if (typeof content.pack?.avatar_url === 'string') registerPackMedia(content.pack.avatar_url);
+    this.meta = new PackMetaReader(objectOf(content.pack) ?? {});
+    this.images = new PackImagesReader((objectOf(content.images) ?? {}) as PackImages);
+    this.images.collection.forEach((image) => registerPackMedia(image.url, image.info));
+    if (this.meta.avatar) registerPackMedia(this.meta.avatar);
   }
 
   public getImages(usage: ImageUsage): PackImageReader[] {

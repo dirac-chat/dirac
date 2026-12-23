@@ -1,4 +1,12 @@
-import React, { ReactNode, useCallback, useEffect, useRef, useState } from 'react';
+import React, {
+  ReactNode,
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+} from 'react';
 import { useAtomValue, useSetAtom } from 'jotai';
 import {
   CallEmbedContextProvider,
@@ -9,6 +17,7 @@ import {
   reconnectParams,
   useCallTeardown,
   useCallConnected,
+  useCallEmbedRef,
   useCallError,
   useCallJoined,
   useCallThemeSync,
@@ -22,6 +31,9 @@ import { ThemeKind, useTheme } from '../hooks/useTheme';
 import { useSelectedRoom } from '../hooks/router/useSelectedRoom';
 import { ScreenSize, useScreenSizeContext } from '../hooks/useScreenSize';
 import { useDesktopSettings } from '../hooks/useDesktopSettings';
+
+/** Whether the page on the screen is the call's, and shows it. */
+const CallVisibleContext = createContext(false);
 
 const CALL_STARTUP_TIMEOUT_MS = 15_000;
 const noop = () => undefined;
@@ -230,20 +242,43 @@ export function CallEmbedProvider({ children }: CallEmbedProviderProps) {
     <CallEmbedContextProvider value={callEmbed}>
       {callEmbed && <CallUtils embed={callEmbed} />}
       <CallRetryContextProvider value={callRetry}>
-        <CallEmbedRefContextProvider value={callEmbedRef}>{children}</CallEmbedRefContextProvider>
+        <CallEmbedRefContextProvider value={callEmbedRef}>
+          <CallVisibleContext.Provider value={!!callVisible}>
+            {children}
+          </CallVisibleContext.Provider>
+        </CallEmbedRefContextProvider>
       </CallRetryContextProvider>
-      <div
-        data-call-embed-container
-        style={{
-          visibility: callVisible ? undefined : 'hidden',
-          position: 'fixed',
-          top: 0,
-          left: 0,
-          width: '100%',
-          height: '50%',
-        }}
-        ref={callEmbedRef}
-      />
     </CallEmbedContextProvider>
+  );
+}
+
+/**
+ * Where the frame of the account's call is, shown or not, for as long as the
+ * client is: the call's provider puts the frame in it, and the call view lays
+ * it over itself (`useCallEmbedPlacementSync`). It is rendered once, by the
+ * client's layout, in the page's own layer: beside the layers, a phone's page
+ * lies over it. It must stay the same element while a call runs, since a
+ * frame that is moved in the document loads again.
+ */
+export function CallFrame() {
+  const callEmbedRef = useCallEmbedRef();
+  const visible = useContext(CallVisibleContext);
+  const phone = useScreenSizeContext() === ScreenSize.Mobile;
+
+  return (
+    <div
+      data-call-embed-container
+      style={{
+        visibility: visible ? undefined : 'hidden',
+        // In a phone's page layer, or in the window, as the call view's own
+        // offsets are.
+        position: phone ? 'absolute' : 'fixed',
+        top: 0,
+        left: 0,
+        width: '100%',
+        height: '50%',
+      }}
+      ref={callEmbedRef}
+    />
   );
 }

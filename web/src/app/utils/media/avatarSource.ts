@@ -13,6 +13,14 @@ export const avatarMxc = (mx: MediaClient, source?: string): string | undefined 
   return mediaUrlMxc(mx, source);
 };
 
+/**
+ * The address of an avatar picked on this device and not uploaded yet. Every
+ * other avatar comes from the homeserver's media ({@link avatarMxc}): one
+ * that names another address has no picture.
+ */
+export const localAvatar = (source?: string): string | undefined =>
+  source?.startsWith('blob:') ? source : undefined;
+
 export const avatarSource = (
   mx: MediaClient,
   mxc: string,

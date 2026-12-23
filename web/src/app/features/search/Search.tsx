@@ -1,4 +1,3 @@
-import { FocusTrap } from 'focus-trap-react';
 import {
   Avatar,
   Box,
@@ -29,6 +28,7 @@ import React, {
 import { isKeyHotkey } from 'is-hotkey';
 import { useAtom, useAtomValue } from 'jotai';
 import { OverlayCenter } from '../../components/OverlayCenter';
+import { DialogTrap } from '../../components/DialogTrap';
 import { normalize } from '../../utils/AsyncSearch';
 import { guessBestParent } from '../../utils/bestParent';
 import {
@@ -69,12 +69,12 @@ import { roomToUnreadAtom } from '../../state/room/roomToUnread';
 import { UnreadBadge, UnreadBadgeCenter } from '../../components/unread-badge';
 import { searchModalAtom } from '../../state/searchModal';
 import { useKeyDown } from '../../hooks/useKeyDown';
-import { KeySymbol } from '../../utils/key-symbol';
-import { isMacOS } from '../../utils/user-agent';
+import { modKeyLabel } from '../../utils/modKey';
 import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
 import { FullScreenView } from '../../components/FullScreenView';
 import { DialogErrorBoundary } from '../../components/error-boundary';
 import { navigateAfterModalHistory, useModalHistoryClose } from '../../hooks/useModalHistoryClose';
+import { shownHeight } from '../../styles/shownHeight';
 
 enum SearchRoomType {
   Rooms = '#',
@@ -393,6 +393,8 @@ export function SearchContent({
   const handleInputKeyDown: KeyboardEventHandler<HTMLInputElement> = (evt) => {
     const roomId = roomsToRender[listFocus.index];
     if (isKeyHotkey('enter', evt)) {
+      // The focus goes back to the message box at once: this Enter is not for it.
+      evt.preventDefault();
       if (roomId && evt.currentTarget.value.trim() === input) {
         openRoomId(roomId, spaces.includes(roomId));
       }
@@ -461,7 +463,8 @@ export function SearchContent({
             <Spinner size="400" variant="Secondary" />
           </Box>
         )}
-        {roomsToRender.length === 0 && !roomsLoading && (
+        {/* Nothing is said while the search for what is typed is still running. */}
+        {roomsToRender.length === 0 && !roomsLoading && (query === '' || current) && (
           <Box
             style={{ paddingTop: config.space.S700 }}
             grow="Yes"
@@ -630,13 +633,12 @@ export function Search({
   return (
     <Overlay open>
       <OverlayCenter>
-        <FocusTrap
+        <DialogTrap
+          requestClose={requestClose}
           focusTrapOptions={{
-            initialFocus: () => inputRef.current,
-            returnFocusOnDeactivate: false,
+            // On touch too: it is opened to type in, as with a tablet's keyboard.
+            initialFocus: () => inputRef.current ?? false,
             allowOutsideClick: true,
-            clickOutsideDeactivates: true,
-            onDeactivate: requestClose,
             escapeDeactivates: (evt) => {
               evt.stopPropagation();
               return true;
@@ -645,7 +647,10 @@ export function Search({
         >
           <Modal
             size="400"
-            style={{ maxHeight: `min(${toRem(maxHeight)}, 90vh)`, borderRadius: config.radii.R500 }}
+            style={{
+              maxHeight: `min(${toRem(maxHeight)}, ${shownHeight(90)})`,
+              borderRadius: config.radii.R500,
+            }}
           >
             <SearchContent
               requestClose={requestClose}
@@ -661,13 +666,13 @@ export function Search({
                 {footer ?? (
                   <>
                     Type <b>#</b> for rooms, <b>@</b> for DMs and <b>*</b> for spaces. Hotkey:{' '}
-                    <b>{isMacOS() ? KeySymbol.Command : 'Ctrl'} + k</b>
+                    <b>{modKeyLabel()} + k</b>
                   </>
                 )}
               </Text>
             </Box>
           </Modal>
-        </FocusTrap>
+        </DialogTrap>
       </OverlayCenter>
     </Overlay>
   );

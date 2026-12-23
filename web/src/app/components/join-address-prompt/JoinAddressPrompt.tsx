@@ -1,5 +1,4 @@
-import React, { FormEventHandler, useState } from 'react';
-import { FocusTrap } from 'focus-trap-react';
+import React, { FormEventHandler, useState, useId } from 'react';
 import {
   Dialog,
   Overlay,
@@ -17,7 +16,7 @@ import {
   Scroll,
 } from 'folds';
 import { OverlayCenter } from '../OverlayCenter';
-import { stopPropagation } from '../../utils/keyboard';
+import { DialogTrap } from '../DialogTrap';
 import { isRoomAlias, isRoomId } from '../../utils/matrix';
 import { parseMatrixToRoom, parseMatrixToRoomEvent, testMatrixTo } from '../../plugins/matrix-to';
 import { tryDecodeURIComponent } from '../../utils/dom';
@@ -30,6 +29,7 @@ type JoinAddressProps = {
   onCancel: () => void;
 };
 export function JoinAddressPrompt({ onOpen, onCancel }: JoinAddressProps) {
+  const id = useId();
   const mobile = useScreenSizeContext() === ScreenSize.Mobile;
   const [invalid, setInvalid] = useState(false);
 
@@ -86,8 +86,11 @@ export function JoinAddressPrompt({ onOpen, onCancel }: JoinAddressProps) {
         </Text>
       </Box>
       <Box direction="Column" gap="100">
-        <Text size="L400">Address</Text>
+        <Text id={`${id}address`} size="L400">
+          Address
+        </Text>
         <Input
+          aria-labelledby={`${id}address`}
           size="500"
           autoFocus={!mobile}
           name="addressInput"
@@ -122,14 +125,7 @@ export function JoinAddressPrompt({ onOpen, onCancel }: JoinAddressProps) {
   return (
     <Overlay open backdrop={<OverlayBackdrop />}>
       <OverlayCenter>
-        <FocusTrap
-          focusTrapOptions={{
-            initialFocus: false,
-            onDeactivate: onCancel,
-            clickOutsideDeactivates: true,
-            escapeDeactivates: stopPropagation,
-          }}
-        >
+        <DialogTrap requestClose={onCancel}>
           <Dialog variant="Surface">
             <Header
               style={{
@@ -141,13 +137,13 @@ export function JoinAddressPrompt({ onOpen, onCancel }: JoinAddressProps) {
               <Box grow="Yes">
                 <Text size="H4">Join with Address</Text>
               </Box>
-              <IconButton size="300" onClick={onCancel} radii="300">
+              <IconButton size="300" onClick={onCancel} radii="300" aria-label="Close">
                 <Icon src={Icons.Cross} />
               </IconButton>
             </Header>
             {content}
           </Dialog>
-        </FocusTrap>
+        </DialogTrap>
       </OverlayCenter>
     </Overlay>
   );

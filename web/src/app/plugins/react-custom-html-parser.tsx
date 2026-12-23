@@ -4,7 +4,7 @@ import React, {
   ComponentPropsWithoutRef,
   ReactEventHandler,
   ReactNode,
-  Suspense,
+  useId,
   useMemo,
   useState,
 } from 'react';
@@ -22,13 +22,9 @@ import { Box, Chip, config, Header, Icon, IconButton, Icons, Scroll, Text, toRem
 import { IntermediateRepresentation, Opts as LinkifyOpts, OptFn } from 'linkifyjs';
 import { ErrorBoundary } from 'react-error-boundary';
 import { ChildNode } from 'domhandler';
-import {
-  codeBlockAttribs,
-  codeBlocksAround,
-  extractTextFromChildren,
-  spoilerReason,
-} from './htmlNodes';
+import { codeBlockAttribs, extractTextFromChildren, spoilerReason } from './htmlNodes';
 import { CustomEmoji } from '../components/message/CustomEmoji';
+import { InlinePicture } from '../components/message/InlinePicture';
 import { NotificationText, useMentionHighlightSuppressed } from '../components/NotificationText';
 import * as css from '../styles/CustomHtml.css';
 import { getMxIdLocalPart } from '../utils/matrix';
@@ -45,12 +41,9 @@ import {
 import { onEnterOrSpace } from '../utils/keyboard';
 import { copyToClipboard, tryDecodeURIComponent } from '../utils/dom';
 import { useTimeoutToggle } from '../hooks/useTimeoutToggle';
-import { LazyPartCatcher, lazyPart } from '../components/lazy-part';
-import type { NotificationPrism } from './react-prism/ReactPrism';
-
-const ReactPrism = lazyPart<ComponentProps<typeof NotificationPrism>>(() =>
-  import('./react-prism/ReactPrism').then((module) => module.NotificationPrism)
-);
+import { CodeText } from './code-colors/CodeText';
+import { countLines, languageTitle } from './code-colors/colored';
+import { surelyIn } from './code-colors/surely';
 
 export const LINKIFY_OPTS: LinkifyOpts = {
   attributes: {
@@ -275,8 +268,10 @@ export const scaleSystemEmojiWithSpoilers = (formattedBody: string): ReactNode =
   return parse(onlySpoilers, opts);
 };
 
+/** Matches any of these texts, each taken literally; an empty one matches nothing. */
 export const makeHighlightRegex = (highlights: string[]): RegExp | undefined => {
-  const pattern = highlights.map(sanitizeForRegex).join('|');
+  // An empty alternative would match everywhere without getting ahead: endlessly.
+  const pattern = highlights.filter(Boolean).map(sanitizeForRegex).join('|');
   if (!pattern) return undefined;
   return new RegExp(pattern, 'gi');
 };
@@ -300,20 +295,28 @@ export const highlightText = (
     );
   });
 
+/** The name of the language in the class of a `code` element. */
+const languageOfClass = (className: string | undefined): string | undefined =>
+  className?.split(' ')[0].replace(/^language-/, '') || undefined;
+
 export function CodeBlock({ children, content }: { children: ChildNode[]; content: ReactNode }) {
   const attribs = codeBlockAttribs(children);
-  const languageClass = attribs?.class;
   const customLabel = attribs?.['data-label'];
-  const language =
-    languageClass && languageClass.startsWith('language-')
-      ? languageClass.replace('language-', '')
-      : languageClass;
+  const language = languageOfClass(attribs?.class);
+  const contentId = useId();
 
   const LINE_LIMIT = 14;
-  const largeCodeBlock = useMemo(
-    () => extractTextFromChildren(children).split('\n').length > LINE_LIMIT,
-    [children]
-  );
+  const [largeCodeBlock, lines, title] = useMemo(() => {
+    const code = extractTextFromChildren(children);
+    const name = language ?? surelyIn(code);
+    const count = countLines(code);
+    return [
+      count > LINE_LIMIT,
+      // The end of the last line starts no other.
+      code.endsWith('\n') ? count - 1 : count,
+      name && (languageTitle(name) ?? name),
+    ];
+  }, [children, language]);
 
   const [expanded, setExpand] = useState(false);
   const [copied, setCopied] = useTimeoutToggle();
@@ -330,12 +333,17 @@ export function CodeBlock({ children, content }: { children: ChildNode[]; conten
   return (
     <Text size="T300" as="pre" className={css.CodeBlock}>
       <Header data-copy="skip" variant="Surface" size="400" className={css.CodeBlockHeader}>
-        <Box grow="Yes">
+        <Box grow="Yes" alignItems="Center" gap="200">
           <Text size="L400" truncate>
-            {customLabel ?? language ?? 'Code'}
+            {customLabel ?? title ?? 'Code'}
           </Text>
+          {largeCodeBlock && (
+            <Text className={css.CodeBlockLines} size="T200" priority="300">
+              {`${lines} lines`}
+            </Text>
+          )}
         </Box>
-        <Box shrink="No" gap="200">
+        <Box shrink="No" alignItems="Center" gap="200">
           <Chip
             variant={copied ? 'Success' : 'Surface'}
             fill="None"
@@ -352,7 +360,9 @@ export function CodeBlock({ children, content }: { children: ChildNode[]; conten
               outlined
               radii="300"
               onClick={toggleExpand}
-              aria-label={expanded ? 'Collapse' : 'Expand'}
+              aria-label="Show all lines"
+              aria-expanded={expanded}
+              aria-controls={contentId}
             >
               <Icon size="50" src={expanded ? Icons.ChevronTop : Icons.ChevronBottom} />
             </IconButton>
@@ -360,6 +370,7 @@ export function CodeBlock({ children, content }: { children: ChildNode[]; conten
         </Box>
       </Header>
       <Scroll
+        data-code-scroll
         style={{
           maxHeight: largeCodeBlock && !expanded ? toRem(300) : undefined,
           paddingBottom: largeCodeBlock ? config.space.S400 : undefined,
@@ -370,7 +381,7 @@ export function CodeBlock({ children, content }: { children: ChildNode[]; conten
         visibility="Hover"
         hideTrack
       >
-        <div id="code-block-content" className={css.CodeBlockInternal}>
+        <div id={contentId} className={css.CodeBlockInternal}>
           {content}
         </div>
       </Scroll>
@@ -378,6 +389,21 @@ export function CodeBlock({ children, content }: { children: ChildNode[]; conten
     </Text>
   );
 }
+
+/**
+ * How the headings of a message show, and which they are on the page: below
+ * the page's own, which are of the first two levels.
+ */
+const HEADINGS: Partial<
+  Record<string, { as: 'h3' | 'h4' | 'h5' | 'h6'; size: ComponentProps<typeof Text>['size'] }>
+> = {
+  h1: { as: 'h3', size: 'H2' },
+  h2: { as: 'h4', size: 'H3' },
+  h3: { as: 'h5', size: 'H4' },
+  h4: { as: 'h6', size: 'H4' },
+  h5: { as: 'h6', size: 'H5' },
+  h6: { as: 'h6', size: 'H6' },
+};
 
 type HtmlParserParams = {
   linkifyOpts: LinkifyOpts;
@@ -393,43 +419,16 @@ export const getHtmlParser = (
   params: HtmlParserParams
 ): HTMLReactParserOptions => {
   const renderPlainText = (text: string) => text;
-  const renderBlockCode = (
-    block: Element,
-    code: string,
-    props: ComponentPropsWithoutRef<'code'>
-  ) => {
-    const { nodes, parts } = codeBlocksAround(block);
-    let lang = props.className;
-    if (lang === 'language-rs') lang = 'language-rust';
-    else if (lang === 'language-js') lang = 'language-javascript';
-    else if (lang === 'language-ts') lang = 'language-typescript';
-    const fallback = (
-      <code {...props}>
-        <NotificationText
-          text={code}
-          render={renderPlainText}
-          highlightRegex={params.highlightRegex}
-        />
-      </code>
-    );
-    return (
-      <ErrorBoundary fallback={fallback}>
-        {/* Without the highlighter's code the block shows plain; the next block loads it again. */}
-        <LazyPartCatcher fallback={() => fallback}>
-          <Suspense fallback={fallback}>
-            <ReactPrism
-              code={code}
-              parts={parts}
-              index={nodes.indexOf(block)}
-              codeProps={{ ...props, className: lang }}
-              renderText={renderPlainText}
-              highlightRegex={params.highlightRegex}
-            />
-          </Suspense>
-        </LazyPartCatcher>
-      </ErrorBoundary>
-    );
-  };
+  const renderBlockCode = (code: string, props: ComponentPropsWithoutRef<'code'>) => (
+    <ErrorBoundary fallback={<code {...props}>{code}</code>}>
+      <CodeText
+        {...props}
+        code={code}
+        language={languageOfClass(props.className)}
+        highlightRegex={params.highlightRegex}
+      />
+    </ErrorBoundary>
+  );
   const opts: HTMLReactParserOptions = {
     replace: (domNode) => {
       if (domNode instanceof Element && 'name' in domNode) {
@@ -440,49 +439,10 @@ export const getHtmlParser = (
         const props = attributesToProps(attribs) as ReturnType<typeof attributesToProps> &
           Record<string, string>;
 
-        if (name === 'h1') {
+        const heading = HEADINGS[name];
+        if (heading) {
           return (
-            <Text {...props} className={css.Heading} size="H2">
-              {domToReact(children, opts)}
-            </Text>
-          );
-        }
-
-        if (name === 'h2') {
-          return (
-            <Text {...props} className={css.Heading} size="H3">
-              {domToReact(children, opts)}
-            </Text>
-          );
-        }
-
-        if (name === 'h3') {
-          return (
-            <Text {...props} className={css.Heading} size="H4">
-              {domToReact(children, opts)}
-            </Text>
-          );
-        }
-
-        if (name === 'h4') {
-          return (
-            <Text {...props} className={css.Heading} size="H4">
-              {domToReact(children, opts)}
-            </Text>
-          );
-        }
-
-        if (name === 'h5') {
-          return (
-            <Text {...props} className={css.Heading} size="H5">
-              {domToReact(children, opts)}
-            </Text>
-          );
-        }
-
-        if (name === 'h6') {
-          return (
-            <Text {...props} className={css.Heading} size="H6">
+            <Text {...props} as={heading.as} className={css.Heading} size={heading.size}>
               {domToReact(children, opts)}
             </Text>
           );
@@ -500,9 +460,7 @@ export const getHtmlParser = (
           const codeAttribs = codeBlockAttribs(children);
           const codeProps = codeAttribs ? attributesToProps(codeAttribs) : {};
           return (
-            <CodeBlock
-              content={renderBlockCode(domNode, extractTextFromChildren(children), codeProps)}
-            >
+            <CodeBlock content={renderBlockCode(extractTextFromChildren(children), codeProps)}>
               {children}
             </CodeBlock>
           );
@@ -587,7 +545,11 @@ export const getHtmlParser = (
           if (htmlSrc && 'data-mx-emoticon' in props) {
             return <CustomEmoji {...props} mxc={props.src} size={64} roomId={roomId} />;
           }
-          if (htmlSrc) return <img {...props} className={css.Img} src={htmlSrc} />;
+          if (htmlSrc) {
+            const { src, alt, title, width, height } = props;
+            const picture = { mxc: src, alt, title, width, height, roomId };
+            return <InlinePicture key={src} {...picture} />;
+          }
         }
       }
 

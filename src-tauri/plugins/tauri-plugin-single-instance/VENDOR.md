@@ -21,6 +21,8 @@ without a word, with no window anywhere.
   end, with a message on stderr instead of a panic.
 - **An answer from the version before** (no reply body on D-Bus, 1 on Windows)
   counts as taken.
+- **The macOS socket is the user's own**: in the folder macOS keeps for each
+  user, not in `/tmp`, so that every user of a Mac has a Dirac of their own.
 - The callback is `Fn`, so that the place can be asked for again.
 - The `semver` and `deep-link` features and the `dbus_id` option are left out:
   the app uses none of them.

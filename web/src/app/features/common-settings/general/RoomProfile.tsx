@@ -11,7 +11,7 @@ import {
   Text,
   TextArea,
 } from 'folds';
-import React, { FormEventHandler, useCallback, useState } from 'react';
+import React, { FormEventHandler, useCallback, useState, useId } from 'react';
 import Linkify from 'linkify-react';
 import classNames from 'classnames';
 import { SequenceCard } from '../../../components/sequence-card';
@@ -52,6 +52,7 @@ export function RoomProfileEdit({
   topic,
   onClose,
 }: RoomProfileEditProps) {
+  const id = useId();
   const { roomId, summary } = useSettingsRoom();
   const sendState = useSendRoomState();
   const alive = useAlive();
@@ -112,11 +113,13 @@ export function RoomProfileEdit({
       roomAvatar === avatar ? undefined : roomAvatar || null,
       roomName === name ? undefined : roomName,
       roomTopic === topic ? undefined : roomTopic
-    ).then(() => {
-      if (alive()) {
-        onClose();
-      }
-    });
+    )
+      .then(() => {
+        if (alive()) {
+          onClose();
+        }
+      })
+      .catch(() => undefined);
   };
 
   return (
@@ -200,8 +203,11 @@ export function RoomProfileEdit({
       )}
       {canEditAvatar && <AvatarOptimizationSwitch />}
       <Box direction="Inherit" gap="100">
-        <Text size="L400">Name</Text>
+        <Text id={`${id}name`} size="L400">
+          Name
+        </Text>
         <Input
+          aria-labelledby={`${id}name`}
           name="nameInput"
           defaultValue={name}
           variant="Secondary"
@@ -210,8 +216,11 @@ export function RoomProfileEdit({
         />
       </Box>
       <Box direction="Inherit" gap="100">
-        <Text size="L400">Topic</Text>
+        <Text id={`${id}topic`} size="L400">
+          Topic
+        </Text>
         <TextArea
+          aria-labelledby={`${id}topic`}
           name="topicTextArea"
           defaultValue={topic}
           variant="Secondary"

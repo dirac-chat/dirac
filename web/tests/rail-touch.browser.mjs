@@ -254,7 +254,8 @@ const run = async (page) => {
   await folder.scrollIntoViewIfNeeded();
   await page.touchscreen.tap(...(await centerOf(folder)));
   await space('Pine').waitFor(PATIENCE);
-  await space('Pine').scrollIntoViewIfNeeded();
+  // Away from the rail's edges, where a held space scrolls it (below).
+  await space('Pine').evaluate((element) => element.scrollIntoView({ block: 'center' }));
   const oak = await space('Oak').boundingBox();
   const pine = await pickUp(space('Pine'));
   await moveFinger(pine, [oak.x + oak.width / 2, oak.y + 3]);
@@ -583,8 +584,14 @@ const run = async (page) => {
   assert.ok(openName, 'an account picture has no name');
   await page.getByText(`Add to ${openName}`).waitFor(PATIENCE);
   // Add Account adds to none of the accounts: it stands outside their card.
-  const card = await page.getByTestId('add-to-account').boundingBox();
-  const addAccount = await page.getByTestId('add-account-tab').boundingBox();
+  // Both at one moment: the drawer may still be on its way in.
+  const { card, addAccount } = await page.evaluate(() => {
+    const box = (id) => {
+      const rect = document.querySelector(`[data-testid="${id}"]`)?.getBoundingClientRect();
+      return rect && { y: rect.y, height: rect.height };
+    };
+    return { card: box('add-to-account'), addAccount: box('add-account-tab') };
+  });
   assert.ok(card && addAccount);
   assert.ok(addAccount.y >= card.y + card.height + 8, 'Add Account stands with the account');
   assert.ok(addAccount.height >= 44, 'Add Account is too small to tap');

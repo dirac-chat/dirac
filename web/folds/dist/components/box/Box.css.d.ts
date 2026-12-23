@@ -182,28 +182,28 @@ export declare const Box: import("@vanilla-extract/recipes").RuntimeFn<{
             gap: "inherit";
         };
         "0": {
-            gap: `var(--${string})` | `var(--${string}, ${string})` | `var(--${string}, ${number})`;
+            gap: `var(--${string})`;
         };
         "100": {
-            gap: `var(--${string})` | `var(--${string}, ${string})` | `var(--${string}, ${number})`;
+            gap: `var(--${string})`;
         };
         "200": {
-            gap: `var(--${string})` | `var(--${string}, ${string})` | `var(--${string}, ${number})`;
+            gap: `var(--${string})`;
         };
         "300": {
-            gap: `var(--${string})` | `var(--${string}, ${string})` | `var(--${string}, ${number})`;
+            gap: `var(--${string})`;
         };
         "400": {
-            gap: `var(--${string})` | `var(--${string}, ${string})` | `var(--${string}, ${number})`;
+            gap: `var(--${string})`;
         };
         "500": {
-            gap: `var(--${string})` | `var(--${string}, ${string})` | `var(--${string}, ${number})`;
+            gap: `var(--${string})`;
         };
         "600": {
-            gap: `var(--${string})` | `var(--${string}, ${string})` | `var(--${string}, ${number})`;
+            gap: `var(--${string})`;
         };
         "700": {
-            gap: `var(--${string})` | `var(--${string}, ${string})` | `var(--${string}, ${number})`;
+            gap: `var(--${string})`;
         };
     };
     grow: {
@@ -231,4 +231,4 @@ export declare const Box: import("@vanilla-extract/recipes").RuntimeFn<{
         };
     };
 }>;
-export declare type BoxVariants = RecipeVariants<typeof Box>;
+export type BoxVariants = RecipeVariants<typeof Box>;

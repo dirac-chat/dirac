@@ -1,4 +1,3 @@
-import { notifier, notifiesHere } from '../../host/ways';
 import {
   Box,
   Button,
@@ -28,7 +27,9 @@ import React, {
   useSyncExternalStore,
 } from 'react';
 import { Navigate, useBlocker, useLocation, useNavigate } from 'react-router-dom';
+import { notifier, notifiesHere } from '../../host/ways';
 import { OverlayCenter } from '../../components/OverlayCenter';
+import { DialogTrap } from '../../components/DialogTrap';
 import { cancelPendingNavigation } from '../../hooks/useRoomNavigate';
 import {
   drawerAwareAllowOutsideClick,
@@ -223,16 +224,9 @@ function ClientRootOptions() {
         {asking && (
           <Overlay open backdrop={<OverlayBackdrop />}>
             <OverlayCenter>
-              <FocusTrap
-                focusTrapOptions={{
-                  initialFocus: false,
-                  onDeactivate: () => setAsking(false),
-                  clickOutsideDeactivates: true,
-                  escapeDeactivates: stopPropagation,
-                }}
-              >
+              <DialogTrap requestClose={() => setAsking(false)}>
                 <LogoutDialog handleClose={() => setAsking(false)} />
-              </FocusTrap>
+              </DialogTrap>
             </OverlayCenter>
           </Overlay>
         )}
@@ -562,10 +556,10 @@ function AccountProblem({ summary, dismiss }: { summary: AccountSummary; dismiss
             if (event.target === event.currentTarget) dismiss();
           }}
         >
-          <FocusTrap
+          <DialogTrap
             focusTrapOptions={{
-              fallbackFocus: '[data-testid="account-recovery"]',
               delayInitialFocus: false,
+              clickOutsideDeactivates: false,
               allowOutsideClick: true,
               escapeDeactivates: (event) => {
                 if (!event.isComposing) {
@@ -577,7 +571,6 @@ function AccountProblem({ summary, dismiss }: { summary: AccountSummary; dismiss
             }}
           >
             <Dialog
-              tabIndex={-1}
               role="dialog"
               aria-modal
               aria-label={summary.userId ?? 'This account'}
@@ -585,7 +578,7 @@ function AccountProblem({ summary, dismiss }: { summary: AccountSummary; dismiss
             >
               {content}
             </Dialog>
-          </FocusTrap>
+          </DialogTrap>
         </OverlayCenter>
       </Overlay>
     );

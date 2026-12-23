@@ -35,7 +35,9 @@ import { RenderElement, RenderLeaf } from './Elements';
 import { CustomElement } from './slate';
 import * as css from './Editor.css';
 import { toggleKeyboardShortcut } from './keyboard';
+import { withMentionServers } from './mentionServers';
 import { guardElementFocus } from '../../utils/touchFocusGuard';
+import { shownHeight } from '../../styles/shownHeight';
 
 // Each editor needs its own node objects: Slate maps a node to one parent
 // editor, so a shared empty paragraph makes findPath throw in the other one.
@@ -45,6 +47,25 @@ const createInitialValue = (): CustomElement[] => [
     children: [{ text: '' }],
   },
 ];
+
+/**
+ * A field focused from outside, as when a dialog or a menu over it closes, has
+ * its caret at the start. Puts it back where the user was writing.
+ */
+const restoreCaret = (editor: Editor) => {
+  // With changes still to be drawn, the editor puts the caret itself.
+  if (!editor.selection || editor.operations.length > 0) return;
+  let range: globalThis.Range;
+  try {
+    range = ReactEditor.toDOMRange(editor, editor.selection);
+  } catch {
+    // The text on screen is not the editor's yet.
+    return;
+  }
+  const selection = window.getSelection();
+  selection?.removeAllRanges();
+  selection?.addRange(range);
+};
 
 const withInline = (editor: Editor): Editor => {
   const { isInline } = editor;
@@ -99,7 +120,9 @@ const withInlineVoidDeleteFix = (editor: Editor): Editor => {
 };
 
 const createRoomEditor = (): Editor =>
-  withInlineVoidDeleteFix(withInline(withVoid(withReact(withHistory(createEditor())))));
+  withMentionServers(
+    withInlineVoidDeleteFix(withInline(withVoid(withReact(withHistory(createEditor())))))
+  );
 
 export const useEditor = (scope?: string): Editor => {
   const [state, setState] = useState(() => ({ scope, editor: createRoomEditor() }));
@@ -158,7 +181,7 @@ export const CustomEditor = forwardRef<HTMLDivElement, CustomEditorProps>(
       bottom,
       before,
       after,
-      maxHeight = '50vh',
+      maxHeight = shownHeight(50),
       editor,
       initialValue: startWith,
       placeholder,
@@ -185,7 +208,10 @@ export const CustomEditor = forwardRef<HTMLDivElement, CustomEditorProps>(
     // A focus call on this field, ours or Slate's, does nothing while a
     // full-screen view lies over it on a touch device.
     const [editable, setEditable] = useState<HTMLDivElement | null>(null);
-    useEffect(() => (editable ? guardElementFocus(editable) : undefined), [editable]);
+    useEffect(
+      () => (editable ? guardElementFocus(editable, () => restoreCaret(editor)) : undefined),
+      [editable, editor]
+    );
 
     const handleKeydown: KeyboardEventHandler = useCallback(
       (evt) => {
@@ -237,6 +263,7 @@ export const CustomEditor = forwardRef<HTMLDivElement, CustomEditorProps>(
                 readOnly={readOnly}
                 data-editable-name={editableName}
                 className={css.EditorTextarea}
+                aria-label={placeholder}
                 placeholder={placeholder}
                 renderPlaceholder={renderPlaceholder}
                 renderElement={renderElement}

@@ -479,11 +479,8 @@ function UserReport({ userId, requestClose }: { userId: string; requestClose: ()
       label="Report User"
       requestClose={requestClose}
       focusTrapOptions={{
-        initialFocus: false,
-        onDeactivate: requestClose,
         clickOutsideDeactivates: drawerAwareClickOutsideDeactivates,
         allowOutsideClick: drawerAwareAllowOutsideClick,
-        escapeDeactivates: stopPropagation,
       }}
     >
       <ReportViewer

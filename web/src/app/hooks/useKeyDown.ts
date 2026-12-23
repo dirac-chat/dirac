@@ -1,10 +1,15 @@
-import { useEffect } from 'react';
+import { useEffect, useEffectEvent } from 'react';
 
-export const useKeyDown = (target: Window, callback: (evt: KeyboardEvent) => void) => {
+/**
+ * Calls `callback` for every key pressed in `target`, after the fields in it.
+ * The callback may be a new one in each render.
+ */
+export const useKeyDown = (target: Window, callback: (evt: KeyboardEvent) => void): void => {
+  const tell = useEffectEvent(callback);
+
   useEffect(() => {
-    target.addEventListener('keydown', callback);
-    return () => {
-      target.removeEventListener('keydown', callback);
-    };
-  }, [target, callback]);
+    const handleKeyDown = (evt: KeyboardEvent) => tell(evt);
+    target.addEventListener('keydown', handleKeyDown);
+    return () => target.removeEventListener('keydown', handleKeyDown);
+  }, [target]);
 };

@@ -408,7 +408,7 @@ pub(crate) fn refused_linked(error: &(dyn std::error::Error + 'static)) -> bool 
 /// a private, shared, link-local, multicast, documentation or reserved
 /// network, and, for an IPv6 address that carries an IPv4 one (mapped,
 /// NAT64, 6to4), not one whose IPv4 address is any of those.
-pub(crate) fn public(ip: std::net::IpAddr) -> bool {
+pub fn public(ip: std::net::IpAddr) -> bool {
     use std::net::{IpAddr, Ipv4Addr};
     fn public_v4(ip: Ipv4Addr) -> bool {
         let [a, b, c, _] = ip.octets();

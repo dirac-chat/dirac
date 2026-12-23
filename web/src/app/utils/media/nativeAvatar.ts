@@ -1,14 +1,17 @@
+import { asPicture } from './receivedMedia';
+
 // The upload classifier only reads dimensions for formats it can optimize.
-// Other browser-supported formats (e.g. BMP/AVIF/SVG) still need to display.
+// Other browser-supported formats (e.g. BMP/AVIF) still need to display.
 // Read native dimensions before requesting a decode, with a bounded timeout.
 export const withNativeAvatar = async <T>(
   blob: Blob,
   maxPixels: number,
   withImage: (image: HTMLImageElement) => Promise<T>
 ): Promise<T> => {
+  const picture = await asPicture(blob);
   const image = new Image();
   image.decoding = 'async';
-  const url = URL.createObjectURL(blob);
+  const url = URL.createObjectURL(picture);
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     return await Promise.race([

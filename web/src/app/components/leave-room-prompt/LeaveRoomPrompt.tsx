@@ -1,5 +1,4 @@
 import React, { useCallback, useEffect } from 'react';
-import { FocusTrap } from 'focus-trap-react';
 import {
   Dialog,
   Overlay,
@@ -16,10 +15,10 @@ import {
   Spinner,
 } from 'folds';
 import { OverlayCenter } from '../OverlayCenter';
+import { DialogTrap } from '../DialogTrap';
 import { useCommand } from '../../../backend/hooks';
 import { BackendError } from '../../../backend/client';
 import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
-import { stopPropagation } from '../../utils/keyboard';
 import { Drawer } from '../drawer/Drawer';
 import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
 import { mobileOrTablet } from '../../utils/user-agent';
@@ -69,7 +68,7 @@ export function LeavePrompt({
         <Box grow="Yes">
           <Text size="H4">{title}</Text>
         </Box>
-        <IconButton size="300" onClick={onCancel} radii="300">
+        <IconButton size="300" onClick={onCancel} radii="300" aria-label="Close">
           <Icon src={Icons.Cross} />
         </IconButton>
       </Header>
@@ -114,16 +113,9 @@ export function LeavePrompt({
   return (
     <Overlay open backdrop={<OverlayBackdrop />}>
       <OverlayCenter>
-        <FocusTrap
-          focusTrapOptions={{
-            initialFocus: false,
-            onDeactivate: onCancel,
-            clickOutsideDeactivates: true,
-            escapeDeactivates: stopPropagation,
-          }}
-        >
+        <DialogTrap requestClose={onCancel}>
           <Dialog variant="Surface">{content}</Dialog>
-        </FocusTrap>
+        </DialogTrap>
       </OverlayCenter>
     </Overlay>
   );

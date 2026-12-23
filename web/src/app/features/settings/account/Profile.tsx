@@ -11,7 +11,6 @@ import {
   IconButton,
   Icon,
   Icons,
-  Input,
   Avatar,
   Button,
   Dialog,
@@ -22,13 +21,13 @@ import {
 import { DrawerOrModal } from '../../../components/drawer/DrawerOrModal';
 import { SequenceCard } from '../../../components/sequence-card';
 import { SequenceCardStyle } from '../styles.css';
-import { SettingTile } from '../../../components/setting-tile';
+import { SettingInput, SettingTile } from '../../../components/setting-tile';
 import { getMxIdLocalPart } from '../../../utils/matrix';
 import { UserAvatar } from '../../../components/user-avatar';
 import { nameInitials } from '../../../utils/common';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
 import { useFilePicker } from '../../../hooks/useFilePicker';
-import { markSaved, stopPropagation } from '../../../utils/keyboard';
+import { markSaved } from '../../../utils/keyboard';
 import {
   AvatarUpload,
   AvatarUploadItem,
@@ -150,12 +149,6 @@ function ProfileAvatar({ profile, userId }: ProfileProps) {
         desktopContent
         scope="remove-avatar"
         requestClose={() => setAlertRemove(false)}
-        focusTrapOptions={{
-          initialFocus: false,
-          onDeactivate: () => setAlertRemove(false),
-          clickOutsideDeactivates: true,
-          escapeDeactivates: stopPropagation,
-        }}
       >
         <Dialog variant="Surface">
           <Header
@@ -169,7 +162,12 @@ function ProfileAvatar({ profile, userId }: ProfileProps) {
             <Box grow="Yes">
               <Text size="H4">Remove Avatar</Text>
             </Box>
-            <IconButton size="300" onClick={() => setAlertRemove(false)} radii="300">
+            <IconButton
+              size="300"
+              onClick={() => setAlertRemove(false)}
+              radii="300"
+              aria-label="Close"
+            >
               <Icon src={Icons.Cross} />
             </IconButton>
           </Header>
@@ -251,7 +249,7 @@ function ProfileDisplayName({ profile, userId }: ProfileProps) {
           aria-disabled={changingDisplayName || disableSetDisplayname}
         >
           <Box grow="Yes" direction="Column">
-            <Input
+            <SettingInput
               required
               name="displayNameInput"
               value={displayName}
@@ -269,6 +267,7 @@ function ProfileDisplayName({ profile, userId }: ProfileProps) {
                     size="300"
                     radii="300"
                     variant="Secondary"
+                    aria-label="Reset"
                   >
                     <Icon src={Icons.Cross} size="100" />
                   </IconButton>

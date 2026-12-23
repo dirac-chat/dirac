@@ -28,7 +28,10 @@ const textToCustomHtml = (node: Text, opts: OutputOptions): string => {
     if (node.underline) string = `<u>${string}</u>`;
     if (node.strikeThrough) string = `<s>${string}</s>`;
     if (node.code) string = `<code>${string}</code>`;
-    if (node.spoiler) string = `<span data-mx-spoiler>${string}</span>`;
+    if (node.spoiler) {
+      const reason = node.spoilerReason ? `="${sanitizeText(node.spoilerReason)}"` : '';
+      string = `<span data-mx-spoiler${reason}>${string}</span>`;
+    }
   }
 
   if (opts.allowInlineMarkdown && string === sanitizeText(node.text)) {

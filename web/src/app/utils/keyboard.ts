@@ -1,5 +1,6 @@
 import { isKeyHotkey } from 'is-hotkey';
 import { KeyboardEventHandler } from 'react';
+import { DIALOG_FRAME_ATTRIBUTE } from './dialogFocus';
 
 export interface KeyboardEventLike {
   key: string;
@@ -85,12 +86,12 @@ export const markSaved = (field: Element | null | undefined): void => {
   if (isTextField(field)) savedText.set(field, field.value);
 };
 
-/** Whether the focus is in a text field that holds text the user typed and
- * has not saved. */
-const inTypedField = (): boolean => {
+/** The text field with the focus, when it holds text the user typed and has
+ * not saved. */
+const typedField = (): TextField | undefined => {
   const field = document.activeElement;
-  if (!isTextField(field) || !savedText.has(field)) return false;
-  return field.value !== '' && field.value !== savedText.get(field);
+  if (!isTextField(field) || !savedText.has(field)) return undefined;
+  return field.value !== '' && field.value !== savedText.get(field) ? field : undefined;
 };
 
 /**
@@ -98,8 +99,9 @@ const inTypedField = (): boolean => {
  * from one of its text fields, and goes no further (the room behind is not
  * read). It stays open when the Escape belongs to something inside it: an
  * input method's composition, a rich text editor, which cancels an edit or a
- * reply itself, or a text field the user has typed into: an Escape never
- * throws away unsaved text (it may only clear a selection or a list there). A field that closes a list of its own with Escape stops the
+ * reply itself, or a text field the user has typed into: one Escape never
+ * throws away unsaved text. It leaves the field for the dialog around it, and
+ * the next one closes the dialog. A field that closes a list of its own with Escape stops the
  * event, so that it never reaches here. Whether the default was prevented
  * says nothing: a focused button's tooltip prevents it for every Escape.
  */
@@ -108,7 +110,11 @@ export const stopPropagation = (evt: KeyboardEvent): boolean => {
   // browsers send it with the composition's key code once it has ended).
   if (evt.isComposing || evt.keyCode === 229) return false;
   if (document.activeElement?.getAttribute('contenteditable') === 'true') return false;
-  if (inTypedField()) return false;
+  const field = typedField();
+  if (field) {
+    field.closest<HTMLElement>(`[${DIALOG_FRAME_ATTRIBUTE}]`)?.focus();
+    return false;
+  }
 
   evt.stopPropagation();
   return true;

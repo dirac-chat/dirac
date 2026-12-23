@@ -135,12 +135,9 @@ try {
   // Toolbar actions mutate Slate directly, even when Editable is read-only.
   await page.reload();
   await editor.fill('Keep my later formatting');
-  // These icon buttons have no accessible labels. Verify the quote tooltip
-  // before using its position so a toolbar layout change cannot test the wrong action.
-  await page.locator('button').nth(2).click();
-  const quoteButton = page.locator('button').nth(10);
-  await quoteButton.hover();
-  await page.getByText('Block Quote', { exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Formatting', exact: true }).click();
+  const quoteButton = page.getByRole('button', { name: 'Block Quote', exact: true });
+  await quoteButton.waitFor();
   await page.getByText('Save', { exact: true }).click();
   await page.waitForFunction(() => window.messageEditTests.snapshot().sends.length === 1);
   await quoteButton.click();

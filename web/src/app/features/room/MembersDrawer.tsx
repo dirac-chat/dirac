@@ -45,6 +45,7 @@ import { MemberSortMenu } from '../../components/MemberSortMenu';
 import { useOpenUserRoomProfile, useUserRoomProfileState } from '../../state/hooks/userRoomProfile';
 import { useSpaceIdOptionally } from '../../hooks/useSpaceRooms';
 import { ContainerColor } from '../../styles/ContainerColor.css';
+import { TouchReach } from '../../styles/TouchReach.css';
 import { PopOut } from '../../components/popout';
 import { useTypingUsers } from '../../hooks/useTypingUsers';
 import { useAccount } from '../../../backend/hooks';
@@ -378,6 +379,7 @@ function MemberList({
                   </Text>
                 </Box>
                 <IconButton
+                  className={TouchReach}
                   size="300"
                   radii="300"
                   variant="Background"
@@ -467,6 +469,7 @@ function MemberList({
                     }
                   >
                     <Chip
+                      className={TouchReach}
                       onClick={
                         ((evt) =>
                           setAnchor(
@@ -500,6 +503,7 @@ function MemberList({
                     }
                   >
                     <Chip
+                      className={TouchReach}
                       onClick={
                         ((evt) =>
                           setAnchor(

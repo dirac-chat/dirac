@@ -31,11 +31,15 @@ export const TextViewerContent = style([
 export const TextViewerPre = style([
   DefaultReset,
   {
+    // Here too, not only on the code: tabs and the room for numbers follow it.
+    fontFamily: 'monospace',
+    tabSize: 4,
     whiteSpace: 'pre-wrap',
     wordBreak: 'break-word',
   },
 ]);
 
-export const TextViewerPrePadding = style({
-  padding: config.space.S600,
+/** With room at the left for the numbers of the lines. */
+export const TextViewerNumbered = style({
+  padding: `${config.space.S400} ${config.space.S400} ${config.space.S600} calc(var(--code-gutter) + ${config.space.S400})`,
 });

@@ -795,7 +795,7 @@
 .epr39zp {
   border-width: var(--_164xfge26);
 }
-@media (hover: hover) and (pointer: fine) {
+@media (hover: hover) and (pointer: fine), (any-hover: hover) and (any-pointer: fine) {
   .epr39zd:hover {
     background-color: var(--epr39za);
   }
@@ -957,7 +957,7 @@
 ._1bv8u1wj {
   border: var(--_164xfge26) solid var(--_1bv8u1w3);
 }
-@media (hover: hover) and (pointer: fine) {
+@media (hover: hover) and (pointer: fine), (any-hover: hover) and (any-pointer: fine) {
   ._1bv8u1w6:hover {
     background-color: var(--_1bv8u1w1);
   }
@@ -1163,7 +1163,7 @@
 .brs7cek {
   box-shadow: inset 0 0 0 var(--_164xfge26) var(--brs7ce3);
 }
-@media (hover: hover) and (pointer: fine) {
+@media (hover: hover) and (pointer: fine), (any-hover: hover) and (any-pointer: fine) {
   .brs7ce5:hover {
     background-color: var(--brs7ce1);
   }
@@ -1469,7 +1469,7 @@ input:not(:placeholder-shown) + ._1rrvnjmu {
   gap: var(--_164xfge1s);
   padding: 0 var(--_164xfge1u);
 }
-@media (hover: hover) and (pointer: fine) {
+@media (hover: hover) and (pointer: fine), (any-hover: hover) and (any-pointer: fine) {
   ._13tt0gb6:hover {
     background-color: var(--_13tt0gb1);
   }
@@ -2306,4 +2306,4 @@ input:not(:placeholder-shown) + ._1rrvnjmu {
   max-height: 100vh;
   z-index: var(--_164xfge2e);
   pointer-events: none;
-}
+}/*$vite$:1*/

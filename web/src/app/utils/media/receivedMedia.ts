@@ -1,9 +1,15 @@
 import { sniffImageFormat } from './compression/classifyImage';
 import { inspectAnimatedImageBytes } from './animatedImage';
+import { loadPictureWithin } from './loadPictureWithin';
+import { MediaTooLargeError } from './mediaTooLarge';
 
 const BINARY = 'application/octet-stream';
-const SVG = 'image/svg+xml';
 const MAX_RASTER_SIDE = 4096;
+/**
+ * The most pixels a received picture may have to be decoded in the page:
+ * each takes four bytes of memory.
+ */
+export const RECEIVED_MAX_PIXELS = 128_000_000;
 
 const rasterTypes: Partial<Record<ReturnType<typeof sniffImageFormat>, string>> = {
   avif: 'image/avif',
@@ -14,6 +20,47 @@ const rasterTypes: Partial<Record<ReturnType<typeof sniffImageFormat>, string>> 
   tiff: 'image/tiff',
   webp: 'image/webp',
 };
+
+/**
+ * Pictures some browsers show and others do not. Each is a container of
+ * pixels like those above; the browser says whether it can read it.
+ */
+const FTYP_PICTURES = new Set([
+  'heic',
+  'heix',
+  'heif',
+  'heim',
+  'heis',
+  'hevc',
+  'hevx',
+  'mif1',
+  'msf1',
+]);
+const startsWith = (bytes: Uint8Array, start: number[]) =>
+  bytes.length >= start.length && start.every((value, index) => bytes[index] === value);
+const lessCommonType = (header: Uint8Array): string | undefined => {
+  if (startsWith(header, [0x00, 0x00, 0x01, 0x00])) return 'image/x-icon';
+  if (
+    startsWith(header, [0xff, 0x0a]) ||
+    startsWith(header, [0x00, 0x00, 0x00, 0x0c, 0x4a, 0x58, 0x4c, 0x20])
+  ) {
+    return 'image/jxl';
+  }
+  const brand = String.fromCharCode(...header.subarray(4, 12));
+  return brand.startsWith('ftyp') && FTYP_PICTURES.has(brand.slice(4)) ? 'image/heic' : undefined;
+};
+
+/**
+ * A received file whose bytes are of no kind of picture Dirac shows, whatever
+ * type it came with: an SVG or another document, say. It is offered as a
+ * file to download.
+ */
+export class NotAPictureError extends Error {
+  constructor() {
+    super('Not a picture that can be shown');
+    this.name = 'NotAPictureError';
+  }
+}
 
 const mediaTypes = new Set([
   'application/ogg',
@@ -65,17 +112,43 @@ export const isAppMediaUrl = (src: string): boolean => {
 export const rasterImageType = (header: Uint8Array): string | undefined =>
   rasterTypes[sniffImageFormat(header)] ?? inspectAnimatedImageBytes(header).mimeType;
 
-// Keep the source in a detached image so SVG is parsed in image mode. Only
-// the canvas output can become the DOM image's source or leave it via a menu.
-async function rasterize(blob: Blob, type: string): Promise<Blob> {
+/**
+ * The type of picture the first bytes of a file say it is, if any. Text is
+ * none, whatever follows: the containers named by their fifth to eighth byte
+ * (AVIF, HEIC) start with the size of a small box, so with zeros.
+ */
+export const pictureType = (header: Uint8Array): string | undefined => {
+  const type = rasterImageType(header) ?? lessCommonType(header);
+  const boxed = type === 'image/avif' || type === 'image/heic';
+  return boxed && (header[0] !== 0 || header[1] !== 0) ? undefined : type;
+};
+
+/** How many of a file's first bytes tell what it is. */
+const HEADER_BYTES = 512;
+
+/**
+ * `blob`, received from elsewhere, under the type its bytes say it has.
+ * Everything that decodes a received picture goes through this first: a
+ * browser goes by the type to choose how it reads a file, and only a picture
+ * made of pixels may be read here. Rejects with {@link NotAPictureError}
+ * when it is none.
+ */
+export const asPicture = async (blob: Blob): Promise<Blob> => {
+  const type = pictureType(new Uint8Array(await blob.slice(0, HEADER_BYTES).arrayBuffer()));
+  if (!type) throw new NotAPictureError();
+  return blob.type === type ? blob : blob.slice(0, blob.size, type);
+};
+
+// Keep the source in a detached image. Only the canvas output can become the
+// DOM image's source or leave it via a menu.
+async function rasterize(blob: Blob): Promise<Blob> {
   const image = new Image();
-  const url = URL.createObjectURL(blob.slice(0, blob.size, type));
+  const url = URL.createObjectURL(blob);
   const canvas = document.createElement('canvas');
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    image.src = url;
     await Promise.race([
-      image.decode(),
+      loadPictureWithin(image, url, RECEIVED_MAX_PIXELS).then(() => image.decode()),
       new Promise<never>((_, reject) => {
         timer = setTimeout(() => reject(new Error('Image decode timed out')), 10_000);
       }),
@@ -101,13 +174,35 @@ async function rasterize(blob: Blob, type: string): Promise<Blob> {
   }
 }
 
-export async function receivedImage(blob: Blob, declaredType = ''): Promise<Blob> {
-  const header = new Uint8Array(await blob.slice(0, 512).arrayBuffer());
-  const raster = rasterImageType(header);
-  if (raster) return blob.type === raster ? blob : blob.slice(0, blob.size, raster);
-  const isSvg =
-    baseType(blob.type) === SVG ||
-    baseType(declaredType) === SVG ||
-    /<svg[\s/>]/i.test(new TextDecoder().decode(header));
-  return rasterize(blob, isSvg ? SVG : blob.type);
+/** The types every browser Dirac runs in shows as they are. */
+const RASTER_TYPES = new Set(Object.values(rasterTypes));
+
+/**
+ * Refuses a picture too large to be decoded, from the size its file states.
+ * One that does not load at all is left to the view that decodes it.
+ */
+const refuseTooLarge = async (picture: Blob): Promise<void> => {
+  if (typeof Image === 'undefined') return;
+  const image = new Image();
+  const url = URL.createObjectURL(picture);
+  try {
+    await loadPictureWithin(image, url, RECEIVED_MAX_PIXELS);
+  } catch (error) {
+    if (error instanceof MediaTooLargeError) throw error;
+  } finally {
+    image.removeAttribute('src');
+    URL.revokeObjectURL(url);
+  }
+};
+
+/**
+ * `blob` as a picture the page can show. Rejects as {@link asPicture} does,
+ * and with {@link MediaTooLargeError} when it has more than
+ * {@link RECEIVED_MAX_PIXELS}.
+ */
+export async function receivedImage(blob: Blob): Promise<Blob> {
+  const picture = await asPicture(blob);
+  if (!RASTER_TYPES.has(picture.type)) return rasterize(picture);
+  await refuseTooLarge(picture);
+  return picture;
 }

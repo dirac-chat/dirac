@@ -27,7 +27,7 @@ Then open `https://192.0.2.10:8443`. The server asks for its sign-in secret, whi
 docker compose exec dirac cat /data/sign-in-secret
 ```
 
-A browser that signed in stays signed in, across restarts and updates, until it signs out (Sign out in the app's settings) or you replace the secret file and restart the server, which signs every browser out. Nothing ends by time. Only what browsers do on their own can drop it: a browser left unused for longer than it keeps any cookie (400 days in Chromium; the cookie is renewed while the browser uses the server), a private window that is closed, or cleared cookies. Five wrong tries from one address still lock that address out for a while.
+A browser that signed in stays signed in, across restarts and updates, until it signs out (Sign out in the app's settings) or you replace the secret file and restart the server, which signs every browser out. Nothing ends by time. Only what browsers do on their own can drop it: a browser left unused for longer than it keeps any cookie (400 days in Chromium; the cookie is renewed while the browser uses the server), a private window that is closed, or cleared cookies. Five wrong tries from one address still lock that address out for a while, never another one; the secret the server made itself, or one of your own of at least 32 characters, is taken even then.
 
 To update, build the image again from the new sources and run `docker compose up -d`; the data, and every sign-in, stay in its volume.
 

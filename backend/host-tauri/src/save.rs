@@ -160,9 +160,11 @@ pub(crate) struct Downloaded {
 /// backend fetches a linked picture as the user's own Save
 /// ([`dirac_core::LinkedAsk::ByTheUsersSave`]: plain http, their own network
 /// and device included, as v1.9.3 saved it) only once they did, never what
-/// a page asks for on its own.
+/// a page asks for on its own. iOS asks with the file in hand
+/// (`ios::share`), so there a linked picture is fetched only from where the
+/// app itself may.
 fn picked_first(source: &Source) -> bool {
-    matches!(source, Source::Linked(_))
+    matches!(source, Source::Linked(_)) && !cfg!(target_os = "ios")
 }
 
 /// The name the Save dialog suggests for a linked picture: the last part
@@ -1030,6 +1032,10 @@ pub(crate) async fn save<R: Runtime>(
     stopped: watch::Receiver<bool>,
 ) -> Result<Saved, String> {
     let name = file_name(name);
+    #[cfg(target_os = "ios")]
+    if ALWAYS_ASK {
+        return save_shared(webview, content, name, stopped).await;
+    }
     if destination == Destination::Downloads && !ALWAYS_ASK {
         // Without a download folder in the user's settings (no XDG
         // `user-dirs.dirs` on Linux), `Downloads` in the home folder, where
@@ -1071,6 +1077,39 @@ pub(crate) async fn save<R: Runtime>(
         .await
         .map_err(|e| e.to_string())?
     }
+}
+
+/// Hands `content` to iOS as a file called `name`, for the user to put among
+/// their photos, in Files or in another app. The file goes once they have.
+#[cfg(target_os = "ios")]
+async fn save_shared<R: Runtime>(
+    webview: &tauri::Webview<R>,
+    content: Content,
+    name: String,
+    stopped: watch::Receiver<bool>,
+) -> Result<Saved, String> {
+    /// The folder of one file, removed with it.
+    struct Folder(PathBuf);
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let kept = webview.state::<crate::HostState>().saves.dir.clone();
+    let folder = Folder(kept.join(new_handle()));
+    let dir = folder.0.clone();
+    let path = tauri::async_runtime::spawn_blocking(move || {
+        private_dir(&dir)
+            .and_then(|()| content.put_new(&dir, &name, &stopped))
+            .map_err(|e| failure("saving the file", e))
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    Ok(if crate::ios::share(&path).await? {
+        Saved::Saved
+    } else {
+        Saved::Dismissed
+    })
 }
 
 /// What Windows reads from a file's `Zone.Identifier` stream to know that it
@@ -1228,6 +1267,11 @@ pub(crate) fn file_name(name: &str) -> String {
     let last = name.rsplit(['/', '\\']).next().unwrap_or_default();
     let cleaned: String = last
         .chars()
+        // Invisible, and they change the order the name is read in.
+        .filter(|c| {
+            !matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}'
+                | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        })
         .map(|c| match c {
             ':' | '*' | '?' | '"' | '<' | '>' | '|' => '_',
             c if c.is_control() => '_',
@@ -1377,6 +1421,24 @@ mod tests {
         assert_eq!(file_name("console.txt"), "console.txt");
         assert_eq!(file_name("COMPANY.txt"), "COMPANY.txt");
         assert_eq!(file_name("COM10.txt"), "COM10.txt");
+    }
+
+    #[test]
+    fn a_name_reads_in_the_order_of_its_characters() {
+        for mark in [
+            '\u{61c}', '\u{200e}', '\u{200f}', '\u{202a}', '\u{202e}', '\u{2066}', '\u{2069}',
+        ] {
+            assert_eq!(
+                file_name(&format!("notes{mark}2024.txt{mark}")),
+                "notes2024.txt"
+            );
+            assert_eq!(file_name(&format!("C{mark}ON.txt")), "_CON.txt");
+            assert_eq!(file_name(&mark.to_string()), "download");
+        }
+        // Names in other scripts, and emoji of several parts, stay.
+        for name in ["מסמך.pdf", "مستند.pdf", "👩\u{200d}👧.png"] {
+            assert_eq!(file_name(name), name);
+        }
     }
 
     #[test]

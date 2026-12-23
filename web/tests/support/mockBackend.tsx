@@ -91,7 +91,7 @@ const toErrorData = (error: unknown): BackendErrorData => {
   return { code: 'internal', message: error instanceof Error ? error.message : String(error) };
 };
 
-type Subscription = { id: number; seq: number };
+type Subscription = { id: number; seq: number; client: Transport };
 
 /** One stream's fixture: its state, and the subscriptions open on it. */
 abstract class Fixture {
@@ -119,7 +119,10 @@ abstract class Fixture {
 
   private sendSnapshot(sub: Subscription) {
     if (this.holdSnapshots) return;
-    this.backend.deliver({ t: 'snap', sub: sub.id, seq: sub.seq, data: this.snapshotData() });
+    this.backend.deliver(
+      { t: 'snap', sub: sub.id, seq: sub.seq, data: this.snapshotData() },
+      sub.client,
+    );
     // eslint-disable-next-line no-param-reassign
     sub.seq += 1;
   }
@@ -132,7 +135,10 @@ abstract class Fixture {
   gap() {
     this.holdSnapshots = true;
     Array.from(this.subs).forEach((sub) => {
-      this.backend.deliver({ t: 'snap', sub: sub.id, seq: sub.seq + 1, data: this.snapshotData() });
+      this.backend.deliver(
+        { t: 'snap', sub: sub.id, seq: sub.seq + 1, data: this.snapshotData() },
+        sub.client,
+      );
     });
   }
 
@@ -144,7 +150,7 @@ abstract class Fixture {
   protected broadcastOps(ops: unknown[]) {
     if (ops.length === 0) return;
     this.subs.forEach((sub) => {
-      this.backend.deliver({ t: 'diff', sub: sub.id, seq: sub.seq, ops });
+      this.backend.deliver({ t: 'diff', sub: sub.id, seq: sub.seq, ops }, sub.client);
       // eslint-disable-next-line no-param-reassign
       sub.seq += 1;
     });
@@ -152,7 +158,9 @@ abstract class Fixture {
 
   /** Ends every open subscription with an error, as a backend that gave up. */
   end(error: BackendErrorData) {
-    this.subs.forEach((sub) => this.backend.deliver({ t: 'end', sub: sub.id, error }));
+    this.subs.forEach((sub) =>
+      this.backend.deliver({ t: 'end', sub: sub.id, error }, sub.client),
+    );
     this.subs.clear();
   }
 }
@@ -323,7 +331,13 @@ export class MockBackend {
 
   private readonly factories = new Map<string, StreamFactory>();
 
-  private readonly subscriptions = new Map<number, { fixture: AnyFixture; sub: Subscription }>();
+  private readonly subscriptions = new Map<
+    Transport,
+    Map<number, { fixture: AnyFixture; sub: Subscription }>
+  >();
+
+  /** Streams that say nothing, or end at once with an error, whatever their fixture. */
+  private readonly withheld = new Map<StreamName, BackendErrorData | 'silent'>();
 
   private readonly latency: number;
 
@@ -332,12 +346,7 @@ export class MockBackend {
   constructor(options: MockBackendOptions = {}) {
     this.account = options.account ?? '@me:example.org';
     this.latency = options.latency ?? 0;
-    const backend = this;
-    this.transport = {
-      onMessage: () => undefined,
-      send: (up) => backend.receive(up),
-      stage: async (_account, file) => backend.stage(file),
-    };
+    this.transport = this.connect();
     this.client = new BackendClient(this.transport);
     this.replica = new Replica(this.client);
     const summary: AccountSummary = {
@@ -373,6 +382,20 @@ export class MockBackend {
       capabilities: options.capabilities ?? [],
       onLost: () => () => undefined,
     };
+  }
+
+  /**
+   * A connection to this backend, as a host's transport is one. The page's
+   * own client has its own; an app that makes its client itself takes another.
+   */
+  connect(): Transport {
+    const client: Transport = {
+      onMessage: () => undefined,
+      send: (up) => this.receive(up, client),
+      stage: async (_account, file) => this.stage(file),
+    };
+    this.subscriptions.set(client, new Map());
+    return client;
   }
 
   /** Answers a command with a handler. A later handler replaces an earlier one. */
@@ -469,6 +492,12 @@ export class MockBackend {
     return this;
   }
 
+  /** Has every subscription to a stream wait for ever, or end with `error`. */
+  withhold(stream: StreamName, error?: BackendError): this {
+    this.withheld.set(stream, error ? toErrorData(error) : 'silent');
+    return this;
+  }
+
   /** The fixture of a stream, made by its factory if there is one. */
   fixture<S extends StreamName>(
     stream: S,
@@ -503,9 +532,9 @@ export class MockBackend {
   }
 
   /** Sends a message to the page, as a real transport would: later, not now. */
-  deliver(down: Down) {
+  deliver(down: Down, client: Transport = this.transport) {
     setTimeout(() => {
-      this.transport.onMessage(down);
+      client.onMessage(down);
       if (down.t === 'res') this.answered += 1;
     }, this.latency);
   }
@@ -523,24 +552,33 @@ export class MockBackend {
     console.warn(`[mock backend] unhandled: ${what}`);
   }
 
-  private receive(up: Up) {
+  private receive(up: Up, client: Transport) {
     switch (up.t) {
       case 'req':
-        this.request(up.id, up.method, up.params, up.account);
+        this.request(up.id, up.method, up.params, up.account, client);
         break;
       case 'sub': {
+        const withheld = this.withheld.get(up.stream as StreamName);
+        if (withheld === 'silent') break;
+        if (withheld) {
+          this.deliver({ t: 'end', sub: up.id, error: withheld }, client);
+          break;
+        }
         const fixture = this.lookup(up.stream as StreamName, up.params, up.account ?? null);
         if (!fixture) {
           this.note(`stream ${up.stream} ${stableKey(up.params)}`);
-          this.deliver({
-            t: 'end',
-            sub: up.id,
-            error: { code: 'bad_request', message: `No fixture for the ${up.stream} stream` },
-          });
+          this.deliver(
+            {
+              t: 'end',
+              sub: up.id,
+              error: { code: 'bad_request', message: `No fixture for the ${up.stream} stream` },
+            },
+            client,
+          );
           break;
         }
-        const sub: Subscription = { id: up.id, seq: 0 };
-        this.subscriptions.set(up.id, { fixture, sub });
+        const sub: Subscription = { id: up.id, seq: 0, client };
+        this.subscriptions.get(client)?.set(up.id, { fixture, sub });
         fixture.begin(sub);
         break;
       }
@@ -548,34 +586,43 @@ export class MockBackend {
         this.replies.push(up.result);
         break;
       case 'unsub': {
-        const open = this.subscriptions.get(up.id);
+        const open = this.subscriptions.get(client)?.get(up.id);
         if (!open) break;
         open.fixture.subs.delete(open.sub);
-        this.subscriptions.delete(up.id);
+        this.subscriptions.get(client)?.delete(up.id);
         break;
       }
       default:
     }
   }
 
-  private request(id: number, method: string, params: unknown, account: string | undefined) {
+  private request(
+    id: number,
+    method: string,
+    params: unknown,
+    account: string | undefined,
+    client: Transport,
+  ) {
     this.calls.push({ method, params, account });
     const handler = this.handlers.get(method);
     if (!handler) {
       this.note(`command ${method}`);
-      this.deliver({
-        t: 'res',
-        id,
-        ok: false,
-        error: { code: 'bad_request', message: `No fixture for the ${method} command` },
-      });
+      this.deliver(
+        {
+          t: 'res',
+          id,
+          ok: false,
+          error: { code: 'bad_request', message: `No fixture for the ${method} command` },
+        },
+        client,
+      );
       return;
     }
     Promise.resolve()
       .then(() => handler(params as never, account, id))
       .then(
-        (result) => this.deliver({ t: 'res', id, ok: true, result }),
-        (error) => this.deliver({ t: 'res', id, ok: false, error: toErrorData(error) }),
+        (result) => this.deliver({ t: 'res', id, ok: true, result }, client),
+        (error) => this.deliver({ t: 'res', id, ok: false, error: toErrorData(error) }, client),
       );
   }
 }
@@ -639,6 +686,8 @@ export type MockBackendView = {
   unhandled: () => string[];
   answered: () => number;
   replies: () => unknown[];
+  /** The bytes of every file the page staged, in order. */
+  staged: () => Promise<number[][]>;
 };
 
 declare global {
@@ -654,6 +703,12 @@ export const exposeMockBackend = (backend: MockBackend): void => {
     unhandled: () => backend.unhandled.slice(),
     answered: () => backend.answered,
     replies: () => JSON.parse(JSON.stringify(backend.replies)),
+    staged: () =>
+      Promise.all(
+        [...backend.staged.values()].map(async (file) =>
+          Array.from(new Uint8Array(await file.arrayBuffer()))
+        )
+      ),
   };
   window.mockBackend = view;
 };

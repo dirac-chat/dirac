@@ -12,6 +12,7 @@ import { useAtomValue } from 'jotai';
 
 import { createMentionElement, moveCursor, replaceWithElement } from '../utils';
 import { BlockType } from '../types';
+import { rememberMentionServers } from '../mentionServers';
 import { useRooms } from '../../../hooks/useRooms';
 import { useMediaUrl } from '../../../hooks/useMediaClient';
 import { useAccount, useCommand } from '../../../../backend/hooks';
@@ -150,6 +151,7 @@ export function RoomMentionAutocomplete({
     command('room.via', { roomId: roomAliasOrId })
       .then((via) => {
         if (via.length === 0) return;
+        rememberMentionServers(roomAliasOrId, via);
         HistoryEditor.withoutSaving(editor, () =>
           Transforms.setNodes(
             editor,

@@ -12,7 +12,7 @@
 //! reaches that cap.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     net::IpAddr,
     path::{Path, PathBuf},
     sync::Mutex,
@@ -34,10 +34,13 @@ const FREE_FAILURES: u32 = 5;
 /// The first lockout, doubled at every further wrong guess, up to [`MOST_LOCKOUT`].
 const FIRST_LOCKOUT: Duration = Duration::from_secs(60);
 const MOST_LOCKOUT: Duration = Duration::from_secs(60 * 60);
-/// Wrong guesses from everyone together within [`GLOBAL_SPAN`] before no
-/// guess is taken from anyone until the span has passed.
+/// Wrong guesses from everyone together within [`GLOBAL_SPAN`] before an
+/// address is locked out at its first wrong one.
 const GLOBAL_FAILURES: usize = 30;
 const GLOBAL_SPAN: Duration = Duration::from_secs(60 * 60);
+/// A secret of this many characters, as the server makes them, cannot be
+/// found by guessing: the right one is taken whoever else guessed wrong.
+const BEYOND_GUESSING: usize = 32;
 
 /// The cookie's name over HTTPS: the browser keeps a `__Host-` cookie to
 /// this exact origin, sent only over HTTPS.
@@ -148,10 +151,26 @@ struct SessionsFile {
 
 #[derive(Default)]
 struct Guesses {
-    /// Wrong guesses by address, and until when it is locked out.
-    by_address: HashMap<IpAddr, (u32, Option<Instant>)>,
-    /// When each recent wrong guess came, from anyone.
-    recent: Vec<Instant>,
+    /// The wrong guesses of each address ([`counted_as`]).
+    by_address: HashMap<IpAddr, Wrong>,
+    /// When the latest wrong guesses came, from anyone, at most
+    /// [`GLOBAL_FAILURES`] of them.
+    recent: VecDeque<Instant>,
+}
+
+struct Wrong {
+    count: u32,
+    last: Instant,
+    locked_until: Option<Instant>,
+}
+
+/// The address a guess from `from` counts for: one network has every IPv6
+/// address of a /64.
+fn counted_as(from: IpAddr) -> IpAddr {
+    match from {
+        IpAddr::V6(ip) => IpAddr::V6((u128::from(ip) & (u128::MAX << 64)).into()),
+        v4 => v4,
+    }
 }
 
 /// A live session, and whether its browser is due to get the cookie again.
@@ -171,6 +190,9 @@ pub enum Refusal {
 
 pub struct Auth {
     secret: [u8; 32],
+    /// Whether the secret is short enough that the right one, too, must wait
+    /// while its address is locked out.
+    guessable: bool,
     secret_tag: String,
     file: PathBuf,
     sessions: Mutex<HashMap<String, Stored>>,
@@ -180,6 +202,7 @@ pub struct Auth {
 impl Auth {
     /// The sign-in of the secret `secret`, with sessions kept in `file`.
     pub fn new(secret: &str, file: PathBuf) -> Self {
+        let guessable = secret.len() < BEYOND_GUESSING;
         let secret = hash(secret);
         let secret_tag = hex(&Sha256::digest(secret)[..8]);
         let sessions = match std::fs::read_to_string(&file) {
@@ -201,6 +224,7 @@ impl Auth {
         };
         Self {
             secret,
+            guessable,
             secret_tag,
             file,
             sessions: Mutex::new(sessions),
@@ -223,38 +247,52 @@ impl Auth {
     }
 
     /// Takes a guess at the secret from `from`: a new session's cookie
-    /// value when it is right.
+    /// value when it is right. Only wrong guesses count, and they hold up
+    /// their own address alone.
     pub fn sign_in(&self, from: IpAddr, guess: &str) -> Result<String, Refusal> {
         let at = Instant::now();
+        let right = same(&hash(guess.trim()), &self.secret);
+        let address = counted_as(from);
         {
             let mut guesses = self.guesses.lock().unwrap();
-            guesses
-                .recent
-                .retain(|t| at.duration_since(*t) < GLOBAL_SPAN);
-            if guesses.recent.len() >= GLOBAL_FAILURES {
-                let first = guesses.recent[0];
-                return Err(Refusal::Locked(
-                    GLOBAL_SPAN.saturating_sub(at.duration_since(first)),
-                ));
-            }
-            if let Some((_, Some(until))) = guesses.by_address.get(&from)
-                && *until > at
+            let Guesses { by_address, recent } = &mut *guesses;
+            recent.retain(|t| at.duration_since(*t) < GLOBAL_SPAN);
+            by_address.retain(|_, wrong| {
+                at.duration_since(wrong.last) < GLOBAL_SPAN
+                    || wrong.locked_until.is_some_and(|until| until > at)
+            });
+            if let Some(until) = by_address.get(&address).and_then(|w| w.locked_until)
+                && until > at
+                && (!right || self.guessable)
             {
-                return Err(Refusal::Locked(*until - at));
+                return Err(Refusal::Locked(until - at));
             }
-            if !same(&hash(guess.trim()), &self.secret) {
-                guesses.recent.push(at);
-                let entry = guesses.by_address.entry(from).or_insert((0, None));
-                entry.0 += 1;
-                if entry.0 >= FREE_FAILURES {
-                    let doublings = (entry.0 - FREE_FAILURES).min(10);
+            if !right {
+                if recent.len() == GLOBAL_FAILURES {
+                    recent.pop_front();
+                }
+                recent.push_back(at);
+                let free = if recent.len() == GLOBAL_FAILURES {
+                    1
+                } else {
+                    FREE_FAILURES
+                };
+                let wrong = by_address.entry(address).or_insert(Wrong {
+                    count: 0,
+                    last: at,
+                    locked_until: None,
+                });
+                wrong.count += 1;
+                wrong.last = at;
+                if wrong.count >= free {
+                    let doublings = (wrong.count - free).min(10);
                     let lockout = (FIRST_LOCKOUT * 2u32.pow(doublings)).min(MOST_LOCKOUT);
-                    entry.1 = Some(at + lockout);
+                    wrong.locked_until = Some(at + lockout);
                 }
                 tracing::warn!(%from, "a wrong sign-in secret");
                 return Err(Refusal::Wrong);
             }
-            guesses.by_address.remove(&from);
+            by_address.remove(&address);
         }
         tracing::info!(%from, "a browser signed in");
         Ok(self.new_session())
@@ -471,38 +509,75 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// A secret of the owner's own, short enough to be guessed at.
+    const CHOSEN: &str = "the right secret here";
+
     #[test]
     fn wrong_guesses_lock_an_address_out() {
         let dir = dir();
-        let auth = Auth::new("the right secret here", dir.join("s.json"));
+        let auth = Auth::new(CHOSEN, dir.join("s.json"));
         let ip: IpAddr = "192.0.2.7".parse().unwrap();
         let other: IpAddr = "192.0.2.8".parse().unwrap();
         for _ in 0..FREE_FAILURES {
             assert_eq!(auth.sign_in(ip, "nope"), Err(Refusal::Wrong));
         }
-        // Even the right secret waits out the lockout.
-        assert!(matches!(
-            auth.sign_in(ip, "the right secret here"),
-            Err(Refusal::Locked(_))
-        ));
+        // Even the right secret waits out the lockout, when it is one that
+        // could be guessed.
+        assert!(matches!(auth.sign_in(ip, CHOSEN), Err(Refusal::Locked(_))));
         // Another address is not held up by it.
-        assert!(auth.sign_in(other, "the right secret here").is_ok());
+        assert!(auth.sign_in(other, CHOSEN).is_ok());
         std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
-    fn many_wrong_guesses_from_anywhere_stop_everyone() {
+    fn the_secret_the_server_makes_is_always_taken() {
         let dir = dir();
-        let auth = Auth::new("the right secret here", dir.join("s.json"));
-        for i in 0..GLOBAL_FAILURES {
+        let secret = random_token();
+        let auth = Auth::new(&secret, dir.join("s.json"));
+        let ip: IpAddr = "192.0.2.7".parse().unwrap();
+        for _ in 0..FREE_FAILURES {
+            assert_eq!(auth.sign_in(ip, "nope"), Err(Refusal::Wrong));
+        }
+        // A wrong one still waits, and does not count while it does.
+        assert!(matches!(auth.sign_in(ip, "nope"), Err(Refusal::Locked(_))));
+        assert!(auth.sign_in(ip, &secret).is_ok());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn wrong_guesses_from_everywhere_hold_up_nobody_else() {
+        let dir = dir();
+        let auth = Auth::new(CHOSEN, dir.join("s.json"));
+        for i in 0..GLOBAL_FAILURES + 20 {
             let ip: IpAddr = format!("198.51.100.{i}").parse().unwrap();
             assert_eq!(auth.sign_in(ip, "nope"), Err(Refusal::Wrong));
         }
-        let fresh: IpAddr = "203.0.113.1".parse().unwrap();
+        let owner: IpAddr = "203.0.113.1".parse().unwrap();
+        assert!(auth.sign_in(owner, CHOSEN).is_ok());
+        // Meanwhile one wrong guess is enough to have to wait.
+        assert_eq!(auth.sign_in(owner, "nope"), Err(Refusal::Wrong));
         assert!(matches!(
-            auth.sign_in(fresh, "the right secret here"),
+            auth.sign_in(owner, CHOSEN),
             Err(Refusal::Locked(_))
         ));
+        assert_eq!(auth.guesses.lock().unwrap().recent.len(), GLOBAL_FAILURES);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn one_network_has_the_tries_of_one_address() {
+        let dir = dir();
+        let auth = Auth::new(CHOSEN, dir.join("s.json"));
+        let from = |ip: &str| ip.parse::<IpAddr>().unwrap();
+        for i in 0..FREE_FAILURES {
+            let ip = from(&format!("2001:db8:0:1::{i}"));
+            assert_eq!(auth.sign_in(ip, "nope"), Err(Refusal::Wrong));
+        }
+        assert!(matches!(
+            auth.sign_in(from("2001:db8:0:1:ffff::"), "nope"),
+            Err(Refusal::Locked(_))
+        ));
+        assert!(auth.sign_in(from("2001:db8:0:2::1"), CHOSEN).is_ok());
         std::fs::remove_dir_all(dir).unwrap();
     }
 

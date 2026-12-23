@@ -220,7 +220,13 @@ impl Service {
         program: impl Into<std::path::PathBuf>,
         args: impl IntoIterator<Item = impl Into<std::ffi::OsString>>,
     ) {
-        let _ = self.worker.set(Worker::new(program, args));
+        self.start_thumbnails_with(Worker::new(program, args));
+    }
+
+    /// As [`Service::set_thumbnail_worker`], with a worker that needs more
+    /// than a program to start.
+    pub fn start_thumbnails_with(&self, worker: Worker) {
+        let _ = self.worker.set(worker);
     }
 
     /// What starts a thumbnail worker: None where the host has none, or none

@@ -1,4 +1,4 @@
-import React, { FormEventHandler, ReactNode, useCallback, useState } from 'react';
+import React, { FormEventHandler, ReactNode, useCallback, useState, useId } from 'react';
 import {
   Box,
   Text,
@@ -27,6 +27,7 @@ import {
   packOptimizationLabel,
 } from './PackUpload';
 import { PackUploadSession } from '../../utils/media/uploadPackMedia';
+import { localAvatar } from '../../utils/media/avatarSource';
 import { useSetting } from '../../state/preferences';
 import { PackMetaReader } from '../../plugins/custom-emoji';
 
@@ -50,7 +51,7 @@ function ImagePackAvatar({ url, name }: ImagePackAvatarProps) {
         style={{ width: '100%', height: '100%', objectFit: 'contain' }}
       />
     );
-  else if (url) content = <AvatarImage src={url} alt={name ?? 'Unknown'} />;
+  else if (localAvatar(url)) content = <AvatarImage src={url} alt={name ?? 'Unknown'} />;
   return (
     <Avatar size="500" className={ContainerColor({ variant: 'Secondary' })}>
       {content}
@@ -111,6 +112,7 @@ type ImagePackProfileEditProps = {
   onSave: (meta: PackMetaReader) => void;
 };
 export function ImagePackProfileEdit({ meta, onCancel, onSave }: ImagePackProfileEditProps) {
+  const labelId = useId();
   const [avatar, setAvatar] = useState(meta.avatar);
 
   const avatarUrl = avatar;
@@ -226,12 +228,24 @@ export function ImagePackProfileEdit({ meta, onCancel, onSave }: ImagePackProfil
         </Box>
       </Box>
       <Box direction="Inherit" gap="100">
-        <Text size="L400">Name</Text>
-        <Input name="nameInput" defaultValue={meta.name} variant="Secondary" radii="300" required />
+        <Text id={`${labelId}name`} size="L400">
+          Name
+        </Text>
+        <Input
+          aria-labelledby={`${labelId}name`}
+          name="nameInput"
+          defaultValue={meta.name}
+          variant="Secondary"
+          radii="300"
+          required
+        />
       </Box>
       <Box direction="Inherit" gap="100">
-        <Text size="L400">Attribution</Text>
+        <Text id={`${labelId}attribution`} size="L400">
+          Attribution
+        </Text>
         <TextArea
+          aria-labelledby={`${labelId}attribution`}
           name="attributionTextArea"
           defaultValue={meta.attribution}
           variant="Secondary"

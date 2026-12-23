@@ -4,6 +4,7 @@
 // in the same image without a blank frame; a tile that shrinks keeps it.
 // Once reduced, the tile never draws the original again.
 import assert from 'node:assert/strict';
+import { answerPictures } from './support/answeredPictures.mjs';
 import { openHarnessBrowser } from './support/harnessBrowser.mjs';
 
 const browser = await openHarnessBrowser(process.env.INLINE_PREVIEW_TEST_BROWSER ?? 'msedge');
@@ -33,9 +34,8 @@ try {
     'base64'
   );
   let fetched = 0;
-  await page.route('**/__media/**', async (route) => {
+  await answerPictures(page, screenshot, () => {
     fetched += 1;
-    await route.fulfill({ contentType: 'image/png', body: screenshot });
   });
 
   const run = (name, ...values) =>
@@ -74,10 +74,7 @@ try {
   // A window dragged wider: the tile grows in many small steps; the picture
   // is made again once, after the size settles, in the same image.
   await run('watch');
-  for (const width of [210, 225, 240, 255, 270, 285, 300]) {
-    await run('resize', width, 300);
-    await page.waitForTimeout(40);
-  }
+  await run('drag', [210, 225, 240, 255, 270, 285, 300], 300);
   await drawnAt(304, 'reduced again for the wider tile');
   await page.waitForTimeout(600);
   let watch = await run('unwatch');

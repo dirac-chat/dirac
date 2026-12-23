@@ -1,5 +1,5 @@
 import React, { CSSProperties, ReactNode } from "react";
-declare type PlaceholderFieldProps = {
+type PlaceholderFieldProps = {
     placeholder?: string;
     className?: string;
     style?: CSSProperties;
@@ -17,9 +17,9 @@ export declare const placeholderInputClass: string;
 export declare const Input: React.ForwardRefExoticComponent<Omit<React.AllHTMLAttributes<HTMLInputElement>, "size"> & {
     before?: ReactNode;
     after?: ReactNode;
-    inputSize?: number | undefined;
+    inputSize?: number;
     /** Draw the placeholder over the field, so it ends in an ellipsis also while focused. */
-    drawnPlaceholder?: boolean | undefined;
+    drawnPlaceholder?: boolean;
 } & {
     variant?: "Background" | "Surface" | "SurfaceVariant" | "Primary" | "Secondary" | "Success" | "Warning" | "Critical" | undefined;
     size?: "300" | "400" | "500" | undefined;

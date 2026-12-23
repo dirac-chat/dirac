@@ -936,7 +936,8 @@ export type MessageProps = {
   /** Picks the message to answer; `startThread` answers it in its thread. */
   onReply: (item: EventItem, startThread?: boolean) => void;
   /** A swipe to the left answers the message, when it can be answered at all. */
-  canSwipeReply?: boolean;
+  /** Whether answering is possible here at all: the user may write. */
+  offersReply?: boolean;
   onEdit?: (item?: EventItem) => void;
   onReactionToggle: (itemId: string, key: string, shortcode?: string, source?: 'join') => void;
   onPinToggle?: (eventId: string) => void;
@@ -977,7 +978,7 @@ export const Message = as<'div', MessageProps>(
       onUserClick,
       onUsernameClick,
       onReply,
-      canSwipeReply,
+      offersReply,
       onReactionToggle,
       onEdit,
       onPinToggle,
@@ -1012,7 +1013,7 @@ export const Message = as<'div', MessageProps>(
     const echoCanSendReaction = canSendReaction && !localEcho;
     // A message still on its way can be edited: the send queue applies it.
     const canEdit = canEditMessage(item) && !!onEdit;
-    const canReply = !localEcho && item.canReply && !!replyDraftOf(item);
+    const canReply = !!offersReply && !localEcho && item.canReply && !!replyDraftOf(item);
     // A thread starts at a message that is not itself in one. As in v1.9.3,
     // "Reply in thread" picks the message as the one answered, in its thread;
     // the thread opens once the answer is sent.
@@ -1151,6 +1152,7 @@ export const Message = as<'div', MessageProps>(
           size="300"
           data-user-id={senderId}
           onClick={onUserClick}
+          aria-label={senderDisplayName}
         >
           <UserAvatar
             userId={senderId}
@@ -1303,7 +1305,7 @@ export const Message = as<'div', MessageProps>(
         <SwipeReply
           ref={swipeReplyRef}
           identity={item.id}
-          disabled={!canSwipeReply || !!edit || !canReply}
+          disabled={!!edit || !canReply}
           onReply={() => onReply(item)}
         />
         {!edit && (everInteracted || !!menuAnchor || !!emojiBoardAnchor) && (
@@ -1326,6 +1328,7 @@ export const Message = as<'div', MessageProps>(
                 )}
                 {echoCanSendReaction && (
                   <PopOut
+                    wideSheet
                     position="Bottom"
                     align={emojiBoardAnchor?.width === 0 ? 'Start' : 'End'}
                     offset={emojiBoardAnchor?.width === 0 ? 0 : undefined}

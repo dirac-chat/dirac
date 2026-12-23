@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Box, Button, Text, config } from 'folds';
 import { Modal500 } from './Modal500';
 import { AlreadySignedIn, onAlreadySignedIn } from '../utils/alreadySignedIn';
+import { DIALOG_START } from '../utils/dialogFocus';
 
 /**
  * Says that a login went to an account this device had signed in already,
@@ -34,7 +35,7 @@ export function AlreadySignedInNotice() {
             account&apos;s devices.
           </Text>
         )}
-        <Button variant="Primary" onClick={close}>
+        <Button {...DIALOG_START} variant="Primary" onClick={close}>
           <Text size="B400">OK</Text>
         </Button>
       </Box>
