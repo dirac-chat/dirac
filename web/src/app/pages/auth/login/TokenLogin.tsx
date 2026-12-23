@@ -18,6 +18,7 @@ import {
 } from './loginUtil';
 import { AuthWaiting } from '../AuthWaiting';
 import { useHandOver } from '../leftLogin';
+import { useSignInUnderWay } from '../signInUnderWay';
 import type { LoggedIn } from '../../../../backend/protocol.gen';
 
 export function LoginTokenError({ message }: { message: string }) {
@@ -77,6 +78,8 @@ export function TokenLogin({ token, ssoAttempt, slot }: TokenLoginProps) {
     loginState.status === AsyncStatus.Success ? loginState.data : undefined,
     ssoAttempt
   );
+  const pending = loginState.status !== AsyncStatus.Error && !switchFailure;
+  useSignInUnderWay(pending);
 
   return (
     <>
@@ -112,9 +115,7 @@ export function TokenLogin({ token, ssoAttempt, slot }: TokenLoginProps) {
           )}
         </>
       )}
-      {loginState.status !== AsyncStatus.Error && !switchFailure && (
-        <AuthWaiting label="Signing in" />
-      )}
+      {pending && <AuthWaiting label="Signing in" />}
     </>
   );
 }

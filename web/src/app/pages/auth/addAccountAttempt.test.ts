@@ -9,6 +9,7 @@ import {
   isClaimed,
   runOnSlot,
   settleClaims,
+  wasVoided,
 } from './addAccountAttempt';
 import { pendingAccount, pendingAccountUsed } from './login/pendingAccount';
 
@@ -348,4 +349,34 @@ test('a token that comes back for a canceled attempt after its slot went signs i
   // on it (`usablePendingAccount` and `loginWithToken` ask this first).
   assert.equal(isClaimed(key), false);
   assert.equal(isCanceled(key), true);
+});
+
+test('an attempt that ends at an account signed in already ends what it still had on its way', async () => {
+  stored.clear();
+  const { backend, signIn, signedInBefore, removals, accounts } = fakeBackend();
+  signedInBefore('@robin:example.org', 'OLDDEVICE');
+  const attempt = new AddAccountAttempt(backend);
+  const key = await attempt.slot();
+  const { login, answer } = heldLogin(backend, key);
+  attempt.finish(true);
+  signIn(key, '@wren:example.org');
+  answer({ account: '@wren:example.org', deviceId: 'NEWDEVICE', switched: false });
+  await assert.rejects(login, CanceledSignIn);
+  assert.deepEqual(removals(), [{ account: key, reason: 'abandonedLogin', token: true }]);
+  assert.deepEqual(Array.from(accounts.keys()), ['@robin:example.org']);
+});
+
+test('a sign-in that is sent takes the place of a sign-on still awaited', async () => {
+  stored.clear();
+  const { backend } = fakeBackend();
+  const attempt = new AddAccountAttempt(backend);
+  const key = await attempt.slot();
+  assert.equal(attempt.depart('window', 'example.org', key), true);
+  const { login, answer } = heldLogin(backend, key);
+  assert.equal(attempt.arrive('window'), undefined);
+  assert.equal(wasVoided('window'), true);
+  answer({ account: '@wren:example.org', deviceId: 'NEWDEVICE', switched: false });
+  await login;
+  attempt.finish();
+  assert.equal(isClaimed(key), false);
 });

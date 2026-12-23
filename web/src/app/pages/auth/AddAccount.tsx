@@ -375,7 +375,7 @@ function AddAccountDialog({ view, backend, shown: stillShown }: DialogProps) {
         // Given up while the account started: signed out again by that.
         if (givenUp()) return;
         opening.current = true;
-        mine.finish();
+        mine.finish(switched);
         ended.add(mine.id);
         const shown = pickActiveAccount(backend.accounts.all(), backend.lastActive)?.account;
         if (switched && account === shown) {

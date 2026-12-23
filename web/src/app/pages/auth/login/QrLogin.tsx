@@ -11,6 +11,7 @@ import { navigateAfterModalHistory } from '../../../hooks/useModalHistoryClose';
 import { useServerInfo } from '../../../hooks/useServerInfo';
 import { AuthWaiting } from '../AuthWaiting';
 import { useHandOver } from '../leftLogin';
+import { useSignInUnderWay } from '../signInUnderWay';
 import { LoginTokenError } from './TokenLogin';
 import { LoginFailure, loginWithQr, useLoginComplete } from './loginUtil';
 
@@ -82,6 +83,8 @@ export function QrLogin({ support, canScan }: { support: QrLoginSupport; canScan
   const [open, setOpen] = useState(false);
   const [done, setDone] = useState<LoggedIn>();
   const switchFailure = useLoginComplete(done);
+  const pending = !!done && !switchFailure;
+  const otherUnderWay = useSignInUnderWay(pending);
   const handOver = useHandOver();
   const finish = useCallback(
     (result: LoggedIn) => {
@@ -102,6 +105,7 @@ export function QrLogin({ support, canScan }: { support: QrLoginSupport; canScan
         fill="Soft"
         size="500"
         outlined
+        disabled={pending || otherUnderWay}
         onClick={() => {
           setDone(undefined);
           setOpen(true);
@@ -121,7 +125,7 @@ export function QrLogin({ support, canScan }: { support: QrLoginSupport; canScan
           onClose={() => setOpen(false)}
         />
       )}
-      {done && !switchFailure && <AuthWaiting label="Signing in" />}
+      {pending && <AuthWaiting label="Signing in" />}
     </>
   );
 }

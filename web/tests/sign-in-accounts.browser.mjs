@@ -167,6 +167,50 @@ await signInSuite((check) => {
   );
 
   check(
+    'one way in at a time, and the last one sent',
+    {
+      at: adding,
+      start: {
+        servers: { 'example.org': { sso: [ONE], qrLogin: { show: true } } },
+        signedIn: [ROBIN],
+      },
+    },
+    async (view) => {
+      const { page } = view;
+      const start = view.button('Continue with Lantern');
+      const code = view.button('Sign In with QR Code');
+      const usable = () =>
+        Promise.all([view.button('Login'), start, code].map((one) => one.isEnabled()));
+      await eventually(usable, [true, true, true]);
+      const popup = await signOnWindow(view);
+      await view.play('hold', 'auth.loginPassword');
+      await view.logIn('wren', 'horse');
+      await eventually(usable, [false, false, false]);
+      // Cancel, the homeserver and the other pages stay within reach.
+      for (const one of [view.button('Cancel'), view.server, view.link('Register')]) {
+        await one.click({ trial: true });
+      }
+      // The sign-on begun before is over.
+      await pick(popup, 'Robin');
+      await page
+        .getByText('This sign-in was canceled or replaced by another. Start it again.')
+        .waitFor();
+      assert.deepEqual(await view.asked('auth.loginToken'), []);
+      await view.play('release', 'auth.loginPassword');
+      await page.getByText('Invalid Username or Password.').waitFor();
+      await eventually(usable, [true, true, true]);
+      await view.play('hold', 'auth.loginToken');
+      await pick(await signOnWindow(view), 'Wren');
+      await eventually(usable, [false, false, false]);
+      await view.username.press('Enter');
+      await view.play('release', 'auth.loginToken');
+      await closed(view);
+      await eventually(() => signedIn(view), [ROBIN, WREN]);
+      assert.equal((await view.asked('auth.loginPassword')).length, 1);
+    }
+  );
+
+  check(
     'an account that still starts is given up by another homeserver or page',
     { at: HARBOR, start: withRobin },
     async (view) => {

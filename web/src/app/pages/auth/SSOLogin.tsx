@@ -4,6 +4,7 @@ import { noteSsoDeparture } from './authHistory';
 import { CanceledSignIn } from './canceledSignIn';
 import { LoginFailure } from './login/loginUtil';
 import { ProviderIcon } from './ProviderIcon';
+import { useSignInUnderWay } from './signInUnderWay';
 import { homeserverReachedThroughServer } from '../../../backend/serverHost';
 
 /** The window single sign-on runs in, where it has one of its own. */
@@ -61,6 +62,7 @@ export function SSOLogin({
   const [blocked, setBlocked] = useState(false);
   /** Why the last sign-on could not start. */
   const [failure, setFailure] = useState<string>();
+  const held = useSignInUnderWay();
   useEffect(
     () => () => {
       window_.current?.close();
@@ -154,6 +156,7 @@ export function SSOLogin({
                   style={{ cursor: 'pointer' }}
                   key={id}
                   as="button"
+                  disabled={held}
                   onClick={() => open(id)}
                   aria-label={buttonTitle}
                   size="300"
@@ -168,6 +171,7 @@ export function SSOLogin({
               <Button
                 style={{ width: '100%' }}
                 key={id}
+                disabled={held}
                 onClick={() => open(id)}
                 size="500"
                 variant="Secondary"
@@ -190,6 +194,7 @@ export function SSOLogin({
         ) : (
           <Button
             style={{ width: '100%' }}
+            disabled={held}
             onClick={() => open()}
             size="500"
             variant="Secondary"

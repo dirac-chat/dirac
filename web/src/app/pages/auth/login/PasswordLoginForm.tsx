@@ -56,6 +56,7 @@ import { stopPropagation } from '../../../utils/keyboard';
 import { PopOut } from '../../../components/popout';
 import { useKeptFields } from '../keptFields';
 import { useHandOver } from '../leftLogin';
+import { useSignInUnderWay } from '../signInUnderWay';
 import { useSentFrom } from '../useSentFrom';
 
 function UsernameHint({ server }: { server: string }) {
@@ -165,6 +166,7 @@ export function PasswordLoginForm({ defaultUsername, defaultEmail }: PasswordLog
     // back, with why.
     (loginState.status === AsyncStatus.Success && !switchFailure);
   const letGoOfFocus = useSentFrom(loginPending);
+  const otherUnderWay = useSignInUnderWay(loginPending);
 
   // Synchronous guard for rapid double-taps or keyboard submits before
   // `useAsyncCallback` commits `AsyncStatus.Loading`.
@@ -178,7 +180,7 @@ export function PasswordLoginForm({ defaultUsername, defaultEmail }: PasswordLog
 
   const handleSubmit: FormEventHandler<HTMLFormElement> = (evt) => {
     evt.preventDefault();
-    if (submittingRef.current || loginPending || serverPending) return;
+    if (submittingRef.current || loginPending || serverPending || otherUnderWay) return;
     const { usernameInput, passwordInput } = evt.target as HTMLFormElement & {
       usernameInput: HTMLInputElement;
       passwordInput: HTMLInputElement;
@@ -312,7 +314,7 @@ export function PasswordLoginForm({ defaultUsername, defaultEmail }: PasswordLog
         type="submit"
         variant="Primary"
         size="500"
-        disabled={loginPending || serverPending}
+        disabled={loginPending || serverPending || otherUnderWay}
         aria-busy={loginPending}
         before={loginPending && <Spinner size="200" variant="Primary" />}
       >

@@ -7,6 +7,7 @@ import { useDeviceDisplayName } from '../../../hooks/useDeviceDisplayName';
 import { useServerInfo } from '../../../hooks/useServerInfo';
 import { useAppBackend } from '../../../components/BackendLoader';
 import { useHandOver } from '../leftLogin';
+import { useSignInUnderWay } from '../signInUnderWay';
 import { SSOLogin, SSOProvider } from '../SSOLogin';
 import { LoginTokenError } from './TokenLogin';
 import type { LoggedIn, SsoAction } from '../../../../backend/protocol.gen';
@@ -103,6 +104,8 @@ export function BrowserSSOLogin({
   const switchFailure = useLoginComplete(
     loginState.status === AsyncStatus.Success ? loginState.data : undefined
   );
+  // While only the browser is waited for, another way may be taken.
+  useSignInUnderWay(loginState.status === AsyncStatus.Success && !switchFailure);
 
   let failure: string | undefined = switchFailure;
   if (loginState.status === AsyncStatus.Error) {

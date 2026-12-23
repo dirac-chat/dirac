@@ -76,6 +76,9 @@ export const isCanceled = (key: string): boolean =>
 /** In this tab: pending keys with a sign-in request on its way, and how many. */
 const inFlight = new Map<string, number>();
 
+/** This tab's attempts, by pending key. */
+const attemptsHere = new Map<string, { sent: () => void }>();
+
 /** Tokens of this tab's attempts, by pending key, should storage fail. */
 const tokensHere = new Map<string, string>();
 
@@ -173,6 +176,7 @@ export const runOnSlot = async <T>(
   made: (result: T) => MadeSession | undefined
 ): Promise<T> => {
   if (isCanceled(key)) throw new CanceledSignIn();
+  attemptsHere.get(key)?.sent();
   inFlight.set(key, (inFlight.get(key) ?? 0) + 1);
   const done = () => {
     const left = (inFlight.get(key) ?? 1) - 1;
@@ -279,6 +283,7 @@ export class AddAccountAttempt {
         })
         .then(({ account }) => {
           tokensHere.set(account, token);
+          attemptsHere.set(account, this);
           writeClaim(account, { state: 'open', at: Date.now(), token });
           this.taken = account;
           if (this.canceled) cancelClaim(this.backend, account).catch(() => undefined);
@@ -325,18 +330,30 @@ export class AddAccountAttempt {
     return { server: awaited.server, slot: awaited.slot };
   }
 
+  /** A sign-in was sent on this attempt's slot: it takes the place of a sign-on still awaited. */
+  sent(): void {
+    if (this.departure) voided.add(this.departure.id);
+    this.departure = undefined;
+  }
+
   /** Gives the attempt up: nothing it started may sign in any more. */
   cancel(): void {
     if (this.canceled) return;
     this.canceled = true;
-    if (this.departure) voided.add(this.departure.id);
-    this.departure = undefined;
+    this.sent();
     if (this.taken) cancelClaim(this.backend, this.taken).catch(() => undefined);
   }
 
-  /** The attempt opened its account: its slot is no one's any more. */
-  finish(): void {
+  /**
+   * The attempt opened its account: its slot is no one's any more. One that
+   * was here already (`switched`) is not on that slot, so what is still on
+   * its way there is given up.
+   */
+  finish(switched = false): void {
     this.departure = undefined;
-    if (this.taken) releaseClaim(this.taken);
+    if (!this.taken) return;
+    if (switched && (inFlight.get(this.taken) ?? 0) > 0) {
+      cancelClaim(this.backend, this.taken).catch(() => undefined);
+    } else releaseClaim(this.taken);
   }
 }

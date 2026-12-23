@@ -16,6 +16,7 @@ import { certificateRefused, notSecure, pendingAccount } from './login/loginUtil
 import { knownQrLogin, rememberQrLogin } from './qrLoginKnown';
 import { tryAgainIn } from './tryAgainIn';
 import { useAuthFlow } from './authFlow';
+import { SignInUnderWayProvider } from './signInUnderWay';
 
 /** Why the homeserver was not found, with a way to ask it again. */
 function discoveryError(error: Error, discover: () => Promise<DiscoveredServer>) {
@@ -124,7 +125,9 @@ export function ServerInfoLoader({ children, lookup }: { children: ReactNode; lo
         >
           <AuthServerProvider value={answer.server}>
             <ServerInfoProvider key={answer.server} value={answer}>
-              <ServerPendingProvider value={held}>{children}</ServerPendingProvider>
+              <ServerPendingProvider value={held}>
+                <SignInUnderWayProvider>{children}</SignInUnderWayProvider>
+              </ServerPendingProvider>
             </ServerInfoProvider>
           </AuthServerProvider>
         </div>

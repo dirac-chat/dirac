@@ -33,6 +33,7 @@ import { accountSignedIn } from '../../../plugins/message-cache';
 import { markSignIn } from '../../../features/recovery/signInVerificationState';
 import { useKeptFields } from '../keptFields';
 import { useHandOver } from '../leftLogin';
+import { useSignInUnderWay } from '../signInUnderWay';
 import { useSentFrom } from '../useSentFrom';
 import { useServerPending } from '../../../hooks/useAuthServer';
 
@@ -178,6 +179,7 @@ export function PasswordRegisterForm({
     registerState.status === AsyncStatus.Loading ||
     (registered !== undefined && (!registered.signedIn || !switchFailure));
   const letGoOfFocus = useSentFrom(registerPending);
+  const otherUnderWay = useSignInUnderWay(registerPending);
   // Synchronous guard for rapid double-taps or keyboard submits before
   // `useAsyncCallback` commits `AsyncStatus.Loading`.
   const submittingRef = useRef(false);
@@ -206,7 +208,7 @@ export function PasswordRegisterForm({
 
   const handleSubmit: ChangeEventHandler<HTMLFormElement> = (evt) => {
     evt.preventDefault();
-    if (submittingRef.current || registerPending || serverPending) return;
+    if (submittingRef.current || registerPending || serverPending || otherUnderWay) return;
     const {
       usernameInput,
       passwordInput,
@@ -412,7 +414,7 @@ export function PasswordRegisterForm({
           variant="Primary"
           size="500"
           type="submit"
-          disabled={registerPending || serverPending}
+          disabled={registerPending || serverPending || otherUnderWay}
         >
           <Text as="span" size="B500">
             Register
