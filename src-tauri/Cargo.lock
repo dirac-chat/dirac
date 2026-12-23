@@ -7085,6 +7085,7 @@ dependencies = [
 name = "tauri-plugin-single-instance"
 version = "2.5.5"
 dependencies = [
+ "libc",
  "tauri",
  "tokio",
  "tracing",
