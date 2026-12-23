@@ -120,7 +120,9 @@ export const ImageEmbedClose = style([
     transition: 'opacity 120ms ease',
     '@media': {
       '(hover: hover)': {
-        opacity: 0,
+        selectors: {
+          ':where(:root:not([data-pointer=touch])) &': { opacity: 0 },
+        },
       },
     },
     selectors: {

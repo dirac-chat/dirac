@@ -1144,8 +1144,12 @@ export const ImageContent = as<'div', ImageContentProps>(
     return (
       <Box
         className={classNames(css.RelativeBase, className)}
-        onMouseEnter={() => setHovered(true)}
-        onMouseLeave={() => setHovered(false)}
+        // A tap sends mouse events too: what they brought up would stay on the
+        // picture, and WebKit would take the first tap for it alone.
+        onPointerEnter={(event) => {
+          if (event.pointerType !== 'touch') setHovered(true);
+        }}
+        onPointerLeave={() => setHovered(false)}
         onFocus={() => setHovered(true)}
         onBlur={() => setHovered(false)}
         {...props}

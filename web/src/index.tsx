@@ -15,6 +15,7 @@ import { AppErrorBoundary } from './app/components/error-boundary';
 import { setUpdateReload, startWebUpdateChecks } from './app/state/webUpdate';
 import { carryOverAndReload, restoreCarriedOver } from './app/state/updateCarry';
 import { installTouchFocusGuard } from './app/utils/touchFocusGuard';
+import './app/utils/pointerInput';
 
 document.body.classList.add(configClass, varsClass);
 if (/Android/i.test(window.navigator.userAgent)) {

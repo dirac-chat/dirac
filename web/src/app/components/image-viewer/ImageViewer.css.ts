@@ -193,8 +193,9 @@ export const ImageViewerMetaCopyButton = style([
     },
     '@media': {
       '(hover: hover)': {
-        opacity: 0,
-        pointerEvents: 'none',
+        selectors: {
+          ':where(:root:not([data-pointer=touch])) &': { opacity: 0, pointerEvents: 'none' },
+        },
       },
     },
   },

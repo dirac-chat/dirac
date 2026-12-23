@@ -12,6 +12,7 @@ import { withLegacyJwt } from './element-call/inject.mjs';
 import { effectiveHeaders } from './deploymentHeaders.mjs';
 import { PROTOCOL_VERSION } from './src/backend/protocol.gen.ts';
 import { compiledEmojiData } from './emojiDataPlugin.mjs';
+import { touchHover } from './touchHover.mjs';
 
 // Each target keeps its path below the matched base: `stripBase` drops the
 // leading directories so the files land where the app asks for them.
@@ -250,6 +251,7 @@ export default defineConfig(({ mode }) => ({
         : []),
     ],
   },
+  css: { postcss: { plugins: [touchHover()] } },
   publicDir: false,
   base: buildConfig.base,
   define: {

@@ -24,6 +24,7 @@ import react from '@vitejs/plugin-react';
 import { chromium, firefox, webkit } from 'playwright-core';
 import { build } from 'vite';
 import { compiledEmojiData } from '../emojiDataPlugin.mjs';
+import { touchHover } from '../touchHover.mjs';
 
 /**
  * Each suite, its `*_TEST_URL`/`*_TEST_BROWSER` prefix, and the harness HTML
@@ -274,6 +275,7 @@ const buildAndServeHarnesses = async () => {
         },
       ],
     },
+    css: { postcss: { plugins: [touchHover()] } },
     plugins: [compiledEmojiData(), vanillaExtractPlugin({ identifiers: 'debug' }), wasm(), react()],
     build: {
       write: false,

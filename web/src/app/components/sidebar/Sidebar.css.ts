@@ -106,7 +106,7 @@ export const SidebarItem = recipe({
       // Only where something hovers: a tap on a touch screen leaves the
       // tile "hovered", pushed aside with a bar beside it.
       '@media': {
-        '(hover: hover)': {
+        '(hover: hover), (any-hover: hover)': {
           selectors: {
             '&:hover': {
               transform: `translateX(${toRem(PUSH_X)})`,
@@ -133,7 +133,7 @@ export const SidebarItem = recipe({
           },
         },
         '@media': {
-          '(hover: hover)': {
+          '(hover: hover), (any-hover: hover)': {
             selectors: {
               '&:hover::before': {
                 width: toRem(3 + PUSH_X),
