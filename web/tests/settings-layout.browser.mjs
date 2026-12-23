@@ -31,7 +31,7 @@ const fill = async (view) => {
       })
     )
   );
-  await view.row(`Workshop ${ROOMS - 1}`).waitFor({ state: 'attached' });
+  await view.row('Workshop 05').waitFor({ state: 'attached' });
 };
 
 /** Remembers the elements of the rail, the list, the messages and the message box. */
@@ -46,7 +46,7 @@ const remember = (view) =>
     };
     const find = {
       rail: () => document.querySelector('[data-testid="client-rail"]'),
-      list: () => scrollerOf(document.querySelector('a[href*="more5"]')),
+      list: () => scrollerOf(document.querySelector('[data-testid="home-invites"]')),
       timeline: () => document.querySelector('[data-testid="timeline"]'),
       messages: () => scrollerOf(document.querySelector('[data-testid="timeline"]')),
       composer: () => document.querySelector('[data-editable-name="RoomInput"]'),
@@ -56,9 +56,9 @@ const remember = (view) =>
     );
     window.layoutNow = () =>
       Object.fromEntries(
-        Object.entries(find).map(([name, get]) => {
-          const element = window.layoutParts[name];
-          if (!element || element !== get()) return [name, 'another element'];
+        Object.entries(window.layoutParts).map(([name, element]) => {
+          // What is drawn anew is another element, and this one is gone.
+          if (!element?.isConnected) return [name, 'gone'];
           const { x, y, width, height } = element.getBoundingClientRect();
           return [
             name,

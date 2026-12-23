@@ -13,7 +13,7 @@ const HARBOR = '!harbor:example.org';
 const LEDGER = '!ledger:example.org';
 const NOTICES = '!notices:example.org';
 const TRAIL = '!trail:example.org';
-const PAGES = ['Notifications', 'Invites', 'Message Search'];
+const PAGES = ['Notifications', 'Invites', 'Message Search', 'Explore Rooms'];
 const PEOPLE = ['PEOPLE', 'Ada Quill', 'Dov Ashby'];
 const HOME = [
   ...PAGES,
