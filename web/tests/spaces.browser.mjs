@@ -356,7 +356,11 @@ const run = async (page) => {
   await openPage(page, 'Access', PATIENCE);
   await letIn('Members of Fleet');
   await whoCanJoin('Members of Fleet').waitFor(PATIENCE);
-  const keelRules = await stateOf(keel, 'm.room.join_rules');
+  // The page shows the choice at once, while the homeserver is told.
+  const keelRules = await eventually(async () => {
+    const found = await stateOf(keel, 'm.room.join_rules');
+    return found?.join_rule === 'restricted' && found;
+  }, PATIENCE);
   assert.deepEqual(
     keelRules,
     { join_rule: 'restricted', allow: [{ type: 'm.room_membership', room_id: fleet }] },

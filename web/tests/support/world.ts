@@ -1424,20 +1424,6 @@ export class World {
     this.directory = names;
   }
 
-  /** Signs in another account beside the one of this world. */
-  addAccount(userId: string, displayName: string) {
-    const accounts = this.backend.fixture('accounts', {}, null);
-    const [first] = accounts?.all() ?? [];
-    accounts?.upsert({
-      ...first,
-      account: userId,
-      userId,
-      displayName,
-      signIn: 'sign-in-2',
-      order: 1,
-    });
-  }
-
   /** Rooms the account is in that the app has not heard of (`addRoom` brings one). */
   setComing(roomIds: string[]) {
     this.coming = roomIds;
@@ -1588,7 +1574,6 @@ export type WorldControl = Pick<
   | 'addRoom'
   | 'forget'
   | 'setDirectory'
-  | 'addAccount'
   | 'setComing'
   | 'setRoomListLoaded'
   | 'fail'
@@ -1631,7 +1616,6 @@ export const controlOf = (world: World): WorldControl => ({
   addRoom: world.addRoom.bind(world),
   forget: world.forget.bind(world),
   setDirectory: world.setDirectory.bind(world),
-  addAccount: world.addAccount.bind(world),
   setComing: world.setComing.bind(world),
   setRoomListLoaded: world.setRoomListLoaded.bind(world),
   fail: world.fail.bind(world),
