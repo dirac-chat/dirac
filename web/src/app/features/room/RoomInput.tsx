@@ -160,6 +160,9 @@ const TextCommand = {
 /** How long after the last key the text in the composer is written down. */
 const LIVE_DRAFT_MS = 100;
 
+/** How long what a room allows may take before the composer says it waits. */
+const PERMISSIONS_LATE_MS = 1000;
+
 const SHRUG = '¯\\_(ツ)_/¯';
 const TABLEFLIP = '(╯°□°)╯︵ ┻━┻';
 const UNFLIP = '┬─┬ノ( º_ºノ)';
@@ -319,6 +322,22 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
     // one, after the dialog would have closed; so it is not offered then.
     const pollPermission = useCanStartPoll(roomId);
     const canPoll = canSend && pollPermission;
+    // What the room allows comes a moment after it opens. Until then the box
+    // looks as in most rooms, instead of changing under the eyes; only when it
+    // takes long does it say that it takes no more than a draft.
+    const [permissionsLate, setPermissionsLate] = useState(false);
+    const permissionsKnown = details !== undefined;
+    useEffect(() => {
+      if (permissionsKnown) return undefined;
+      const timer = window.setTimeout(() => setPermissionsLate(true), PERMISSIONS_LATE_MS);
+      return () => {
+        window.clearTimeout(timer);
+        setPermissionsLate(false);
+      };
+    }, [permissionsKnown]);
+    const permissionsComing = !permissionsKnown && !permissionsLate;
+    const showsSend = canSend || permissionsComing;
+    const showsPoll = canPoll || permissionsComing;
     // The replied-to name in the color the timeline gives it.
     const replyColorUser = replyUserID && !replyIgnored ? replyUserID : undefined;
     const replyUsernameColor = useMemberNameColor(
@@ -1588,7 +1607,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
         {!hideStickerBtn && (
           <IconButton
             aria-label="Stickers"
-            disabled={!canSend}
+            disabled={!showsSend}
             aria-pressed={emojiBoardTab === EmojiBoardTab.Sticker}
             onMouseDown={handleEmojiBtnMouseDown}
             onClick={() => onSelect(EmojiBoardTab.Sticker)}
@@ -1602,7 +1621,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
         <IconButton
           ref={emojiBtnRef}
           aria-label="Emoji"
-          disabled={!canSend}
+          disabled={!showsSend}
           aria-pressed={hideStickerBtn ? !!emojiBoardTab : emojiBoardTab === EmojiBoardTab.Emoji}
           onMouseDown={handleEmojiBtnMouseDown}
           onClick={() => onSelect(EmojiBoardTab.Emoji)}
@@ -1749,17 +1768,17 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
           ref={composerRef}
           editableName="RoomInput"
           editor={editor}
-          placeholder={canSend ? 'Send a message...' : 'Write a draft...'}
+          placeholder={showsSend ? 'Send a message...' : 'Write a draft...'}
           onChange={pageMayEndUnheard() ? handleEditorChange : undefined}
           onKeyDown={handleKeyDown}
           onKeyUp={handleKeyUp}
           onPaste={handlePaste}
           before={
             <RoomInputAddButton
-              disabled={!canSend || editing}
+              disabled={!showsSend || editing}
               onPickFile={() => pickFile('*')}
               onPickPhoto={() => pickFile('image/*,video/*')}
-              onCreatePoll={canPoll ? () => setPollDialog(true) : undefined}
+              onCreatePoll={showsPoll ? () => setPollDialog(true) : undefined}
             />
           }
           top={
@@ -1840,7 +1859,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
           }
           after={
             <>
-              {!mobileScreen && !hideStickerBtn && canPoll && (
+              {!mobileScreen && !hideStickerBtn && showsPoll && (
                 <IconButton
                   variant="SurfaceVariant"
                   size="300"
@@ -1894,7 +1913,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
                 // `aria-disabled` rather than `disabled`: a real `disabled`
                 // suppresses mouse events, which would kill the `onMouseDown`
                 // preventDefault below and let the Android soft keyboard close.
-                aria-disabled={!canSend || editSaving}
+                aria-disabled={!showsSend || editSaving}
                 // Keep the soft keyboard up after sending so you can fire off
                 // several messages without re-tapping the field (Discord-style).
                 onMouseDown={(evt: React.MouseEvent) => evt.preventDefault()}

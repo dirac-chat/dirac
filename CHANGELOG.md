@@ -11,6 +11,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Keys that a text expander, a password manager or a similar tool types into the message box arrive in order and in the right place. A selection it made could be missed, and Delete then took one letter instead of the line.
 - With the caret on an emoji, a mention or a command in the message box, as after one press of the left arrow behind it, what you type, paste or dictate is written beside it. It was dropped, and so was the first of several pasted lines.
 - What you dictate, or write with an input method, right after you select something in the message box replaces the selection. In Firefox, the message box could disappear with the text when the selection held an emoji.
+- The message box no longer blinks when you open a room for the first time. Its buttons were off, and the one for polls missing, until what you may do in the room was known.
 
 ## [v2.0.0-alpha.19] - 2026-12-23
 
