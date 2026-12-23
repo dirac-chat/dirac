@@ -12,6 +12,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - The message search works also when Dirac was started while the disk is full. It could not be opened then.
 - Messages in encrypted rooms that came while the disk was full are found once it has room again. They stayed missing from the search for good.
 - Search in Chinese, Japanese and Thai no longer finds a formatted message by its last and first characters put together. This holds for messages that come from now on.
+- Searching for messages with a link, or by site, finds links written in Chinese or Japanese without a space before or after them. This holds for messages that come from now on.
 
 ### Pictures and files
 

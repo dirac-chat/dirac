@@ -104,6 +104,13 @@ fn words(text: &str) -> impl Iterator<Item = String> + '_ {
         .map(|word| word.nfc().flat_map(char::to_lowercase).nfc().collect())
 }
 
+/// Punctuation of Chinese and Japanese, which is written right after an
+/// address, without a space. In an address it stands percent-encoded.
+const WIDE_PUNCTUATION: [char; 24] = [
+    '。', '，', '、', '；', '：', '！', '？', '（', '）', '「', '」', '『', '』', '【', '】', '《',
+    '》', '〈', '〉', '“', '”', '‘', '’', '…',
+];
+
 /// The web addresses in a text: each `http://` or `https://` up to white
 /// space or a character an address does not end in where it is written. In
 /// scripts written without spaces it can follow a letter.
@@ -115,13 +122,17 @@ fn links_in(text: &str) -> Vec<url::Url> {
         .filter_map(|scheme| {
             rest.match_indices(scheme)
                 .map(|(i, _)| i)
-                .find(|&i| i == 0 || !rest[..i].ends_with(|c: char| c.is_alphanumeric()))
+                .find(|&i| i == 0 || !rest[..i].ends_with(|c: char| c.is_ascii_alphanumeric()))
         })
         .min()
     {
         let tail = &rest[start..];
         let end = tail
-            .find(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | '"' | '`'))
+            .find(|c: char| {
+                c.is_whitespace()
+                    || matches!(c, '<' | '>' | '"' | '`')
+                    || WIDE_PUNCTUATION.contains(&c)
+            })
             .unwrap_or(tail.len());
         let candidate = tail[..end].trim_end_matches([
             '.', ',', ';', ':', '!', '?', '\'', ')', ']', '}', '*', '_', '~',
@@ -482,6 +493,17 @@ mod tests {
         assert_eq!(hosts("(see https://a.org/x)."), ["a.org"]);
         assert_eq!(hosts("xhttps://b.org http://c.org"), ["c.org"]);
         assert!(hosts("https:// nothing").is_empty());
+        // Chinese and Japanese put no space between an address and what
+        // comes after it.
+        assert_eq!(hosts("请看https://a.org。谢谢"), ["a.org"]);
+        assert_eq!(
+            hosts("（https://b.org）、https://c.org/x，再见"),
+            ["b.org", "c.org"]
+        );
+        assert_eq!(
+            hosts("https://münchen.example/ü"),
+            ["xn--mnchen-3ya.example"]
+        );
     }
 
     /// What a message says is in the index once, whether or not it has a
