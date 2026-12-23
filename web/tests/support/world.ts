@@ -1,5 +1,6 @@
-// A small invented world behind the whole app: one account, its rooms, their
-// people and their messages, played by the mock backend. It answers commands
+// A small invented world behind the whole app: one account (and more, where a
+// suite signs them in), its rooms, their people and their messages, played by
+// the mock backend. It answers commands
 // the way the real backend does (a sent message comes back through the
 // timeline, a reaction joins its group, a read clears the count), so a suite
 // sees what a person would see after acting, and `window.mockBackend.calls()`
@@ -92,8 +93,21 @@ type RoomWorld = {
   typing: string[];
 };
 
+/** A room as a suite writes it; the rest gets its usual value. */
+export type SummaryFields = Partial<RoomSummary> & Pick<RoomSummary, 'roomId' | 'name'>;
+
+/** What a suite says of another account that is signed in on this device. */
+export type OtherAccount = {
+  account: string;
+  displayName: string;
+  rooms?: SummaryFields[];
+  spaces?: SpaceNode[];
+};
+
+type OtherLists = { rooms: KeyedFixture<'rooms'>; spaces: KeyedFixture<'spaces'> };
+
 type RoomFields = {
-  summary: Partial<RoomSummary> & Pick<RoomSummary, 'roomId' | 'name'>;
+  summary: SummaryFields;
   details?: Partial<Omit<RoomDetails, 'summary'>>;
   members?: Member[];
   events?: EventItem[];
@@ -217,6 +231,9 @@ export class World {
 
   /** Why no thread can be opened now. */
   private threadsRefused?: BackendError;
+
+  /** The rooms and spaces of the other accounts on this device. */
+  private readonly others = new Map<string, OtherLists>();
 
   private nextId = 1;
 
@@ -464,26 +481,7 @@ export class World {
     const { backend } = this;
     const accounts = backend.fixture('accounts', {}, null);
     if (accounts) accounts.upsert({ ...accounts.all()[0], signIn: 'sign-in-1' });
-    backend.value(
-      'session',
-      {},
-      {
-        userId: ME,
-        deviceId: 'MOCKDEVICE',
-        homeserver: 'https://matrix.example.org',
-        sync: 'running',
-        refused: false,
-        roomListLoaded: true,
-        roomCount: this.rooms.size,
-        recovery: 'enabled',
-        verified: true,
-        verificationError: false,
-        verificationChecking: false,
-        identityReplaced: false,
-        identityDamaged: false,
-        identityMissing: false,
-      }
-    );
+    this.verification = this.ownStreams(ME, this.rooms.size);
     backend.onStream('room', ({ roomId }) => {
       const room = this.rooms.get(roomId);
       if (!room) return undefined;
@@ -529,37 +527,6 @@ export class World {
       'eventChanges',
       () => new ValueFixture<'eventChanges'>(backend, { seq: 0, recent: [], missed: 0 })
     );
-    this.verification = backend.value('verification', {}, null);
-    backend.value('notifications', {}, null);
-    backend.value('readElsewhere', {}, null);
-    backend.value('incomingCalls', {}, []);
-    backend.value('ownPresence', {}, { presence: 'online', disabled: false, untold: false });
-    backend.value('recentEmoji', {}, { reaction: [], message: [] });
-    backend.value('devices', {}, { devices: [], status: 'ready' });
-    backend.value(
-      'keyBackup',
-      {},
-      {
-        state: 'enabled',
-        waiting: 0,
-        uploadFailed: false,
-        restored: true,
-        recovering: false,
-        restoreFailed: false,
-      }
-    );
-    backend.value(
-      'searchIndex',
-      {},
-      {
-        enabled: false,
-        settled: true,
-        roomsKnown: true,
-        rooms: [],
-        stamp: { revision: 1, session: 'index-1' },
-        withheld: 0,
-      }
-    );
     backend.onStream('mentionRecency', () => new ValueFixture<'mentionRecency'>(backend, []));
     backend.onStream('threads', ({ roomId }) => {
       const fixture = new KeyedFixture<'threads'>(backend, 'rootId', this.threadsOf(roomId));
@@ -591,6 +558,70 @@ export class World {
       () => new ValueFixture<'userVerification'>(backend, { hasIdentity: true, verified: false })
     );
     backend.onStream('accountData', () => new ValueFixture<'accountData'>(backend, null));
+  }
+
+  /** The streams an account has one of, each with nothing going on. */
+  private ownStreams(account: string, roomCount: number): ValueFixture<'verification'> {
+    const { backend } = this;
+    backend.value(
+      'session',
+      {},
+      {
+        userId: account,
+        deviceId: 'MOCKDEVICE',
+        homeserver: 'https://matrix.example.org',
+        sync: 'running',
+        refused: false,
+        roomListLoaded: true,
+        roomCount,
+        recovery: 'enabled',
+        verified: true,
+        verificationError: false,
+        verificationChecking: false,
+        identityReplaced: false,
+        identityDamaged: false,
+        identityMissing: false,
+      },
+      account
+    );
+    backend.value('notifications', {}, null, account);
+    backend.value('readElsewhere', {}, null, account);
+    backend.value('incomingCalls', {}, [], account);
+    backend.value(
+      'ownPresence',
+      {},
+      { presence: 'online', disabled: false, untold: false },
+      account
+    );
+    backend.value('recentEmoji', {}, { reaction: [], message: [] }, account);
+    backend.value('devices', {}, { devices: [], status: 'ready' }, account);
+    backend.value(
+      'keyBackup',
+      {},
+      {
+        state: 'enabled',
+        waiting: 0,
+        uploadFailed: false,
+        restored: true,
+        recovering: false,
+        restoreFailed: false,
+      },
+      account
+    );
+    backend.value(
+      'searchIndex',
+      {},
+      {
+        enabled: false,
+        settled: true,
+        roomsKnown: true,
+        rooms: [],
+        stamp: { revision: 1, session: 'index-1' },
+        withheld: 0,
+      },
+      account
+    );
+    return backend.value('verification', {}, null, account);
   }
 
   private detailsOf({ summary, details }: RoomWorld): RoomDetails {
@@ -684,8 +715,20 @@ export class World {
 
   private publishRoom(roomId: string) {
     const room = this.room(roomId);
-    this.roomList.upsert(room.summary);
-    this.backend.fixture('room', { roomId })?.set(this.detailsOf(room));
+    const owner = this.ownerOf(roomId);
+    this.listOf(owner).upsert(room.summary);
+    this.backend.fixture('room', { roomId }, owner)?.set(this.detailsOf(room));
+  }
+
+  /** The account a room is listed for. */
+  private ownerOf(roomId: string): string {
+    return (
+      Array.from(this.others).find(([, { rooms }]) => rooms.get(roomId) !== undefined)?.[0] ?? ME
+    );
+  }
+
+  private listOf(account: string): KeyedFixture<'rooms'> {
+    return this.others.get(account)?.rooms ?? this.roomList;
   }
 
   // --- Commands -------------------------------------------------------------
@@ -953,8 +996,9 @@ export class World {
     this.on('room.getStates', ({ roomIds }) => roomIds.map((roomId) => ({ roomId, events: [] })));
     this.on('room.via', () => ['example.org']);
     this.on('room.leave', ({ roomId }) => {
+      const list = this.listOf(this.ownerOf(roomId));
       this.change(roomId, { membership: 'left' });
-      this.roomList.remove(roomId);
+      list.remove(roomId);
       return null;
     });
     this.on('room.invite', ({ roomId, userId }) => {
@@ -1064,16 +1108,23 @@ export class World {
     this.on('notifications.inFront', done);
     this.on('notifications.local', () => []);
     this.on('presence.inUse', done);
-    this.on('account.setData', ({ type, content, roomId }) => {
-      this.accountData(type, content, roomId);
+    this.on('account.setData', ({ type, content, roomId }, account) => {
+      this.accountData(type, content, roomId, account);
+      return null;
+    });
+    this.on('accounts.reorder', ({ accounts: order }) => {
+      const accounts = this.backend.fixture('accounts', {}, null);
+      accounts?.upsert(
+        ...accounts.all().map((one) => ({ ...one, order: order.indexOf(one.account) }))
+      );
       return null;
     });
   }
 
-  private accountData(type: string, content: JsonValue, roomId?: string) {
+  private accountData(type: string, content: JsonValue, roomId?: string, account?: string) {
     [{}, { afterSync: true }, { afterSync: false }].forEach((extra) => {
       const params = { type, ...(roomId === undefined ? {} : { roomId }), ...extra };
-      const fixture = this.backend.fixture('accountData', params);
+      const fixture = this.backend.fixture('accountData', params, account);
       fixture?.set(content);
     });
   }
@@ -1194,13 +1245,71 @@ export class World {
   }
 
   /** Adds a room to the world, as when the account joins it elsewhere. */
-  addRoom(fields: Partial<RoomSummary> & Pick<RoomSummary, 'roomId' | 'name'>) {
+  addRoom(fields: SummaryFields) {
     this.add({ summary: fields });
     this.publishRoom(fields.roomId);
   }
 
+  /** Adds many rooms at once. */
+  addRooms(rooms: SummaryFields[]) {
+    rooms.forEach((summary) => this.add({ summary }));
+    this.roomList.upsert(...rooms.map(({ roomId }) => this.room(roomId).summary));
+  }
+
   forget(roomId: string) {
-    this.roomList.remove(roomId);
+    this.listOf(this.ownerOf(roomId)).remove(roomId);
+  }
+
+  /** Signs another account in on this device, below those there are. */
+  addAccount({ account, displayName, rooms = [], spaces = [] }: OtherAccount) {
+    const accounts = this.backend.fixture('accounts', {}, null);
+    const [mine] = accounts?.all() ?? [];
+    if (!accounts || !mine) return;
+    const number = accounts.all().length + 1;
+    rooms.forEach((summary) => this.add({ summary }));
+    this.ownStreams(account, rooms.length);
+    this.backend.keyed('typingRooms', {}, [], account);
+    this.others.set(account, {
+      rooms: this.backend.keyed(
+        'rooms',
+        {},
+        rooms.map(({ roomId }) => this.room(roomId).summary),
+        account
+      ),
+      spaces: this.backend.keyed('spaces', {}, spaces, account),
+    });
+    accounts.upsert({
+      ...mine,
+      account,
+      displayName,
+      userId: account,
+      slot: `slot-${number}`,
+      signIn: `sign-in-${number}`,
+      order: number - 1,
+    });
+  }
+
+  /**
+   * Loses an update of every list the account's rooms are shown by, so that
+   * the app asks for them again, and leaves it without the answer until
+   * `resumeLists`.
+   */
+  interruptLists() {
+    this.lists().forEach((fixture) => fixture?.gap());
+  }
+
+  resumeLists() {
+    this.lists().forEach((fixture) => fixture?.resume());
+  }
+
+  private lists() {
+    const types = ['in.cinny.spaces', 'chat.dirac.pinned_rooms', 'chat.dirac.pinned_spaces'];
+    return [
+      this.roomList,
+      this.spaces,
+      this.backend.fixture('accounts', {}, null),
+      ...types.map((type) => this.backend.fixture('accountData', { type })),
+    ];
   }
 
   /** What the homeserver says of who is there, for each user given. */
@@ -1215,8 +1324,8 @@ export class World {
     this.presences.forEach((refresh) => refresh());
   }
 
-  setAccountData(type: string, content: JsonValue, roomId?: string) {
-    this.accountData(type, content, roomId);
+  setAccountData(type: string, content: JsonValue, roomId?: string, account?: string) {
+    this.accountData(type, content, roomId, account);
   }
 
   setSpaces(nodes: SpaceNode[]) {
@@ -1314,6 +1423,10 @@ export type WorldControl = Pick<
   | 'setMembers'
   | 'setState'
   | 'addRoom'
+  | 'addRooms'
+  | 'addAccount'
+  | 'interruptLists'
+  | 'resumeLists'
   | 'forget'
   | 'setPresence'
   | 'setAccountData'
@@ -1347,6 +1460,10 @@ export const controlOf = (world: World): WorldControl => ({
   setMembers: world.setMembers.bind(world),
   setState: world.setState.bind(world),
   addRoom: world.addRoom.bind(world),
+  addRooms: world.addRooms.bind(world),
+  addAccount: world.addAccount.bind(world),
+  interruptLists: world.interruptLists.bind(world),
+  resumeLists: world.resumeLists.bind(world),
   forget: world.forget.bind(world),
   setPresence: world.setPresence.bind(world),
   setAccountData: world.setAccountData.bind(world),

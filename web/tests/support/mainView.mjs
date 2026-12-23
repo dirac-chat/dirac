@@ -373,6 +373,8 @@ export async function mainViewSuite(define) {
     for (const { name, options, run } of checks) {
       if (only && !name.includes(only)) continue;
       const { at = '/home/', phone = false, settings = {}, screen = {}, now = NOW } = options;
+      // Calls of `window.world` made before the app starts: `['addRoom', …]`.
+      const { world = [] } = options;
       const context = await browser.newContext({
         ...(phone ? PHONE : DESKTOP),
         locale: 'en-US',
@@ -390,6 +392,9 @@ export async function mainViewSuite(define) {
           localStorage.setItem('settings', JSON.stringify(stored));
         }
       }, settings);
+      await context.addInitScript((changes) => {
+        window.worldAtStart = changes;
+      }, world);
       const page = await context.newPage();
       const view = new MainView(context, page);
       const started = Date.now();

@@ -84,6 +84,7 @@ import { BreakWord } from '../../../styles/Text.css';
 import { usePinnedRoomIds, usePinnedRooms } from '../../../hooks/usePinnedRooms';
 import { PopOut } from '../../../components/popout';
 import { useCommand } from '../../../../backend/hooks';
+import { useListOrigins } from '../../../hooks/useListOrigins';
 import { useRoomSummary, useRooms } from '../../../hooks/useRooms';
 import { useOpenSpaceSettings } from '../../../state/hooks/spaceSettings';
 import { MarkAsReadMenuItem } from '../../../components/MarkAsReadMenuItem';
@@ -465,18 +466,24 @@ export function Space() {
     return mutedRooms;
   }, [closedCategories, mutedCategoryId, mutedRooms, selectedRoomId]);
 
+  const roomListRef = useRef<HTMLDivElement>(null);
+  const mutedListRef = useRef<HTMLDivElement>(null);
+  const [roomsOrigin, mutedOrigin] = useListOrigins(scrollRef, [roomListRef, mutedListRef]);
   const virtualizer = useVirtualizer({
     count: visibleUnpinnedHierarchy.length,
     getScrollElement: () => scrollRef.current,
-    estimateSize: () => 0,
+    estimateSize: () => 38,
     overscan: 10,
+    scrollMargin: roomsOrigin,
   });
   const mutedVirtualizer = useVirtualizer({
     count: visibleMutedRooms.length,
     getScrollElement: () => scrollRef.current,
     estimateSize: () => 38,
     overscan: 10,
+    scrollMargin: mutedOrigin,
   });
+  const tileTop = (start: number, origin: number) => ({ top: start - origin });
 
   useLayoutEffect(() => {
     if (scrollRef.current) scrollRef.current.scrollTop = 0;
@@ -552,6 +559,7 @@ export function Space() {
             direct={(roomId) => mDirects.has(roomId)}
           />
           <NavCategory
+            ref={roomListRef}
             style={{
               height: virtualizer.getTotalSize(),
               position: 'relative',
@@ -570,6 +578,7 @@ export function Space() {
                     virtualItem={vItem}
                     key={vItem.index}
                     ref={virtualizer.measureElement}
+                    style={tileTop(vItem.start, roomsOrigin)}
                   >
                     <div style={{ paddingTop: vItem.index === 0 ? undefined : config.space.S400 }}>
                       <NavCategoryHeader>
@@ -587,7 +596,12 @@ export function Space() {
               }
 
               return (
-                <VirtualTile virtualItem={vItem} key={vItem.index} ref={virtualizer.measureElement}>
+                <VirtualTile
+                  virtualItem={vItem}
+                  key={vItem.index}
+                  ref={virtualizer.measureElement}
+                  style={tileTop(vItem.start, roomsOrigin)}
+                >
                   <RoomNavItem
                     roomId={roomId}
                     selected={selectedRoomId === roomId}
@@ -612,6 +626,7 @@ export function Space() {
                 </RoomNavCategoryButton>
               </NavCategoryHeader>
               <div
+                ref={mutedListRef}
                 style={{
                   position: 'relative',
                   height: mutedVirtualizer.getTotalSize(),
@@ -625,6 +640,7 @@ export function Space() {
                       virtualItem={vItem}
                       key={vItem.index}
                       ref={mutedVirtualizer.measureElement}
+                      style={tileTop(vItem.start, mutedOrigin)}
                     >
                       <RoomNavItem
                         roomId={roomId}

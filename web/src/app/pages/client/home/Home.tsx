@@ -1,14 +1,4 @@
-import React, {
-  MouseEventHandler,
-  RefObject,
-  forwardRef,
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-} from 'react';
+import React, { MouseEventHandler, RefObject, forwardRef, useMemo, useRef, useState } from 'react';
 import {
   Avatar,
   Box,
@@ -63,6 +53,7 @@ import { useSelectedThread } from '../../../hooks/router/useSelectedThread';
 import { useRoomThreadNavigation } from '../../../hooks/router/useRoomThreadNavigation';
 import { useHomeRooms } from './useHomeRooms';
 import { useDirectRooms } from '../direct/useDirectRooms';
+import { useListOrigins } from '../../../hooks/useListOrigins';
 import { useRoomList, useRooms } from '../../../hooks/useRooms';
 import { MarkAsReadMenuItem } from '../../../components/MarkAsReadMenuItem';
 import { aliasOrRoomId, byActivity, byName } from '../../../state/rooms';
@@ -427,41 +418,6 @@ function HomeEmpty() {
     </NavEmptyCenter>
   );
 }
-
-/**
- * Where each list starts in the scrolling element, kept current as the
- * sections above it change height (collapsing, pinning, an invite).
- */
-const useListOrigins = (
-  scrollRef: RefObject<HTMLDivElement | null>,
-  listRefs: RefObject<HTMLDivElement | null>[]
-): number[] => {
-  const [origins, setOrigins] = useState<number[]>(() => listRefs.map(() => 0));
-  const measure = useCallback(() => {
-    const scroll = scrollRef.current;
-    if (!scroll) return;
-    const top = scroll.getBoundingClientRect().top - scroll.scrollTop;
-    const next = listRefs.map((ref) =>
-      ref.current ? Math.round(ref.current.getBoundingClientRect().top - top) : 0
-    );
-    setOrigins((current) =>
-      current.length === next.length && current.every((value, i) => value === next[i])
-        ? current
-        : next
-    );
-    // The refs are stable; the list of them is made anew on every render.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [scrollRef]);
-  useLayoutEffect(measure);
-  useEffect(() => {
-    const content = scrollRef.current?.firstElementChild;
-    if (!content) return undefined;
-    const observer = new ResizeObserver(measure);
-    observer.observe(content);
-    return () => observer.disconnect();
-  }, [scrollRef, measure]);
-  return origins;
-};
 
 type VirtualRoomListProps = {
   roomIds: string[];

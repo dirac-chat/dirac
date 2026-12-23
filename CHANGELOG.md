@@ -35,6 +35,10 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - The slider of an audio message can be moved before you press Play, and the message starts there. It follows your finger at once while it plays.
 - A recorded audio message keeps the length its message gives, and its slider moves, also where the browser cannot tell how long the file is.
 
+### Rooms and spaces
+
+- In a space with many pinned or muted rooms, every room is in the list. Some of them left an empty gap instead, wherever you scrolled.
+
 ## [v2.0.0-alpha.18] - 2026-12-23
 
 ### Phones and tablets
