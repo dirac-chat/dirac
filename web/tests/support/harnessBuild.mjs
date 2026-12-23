@@ -15,6 +15,7 @@ import react from '@vitejs/plugin-react';
 import { build } from 'vite';
 import { compiledEmojiData } from '../../emojiDataPlugin.mjs';
 import { touchHover } from '../../touchHover.mjs';
+import { unappliedPatches } from './patches.mjs';
 
 const CONTENT_TYPES = new Map([
   ['.html', 'text/html; charset=utf-8'],
@@ -78,6 +79,11 @@ export const buildHarnesses = async (
   { minify = false, development = false } = {}
 ) => {
   if (pages.length === 0) return new Map();
+  // The app would have the faults that the patches mend, and its suites fail.
+  const unapplied = unappliedPatches(web);
+  if (unapplied.length > 0) {
+    throw new Error(`Not applied in node_modules: ${unapplied.join(', ')}. Run npm ci in web/.`);
+  }
   const pkg = JSON.parse(fs.readFileSync(path.join(web, 'package.json'), 'utf8'));
   const built = await build({
     configFile: false,
