@@ -1568,6 +1568,18 @@ impl Book {
     /// counts, nor waits for a sync response being taken in, so a list waits
     /// for nothing; the count that follows refines it.
     pub async fn shown(&self, room: &Room, rules: &Arc<Rules>) -> Counting {
+        let mut counting = self.shown_or_guessed(room, rules).await;
+        // A room not counted yet goes by the marks made here as well: one the
+        // user cleared before a close, say, that the homeserver has still.
+        if let Some(marked) = self.marks.of(room.room_id()) {
+            counting.marked_unread = Some(marked);
+        }
+        counting
+    }
+
+    /// What `shown` shows but for the marks made here, which a room not
+    /// published does not have.
+    async fn shown_or_guessed(&self, room: &Room, rules: &Arc<Rules>) -> Counting {
         if let Some(counting) = self.published(room.room_id()) {
             return counting;
         }
@@ -1704,15 +1716,17 @@ impl Book {
     fn show_mark(&self, room_id: &RoomId) {
         let changed = {
             let mut published = self.published.lock().unwrap();
-            let Some(counting) = published.get_mut(room_id) else {
-                tracing::debug!(target: "dirac_core::reads_trace", %room_id, "show mark: nothing published");
-                return;
-            };
             let marked = self.marks.of(room_id);
-            let changed = counting.marked_unread != marked;
-            tracing::debug!(target: "dirac_core::reads_trace", %room_id, ?marked, changed, "show mark");
-            counting.marked_unread = marked;
-            changed
+            if let Some(counting) = published.get_mut(room_id) {
+                let changed = counting.marked_unread != marked;
+                tracing::debug!(target: "dirac_core::reads_trace", %room_id, ?marked, changed, "show mark");
+                counting.marked_unread = marked;
+                changed
+            } else {
+                // A list may show it all the same (`shown`).
+                tracing::debug!(target: "dirac_core::reads_trace", %room_id, ?marked, "show mark: nothing published");
+                true
+            }
         };
         if changed {
             let _ = self.changed.send(room_id.to_owned());

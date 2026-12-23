@@ -77,6 +77,40 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - A reload, or clearing the cache, leaves the settings open where they were.
 - On a computer, choosing something in the menu of a space on the rail no longer opens the space as well.
 
+### Messages and pictures
+
+- When a room opens at one of its first messages, a click goes to the message under the pointer from the start. The messages stood in another place for a moment, and a quick click could go to the wrong one.
+- In the picture viewer, a pinch on a touchpad zooms smoothly and about the pointer in the app on macOS and in Safari. The app went in steps about the middle, and Safari zoomed the whole page.
+
+### Everything else
+
+- Turning a tablet, or making the window narrower or wider, no longer starts the room list and the open page over when Dirac changes between its phone layout and the one with everything side by side: where you had scrolled to and what you were typing stay.
+- When someone changes their avatar, or a room its picture, the old one stays until the new one has loaded. Before, initials showed in between.
+- Dirac starts also when its stored settings are damaged, with the settings that can still be read.
+- Changing different settings in two windows or tabs at the same time keeps both changes.
+- After you sign out of the last account, the next change of a setting no longer brings back all the settings from before.
+- When Dirac cannot reach your homeserver as you change a room's notifications or whose media is hidden, it sends the change once it can, also after a restart. Such a change used to be undone at the next start.
+
+### On a bad network
+
+- Large files go out over a slow network. Dirac gave a file five minutes, then started over, so that one too large for that never went out and held up the messages after it. A file now takes as long as it needs while it gets on, and goes on where it was when the network is gone for less than a minute. If it does have to start over, its progress starts over too.
+- Emoji, stickers, profile pictures and pictures from websites have as long as they need over a slow network too, instead of being given up in the middle and started over. On Android, so do large videos and files you open.
+
+### Calls
+
+- A microphone you muted while a call was still connecting stays muted when the call is tried again, by itself or with Retry. It came back on.
+- A call in a direct chat that did not connect rings the other person when you try it again. They never heard of it.
+- Starting a call in a room, or answering one, while you are in a call in another window says so there too. Only voice rooms did; elsewhere nothing happened.
+- A call that cannot start, or that is cut off because Dirac lost its side of it, says so on whatever page you are. It went away without a word, and you could go on talking to nobody.
+- On a phone, the call bar shows under the chat of a running call. While you wrote there nothing told you that the others still heard you, and there was no way to end the call.
+- On a phone, tapping the open voice room in the list only brings it back. It joined the room's call at once, with your microphone on; Join does that.
+- The sound you turn off in a call right after the camera stays off. It could come back by itself.
+- While your call to somebody has failed and its error still shows, you hear and see it when they call you back. That ring was hidden.
+- Dirac no longer says that your homeserver does not support calling while it has not answered yet or cannot be reached.
+- Updating Dirac in one browser tab no longer ends a call in another. That tab updates once the call is over.
+
+## [v2.0.0-alpha.19] - 2026-12-23
+
 ### Recent mentions and pinned messages
 
 - Recent mentions and pinned messages open beside the room, where the members and the search results are, instead of over the messages. The list stays while you go from one message to the next, and the one you opened is marked. The buttons above the room open and close it, and open search results come back as they were.
@@ -90,7 +124,6 @@ This file lists the user-visible changes in every Dirac release, with the newest
 ### Messages and pictures
 
 - A message you send no longer changes its place for a moment when others write in the room at the same time.
-- When a room opens at one of its first messages, a click goes to the message under the pointer from the start. The messages stood in another place for a moment, and a quick click could go to the wrong one.
 - In the app on macOS and in Safari, scrolling up through a room keeps its place when older messages join above. The view could jump past a whole page of messages, or stop short.
 - A vote in a poll that could not be sent says so, with the reason, above the message box. Your choice stays on the poll as not counted yet, and you can send it again. Nothing showed that it was lost.
 - A poll that could not be ended says why, and asks again. The question closed as if the poll had ended.
@@ -105,7 +138,6 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - An audio message that cannot be loaded or played says so and offers Retry. Its Play button did nothing.
 - In the picture viewer, an enlarged picture moves exactly as far as your pointer or finger. It moved further the more it was enlarged, and stuck to the pointer after a right click.
 - In the picture viewer, a picture you zoom with two fingers follows them at once and stays under them. On an iPhone or iPad it trembled between two sizes. So did one zoomed quickly with a wheel or touchpad on a Mac, an iPhone or an iPad. It also no longer lags behind one finger or the mouse.
-- In the picture viewer, a pinch on a touchpad zooms smoothly and about the pointer in the app on macOS and in Safari. The app went in steps about the middle, and Safari zoomed the whole page.
 - In the picture viewer, the next picture is shown whole and in the middle, instead of with the zoom and place of the one before.
 - In the picture viewer, zooming with a touchpad goes step by step instead of jumping to the end, and the zoom reaches 500% and comes back to exactly 100%.
 - In the picture viewer, a picture whose file is broken says that it could not be loaded, instead of showing an empty frame.
@@ -157,17 +189,12 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 - The order and folders of your spaces, and the rooms you pin in your lists, are no longer lost when your homeserver refuses requests or cannot be reached and you close Dirac. What you move or pin there shows at once, and it is added to what you changed on another device meanwhile instead of replacing it.
 - When Dirac starts, your spaces stand in your own order from the first moment. They could show in another order for a blink.
+- A room marked as unread that you read while your homeserver was slow or away stays read when you start Dirac again. Its dot could come back for a moment, or for as long as there was no connection.
 
 ### Everything else
 
 - Verifying a device or a person by emoji no longer stops at "Getting ready to compare..." when both sides choose emoji at the same moment. It ended after a minute with "It took too long."
 - The questions Dirac asks by itself, such as whether to verify a new device, wait until you stop typing. They took the letters you were typing. When another device asks to be verified while you write, what you type still goes into your message.
-- Turning a tablet, or making the window narrower or wider, no longer starts the room list and the open page over when Dirac changes between its phone layout and the one with everything side by side: where you had scrolled to and what you were typing stay.
-- When someone changes their avatar, or a room its picture, the old one stays until the new one has loaded. Before, initials showed in between.
-- Dirac starts also when its stored settings are damaged, with the settings that can still be read.
-- Changing different settings in two windows or tabs at the same time keeps both changes.
-- After you sign out of the last account, the next change of a setting no longer brings back all the settings from before.
-- When Dirac cannot reach your homeserver as you change a room's notifications or whose media is hidden, it sends the change once it can, also after a restart. Such a change used to be undone at the next start.
 
 ### Attaching files
 
@@ -191,21 +218,6 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - On a network that comes and goes, such as a plane's or a train's Wi-Fi, Dirac notices sooner that it is back while you look at the app. What you wrote meanwhile goes out right after messages come in again, where it could wait up to a minute longer.
 - The Wi-Fi of a plane or a hotel answers everything with its sign-in page until you signed in there. Dirac no longer takes that page for your homeserver's answer: no message, reaction or deletion is given up for it, and no picture is replaced by it. If the homeserver's certificate is refused on such a Wi-Fi, Dirac says that its sign-in page may be why.
 - A picture that cannot load without a connection says so and loads by itself once there is one, instead of asking you to press Retry.
-- Large files go out over a slow network. Dirac gave a file five minutes, then started over, so that one too large for that never went out and held up the messages after it. A file now takes as long as it needs while it gets on, and goes on where it was when the network is gone for less than a minute. If it does have to start over, its progress starts over too.
-- Emoji, stickers, profile pictures and pictures from websites have as long as they need over a slow network too, instead of being given up in the middle and started over. On Android, so do large videos and files you open.
-
-### Calls
-
-- A microphone you muted while a call was still connecting stays muted when the call is tried again, by itself or with Retry. It came back on.
-- A call in a direct chat that did not connect rings the other person when you try it again. They never heard of it.
-- Starting a call in a room, or answering one, while you are in a call in another window says so there too. Only voice rooms did; elsewhere nothing happened.
-- A call that cannot start, or that is cut off because Dirac lost its side of it, says so on whatever page you are. It went away without a word, and you could go on talking to nobody.
-- On a phone, the call bar shows under the chat of a running call. While you wrote there nothing told you that the others still heard you, and there was no way to end the call.
-- On a phone, tapping the open voice room in the list only brings it back. It joined the room's call at once, with your microphone on; Join does that.
-- The sound you turn off in a call right after the camera stays off. It could come back by itself.
-- While your call to somebody has failed and its error still shows, you hear and see it when they call you back. That ring was hidden.
-- Dirac no longer says that your homeserver does not support calling while it has not answered yet or cannot be reached.
-- Updating Dirac in one browser tab no longer ends a call in another. That tab updates once the call is over.
 
 ## [v2.0.0-alpha.18] - 2026-12-23
 
