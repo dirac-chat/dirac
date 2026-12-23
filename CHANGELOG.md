@@ -15,6 +15,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - On a phone and in a narrow window, Create Space and the page of a space you have not joined yet open in front, with your rooms behind them. They opened behind an empty list that could not be closed.
 ### Security
 
+- File names show and are saved without invisible characters that change the order they are read in, so the ending you read is the one the file has.
 - Avatars and the icons of power levels come from your homeserver only. One that names another website shows as initials, or not at all.
 - Very large pictures from others are offered as a download instead of being opened: over 128 megapixels, or over 64 for HEIC. HEIC pictures are opened one at a time, and one that takes longer than half a minute is given up.
 

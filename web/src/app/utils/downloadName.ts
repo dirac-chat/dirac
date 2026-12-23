@@ -19,6 +19,15 @@
 // eslint-disable-next-line no-control-regex
 const FILENAME_UNSAFE_CHARS = /[\\/:*?"<>|\x00-\x1f]/g;
 
+// Invisible characters that change the direction text is drawn in.
+const DIRECTION_CHARS = /[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
+
+/**
+ * A received file name as it is shown: every character where it stands in the
+ * name, so that the end that is read is the end the file has.
+ */
+export const shownFileName = (name: string): string => name.replace(DIRECTION_CHARS, '');
+
 const MIME_EXTENSIONS: Record<string, string> = {
   'image/jpeg': 'jpg',
   'image/jpg': 'jpg',
@@ -95,7 +104,7 @@ const MAX_FILENAME_LENGTH = 120;
 // extensionless name that then picks up a fallback extension). Trailing dots
 // and spaces are dropped from the cut stem; Windows strips them anyway.
 const sanitizeFileName = (name: string): string => {
-  const clean = name.replace(FILENAME_UNSAFE_CHARS, '_').replace(/\s+/g, ' ').trim();
+  const clean = shownFileName(name).replace(FILENAME_UNSAFE_CHARS, '_').replace(/\s+/g, ' ').trim();
   if (clean.length <= MAX_FILENAME_LENGTH) return clean;
   const ext = clean.match(/\.[a-z0-9]+$/i)?.[0] ?? '';
   if (ext.length >= MAX_FILENAME_LENGTH / 2) return clean.slice(0, MAX_FILENAME_LENGTH);
@@ -186,7 +195,7 @@ export const resolveDownloadName = ({
   kind = 'image',
   suffixMode = 'off',
 }: ResolveDownloadNameOptions): string => {
-  const raw = (filename ?? body ?? title ?? '').trim();
+  const raw = shownFileName(filename ?? body ?? title ?? '').trim();
   const named = filename !== undefined || body !== undefined;
   const generic = !raw || looksLikeUrl(raw) ? !baseNameFromUrl(url) : isGenericAttachmentName(raw);
 

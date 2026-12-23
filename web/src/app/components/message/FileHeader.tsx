@@ -5,7 +5,7 @@ import { mimeTypeToExt } from '../../utils/mimeTypes';
 import { useMediaClient } from '../../hooks/useMediaClient';
 import { useMediaAuthentication } from '../../hooks/useMediaAuthentication';
 import { mxcUrlToHttp } from '../../utils/matrix';
-import { mediaStableId } from '../../utils/downloadName';
+import { mediaStableId, shownFileName } from '../../utils/downloadName';
 import { useMediaDownload } from '../../hooks/useMediaDownload';
 
 const badgeStyles = { maxWidth: toRem(100) };
@@ -64,7 +64,7 @@ export const FileHeader = as<'div', FileHeaderProps>(({ body, mimeType, after, .
     </Box>
     <Box grow="Yes">
       <Text size="T300" truncate>
-        {body}
+        {shownFileName(body)}
       </Text>
     </Box>
     {after}
