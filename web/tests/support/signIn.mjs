@@ -82,7 +82,9 @@ export class SignInView {
   }
 
   /** Changes the homeservers: `play('hold', 'auth.discover')`. */
-  play(method, ...args) {
+  async play(method, ...args) {
+    // The app loads after the page has.
+    await this.page.waitForFunction(() => window.signIn);
     return this.page.evaluate(({ name, given }) => window.signIn[name](...given), {
       name: method,
       given: args,
