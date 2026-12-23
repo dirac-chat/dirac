@@ -46,13 +46,14 @@ export const BlockQuoteRule: BlockMDRule = {
   },
 };
 
-const O_LIST_ITEM_PREFIX = /^[\da-zA-Z]\. */;
-const O_LIST_START = /^([\d])\./;
+// Up to three digits: a year at the start of a line is text.
+const O_LIST_ITEM_PREFIX = /^(\d{1,3}|[a-zA-Z])\. */;
 const O_LIST_TRAILING_NEWLINE = /\n$/;
-const ORDERED_LIST_REG_1 = /(^[\da-zA-Z]\. +.+\n?)+/m;
+const ORDERED_LIST_REG_1 = /(^(?:\d{1,3}|[a-zA-Z])\. +.+\n?)+/m;
+
 /** How a list that starts with a marker counts: in numbers, letters or, from i, Roman numerals. */
 const orderedListAttributes = (marker: string): string => {
-  if (O_LIST_START.test(`${marker}.`)) return ` start="${marker}"`;
+  if (/^\d/.test(marker)) return ` start="${marker}"`;
   if (/^i$/i.test(marker)) return ` type="${marker}"`;
   const first = marker < 'a' ? 'A' : 'a';
   const start = marker.charCodeAt(0) - first.charCodeAt(0) + 1;
@@ -63,7 +64,7 @@ export const OrderedListRule: BlockMDRule = {
   match: (text) => text.match(ORDERED_LIST_REG_1),
   html: (match, parseInline) => {
     const [listText] = match;
-    const [marker] = listText;
+    const [, marker = '1'] = listText.match(O_LIST_ITEM_PREFIX) ?? [];
     const attributes = orderedListAttributes(marker);
 
     const lines = listText
@@ -103,5 +104,5 @@ export const UnorderedListRule: BlockMDRule = {
   },
 };
 
-export const UN_ESC_BLOCK_SEQ = /^\\*(#{1,6} +|```|>|(-|[\da-zA-Z]\.) +|\* +)/;
-export const ESC_BLOCK_SEQ = /^\\(\\*(#{1,6} +|```|>|(-|[\da-zA-Z]\.) +|\* +))/;
+export const UN_ESC_BLOCK_SEQ = /^\\*(#{1,6} +|```|>|(-|(\d{1,3}|[a-zA-Z])\.) +|\* +)/;
+export const ESC_BLOCK_SEQ = /^\\(\\*(#{1,6} +|```|>|(-|(\d{1,3}|[a-zA-Z])\.) +|\* +))/;

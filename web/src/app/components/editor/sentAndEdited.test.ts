@@ -52,3 +52,22 @@ test('a list typed with letters goes on from its first', () => {
     ['i. one', '<ol type="i"><li>one</li></ol>'],
   ]);
 });
+
+test('a numbered list goes on past nine, and edits back with its numbers', () => {
+  const typed = Array.from({ length: 12 }, (_, index) => `${index + 1}. item`).join('\n');
+  assert.equal(tags(sent(typed)), `<ol start="1">${'<li>item</li>'.repeat(12)}</ol>`);
+  assert.equal(edited(sent(typed)), typed);
+  lists([
+    ['98. one\n99. two\n100. three', '<ol start="98"><li>one</li><li>two</li><li>three</li></ol>'],
+  ]);
+});
+
+test('a year at the start of a line, or an escaped number, is text', () => {
+  assert.equal(sent('2026. A good year'), '2026. A good year');
+  assert.equal(sent('\\10. as it is'), '10. as it is');
+  assert.equal(edited('10. as it is'), '10. as it is');
+  assert.equal(
+    sent(toPlainText(htmlToEditorInput('10. as it is', true), false).trimEnd()),
+    '10. as it is'
+  );
+});

@@ -260,7 +260,7 @@ const parseCodeBlockNode = (node: Element): CodeBlockElement[] | ParagraphElemen
 /** What stands before an item of a list that was typed with this first marker. */
 const listMarker = (first: string, index: number): string => {
   if (/^[*-]$/.test(first)) return first;
-  if (/^\d$/.test(first)) return `${Math.min(Number(first) + index, 9)}.`;
+  if (/^\d+$/.test(first)) return `${Number(first) + index}.`;
   // Roman numerals are typed as the one they start with, and letters end at z.
   if (/^i$/i.test(first)) return `${first}.`;
   const last = first < 'a' ? 'Z' : 'z';
