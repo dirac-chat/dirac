@@ -489,8 +489,14 @@ const checkRailPictures = async (page, entries, checkBackground = false) => {
     const originalFetch = window.fetch;
     window.fetch = (...args) => {
       const input = args[0];
-      const path = new URL(input instanceof Request ? input.url : input, location.href).pathname;
-      if (path.includes('/media/thumbnail/')) trace.requests.push(path);
+      const { pathname, searchParams } = new URL(
+        input instanceof Request ? input.url : input,
+        location.href
+      );
+      // In the size of the rail: the page of a space shows its picture larger.
+      if (pathname.includes('/media/thumbnail/') && searchParams.get('width') === '64') {
+        trace.requests.push(pathname);
+      }
       return originalFetch(...args);
     };
     const revoke = URL.revokeObjectURL;
@@ -540,6 +546,7 @@ const checkRailPictures = async (page, entries, checkBackground = false) => {
   }
   const trace = () => page.evaluate(() => Reflect.get(window, 'railPictureTrace'));
   const initial = await trace();
+  assert.ok(initial.requests.length > 0, 'the rail asked for its pictures');
   const problems = [];
   const scenarios = [
     ['first-after-reload', [{ account: cold.account, tile: 'home' }]],
