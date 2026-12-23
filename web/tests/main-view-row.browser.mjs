@@ -309,6 +309,45 @@ await mainViewSuite((check) => {
     }
   );
 
+  check(
+    'what is not copied from the source or a line of the room says so',
+    { at, settings: { developerTools: true } },
+    async (view) => {
+      const { page, over } = view;
+      await view.world('push', HARBOR, {
+        id: '$odd',
+        sender: BRAM,
+        body: {
+          t: 'state',
+          eventType: 'm.room.topic',
+          stateKey: '',
+          content: { topic: 'Planks first' },
+        },
+      });
+      const id = view.timeline.getByRole('button', { name: /m\.room\.topic/ });
+      await id.click();
+      await view.copies('$odd');
+      await id.getByText('— copied').waitFor();
+      await id.getByText('— copied').waitFor({ state: 'detached' });
+
+      await page.evaluate(() => {
+        navigator.clipboard.writeText = async () => {
+          throw new Error('denied');
+        };
+        document.execCommand = () => false;
+      });
+      await id.click();
+      await page.getByText('Could not copy the ID of the event.').waitFor({ timeout: 3000 });
+      assert.equal(await id.getByText('— copied').count(), 0);
+
+      await view.act(TIDES, 'View Source');
+      await over.getByText('"event_id"').waitFor();
+      await view.choose('Copy All');
+      await page.getByText('Could not copy the text.').waitFor();
+      assert.equal(await view.button('Copied').count(), 0);
+    }
+  );
+
   // --- Nothing is drawn anew ------------------------------------------------
 
   check('a row is kept, whatever is told of it or the room', { at }, async (view) => {
