@@ -10,7 +10,6 @@ import React, {
   useRef,
   useState,
 } from 'react';
-import { useNavigate } from 'react-router-dom';
 import {
   Box,
   Icon,
@@ -48,6 +47,7 @@ import {
   useSpaceChildren,
 } from '../../../state/hooks/roomSelectors';
 import { ArrangedPlace, RoomSummary } from '../../../../backend/protocol.gen';
+import { useGoTo } from '../../../hooks/useGoTo';
 import { useRoomSummary, useRooms } from '../../../hooks/useRooms';
 import { MarkAsReadMenuItem } from '../../../components/MarkAsReadMenuItem';
 import { aliasOrRoomId } from '../../../state/rooms';
@@ -734,7 +734,7 @@ type SpaceTabsProps = {
   embedded?: boolean;
 };
 export function SpaceTabs({ scrollRef, embedded }: SpaceTabsProps) {
-  const navigate = useNavigate();
+  const goTo = useGoTo();
   const rooms = useRooms();
   const screenSize = useScreenSizeContext();
   const roomToParents = useAtomValue(roomToParentsAtom);
@@ -946,17 +946,17 @@ export function SpaceTabs({ scrollRef, embedded }: SpaceTabsProps) {
 
     const spacePath = getSpacePath(aliasOrRoomId(rooms, targetSpaceId));
     if (screenSize === ScreenSize.Mobile) {
-      navigate(spacePath);
+      goTo(spacePath);
       return;
     }
 
     const activePath = navToActivePath.get(targetSpaceId);
     if (activePath && activePath.pathname.startsWith(spacePath)) {
-      navigate(joinPathComponent(activePath));
+      goTo(joinPathComponent(activePath));
       return;
     }
 
-    navigate(spacePath);
+    goTo(spacePath);
   };
 
   const handleFolderToggle: MouseEventHandler<HTMLButtonElement> = (evt) => {

@@ -102,6 +102,9 @@ await mainViewSuite((check) => {
       await view.openRoom(room);
       await view.sees(view.message(message));
     }
+    // The room that is open, pressed again, is no step of its own.
+    await view.openRoom('Notices');
+    await view.openRoom('Notices');
     for (const [room, message] of rooms.slice(0, 2).reverse()) {
       await page.goBack();
       await opened(view, room);
@@ -113,6 +116,27 @@ await mainViewSuite((check) => {
       await page.goForward();
       await opened(view, room);
     }
+  });
+
+  check('what is open, pressed on the rail, is no step of its own', FILE, async (view) => {
+    const { page } = view;
+    const home = page.getByRole('button', { name: /^Robin Vale: Home/ });
+    const guild = page.getByRole('button', { name: /^Makers Guild/ });
+    await view.openRoom('Attic');
+    await opened(view, 'Attic');
+    await home.click();
+    await home.click();
+    await guild.click();
+    await view.link('Looms').click();
+    await opened(view, 'Looms');
+    await guild.click();
+    await guild.click();
+    await page.goBack();
+    await eventually(() => address(page), '/!guild:example.org/lobby', 'the page of the space');
+    await page.goBack();
+    await opened(view, 'Attic');
+    await page.goBack();
+    await view.sees(page.getByText('Lately', { exact: true }), 'the start page');
   });
 
   check('a reload shows the same room, with what was typed in it', FILE, async (view) => {

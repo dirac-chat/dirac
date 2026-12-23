@@ -111,6 +111,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ### Everything else
 
+- Back leaves a room at the first press, also when you clicked the room in the list, or its space or account on the rail, while it was open. Each such click needed one more press of Back that did nothing.
 - With several accounts, you can go back to an account where you last opened a link with a mistake in its address, such as a stray `%`. A click on its picture did nothing, also after a restart.
 - Turning a tablet, or making the window narrower or wider, no longer starts the room list and the open page over when Dirac changes between its phone layout and the one with everything side by side: where you had scrolled to and what you were typing stay.
 - When someone changes their avatar, or a room its picture, the old one stays until the new one has loaded. Before, initials showed in between.
