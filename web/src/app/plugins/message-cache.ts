@@ -12,6 +12,12 @@ const MAX_CACHE_SIZE = 5000;
 const MAX_FLUSH_DELAY_MS = 2000;
 // Used when requestIdleCallback is unavailable.
 const FALLBACK_FLUSH_DELAY_MS = 1000;
+// The cache is stored as one text, about a megabyte of it once full, and the
+// apps copy every write to a store of their own. A text of at least this many
+// characters is therefore written at most once in `LARGE_PAUSE_MS`, not for
+// every message; hiding or leaving the page writes what waits at once.
+const LARGE_STORE = 100_000;
+const LARGE_PAUSE_MS = 10_000;
 
 // Each text is kept under the account that saw it, as `<account>|<event ID>`:
 // several accounts can be signed in on one device, and none may read what
@@ -29,6 +35,10 @@ type Removal = { removals: number; removing: boolean };
 type Removals = Record<string, Removal>;
 
 let cache: Map<string, CachedMessage> | null = null;
+// The text of the store as this tab last read or wrote it: while the storage
+// still holds it, `cache` is what it says, with this tab's changes.
+let known: string | undefined;
+let writtenAt = 0;
 let dirty = false;
 let idleHandle: number | undefined;
 let timerHandle: ReturnType<typeof setTimeout> | undefined;
@@ -74,13 +84,27 @@ function toCachedMessage(value: unknown): CachedMessage | undefined {
   return typeof msgtype === 'string' ? { body, sender, ts, msgtype } : { body, sender, ts };
 }
 
-/** What is stored now, and whether it held entries that were dropped. */
-function readStored(): { stored: Map<string, CachedMessage>; dropped: boolean } {
+/** The store's text now; undefined when there is none, or it cannot be read. */
+function storedText(): string | undefined {
+  if (!hasStorage()) return undefined;
+  try {
+    return localStorage.getItem(CACHE_KEY) ?? undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** What the store's text says, and whether it held entries that were dropped. */
+function readStored(text: string | undefined): {
+  stored: Map<string, CachedMessage>;
+  dropped: boolean;
+} {
   const stored = new Map<string, CachedMessage>();
   let dropped = false;
-  if (hasStorage()) {
+  known = text;
+  if (text) {
     try {
-      const parsed: unknown = JSON.parse(localStorage.getItem(CACHE_KEY) || '{}');
+      const parsed: unknown = JSON.parse(text);
       if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
         Object.entries(parsed).forEach(([key, value]) => {
           const entry = toCachedMessage(value);
@@ -136,7 +160,7 @@ const accountOf = (key: string) => key.slice(0, key.indexOf('|'));
 
 function getCache(): Map<string, CachedMessage> {
   if (cache === null) {
-    const { stored, dropped } = readStored();
+    const { stored, dropped } = readStored(storedText());
     if (dropped) dirty = true;
     cache = stored;
   }
@@ -206,8 +230,10 @@ export function flushMessageCache() {
     });
     if (hasStorage()) {
       // What other tabs wrote meanwhile stays, with this tab's changes on
-      // top; this tab then reads what is stored.
-      const { stored } = readStored();
+      // top; this tab then reads what is stored. When none did, that is what
+      // it has already.
+      const text = storedText();
+      const stored = text !== undefined && text === known ? c : readStored(text).stored;
       forgetting.forEach((prefix) => {
         Array.from(stored.keys())
           .filter((key) => key.startsWith(prefix))
@@ -229,7 +255,10 @@ export function flushMessageCache() {
     }
 
     const write = () => {
-      localStorage.setItem(CACHE_KEY, serialize(c));
+      const text = serialize(c);
+      localStorage.setItem(CACHE_KEY, text);
+      known = text;
+      writtenAt = Date.now();
       evicted.clear();
     };
     try {
@@ -275,6 +304,7 @@ export function clearMessageCache() {
   closed = true;
   cancelScheduledFlush();
   cache = new Map();
+  known = undefined;
   dirty = false;
   added.clear();
   addedAt.clear();
@@ -374,8 +404,14 @@ function installListeners() {
   }
 }
 
-function scheduleFlush() {
-  if (idleHandle !== undefined || timerHandle !== undefined) return;
+/** How long the next write still waits after the last one. */
+function pauseLeft(): number {
+  if (known === undefined || known.length < LARGE_STORE) return 0;
+  // A clock that was set back must not make it wait longer than one pause.
+  return Math.min(LARGE_PAUSE_MS, writtenAt + LARGE_PAUSE_MS - Date.now());
+}
+
+function flushWhenIdle() {
   if (typeof requestIdleCallback === 'function') {
     idleHandle = requestIdleCallback(
       () => {
@@ -390,6 +426,19 @@ function scheduleFlush() {
       flushMessageCache();
     }, FALLBACK_FLUSH_DELAY_MS);
   }
+}
+
+function scheduleFlush() {
+  if (idleHandle !== undefined || timerHandle !== undefined) return;
+  const pause = pauseLeft();
+  if (pause > 0) {
+    timerHandle = setTimeout(() => {
+      timerHandle = undefined;
+      flushWhenIdle();
+    }, pause);
+    return;
+  }
+  flushWhenIdle();
 }
 
 export function cacheMessage(

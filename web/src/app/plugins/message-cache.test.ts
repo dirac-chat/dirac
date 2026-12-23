@@ -556,6 +556,97 @@ test('a tab keeps what another tab kept meanwhile', async () => {
   assert.equal(second.getCachedMessage(ME, '$first')?.body, 'one');
 });
 
+/** A store near its limit, as `ME` kept it. */
+const largeStore = () =>
+  JSON.stringify(
+    mine(
+      Object.fromEntries(
+        Array.from({ length: 4000 }, (_, index) => [
+          `$large-${index}`,
+          { body: `kept ${index}`, sender: '@old:example.org', ts: index },
+        ])
+      )
+    )
+  );
+
+test('a large store is not written again for every message, but when the page is left', async () => {
+  const { cacheMessage } = await loadFresh();
+  const timers = installFakeTimers();
+  try {
+    stored = largeStore();
+    cacheMessage(ME, '$one', 'one', '@friend:example.org', 5001);
+    runIdle();
+    assert.equal(setItemCalls, 1);
+
+    // A message a second: none of them writes the whole store on its own.
+    for (let second = 0; second < 9; second += 1) {
+      cacheMessage(ME, `$more-${second}`, 'more', '@friend:example.org', 5002 + second);
+      timers.tick(1000);
+      runIdle();
+    }
+    assert.equal(setItemCalls, 1);
+    timers.tick(2000);
+    runIdle();
+    assert.equal(setItemCalls, 2);
+    assert.ok(storedKeys().includes('$more-0') && storedKeys().includes('$more-8'));
+
+    // What waits is written at once as the page is hidden or left.
+    cacheMessage(ME, '$last', 'last', '@friend:example.org', 6000);
+    fireVisibility('hidden');
+    assert.equal(setItemCalls, 3);
+    assert.ok(storedKeys().includes('$last'));
+    assert.equal(timers.pending(), 0);
+  } finally {
+    timers.restore();
+  }
+});
+
+test('a store that is as this tab left it is not read again, one that another tab wrote is', async () => {
+  const first = await loadFresh();
+  const second = await anotherTab();
+  stored = largeStore();
+  const { parse } = JSON;
+  let parsed = 0;
+  JSON.parse = ((text: string) => {
+    if (text.length > 100_000) parsed += 1;
+    return parse(text);
+  }) as typeof JSON.parse;
+  try {
+    first.cacheMessage(ME, '$one', 'one', '@friend:example.org', 5001);
+    first.flushMessageCache();
+    first.cacheMessage(ME, '$two', 'two', '@friend:example.org', 5002);
+    first.flushMessageCache();
+    assert.equal(parsed, 1);
+
+    second.cacheMessage(ME, '$theirs', 'theirs', '@friend:example.org', 5003);
+    second.flushMessageCache();
+    parsed = 0;
+    first.cacheMessage(ME, '$three', 'three', '@friend:example.org', 5004);
+    first.flushMessageCache();
+    assert.equal(parsed, 1);
+  } finally {
+    JSON.parse = parse;
+  }
+  assert.equal(first.getCachedMessage(ME, '$theirs')?.body, 'theirs');
+  const keys = storedKeys();
+  assert.equal(keys.length, 4004);
+  ['$one', '$two', '$theirs', '$three', '$large-0'].forEach((key) => assert.ok(keys.includes(key)));
+});
+
+test('an account being removed in another tab leaves a store this tab did not read again', async () => {
+  const other = '@other:example.org';
+  const first = await loadFresh();
+  const second = await anotherTab();
+  first.cacheMessage(other, '$theirs', 'secret', '@friend:example.org', 1);
+  first.cacheMessage(ME, '$mine', 'kept', '@friend:example.org', 2);
+  first.flushMessageCache();
+  second.markAccountRemoving(other);
+  first.cacheMessage(ME, '$next', 'next', '@friend:example.org', 3);
+  first.flushMessageCache();
+  assert.deepEqual(storedKeys().sort(), ['$mine', '$next']);
+  assert.equal(first.getCachedMessage(other, '$theirs'), undefined);
+});
+
 const invalidPersistedValues: Array<[label: string, persisted: string]> = [
   ['malformed JSON', '{not json'],
   ['a JSON string', JSON.stringify('nope')],

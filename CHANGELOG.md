@@ -119,6 +119,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - After you sign out of the last account, the next change of a setting no longer brings back all the settings from before.
 - When Dirac cannot reach your homeserver as you change a room's notifications or whose media is hidden, it sends the change once it can, also after a restart. Such a change used to be undone at the next start.
 - On Windows and macOS, scroll bars are thin everywhere, and a list that fits its place shows none.
+- After some weeks of use, Dirac no longer halts for a moment with every message that comes into the open room, and writes far less to the disk while people write. Slow phones and computers notice it most.
 
 ### On a bad network
 
