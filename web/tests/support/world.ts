@@ -957,6 +957,12 @@ export class World {
         return { visibility: 'private' };
       }
       if (/\/rooms\/[^/]+\/aliases$/.test(path)) return { aliases: [] };
+      if (path.includes('/media/preview_url')) {
+        return {
+          'og:title': 'The lighthouse at night',
+          'og:description': 'It has been lit every evening since the harbor was built. '.repeat(20),
+        };
+      }
       if (path === '/_matrix/client/v3/joined_rooms') {
         return { joined_rooms: this.roomList.all().map(({ roomId }) => roomId) };
       }

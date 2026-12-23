@@ -60,6 +60,7 @@ import {
 } from '../../hooks/useIntersectionObserver';
 import * as css from './UrlPreviewCard.css';
 import { tryDecodeURIComponent } from '../../utils/dom';
+import { onEnterOrSpace } from '../../utils/keyboard';
 import { downloadMedia, mxcUrlToHttp, tokenForSameOrigin } from '../../utils/matrix';
 import { useMediaAuthentication } from '../../hooks/useMediaAuthentication';
 import { ImageViewer, ImageViewerGalleryItem } from '../image-viewer';
@@ -89,6 +90,18 @@ import {
 // Open Graph and other metadata returned by the homeserver for a URL.
 
 const linkStyles = { color: color.Success.Main };
+
+/** The words that unfold a long text, as a button for the keyboard and a screen reader too. */
+const unfolds = (expanded: boolean, toggle: () => void) => ({
+  role: 'button',
+  tabIndex: 0,
+  'aria-expanded': expanded,
+  onClick: (evt: React.MouseEvent) => {
+    evt.preventDefault();
+    toggle();
+  },
+  onKeyDown: onEnterOrSpace(toggle),
+});
 // Stand-in for a Synapse preview response when none is available (e.g. an X/Twitter
 // embed rendered purely from fxTwitter data). TwitterEmbed reads every `prev` field
 // defensively, so an empty object simply means "no Synapse enrichment".
@@ -1527,10 +1540,7 @@ function TwitterEmbed({
       {isLongDescription && (
         <Text
           as="span"
-          onClick={(e: React.MouseEvent) => {
-            e.preventDefault();
-            setIsExpanded((expanded) => !expanded);
-          }}
+          {...unfolds(isExpanded, () => setIsExpanded((expanded) => !expanded))}
           style={{
             color: color.Primary.Main,
             cursor: 'pointer',
@@ -1558,10 +1568,7 @@ function TwitterEmbed({
       {isOriginalLong && (
         <Text
           as="span"
-          onClick={(e: React.MouseEvent) => {
-            e.preventDefault();
-            setIsOriginalExpanded((expanded) => !expanded);
-          }}
+          {...unfolds(isOriginalExpanded, () => setIsOriginalExpanded((expanded) => !expanded))}
           style={{
             color: color.Primary.Main,
             cursor: 'pointer',
@@ -1604,10 +1611,9 @@ function TwitterEmbed({
       {isLongTranslation && (
         <Text
           as="span"
-          onClick={(e: React.MouseEvent) => {
-            e.preventDefault();
-            setIsTranslationExpanded((expanded) => !expanded);
-          }}
+          {...unfolds(isTranslationExpanded, () =>
+            setIsTranslationExpanded((expanded) => !expanded)
+          )}
           style={{
             color: color.Primary.Main,
             cursor: 'pointer',
@@ -2427,10 +2433,7 @@ export const UrlPreviewCard = as<
                 {isLongText && !isExpanded && (
                   <Text
                     as="span"
-                    onClick={(e: React.MouseEvent) => {
-                      e.preventDefault();
-                      setIsExpanded(true);
-                    }}
+                    {...unfolds(false, () => setIsExpanded(true))}
                     style={{
                       color: color.Primary.Main,
                       cursor: 'pointer',

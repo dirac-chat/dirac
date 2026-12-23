@@ -74,6 +74,7 @@ export function UploadBoardHeader({
         as="button"
         style={{ cursor: 'pointer' }}
         onClick={onToggle}
+        aria-expanded={open}
         className={css.UploadBoardHeaderContent}
         alignItems="Center"
         grow="Yes"

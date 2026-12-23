@@ -1779,6 +1779,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
                 size="300"
                 radii="300"
                 aria-label="Formatting"
+                aria-expanded={toolbar}
                 // Keep the soft keyboard up when toggling the formatting bar:
                 // cancel the default focus shift so the Slate input never blurs
                 // (same trick as the toolbar's own buttons in Toolbar.tsx).

@@ -272,7 +272,7 @@ await mainViewSuite((check) => {
   check('a muted room goes to the end, and comes back', {}, async (view) => {
     const { page, over } = view;
     await view.actOn('Attic', 'Notifications');
-    await view.choose('Mute Room');
+    await over.getByRole('switch', { name: 'Mute Room' }).click();
     await view.askedFor('notifications.muteRoom', { roomId: ATTIC, muted: true });
     await page.keyboard.press('Escape');
     await over.getByText('Mute Room').waitFor({ state: 'detached' });
@@ -286,7 +286,7 @@ await mainViewSuite((check) => {
     await lists(view, [...rest, 'MUTED']);
     await view.button('Muted').click();
     await view.actOn('Attic', 'Notifications');
-    await view.choose('Mute Room');
+    await over.getByRole('switch', { name: 'Mute Room' }).click();
     await view.askedFor(
       'notifications.muteRoom',
       { roomId: ATTIC, muted: true },

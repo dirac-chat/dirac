@@ -20,6 +20,8 @@ export function UserAvatar({ className, userId, src, alt, renderFallback }: User
     return (
       <AvatarFallback
         ref={ref}
+        // An initial or an icon says nothing that the name does not.
+        aria-hidden
         style={{ backgroundColor: colorMXID(userId), color: color.Surface.Container }}
         className={classNames(css.UserAvatar, className)}
       >

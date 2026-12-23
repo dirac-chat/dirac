@@ -13,6 +13,10 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Rooms, sites, kinds of messages, reactions and dates of a message search are chosen in the same box as people. It opens beside the menu instead of over it, ticks what is chosen, and works with the arrow keys. Choose as many as you like: the search starts once the box closes.
 - The filters that are on show the picture of the person or room, or the emoji, and stand beside the filter they belong to.
 - "All filters…" in the menu of the search bar closes the menu.
+### Screen readers and the keyboard
+
+- Screen readers are told more: which room, space or choice is the open one, whether a section, menu or toolbar is open and whether a button is busy, what sets two buttons for one person or file apart, and, once each, that a message failed to send, the connection was lost or a search has results.
+- With the keyboard, pictures in messages and "Read more" in link previews open with Enter, and closing a menu with Escape goes back to where you were instead of to the top of the window.
 
 ## [v2.0.0-alpha.18] - 2026-12-23
 
