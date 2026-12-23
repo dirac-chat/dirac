@@ -10,6 +10,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - While you search in the emoji board, the buttons at its side go to the right group.
 - Choosing another tab of the emoji board right after typing no longer shows "No Results found" over an empty search field.
 - Finding a room no longer says "No Rooms Yet" for a moment while it is still searching.
+- Closing the emoji board no longer holds up Dirac for seconds when you have thousands of custom emoji.
 
 ## [v2.0.0-alpha.17] - 2026-12-22
 
