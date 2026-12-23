@@ -255,6 +255,26 @@ check('keywords are added, removed and matched as chosen', async (view) => {
   await done();
 });
 
+check('what is one for all accounts on the device says so', async (view) => {
+  const SHARED = 'The same for all your accounts on this device.';
+  for (const [name, sections] of [
+    ['notifications', ['What notifies you', 'Keywords']],
+    ['privacy', ['What others see', 'What you see']],
+  ]) {
+    const { settings, done } = await open(view, { at: `settings=${name}` });
+    const said = (section) => settings.getByRole('region', { name: section }).getByText(SHARED);
+    for (const section of sections) await said(section).waitFor();
+    // Each account's own answer is not.
+    if (name === 'privacy') assert.equal(await said('Links in encrypted rooms').count(), 0);
+    await done();
+    // With one account nothing is to be said.
+    const alone = await open(view, { at: `settings=${name}`, query: 'accounts=1' });
+    await alone.settings.getByRole('region', { name: sections[0] }).waitFor();
+    assert.equal(await alone.settings.getByText(SHARED).count(), 0);
+    await alone.done();
+  }
+});
+
 check('a keyword that is too long to keep is said, and stays to be shortened', async (view) => {
   const { row, kept, done } = await open(view, { at: 'settings=notifications' });
   const words = async () => (await kept()).notificationSettings.keywords;

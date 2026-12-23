@@ -1,9 +1,9 @@
 import React, { FormEventHandler, useRef, useState } from 'react';
 import { Icon, Icons, Input, Text } from 'folds';
-import type { AccountSummary } from '../../../../backend/protocol.gen';
 import { useSetting } from '../../../state/preferences';
 import { MAX_TEXT } from '../../../state/preferences/table';
-import { SealedMark, WhyLocked } from '../Kept';
+import type { PageProps } from '../SettingsPlace';
+import { SealedMark, WhyLocked, useSharedNote } from '../Kept';
 import { Act, Segments } from '../controls';
 import { Row, Section } from '../rows';
 import { Problem } from '../useAct';
@@ -11,7 +11,8 @@ import * as controls from '../controls.css';
 import * as css from '../rows.css';
 
 /** The words that notify the account, and how they are looked for. */
-export function KeywordSettings({ who }: { who: AccountSummary }) {
+export function KeywordSettings({ who, accounts }: PageProps) {
+  const shared = useSharedNote(accounts);
   const [words, setWords] = useSetting('keywords', who.account);
   const [match, setMatch] = useSetting('keywordMatch', who.account);
   const [typed, setTyped] = useState('');
@@ -40,7 +41,11 @@ export function KeywordSettings({ who }: { who: AccountSummary }) {
   };
 
   return (
-    <Section title="Keywords" mark={<SealedMark name="keywords" account={who.account} />}>
+    <Section
+      title="Keywords"
+      note={shared}
+      mark={<SealedMark name="keywords" account={who.account} />}
+    >
       <WhyLocked name="keywords" account={who.account} />
       <Row
         s="keywords"

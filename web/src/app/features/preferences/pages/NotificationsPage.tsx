@@ -9,6 +9,7 @@ import { setQuietAccount, useQuietAccounts } from '../../../state/quietAccounts'
 import { isMacOS } from '../../../utils/user-agent';
 import { nameOf } from '../../../pages/client/sidebar/AccountRail';
 import type { PageProps } from '../SettingsPlace';
+import { useSharedNote } from '../Kept';
 import { GridLine, LevelGrid } from '../LevelGrid';
 import { Act } from '../controls';
 import { AccountFace } from '../faces';
@@ -161,12 +162,13 @@ function LevelsSection({ who, accounts }: PageProps) {
   const others = accounts.map((one) => one.account);
   const all = useLevelsOf(others);
   const quiet = useBlockedMentionsKnown();
-  const several = accounts.length > 1;
+  const shared = useSharedNote(accounts);
+  const several = accounts.length > 1 && !shared;
   const alike = [...all.values()].every(
     (theirs) => JSON.stringify(theirs) === JSON.stringify(levels)
   );
   return (
-    <Section title="What notifies you">
+    <Section title="What notifies you" note={shared}>
       <Spot s="levels">
         <LevelGrid
           lines={LINES.map((line) => ({
@@ -233,7 +235,7 @@ export function NotificationsPage({ who, accounts }: PageProps) {
     <>
       <HereSection who={who} accounts={accounts} />
       <LevelsSection who={who} accounts={accounts} />
-      <KeywordSettings who={who} />
+      <KeywordSettings who={who} accounts={accounts} />
       <OwnRooms who={who} />
       <EmailSection />
     </>

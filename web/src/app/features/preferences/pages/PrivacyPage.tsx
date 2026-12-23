@@ -14,7 +14,7 @@ import { useSetting } from '../../../state/preferences';
 import { isUserId } from '../../../utils/matrix';
 import type { PageProps } from '../SettingsPlace';
 import { JoinList } from '../JoinList';
-import { SealedMark, WhyLocked } from '../Kept';
+import { SealedMark, WhyLocked, useSharedNote } from '../Kept';
 import { Act, Flag, Pick } from '../controls';
 import { PersonFace, RoomFace } from '../faces';
 import { useFollow } from '../links';
@@ -35,16 +35,21 @@ const usePresenceNote = (): string | undefined => {
   return undefined;
 };
 
-function ActivitySections({ who }: { who: AccountSummary }) {
+function ActivitySections({ who, accounts }: PageProps) {
+  const shared = useSharedNote(accounts);
   const [activity, setActivity] = useSetting('activity', who.account);
   const [presence, setPresence] = useSetting('whoIsOnline', who.account);
   const presenceNote = usePresenceNote();
   return (
     <>
-      <Section title="What others see" mark={<SealedMark name="activity" account={who.account} />}>
+      <Section
+        title="What others see"
+        note={shared}
+        mark={<SealedMark name="activity" account={who.account} />}
+      >
         <Toggle s="activity" value={activity} onChange={setActivity} />
       </Section>
-      <Section title="What you see">
+      <Section title="What you see" note={shared}>
         <Toggle s="presence" note={presenceNote} value={presence} onChange={setPresence} />
       </Section>
     </>
@@ -207,11 +212,11 @@ function HiddenRoomsSection({ who }: { who: AccountSummary }) {
 }
 
 /** What others see of an account, and what it keeps from itself. */
-export function PrivacyPage({ who }: PageProps) {
+export function PrivacyPage({ who, accounts }: PageProps) {
   return (
     <>
       <WhyLocked name="activity" account={who.account} />
-      <ActivitySections who={who} />
+      <ActivitySections who={who} accounts={accounts} />
       <PreviewSection who={who} />
       <PeopleSection who={who} />
       <HiddenRoomsSection who={who} />

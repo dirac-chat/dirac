@@ -140,6 +140,17 @@ export function PageNotices({ page, who }: { page: PageId; who: AccountSummary }
   );
 }
 
+/**
+ * What stands over an account's own settings while only this device keeps
+ * them: there they are one for all of its accounts.
+ */
+export const useSharedNote = (accounts: AccountSummary[]): string | undefined => {
+  const { state } = useSettingsSet('you');
+  return state === 'off' && accounts.length > 1
+    ? 'The same for all your accounts on this device.'
+    : undefined;
+};
+
 /** Beside a section whose settings are encrypted before the account keeps them. */
 export function SealedMark({ name, account }: { name: SettingName; account?: string }) {
   return useSettingInfo(name, account).kept === 'encrypted' ? <Mark kind="sealed" /> : null;

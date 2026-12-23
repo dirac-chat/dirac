@@ -86,6 +86,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Listing a room in the public directory shows as soon as your homeserver has done it. On a bad network the switch could go back although the room was listed.
 - When a new address for a room is refused after you pressed Cancel, the settings still say so.
 - Removing a picture also clears the message about an earlier one that could not be uploaded, and its Try again.
+- With several accounts, what notifies you, your keywords and what others see of you say that they are the same for all your accounts on this device.
 
 ### Messages and pictures
 
