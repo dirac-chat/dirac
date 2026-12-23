@@ -39,7 +39,7 @@ before(async () => {
 const shown = (html: string): string =>
   renderToStaticMarkup(
     createElement(Fragment, null, parse(sanitizeCustomHtml(html), options))
-  ).replace(/ (?:class|style|target|rel|tabindex|aria-controls|id|data-[a-z-]+)="[^"]*"/gi, '');
+  ).replace(/ (?:class|style|dir|target|rel|tabindex|aria-controls|id|data-[a-z-]+)="[^"]*"/gi, '');
 /** Only its words. */
 const words = (html: string): string => shown(html).replace(/<[^>]*>/g, '');
 

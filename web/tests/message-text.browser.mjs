@@ -258,6 +258,55 @@ await check('lists count as they were written, and code is one block', async () 
   assert.deepEqual((await words(code)).at(-1), 'now');
 });
 
+await check('text in a script that runs from the right does, line by line', async () => {
+  // Hebrew for "hello" and "one"; the full stop stands at the end of its line, on the left.
+  const HELLO = '\u05E9\u05DC\u05D5\u05DD';
+  const ONE = '\u05D0\u05D7\u05D3';
+  const [plain, blocks, code] = await show(
+    text(`${HELLO}, world.\nhello, ${HELLO}.`),
+    html(
+      `<p>${HELLO}.</p><p>hello.</p><ul><li>${ONE}.</li></ul>` +
+        `<blockquote>${HELLO}.</blockquote><h2>${HELLO}.</h2>`
+    ),
+    html(`<pre><code>${HELLO}.\nhello.</code></pre>`)
+  );
+  /** Where each line's first letter and its full stop are, from the left. */
+  const lines = (row) =>
+    row.evaluate((e) => {
+      const walker = document.createTreeWalker(e, NodeFilter.SHOW_TEXT);
+      const found = [];
+      const at = (node, index) => {
+        const range = document.createRange();
+        range.setStart(node, index);
+        range.setEnd(node, index + 1);
+        return Math.round(range.getBoundingClientRect().left);
+      };
+      while (walker.nextNode()) {
+        const node = walker.currentNode;
+        Array.from(node.textContent.matchAll(/[^\n]+\.(?=\n|$)/g)).forEach(({ index, 0: line }) =>
+          found.push([at(node, index), at(node, index + line.length - 1)])
+        );
+      }
+      return found;
+    });
+  const [first, second] = await lines(plain);
+  assert.ok(first[0] > first[1], `its first line runs from the right: ${first}`);
+  assert.ok(second[0] < second[1], `its second from the left: ${second}`);
+  assert.ok(first[0] > second[0] + 50, 'and each stands on its side');
+  const [right, left, ...others] = await lines(blocks);
+  assert.ok(right[0] > right[1] && left[0] < left[1], `paragraphs: ${right}, ${left}`);
+  assert.equal(others.length, 3);
+  others.forEach((one) => assert.ok(one[0] > one[1], `list, quote, heading: ${one}`));
+  // Its dot and its line stand before the words, on the right.
+  const side = (tag, property) =>
+    blocks.locator(tag).evaluate((e, name) => parseFloat(getComputedStyle(e)[name]), property);
+  assert.ok((await side('ul', 'paddingRight')) > (await side('ul', 'paddingLeft')));
+  assert.ok((await side('blockquote', 'borderRightWidth')) > 0);
+  assert.equal(await side('blockquote', 'borderLeftWidth'), 0);
+  const starts = (await lines(code)).map(([start, stop]) => Math.min(start, stop));
+  assert.ok(Math.abs(starts[0] - starts[1]) < 20, `code stands on the left: ${starts}`);
+});
+
 await check('code within a line looks the same whatever its language', async () => {
   const [row] = await show(html('<code>plain</code> <code class="language-js">named</code>'));
   const look = (exact) =>

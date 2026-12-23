@@ -475,7 +475,7 @@ export const getHtmlParser = (
 
         if (name === 'blockquote') {
           return (
-            <Text {...props} size="Inherit" as="blockquote" className={css.BlockQuote}>
+            <Text {...props} dir="auto" size="Inherit" as="blockquote" className={css.BlockQuote}>
               {domToReact(children, opts)}
             </Text>
           );
@@ -483,14 +483,14 @@ export const getHtmlParser = (
 
         if (name === 'ul') {
           return (
-            <ul {...props} className={css.List}>
+            <ul {...props} dir="auto" className={css.List}>
               {domToReact(children, opts)}
             </ul>
           );
         }
         if (name === 'ol') {
           return (
-            <ol {...props} className={css.List}>
+            <ol {...props} dir="auto" className={css.List}>
               {domToReact(children, opts)}
             </ol>
           );
@@ -498,7 +498,7 @@ export const getHtmlParser = (
 
         if (name === 'table') {
           return (
-            <div className={css.TableScroll}>
+            <div dir="auto" className={css.TableScroll}>
               <table {...props} className={css.Table}>
                 {domToReact(children, opts)}
               </table>
