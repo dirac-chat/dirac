@@ -561,10 +561,15 @@ await mainViewSuite((check) => {
     await view.message(TIDES).waitFor();
   });
 
-  for (const theme of ['light', 'dark']) {
+  for (const [theme, layout, messageLayout] of [
+    ['light', 'modern', 0],
+    ['dark', 'modern', 0],
+    ['light', 'compact', 1],
+    ['dark', 'compact', 1],
+  ]) {
     check(
-      `long names and many reactions stay in the row at every width, ${theme}`,
-      { at, settings: { useSystemTheme: false, themeId: `${theme}-theme` } },
+      `long names and many reactions stay in the row at every width, ${theme} and ${layout}`,
+      { at, settings: { useSystemTheme: false, themeId: `${theme}-theme`, messageLayout } },
       async (view) => {
         const { page } = view;
         const long = 'Maximilian Alexander of the Outer Harbor '.repeat(12).trim();
@@ -615,6 +620,11 @@ await mainViewSuite((check) => {
               .count(),
             300
           );
+          // A reaction of 2,000 letters is cut, and leaves room for others.
+          const { width: chip } = await rowOf(view, '$odd')
+            .locator('[data-reaction-key]')
+            .boundingBox();
+          assert.ok(chip < 200, `a reaction ${chip} wide at ${width}`);
         }
       }
     );
