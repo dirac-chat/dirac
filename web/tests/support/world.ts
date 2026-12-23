@@ -250,6 +250,9 @@ export class World {
   /** Commands refused until the suite says otherwise, with the error. */
   private readonly refused = new Map<string, Refusal>();
 
+  /** What the homeserver says of the pages that links lead to, by address. */
+  private readonly previews = new Map<string, Deferred<JsonValue>>();
+
   /** Why no thread can be opened now. */
   private threadsRefused?: BackendError;
 
@@ -1108,7 +1111,12 @@ export class World {
     this.on('threads.more', () => ({ reachedEnd: true }));
     this.on('call.transports', () => ({ transports: [], livekit: false }));
     this.on('search.setIndexing', done);
-    this.on('raw.request', ({ method, path, body }) => {
+    this.on('raw.request', async ({ method, path, body, query }) => {
+      if (path === '/_matrix/client/v1/media/preview_url') {
+        const url = query?.find(([name]) => name === 'url')?.[1] ?? '';
+        const known = this.previews.get(url);
+        if (known !== undefined) return (await known.promise) ?? null;
+      }
       if (method === 'POST' && path.includes('/report/')) return {};
       if (method === 'POST' && path === '/_matrix/client/v3/search') return this.search(body);
       if (method !== 'GET') throw this.backend.unsupported(`raw.request ${method} ${path}`);
@@ -1341,6 +1349,20 @@ export class World {
     this.spaces.reset(nodes);
   }
 
+  /**
+   * Answers the preview of a link with what the homeserver read on its page.
+   * Without an answer the request waits for the next call; `null` refuses it.
+   */
+  preview(url: string, answer?: JsonValue) {
+    const waiting = this.previews.get(url) ?? deferred<JsonValue>();
+    this.previews.set(url, waiting);
+    if (answer === undefined) return;
+    // Nobody may ask for it: a refusal nobody hears of is no error.
+    waiting.promise.catch(() => undefined);
+    if (answer === null) waiting.reject(backendError('matrix', 'The page did not answer'));
+    else waiting.resolve(answer);
+  }
+
   /** Keeps the answers to a command back until `release`. */
   hold(method: CommandName) {
     this.held.set(method, deferred<void>());
@@ -1448,6 +1470,7 @@ export type WorldControl = Pick<
   | 'setPresence'
   | 'setAccountData'
   | 'setSpaces'
+  | 'preview'
   | 'hold'
   | 'release'
   | 'holdRoom'
@@ -1483,6 +1506,7 @@ export const controlOf = (world: World): WorldControl => ({
   setPresence: world.setPresence.bind(world),
   setAccountData: world.setAccountData.bind(world),
   setSpaces: world.setSpaces.bind(world),
+  preview: world.preview.bind(world),
   hold: world.hold.bind(world),
   release: world.release.bind(world),
   holdRoom: world.holdRoom.bind(world),

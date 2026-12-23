@@ -388,6 +388,8 @@ export async function mainViewSuite(define) {
         window.worldStart = world;
       }, start);
       await context.addInitScript((stored) => {
+        // A player in a frame of its own has no storage.
+        if (window !== window.top) return;
         // Only a new app gets them: a reload finds what the last one stored.
         if (localStorage.getItem('settings') === null) {
           localStorage.setItem('settings', JSON.stringify(stored));
