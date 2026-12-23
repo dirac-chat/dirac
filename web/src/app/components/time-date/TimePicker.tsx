@@ -10,8 +10,7 @@ import {
   inZone,
   minutesToMs,
 } from '../../utils/time';
-import { useSetting, useTimeZone } from '../../state/hooks/settings';
-import { settingsAtom } from '../../state/settings';
+import { useSetting, useTimeZone } from '../../state/preferences';
 
 type TimePickerProps = {
   min: number;
@@ -21,7 +20,7 @@ type TimePickerProps = {
 };
 export const TimePicker = forwardRef<HTMLDivElement, TimePickerProps>(
   ({ min, max, value, onChange }, ref) => {
-    const [hour24Clock] = useSetting(settingsAtom, 'hour24Clock');
+    const [hour24Clock] = useSetting('clock24');
     // The hours and minutes of the chosen zone.
     const zone = useTimeZone();
 

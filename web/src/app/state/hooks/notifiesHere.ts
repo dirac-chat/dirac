@@ -1,8 +1,7 @@
 import { useMemo } from 'react';
 import { useStreamItems } from '../../../backend/hooks';
 import { useQuietAccounts } from '../quietAccounts';
-import { settingsAtom } from '../settings';
-import { useSetting } from './settings';
+import { useSetting } from '../preferences';
 
 /** The accounts on this device that stay quiet here. */
 export const useQuietHere = (): ReadonlySet<string> => {
@@ -16,8 +15,8 @@ export const useQuietHere = (): ReadonlySet<string> => {
  * to stay quiet here.
  */
 export const useNotifiesHere = (account: string): { show: boolean; sound: boolean } => {
-  const [show] = useSetting(settingsAtom, 'showNotifications');
-  const [sound] = useSetting(settingsAtom, 'isNotificationSounds');
+  const [show] = useSetting('notifyHere');
+  const [sound] = useSetting('notifySound');
   const quiet = useQuietAccounts(useMemo(() => [account], [account])).has(account);
   return { show: show && !quiet, sound: sound && !quiet };
 };

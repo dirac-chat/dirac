@@ -7,8 +7,7 @@ import { useAccount } from '../../../backend/hooks';
 import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
 import { useRoomSummary } from '../../hooks/useRooms';
 import { useRoomNavigate } from '../../hooks/useRoomNavigate';
-import { useSetting } from '../../state/hooks/settings';
-import { settingsAtom } from '../../state/settings';
+import { useSetting } from '../../state/preferences';
 import { useSetMobileNavOpen } from '../../state/mobileNav';
 import { useClosedLobbyCategoriesAtom } from '../../state/hooks/closedLobbyCategories';
 import { makeLobbyCategoryId } from '../../state/closedLobbyCategories';
@@ -170,7 +169,7 @@ function BrowseRoomsPage({ spaceId }: { spaceId: string }) {
   const [query, setQuery] = useState('');
   const [notJoined, setNotJoined] = useState(false);
   const [prompt, setPrompt] = useState<'invite' | 'leave'>();
-  const [membersBeside, setMembersBeside] = useSetting(settingsAtom, 'isPeopleDrawer');
+  const [membersBeside, setMembersBeside] = useSetting('memberColumn');
   const [membersOver, setMembersOver] = useState(false);
   const [folded, setFolded] = useAtom(useClosedLobbyCategoriesAtom());
 
@@ -497,7 +496,7 @@ function BrowseRoomsPage({ spaceId }: { spaceId: string }) {
 /** The space's members beside its page in a wide window; a list that is open stays from space to space. */
 function MembersBeside({ spaceId }: { spaceId: string }) {
   const desktop = useScreenSizeContext() === ScreenSize.Desktop;
-  const [open, setOpen] = useSetting(settingsAtom, 'isPeopleDrawer');
+  const [open, setOpen] = useSetting('memberColumn');
   const known = useRoomSummary(spaceId) !== undefined;
   if (!desktop || !open || !known) return null;
   return (

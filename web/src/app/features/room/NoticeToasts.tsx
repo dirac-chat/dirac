@@ -16,14 +16,14 @@ const iconForStatus = (status: Notice['status']) => {
   }
 };
 
-function NoticeToastBar({
+export function NoticeToastBar({
   notice,
   onDismiss,
-  retry,
+  action,
 }: {
   notice: Notice;
   onDismiss: (id: string) => void;
-  retry?: () => void;
+  action?: { label: string; onClick: () => void };
 }) {
   return (
     <div className={css.DownloadToast}>
@@ -32,9 +32,11 @@ function NoticeToastBar({
         <Box className={css.DownloadToastText}>
           <Text size="T200">{notice.message}</Text>
         </Box>
-        {retry && (
-          <Button size="300" variant="Secondary" onClick={retry}>
-            Retry
+        {action && (
+          <Button size="300" radii="300" variant="Secondary" fill="Soft" onClick={action.onClick}>
+            <Text as="span" size="B300">
+              {action.label}
+            </Text>
           </Button>
         )}
         <IconButton
@@ -81,7 +83,7 @@ export function ReadFailureToasts({ children }: { children: ReactNode }) {
             <NoticeToastBar
               key={key}
               notice={{ id: key, message, status: 'error' }}
-              retry={retry}
+              action={retry && { label: 'Retry', onClick: retry }}
               onDismiss={reportFailure}
             />
           ))}

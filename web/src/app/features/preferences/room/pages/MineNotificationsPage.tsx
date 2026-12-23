@@ -8,10 +8,10 @@ import { useRoomNotificationOverride } from '../../../../hooks/useNotificationSe
 import type { RoomNotificationOverride } from '../../../../notifications/types';
 import { JoinList } from '../../JoinList';
 import { GridLine, LevelGrid } from '../../LevelGrid';
-import { Level, levelName, levelOf, regularOf, specialOf } from '../../levels';
+import { levelName, levelOf, regularOf, specialOf } from '../../levels';
 import { useFollow } from '../../links';
 import { LinkRow, Section, Toggle } from '../../rows';
-import { useSetting } from '../../store';
+import { useLevels, type Level } from '../../store';
 import { useRoomHere } from '../room';
 
 /** What of the room notifies the account, where it does not go as usual. */
@@ -21,13 +21,14 @@ export function MineNotificationsPage() {
   const own = useRoomNotificationOverride(roomId);
   const set = useSetRoomNotificationOverrides();
   const controller = useRoomNotificationSyncController();
-  const [levels] = useSetting('levels', who.account);
+  const [levels] = useLevels(who.account);
   const follow = useFollow();
   const change = (patch: Partial<RoomNotificationOverride>) =>
     set({ type: 'UPDATE', roomId, updater: (now) => ({ ...now, ...patch }) });
 
-  const kind = room.isDirect ? 'dm' : 'room';
-  const usual = levelOf(levels[room.encrypted ? (`encrypted_${kind}` as const) : kind]);
+  const usual = room.isDirect
+    ? levels[room.encrypted ? 'levels.encryptedDm' : 'levels.dm']
+    : levels[room.encrypted ? 'levels.encryptedRoom' : 'levels.room'];
   const regular = levelOf(own.regularMessages);
   const special = levelOf(own.specialMessages);
   const lines: GridLine<'regular' | 'special'>[] = [
@@ -36,7 +37,7 @@ export function MineNotificationsPage() {
       kind: 'special',
       name: 'Mentions and keywords',
       value: special ? [special] : [],
-      usual: levelOf(levels.user_mention),
+      usual: levels['levels.userMention'],
     },
   ];
   const choose = (line: 'regular' | 'special', level: Level | undefined) =>

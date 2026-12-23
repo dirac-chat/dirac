@@ -66,8 +66,7 @@ import { ImageViewer, ImageViewerGalleryItem } from '../image-viewer';
 import { AttachmentViewerOverlay } from '../attachment-viewer';
 import * as mediaCss from '../media/media.css';
 import { loopsByRestart, notePause, notePlay, restartVideo } from '../../utils/media/videoLoop';
-import { settingsAtom } from '../../state/settings';
-import { useSetting, useTimeZone } from '../../state/hooks/settings';
+import { useSetting, useTimeZone } from '../../state/preferences';
 import { timeDateAndTime } from '../../utils/time';
 import {
   parsePreviewVideo,
@@ -1265,8 +1264,8 @@ function TwitterEmbed({
   mediaGated: boolean;
   onRevealMedia: () => void;
 }) {
-  const [dateFormatString] = useSetting(settingsAtom, 'dateFormatString');
-  const [hour24Clock] = useSetting(settingsAtom, 'hour24Clock');
+  const [dateFormatString] = useSetting('dateFormat');
+  const [hour24Clock] = useSetting('clock24');
   const timeZone = useTimeZone();
   const ogImage = typeof prev['og:image'] === 'string' ? prev['og:image'].trim() : '';
   const ogVideoUrl =

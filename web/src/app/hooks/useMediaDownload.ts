@@ -10,8 +10,7 @@ import {
   registerDownloadController,
   unregisterDownloadController,
 } from '../state/downloads';
-import { settingsAtom } from '../state/settings';
-import { useSetting } from '../state/hooks/settings';
+import { useSetting } from '../state/preferences';
 import {
   DownloadProgress,
   decryptFile,
@@ -146,8 +145,8 @@ const nativeDownloadSrc = (params: StartDownloadParams): string | undefined => {
 export const useMediaDownload = (): ((params: StartDownloadParams) => void) => {
   const mx = useMediaClient();
   const setTasks = useSetAtom(downloadTasksAtom);
-  const [suffixMode] = useSetting(settingsAtom, 'downloadFilenameSuffix');
-  const [saveMode] = useSetting(settingsAtom, 'downloadSaveMode');
+  const [suffixMode] = useSetting('downloadNames');
+  const [saveMode] = useSetting('downloadPlace');
 
   const updateTask = useCallback(
     (id: string, patch: Partial<DownloadTask>) => {

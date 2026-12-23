@@ -16,8 +16,7 @@ import {
   mediaHideReasonTooltip,
   resolveMediaVisibility,
 } from '../mediaVisibility';
-import { settingsAtom } from '../settings';
-import { useSetting } from './settings';
+import { useSetting } from '../preferences';
 import { useMeteredConnection } from './meteredConnection';
 
 const HiddenMediaAtomContext = createContext<HiddenMediaAtom | null>(null);
@@ -115,7 +114,7 @@ export type UseMediaVisibilityResult = MediaVisibility & {
  * the setting, which is what drives the re-gate in Image/VideoContent.
  */
 export const useRoomMediaAutoLoad = (roomId: string): boolean => {
-  const [mediaAutoLoad] = useSetting(settingsAtom, 'mediaAutoLoad');
+  const [mediaAutoLoad] = useSetting('mediaAutoLoad');
   const metered = useMeteredConnection();
   const roomAutoLoadOff = useIsMediaHidden(hiddenRoomMediaKey(roomId));
   const autoLoad = mediaAutoLoad === 'always' || (mediaAutoLoad === 'unmetered' && !metered);

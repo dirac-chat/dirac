@@ -11,7 +11,7 @@ import { useNameColor } from '../../../hooks/useNameColor';
 import { nameOf } from '../../../pages/client/sidebar/AccountRail';
 import type { AccountSummary } from '../../../../backend/protocol.gen';
 import { AccountFace, DrawnFace } from '../faces';
-import { useSetting } from '../store';
+import { useSetting } from '../../../state/preferences';
 import finn from './art/finn.svg';
 import iris from './art/iris.svg';
 import * as css from './appearance.css';
@@ -29,7 +29,7 @@ export function ChatPreview({ who }: { who: AccountSummary }) {
   const [layout] = useSetting('messageLayout');
   const [spacing] = useSetting('messageSpacing');
   const [fromPictures] = useSetting('pictureNameColors');
-  const [hour24Clock] = useSetting('hour24Clock');
+  const [hour24Clock] = useSetting('clock24');
   const [dateFormatString] = useSetting('dateFormat');
   const own = useNameColor({ color: 'var(--mx-uc-6)' }, who.avatarUrl);
 

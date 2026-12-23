@@ -6,8 +6,7 @@ import {
   ThemeKind,
   useActiveTheme,
 } from '../hooks/useTheme';
-import { useSetting } from '../state/hooks/settings';
-import { settingsAtom } from '../state/settings';
+import { useSetting } from '../state/preferences';
 import { useShellAppearance } from '../utils/shellAppearance';
 
 function useDocumentTheme(themeKind: ThemeKind, monochrome: boolean) {
@@ -29,7 +28,7 @@ export function UnAuthRouteThemeManager() {
 
 export function AuthRouteThemeManager({ children }: { children: ReactNode }) {
   const activeTheme = useActiveTheme();
-  const [monochromeMode] = useSetting(settingsAtom, 'monochromeMode');
+  const [monochromeMode] = useSetting('monochrome');
   useDocumentTheme(activeTheme.kind, monochromeMode === true);
 
   return <ThemeContextProvider value={activeTheme}>{children}</ThemeContextProvider>;

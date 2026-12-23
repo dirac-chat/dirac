@@ -89,8 +89,7 @@ import { MediaClientProvider } from '../../hooks/useMediaClient';
 import { getHomePath, getLoginPath } from '../pathUtils';
 import { getLastActivePath } from '../lastActivePath';
 import { useQuietHere } from '../../state/hooks/notifiesHere';
-import { useSetting, useTimeZone } from '../../state/hooks/settings';
-import { settingsAtom } from '../../state/settings';
+import { useFirstViewWaits, useSetting, useTimeZone } from '../../state/preferences';
 import { onShellNotificationClick, setShellNotificationSettings } from '../../utils/desktop';
 import { deleteAfterLoginRedirectPath } from '../afterLoginRedirectPath';
 import { clearSsoHistory } from '../auth/authHistory';
@@ -98,6 +97,7 @@ import { isModalHistoryEntry } from '../../hooks/useModalHistoryClose';
 import { isStaleClientEntry, markClientEntry, retireClientHistory } from './clientHistory';
 import { AccountSummary } from '../../../backend/protocol.gen';
 import { ReadFailureToasts } from '../../features/room/NoticeToasts';
+import { SettingsNews } from '../../features/preferences/SettingsNews';
 import { MessageKeysProvider } from '../../features/recovery/MessageKeysProvider';
 import { useOpenVerification } from '../../hooks/useOpenVerification';
 import { useAndroidNotificationTaps } from '../../hooks/useAndroidNotificationTaps';
@@ -462,8 +462,8 @@ function SessionEnded({ summary, dismiss }: { summary: AccountSummary; dismiss?:
     text = `Dirac could not start ${who} on this device. Log in again to continue.`;
   }
   // What this device noted when it showed the account so, if it did.
-  const [hour24Clock] = useSetting(settingsAtom, 'hour24Clock');
-  const [dateFormatString] = useSetting(settingsAtom, 'dateFormatString');
+  const [hour24Clock] = useSetting('clock24');
+  const [dateFormatString] = useSetting('dateFormat');
   const timeZone = useTimeZone();
   const reason = sessionEndedReason(summary.whyEnded, hour24Clock, dateFormatString, timeZone);
 
@@ -639,11 +639,16 @@ function ClientSession({ children }: { children: ReactNode }) {
 
   // A room list from an earlier run is shown at once. On a first login there
   // is nothing to show until the first sync response has been applied.
-  const loading =
-    !session || roomsStatus !== 'ready' || (!session.roomListLoaded && roomCount === 0);
+  const noList = session !== undefined && !session.roomListLoaded && roomCount === 0;
+  const loading = !session || roomsStatus !== 'ready' || noList;
+  // That view shows with the settings the account keeps.
+  const [firstLogin, setFirstLogin] = useState(false);
+  if (!firstLogin && noList) setFirstLogin(true);
+  const settingsAwaited = useFirstViewWaits(account, firstLogin && !loading);
   // Once shown, the client stays mounted while the account starts again.
   const [ran, setRan] = useState(false);
-  if (!ran && phase === 'ready' && !loading && mediaClient) setRan(true);
+  const shows = !loading && !(firstLogin && settingsAwaited);
+  if (!ran && phase === 'ready' && shows && mediaClient) setRan(true);
   // After that, only the account starting again (a cache clear, a takeover:
   // the user's own acts) covers the client, until its rooms are back. A rooms
   // stream that ends with an error and opens again on its own covers nothing:
@@ -696,6 +701,7 @@ function ClientSession({ children }: { children: ReactNode }) {
       <BelowTopBanner>
         <ReadFailureToasts key={signIn ?? account}>
           <DroppedSendNotice />
+          <SettingsNews />
           {children}
         </ReadFailureToasts>
       </BelowTopBanner>
@@ -723,8 +729,8 @@ function reportNotificationError(error: unknown) {
  * what it was for.
  */
 function useShellNotifications(active: string | undefined) {
-  const [enabled] = useSetting(settingsAtom, 'showNotifications');
-  const [content] = useSetting(settingsAtom, 'showNotificationContent');
+  const [enabled] = useSetting('notifyHere');
+  const [content] = useSetting('notifyContent');
   const quiet = useQuietHere();
   const switchTo = useSwitchAccount();
   const openVerification = useOpenVerification(active);

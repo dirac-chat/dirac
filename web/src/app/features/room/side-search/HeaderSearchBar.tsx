@@ -47,7 +47,7 @@ import {
 import { SearchOrderBy, SearchOrderOldest } from '../../message-search/useMessageSearch';
 import { CURSOR_PARAM } from '../../message-search/searchPlace';
 import { takeEscape } from '../../../utils/escapeTaken';
-import { useTimeZone } from '../../../state/hooks/settings';
+import { useTimeZone } from '../../../state/preferences';
 import { timeShortDate } from '../../../utils/time';
 import {
   FILTERS_PARAM,

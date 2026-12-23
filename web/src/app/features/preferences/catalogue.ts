@@ -1,6 +1,8 @@
 import { IconSrc, Icons } from 'folds';
 import { backendRuns } from '../../host/ways';
+import { settings, type SettingName } from '../../state/preferences';
 import type { Platform } from './platform';
+import { LEVEL_NAMES } from './store';
 
 /**
  * Every setting once: its page, its section, its words. The pages draw their
@@ -93,12 +95,14 @@ export type SettingInfo = {
   words?: string;
   /** Only where it differs from its page's layer. */
   layer?: Layer;
+  /** The settings of `state/preferences` behind it, where it is one of those. */
+  of?: readonly SettingName[];
   on?: Platform[];
   /** Only in a tab of the web browser, not in the desktop app's own window. */
   inTab?: boolean;
 };
 
-const list = <T extends Record<string, SettingInfo>>(settings: T) => settings;
+const list = <T extends Record<string, SettingInfo>>(rows: T) => rows;
 
 export const SETTINGS = list({
   // Account
@@ -181,18 +185,21 @@ export const SETTINGS = list({
     title: 'What notifies you',
     words:
       'all messages 1-to-1 chats direct messages rooms encrypted special mention user id display name username @room loud silent unread ignore default levels',
+    of: LEVEL_NAMES,
   },
   keywords: {
     page: 'notifications',
     section: 'Keywords',
     title: 'Keywords',
     words: 'keyword messages words highlight',
+    of: ['keywords'],
   },
   keywordMatch: {
     page: 'notifications',
     section: 'Keywords',
     title: 'Match',
     words: 'keyword matching substring whole words inside',
+    of: ['keywordMatch'],
   },
   ownRooms: {
     page: 'notifications',
@@ -214,6 +221,7 @@ export const SETTINGS = list({
     title: 'Typing and read receipts',
     note: 'Off, you do not see when others type either.',
     words: 'hide typing read receipts activity seen',
+    of: ['activity'],
   },
   presence: {
     page: 'privacy',
@@ -221,6 +229,7 @@ export const SETTINGS = list({
     title: 'Who is online',
     note: 'Others still see when you are online.',
     words: 'show presence status active offline',
+    of: ['whoIsOnline'],
   },
   encryptedPreviews: {
     page: 'privacy',
@@ -228,6 +237,7 @@ export const SETTINGS = list({
     title: 'Preview links in encrypted rooms',
     note: 'Your homeserver then learns the links.',
     words: 'url preview encrypted room link previews',
+    of: ['encryptedPreviews'],
   },
   people: {
     page: 'privacy',
@@ -301,12 +311,14 @@ export const SETTINGS = list({
     section: 'Theme',
     title: 'Theme',
     words: 'system theme light dark mode color',
+    of: ['theme'],
   },
   monochrome: {
     page: 'appearance',
     section: 'Theme',
     title: 'Monochrome',
     words: 'monochrome mode grayscale',
+    of: ['monochrome'],
   },
   zoom: {
     page: 'appearance',
@@ -320,12 +332,14 @@ export const SETTINGS = list({
     section: 'Messages',
     title: 'Layout',
     words: 'message layout modern compact',
+    of: ['messageLayout'],
   },
   spacing: {
     page: 'appearance',
     section: 'Messages',
     title: 'Space between messages',
     words: 'message spacing density',
+    of: ['messageSpacing'],
   },
   nameColors: {
     page: 'appearance',
@@ -333,24 +347,28 @@ export const SETTINGS = list({
     title: 'Color names like their pictures',
     note: 'People without a picture keep the color of their role.',
     words: 'name colors from profile pictures',
+    of: ['pictureNameColors'],
   },
   clock: {
     page: 'appearance',
     section: 'Date and time',
     title: 'Clock',
     words: '24-hour time format 12 am pm',
+    of: ['clock24'],
   },
   dates: {
     page: 'appearance',
     section: 'Date and time',
     title: 'Dates',
     words: 'date format custom pattern',
+    of: ['dateFormat'],
   },
   timeZone: {
     page: 'appearance',
     section: 'Date and time',
     title: 'Time zone',
     words: 'timezone utc',
+    of: ['timeZone'],
   },
 
   // Messages
@@ -359,24 +377,28 @@ export const SETTINGS = list({
     section: 'Writing',
     title: 'Enter key',
     words: 'enter for newline send ctrl command return',
+    of: ['enterForNewline'],
   },
   markdown: {
     page: 'messages',
     section: 'Writing',
     title: 'Format with Markdown',
     words: 'markdown formatting',
+    of: ['markdown'],
   },
   joins: {
     page: 'messages',
     section: 'Shown in chats',
     title: 'People joining and leaving',
     words: 'hide membership change join leave',
+    of: ['showMembership'],
   },
   profileChanges: {
     page: 'messages',
     section: 'Shown in chats',
     title: 'Changed names and pictures',
     words: 'hide profile change nick avatar',
+    of: ['showProfileChanges'],
   },
   deleted: {
     page: 'messages',
@@ -384,14 +406,22 @@ export const SETTINGS = list({
     title: 'What deleted messages said',
     note: 'Also edited ones before their edit, while this device still has them.',
     words: 'show redacted content removed',
+    of: ['showDeleted'],
   },
-  previews: { page: 'messages', section: 'Links', title: 'Preview links', words: 'url preview' },
+  previews: {
+    page: 'messages',
+    section: 'Links',
+    title: 'Preview links',
+    words: 'url preview',
+    of: ['linkPreviews'],
+  },
   askLinks: {
     page: 'messages',
     section: 'Links',
     title: 'Ask before opening a link',
     words: 'warn before opening links external confirm',
     on: ['desktop'],
+    of: ['askBeforeLinks'],
   },
 
   // Media
@@ -407,24 +437,28 @@ export const SETTINGS = list({
     section: 'In chats',
     title: 'Load small versions first',
     words: 'use thumbnails for timeline images',
+    of: ['pictureThumbnails'],
   },
   fit: {
     page: 'media',
     section: 'In chats',
     title: 'Pictures',
     words: 'shrink images to fit crop whole',
+    of: ['pictureShrink'],
   },
   fitHover: {
     page: 'media',
     section: 'In chats',
     title: 'Switch while the pointer is on a picture',
     words: 'swap image fit on hover',
+    of: ['pictureHoverFit'],
   },
   grouped: {
     page: 'media',
     section: 'In chats',
     title: 'Several pictures in a row',
     words: 'compact consecutive image attachments wrap compacted carousel',
+    of: ['pictureRows'],
   },
   compress: {
     page: 'media',
@@ -432,18 +466,21 @@ export const SETTINGS = list({
     title: 'Offer to shrink large pictures',
     note: 'Where pictures and videos were taken is always removed, also without this.',
     words: 'image compression compress upload location gps privacy',
+    of: ['compress'],
   },
   compressQuality: {
     page: 'media',
     section: 'Sending',
     title: 'Quality',
     words: 'compression smaller balanced higher',
+    of: ['compress.quality'],
   },
   compressKinds: {
     page: 'media',
     section: 'Sending',
     title: 'From which size',
     words: 'thresholds photos screenshots transparent animated gif ask automatic mib',
+    of: ['compress.lossy', 'compress.lossless', 'compress.transparent', 'compress.animated'],
   },
   compressHuge: {
     page: 'media',
@@ -451,9 +488,16 @@ export const SETTINGS = list({
     title: 'Always ask for very large pictures',
     note: 'Above 8000 pixels or 24 megapixels.',
     words: 'very large resolutions',
+    of: ['compress.askHuge'],
   },
 
   // The app on this device
+  sync: {
+    page: 'app',
+    section: 'Your preferences',
+    title: 'The same on all my devices',
+    words: 'sync across devices preferences synced account',
+  },
   tray: {
     page: 'app',
     section: 'Window',
@@ -602,6 +646,7 @@ export const SETTINGS = list({
     section: 'For developers',
     title: 'Developer tools',
     words: 'enable developer tools',
+    of: ['developerTools'],
   },
   token: {
     page: 'developer',
@@ -620,6 +665,7 @@ export const SETTINGS = list({
     section: 'Chats',
     title: 'Show hidden events',
     words: 'show hidden events state',
+    of: ['showHiddenEvents'],
   },
   accountData: {
     page: 'developer',
@@ -638,7 +684,13 @@ export const layerOf = (id: SettingId): Layer | 'none' =>
 
 export const offeredOn = (id: SettingId, platform: Platform): boolean =>
   (settingInfo(id).on?.includes(platform) ?? true) &&
+  // Nothing to choose where no account keeps settings.
+  (id !== 'sync' || settings.layer !== undefined) &&
   (!settingInfo(id).inTab || backendRuns() === 'server');
+
+/** The row that shows a stored setting; none for one that no page has. */
+export const rowOf = (name: SettingName): SettingId | undefined =>
+  (Object.keys(SETTINGS) as SettingId[]).find((id) => settingInfo(id).of?.includes(name));
 
 export type Found = { id: SettingId; info: SettingInfo; score: number };
 

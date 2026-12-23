@@ -23,6 +23,7 @@ import { roomSummary } from './fixtures';
 import { INVENTED, inventedRoom, pack } from './inventedRooms';
 import { ASTRO, FILM, MIKA, OWL, PIET, RHO, STUDIO } from './inventedPeople';
 import { KeyedFixture, MockBackend, ValueFixture, backendError } from './mockBackend';
+import { KeptSettings } from './keptSettings';
 import { SettingsRooms } from './settingsRooms';
 import { portrait } from './inventedMedia';
 
@@ -194,6 +195,9 @@ export class SettingsWorld {
 
   readonly rooms: SettingsRooms;
 
+  /** The settings that follow the accounts. */
+  readonly kept: KeptSettings;
+
   /** What each account's stores take on this device, as an app knows it. */
   readonly sizes: AccountUse[] = [
     { account: MIKA, rooms: 410e6, media: 96e6, index: 236e6 },
@@ -252,6 +256,7 @@ export class SettingsWorld {
       backend.value('push', {}, { pusher: 'set', lastPushAt: Date.UTC(2026, 11, 23, 2, 14) }, id);
     });
     this.rooms = new SettingsRooms(backend, INVENTED, MIKA);
+    this.kept = new KeptSettings(backend, [MIKA, STUDIO, OWL]);
     backend.fixture('blockedMentions', {}, MIKA)?.set({ users: [PIET.userId, RHO.userId] });
     this.write(MIKA, 'm.ignored_user_list', { ignored_users: { '@gale:elsewhere.example': {} } });
     this.write(MIKA, AccountDataEvent.DiracHiddenMedia, {

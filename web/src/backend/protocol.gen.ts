@@ -98,6 +98,21 @@ export type AccountParams = { account: string, };
 export type AccountPhase = "pending" | "restoring" | "ready" | "failed";
 
 /**
+ * The `settings` stream: what this account keeps, and what of it is not
+ * there and why. Said again whenever something changes.
+ */
+export type AccountSettings = { you: SettingsOf, youPrivate: SettingsOf, account: SettingsOf, accountPrivate: SettingsOf,
+/**
+ * The keywords in force, in the order they were added.
+ */
+keywords: Array<string>,
+/**
+ * The servers the account's user added to Explore Rooms, in the order
+ * they were added.
+ */
+exploreServers: Array<string>, };
+
+/**
  * One account as the switcher shows it. The `accounts` stream is keyed by
  * `account`.
  */
@@ -403,6 +418,11 @@ export type Capability = "localSearch" | "pushNotifications" | "mediaCache" | "i
  * A value before and after a profile change.
  */
 export type Change = { old?: string, new?: string, };
+
+/**
+ * `settings.choose`.
+ */
+export type ChooseSettingsParams = { part: SettingsPart, choice: SettingsChoice, };
 
 /**
  * A slot whose sign-in is being deleted from this device.
@@ -1733,6 +1753,32 @@ export type NotifiedMessage = { roomId: string, eventId: string, threadRootId?: 
  * When it was sent (its `origin_server_ts`), where the caller has it.
  */
 sent?: number, };
+
+export type OfferOutcome = "given" | "joined" | "differs" | "waits";
+
+/**
+ * `settings.offer`: everything this device has of one part.
+ */
+export type OfferSettingsParams = { part: SettingsPart, values: Array<OfferedSetting>,
+/**
+ * Written at a random moment within some hours, not at once: several
+ * accounts that write the same in the same second show that they are
+ * one person's.
+ */
+later?: boolean, };
+
+/**
+ * A value this device has and offers to the account.
+ */
+export type OfferedSetting = { key: string, value: JsonValue,
+/**
+ * It differs from the default, or the user is known to have chosen it.
+ */
+chosen: boolean,
+/**
+ * How long ago it was changed, in milliseconds, when that is known.
+ */
+age?: number, };
 
 /**
  * What the account last told its homeserver about itself.
@@ -3216,7 +3262,120 @@ gateway?: string, };
 
 export type SetRoomPrefetchParams = { roomId: string, choice: RoomPrefetch, };
 
+export type SetSettingsParams = { changes: Array<SettingChange>, };
+
 export type SetStateParams = { roomId: string, type: string, stateKey: string, content: JsonValue, };
+
+/**
+ * A change by the user.
+ */
+export type SettingChange = {
+/**
+ * A `SettingKey`, or an item of a list: `keyword:` and the word,
+ * `exploreServer:` and the server.
+ */
+key: string,
+/**
+ * Null for the default, and for an item that is removed.
+ */
+value: JsonValue,
+/**
+ * How long ago it was made, in milliseconds: a time would mix two
+ * clocks where the UI and the backend run on different machines.
+ */
+age?: number, };
+
+/**
+ * A setting kept in the account. A name never changes its meaning:
+ * what means something else gets a name of its own.
+ */
+export type SettingKey = "theme" | "monochrome" | "clock24" | "dateFormat" | "timeZone" | "enterForNewline" | "markdown" | "formattingToolbar" | "mentionNames" | "messageLayout" | "messageSpacing" | "pictureNameColors" | "showMembership" | "showProfileChanges" | "showDeleted" | "showHiddenEvents" | "linkPreviews" | "pictureRows" | "pictureThumbnails" | "pictureShrink" | "pictureHoverFit" | "viewerGallery" | "viewerInfo" | "viewerExtraMetadata" | "compress" | "compress.quality" | "compress.askHuge" | "compress.lossy" | "compress.lossless" | "compress.transparent" | "compress.animated" | "developerTools" | "askBeforeLinks" | "levels.dm" | "levels.encryptedDm" | "levels.room" | "levels.encryptedRoom" | "levels.userMention" | "levels.displayName" | "levels.username" | "levels.roomMention" | "levels.atRoom" | "levels.keyword" | "whoIsOnline" | "activity" | "encryptedPreviews" | "keywordMatch";
+
+export type SettingsChoice = "together" | "apart" | "overwrite" | "noted";
+
+/**
+ * Whether the account has something of a part.
+ */
+export type SettingsKept = "unknown" | "nothing" | "something";
+
+/**
+ * Why a private part, or an event of a newer Dirac, cannot be used here.
+ */
+export type SettingsLock = "unverified" | "waitingForKeys" | "noIdentity" | "otherIdentity" | "damaged" | "newerDirac" | "tooLarge";
+
+export type SettingsNote = "carefulAfterReset" | "nothingFound";
+
+/**
+ * One part of the settings an account keeps.
+ */
+export type SettingsOf = {
+/**
+ * The values by name, without the items of lists
+ * (`AccountSettings::keywords`, `explore_servers`) and without names
+ * this version does not know. A name that is missing has its default, or
+ * its careful side while `careful` is set. For the account's own parts
+ * the values in force on this device; for the user's parts the
+ * account's.
+ */
+values: { [key in string]: JsonValue }, kept: SettingsKept,
+/**
+ * What this device goes by, for the account's own parts. Whom the
+ * user's parts follow is the UI's to decide; they are `together` here,
+ * but for `undecided` when another device gave the account its settings
+ * in the same moment as this one, and they differ.
+ */
+state: SettingsState,
+/**
+ * The names in which this device differs from the account, while
+ * `state` is `undecided` or `apart`. An item of a list counts with what
+ * its name starts with.
+ */
+differs: Array<string>,
+/**
+ * A private setting whose value is not in `values` is on its careful
+ * side: this device does not know yet what the user chose, or cannot
+ * read it.
+ */
+careful: boolean,
+/**
+ * Why this part cannot be read or written now.
+ */
+locked?: SettingsLock,
+/**
+ * Something changed here that the homeserver does not have yet.
+ */
+waiting: boolean,
+/**
+ * Why what is waiting was not taken.
+ */
+problem?: SettingsProblem,
+/**
+ * Something to tell the user once (`settings.choose` with `noted` ends
+ * it).
+ */
+note?: SettingsNote, };
+
+export type SettingsOffered = { outcome: OfferOutcome,
+/**
+ * The names that differ, when they do.
+ */
+differs: Array<string>, };
+
+/**
+ * The four parts an account's settings have. The two of the user are
+ * followed from one account; the two of the account are its own.
+ */
+export type SettingsPart = "you" | "youPrivate" | "account" | "accountPrivate";
+
+/**
+ * Why the homeserver does not have a change.
+ */
+export type SettingsProblem = "refused" | "tooLarge";
+
+/**
+ * What this device goes by.
+ */
+export type SettingsState = "starting" | "together" | "undecided" | "apart";
 
 export type Shield = "none" | "unverified" | "unsigned" | "insecure" | "sentInClear";
 
@@ -3515,10 +3674,10 @@ told?: number, };
 
 /**
  * This device's notification settings: what an event does, by what it is
- * and where it was sent. The settings themselves are kept by the UI; the
- * backend matches events against them for the counts in the `rooms` and
- * `accounts` streams, for the `notifications` stream and for what the
- * timeline marks, and keeps the last ones it was given for the next start.
+ * and where it was sent. The UI hands them over; the backend matches events
+ * against them for the counts in the `rooms` and `accounts` streams, for the
+ * `notifications` stream and for what the timeline marks, and keeps the last
+ * ones it was given for the next start.
  */
 export type UnreadRules = {
 /**
@@ -3537,7 +3696,13 @@ keywords: Array<string>, keywordMatch: KeywordMatch,
 /**
  * The rooms that set something of their own.
  */
-rooms: Array<RoomUnreadRule>, };
+rooms: Array<RoomUnreadRule>,
+/**
+ * The levels and keywords are the account's (`settings` stream): the
+ * backend goes by what it knows of those, also while no UI runs, and
+ * by the ones given here only where it knows nothing yet.
+ */
+fromSettings: boolean, };
 
 export type UnreadTotals = { notifications: number, mentions: number, };
 
@@ -3908,6 +4073,9 @@ export interface Commands {
   'search.reset': { params: ResetIndexParams; result: null };
   'search.setIndexing': { params: SetIndexingParams; result: null };
   'room.checkMembership': { params: RoomParams; result: null };
+  'settings.set': { params: SetSettingsParams; result: null };
+  'settings.offer': { params: OfferSettingsParams; result: SettingsOffered };
+  'settings.choose': { params: ChooseSettingsParams; result: null };
   'account.setData': { params: SetAccountDataParams; result: null };
   'account.listData': { params: ListAccountDataParams; result: Array<AccountDataEntry> };
   'account.clearCache': { params: Empty; result: null };
@@ -4000,6 +4168,7 @@ export interface Streams {
   'blockedMentions': { params: Empty; shape: 'value'; item: BlockedMentions; snapshot: BlockedMentions; op: never };
   'readElsewhere': { params: Empty; shape: 'value'; item: ReadElsewhere | null; snapshot: ReadElsewhere | null; op: never };
   'push': { params: Empty; shape: 'value'; item: PushState; snapshot: PushState; op: never };
+  'settings': { params: Empty; shape: 'value'; item: AccountSettings; snapshot: AccountSettings; op: never };
   'accountData': { params: AccountDataParams; shape: 'value'; item: JsonValue | null; snapshot: JsonValue | null; op: never };
   'accountDataEvents': { params: ListAccountDataParams; shape: 'keyed'; item: AccountDataEntry; snapshot: Array<AccountDataEntry>; op: KeyedOp<AccountDataEntry> };
   'presence': { params: PresenceParams; shape: 'keyed'; item: UserPresence; snapshot: Array<UserPresence>; op: KeyedOp<UserPresence> };
@@ -4103,6 +4272,9 @@ export const COMMANDS = {
   'search.reset': { scope: 'account' },
   'search.setIndexing': { scope: 'account' },
   'room.checkMembership': { scope: 'account' },
+  'settings.set': { scope: 'account' },
+  'settings.offer': { scope: 'account' },
+  'settings.choose': { scope: 'account' },
   'account.setData': { scope: 'account' },
   'account.listData': { scope: 'account' },
   'account.clearCache': { scope: 'account' },
@@ -4189,6 +4361,7 @@ export const STREAMS = {
   'blockedMentions': { scope: 'account', shape: 'value' },
   'readElsewhere': { scope: 'account', shape: 'value' },
   'push': { scope: 'account', shape: 'value' },
+  'settings': { scope: 'account', shape: 'value' },
   'accountData': { scope: 'account', shape: 'value' },
   'accountDataEvents': { scope: 'account', shape: 'keyed', key: 'type' },
   'presence': { scope: 'account', shape: 'keyed', key: 'userId' },
@@ -4197,3 +4370,59 @@ export const STREAMS = {
   'incomingCalls': { scope: 'account', shape: 'value' },
   'recentEmoji': { scope: 'account', shape: 'value' },
 } as const;
+
+/** Where each setting is kept in the account, and the careful side of the private ones that have one. */
+export const SETTINGS = {
+  'theme': { part: 'you' },
+  'monochrome': { part: 'you' },
+  'clock24': { part: 'you' },
+  'dateFormat': { part: 'you' },
+  'timeZone': { part: 'you' },
+  'enterForNewline': { part: 'you' },
+  'markdown': { part: 'you' },
+  'formattingToolbar': { part: 'you' },
+  'mentionNames': { part: 'you' },
+  'messageLayout': { part: 'you' },
+  'messageSpacing': { part: 'you' },
+  'pictureNameColors': { part: 'you' },
+  'showMembership': { part: 'you' },
+  'showProfileChanges': { part: 'you' },
+  'showDeleted': { part: 'you' },
+  'showHiddenEvents': { part: 'you' },
+  'linkPreviews': { part: 'you' },
+  'pictureRows': { part: 'you' },
+  'pictureThumbnails': { part: 'you' },
+  'pictureShrink': { part: 'you' },
+  'pictureHoverFit': { part: 'you' },
+  'viewerGallery': { part: 'you' },
+  'viewerInfo': { part: 'you' },
+  'viewerExtraMetadata': { part: 'you' },
+  'compress': { part: 'you' },
+  'compress.quality': { part: 'you' },
+  'compress.askHuge': { part: 'you' },
+  'compress.lossy': { part: 'you' },
+  'compress.lossless': { part: 'you' },
+  'compress.transparent': { part: 'you' },
+  'compress.animated': { part: 'you' },
+  'developerTools': { part: 'you' },
+  'askBeforeLinks': { part: 'youPrivate', careful: true },
+  'levels.dm': { part: 'account' },
+  'levels.encryptedDm': { part: 'account' },
+  'levels.room': { part: 'account' },
+  'levels.encryptedRoom': { part: 'account' },
+  'levels.userMention': { part: 'account' },
+  'levels.displayName': { part: 'account' },
+  'levels.username': { part: 'account' },
+  'levels.roomMention': { part: 'account' },
+  'levels.atRoom': { part: 'account' },
+  'levels.keyword': { part: 'account' },
+  'whoIsOnline': { part: 'account' },
+  'activity': { part: 'accountPrivate', careful: false },
+  'encryptedPreviews': { part: 'accountPrivate', careful: false },
+  'keywordMatch': { part: 'accountPrivate' },
+} as const satisfies Record<SettingKey, { part: SettingsPart; careful?: boolean }>;
+
+/** What the name of a keyword's entry starts with. */
+export const KEYWORD_PREFIX = 'keyword:';
+/** What the name of an added server's entry starts with. */
+export const EXPLORE_SERVER_PREFIX = 'exploreServer:';

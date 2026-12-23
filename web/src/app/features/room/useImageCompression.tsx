@@ -1,8 +1,7 @@
 import React, { ReactNode, useCallback, useEffect, useRef } from 'react';
 import { getDefaultStore } from 'jotai';
 
-import { useSetting } from '../../state/hooks/settings';
-import { settingsAtom } from '../../state/settings';
+import { changeCompressKind, useCompressSettings } from '../../state/hooks/compressSettings';
 import { safeFile } from '../../utils/mimeTypes';
 import { TUploadContent } from '../../utils/matrix';
 import {
@@ -50,8 +49,7 @@ export const useImageCompression = ({
   replaceUploadItem,
   removeItem,
 }: UseImageCompressionParams) => {
-  const [settings] = useSetting(settingsAtom, 'imageCompression');
-  const [, setSettings] = useSetting(settingsAtom, 'imageCompression');
+  const settings = useCompressSettings();
 
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
@@ -390,29 +388,14 @@ export const useImageCompression = ({
       category: TUploadCompression['category'],
       patch: { askAboveMib?: number; autoAboveMib?: number | null }
     ) => {
-      setSettings((prev) => ({
-        ...prev,
-        categories: {
-          ...prev.categories,
-          [category]: { ...prev.categories[category], ...patch },
-        },
-      }));
+      changeCompressKind(category, patch);
     },
-    [setSettings]
+    []
   );
 
-  const disableCategory = useCallback(
-    (category: TUploadCompression['category']) => {
-      setSettings((prev) => ({
-        ...prev,
-        categories: {
-          ...prev.categories,
-          [category]: { ...prev.categories[category], enabled: false },
-        },
-      }));
-    },
-    [setSettings]
-  );
+  const disableCategory = useCallback((category: TUploadCompression['category']) => {
+    changeCompressKind(category, { enabled: false });
+  }, []);
 
   const acceptCurrent = useCallback(
     (id: string) => {

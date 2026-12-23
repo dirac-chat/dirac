@@ -7,8 +7,7 @@ import type { SearchEvent } from '../../../features/message-search/searchIndex';
 import type { ResultItem } from '../../../features/message-search/useMessageSearch';
 import { userIdName } from '../../../hooks/useMembers';
 import { useRoomSummary } from '../../../hooks/useRooms';
-import { useSetting } from '../../../state/hooks/settings';
-import { settingsAtom } from '../../../state/settings';
+import { useSetting } from '../../../state/preferences';
 import { markAsReadFailure } from '../../../utils/markRoomsRead';
 import * as css from './inbox.css';
 
@@ -76,8 +75,8 @@ type RoomMessagesProps = {
 export const RoomMessages = memo(
   ({ roomId, rows, marking, unmarked, onMarkRead, onOpen }: RoomMessagesProps) => {
     const room = useRoomSummary(roomId);
-    const [hour24Clock] = useSetting(settingsAtom, 'hour24Clock');
-    const [dateFormatString] = useSetting(settingsAtom, 'dateFormatString');
+    const [hour24Clock] = useSetting('clock24');
+    const [dateFormatString] = useSetting('dateFormat');
     const box = useRef<HTMLDivElement>(null);
     const shown = useMemo(() => rows.map(itemOf), [rows]);
     const roomName = room?.name;

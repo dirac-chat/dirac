@@ -15,8 +15,7 @@ import { Badge, Box, Button, Icon, IconButton, Icons, Spinner, Text, config } fr
 import { useAccount, useReplica, useSignIn, useStreamItem } from '../../../../backend/hooks';
 import { useRooms } from '../../../hooks/useRooms';
 import { useRoomNavigate } from '../../../hooks/useRoomNavigate';
-import { useSetting } from '../../../state/hooks/settings';
-import { settingsAtom } from '../../../state/settings';
+import { useSetting } from '../../../state/preferences';
 import { mDirectAtom } from '../../../state/mDirectList';
 import { decodeSearchParamValueArray } from '../../../pages/pathUtils';
 import { DrawerOrModal } from '../../../components/drawer/DrawerOrModal';
@@ -306,8 +305,8 @@ export function MergedSearch({
   const location = useLocation();
   const [params] = useSearchParams();
   const { navigateRoom } = useRoomNavigate();
-  const [hour24Clock] = useSetting(settingsAtom, 'hour24Clock');
-  const [dateFormatString] = useSetting(settingsAtom, 'dateFormatString');
+  const [hour24Clock] = useSetting('clock24');
+  const [dateFormatString] = useSetting('dateFormat');
   const openSettings = useOpenSettings();
   const [ignoredUsers, ignoredKnown] = useIgnoredUsersKnown();
   const ignoredSenders = useMemo(() => [...ignoredUsers].sort(), [ignoredUsers]);

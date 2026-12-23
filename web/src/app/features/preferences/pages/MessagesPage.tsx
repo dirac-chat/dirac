@@ -1,32 +1,22 @@
-import React, { useSyncExternalStore } from 'react';
-import {
-  encUrlPreviewSnapshot,
-  parseEncUrlPreview,
-  subscribeEncUrlPreview,
-} from '../../../state/encUrlPreview';
+import React from 'react';
 import { fxTwitterAskerNote } from '../../../components/url-preview/twitterUrl';
+import { useSetting } from '../../../state/preferences';
 import { commandShortcuts } from '../../../utils/modKey';
 import type { PageProps } from '../SettingsPlace';
+import { WhyLocked } from '../Kept';
 import { Segments } from '../controls';
 import { useFollow } from '../links';
 import { LinkRow, Row, Section, Toggle } from '../rows';
-import { useSetting } from '../store';
-
-/** Whether links in the account's encrypted rooms are previewed. */
-const useEncryptedPreviews = (account: string): boolean =>
-  parseEncUrlPreview(
-    useSyncExternalStore(subscribeEncUrlPreview, () => encUrlPreviewSnapshot(account))
-  ).show;
 
 export function MessagesPage({ who, accounts }: PageProps) {
-  const [enter, setEnter] = useSetting('enterKey');
+  const [newLine, setNewLine] = useSetting('enterForNewline');
   const [markdown, setMarkdown] = useSetting('markdown');
   const [joins, setJoins] = useSetting('showMembership');
   const [profiles, setProfiles] = useSetting('showProfileChanges');
   const [deleted, setDeleted] = useSetting('showDeleted');
   const [previews, setPreviews] = useSetting('linkPreviews');
   const [askLinks, setAskLinks] = useSetting('askBeforeLinks');
-  const encrypted = useEncryptedPreviews(who.account);
+  const encrypted = useSetting('encryptedPreviews', who.account)[0];
   const follow = useFollow();
   const several = accounts.length > 1;
   const inEncrypted = encrypted ? 'On' : 'Off';
@@ -35,15 +25,15 @@ export function MessagesPage({ who, accounts }: PageProps) {
   return (
     <>
       <Section title="Writing">
-        <Row s="enterKey" below note={enter === 'newline' ? `${send} and Enter sends.` : undefined}>
+        <Row s="enterKey" below note={newLine ? `${send} and Enter sends.` : undefined}>
           <Segments
             label="Enter key"
-            value={enter}
+            value={newLine ? 'newline' : 'send'}
             options={[
               { value: 'send', label: 'Sends' },
               { value: 'newline', label: 'Starts a new line' },
             ]}
-            onChange={setEnter}
+            onChange={(does) => setNewLine(does === 'newline')}
           />
         </Row>
         <Toggle s="markdown" value={markdown} onChange={setMarkdown} />
@@ -72,7 +62,12 @@ export function MessagesPage({ who, accounts }: PageProps) {
             }
           />
         )}
-        <Toggle s="askLinks" value={askLinks} onChange={setAskLinks} />
+        <Toggle
+          s="askLinks"
+          value={askLinks}
+          onChange={setAskLinks}
+          under={<WhyLocked name="askBeforeLinks" />}
+        />
       </Section>
     </>
   );

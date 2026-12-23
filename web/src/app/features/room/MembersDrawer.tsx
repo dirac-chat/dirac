@@ -35,8 +35,7 @@ import { UseStateProvider } from '../../components/UseStateProvider';
 import { UseAsyncSearchOptions, useAsyncSearch } from '../../hooks/useAsyncSearch';
 import { useDebounce } from '../../hooks/useDebounce';
 import { TypingIndicator } from '../../components/typing-indicator';
-import { useSetting } from '../../state/hooks/settings';
-import { settingsAtom } from '../../state/settings';
+import { useSetting } from '../../state/preferences';
 import { millify } from '../../plugins/millify';
 import { ScrollTopContainer } from '../../components/scroll-top-container';
 import { UserAvatar } from '../../components/user-avatar';
@@ -217,7 +216,7 @@ function MemberList({
   const openPersonCard = useOpenPersonCard();
   const openedUserId = useOpenedPersonCard()?.userId;
 
-  const [orderIndex, setOrderIndex] = useSetting(settingsAtom, 'memberSortFilterIndex');
+  const [orderIndex, setOrderIndex] = useSetting('memberSort');
   const [filterIndex, setFilterIndex] = useState(0);
   const filter = MEMBER_FILTERS[filterIndex] ?? MEMBER_FILTERS[0];
   const order = MEMBER_ORDERS[orderIndex] ?? MEMBER_ORDERS[0];
@@ -241,7 +240,7 @@ function MemberList({
   const ownUserId = useAccount();
   // As before, members are grouped by presence only in the list of joined
   // members.
-  const [showPresence] = useSetting(settingsAtom, 'showPresence');
+  const [showPresence] = useSetting('whoIsOnline');
   // While the pointer is over the list, or it scrolled a moment ago, rows
   // keep their groups: a change of presence shows in the row's badge, and
   // moves the row once the list is let go.

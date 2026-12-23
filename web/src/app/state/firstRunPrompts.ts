@@ -1,5 +1,5 @@
 import { atom } from 'jotai';
-import { settingsAtom } from './settings';
+import { settingAtom } from './preferences';
 import { has } from '../host/ways';
 
 /**
@@ -9,6 +9,8 @@ import { has } from '../host/ways';
  * straight back up during this one.
  */
 export const mediaAutoLoadPromptDismissedAtom = atom(false);
+
+const answeredAtom = settingAtom('mediaAutoLoadAnswered');
 
 /**
  * Whether the one-time media auto-load prompt is showing.
@@ -25,8 +27,5 @@ export const mediaAutoLoadPromptDismissedAtom = atom(false);
  * goes false.
  */
 export const mediaAutoLoadPromptOpenAtom = atom(
-  (get) =>
-    has('meteredSignal') &&
-    !get(settingsAtom).mediaAutoLoadDecided &&
-    !get(mediaAutoLoadPromptDismissedAtom)
+  (get) => has('meteredSignal') && !get(answeredAtom) && !get(mediaAutoLoadPromptDismissedAtom)
 );

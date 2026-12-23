@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useSyncExternalStore } from 'react';
 import { useSignIn } from '../../backend/hooks';
-import { useSetting } from '../state/hooks/settings';
-import { settingsAtom } from '../state/settings';
+import { useSetting } from '../state/preferences';
 import { useMediaClient } from './useMediaClient';
 import { useTheme } from './useTheme';
 import type { MediaClient } from '../utils/media/mediaClient';
@@ -149,7 +148,7 @@ export const usePictureNameColor = (
   mxc: string | undefined,
   enabled = true
 ): string | undefined => {
-  const [on] = useSetting(settingsAtom, 'pictureNameColors');
+  const [on] = useSetting('pictureNameColors');
   const { kind } = useTheme();
   const hue = usePictureHue(mxc, on && enabled);
   return typeof hue === 'number' ? nameColor(hue, kind) : undefined;

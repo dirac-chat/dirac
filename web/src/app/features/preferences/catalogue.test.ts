@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { PAGES, SETTINGS, SettingId, findSettings, isPage, settingInfo } from './catalogue';
+import { PAGES, SETTINGS, SettingId, findSettings, isPage, rowOf, settingInfo } from './catalogue';
 import type { Platform } from './platform';
 
 const found = (query: string, platform: Platform = 'desktop', developer = false) =>
@@ -37,10 +37,21 @@ test('only what this kind of app has is found, and the developer page only while
 });
 
 test('every setting is found by its own title', () => {
-  const everywhere = (Object.keys(SETTINGS) as SettingId[]).filter((id) => !settingInfo(id).inTab);
+  // `sync` is there only once accounts keep settings.
+  const everywhere = (Object.keys(SETTINGS) as SettingId[]).filter(
+    (id) => !settingInfo(id).inTab && id !== 'sync'
+  );
+  assert.deepEqual(found('same on all my devices'), []);
   everywhere.forEach((id) => {
     const [platform] = settingInfo(id).on ?? ['desktop' as const];
     const ids = findSettings(SETTINGS[id].title, platform, true).map((one) => one.id);
     assert.ok(ids.includes(id), `${id} is not found by "${SETTINGS[id].title}"`);
   });
+});
+
+test('each stored setting stands behind one row at most', () => {
+  const names = Object.keys(SETTINGS).flatMap((id) => settingInfo(id as SettingId).of ?? []);
+  assert.equal(new Set(names).size, names.length);
+  assert.equal(rowOf('levels.keyword'), 'levels');
+  assert.equal(rowOf('viewerInfo'), undefined);
 });

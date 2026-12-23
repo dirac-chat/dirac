@@ -3,7 +3,7 @@ import type { PrefetchPause, PrefetchPeriod } from '../../../../backend/protocol
 import { timeDateAndTime } from '../../../utils/time';
 import { Option, Pick } from '../controls';
 import { Row, Section, Toggle } from '../rows';
-import { useSetting } from '../store';
+import { useSetting } from '../../../state/preferences';
 import { GB, MB, shownSize, sizeOptions } from '../sizes';
 import type { Prefetch } from '../usePrefetch';
 import { Problem } from '../useAct';
@@ -33,7 +33,7 @@ const limitOption = ([bytes, period]: [number, PrefetchPeriod]): Option => ({
 
 /** Pictures fetched as they arrive, and how much of the disk and network they may use. */
 export function PrefetchSection({ prefetch }: { prefetch: Prefetch }) {
-  const [hour24Clock] = useSetting('hour24Clock');
+  const [hour24Clock] = useSetting('clock24');
   const [dateFormat] = useSetting('dateFormat');
   const [timeZone] = useSetting('timeZone');
   const { state, change, problem } = prefetch;

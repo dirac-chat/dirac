@@ -23,6 +23,7 @@ export const FoundProvider = FoundContext.Provider;
 const MARKS = {
   device: { icon: Icons.Monitor, words: 'This device only' },
   you: { icon: Icons.User, words: 'All your accounts' },
+  sealed: { icon: Icons.ShieldLock, words: 'Encrypted for your devices' },
 } satisfies Record<string, { icon: IconSrc; words: string }>;
 
 /** A few words on where something is kept, only where that is not the page's own answer. */

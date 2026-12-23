@@ -4,21 +4,21 @@ import { useAtomValue } from 'jotai';
 import type { AccountSummary } from '../../../../backend/protocol.gen';
 import { fxTwitterAskerNote } from '../../../components/url-preview/twitterUrl';
 import { useOwnPresence } from '../../../hooks/useUserPresence';
-import { useEncUrlPreview } from '../../../state/hooks/encUrlPreview';
 import { HIDDEN_ROOM_MEDIA_PREFIX } from '../../../state/hiddenMedia';
 import { useHiddenMediaAtom } from '../../../state/hooks/hiddenMedia';
 import {
   HIDDEN_MEDIA_SYNC_COPY,
   useHiddenMediaSyncController,
 } from '../../../state/hooks/hiddenMediaSync';
+import { useSetting } from '../../../state/preferences';
 import { isUserId } from '../../../utils/matrix';
 import type { PageProps } from '../SettingsPlace';
 import { JoinList } from '../JoinList';
+import { SealedMark, WhyLocked } from '../Kept';
 import { Act, Flag, Pick } from '../controls';
 import { PersonFace, RoomFace } from '../faces';
 import { useFollow } from '../links';
 import { LinkRow, Row, Section, Spot, Toggle } from '../rows';
-import { useSetting } from '../store';
 import { Problem, useAct } from '../useAct';
 import { Person, PersonFlag, usePeople } from '../usePeople';
 import { useRoomsOf } from './OwnRooms';
@@ -36,12 +36,12 @@ const usePresenceNote = (): string | undefined => {
 };
 
 function ActivitySections({ who }: { who: AccountSummary }) {
-  const [activity, setActivity] = useSetting('shareActivity', who.account);
-  const [presence, setPresence] = useSetting('showPresence', who.account);
+  const [activity, setActivity] = useSetting('activity', who.account);
+  const [presence, setPresence] = useSetting('whoIsOnline', who.account);
   const presenceNote = usePresenceNote();
   return (
     <>
-      <Section title="What others see">
+      <Section title="What others see" mark={<SealedMark name="activity" account={who.account} />}>
         <Toggle s="activity" value={activity} onChange={setActivity} />
       </Section>
       <Section title="What you see">
@@ -51,15 +51,18 @@ function ActivitySections({ who }: { who: AccountSummary }) {
   );
 }
 
-function PreviewSection() {
+function PreviewSection({ who }: { who: AccountSummary }) {
   const follow = useFollow();
-  const [{ show }, choose] = useEncUrlPreview();
+  const [previews, setPreviews] = useSetting('encryptedPreviews', who.account);
   return (
-    <Section title="Links in encrypted rooms">
+    <Section
+      title="Links in encrypted rooms"
+      mark={<SealedMark name="encryptedPreviews" account={who.account} />}
+    >
       <Toggle
         s="encryptedPreviews"
-        value={show}
-        onChange={choose}
+        value={previews}
+        onChange={setPreviews}
         note={['Your homeserver then learns the links.', fxTwitterAskerNote()]
           .filter(Boolean)
           .join(' ')}
@@ -207,8 +210,9 @@ function HiddenRoomsSection({ who }: { who: AccountSummary }) {
 export function PrivacyPage({ who }: PageProps) {
   return (
     <>
+      <WhyLocked name="activity" account={who.account} />
       <ActivitySections who={who} />
-      <PreviewSection />
+      <PreviewSection who={who} />
       <PeopleSection who={who} />
       <HiddenRoomsSection who={who} />
     </>

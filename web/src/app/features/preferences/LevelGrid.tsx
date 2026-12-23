@@ -1,7 +1,8 @@
 import React, { CSSProperties, Fragment, useId } from 'react';
 import { Icon, Icons, Text } from 'folds';
 import { RadioGroup, radioTab } from './controls';
-import { LEVELS, Level, levelName } from './levels';
+import { LEVELS, levelName } from './levels';
+import type { Level } from './store';
 import * as rows from './rows.css';
 import * as css from './levels.css';
 

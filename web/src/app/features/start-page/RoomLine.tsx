@@ -3,9 +3,8 @@ import { Text } from 'folds';
 import type { RoomSummary } from '../../../backend/protocol.gen';
 import { RoomAvatar, RoomIcon } from '../../components/room-avatar';
 import { UnreadBadge } from '../../components/unread-badge';
-import { useSetting, useTimeZone } from '../../state/hooks/settings';
+import { useSetting, useTimeZone } from '../../state/preferences';
 import { roomAvatarMxc, roomUnread } from '../../state/rooms';
-import { settingsAtom } from '../../state/settings';
 import { nameInitials } from '../../utils/common';
 import { timeDayMonYear, timeHourMinute, today, yesterday } from '../../utils/time';
 import { Face } from '../preferences/faces';
@@ -13,8 +12,8 @@ import * as css from './start.css';
 
 function When({ ts }: { ts: number }) {
   const zone = useTimeZone();
-  const [hour24Clock] = useSetting(settingsAtom, 'hour24Clock');
-  const [dateFormat] = useSetting(settingsAtom, 'dateFormatString');
+  const [hour24Clock] = useSetting('clock24');
+  const [dateFormat] = useSetting('dateFormat');
   let words = timeDayMonYear(ts, dateFormat, zone);
   if (today(ts, zone)) words = timeHourMinute(ts, hour24Clock, zone);
   else if (yesterday(ts, zone)) words = 'Yesterday';

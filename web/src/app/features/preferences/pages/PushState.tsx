@@ -3,7 +3,7 @@ import type { AccountSummary, PushState as Push } from '../../../../backend/prot
 import { useStreamValue } from '../../../../backend/hooks';
 import { timeDateAndTime } from '../../../utils/time';
 import { Row, StateIcon } from '../rows';
-import { useSetting } from '../store';
+import { useSetting } from '../../../state/preferences';
 
 const TITLES: Record<Push['pusher'], string> = {
   set: 'Messages arrive also while Dirac is closed',
@@ -16,7 +16,7 @@ const TITLES: Record<Push['pusher'], string> = {
 export function PushState({ who }: { who: AccountSummary }) {
   const push = useStreamValue('push', {}, who.account);
   const [dateFormat] = useSetting('dateFormat');
-  const [hour24Clock] = useSetting('hour24Clock');
+  const [hour24Clock] = useSetting('clock24');
   const [zone] = useSetting('timeZone');
   if (!push) return null;
   let note: string | undefined;

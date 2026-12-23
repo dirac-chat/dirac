@@ -215,6 +215,22 @@ export const Notice = style({
   backgroundColor: color.SurfaceVariant.Container,
 });
 
+// With buttons, which go below the words where there is no room beside them.
+export const NoticeWithActs = style([Notice, { flexWrap: 'wrap' }]);
+export const NoticeWords = style({ flex: `1 1 min(${toRem(220)}, 70%)`, minWidth: 0 });
+export const NoticeActs = style({ display: 'flex', flexWrap: 'wrap', gap: config.space.S200 });
+
+// Over the app, below its headers: the box one writes in stays free.
+export const News = style({
+  position: 'fixed',
+  top: `calc(var(--safe-area-top) + ${toRem(68)})`,
+  insetInline: 0,
+  maxWidth: toRem(480),
+  marginInline: 'auto',
+  padding: `0 ${config.space.S300}`,
+  zIndex: config.zIndex.Max,
+});
+
 // At the page's lower edge while something of it is not saved.
 export const SaveBar = style({
   position: 'sticky',

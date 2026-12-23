@@ -4,9 +4,8 @@ import { RoomAvatar } from '../../../components/room-avatar';
 import * as page from '../../../features/explore-rooms/explore.css';
 import { Act } from '../../../components/act';
 import { Topic } from '../../../components/topic';
-import { useSetting, useTimeZone } from '../../../state/hooks/settings';
+import { useSetting, useTimeZone } from '../../../state/preferences';
 import { roomAvatarMxc } from '../../../state/rooms';
-import { settingsAtom } from '../../../state/settings';
 import { nameInitials } from '../../../utils/common';
 import { timeDateAndTime, timeHourMinute, today, yesterday } from '../../../utils/time';
 import { InviteGroup, Invitation, NOBODY } from './invitations';
@@ -15,8 +14,8 @@ import * as css from './inbox.css';
 
 /** The time of today, and the day with it for what is older. */
 const useWhen = (): ((ts: number) => string) => {
-  const [hour24Clock] = useSetting(settingsAtom, 'hour24Clock');
-  const [dateFormatString] = useSetting(settingsAtom, 'dateFormatString');
+  const [hour24Clock] = useSetting('clock24');
+  const [dateFormatString] = useSetting('dateFormat');
   const zone = useTimeZone();
   return (ts) => {
     if (today(ts, zone)) return timeHourMinute(ts, hour24Clock, zone);

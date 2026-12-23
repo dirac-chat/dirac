@@ -38,6 +38,8 @@ export const accountStorageKeys = (account: string): string[] =>
     'spaceRooms',
     // The servers added to Explore Rooms (`useExploreServers`).
     'exploreServers',
+    // The settings it keeps, as the page last knew them (`preferences/layer`).
+    'settingsOf',
   ]
     .map((prefix) => `${prefix}${account}`)
     .concat([

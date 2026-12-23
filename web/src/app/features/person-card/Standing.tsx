@@ -6,8 +6,7 @@ import { HistoryShareNotice } from '../invite-people/HistoryShareNotice';
 import { useKeptRead } from '../../hooks/useKeptRead';
 import { useMember } from '../../hooks/useMembers';
 import { useSendInvite } from '../../state/hooks/historyShare';
-import { useSetting, useTimeZone } from '../../state/hooks/settings';
-import { settingsAtom } from '../../state/settings';
+import { useSetting, useTimeZone } from '../../state/preferences';
 import { timeDateAndTime } from '../../utils/time';
 import { Act } from '../../components/act';
 import type { Rights, Standing as RoomStanding } from './rules';
@@ -75,8 +74,8 @@ type MemberEvent = {
 function Facts({ roomId, member }: { roomId: string; member: Member }) {
   const command = useCommand();
   const account = useAccount();
-  const [dateFormatString] = useSetting(settingsAtom, 'dateFormatString');
-  const [hour24Clock] = useSetting(settingsAtom, 'hour24Clock');
+  const [dateFormatString] = useSetting('dateFormat');
+  const [hour24Clock] = useSetting('clock24');
   const zone = useTimeZone();
   const { userId, membership, membershipTs, changedBy } = member;
   const { data, current } = useKeptRead({

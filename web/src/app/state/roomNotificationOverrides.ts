@@ -5,10 +5,7 @@ import {
   RoomNotificationOverrides,
   SpecialNotificationLevel,
 } from '../notifications/types';
-import {
-  claimLegacyRoomNotificationOverrides,
-  clearLegacyRoomNotificationOverrides,
-} from './settings';
+import { settings } from './preferences';
 import {
   atomWithLocalStorage,
   getLocalStorageItem,
@@ -170,13 +167,13 @@ export const makeRoomNotificationOverridesAtom = (
       return sanitizeRoomNotificationOverrides(getLocalStorageItem<unknown>(key, {}));
     }
 
-    const legacy = sanitizeRoomNotificationOverrides(claimLegacyRoomNotificationOverrides());
+    const legacy = sanitizeRoomNotificationOverrides(settings.oldRoomOverrides());
     if (Object.keys(legacy).length === 0) return {};
 
     // Write first, clear second: a crash in between costs nothing, the other
     // order would lose the map.
     setLocalStorageItem(key, legacy);
-    clearLegacyRoomNotificationOverrides();
+    settings.dropOldRoomOverrides();
     return legacy;
   };
 

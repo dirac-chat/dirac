@@ -117,8 +117,7 @@ import { CommandAutocomplete } from './CommandAutocomplete';
 import { PollCreateDialog } from '../../components/poll-create/PollCreateDialog';
 import { POLL_REFUSED, useCanStartPoll } from '../../components/poll-create/pollPermission';
 import { Command, useCommands } from '../../hooks/useCommands';
-import { useSetting } from '../../state/hooks/settings';
-import { settingsAtom } from '../../state/settings';
+import { useSetting } from '../../state/preferences';
 import { getMentionContent, trimReplyFromBody } from '../../utils/room';
 import { scaleSystemEmojiWithSpoilers } from '../../plugins/react-custom-html-parser';
 import { EditAborted, getMessageEditInitialValue, saveMessageEdit } from './message/messageEdit';
@@ -227,9 +226,9 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
     const [pollDialog, setPollDialog] = useState(false);
     // On a phone, polls are made from the add menu instead.
     const mobileScreen = useScreenSizeContext() === ScreenSize.Mobile;
-    const [enterForNewline] = useSetting(settingsAtom, 'enterForNewline');
-    const [isMarkdown] = useSetting(settingsAtom, 'isMarkdown');
-    const [hideActivity] = useSetting(settingsAtom, 'hideActivity');
+    const [enterForNewline] = useSetting('enterForNewline');
+    const [isMarkdown] = useSetting('markdown');
+    const hideActivity = !useSetting('activity')[0];
     const emojiBtnRef = useRef<HTMLButtonElement>(null);
     const pushNotice = usePushNotice();
 
@@ -326,7 +325,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       replyColorUser ? senderLook(replyColorUser) : undefined
     );
 
-    const [toolbar, setToolbar] = useSetting(settingsAtom, 'editorToolbar');
+    const [toolbar, setToolbar] = useSetting('formattingToolbar');
     const [draftQuery, setAutocompleteQuery] = useState<AutocompleteQuery<AutocompletePrefix>>();
     const autocompleteQuery = canSend ? draftQuery : undefined;
 

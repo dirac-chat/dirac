@@ -13,7 +13,7 @@ import { EventList, ListedEvent } from '../../developer/EventList';
 import { JsonDialog } from '../../developer/JsonDialog';
 import { useAllowed } from '../../homeserver';
 import { Row, Section, StateIcon } from '../../rows';
-import { useSetting } from '../../store';
+import { useSetting } from '../../../../state/preferences';
 import { Problem, useAct } from '../../useAct';
 import { useRoomHere, useStateContent } from '../room';
 import { Upgrade } from '../Upgrade';
