@@ -4,6 +4,7 @@ import { Box, Header, Line, Scroll, Text, as, color } from 'folds';
 import classNames from 'classnames';
 import { ContainerColor } from '../../styles/ContainerColor.css';
 import * as css from './style.css';
+import { Garland } from '../../styles/christmas.css';
 import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
 import { useAndroidSafeAreaBackground } from '../../hooks/useAndroidSafeAreaBackground';
 import { useMobileNavPortal } from '../../pages/client/ClientLayout';
@@ -84,7 +85,7 @@ export function PageRoot({ nav, children, mobileNavPortal = true }: PageRootProp
 export const PageNavHeader = as<'header', css.PageNavHeaderVariants>(
   ({ className, outlined, ...props }, ref) => (
     <Header
-      className={classNames(css.PageNavHeader({ outlined }), className)}
+      className={classNames(css.PageNavHeader({ outlined }), Garland, className)}
       variant="Background"
       size="600"
       {...props}
@@ -139,7 +140,11 @@ export const PageHeader = as<'div', css.PageHeaderVariants>(
     <Header
       as="header"
       size="600"
-      className={classNames(css.PageHeader({ balance, outlined }), className)}
+      className={classNames(
+        css.PageHeader({ balance, outlined }),
+        outlined !== false && Garland,
+        className
+      )}
       {...props}
       ref={ref}
     />

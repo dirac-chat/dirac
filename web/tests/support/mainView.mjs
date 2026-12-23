@@ -349,7 +349,7 @@ export async function mainViewSuite(define) {
   try {
     for (const { name, options, run } of checks) {
       if (only && !name.includes(only)) continue;
-      const { at = '/home/', phone = false, settings = {}, screen = {} } = options;
+      const { at = '/home/', phone = false, settings = {}, screen = {}, now = NOW } = options;
       const context = await browser.newContext({
         ...(phone ? PHONE : DESKTOP),
         locale: 'en-US',
@@ -357,7 +357,7 @@ export async function mainViewSuite(define) {
         ...screen,
       });
       context.setDefaultTimeout(10_000);
-      await context.addInitScript(startClock, NOW);
+      await context.addInitScript(startClock, now);
       await context.addInitScript(keepCopies);
       await context.addInitScript((stored) => {
         // Only a new app gets them: a reload finds what the last one stored.

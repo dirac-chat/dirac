@@ -3,12 +3,13 @@ import { Box, Button, Icon, Icons, Text, config, toRem } from 'folds';
 import { Page, PageHero, PageHeroSection } from '../../components/page';
 import { useClientConfig, clientDisplayName } from '../../hooks/useClientConfig';
 import { DiracMark } from '../../components/dirac-mark';
+import { Garland, WinterLogo, WinterPage } from '../../styles/christmas.css';
 
 export function WelcomePage() {
   const displayName = clientDisplayName(useClientConfig());
 
   return (
-    <Page>
+    <Page className={`${Garland} ${WinterPage}`}>
       <Box
         grow="Yes"
         style={{ padding: config.space.S400, paddingBottom: config.space.S700 }}
@@ -17,7 +18,11 @@ export function WelcomePage() {
       >
         <PageHeroSection>
           <PageHero
-            icon={<DiracMark size={70} label={`${displayName} Logo`} />}
+            icon={
+              <span className={WinterLogo}>
+                <DiracMark size={70} label={`${displayName} Logo`} />
+              </span>
+            }
             title={`Welcome to ${displayName}`}
             subTitle={
               <span>

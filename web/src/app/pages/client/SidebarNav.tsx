@@ -4,6 +4,7 @@ import { Box, Scroll } from 'folds';
 import { Sidebar } from '../../components/sidebar';
 import { AccountRail } from './sidebar/AccountRail';
 import { RailTools } from './sidebar/RailTools';
+import { ChristmasTab } from './sidebar/ChristmasTab';
 
 /**
  * The rail: Settings at its top (with the update tile when there is a new
@@ -78,6 +79,7 @@ export function SidebarNav() {
           <AccountRail scrollRef={scrollRef} />
         </Scroll>
       </Box>
+      <ChristmasTab />
     </Sidebar>
   );
 }
