@@ -1,4 +1,4 @@
-import React, { ReactNode, createContext, useCallback, useContext } from 'react';
+import React, { ReactNode, createContext, useCallback, useContext, useId } from 'react';
 import { Drawer as Vaul } from 'vaul';
 import { color, toRem } from 'folds';
 
@@ -31,6 +31,8 @@ type DrawerProps = {
    * Accessible label for the underlying Radix dialog title. Visually hidden.
    */
   label?: string;
+  /** The ID of what in it names it further, after the label: whose profile it is. */
+  nameId?: string;
   /**
    * How wide the sheet gets, on phones too. Without it a sheet spans a phone's
    * screen and is at most `SHEET_WIDTH` wide elsewhere.
@@ -61,11 +63,13 @@ export function Drawer({
   requestClose,
   scope = 'drawer',
   label = 'Menu',
+  nameId,
   maxWidth,
   wide = false,
   startAtFrame,
   toTheTop = false,
 }: DrawerProps) {
+  const labelId = useId();
   const focus = useSheetFocus(startAtFrame);
   const close = useCallback(() => {
     requestClose?.();
@@ -140,6 +144,7 @@ export function Drawer({
           className={css.DrawerContent}
           style={widest ? { maxWidth: toRem(widest), marginInline: 'auto' } : undefined}
           aria-describedby={undefined}
+          {...(nameId && { 'aria-labelledby': `${labelId} ${nameId}` })}
           onOpenAutoFocus={focus.onOpenAutoFocus}
           onCloseAutoFocus={focus.onCloseAutoFocus}
           // Radix dismisses a drawer on any pointer-down outside its content.
@@ -166,7 +171,7 @@ export function Drawer({
               clip: 'rect(0 0 0 0)',
             }}
           >
-            {label}
+            <span id={labelId}>{label}</span>
           </Vaul.Title>
           <div
             className={toTheTop ? css.DrawerBodyToTheTop : css.DrawerBody}

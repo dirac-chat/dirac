@@ -649,6 +649,7 @@ await mainViewSuite((check) => {
       await face(view, 'Ada Quill').tap();
       await banner(view).waitFor();
       await bannerIs(view, RED);
+      await page.getByRole('dialog', { name: 'Profile Ada Quill', exact: true }).waitFor();
       const sheet = await boxOf(card(view));
       assert.equal(sheet.width, 390);
       for (const name of ['Message', 'More about Ada Quill']) {
