@@ -109,6 +109,8 @@ declare global {
     fingers: any;
     firstNameColors: any;
     freeValues: any;
+    /** What the page took away while the lists suite looked. */
+    gone: (string | null)[];
     heard: any;
     heldDatabase: any;
     pruneStarted: boolean;

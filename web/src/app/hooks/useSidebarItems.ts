@@ -60,7 +60,8 @@ export const parseSidebarItems = (
     }
   });
 
-  orphans.forEach((spaceId) => items.push(spaceId));
+  // Those in no arrangement yet, in one order whatever they came in.
+  items.push(...Array.from(orphans).sort());
   return items;
 };
 

@@ -15,6 +15,7 @@ import {
   numbered,
   roomsNamed,
   spaceOf,
+  threeAccounts,
 } from './support/spaceTree.mjs';
 
 const QUAYS = numbered('Quay', 40);
@@ -46,6 +47,30 @@ const manyPals = {
         recencyTs: 1000 - index,
       })),
     ],
+  ],
+};
+
+/** Rooms that are alike: the same name, the same time of the last message. */
+const refreshed = {
+  world: [
+    ...threeAccounts,
+    [
+      'addRooms',
+      [
+        ...['01', '02', '03'].map((number) => ({
+          roomId: `!twin${number}:example.org`,
+          name: 'Twin',
+        })),
+        ...['01', '02', '03'].map((number) => ({
+          roomId: `!pal${number}:example.org`,
+          name: 'Pal',
+          isDirect: true,
+          recencyTs: 5,
+        })),
+        ...roomsNamed(['Sails', 'Boats', 'Anchors'], { isSpace: true }),
+      ],
+    ],
+    ['unread', LOOMS, { messages: 2, mentions: 1 }],
   ],
 };
 
@@ -139,6 +164,51 @@ await mainViewSuite((check) => {
       await eventually(() => focused(page), 'Quay 07');
     }
   );
+
+  check('nothing moves or goes when its data is sent again', refreshed, async (view) => {
+    const { page } = view;
+    // What stands in the rail and in the list, from top to bottom, by its ID.
+    const standing = () =>
+      page.evaluate(() =>
+        Array.from(
+          document.querySelectorAll(
+            '[data-testid="rail-scroll"] button, [data-testid$="-room-list"] :is(a, button)'
+          ),
+          (one) => [one.dataset.id ?? one.getAttribute('href') ?? one.ariaLabel, one.innerText]
+        )
+      );
+    for (const place of ['/home/!twin01:example.org', inSpace(GUILD)]) {
+      await page.evaluate((at) => {
+        window.location.hash = `#${at}`;
+      }, place);
+      await view
+        .row(place.startsWith('/home') ? 'Pal' : 'Looms')
+        .first()
+        .waitFor();
+      await page.waitForTimeout(400);
+      const before = await standing();
+      assert.ok(before.length > 20);
+      // Every node that goes for a moment is a flicker.
+      await page.evaluate(() => {
+        window.gone = [];
+        new MutationObserver((changes) =>
+          changes.forEach(({ removedNodes }) =>
+            removedNodes.forEach((node) => window.gone.push(node.textContent))
+          )
+        ).observe(document.getElementById('root'), { childList: true, subtree: true });
+      });
+      await view.world('interruptLists');
+      await page.waitForTimeout(300);
+      assert.deepEqual(await standing(), before, `${place}, waiting for them`);
+      await view.world('resumeLists');
+      await page.waitForTimeout(200);
+      assert.deepEqual(await standing(), before, `${place}, the same`);
+      await view.world('resendLists');
+      await page.waitForTimeout(200);
+      assert.deepEqual(await standing(), before, `${place}, in another order`);
+      assert.deepEqual(await page.evaluate(() => window.gone.filter(Boolean)), [], 'taken away');
+    }
+  });
 
   check('a chat keeps its menu and the focus when someone writes in it', manyPals, async (view) => {
     const { page, over } = view;
