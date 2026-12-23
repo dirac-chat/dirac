@@ -46,6 +46,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - A closed folder on the rail counts a room once that is in several of its spaces.
 - Screen readers say whether a section of the room list is open or closed.
 - Screen readers say which room, page and space is the one open.
+- Screen readers say how much is unread in a space, an account and a folder on the rail, and in the room of the list that has the focus.
 
 ## [v2.0.0-alpha.18] - 2026-12-23
 

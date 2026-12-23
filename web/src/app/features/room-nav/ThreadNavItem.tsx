@@ -1,7 +1,7 @@
 import React from 'react';
 import { Avatar, Box, Icon, Icons, Text, toRem } from 'folds';
 import { NavButton, NavItem, NavItemContent } from '../../components/nav';
-import { UnreadBadge, UnreadBadgeCenter } from '../../components/unread-badge';
+import { UnreadBadge, UnreadBadgeCenter, unreadDescription } from '../../components/unread-badge';
 import { UserAvatar } from '../../components/user-avatar';
 
 type ThreadNavItemProps = {
@@ -38,7 +38,7 @@ export function ThreadNavItem({
       title={title}
       style={{ minHeight: toRem(54) }}
     >
-      <NavButton onClick={onClick}>
+      <NavButton onClick={onClick} aria-description={unreadDescription(unread)}>
         <NavItemContent>
           <Box as="span" grow="Yes" alignItems="Center" gap="200" style={{ minWidth: 0 }}>
             <Avatar size="300" radii="Pill">

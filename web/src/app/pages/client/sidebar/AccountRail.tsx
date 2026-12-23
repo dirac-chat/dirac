@@ -34,6 +34,7 @@ import {
   SidebarItemTooltip,
   SidebarStack,
 } from '../../../components/sidebar';
+import { unreadDescription } from '../../../components/unread-badge';
 import { UserAvatar } from '../../../components/user-avatar';
 import { nameInitials } from '../../../utils/common';
 import { getMxIdLocalPart } from '../../../utils/matrix';
@@ -423,6 +424,7 @@ function OtherAccountGroup({ onReorderAccounts, withAdd, ...props }: ListedGroup
   const kept = useKeptSpaces(overview, pins);
   const standIns = useStandIns(kept);
   const name = nameOf(summary);
+  const homeUnread = collapsed ? overview.allBut(kept) : overview.home;
   const picture = hasOwnMedia(summary);
   const open = useCallback(
     (destination: Parameters<typeof switchTo>[1]) => {
@@ -526,6 +528,7 @@ function OtherAccountGroup({ onReorderAccounts, withAdd, ...props }: ListedGroup
             data-touch-menu
             data-testid="account-home"
             aria-label={`${name}: Home`}
+            aria-description={unreadDescription(homeUnread)}
           >
             <SidebarItemTooltip tooltip={name}>
               {(triggerRef) => (
@@ -534,7 +537,7 @@ function OtherAccountGroup({ onReorderAccounts, withAdd, ...props }: ListedGroup
                 </SidebarAvatar>
               )}
             </SidebarItemTooltip>
-            <UnreadMark unread={collapsed ? overview.allBut(kept) : overview.home} />
+            <UnreadMark unread={homeUnread} />
           </SidebarItem>
           {/* Beside the avatar, not in it: a click in the menu must not open
               the account. */}

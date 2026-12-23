@@ -31,7 +31,7 @@ import {
   drawerAwareClickOutsideDeactivates,
 } from '../../components/drawer/focusTrap';
 import { NavItem, NavItemContent, NavItemOptions, NavLink } from '../../components/nav';
-import { UnreadBadge, UnreadBadgeCenter } from '../../components/unread-badge';
+import { UnreadBadge, UnreadBadgeCenter, unreadDescription } from '../../components/unread-badge';
 import { RoomAvatar, RoomIcon } from '../../components/room-avatar';
 import { nameInitials } from '../../utils/common';
 import { useRoomUnread } from '../../state/hooks/unread';
@@ -532,6 +532,7 @@ function RoomNavRow({
           </Box>
           <NavLink
             to={linkPath}
+            aria-description={unreadDescription(unread)}
             replace={replaceHistory}
             onClick={callRoom ? handleStartCall : undefined}
           >
@@ -543,6 +544,7 @@ function RoomNavRow({
       ) : (
         <NavLink
           to={linkPath}
+          aria-description={unreadDescription(unread)}
           replace={replaceHistory}
           onClick={callRoom ? handleStartCall : undefined}
         >

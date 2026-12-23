@@ -21,7 +21,7 @@ import {
   SidebarItemBadge,
   SidebarItemTooltip,
 } from '../../../components/sidebar';
-import { UnreadBadge } from '../../../components/unread-badge';
+import { UnreadBadge, unreadDescription } from '../../../components/unread-badge';
 import { RoomAvatar } from '../../../components/room-avatar';
 import { MarkAsReadMenuItem } from '../../../components/MarkAsReadMenuItem';
 import { MobileActionMenu } from '../../../components/mobile-action-menu';
@@ -361,6 +361,7 @@ export function OtherSpaceTile({ space, picture, unread, rooms, onOpen, actions 
         data-id={space.roomId}
         data-pinned={actions.pinned || undefined}
         aria-label={space.name}
+        aria-description={unreadDescription(unread)}
         onClick={onOpen}
         onContextMenu={onContextMenu}
       >
@@ -432,6 +433,7 @@ export function OtherFolder({
       data-id={folder.id}
       data-folder-id={folder.id}
       aria-label={name}
+      aria-description={unreadDescription(unread)}
       onClick={() => onToggle(folder.id)}
     >
       <SidebarItemTooltip tooltip={name}>

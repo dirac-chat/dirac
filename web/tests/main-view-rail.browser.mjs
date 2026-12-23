@@ -98,6 +98,37 @@ await mainViewSuite((check) => {
   );
 
   check(
+    'a screen reader is told what is unread, and where',
+    { world: threeAccounts },
+    async (view) => {
+      const { page } = view;
+      const told = (locator, words) =>
+        eventually(() => locator.first().getAttribute('aria-description'), words);
+      const guild = tile(view, 'Makers Guild');
+      const floor = tile(view, 'Second Floor');
+      const harbor = page.getByRole('link', { name: 'Harbor Plans' });
+      await guild.waitFor();
+      for (const one of [guild, floor, harbor]) await told(one, null);
+      await view.world('unread', KILNS, { messages: 2 });
+      await told(guild, '2 unread');
+      await view.world('unread', KILNS, { messages: 3, mentions: 1 });
+      await told(guild, '3 unread, 1 of them for you');
+      await view.world('unread', '!plans:example.net', { messages: 1 });
+      await told(floor, '1 unread');
+      await view.world('unread', '!harbor:example.org', { messages: 4 });
+      await told(harbor, '4 unread');
+      // With the two and the four that wait in other rooms.
+      await told(tile(view, 'Robin Vale: Home'), '10 unread, 1 of them for you');
+      // The focus takes the count off the row, not out of what is said.
+      await harbor.focus();
+      await told(harbor, '4 unread');
+      for (const id of [KILNS, '!plans:example.net', '!harbor:example.org'])
+        await view.world('unread', id, {});
+      for (const one of [guild, floor, harbor]) await told(one, null);
+    }
+  );
+
+  check(
     'the link to a space is copied, or it says that it was not',
     { at: `/${encodeURIComponent(GUILD)}/lobby/`, world: threeAccounts },
     async (view) => {

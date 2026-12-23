@@ -17,7 +17,7 @@ import {
   SidebarItemTooltip,
 } from '../../../components/sidebar';
 import { useHomeSelected } from '../../../hooks/router/useHomeSelected';
-import { UnreadBadge } from '../../../components/unread-badge';
+import { UnreadBadge, unreadDescription } from '../../../components/unread-badge';
 import { ScreenSize, useScreenSizeContext } from '../../../hooks/useScreenSize';
 import { useNavToActivePathAtom } from '../../../state/hooks/navToActivePath';
 import { useHomeRooms } from '../home/useHomeRooms';
@@ -152,6 +152,7 @@ export function HomeTab({
         data-testid="home-tab"
         data-account-current={current ? 'true' : undefined}
         aria-label={label ? `${label}: Home` : 'Home'}
+        aria-description={unreadDescription(homeUnread)}
       >
         <SidebarItemTooltip tooltip={label ?? 'Home'}>
           {(triggerRef) => (

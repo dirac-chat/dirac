@@ -66,7 +66,7 @@ import {
   SidebarFolderDropTarget,
 } from '../../../components/sidebar';
 import { useSelectedSpace } from '../../../hooks/router/useSelectedSpace';
-import { UnreadBadge } from '../../../components/unread-badge';
+import { UnreadBadge, unreadDescription } from '../../../components/unread-badge';
 import { RoomAvatar } from '../../../components/room-avatar';
 import { nameInitials, randomStr } from '../../../utils/common';
 import {
@@ -510,6 +510,7 @@ function SpaceTabView({
           targetRef.current = node;
         }}
         aria-label={space.name}
+        aria-description={unreadDescription(unread)}
         aria-disabled={disabled || touch.lifted}
         data-drag-source={dragging || touch.lifted}
         {...(still ? {} : touchItem(TOUCH_SCOPE, touchKey))}
@@ -677,6 +678,7 @@ function ClosedSpaceFolder({
         handlerRef.current = node;
       }}
       aria-label={tooltipName}
+      aria-description={unreadDescription(unread)}
       aria-disabled={disabled || touch.lifted}
       data-drag-source={dragging || touch.lifted}
       {...touchItem(TOUCH_SCOPE, touchKey)}
