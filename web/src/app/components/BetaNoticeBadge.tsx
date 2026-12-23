@@ -1,11 +1,11 @@
 import React from 'react';
-import { TooltipProvider, Tooltip, Box, Text, Badge, toRem } from 'folds';
+import { Badge, Box, Text, Tooltip, TooltipProvider, toRem } from 'folds';
 
+/** Marks a feature as being tested; what that means is said beside it on demand. */
 export function BetaNoticeBadge() {
   return (
     <TooltipProvider
       position="Right"
-      align="Center"
       tooltip={
         <Tooltip style={{ maxWidth: toRem(200) }}>
           <Box direction="Column">
@@ -16,8 +16,10 @@ export function BetaNoticeBadge() {
       }
     >
       {(triggerRef) => (
-        <Badge size="500" tabIndex={0} ref={triggerRef} variant="Primary" fill="Solid">
-          <Text size="L400">Beta</Text>
+        <Badge ref={triggerRef} tabIndex={0} size="500" variant="Primary" fill="Solid" radii="300">
+          <Text as="span" size="L400">
+            Beta
+          </Text>
         </Badge>
       )}
     </TooltipProvider>

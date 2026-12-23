@@ -1,64 +1,41 @@
-import { Box, ContainerColor, Text } from 'folds';
 import React, { ReactNode } from 'react';
-import classNames from 'classnames';
+import { Box, ContainerColor, Text, config } from 'folds';
 import { BreakWord } from '../../styles/Text.css';
-import { ContainerColor as ContainerClr } from '../../styles/ContainerColor.css';
-import * as css from './styles.css';
+import { CutoutCard } from '../cutout-card';
 
 type InfoCardProps = {
-  variant?: ContainerColor;
+  variant: ContainerColor;
   title?: ReactNode;
   description?: ReactNode;
-  before?: ReactNode;
   after?: ReactNode;
   children?: ReactNode;
+  /** Gives `after` a line of its own below the text. */
   stackActions?: boolean;
 };
 export function InfoCard({
-  variant = 'Primary',
+  variant,
   title,
   description,
-  before,
   after,
   children,
   stackActions,
 }: InfoCardProps) {
   return (
-    <Box
-      direction="Column"
-      className={classNames(css.InfoCard, ContainerClr({ variant }))}
-      gap="300"
-    >
-      <Box gap="200" alignItems="Center" wrap={stackActions ? 'Wrap' : undefined}>
-        {before && (
-          <Box shrink="No" alignSelf="Start">
-            {before}
+    <CutoutCard variant={variant} style={{ padding: config.space.S200 }}>
+      <Box direction="Column" gap="300">
+        <Box alignItems="Center" gap="200" wrap={stackActions ? 'Wrap' : 'NoWrap'}>
+          <Box grow="Yes" basis="No" direction="Column" gap="100" className={BreakWord}>
+            {title && <Text size="L400">{title}</Text>}
+            {description && <Text size="T200">{description}</Text>}
           </Box>
-        )}
-        <Box
-          grow="Yes"
-          direction="Column"
-          gap="100"
-          style={stackActions ? { flexBasis: 0, minWidth: 0 } : undefined}
-        >
-          {title && (
-            <Text size="L400" className={BreakWord}>
-              {title}
-            </Text>
-          )}
-          {description && (
-            <Text size="T200" className={BreakWord}>
-              {description}
-            </Text>
+          {after && (
+            <Box shrink="No" style={{ flexBasis: stackActions ? '100%' : undefined }}>
+              {after}
+            </Box>
           )}
         </Box>
-        {after && (
-          <Box shrink="No" style={stackActions ? { flexBasis: '100%', minWidth: 0 } : undefined}>
-            {after}
-          </Box>
-        )}
+        {children}
       </Box>
-      {children}
-    </Box>
+    </CutoutCard>
   );
 }

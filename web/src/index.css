@@ -1,103 +1,85 @@
+/*
+ * The base under every surface. It comes after the Inter font and the Folds
+ * styles and before the theme's colors (`boot.ts`). Its rules name elements,
+ * so that what a class sets wins over them.
+ */
+
+/* By its place in the repository: the build takes only files it can resolve. */
 @font-face {
-  font-family: Twemoji;
+  font-family: 'Twemoji';
   src: url('../public/font/Twemoji.Mozilla.v15.1.0.woff2') format('woff2');
   font-display: swap;
 }
 
 :root {
   --font-emoji: 'Twemoji';
-  --font-secondary: 'InterVariable', var(--font-emoji), sans-serif;
-}
+  --font-secondary: InterVariable, var(--font-emoji), sans-serif;
 
-html {
-  height: 100%;
-  overflow: hidden;
-}
-
-body {
-  margin: 0;
-  padding: 0;
-  height: 100%;
-  font-family: var(--font-secondary);
-  font-size: 16px;
-  font-weight: 400;
-
-  /*Why font-variant-ligatures => https://github.com/rsms/inter/issues/222 */
-  font-variant-ligatures: no-contextual;
-}
-
-/*
- * The edges of the screen the app keeps clear of. The Android WebView's env()
- * values follow the display cutout alone, so in landscape the status bar
- * covered the app; the app's activity also reports the system bars, as
- * --android-inset-* on the root element (scripts/prepare-android.mjs).
- */
-:root {
+  /* How far to keep clear of each edge of the screen. */
   --safe-area-top: env(safe-area-inset-top, 0px);
   --safe-area-right: env(safe-area-inset-right, 0px);
   --safe-area-bottom: env(safe-area-inset-bottom, 0px);
   --safe-area-left: env(safe-area-inset-left, 0px);
 }
 
+/*
+ * The Android app draws under the system bars and reports how far they reach
+ * (`--android-inset-*`, scripts/prepare-android.mjs), while the browser knows
+ * the display cutout alone. An open keyboard covers the cutout at the bottom,
+ * so the app then sets its scale to 0.
+ */
 body[data-platform='android'] {
   --safe-area-top: max(env(safe-area-inset-top, 0px), var(--android-inset-top, 0px));
   --safe-area-right: max(env(safe-area-inset-right, 0px), var(--android-inset-right, 0px));
   --safe-area-bottom: max(
-    calc(env(safe-area-inset-bottom, 0px) * var(--android-cutout-bottom-scale, 1)),
+    env(safe-area-inset-bottom, 0px) * var(--android-cutout-bottom-scale, 1),
     var(--android-inset-bottom, 0px)
   );
   --safe-area-left: max(env(safe-area-inset-left, 0px), var(--android-inset-left, 0px));
-}
-
-/*
- * The inset at the top for what is fixed to the window. It is worked out
- * here, so it stays what it is where --safe-area-top is zero, below a banner
- * that covers the strip under the status bar (TopBanner.css.ts).
- */
-body {
-  --window-inset-top: var(--safe-area-top);
-}
-
-/*
- * Safe-area insets live on #root, not <body>. When a drawer opens, vaul's modal
- * Radix dialog locks scroll via react-remove-scroll, which rewrites body padding
- * (it measures margin-top — 0 here — and re-emits padding-top: 0 onto
- * body[data-scroll-locked], out-specifying a plain body rule). #root is ours
- * alone, so the status-bar margin survives the lock. The inset background still
- * comes from <body> showing through #root's transparent padding strip.
- * --root-inset-* say which of them it pads itself, for what reaches over them.
- */
-#root {
-  width: 100%;
-  height: 100%;
-  display: flex;
-  flex-direction: column;
-  --root-inset-top: var(--safe-area-top);
-  --root-inset-right: var(--safe-area-right);
-  --root-inset-bottom: var(--safe-area-bottom);
-  --root-inset-left: var(--safe-area-left);
-  padding: var(--root-inset-top) var(--root-inset-right) var(--root-inset-bottom)
-    var(--root-inset-left);
 }
 
 *,
 *::before,
 *::after {
   box-sizing: border-box;
-  -webkit-tap-highlight-color: rgba(0, 0, 0, 0);
-  -webkit-tap-highlight-color: transparent;
-}
-a {
-  color: var(--tc-link);
-  text-decoration: none;
-}
-a:hover {
-  text-decoration: underline;
 }
 
-[data-mx-spoiler][aria-pressed='true'] a {
-  color: transparent;
-  pointer-events: none;
+html {
+  height: 100%;
+  overflow: hidden;
+  -webkit-tap-highlight-color: transparent;
+}
+
+body {
+  /* Stays when `--safe-area-top` is taken up further in, as under a top banner. */
+  --window-inset-top: var(--safe-area-top);
+
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  font-family: var(--font-secondary);
+  font-size: 16px;
+  font-weight: 400;
+  font-variant-ligatures: no-contextual;
+}
+
+/*
+ * The app keeps clear of every edge, but for those a layout takes over for
+ * its columns or layers (`WideLayout.css.ts`, `MobileLayout.css.ts`).
+ * The padding is not the body's, which an open drawer writes over.
+ */
+#root {
+  --root-inset-top: var(--safe-area-top);
+  --root-inset-right: var(--safe-area-right);
+  --root-inset-bottom: var(--safe-area-bottom);
+  --root-inset-left: var(--safe-area-left);
+
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  padding: var(--root-inset-top) var(--root-inset-right) var(--root-inset-bottom)
+    var(--root-inset-left);
 }
 
 /*
@@ -130,49 +112,52 @@ a[target='_blank'] {
   }
 }
 
+a {
+  color: var(--tc-link);
+  text-decoration: none;
+}
+
+a:hover {
+  text-decoration: underline;
+}
+
+/* A link in a spoiler is neither seen nor followed before the spoiler is opened. */
+[data-mx-spoiler][aria-pressed='true'] a {
+  color: transparent;
+  pointer-events: none;
+}
+
 b {
   font-weight: 500;
 }
+
 label {
   margin: 0;
   padding: 0;
 }
+
 button,
 textarea {
   margin: 0;
   padding: 0;
-  background-color: transparent;
+  border: none;
+  background: none;
   color: inherit;
   font-family: inherit;
   font-size: inherit;
   font-weight: inherit;
   line-height: inherit;
   letter-spacing: inherit;
-  border: none;
-}
-button {
-  max-width: 100%;
-  text-transform: none;
-  text-align: inherit;
-  overflow: visible;
-  -webkit-appearance: button;
-}
-textarea,
-input,
-input[type],
-input[type='text'],
-input[type='username'],
-input[type='password'],
-input[type='email'],
-input[type='checkbox'] {
-  -webkit-appearance: none;
-  -moz-appearance: none;
-  appearance: none;
 }
 
+button {
+  max-width: 100%;
+  text-align: inherit;
+}
+
+input,
 textarea {
-  color: inherit;
-  word-spacing: inherit;
+  appearance: none;
 }
 
 audio:not([controls]) {
