@@ -34,7 +34,7 @@ await mainViewSuite((check) => {
     assert.equal(await joy.count(), 1, 'it is still given');
   });
 
-  check('a pin not set or not taken off says so, in the menu too', { at }, async (view) => {
+  check('a pin not set or not taken off says so, in their list too', { at }, async (view) => {
     const { page } = view;
     await view.hear(TIDES);
     await view.world('refuse', 'room.setPinned', REASON);
@@ -48,13 +48,13 @@ await mainViewSuite((check) => {
     await view.saidOnce('The message was not unpinned: Not now.');
 
     await view.world('refuse', 'room.setPinned', REASON);
-    await view.button('Pinned messages').click();
-    const menu = page.getByTestId('pin-menu');
-    await menu.getByRole('button', { name: 'Unpin', exact: true }).click();
+    await view.button('Pinned messages, 1').click();
+    const pins = page.getByRole('complementary', { name: 'Pinned Messages' });
+    await pins.getByRole('button', { name: /^Unpin / }).click();
     await view.saidOnce(`The message was not unpinned: ${REASON}`);
     await view.world('allow', 'room.setPinned');
-    await menu.getByRole('button', { name: 'Unpinning failed, try again' }).click();
-    await menu.getByText(TIDES).waitFor({ state: 'detached' });
+    await pins.getByRole('button', { name: 'Retry', exact: true }).click();
+    await pins.getByText(TIDES).waitFor({ state: 'detached' });
   });
 
   check('a link to a message that is gone says so and shows the newest', {}, async (view) => {

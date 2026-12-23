@@ -403,6 +403,29 @@ const app = [
       ],
     },
   },
+  // The lists beside the room: how many are pinned, and whose message a button is for.
+  {
+    url: HARBOR_PAGE,
+    run: async (page) => {
+      await page.getByText('See you at the pier').last().waitFor(PATIENCE);
+      await page.evaluate(
+        (room) => window.world.change(room, {}, { pinnedEventIds: ['$survey', '$tides'] }),
+        HARBOR
+      );
+      await button(page, 'Pinned messages, 2').click(PATIENCE);
+    },
+    names: ['Unpin the message of Ada Quill', 'Go to the message of Ada Quill', 'Close'],
+    states: [
+      ['button', 'Pinned messages, 2', 'aria-pressed', 'true'],
+      ['button', 'Members', 'aria-pressed', 'false'],
+    ],
+  },
+  {
+    url: HARBOR_PAGE,
+    press: ['Recent mentions'],
+    controls: { switch: ['Also messages with my name'] },
+    states: [['button', 'Recent mentions', 'aria-pressed', 'true']],
+  },
   // Under the focus the count gives way to the row's buttons, but not its words.
   {
     url: HARBOR_PAGE,
@@ -850,6 +873,26 @@ const REFUSALS = [
       await menuOf(page, 'High tide is at noon');
       await choose(page, 'React with heart');
     },
+  },
+  {
+    refused: 'room.setPinned',
+    says: 'The message was not unpinned',
+    run: async (page) => {
+      await page.evaluate(
+        (room) => window.world.change(room, {}, { pinnedEventIds: ['$tides'] }),
+        HARBOR
+      );
+      await choose(page, 'Pinned messages, 1');
+      await page
+        .getByRole('button', { name: /^Unpin/ })
+        .last()
+        .click(PATIENCE);
+    },
+  },
+  {
+    refused: 'room.mentions',
+    says: 'Older mentions could not be loaded.',
+    run: (page) => choose(page, 'Recent mentions'),
   },
   // One that fails at once, and one whose card was there before.
   {

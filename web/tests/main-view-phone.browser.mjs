@@ -313,16 +313,19 @@ await mainViewSuite((define) => {
     await more.tap();
     await finger.settled();
     await finger.sheet.getByRole('button', { name: /^Pinned Messages/ }).tap();
-    await finger.sheet.getByText('The dock survey is back').waitFor();
-    await finger.pick('Open');
     await finger.gone();
+    const pins = page.getByRole('complementary', { name: 'Pinned Messages' });
+    await view.sees(pins.getByText('The dock survey is back'));
+    await pins.getByText('The dock survey is back').tap();
     await view.sees(view.message('The dock survey is back'));
 
     await more.tap();
     await finger.pick('Recent Mentions');
-    await finger.sheet.getByText('Recent Mentions').waitFor();
-    await page.goBack();
     await finger.gone();
+    const mentions = page.getByRole('complementary', { name: 'Recent Mentions' });
+    await view.sees(mentions.getByText('No mentions in this room'));
+    await page.goBack();
+    await mentions.waitFor({ state: 'detached' });
     await view.sees(view.message('The dock survey is back'), 'still in the room');
   });
 

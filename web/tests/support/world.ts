@@ -227,6 +227,10 @@ export class World {
 
   private verification?: ValueFixture<'verification'>;
 
+  private searchIndex?: ValueFixture<'searchIndex'>;
+  /** What each room's messages that changed since the start are told by. */
+  private readonly changes = new Map<string, ValueFixture<'eventChanges'>>();
+
   /** The open lists of a room's threads. */
   private readonly threads = new Map<string, KeyedFixture<'threads'>>();
 
@@ -576,10 +580,7 @@ export class World {
       'typing',
       ({ roomId }) => new ValueFixture<'typing'>(backend, this.rooms.get(roomId)?.typing ?? [])
     );
-    backend.onStream(
-      'eventChanges',
-      () => new ValueFixture<'eventChanges'>(backend, { seq: 0, recent: [], missed: 0 })
-    );
+    backend.onStream('eventChanges', ({ roomId }) => this.changesOf(roomId));
     this.verification = backend.value('verification', {}, null);
     backend.value('notifications', {}, null);
     backend.value('readElsewhere', {}, null);
@@ -599,7 +600,7 @@ export class World {
         restoreFailed: false,
       }
     );
-    backend.value(
+    this.searchIndex = backend.value(
       'searchIndex',
       {},
       {
@@ -642,6 +643,23 @@ export class World {
       () => new ValueFixture<'userVerification'>(backend, { hasIdentity: true, verified: false })
     );
     backend.onStream('accountData', () => new ValueFixture<'accountData'>(backend, null));
+  }
+
+  private changesOf(roomId: string): ValueFixture<'eventChanges'> {
+    const known = this.changes.get(roomId);
+    if (known) return known;
+    const none = { seq: 0, recent: [], missed: 0 };
+    const fixture = new ValueFixture<'eventChanges'>(this.backend, none);
+    this.changes.set(roomId, fixture);
+    return fixture;
+  }
+
+  /** Tells that a message reads differently now. */
+  private changed(roomId: string, eventId: string) {
+    const fixture = this.changesOf(roomId);
+    const { seq, recent, missed } = fixture.get();
+    const next = { seq: seq + 1, eventId };
+    fixture.set({ seq: next.seq, recent: [...recent, next].slice(-64), missed });
   }
 
   private detailsOf({ summary, details }: RoomWorld): RoomDetails {
@@ -741,15 +759,19 @@ export class World {
 
   // --- Commands -------------------------------------------------------------
 
+  /** Waits while the suite holds a command, and fails if it refuses it. */
+  private async letThrough(method: CommandName) {
+    await this.held.get(method)?.promise;
+    const refusal = this.refused.get(method);
+    if (refusal === undefined) return;
+    if (refusal.once) this.refused.delete(method);
+    throw backendError(refusal.code, refusal.message, refusal.matrix);
+  }
+
   /** Answers a command as `handler` does, unless the suite holds or refuses it. */
   private on<M extends CommandName>(method: M, handler: CommandHandler<M>) {
     this.backend.handle(method, async (params, account, id) => {
-      await this.held.get(method)?.promise;
-      const refusal = this.refused.get(method);
-      if (refusal !== undefined) {
-        if (refusal.once) this.refused.delete(method);
-        throw backendError(refusal.code, refusal.message, refusal.matrix);
-      }
+      await this.letThrough(method);
       return handler(params, account, id);
     });
   }
@@ -1046,9 +1068,15 @@ export class World {
       if (!found?.eventId) throw backendError('not_found', 'No event then');
       return { eventId: found.eventId };
     });
-    this.on('room.setPinned', ({ roomId, eventId, pinned }) => {
-      const others = this.room(roomId).details.pinnedEventIds.filter((id) => id !== eventId);
+    // Shown at once, and taken back when the homeserver refuses.
+    this.backend.handle('room.setPinned', async ({ roomId, eventId, pinned }) => {
+      const before = this.room(roomId).details.pinnedEventIds;
+      const others = before.filter((id) => id !== eventId);
       this.change(roomId, {}, { pinnedEventIds: pinned ? [...others, eventId] : others });
+      await this.letThrough('room.setPinned').catch((error) => {
+        this.change(roomId, {}, { pinnedEventIds: before });
+        throw error;
+      });
       return null;
     });
     this.on('room.setState', () => {
@@ -1083,30 +1111,62 @@ export class World {
       );
       return null;
     });
-    const mentions = (roomId: string) => {
-      const { events } = this.room(roomId);
-      const found = events.flatMap(({ eventId, ts, highlighted }) =>
-        eventId && highlighted ? [{ eventId, ts }] : []
-      );
-      return {
-        found: found.reverse(),
-        scanned: events.length,
-        undecryptable: 0,
-        newest: events[events.length - 1]?.eventId,
-        oldestTs: events[0]?.ts,
-        reached: false,
-        changed: [],
-        names: [],
-      };
+    // What names the user: a highlight, or their name in the text. Read page
+    // by page from the newest event, as the homeserver gives them.
+    const mentionsMe = ({ isOwn, highlighted, body }: EventItem, names?: boolean) => {
+      if (isOwn || body.t !== 'message') return false;
+      const { body: text = '' } = body.content as { body?: string };
+      return highlighted || (!!names && /\brobin\b/i.test(text));
     };
-    this.on('room.mentions', ({ roomId }) => mentions(roomId));
-    this.on('room.mentionsLoaded', ({ roomId }) => mentions(roomId));
+    const mentionsIn = (events: EventItem[], names?: boolean) => ({
+      found: events
+        .flatMap((event) =>
+          event.eventId && mentionsMe(event, names)
+            ? [{ eventId: event.eventId, ts: event.ts }]
+            : []
+        )
+        .reverse(),
+      undecryptable: 0,
+      changed: [],
+      names: names ? ['Robin Vale', 'robin'] : [],
+    });
+    this.on('room.mentions', ({ roomId, names, from, until, limit }) => {
+      const { events } = this.room(roomId);
+      const end = from === undefined ? events.length : Number(from);
+      const known = events.findIndex(({ eventId }) => eventId === until) + 1;
+      const start = Math.max(0, known, end - limit);
+      const page = events.slice(start, end);
+      return {
+        ...mentionsIn(page, names),
+        scanned: page.length,
+        newest: page[page.length - 1]?.eventId,
+        oldestTs: page[0]?.ts,
+        reached: known > 0 && start === known,
+        ...(start > 0 && start !== known ? { end: String(start) } : {}),
+      };
+    });
+    this.on('room.mentionsLoaded', ({ roomId, names, limit }) => {
+      const { events, loaded } = this.room(roomId);
+      const held = events.slice(-Math.min(loaded, limit));
+      return { ...mentionsIn(held, names), scanned: 0, reached: false };
+    });
+    this.on('room.mentionNames', () => ['Robin Vale', 'robin']);
     this.on('room.stopMentions', done);
-    this.on('room.mention', ({ roomId, eventId }) => ({
-      item: this.find(roomId, eventId),
-      stamp: { revision: 1, session: 'index-1' },
-      withheld: false,
-    }));
+    this.on('room.mention', ({ roomId, eventId, names }) => {
+      const event = this.find(roomId, eventId);
+      return {
+        ...(mentionsMe(event, names) ? { item: event } : {}),
+        stamp: { revision: 1, session: 'index-1' },
+        withheld: (this.searchIndex?.get().withheld ?? 0) > 0,
+      };
+    });
+    this.on('notifications.stillUnread', ({ messages }) =>
+      messages.map(({ roomId, eventId }) => {
+        const { events, details } = this.room(roomId);
+        const at = (id?: string) => events.findIndex((event) => event.eventId === id);
+        return at(eventId) > at(details.fullyReadEventId);
+      })
+    );
     this.on('user.rooms', ({ userId }) => this.roomsWith(userId));
     this.on('threads.more', () => ({ reachedEnd: true }));
     this.on('call.transports', () => ({ transports: [], livekit: false }));
@@ -1274,6 +1334,7 @@ export class World {
       event.id === itemId ? { ...event, ...fields } : event
     );
     this.refresh(roomId);
+    this.changed(roomId, itemId);
   }
 
   remove(roomId: string, itemId: string) {
@@ -1371,6 +1432,12 @@ export class World {
   release(method: CommandName) {
     this.held.get(method)?.resolve();
     this.held.delete(method);
+  }
+
+  /** The messages of so many rooms are held back until a deletion is through the index. */
+  withhold(rooms: number) {
+    const index = this.searchIndex;
+    index?.set({ ...index.get(), withheld: rooms });
   }
 
   /** Keeps back the details of a room not asked for yet, until `releaseRoom`. */
@@ -1480,6 +1547,7 @@ export type WorldControl = Pick<
   | 'allow'
   | 'refuseThreads'
   | 'interrupt'
+  | 'withhold'
   | 'resume'
   | 'uploaded'
   | 'attachments'
@@ -1516,6 +1584,7 @@ export const controlOf = (world: World): WorldControl => ({
   allow: world.allow.bind(world),
   refuseThreads: world.refuseThreads.bind(world),
   interrupt: world.interrupt.bind(world),
+  withhold: world.withhold.bind(world),
   resume: world.resume.bind(world),
   uploaded: world.uploaded.bind(world),
   attachments: world.attachments.bind(world),

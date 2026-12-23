@@ -424,7 +424,9 @@ try {
 
   await header.getByRole('button', { name: 'More options' }).click();
   await page.getByTestId('room-menu-pinned').click();
-  await eventuallyOnScreen(page.getByText('Pinned Messages', { exact: true }).last());
+  await eventuallyOnScreen(
+    page.getByRole('complementary', { name: 'Pinned Messages' }).getByRole('heading')
+  );
   await page.goBack({ waitUntil: 'commit' });
   await eventuallyOnScreen(timeline().getByText('Lounge on the phone'));
   // A dialog picked in the room's menu takes the menu's place: no menu sheet

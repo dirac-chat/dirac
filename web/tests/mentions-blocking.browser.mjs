@@ -2,7 +2,7 @@
 // user, here or on another device, over the harness page's mock backend
 // (`?blocking`). What is shown stays: only the blocked person's cards leave,
 // the cards of others go on showing what they say, and the pages read so far
-// stay in the list. Someone unblocked while the menu is closed has their
+// stay in the list. Someone unblocked while the list is closed has their
 // mentions back when it opens again.
 import assert from 'node:assert/strict';
 import { openHarnessBrowser } from './support/harnessBrowser.mjs';
@@ -28,12 +28,11 @@ const open = async (query) => {
 };
 const block = (page, users) =>
   page.evaluate((list) => /** @type {any} */ (window).mentionHarness.block(list), users);
-const openMenu = async (page) => {
+const openList = async (page) => {
   await page.getByRole('button', { name: 'Open mentions', exact: true }).click();
-  await page.getByRole('tablist').waitFor();
+  await page.getByRole('complementary', { name: 'Recent Mentions' }).waitFor();
 };
-const list = (page) =>
-  page.getByRole('tablist').evaluateHandle((el) => el.nextElementSibling.firstElementChild);
+const list = (page) => page.getByTestId('beside-list').elementHandle();
 
 /**
  * Watches, frame by frame, how many cards of people not blocked show their
@@ -46,12 +45,10 @@ const watchShown = (page) =>
     w.watching = true;
     const look = () => {
       if (!w.watching) return;
-      const shown = Array.from(document.querySelectorAll('*')).filter(
-        (el) =>
-          el.childElementCount === 0 &&
-          /^me mention \d+$/.test(el.textContent ?? '') &&
-          Number(el.textContent.split(' ')[2]) % 5 !== 0
-      ).length;
+      const shown = Array.from(document.querySelectorAll('[data-beside-row]')).filter((row) => {
+        const said = /me mention (\d+)$/.exec(row.textContent ?? '');
+        return said && Number(said[1]) % 5 !== 0;
+      }).length;
       w.fewestShown = Math.min(w.fewestShown, shown);
       requestAnimationFrame(look);
     };
@@ -68,7 +65,7 @@ try {
   // An indexed room, two pages read: someone blocked on another device.
   {
     const { page, errors } = await open('indexed&blocking');
-    await openMenu(page);
+    await openList(page);
     await page.getByText('me mention 249', { exact: true }).waitFor();
     // The second page, by scrolling to the end of the first.
     const scroller = await list(page);
@@ -120,19 +117,21 @@ try {
     await page.close();
   }
 
-  // A room scanned live, its scan kept when the menu closes: someone
+  // A room scanned live, its scan kept when the list closes: someone
   // unblocked meanwhile has their mention there when it opens again.
   {
     const { page, errors } = await open('blocking');
     await block(page, [NOISY]);
-    await openMenu(page);
+    await openList(page);
     await page.getByText('@me:example.org mention 8', { exact: true }).waitFor();
     await page.waitForTimeout(250);
     assert.equal(await page.getByText('@me:example.org mention 0', { exact: true }).count(), 0);
-    await page.keyboard.press('Escape');
-    await page.getByRole('tablist').waitFor({ state: 'detached' });
+    await page.getByRole('button', { name: 'Close', exact: true }).click();
+    await page
+      .getByRole('complementary', { name: 'Recent Mentions' })
+      .waitFor({ state: 'detached' });
     await block(page, []);
-    await openMenu(page);
+    await openList(page);
     await page.getByText('@me:example.org mention 8', { exact: true }).waitFor();
     await page.getByText('@me:example.org mention 0', { exact: true }).waitFor({ timeout: 10000 });
     await page.keyboard.press('Escape');
@@ -148,7 +147,7 @@ try {
   {
     const { page, errors } = await open('indexed&blocking&few');
     await block(page, [NOISY]);
-    await openMenu(page);
+    await openList(page);
     await page.getByText('me mention 9', { exact: true }).waitFor();
     await page.getByText('me mention 1', { exact: true }).waitFor();
     assert.equal(await page.getByText('me mention 0', { exact: true }).count(), 0);
@@ -165,7 +164,7 @@ try {
   // go on showing what they say.
   {
     const { page, errors } = await open('blocking&changes');
-    await openMenu(page);
+    await openList(page);
     await page.getByText('@me:example.org mention 8', { exact: true }).waitFor();
     await page.waitForTimeout(250);
     const before = await page.evaluate(
@@ -177,9 +176,8 @@ try {
       w.watching = true;
       const look = () => {
         if (!w.watching) return;
-        const shown = Array.from(document.querySelectorAll('*')).filter(
-          (el) =>
-            el.childElementCount === 0 && /^@me:example.org mention \d+$/.test(el.textContent ?? '')
+        const shown = Array.from(document.querySelectorAll('[data-beside-row]')).filter((row) =>
+          /@me:example.org mention \d+$/.test(row.textContent ?? '')
         ).length;
         w.fewestShown = Math.min(w.fewestShown, shown);
         requestAnimationFrame(look);

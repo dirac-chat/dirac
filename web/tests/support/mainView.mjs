@@ -359,9 +359,9 @@ class MainView {
 
 /**
  * Runs a suite's checks one after another, each in a new app, and closes the
- * browser. The first that fails ends the suite. `MAIN_VIEW_ONLY` runs only the
- * checks whose name contains it; `MAIN_VIEW_SCREENSHOT` names a file for a
- * picture of the page that failed.
+ * browser. The first that fails ends the suite, or with `MAIN_VIEW_ALL` only
+ * itself. `MAIN_VIEW_ONLY` runs only the checks whose name contains it;
+ * `MAIN_VIEW_SCREENSHOT` names a file for a picture of the page that failed.
  */
 export async function mainViewSuite(define) {
   const base = process.env.MAIN_VIEW_TEST_URL ?? 'http://127.0.0.1:8099';
@@ -369,6 +369,7 @@ export async function mainViewSuite(define) {
   const screenshot = process.env.MAIN_VIEW_SCREENSHOT;
   const browser = await openHarnessBrowser(process.env.MAIN_VIEW_TEST_BROWSER ?? 'msedge');
   const checks = [];
+  let failed = 0;
   define((name, options, run) => checks.push({ name, options, run }));
   try {
     for (const { name, options, run } of checks) {
@@ -377,6 +378,8 @@ export async function mainViewSuite(define) {
       const { start = {} } = options;
       const context = await browser.newContext({
         ...(phone ? PHONE : DESKTOP),
+        // Firefox has no such mode, only the size and the touches.
+        ...(phone && browser.browserType().name() === 'firefox' ? { isMobile: undefined } : {}),
         locale: 'en-US',
         timezoneId: 'UTC',
         ...screen,
@@ -405,11 +408,16 @@ export async function mainViewSuite(define) {
       } catch (error) {
         console.error(`FAIL ${name}`);
         if (screenshot) await page.screenshot({ path: screenshot });
-        throw error;
+        if (!process.env.MAIN_VIEW_ALL) throw error;
+        console.error(error);
+        failed += 1;
+        await context.close();
+        continue;
       }
       await context.close();
       console.log(`PASS ${name} (${Date.now() - started} ms)`);
     }
+    assert.equal(failed, 0, `${failed} checks failed`);
   } finally {
     await browser.close();
   }

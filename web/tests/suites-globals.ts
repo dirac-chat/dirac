@@ -97,6 +97,7 @@ declare global {
     copied: any;
     composerCopy: any;
     deletionWaits: any;
+    deleteMention: any;
     done: any;
     /**
      * When the open room's first rows showed and when it was placed, for
@@ -106,8 +107,13 @@ declare global {
     /** What the first-paint suite saw on each frame. */
     firstPaintFrames: { time: number; corner: string; center: string }[];
     editorTests: any;
+    /** The fewest rows of a list beside a room, frame by frame (`BesideList.watch`). */
+    fewestSaid: number;
+    fewestShown: number;
     fingers: any;
     firstNameColors: any;
+    /** What had the focus as a list beside a room came and went (main-view-pins). */
+    focusSeen: string[];
     freeValues: any;
     heard: any;
     heldDatabase: any;
@@ -165,5 +171,6 @@ declare global {
     timelineTests: any;
     tokenTapFocuses: any;
     unloadReplyOf: any;
+    watching: number;
   }
 }

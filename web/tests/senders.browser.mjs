@@ -199,11 +199,11 @@ const run = async (page) => {
 
   // The pinned messages show the moderator's name the same way.
   await page.getByRole('button', { name: 'Pinned messages' }).click();
-  const pins = page.getByTestId('pin-menu');
-  const pinnedName = pins.locator(`[data-event-id="${deck}"] [data-user-id="${mod.userId}"]`);
+  const pins = page.getByRole('complementary', { name: 'Pinned Messages' });
+  const pinnedName = pins.locator(`[data-beside-row="${deck}"] [data-user-id="${mod.userId}"]`);
   await pinnedName.waitFor(PATIENCE);
   assert.equal(await eventually(async () => colorOf(pinnedName), PATIENCE), modColor);
-  await pins.locator(`[data-event-id="${deck}"]`).getByText(MOD_ICON, { exact: true }).waitFor();
+  await pins.locator(`[data-beside-row="${deck}"]`).getByText(MOD_ICON, { exact: true }).waitFor();
   await page.keyboard.press('Escape');
   await pins.waitFor({ state: 'hidden' });
 
