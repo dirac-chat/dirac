@@ -620,6 +620,17 @@ function FailedEventDeveloperInfo({
   );
 }
 
+/**
+ * A picture without words, which others may join to a group: it is drawn as
+ * one of those is, so that it stays as it is when they do.
+ */
+const isPictureAlone = ({ body, edited }: EventItem): boolean => {
+  if (body.t !== 'message' || body.eventType !== 'm.room.message' || edited) return false;
+  const content = asObject(body.content);
+  const { filename } = content;
+  return content.msgtype === 'm.image' && (!filename || filename === content.body);
+};
+
 /** What a row that is not a message says: an icon, a sentence, maybe details. */
 const describeEvent = (
   item: EventItem,
@@ -721,6 +732,30 @@ function TimelineRowInner({
 }: TimelineRowProps) {
   const senderName = ctx.nameOf(item.sender, item.senderProfile);
   const canDelete = ctx.canRedact || (ctx.canDeleteOwn && item.isOwn);
+  const renderPictures = (items: EventItem[]) => (
+    <CompactedImageGroup
+      items={items}
+      wrap={ctx.wrapImageGroups}
+      highlightedId={highlightId}
+      roomId={ctx.roomId}
+      focus={ctx.focus}
+      showHidden={ctx.showHidden}
+      canSendReaction={ctx.canSendReaction}
+      canPinEvent={ctx.canPinEvent}
+      hideReadReceipts={ctx.hideActivity}
+      showDeveloperTools={ctx.showDeveloperTools}
+      isPinned={(eventId) => ctx.pinned.has(eventId)}
+      canDelete={(image) => ctx.canRedact || (ctx.canDeleteOwn && image.isOwn)}
+      onReply={ctx.onReply}
+      offersReply={ctx.offersReply}
+      onReactionToggle={ctx.onReactionToggle}
+      onEdit={ctx.onEdit}
+      onPinToggle={ctx.onPinToggle}
+      onImageViewerRequest={ctx.onImageViewerRequest}
+      thumbnailPreference={ctx.thumbnailPreference}
+      mediaAutoLoad={ctx.mediaAutoLoad}
+    />
+  );
 
   if (images) {
     // Consecutive pictures of one sender: one message, each picture with
@@ -756,28 +791,7 @@ function TimelineRowInner({
         dateFormatString={ctx.dateFormatString}
         hideSendState
       >
-        <CompactedImageGroup
-          items={images}
-          wrap={ctx.wrapImageGroups}
-          highlightedId={highlightId}
-          roomId={ctx.roomId}
-          focus={ctx.focus}
-          showHidden={ctx.showHidden}
-          canSendReaction={ctx.canSendReaction}
-          canPinEvent={ctx.canPinEvent}
-          hideReadReceipts={ctx.hideActivity}
-          showDeveloperTools={ctx.showDeveloperTools}
-          isPinned={(eventId) => ctx.pinned.has(eventId)}
-          canDelete={(image) => ctx.canRedact || (ctx.canDeleteOwn && image.isOwn)}
-          onReply={ctx.onReply}
-          offersReply={ctx.offersReply}
-          onReactionToggle={ctx.onReactionToggle}
-          onEdit={ctx.onEdit}
-          onPinToggle={ctx.onPinToggle}
-          onImageViewerRequest={ctx.onImageViewerRequest}
-          thumbnailPreference={ctx.thumbnailPreference}
-          mediaAutoLoad={ctx.mediaAutoLoad}
-        />
+        {renderPictures(images)}
       </Message>
     );
   }
@@ -855,9 +869,13 @@ function TimelineRowInner({
         hour24Clock={ctx.hour24Clock}
         dateFormatString={ctx.dateFormatString}
       >
-        <MediaShownForProvider roomId={ctx.roomId} eventId={item.eventId ?? undefined}>
-          {renderMessageBody(item, senderName, ctx, hiddenContentVisible, poll)}
-        </MediaShownForProvider>
+        {isPictureAlone(item) ? (
+          renderPictures([item])
+        ) : (
+          <MediaShownForProvider roomId={ctx.roomId} eventId={item.eventId ?? undefined}>
+            {renderMessageBody(item, senderName, ctx, hiddenContentVisible, poll)}
+          </MediaShownForProvider>
+        )}
       </Message>
     );
   }

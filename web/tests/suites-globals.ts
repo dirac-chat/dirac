@@ -132,6 +132,9 @@ declare global {
     clickRecord?: { lines: string[]; stop: () => void };
     copies: any;
     copied: any;
+    /** What of the timeline was drawn again (`support/timeline.mjs`). */
+    drawn: string[];
+    drawnObserver?: MutationObserver;
     /** What the rows were made of, for the main-view-row suite. */
     parts: Set<Element>;
     composerCopy: any;

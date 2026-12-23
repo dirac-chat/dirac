@@ -1,4 +1,12 @@
-import React, { MouseEventHandler, useCallback, useEffect, useRef, useState } from 'react';
+import React, {
+  MouseEventHandler,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from 'react';
+import { createPortal } from 'react-dom';
 import { FocusTrap } from 'focus-trap-react';
 import classNames from 'classnames';
 import { Box, Icon, IconButton, Icons, Line, Menu, MenuItem, RectCords, Text } from 'folds';
@@ -71,7 +79,10 @@ type GroupActions = {
 };
 
 export type CompactedImageGroupProps = GroupActions & {
-  /** The pictures of the group, the first one first. */
+  /**
+   * The pictures of the group, the first one first. One alone is the picture
+   * of a message, whose own the menu and the reactions are.
+   */
   items: EventItem[];
   /** Lays the pictures out in rows instead of one scrolling strip. */
   wrap?: boolean;
@@ -83,6 +94,8 @@ type CompactedImageTileProps = GroupActions & {
   item: EventItem;
   /** The first picture's id is already on the message around the group. */
   head: boolean;
+  /** No group: only the picture. */
+  alone?: boolean;
   highlight?: boolean;
   tileRef?: (node: HTMLDivElement | null) => void;
 };
@@ -94,6 +107,7 @@ function CompactedImageTile({
   showHidden,
   item,
   head,
+  alone,
   highlight,
   tileRef,
   canSendReaction,
@@ -171,6 +185,34 @@ function CompactedImageTile({
     }, 100);
   };
 
+  const picture = (
+    <MediaShownForProvider roomId={roomId} eventId={eventId ?? undefined}>
+      <MImage
+        content={content}
+        outlined={outlineAttachment}
+        renderImageContent={(props) => (
+          <ImageContent
+            {...props}
+            autoPlay={mediaAutoLoad}
+            senderId={item.sender}
+            onImageViewerRequest={
+              onImageViewerRequest && eventId
+                ? (alt) => onImageViewerRequest(eventId, alt)
+                : undefined
+            }
+            thumbnailPreference={thumbnailPreference}
+            showDeveloperTools={showDeveloperTools}
+            renderImage={(imgProps) => <Image {...imgProps} />}
+            renderViewer={(viewerProps) => <ImageViewer {...viewerProps} />}
+          />
+        )}
+      />
+    </MediaShownForProvider>
+  );
+
+  // The same element around the picture as in a group, which it may become.
+  if (alone) return <div style={{ display: 'contents' }}>{picture}</div>;
+
   return (
     <div
       ref={tileRef}
@@ -182,28 +224,7 @@ function CompactedImageTile({
       onContextMenu={handleTileContextMenu}
       {...longPressHandlers}
     >
-      <MediaShownForProvider roomId={roomId} eventId={eventId ?? undefined}>
-        <MImage
-          content={content}
-          outlined={outlineAttachment}
-          renderImageContent={(props) => (
-            <ImageContent
-              {...props}
-              autoPlay={mediaAutoLoad}
-              senderId={item.sender}
-              onImageViewerRequest={
-                onImageViewerRequest && eventId
-                  ? (alt) => onImageViewerRequest(eventId, alt)
-                  : undefined
-              }
-              thumbnailPreference={thumbnailPreference}
-              showDeveloperTools={showDeveloperTools}
-              renderImage={(imgProps) => <Image {...imgProps} />}
-              renderViewer={(viewerProps) => <ImageViewer {...viewerProps} />}
-            />
-          )}
-        />
-      </MediaShownForProvider>
+      {picture}
       {(unsent || failed) && (
         <MessageSendStatus roomId={roomId} focus={focus} showHidden={showHidden} item={item} />
       )}
@@ -425,9 +446,21 @@ function CompactedImageTile({
   );
 }
 
+/** Where `node`, which holds a picture, is in the page. */
+function PicturePlace({ node }: { node: HTMLElement }) {
+  const ref = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    ref.current?.append(node);
+  }, [node]);
+  return <div ref={ref} style={{ display: 'contents' }} />;
+}
+
 /**
  * Pictures one sender sent one after another, side by side in one message:
  * a strip that scrolls sideways, or rows when `wrap` is set.
+ *
+ * The first one is drawn into an element of its own that goes along when the
+ * second one joins it, or the last one leaves: it is not drawn again.
  */
 export function CompactedImageGroup({
   items,
@@ -459,18 +492,35 @@ export function CompactedImageGroup({
     });
   }, [highlightedId, wrap]);
 
+  const [node] = useState(() => {
+    const element = document.createElement('div');
+    element.style.display = 'contents';
+    return element;
+  });
+  const alone = items.length === 1;
+  const tile = (item: EventItem) => (
+    <CompactedImageTile
+      key={item.id}
+      item={item}
+      head={item === items[0]}
+      alone={alone}
+      highlight={item.id === highlightedId}
+      tileRef={setTileRef(item.id)}
+      {...actions}
+    />
+  );
+
   return (
-    <UrlPreviewHolder className={css.GroupRoot} wrap={wrap} data-testid="image-group">
-      {items.map((item, index) => (
-        <CompactedImageTile
-          key={item.id}
-          item={item}
-          head={index === 0}
-          highlight={item.id === highlightedId}
-          tileRef={setTileRef(item.id)}
-          {...actions}
-        />
-      ))}
-    </UrlPreviewHolder>
+    <>
+      {createPortal(tile(items[0]), node)}
+      {alone ? (
+        <PicturePlace node={node} />
+      ) : (
+        <UrlPreviewHolder className={css.GroupRoot} wrap={wrap} data-testid="image-group">
+          <PicturePlace node={node} />
+          {items.slice(1).map(tile)}
+        </UrlPreviewHolder>
+      )}
+    </>
   );
 }

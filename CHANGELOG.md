@@ -76,6 +76,10 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - The switches of the picture viewer are only in the viewer. Dirac has one light and one dark theme, so choosing which is which is gone.
 - A reload, or clearing the cache, leaves the settings open where they were.
 
+### Reading a room
+
+- A picture stays as it is when the sender's next one joins it to a row of pictures, or leaves it again. It was drawn anew.
+
 ### Messages and pictures
 
 - When a room opens at one of its first messages, a click goes to the message under the pointer from the start. The messages stood in another place for a moment, and a quick click could go to the wrong one.
