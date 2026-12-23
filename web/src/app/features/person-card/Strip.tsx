@@ -1,4 +1,4 @@
-import React, { ReactNode, useEffect, useState } from 'react';
+import React, { ReactNode, useEffect, useRef, useState } from 'react';
 import colorMXID from '../../../util/colorMXID';
 import { useAvatarMedia } from '../../hooks/useAvatarMedia';
 import { usePictureHue } from '../../hooks/usePictureNameColor';
@@ -48,6 +48,11 @@ export function Strip({
 }) {
   const { src } = useAvatarMedia(picture, { size: css.FACE, eager: true });
   const hue = usePictureHue(picture);
+  // The colors of the last picture stay until those of the next are there.
+  const last = useRef<{ src: string; hue: number | null }>(undefined);
+  if (src && hue !== undefined) last.current = { src, hue };
+  if (!picture) last.current = undefined;
+  const face = last.current;
   // The strip keeps the height a banner gave it: nothing on the card moves
   // back when the banner is taken away.
   const [high, setHigh] = useState(banner !== undefined);
@@ -61,11 +66,11 @@ export function Strip({
 
   return (
     <div className={css.Strip} data-banner={high} style={{ color: colorMXID(userId) }}>
-      {src && hue !== undefined && (
+      {face && (
         <img
           className={css.Blurred}
-          data-colorless={hue === null}
-          src={src}
+          data-colorless={face.hue === null}
+          src={face.src}
           alt=""
           draggable={false}
         />
