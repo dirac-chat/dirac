@@ -1037,14 +1037,7 @@ pub(crate) async fn save<R: Runtime>(
         return save_shared(webview, content, name, stopped).await;
     }
     if destination == Destination::Downloads && !ALWAYS_ASK {
-        // Without a download folder in the user's settings (no XDG
-        // `user-dirs.dirs` on Linux), `Downloads` in the home folder, where
-        // the webview would have put it too.
-        let paths = webview.path();
-        let dir = paths
-            .download_dir()
-            .or_else(|_| paths.home_dir().map(|home| home.join("Downloads")))
-            .map_err(|e| format!("no download folder: {e}"))?;
+        let dir = download_folder(webview)?;
         tauri::async_runtime::spawn_blocking(move || {
             std::fs::create_dir_all(&dir)
                 .map_err(|e| format!("creating the download folder: {e}"))?;
@@ -1152,6 +1145,91 @@ fn failure(what: &str, error: std::io::Error) -> String {
     }
 }
 
+/// Where the user last saved a file with the Save dialog, for the next one
+/// to open there, after a restart too. Left to itself each system does
+/// something else: on Windows the first dialog, and on Linux every one,
+/// opens in the folder the app was started from.
+#[cfg(desktop)]
+pub(crate) struct LastFolder(
+    /// The file that keeps it, in the app's data.
+    pub PathBuf,
+);
+
+#[cfg(desktop)]
+impl LastFolder {
+    fn get(&self) -> Option<PathBuf> {
+        let kept = std::fs::read(&self.0).ok()?;
+        let folder = PathBuf::from(serde_json::from_slice::<String>(&kept).ok()?);
+        folder.is_absolute().then_some(folder)
+    }
+
+    /// Keeps the folder of `saved`. A failure costs only the memory of it.
+    fn keep(&self, saved: &Path) {
+        // The dialog takes no folder whose name is not Unicode.
+        let Some(folder) = saved.parent().and_then(Path::to_str) else {
+            return;
+        };
+        if self.get().as_deref() == Some(Path::new(folder)) {
+            return;
+        }
+        let kept = serde_json::to_vec(folder)
+            .map_err(std::io::Error::from)
+            .and_then(|kept| crate::notifier::ledger::write_private(&self.0, &kept));
+        if let Err(error) = kept {
+            tracing::warn!(%error, "the folder of the last save was not kept");
+        }
+    }
+}
+
+/// How long a folder may take to say that it is there: one on a drive of the
+/// network that is away can take half a minute.
+#[cfg(desktop)]
+const FOLDER_ANSWERS: Duration = Duration::from_secs(1);
+
+/// The first of `folders` that is there.
+#[cfg(desktop)]
+async fn first_there(folders: impl IntoIterator<Item = PathBuf>) -> Option<PathBuf> {
+    for folder in folders {
+        // The dialog of macOS opens elsewhere by itself when the folder is
+        // gone, and looking at a folder of the user may ask them for it.
+        if cfg!(target_os = "macos") {
+            return Some(folder);
+        }
+        let asked = folder.clone();
+        let there = tauri::async_runtime::spawn_blocking(move || asked.is_dir());
+        if matches!(
+            tokio::time::timeout(FOLDER_ANSWERS, there).await,
+            Ok(Ok(true))
+        ) {
+            return Some(folder);
+        }
+    }
+    None
+}
+
+/// Where the Save dialog opens: where the user saved last, and the first
+/// time, or when that folder is gone, in their download folder.
+#[cfg(desktop)]
+async fn opens_in<R: Runtime>(webview: &tauri::Webview<R>) -> Option<PathBuf> {
+    let last = webview
+        .try_state::<LastFolder>()
+        .and_then(|kept| kept.get());
+    let downloads = download_folder(webview).ok();
+    let home = webview.path().home_dir().ok();
+    first_there([last, downloads, home].into_iter().flatten()).await
+}
+
+/// The user's download folder. Without one in their settings (no XDG
+/// `user-dirs.dirs` on Linux), `Downloads` in the home folder, where the
+/// webview would have put a download too.
+fn download_folder<R: Runtime>(webview: &tauri::Webview<R>) -> Result<PathBuf, String> {
+    let paths = webview.path();
+    paths
+        .download_dir()
+        .or_else(|_| paths.home_dir().map(|home| home.join("Downloads")))
+        .map_err(|e| format!("no download folder: {e}"))
+}
+
 /// Opens the system's Save dialog, suggesting `name`; the place the user
 /// picked, or `None` when they closed it.
 async fn pick<R: Runtime>(
@@ -1162,7 +1240,11 @@ async fn pick<R: Runtime>(
     let (tx, rx) = tokio::sync::oneshot::channel();
     let dialog = webview.dialog().file().set_file_name(name);
     #[cfg(desktop)]
-    let dialog = dialog.set_parent(&webview.window());
+    let dialog = match opens_in(webview).await {
+        Some(folder) => dialog.set_directory(folder),
+        None => dialog,
+    }
+    .set_parent(&webview.window());
     dialog.save_file(move |picked| {
         let _ = tx.send(picked);
     });
@@ -1190,6 +1272,10 @@ fn write_picked<R: Runtime>(
                 .map_err(|e| failure("saving the file", e))?;
             if mark {
                 mark_from_the_internet(&path);
+            }
+            #[cfg(desktop)]
+            if let Some(last) = app.try_state::<LastFolder>() {
+                last.keep(&path);
             }
             Ok(())
         }
@@ -1317,6 +1403,40 @@ mod tests {
     thread_local! {
         /// Makes `sync_dir` fail on this test's thread.
         pub(super) static FAIL_SYNC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    #[cfg(desktop)]
+    #[test]
+    fn the_folder_of_the_last_save_is_kept_for_the_next_run() {
+        let dir = dir();
+        let kept = || LastFolder(dir.join("data").join("save-folder.json"));
+        assert_eq!(kept().get(), None, "nothing was saved yet");
+        kept().keep(&dir.join("Pictures").join("one.png"));
+        assert_eq!(kept().get(), Some(dir.join("Pictures")));
+        kept().keep(&dir.join("Keys").join("keys.txt"));
+        assert_eq!(kept().get(), Some(dir.join("Keys")));
+        // Neither a damaged file nor a folder that depends on where the app
+        // was started from is taken for one.
+        for wrong in ["{", "\"Pictures\"", "\"\""] {
+            std::fs::write(&kept().0, wrong).unwrap();
+            assert_eq!(kept().get(), None, "{wrong}");
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(all(desktop, not(target_os = "macos")))]
+    #[test]
+    fn a_dialog_opens_in_the_first_folder_that_is_there() {
+        let dir = dir();
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("file"), b"").unwrap();
+        let first = |folders: Vec<PathBuf>| tauri::async_runtime::block_on(first_there(folders));
+        assert_eq!(
+            first(vec![dir.join("gone"), dir.join("file"), dir.clone()]),
+            Some(dir.clone())
+        );
+        assert_eq!(first(vec![dir.join("gone")]), None);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

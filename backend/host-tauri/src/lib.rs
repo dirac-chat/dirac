@@ -1741,6 +1741,11 @@ pub fn init<R: Runtime>(options: Options) -> TauriPlugin<R> {
             let state = HostState::new(process, downloads, shares);
             state.saves.clean();
             app.manage(state);
+            // Where the Save dialog opens (`save.rs`).
+            #[cfg(desktop)]
+            app.manage(save::LastFolder(
+                app.path().app_data_dir()?.join("save-folder.json"),
+            ));
             // The app in browser tabs: listening again only if it was used
             // and not turned off (`browser.rs`).
             #[cfg(desktop)]
