@@ -289,6 +289,26 @@ test('the word before the caret goes on through a change of format', () => {
   assert.equal(wordBefore(editorWith(line('Hi @a', { text: 'da', bold: true }))), '@ada');
 });
 
+test('the word before the caret starts behind a piece that stands right before it', () => {
+  const pieces = [
+    () => createEmoticonElement('🙂', 'smile'),
+    () => createMentionElement('@bo:example.org', '@Bo', false),
+    () => createCommandElement('me'),
+  ];
+  pieces.forEach((piece) => {
+    ['', 'Hi ', 'Hi'].forEach((before) => {
+      const editor = editorWith(line(before, piece(), '@ada'));
+      assert.equal(wordBefore(editor), '@ada');
+      const caret = Editor.end(editor, []);
+      assert.deepEqual(getPrevWorldRange(editor), {
+        anchor: { path: [0, 2], offset: 0 },
+        focus: caret,
+      });
+    });
+    assert.equal(getPrevWorldRange(editorWith(line('Hi', piece()))), undefined);
+  });
+});
+
 test('with words selected, or no caret, there is no word before the caret', () => {
   const editor = editorWith(line('Hello'));
   selectAll(editor);
