@@ -37,6 +37,8 @@ try {
   assert.notEqual(await page.evaluate(() => document.activeElement?.tagName), 'INPUT');
   await page.getByRole('button', { name: 'Close', exact: true }).click();
   await page.getByText('Find Rooms', { exact: true }).waitFor({ state: 'detached' });
+  await page.waitForTimeout(50);
+  assert.equal(await page.evaluate(() => document.activeElement?.textContent), 'search');
 
   await page.getByRole('button', { name: 'join', exact: true }).click();
   await fullScreen('Join with Address');

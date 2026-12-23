@@ -1,13 +1,15 @@
 import { useCallback, useRef } from 'react';
+import { focusLost } from '../utils/dom';
 import { DIALOG_FRAME_ATTRIBUTE, dialogStart, returnPlace } from '../utils/dialogFocus';
-import { touchFocusUi } from '../utils/touchFocusGuard';
+import { holdFocus, takesTyping, touchFocusUi } from '../utils/touchFocusGuard';
 
 /**
  * The focus of a sheet or a full-screen view in a narrow window: as it opens
  * and closes, it does what a dialog does in a wide one (`DialogTrap`). On
- * touch it leaves the focus alone, so that no keyboard opens or closes.
+ * touch it leaves the focus in a text field, so that no keyboard opens or
+ * closes, unless the view `covers` it.
  */
-export const useSheetFocus = (startAtFrame?: boolean) => {
+export const useSheetFocus = (startAtFrame?: boolean, covers?: boolean) => {
   const beforeRef = useRef<Element | null>(null);
   const frameRef = useRef<HTMLElement | null>(null);
 
@@ -15,20 +17,30 @@ export const useSheetFocus = (startAtFrame?: boolean) => {
     (event: Event) => {
       event.preventDefault();
       const frame = event.currentTarget;
-      if (touchFocusUi() || !(frame instanceof HTMLElement)) return;
-      beforeRef.current = document.activeElement;
+      if (!(frame instanceof HTMLElement)) return;
+      const before = document.activeElement;
+      const touch = touchFocusUi();
+      if (touch && !covers && before && takesTyping(before)) return;
+      beforeRef.current = before;
       frameRef.current = frame;
       frame.setAttribute(DIALOG_FRAME_ATTRIBUTE, '');
-      dialogStart(frame, startAtFrame).focus();
+      if (touch) holdFocus(frame);
+      else dialogStart(frame, startAtFrame).focus();
     },
-    [startAtFrame]
+    [startAtFrame, covers]
   );
 
   const onCloseAutoFocus = useCallback((event: Event) => {
     event.preventDefault();
-    if (!frameRef.current) return;
-    returnPlace(frameRef.current, beforeRef.current)?.focus();
+    const [frame, before] = [frameRef.current, beforeRef.current];
     frameRef.current = null;
+    if (!frame) return;
+    if (!touchFocusUi()) returnPlace(frame, before)?.focus();
+    // On touch only to what opened it: another place would scroll there, and
+    // what was chosen in the sheet can have taken the focus already.
+    else if (focusLost() && before?.isConnected && !takesTyping(before)) {
+      returnPlace(frame, before)?.focus({ preventScroll: true });
+    }
   }, []);
 
   return { onOpenAutoFocus, onCloseAutoFocus };

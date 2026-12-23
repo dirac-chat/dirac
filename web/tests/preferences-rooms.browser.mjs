@@ -108,8 +108,6 @@ check('the keyboard goes back to what was changed once it is saved', async (view
   await eventually(label(overview.page), 'Name of the room');
   await overview.done();
 
-  // On a phone the choices open as a sheet, which does not give the focus back.
-  if (overview.phone) return;
   const at_ = await open(view, { at: at(ASTRO, 'permissions') });
   await at_.settings.getByText('44 people').waitFor();
   for (const [level, act] of [
@@ -125,6 +123,31 @@ check('the keyboard goes back to what was changed once it is saved', async (view
   }
   await at_.done();
 });
+
+check(
+  'a sheet opened with a finger has the focus, and gives it back after a choice',
+  async (view) => {
+    const at_ = await open(view, { at: at(ASTRO, 'permissions') });
+    const { page, settings, done } = at_;
+    await settings.getByText('44 people').waitFor();
+    const focused = () =>
+      page.evaluate(
+        () =>
+          document.activeElement?.getAttribute('aria-label') ??
+          document.activeElement?.getAttribute('role')
+      );
+    await settings.getByRole('button', { name: 'Invite: Everyone' }).tap();
+    const choice = page.getByRole('menuitemradio', { name: 'Admins' });
+    await choice.waitFor();
+    // What is behind it is hidden from a screen reader, and so would the focus be.
+    await eventually(focused, 'dialog');
+    await choice.tap();
+    await choice.waitFor({ state: 'detached' });
+    await eventually(focused, 'Invite: Admins');
+    await done();
+  },
+  ['phone']
+);
 
 check('a room opens on its first page, a phone on its menu', async (view) => {
   const { settings, heading, phone, done } = await open(view, { at: at(ASTRO, 'menu') });
