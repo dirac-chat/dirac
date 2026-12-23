@@ -1,7 +1,7 @@
 // The search index benchmark of `backend/index/examples/bench.rs`, in the
 // browser: the same synthetic rooms, through the web client's index module
 // on the origin's private file system, in a dedicated worker as in the app.
-import init, { IndexDb, indexDirectory } from 'dirac-index-web';
+import init, { IndexPool, indexDirectory } from 'dirac-index-web';
 
 const PAGE = 100;
 const RUNS = 5;
@@ -75,7 +75,8 @@ const directorySize = async (path: string): Promise<number> => {
 const run = async (size: number) => {
   await init();
   const slot = `bench-${Date.now()}`;
-  const db = await IndexDb.open(slot);
+  const pool = await IndexPool.prepare(indexDirectory(slot));
+  const db = pool.open(crypto.getRandomValues(new Uint8Array(32)));
   const handle = (op: unknown): Reply => JSON.parse(db.handle(JSON.stringify(op)));
   log({ size });
 
