@@ -48,6 +48,7 @@ import { usePictureTurn } from '../../../hooks/useNearViewport';
 import { useMediaShownFor, useShownMediaUrls } from '../../../hooks/useMediaShownFor';
 import { useMediaClient } from '../../../hooks/useMediaClient';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
+import { playAlone } from '../../../hooks/media';
 import { bytesToSize, millisecondsToMinutesAndSeconds } from '../../../utils/common';
 import {
   decryptFile,
@@ -443,6 +444,7 @@ export const VideoContent = as<'div', VideoContentProps>(
               muted: autoPlayMuted,
               onVolumeChange: (evt) => {
                 const element = evt.currentTarget;
+                playAlone(element);
                 if (autoPlayMuted && !element.muted) {
                   setAutoPlayMuted(false);
                 }
@@ -460,7 +462,10 @@ export const VideoContent = as<'div', VideoContentProps>(
                 loops && loopsByRestart() ? (evt) => restartVideo(evt.currentTarget) : undefined,
               onPause:
                 loops && loopsByRestart() ? (evt) => notePause(evt.currentTarget) : undefined,
-              onPlay: loops && loopsByRestart() ? (evt) => notePlay(evt.currentTarget) : undefined,
+              onPlay: (evt) => {
+                playAlone(evt.currentTarget);
+                if (loops && loopsByRestart()) notePlay(evt.currentTarget);
+              },
               // A play before the metadata has loaded is what it must not
               // get there, so its controls show once it has.
               controls: !afterMetadata || load,

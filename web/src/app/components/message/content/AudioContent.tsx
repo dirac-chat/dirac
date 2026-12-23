@@ -25,6 +25,7 @@ import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
 import { IAudioInfo } from '../../../../types/matrix/common';
 import {
   PlayTimeCallback,
+  playAlone,
   useMediaLoading,
   useMediaPlay,
   useMediaPlayTimeCallback,
@@ -316,6 +317,8 @@ export function AudioContent({
           afterMetadata ? (evt) => evt.currentTarget.play().catch(() => undefined) : undefined
         }
         onError={handleError}
+        onPlay={(evt) => playAlone(evt.currentTarget)}
+        onVolumeChange={(evt) => playAlone(evt.currentTarget)}
         ref={audioRef}
       >
         {srcState.status === AsyncStatus.Success && (

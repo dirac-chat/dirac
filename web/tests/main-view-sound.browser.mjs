@@ -5,7 +5,7 @@
 
 import assert from 'node:assert/strict';
 import { eventually, mainViewSuite } from './support/mainView.mjs';
-import { mediaServer, message, mxc, rowOf, say, sound } from './support/mediaFiles.mjs';
+import { mediaServer, message, mxc, recording, rowOf, say, sound } from './support/mediaFiles.mjs';
 
 const at = '/home/!harbor:example.org';
 const TIDES = 'High tide is at noon';
@@ -16,6 +16,14 @@ const audio = (name, info = {}) =>
     body: `${name}.wav`,
     url: mxc(name),
     info: { mimetype: 'audio/wav', ...info },
+  });
+
+const film = (name, info = {}) =>
+  message(name, {
+    msgtype: 'm.video',
+    body: `${name}.webm`,
+    url: mxc(name),
+    info: { mimetype: 'video/webm', w: 320, h: 180, size: 20_000, ...info },
   });
 
 /** A sound's row, with what a person finds in it. */
@@ -85,6 +93,51 @@ await mainViewSuite((check) => {
     await page.keyboard.press('PageDown');
     await eventually(time, '0:00 / 0:09');
     await eventually(time, '0:01 / 0:09');
+  });
+
+  check('one sound or film stops the other, but not a muted one', { at }, async (view) => {
+    const { page } = view;
+    const server = await mediaServer(page);
+    await view.message(TIDES).waitFor();
+    const recorded = await recording(page, { seconds: 2 });
+    ['one', 'two'].forEach((name) => server.has(name, sound(30), 'audio/wav'));
+    ['asked', 'itself'].forEach((name) => server.has(name, recorded, 'video/webm'));
+    // A short film plays by itself, muted, over and over.
+    await say(
+      view,
+      audio('one', { duration: 30_000 }),
+      audio('two', { duration: 30_000 }),
+      film('asked', { duration: 60_000 }),
+      film('itself', { duration: 2000 })
+    );
+    const one = player(view, 'one');
+    const two = player(view, 'two');
+    const playing = (name) =>
+      rowOf(view, name)
+        .locator('video')
+        .evaluateAll((all) => all.map((video) => !video.paused));
+    await eventually(() => playing('itself'), [true]);
+    await one.play.click();
+    await one.pause.waitFor();
+    await two.play.click();
+    await two.pause.waitFor();
+    await one.play.waitFor();
+    await rowOf(view, 'asked').getByRole('button', { name: 'Watch', exact: true }).click();
+    await eventually(() => playing('asked'), [true]);
+    await two.play.waitFor();
+    await one.play.click();
+    await one.pause.waitFor();
+    assert.deepEqual(await playing('asked'), [false]);
+    assert.deepEqual(await playing('itself'), [true], 'nobody hears it');
+    // Its sound turned on, it is heard.
+    await rowOf(view, 'itself')
+      .locator('video')
+      .evaluate((video) => {
+        // eslint-disable-next-line no-param-reassign
+        video.muted = false;
+      });
+    await one.play.waitFor();
+    assert.deepEqual(await playing('itself'), [true]);
   });
 
   check('a recording that does not say how long it is', { at }, async (view) => {
