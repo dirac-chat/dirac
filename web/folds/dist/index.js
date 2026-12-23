@@ -1,4 +1,4 @@
-import { createContext, forwardRef, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createContext, forwardRef, isValidElement, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import classNames from "classnames";
 import { Fragment, jsx, jsxs } from "react/jsx-runtime";
 import { createPortal } from "react-dom";
@@ -688,6 +688,68 @@ var Box = as(({ as: AsBox = "div", className, display, direction, wrap, justifyC
 	...props,
 	ref
 }));
+// src/components/spinner/Spinner.css.ts
+var Spinner$1 = createRuntimeFn({
+	defaultClassName: "_31czpk7 _1mqalmd1 _1mqalmd0",
+	variantClassNames: {
+		size: {
+			"50": "_31czpk8 cpipac7",
+			"100": "_31czpk9 cpipac8",
+			"200": "_31czpka cpipac9",
+			"300": "_31czpkb cpipaca",
+			"400": "_31czpkc cpipacb",
+			"500": "_31czpkd cpipacc",
+			"600": "_31czpke cpipacd",
+			Inherit: "_31czpkf cpipac6"
+		},
+		variant: {
+			Primary: "_31czpkg",
+			Secondary: "_31czpkh",
+			Success: "_31czpki",
+			Warning: "_31czpkj",
+			Critical: "_31czpkk"
+		},
+		fill: {
+			Solid: "_31czpkl",
+			Soft: "_31czpkm"
+		}
+	},
+	defaultVariants: {
+		size: "400",
+		variant: "Secondary",
+		fill: "Soft"
+	},
+	compoundVariants: []
+});
+var SpinnerSvg$1 = "_31czpkn _1mqalmd1 _1mqalmd0";
+var SpinnerOuter = "_31czpko";
+var SpinnerInner = "_31czpkp";
+// src/components/spinner/Spinner.tsx
+var SpinnerSvg = () => /* @__PURE__ */ jsxs("svg", {
+	className: SpinnerSvg$1,
+	viewBox: "0 0 24 24",
+	fill: "none",
+	xmlns: "http://www.w3.org/2000/svg",
+	children: [/* @__PURE__ */ jsx("path", {
+		className: SpinnerOuter,
+		d: "M5.98986 18.0104C7.52806 19.5486 9.65306 20.5 12.0003 20.5C16.6947 20.5 20.5003 16.6944 20.5003 12C20.5003 7.30558 16.6947 3.5 12.0003 3.5C9.65306 3.5 7.52806 4.45139 5.98986 5.98959L4.9292 4.92893C6.73884 3.11929 9.23884 2 12.0003 2C17.5231 2 22.0003 6.47715 22.0003 12C22.0003 17.5228 17.5231 22 12.0003 22C9.23884 22 6.73884 20.8807 4.9292 19.0711L5.98986 18.0104Z"
+	}), /* @__PURE__ */ jsx("path", {
+		className: SpinnerInner,
+		d: "M4.92908 19.0711C3.1204 17.2624 2.00134 14.7641 2.00015 12.0044L2.00015 11.9956C2.00134 9.23593 3.1204 6.73763 4.92909 4.92896L5.98975 5.98962C4.45155 7.52781 3.50015 9.65281 3.50015 12C3.50015 14.3472 4.45155 16.4722 5.98975 18.0104L4.92908 19.0711Z"
+	})]
+});
+var Spinner = as(({ as: AsSpinner = "span", className, size, variant, fill, ...props }, ref) => /* @__PURE__ */ jsx(AsSpinner, {
+	className: classNames(Spinner$1({
+		size,
+		variant,
+		fill
+	}), className),
+	...props,
+	ref,
+	children: /* @__PURE__ */ jsx(SpinnerSvg, {})
+}));
+/** `aria-busy` of a control that shows it is busy with a spinner at one of its sides. */
+var busyWith = (...sides) => sides.some((side) => isValidElement(side) && side.type === Spinner) || void 0;
 // src/components/button/Button.css.ts
 var Button$1 = createRuntimeFn({
 	defaultClassName: "epr39zd _1mqalmd1 _1mqalmd0 _1bugis90 _1bugis91",
@@ -738,6 +800,7 @@ var Button = as(({ as: AsButton = "button", className, size, variant, fill, outl
 	}), className),
 	"data-ui-before": before ? true : void 0,
 	"data-ui-after": after ? true : void 0,
+	"aria-busy": busyWith(before, after),
 	...props,
 	ref,
 	children: [
@@ -1665,6 +1728,7 @@ var Chip = as(({ as: AsChip = "button", className, variant, fill, size, outlined
 	}), className),
 	"data-ui-before": before ? true : void 0,
 	"data-ui-after": after ? true : void 0,
+	"aria-busy": busyWith(before, after),
 	...props,
 	ref,
 	children: [
@@ -1963,6 +2027,7 @@ var MenuItem = as(({ as: AsMenuItem = "button", className, variant, fill, size, 
 	}), className),
 	"data-ui-before": before ? true : void 0,
 	"data-ui-after": after ? true : void 0,
+	"aria-busy": busyWith(before, after),
 	...props,
 	ref,
 	children: [
@@ -2272,66 +2337,6 @@ var Scroll = as(({ as: AsScroll = "div", className, variant, visibility, hideTra
 		}
 	});
 });
-// src/components/spinner/Spinner.css.ts
-var Spinner$1 = createRuntimeFn({
-	defaultClassName: "_31czpk7 _1mqalmd1 _1mqalmd0",
-	variantClassNames: {
-		size: {
-			"50": "_31czpk8 cpipac7",
-			"100": "_31czpk9 cpipac8",
-			"200": "_31czpka cpipac9",
-			"300": "_31czpkb cpipaca",
-			"400": "_31czpkc cpipacb",
-			"500": "_31czpkd cpipacc",
-			"600": "_31czpke cpipacd",
-			Inherit: "_31czpkf cpipac6"
-		},
-		variant: {
-			Primary: "_31czpkg",
-			Secondary: "_31czpkh",
-			Success: "_31czpki",
-			Warning: "_31czpkj",
-			Critical: "_31czpkk"
-		},
-		fill: {
-			Solid: "_31czpkl",
-			Soft: "_31czpkm"
-		}
-	},
-	defaultVariants: {
-		size: "400",
-		variant: "Secondary",
-		fill: "Soft"
-	},
-	compoundVariants: []
-});
-var SpinnerSvg$1 = "_31czpkn _1mqalmd1 _1mqalmd0";
-var SpinnerOuter = "_31czpko";
-var SpinnerInner = "_31czpkp";
-// src/components/spinner/Spinner.tsx
-var SpinnerSvg = () => /* @__PURE__ */ jsxs("svg", {
-	className: SpinnerSvg$1,
-	viewBox: "0 0 24 24",
-	fill: "none",
-	xmlns: "http://www.w3.org/2000/svg",
-	children: [/* @__PURE__ */ jsx("path", {
-		className: SpinnerOuter,
-		d: "M5.98986 18.0104C7.52806 19.5486 9.65306 20.5 12.0003 20.5C16.6947 20.5 20.5003 16.6944 20.5003 12C20.5003 7.30558 16.6947 3.5 12.0003 3.5C9.65306 3.5 7.52806 4.45139 5.98986 5.98959L4.9292 4.92893C6.73884 3.11929 9.23884 2 12.0003 2C17.5231 2 22.0003 6.47715 22.0003 12C22.0003 17.5228 17.5231 22 12.0003 22C9.23884 22 6.73884 20.8807 4.9292 19.0711L5.98986 18.0104Z"
-	}), /* @__PURE__ */ jsx("path", {
-		className: SpinnerInner,
-		d: "M4.92908 19.0711C3.1204 17.2624 2.00134 14.7641 2.00015 12.0044L2.00015 11.9956C2.00134 9.23593 3.1204 6.73763 4.92909 4.92896L5.98975 5.98962C4.45155 7.52781 3.50015 9.65281 3.50015 12C3.50015 14.3472 4.45155 16.4722 5.98975 18.0104L4.92908 19.0711Z"
-	})]
-});
-var Spinner = as(({ as: AsSpinner = "span", className, size, variant, fill, ...props }, ref) => /* @__PURE__ */ jsx(AsSpinner, {
-	className: classNames(Spinner$1({
-		size,
-		variant,
-		fill
-	}), className),
-	...props,
-	ref,
-	children: /* @__PURE__ */ jsx(SpinnerSvg, {})
-}));
 // src/components/switch/Switch.css.ts
 var Switch$1 = createRuntimeFn({
 	defaultClassName: "_1gp7uix3 _1mqalmd1 _1mqalmd0 _1gp7uix2 _1bugis90 _1bugis91",
@@ -2618,4 +2623,4 @@ var TooltipProvider = as(({ as: AsTooltipProvider = "div", className, position =
 		})
 	})] });
 });
-export { Avatar, AvatarFallback, AvatarImage, Badge, Box, Button, Checkbox, Chip, CrossSizeVariant, DefaultReset, Dialog, Disabled, FocusOutline, Header, Icon, IconButton, Icons, Input, Line, Menu, MenuItem, Modal, Overlay, OverlayBackdrop, OverlayCenter, OverlayContainerProvider, PlaceholderField, PopOut, PopOutContainerProvider, Portal, ProgressBar, RadiiVariant, Scroll, Spinner, Switch, Text, TextArea, TextReset, Tooltip, TooltipContainerProvider, TooltipProvider, as, color, config, configClass, criticalFill, darkTheme, getRelativeFixedPosition, lightTheme, percent, placeholderInputClass, pxToRem, toRem, useOverlayContainer, usePopOutContainer, useTooltipContainer, vars, varsClass };
+export { Avatar, AvatarFallback, AvatarImage, Badge, Box, Button, Checkbox, Chip, CrossSizeVariant, DefaultReset, Dialog, Disabled, FocusOutline, Header, Icon, IconButton, Icons, Input, Line, Menu, MenuItem, Modal, Overlay, OverlayBackdrop, OverlayCenter, OverlayContainerProvider, PlaceholderField, PopOut, PopOutContainerProvider, Portal, ProgressBar, RadiiVariant, Scroll, Spinner, Switch, Text, TextArea, TextReset, Tooltip, TooltipContainerProvider, TooltipProvider, as, busyWith, color, config, configClass, criticalFill, darkTheme, getRelativeFixedPosition, lightTheme, percent, placeholderInputClass, pxToRem, toRem, useOverlayContainer, usePopOutContainer, useTooltipContainer, vars, varsClass };

@@ -1,6 +1,7 @@
 import classNames from "classnames";
 import React, { ReactNode } from "react";
 import { as } from "../as";
+import { busyWith } from "../spinner/Spinner";
 import * as css from "./MenuItem.css";
 
 type MenuItemProps = {
@@ -28,6 +29,7 @@ export const MenuItem = as<"button", MenuItemProps & css.MenuItemVariants>(
       className={classNames(css.MenuItem({ variant, fill, size, radii }), className)}
       data-ui-before={before ? true : undefined}
       data-ui-after={after ? true : undefined}
+      aria-busy={busyWith(before, after)}
       {...props}
       ref={ref}
     >

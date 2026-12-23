@@ -1,6 +1,7 @@
 import classNames from "classnames";
 import React, { ReactNode } from "react";
 import { as } from "../as";
+import { busyWith } from "../spinner/Spinner";
 
 import * as css from "./Chip.css";
 
@@ -39,6 +40,7 @@ export const Chip = as<"button", ChipProps & css.ChipVariants>(
       )}
       data-ui-before={before ? true : undefined}
       data-ui-after={after ? true : undefined}
+      aria-busy={busyWith(before, after)}
       {...props}
       ref={ref}
     >
