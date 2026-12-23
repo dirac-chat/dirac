@@ -495,7 +495,7 @@ composerSuite((check) => {
   check(
     'a file over the limit holds the message until it is gone',
     { start: { uploadLimit: 1000 } },
-    async (composer) => {
+    async (composer, view) => {
       await composer.open('Attic');
       await composer.write('Two files');
       await composer.attach(words('large.txt', 'x'.repeat(2048)), words('small.txt'));
@@ -512,6 +512,15 @@ composerSuite((check) => {
       assert.deepEqual(await composer.went(), []);
       await composer.has('large.txt', 'small.txt');
       await composer.holds('Two files');
+      // With the board closed, trying to send shows what is in the way.
+      await view.button('Files').click();
+      await eventually(() => composer.staged(), []);
+      await composer.send();
+      await composer
+        .card('large.txt')
+        .getByText(/exceeds the limit/)
+        .waitFor();
+      assert.deepEqual(await composer.went(), []);
       await composer.card('large.txt').getByRole('button', { name: 'Cancel Upload' }).click();
       await composer.send();
       await composer.sent(['!attic:example.org', 'small.txt']);

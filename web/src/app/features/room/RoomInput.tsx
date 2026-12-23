@@ -1042,6 +1042,8 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
           (item) => item.compression?.held === true || item.file.size >= maxUploadSize
         )
       ) {
+        // The card says why, so it has to be on screen.
+        setUploadBoard(true);
         return;
       }
 
