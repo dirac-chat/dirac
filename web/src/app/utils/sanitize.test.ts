@@ -41,3 +41,10 @@ test('a picture without an address leaves its text', () => {
   assert.equal(sanitizeCustomHtml('a <img src=""> c'), 'a <span></span> c');
   assert.match(sanitizeCustomHtml('<img src="mxc://a/b" alt="c">'), /^<img src="mxc:\/\/a\/b"/);
 });
+
+test('HTML nested too deep to be read whole is not shown in part', () => {
+  const nested = (depth: number) =>
+    `before ${'<div>'.repeat(depth)}inside${'</div>'.repeat(depth)} after`;
+  assert.match(sanitizeCustomHtml(nested(900)), /^before .*inside.* after$/);
+  assert.equal(sanitizeCustomHtml(nested(5000)), '');
+});

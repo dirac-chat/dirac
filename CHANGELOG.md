@@ -42,6 +42,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Avatars and the icons of power levels come from your homeserver only. One that names another website shows as initials, or not at all.
 - A message with a picture that has no address shows its text instead of an error.
 - A link in a message that names no website or mail address, only a place such as `/settings`, is no longer a link. It led into Dirac itself.
+- A message whose formatting cannot be read shows its plain text instead of nothing.
 
 ### Everything else
 

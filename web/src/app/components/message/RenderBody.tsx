@@ -28,13 +28,17 @@ export function RenderBody({
   // the whole body subtree. Anything that changes what is rendered — an edit
   // (new body), a different parser or linkify configuration (new handlers,
   // client, room), a new highlight — is a dependency and rebuilds the tree.
+  // Nothing is left of it when it cannot be shown: the plain text is, then.
+  const cleanBody = useMemo(
+    () => (customBody ? getSanitizedCustomHtml(customBody) : ''),
+    [customBody]
+  );
   const customBodyJSX = useMemo<ReactNode>(
-    () =>
-      customBody ? parse(getSanitizedCustomHtml(customBody), htmlReactParserOptions) : undefined,
-    [customBody, htmlReactParserOptions]
+    () => (cleanBody ? parse(cleanBody, htmlReactParserOptions) : undefined),
+    [cleanBody, htmlReactParserOptions]
   );
   const plainBodyJSX = useMemo<ReactNode>(() => {
-    if (customBody) return undefined;
+    if (cleanBody) return undefined;
     return (
       <NotificationText
         text={body}
@@ -43,9 +47,9 @@ export function RenderBody({
         render={scaleSystemEmoji}
       />
     );
-  }, [body, customBody, highlightRegex, linkifyOpts]);
+  }, [body, cleanBody, highlightRegex, linkifyOpts]);
 
-  if (customBody) {
+  if (cleanBody) {
     return customBodyJSX;
   }
   return plainBodyJSX;

@@ -154,8 +154,21 @@ const withBoundedFormatting = (html: string): string => {
   return reopened > MAX_REOPENED ? html.replace(FORMATTING_TAG, '') : html;
 };
 
-const clean = (customHtml: string): string =>
-  sanitizeHtml(customHtml, {
+/** How many elements within each other `sanitize-html` reads; it drops all that follows. */
+const MOST_NESTED = 1000;
+
+/** Cleaned HTML, or nothing when it could not be read to its end. */
+const clean = (customHtml: string): string => {
+  let nested = 0;
+  let deepest = 0;
+  const cleaned = sanitizeHtml(customHtml, {
+    onOpenTag: () => {
+      nested += 1;
+      deepest = Math.max(deepest, nested);
+    },
+    onCloseTag: () => {
+      nested -= 1;
+    },
     allowedTags: permittedHtmlTags,
     allowedAttributes: permittedTagToAttributes,
     disallowedTagsMode: 'discard',
@@ -183,7 +196,13 @@ const clean = (customHtml: string): string =>
     nonTextTags: ['style', 'script', 'textarea', 'option', 'noscript', 'mx-reply'],
     nestingLimit: MAX_TAG_NESTING,
   });
+  return deepest < MOST_NESTED ? cleaned : '';
+};
 
+/**
+ * HTML from others as it may be shown. Empty when nothing of it can be, or
+ * not all: the message's plain text then says what it says.
+ */
 export const sanitizeCustomHtml = (customHtml: string): string =>
   withBoundedFormatting(clean(customHtml));
 
