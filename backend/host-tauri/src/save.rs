@@ -1228,6 +1228,11 @@ pub(crate) fn file_name(name: &str) -> String {
     let last = name.rsplit(['/', '\\']).next().unwrap_or_default();
     let cleaned: String = last
         .chars()
+        // Invisible, and they change the order the name is read in.
+        .filter(|c| {
+            !matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}'
+                | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        })
         .map(|c| match c {
             ':' | '*' | '?' | '"' | '<' | '>' | '|' => '_',
             c if c.is_control() => '_',
@@ -1377,6 +1382,24 @@ mod tests {
         assert_eq!(file_name("console.txt"), "console.txt");
         assert_eq!(file_name("COMPANY.txt"), "COMPANY.txt");
         assert_eq!(file_name("COM10.txt"), "COM10.txt");
+    }
+
+    #[test]
+    fn a_name_reads_in_the_order_of_its_characters() {
+        for mark in [
+            '\u{61c}', '\u{200e}', '\u{200f}', '\u{202a}', '\u{202e}', '\u{2066}', '\u{2069}',
+        ] {
+            assert_eq!(
+                file_name(&format!("notes{mark}2024.txt{mark}")),
+                "notes2024.txt"
+            );
+            assert_eq!(file_name(&format!("C{mark}ON.txt")), "_CON.txt");
+            assert_eq!(file_name(&mark.to_string()), "download");
+        }
+        // Names in other scripts, and emoji of several parts, stay.
+        for name in ["מסמך.pdf", "مستند.pdf", "👩\u{200d}👧.png"] {
+            assert_eq!(file_name(name), name);
+        }
     }
 
     #[test]

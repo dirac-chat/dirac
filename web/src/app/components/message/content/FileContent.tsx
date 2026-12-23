@@ -22,7 +22,7 @@ import {
 } from '../../../utils/matrix';
 import { useMediaAuthentication } from '../../../hooks/useMediaAuthentication';
 import { AttachmentViewerOverlay } from '../../attachment-viewer';
-import { mediaStableId } from '../../../utils/downloadName';
+import { mediaStableId, shownFileName } from '../../../utils/downloadName';
 import { useMediaDownload } from '../../../hooks/useMediaDownload';
 import { useModalHistoryClose } from '../../../hooks/useModalHistoryClose';
 
@@ -110,7 +110,7 @@ export function ReadTextFile({ body, mimeType, url, encInfo, renderViewer }: Rea
           openerHandlesBack
         >
           {renderViewer({
-            name: body,
+            name: shownFileName(body),
             text: textState.data,
             langName: READABLE_TEXT_MIME_TYPES.includes(mimeType)
               ? mimeTypeToExt(mimeType)
@@ -190,7 +190,7 @@ export function ReadPdfFile({ body, mimeType, url, encInfo, renderViewer }: Read
           openerHandlesBack
         >
           {renderViewer({
-            name: body,
+            name: shownFileName(body),
             src: pdfSrc,
             requestClose: () => setPdfViewer(false),
           })}
