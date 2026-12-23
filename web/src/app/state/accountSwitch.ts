@@ -71,6 +71,15 @@ export type AccountView = {
 const joined = (room: RoomSummary | undefined): room is RoomSummary =>
   !!room && room.membership === 'joined';
 
+/** A part of an address as it reads; as it is written where it was typed wrong. */
+const safeDecode = (value: string): string => {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+};
+
 /** The room an address names by ID or alias, among the account's rooms. */
 const roomOfIdOrAlias = (rooms: Rooms, idOrAlias: string): string | undefined =>
   idOrAlias.startsWith('#') ? roomIdForAlias(rooms, idOrAlias) : idOrAlias;
@@ -111,7 +120,7 @@ const lastPathInSpace = (view: AccountView, spaceId: string, spacePath: string) 
   if (!roomIdOrAlias || ['lobby', 'search'].includes(roomIdOrAlias)) {
     return joinPathComponent(saved);
   }
-  const roomId = roomOfIdOrAlias(view.rooms, decodeURIComponent(roomIdOrAlias));
+  const roomId = roomOfIdOrAlias(view.rooms, safeDecode(roomIdOrAlias));
   if (!roomId || !joined(view.rooms.get(roomId))) return undefined;
   // The space itself, as its timeline in developer tools.
   if (roomId !== spaceId && !descendantsOf(view.spaces, spaceId).has(roomId)) return undefined;
@@ -129,7 +138,7 @@ const lastPathInHome = (view: AccountView): string | undefined => {
   if (!roomIdOrAlias || ['join', 'search'].includes(roomIdOrAlias)) {
     return joinPathComponent(saved);
   }
-  const roomId = roomOfIdOrAlias(view.rooms, decodeURIComponent(roomIdOrAlias));
+  const roomId = roomOfIdOrAlias(view.rooms, safeDecode(roomIdOrAlias));
   return roomId && joined(view.rooms.get(roomId)) ? joinPathComponent(saved) : undefined;
 };
 
@@ -236,14 +245,6 @@ export const endPendingSwitch = (seq: number, shown: boolean): void => {
 /** Drops whatever switch is pending: a newer one takes its place. */
 export const dropPendingSwitch = (): void => {
   if (pendingSwitch) endPendingSwitch(pendingSwitch.seq, false);
-};
-
-const safeDecode = (value: string): string => {
-  try {
-    return decodeURIComponent(value);
-  } catch {
-    return value;
-  }
 };
 
 /** Whether two client addresses are the same, whatever their percent-encoding. */

@@ -228,6 +228,19 @@ test('Home opens at its last room while that room is there, else at its list', (
   );
 });
 
+test('an address that was typed wrong does not keep its account from opening', () => {
+  const saved = {
+    home: path('/home/%23fifty%zz:example.org/'),
+    [studio.roomId]: path(`${getSpacePath(studio.roomId)}/%23fifty%zz:example.org/`),
+  };
+  const v = view([studio, stray], [space(studio.roomId, [])], saved);
+  assert.equal(destinationPath(v, { kind: 'home' }), '/home/');
+  assert.equal(
+    destinationPath(v, { kind: 'space', spaceId: studio.roomId }),
+    getSpaceLobbyPath(studio.roomId)
+  );
+});
+
 test('a space never opened on a desktop opens at its lobby, on a phone at its list', () => {
   const v = view([studio], [space(studio.roomId, [])]);
   assert.equal(

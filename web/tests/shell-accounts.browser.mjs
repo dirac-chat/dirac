@@ -86,6 +86,15 @@ await mainViewSuite((check) => {
     await view.sees(view.link('Notices'), 'the other account’s rooms');
   });
 
+  const typedWrong = { ...TWO, at: '/home/%23fifty%zz:example.org/' };
+  check('an address typed wrong does not shut one out of the account', typedWrong, async (view) => {
+    await view.sees(view.button('Join'), 'the room it may have meant');
+    await home(view, 'Wren Vale').click();
+    await view.sees(view.link('Weir'));
+    await home(view, 'Robin Vale').click();
+    await view.sees(view.link('Attic'));
+  });
+
   check('signed out in another tab: the other account opens', TWO, async (view) => {
     const { page } = view;
     await home(view, 'Wren Vale').click();
