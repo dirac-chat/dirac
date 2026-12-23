@@ -18,6 +18,10 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Avatars and the icons of power levels come from your homeserver only. One that names another website shows as initials, or not at all.
 - Very large pictures from others are offered as a download instead of being opened: over 128 megapixels, or over 64 for HEIC. HEIC pictures are opened one at a time, and one that takes longer than half a minute is given up.
 
+### Everything else
+
+- Where Dirac cannot read a room's own names for its power levels, it uses the usual ones.
+
 ## [v2.0.0-alpha.16] - 2026-12-22
 
 ### Security

@@ -6,18 +6,15 @@ export type PowerLevelTags = Record<number, MemberPowerTag>;
 const powerSortFn = (a: number, b: number) => b - a;
 const sortPowers = (powers: number[]): number[] => powers.sort(powerSortFn);
 
-export const getPowers = (tags: PowerLevelTags): number[] => {
-  const powers: number[] = Object.keys(tags)
-    .map((p) => {
-      const power = parseInt(p, 10);
-      if (Number.isNaN(power)) {
-        return undefined;
-      }
-      return power;
-    })
-    .filter((power) => typeof power === 'number');
+/** The power level a key stands for: a whole number, written plainly. */
+const powerOfKey = (key: string): number | undefined => {
+  const power = Number(key);
+  return Number.isSafeInteger(power) && String(power) === key ? power : undefined;
+};
 
-  return sortPowers(powers);
+export const getPowers = (tags: PowerLevelTags): number[] => {
+  const powers = Object.keys(tags).map(powerOfKey);
+  return sortPowers(powers.filter((power) => power !== undefined));
 };
 
 export const getUsedPowers = (powerLevels: IPowerLevels): Set<number> => {
@@ -84,16 +81,36 @@ const generateFallbackTag = (powerLevelTags: PowerLevelTags, power: number): Mem
   };
 };
 
-/** The tags a room set, completed with a tag for every level it uses. */
-export const makePowerLevelTags = (
-  content: PowerLevelTags | undefined,
-  powerLevels: IPowerLevels
-): PowerLevelTags => {
-  const powerToTags: PowerLevelTags = { ...content };
+const isObject = (value: unknown): value is Record<string, unknown> =>
+  !!value && typeof value === 'object' && !Array.isArray(value);
+
+/** A tag as a room set it, without what is not of its kind; none without a name. */
+const readTag = (value: unknown): MemberPowerTag | undefined => {
+  if (!isObject(value) || typeof value.name !== 'string') return undefined;
+  const { name, color, icon } = value;
+  return {
+    ...value,
+    name,
+    color: typeof color === 'string' ? color : undefined,
+    icon: isObject(icon) && typeof icon.key === 'string' ? icon : undefined,
+  };
+};
+
+/**
+ * The tags a room set, completed with a tag for every level it uses. The
+ * content is whatever the room's event holds: what is no tag is left out.
+ */
+export const makePowerLevelTags = (content: unknown, powerLevels: IPowerLevels): PowerLevelTags => {
+  const powerToTags: PowerLevelTags = {};
+  Object.entries(isObject(content) ? content : {}).forEach(([key, value]) => {
+    const power = powerOfKey(key);
+    const tag = readTag(value);
+    if (power !== undefined && tag) powerToTags[power] = tag;
+  });
 
   const powers = getUsedPowers(powerLevels);
   Array.from(powers).forEach((power) => {
-    if (powerToTags[power]?.name === undefined) {
+    if (!powerToTags[power]) {
       powerToTags[power] = DEFAULT_TAGS[power] ?? generateFallbackTag(DEFAULT_TAGS, power);
     }
   });
