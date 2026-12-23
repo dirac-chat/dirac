@@ -18,6 +18,8 @@
 //   as an ordinary one; once allowed again their mention is told again,
 //   also when the setting cannot be read then, without waiting for it
 //   (ANDROID_TEST_BLOCKED_MENTIONS=only runs this case alone);
+// - what a message hides as a spoiler reads "Spoiler", wherever it starts and
+//   ends (ANDROID_TEST_SPOILERS=only runs this case alone);
 // - an encrypted message the phone cannot read: told without its text;
 // - with ANDROID_TEST_SENDER (the built `push_test_sender` example of
 //   dirac-core, a client that encrypts): an encrypted message whose key the
@@ -73,6 +75,7 @@ const artworkOnly = process.env.ANDROID_TEST_NOTIFICATION_ARTWORK === 'only';
 /** Only the messages whose key comes late, this many times. */
 const lateKeysOnly = Number(process.env.ANDROID_TEST_LATE_KEYS ?? 0);
 const blockedMentionsOnly = process.env.ANDROID_TEST_BLOCKED_MENTIONS === 'only';
+const spoilersOnly = process.env.ANDROID_TEST_SPOILERS === 'only';
 // A fresh install of this APK first (uninstalled before), and this one
 // installed over it once its accounts are signed in, before the first
 // message comes with the app closed: what an earlier build kept must serve.
@@ -1181,6 +1184,59 @@ const cases = async (holder, sender) => {
     return;
   }
 
+  // Each with the app closed, in a direct chat.
+  const spoilers = async () => {
+    const hidden = 'lantern';
+    const mark = `<span data-mx-spoiler>${hidden}`;
+    let last;
+    for (const [way, html, text] of [
+      ['in a line', `First ${mark}</span> way`, 'First Spoiler way'],
+      ['in capitals', `Second <SPAN DATA-MX-SPOILER>${hidden}</SPAN> way`, 'Second Spoiler way'],
+      [
+        'over paragraphs, a rule and code',
+        `<p>Third ${mark}<p>${hidden}</p><hr><pre>${hidden}</pre></span> way</p>`,
+        'Third Spoiler way',
+      ],
+      [
+        'over items of a list',
+        `Fourth <ul><li>${mark}</li><li>${hidden}</span> by the pond</li></ul>`,
+        'Spoiler by the pond',
+      ],
+      [
+        'over cells of a table',
+        `Fifth <table><tr><td>${mark}</td><td>${hidden}</span> by the mill</td></tr></table>`,
+        'Spoiler by the mill',
+      ],
+      [
+        'with a link, in a link',
+        `Sixth <a href="https://example.org">${mark} <a href="https://example.com">${hidden}</a> ${hidden}</span></a> way`,
+        'Sixth Spoiler way',
+      ],
+      ['in code', `<pre><code>Seventh ${mark}</span> way</code></pre>`, 'Seventh Spoiler way'],
+      ['never closed', `<p>Eighth ${mark}</p><p>${hidden}</p>`, 'Eighth Spoiler'],
+      ['without a format', `Ninth ${mark}</span> way`, 'Ninth Spoiler way'],
+    ]) {
+      /* eslint-disable no-await-in-loop */
+      await closeIfRunning();
+      last = await writer.sendEvent(direct, 'm.room.message', {
+        msgtype: 'm.text',
+        body: `${hidden} ${way}`,
+        formatted_body: html,
+        ...(way === 'without a format' ? {} : { format: 'org.matrix.custom.html' }),
+      });
+      const told = await shown(`a spoiler ${way}`, saying(text));
+      assert.ok(!told.includes(hidden), `the hidden text of a spoiler ${way} was shown`);
+      passed(`spoiler ${way}: reads "${text}"`);
+      /* eslint-enable no-await-in-loop */
+    }
+    await mine.readUpTo(direct, last);
+    await closeIfRunning();
+  };
+  if (spoilersOnly) {
+    await spoilers();
+    return;
+  }
+
   // The app closed.
   await closeIfRunning();
   await writer.send(direct, 'Are you coming to the trailhead?');
@@ -1387,6 +1443,7 @@ const cases = async (holder, sender) => {
   if (artworkOnly) return;
 
   await blockedMentions();
+  await spoilers();
 
   // An encrypted message the phone has no key for: told without its text.
   await closeIfRunning();

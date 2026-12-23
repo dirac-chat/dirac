@@ -76,6 +76,7 @@ pub(crate) mod search;
 mod send_queue;
 mod session;
 mod spaces;
+mod spoilers;
 mod stall;
 mod threads;
 mod timeline;

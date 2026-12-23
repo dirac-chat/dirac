@@ -49,6 +49,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - In a private window of Safari, images can be added to an emoji or sticker pack. Their upload never came to an end.
 - When you go from one text file to another, or a message with code changes, the last lines always get their numbers and colors. Now and then they did not, and Dirac kept the processor busy until you left.
 - Notifications no longer give away what a message hides as a spoiler: the hidden part reads "Spoiler".
+- A spoiler that goes over several paragraphs, list items, table cells or a block of code reads "Spoiler" in a notification from its start to its end.
 - Pinning a message no longer marks newer messages in the room as read. A pin that Dirac had to send again at its next start could hide that something new had come.
 - A message whose formatted text is empty or cannot be shown keeps its line breaks. All of it stood in one line.
 - Words between two colons, such as `: note to self :`, are as large as any other text. They were taken for a custom emoji and shown larger.
