@@ -600,8 +600,8 @@ export const ImageViewer = as<'div', ImageViewerProps>(
       setCopiedMetadataRows({});
     }, [characterCardCacheKey]);
 
-    const handleCopyMetadataFieldValue = useCallback((rowId: string, value: string) => {
-      copyToClipboard(value);
+    const handleCopyMetadataFieldValue = useCallback(async (rowId: string, value: string) => {
+      if (!(await copyToClipboard(value))) return;
       setCopiedMetadataRows((current) => ({
         ...current,
         [rowId]: true,

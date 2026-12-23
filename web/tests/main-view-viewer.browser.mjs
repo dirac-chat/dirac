@@ -155,6 +155,31 @@ await mainViewSuite((check) => {
     assert.equal(await failure.count(), 0);
   });
 
+  check('what the picture is, beside it, and copying it', { at }, async (view) => {
+    const { page, over } = view;
+    const { button, shows } = await viewerOn(view, { one: [1200, 800], two: [900, 600] });
+    await button('Show Metadata').click();
+    const panel = over.getByRole('complementary', { name: 'Image metadata' });
+    await panel.getByText('1200', { exact: false }).first().waitFor();
+    const copy = panel.getByRole('button', { name: 'Copy Name', exact: true });
+    // Offered on the line under the pointer.
+    await panel.getByText('Name', { exact: true }).hover();
+    await copy.click();
+    await view.copies('one.png');
+    await panel.getByRole('button', { name: 'Copied Name', exact: true }).waitFor();
+    // Said for a moment only, and not of the next picture.
+    await page.keyboard.press('ArrowRight');
+    await shows('two');
+    await copy.waitFor();
+    await page.evaluate(() => {
+      navigator.clipboard.writeText = () => Promise.reject(new Error('Refused'));
+      document.execCommand = () => false;
+    });
+    await copy.click();
+    await page.waitForTimeout(150);
+    assert.equal(await copy.count(), 1, 'it does not say that it was copied');
+  });
+
   check(
     'where media waits to be asked for, the strip asks for nothing',
     { at, settings: { mediaAutoLoad: 'never' } },
