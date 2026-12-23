@@ -1,6 +1,6 @@
 import { createContext, useContext } from 'react';
 import { atom } from 'jotai';
-import { EventItem, Focus } from '../../../../backend/protocol.gen';
+import { EventItem, Focus, TimelineParams } from '../../../../backend/protocol.gen';
 import { MessageEmoji } from './messageEmojis';
 
 // A single "secondary" viewer (reactions / read receipts) opened from a message
@@ -15,7 +15,7 @@ export type MessageViewerState =
   // opens the menu), so snippet copying happens here: the message body in a
   // selectable, scrollable box opened from the menu.
   | { kind: 'selectText'; text: string }
-  | { kind: 'source'; text: string }
+  | { kind: 'source'; roomId: string; item: EventItem }
   | { kind: 'report'; roomId: string; eventId: string }
   // Delete (redact) confirmation. Routed through here — instead of an inline
   // Overlay in the menu — so on mobile it replaces the menu drawer rather than
@@ -26,3 +26,6 @@ export type MessageViewerState =
 export const createMessageViewerAtom = () => atom<MessageViewerState>(null);
 export const MessageViewerContext = createContext(createMessageViewerAtom());
 export const useMessageViewerAtom = () => useContext(MessageViewerContext);
+
+/** The timeline whose messages the viewer is opened from. */
+export const ViewedTimelineContext = createContext<TimelineParams | null>(null);

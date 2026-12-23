@@ -2,6 +2,7 @@ import React, { ComponentProps } from 'react';
 import { Text, as } from 'folds';
 import { timeDayMonYear, timeHourMinute, today, yesterday } from '../../utils/time';
 import { useTimeZone } from '../../state/preferences';
+import { useToday } from '../../hooks/useToday';
 
 export type TimeProps = {
   compact?: boolean;
@@ -26,6 +27,8 @@ export const Time = as<'span', TimeProps & ComponentProps<typeof Text>>(
   ({ compact, hour24Clock, dateFormatString, ts, ...props }, ref) => {
     // Read here, not passed down: the rows that hold this are memoized.
     const zone = useTimeZone();
+    // Yesterday's messages stop saying a time alone at midnight.
+    useToday(zone);
     const formattedTime = timeHourMinute(ts, hour24Clock, zone);
 
     let time = '';

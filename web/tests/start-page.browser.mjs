@@ -209,6 +209,8 @@ await mainViewSuite((check) => {
       async (view) => {
         await view.sees(view.message('Trail note 260'));
         for (const id of IDS) await view.world('unread', `!${id}:example.org`, { messages: 1 });
+        // The page orders the rooms by what the app knows when it opens.
+        await view.link('Notices 1 unread message').waitFor();
         await go(view, '/home/');
         await view.button('Show 3 more').waitFor();
         const measures = await start(view).evaluate((page) => {
@@ -339,6 +341,64 @@ await mainViewSuite((check) => {
       await view.world('setRoomListLoaded', false);
       await page.waitForTimeout(200);
       assert.equal(await welcome(view).count(), 1);
+    }
+  );
+
+  check(
+    'after a first sign-in the rooms wait for what is unread in them',
+    { at: `/home/${HARBOR}` },
+    async (view) => {
+      const { page } = view;
+      const come = (id, recencyTs, unread) =>
+        view.world('addRoom', { roomId: `!${id}:example.org`, name: id, recencyTs, unread });
+      const uncounted = {
+        messages: 0,
+        notifications: 0,
+        mentions: 0,
+        muted: false,
+        local: false,
+        server: { notifications: 0, highlights: 0 },
+        markedUnread: false,
+        dot: false,
+        activity: false,
+        listed: 0,
+        provisional: true,
+      };
+      await view.sees(view.message('See you at the pier'));
+      await view.world('setRoomListLoaded', false);
+      await forgetAll(view);
+      await view.row('Harbor Plans').waitFor({ state: 'detached' });
+      await go(view, '/home/');
+      await start(view).waitFor();
+      await come('north', 30, uncounted);
+      await come('south', 20, uncounted);
+      await view.world('setRoomListLoaded', true);
+      await view.row('north').waitFor();
+      await page.waitForTimeout(400);
+      assert.deepEqual(await order(view), [], 'in no order yet');
+      assert.equal(await welcome(view).count(), 0, 'nobody is told that they are new');
+      await view.world('unread', '!north:example.org', {});
+      await view.world('unread', '!south:example.org', { messages: 2 });
+      await eventually(() => order(view), ['south', 'north']);
+      // Counted again, as after an absence, they stay where they are.
+      await view.world('unread', '!north:example.org', { messages: 1, provisional: true });
+      await page.waitForTimeout(200);
+      assert.deepEqual(await order(view), ['south', 'north']);
+
+      // For one that is never counted the others do not wait forever.
+      await view.world('forget', '!north:example.org');
+      await view.world('forget', '!south:example.org');
+      await welcome(view).waitFor();
+      await go(view, '/home/new-chat/');
+      await start(view).waitFor({ state: 'detached' });
+      await go(view, '/home/');
+      await welcome(view).waitFor();
+      await come('west', 40, uncounted);
+      await view.row('west').waitFor();
+      await page.waitForTimeout(300);
+      assert.equal(await welcome(view).count(), 1, 'the page is not empty meanwhile');
+      await eventually(() => order(view), ['west']);
+      assert.equal(await welcome(view).count(), 0);
     }
   );
 

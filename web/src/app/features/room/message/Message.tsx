@@ -47,7 +47,6 @@ import { FALLBACK_MIMETYPE } from '../../../utils/mimeTypes';
 import { useTimeZone, type SettingValue } from '../../../state/preferences';
 import * as css from './styles.css';
 import { useMessageViewerAtom } from './messageViewer';
-import { readEventSource } from './eventSource';
 import { doubleClickReplies } from './doubleClickReply';
 import { QUIET_FOR_MS, failedState, failedText, sendingText, unsentState } from './sendStatus';
 import { Announced } from '../../../components/Announced';
@@ -72,6 +71,7 @@ import {
 } from '../../../state/hooks/hiddenMedia';
 import { PowerIcon } from '../../../components/power';
 import { useNameColor } from '../../../hooks/useNameColor';
+import { useHeldWhile } from '../../../hooks/useHeldWhile';
 import { namePictureUrl } from '../../../utils/nameHue';
 import { useLastKnownPortrait } from '../../../utils/currentPortraits';
 import { SenderLook } from '../../../hooks/usePowerTags';
@@ -253,13 +253,11 @@ export const MessageReadReceiptItem = as<'button', ItemProps & { focus: Focus }>
 export const MessageSourceCodeItem = as<'button', ItemProps>(
   ({ roomId, item, onClose, ...props }, ref) => {
     const setViewer = useSetAtom(useMessageViewerAtom());
-    const command = useCommand();
 
+    // See MessageAllReactionItem for the wait.
     const handleClick = () => {
       onClose?.();
-      readEventSource(command, roomId, item).then((text) =>
-        setTimeout(() => setViewer({ kind: 'source', text }), 100)
-      );
+      setTimeout(() => setViewer({ kind: 'source', roomId, item }), 100);
     };
 
     return (
@@ -617,19 +615,26 @@ export const MessageReportItem = as<'button', ItemProps>(
   }
 );
 
-/** Sends a failed event again, or gives up on it. */
+/**
+ * Sends a failed event again, or gives up on it. A menu that was open before
+ * the event was sent still offers both: there is nothing left to do then.
+ */
 const useEchoActions = (roomId: string, focus: Focus, showHidden: boolean, item: EventItem) => {
   const command = useCommand();
   const itemId = item.id;
   const pushNotice = usePushNotice();
+  const failed = failedState(item) !== undefined;
+  const notSent = failed || unsentState(item) !== undefined;
   const resend = useCallback(() => {
+    if (!failed) return;
     command('timeline.retry', { roomId, focus, showHidden, itemId }).catch((error) => {
       if (error instanceof BackendError && error.code === 'cancelled') return;
       console.error('[Message] Failed to resend event:', error);
       pushNotice('Failed to resend the message', 'error');
     });
-  }, [command, roomId, focus, showHidden, itemId, pushNotice]);
+  }, [failed, command, roomId, focus, showHidden, itemId, pushNotice]);
   const discard = useCallback(() => {
+    if (!notSent) return;
     command('timeline.cancel', { roomId, focus, showHidden, itemId })
       .then(({ cancelled }) => {
         // The event was already on its way: it arrives, and the item turns
@@ -641,7 +646,7 @@ const useEchoActions = (roomId: string, focus: Focus, showHidden: boolean, item:
         console.error('[Message] Failed to discard pending event:', error);
         pushNotice('Failed to cancel the message', 'error');
       });
-  }, [command, roomId, focus, showHidden, itemId, pushNotice]);
+  }, [notSent, command, roomId, focus, showHidden, itemId, pushNotice]);
   return { resend, discard };
 };
 
@@ -1069,6 +1074,26 @@ export const Message = as<'div', MessageProps>(
     }, [isFocusVisible, revealToolbar]);
     const [menuAnchor, setMenuAnchor] = useState<RectCords>();
     const [emojiBoardAnchor, setEmojiBoardAnchor] = useState<RectCords>();
+    // What the menu offers does not change while it is open: a message sent
+    // meanwhile must not put another item under the pointer.
+    const offers = useHeldWhile(!!menuAnchor, {
+      sent: !localEcho,
+      resend: failedToSend,
+      discard: unsent || failedToSend,
+      react: !!echoCanSendReaction,
+      reactions: item.reactions.length > 0,
+      reply: canReply,
+      replyInThread: canReplyInThread,
+      edit: canEdit,
+      hiddenContent: !!canToggleHiddenContent && !!onToggleHiddenContent && !!item.eventId,
+      pin: !!item.eventId && !!canPinEvent && !!onPinToggle,
+      remove: !localEcho && !redacted && !!canDelete,
+      report: !localEcho && !item.isOwn,
+    });
+    // Nothing of it is left to do with a message that was deleted.
+    useEffect(() => {
+      if (redacted) setMenuAnchor(undefined);
+    }, [redacted]);
 
     useEffect(
       () => () => {
@@ -1315,6 +1340,10 @@ export const Message = as<'div', MessageProps>(
           }
         }}
         data-keyboard-focus={isFocusVisible}
+        // The menu key asks for it on the row itself, which has the focus.
+        onContextMenu={(evt) => {
+          if (evt.target === evt.currentTarget) handleContextMenu(evt);
+        }}
         onTouchStart={handleTouchStart}
         onDoubleClick={handleDoubleClick}
         ref={ref}
@@ -1437,10 +1466,10 @@ export const Message = as<'div', MessageProps>(
                       }}
                     >
                       <Menu ref={menuRef} tabIndex={-1}>
-                        {(unsent || failedToSend) && (
+                        {offers.discard && (
                           <>
                             <Box direction="Column" gap="100" className={css.MessageMenuGroup}>
-                              {failedToSend && (
+                              {offers.resend && (
                                 <MessageResendItem
                                   roomId={roomId}
                                   focus={focus}
@@ -1460,7 +1489,7 @@ export const Message = as<'div', MessageProps>(
                             <Line size="300" />
                           </>
                         )}
-                        {echoCanSendReaction && (
+                        {offers.react && (
                           <MessageQuickReactions
                             roomId={roomId}
                             onReaction={(key, shortcode) => {
@@ -1470,7 +1499,7 @@ export const Message = as<'div', MessageProps>(
                           />
                         )}
                         <Box direction="Column" gap="100" className={css.MessageMenuGroup}>
-                          {echoCanSendReaction && (
+                          {offers.react && (
                             <MenuItem
                               size="300"
                               after={<Icon size="100" src={Icons.SmilePlus} />}
@@ -1487,14 +1516,14 @@ export const Message = as<'div', MessageProps>(
                               </Text>
                             </MenuItem>
                           )}
-                          {item.reactions.length > 0 && (
+                          {offers.reactions && (
                             <MessageAllReactionItem
                               roomId={roomId}
                               item={item}
                               onClose={closeMenu}
                             />
                           )}
-                          {canReply && (
+                          {offers.reply && (
                             <MenuItem
                               size="300"
                               after={<Icon size="100" src={Icons.ReplyArrow} />}
@@ -1514,7 +1543,7 @@ export const Message = as<'div', MessageProps>(
                               </Text>
                             </MenuItem>
                           )}
-                          {canReplyInThread && (
+                          {offers.replyInThread && (
                             <MenuItem
                               size="300"
                               after={<Icon size="100" src={Icons.ThreadPlus} />}
@@ -1534,7 +1563,7 @@ export const Message = as<'div', MessageProps>(
                               </Text>
                             </MenuItem>
                           )}
-                          {canEdit && (
+                          {offers.edit && (
                             <MenuItem
                               size="300"
                               after={<Icon size="100" src={Icons.Pencil} />}
@@ -1558,7 +1587,7 @@ export const Message = as<'div', MessageProps>(
                               </Text>
                             </MenuItem>
                           )}
-                          {canToggleHiddenContent && onToggleHiddenContent && item.eventId && (
+                          {offers.hiddenContent && (
                             <MenuItem
                               size="300"
                               after={
@@ -1569,7 +1598,7 @@ export const Message = as<'div', MessageProps>(
                               }
                               radii="300"
                               onClick={() => {
-                                if (item.eventId) onToggleHiddenContent(item.eventId);
+                                if (item.eventId) onToggleHiddenContent?.(item.eventId);
                                 closeMenu();
                               }}
                             >
@@ -1585,7 +1614,7 @@ export const Message = as<'div', MessageProps>(
                               </Text>
                             </MenuItem>
                           )}
-                          {!localEcho && !hideReadReceipts && (
+                          {offers.sent && !hideReadReceipts && (
                             <MessageReadReceiptItem
                               roomId={roomId}
                               focus={focus}
@@ -1608,22 +1637,22 @@ export const Message = as<'div', MessageProps>(
                           <MessageDownloadImageItem item={item} onClose={closeMenu} />
                           <MessageHideMediaItem item={item} onClose={closeMenu} />
                           <MessageHideUserMediaItem item={item} onClose={closeMenu} />
-                          {!localEcho && (
+                          {offers.sent && (
                             <MessageCopyLinkItem roomId={roomId} item={item} onClose={closeMenu} />
                           )}
-                          {item.eventId && canPinEvent && onPinToggle && (
+                          {offers.pin && (
                             <MessagePinItem
                               pinned={!!pinned}
-                              onToggle={() => item.eventId && onPinToggle(item.eventId)}
+                              onToggle={() => item.eventId && onPinToggle?.(item.eventId)}
                               onClose={closeMenu}
                             />
                           )}
                         </Box>
-                        {!localEcho && ((!redacted && canDelete) || !item.isOwn) && (
+                        {(offers.remove || offers.report) && (
                           <>
                             <Line size="300" />
                             <Box direction="Column" gap="100" className={css.MessageMenuGroup}>
-                              {!redacted && canDelete && (
+                              {offers.remove && (
                                 <MessageDeleteItem
                                   roomId={roomId}
                                   focus={focus}
@@ -1632,7 +1661,7 @@ export const Message = as<'div', MessageProps>(
                                   onClose={closeMenu}
                                 />
                               )}
-                              {!item.isOwn && (
+                              {offers.report && (
                                 <MessageReportItem
                                   roomId={roomId}
                                   item={item}
@@ -1766,6 +1795,10 @@ export const Event = as<'div', EventProps>(
         {...props}
         {...hoverProps}
         {...focusWithinProps}
+        // As with the menu key on a message.
+        onContextMenu={(evt) => {
+          if (evt.target === evt.currentTarget) handleContextMenu(evt);
+        }}
         ref={ref}
       >
         {(hover || !!menuAnchor) && (

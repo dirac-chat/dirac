@@ -23,7 +23,8 @@ import { editableActiveElement, overlayOpen, sheetOpen } from '../../utils/dom';
 import { pageCovered } from '../../utils/pageCover';
 import { mobileOrTablet, onTouchWebKit } from '../../utils/user-agent';
 import { escapeTaken as escapeUsed } from '../../utils/escapeTaken';
-import { useSetting } from '../../state/preferences';
+import { useSetting, useTimeZone } from '../../state/preferences';
+import { useToday } from '../../hooks/useToday';
 import { PerfProfiler } from '../../perf/PerfProbe';
 import { PanelErrorBoundary } from '../../components/error-boundary';
 import { useElementSizeObserver } from '../../hooks/useElementSizeObserver';
@@ -63,6 +64,8 @@ const shouldFocusMessageField = (evt: KeyboardEvent): boolean => {
     code === 'Tab' ||
     code === 'Space' ||
     code === 'Enter' ||
+    // It opens the menu of what has the focus.
+    code === 'ContextMenu' ||
     code === 'NumLock' ||
     code === 'ScrollLock'
   ) {
@@ -120,6 +123,8 @@ export function RoomView({
   const desktop = useScreenSizeContext() === ScreenSize.Desktop;
   const hideActivity = !useSetting('activity')[0];
   const [showHidden] = useSetting('showHiddenEvents');
+  // The timeline's date lines say "Today" and "Yesterday": drawn again at midnight.
+  useToday(useTimeZone());
 
   // Keep history ready for menus that freeze their shortcuts as soon as they open.
   const account = useAccount();
@@ -228,6 +233,7 @@ export function RoomView({
   }, [threadRootId, navigateRoom, roomId, clearThread, setEditItem]);
 
   const timelineKey = JSON.stringify([roomId, threadRootId, aroundEventId, showHidden]);
+  const shownTimeline = useMemo(() => ({ roomId, focus, showHidden }), [roomId, focus, showHidden]);
   // One visit of the room: its "New Messages" line holds while the room
   // stays open, through threads, jumps and showing hidden events.
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -368,7 +374,7 @@ export function RoomView({
               {(hold, ready) =>
                 details ? (
                   <PanelErrorBoundary label="Timeline" resetKeys={[roomId, threadRootId]}>
-                    <MessageViewerProvider key={timelineKey}>
+                    <MessageViewerProvider key={timelineKey} timeline={shownTimeline}>
                       <PerfProfiler id="RoomTimeline">
                         <RoomTimeline
                           ref={timelineRef}

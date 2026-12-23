@@ -132,6 +132,8 @@ declare global {
     clickRecord?: { lines: string[]; stop: () => void };
     copies: any;
     copied: any;
+    /** What the rows were made of, for the main-view-row suite. */
+    parts: Set<Element>;
     composerCopy: any;
     deletionWaits: any;
     deleteMention: any;

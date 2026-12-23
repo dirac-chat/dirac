@@ -415,15 +415,18 @@ await mainViewSuite((check) => {
       document.execCommand = () => false;
     });
     await over.getByRole('button', { name: 'Copy All', exact: true }).click();
-    await view.page.waitForTimeout(200);
+    await view.page.getByText('Could not copy the text.').first().waitFor();
     assert.equal(await over.getByRole('button', { name: 'Copied', exact: true }).count(), 0);
     await view.page.keyboard.press('Escape');
     await over.getByText('Low tide at six.').waitFor({ state: 'detached' });
-    await open('lost').click();
-    await view.pointAt(open('lost'));
-    await over.getByText('Failed to load file!').waitFor();
+    // Why nothing opened stands there whatever the pointer does, and a screen reader says it.
+    await open('lost').press('Enter');
+    const why = rowOf(view, 'lost').getByRole('status').getByText('Failed to load file!');
+    await why.waitFor();
     server.has('lost', Buffer.from('Found again.'), 'text/plain');
-    await open('lost').click();
+    // The button still has the focus: the same key tries again.
+    await view.page.keyboard.press('Enter');
     await over.getByText('Found again.').waitFor();
+    await why.waitFor({ state: 'detached' });
   });
 });
