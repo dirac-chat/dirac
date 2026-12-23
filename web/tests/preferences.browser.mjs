@@ -7,6 +7,7 @@
 // every page in.
 import assert from 'node:assert/strict';
 import { MIKA, OWL, flip, pick, radio, preferencesSuite } from './support/preferencesSuite.mjs';
+import { fingerOn, swipeAlong } from './support/touch.mjs';
 
 const {
   ROOM,
@@ -1320,18 +1321,13 @@ check(
     const { page, settings, done } = await open(view, { at: 'settings=appearance' });
     const under = page.getByTestId('client-content');
     const before = await under.evaluate((layer) => layer.style.transform);
-    await settings.evaluate((area) => {
-      const touch = (type, x) => {
-        const at = new Touch({ identifier: 1, target: area, clientX: x, clientY: 300 });
-        const touches = type === 'touchend' ? [] : [at];
-        area.dispatchEvent(
-          new TouchEvent(type, { bubbles: true, cancelable: true, touches, changedTouches: [at] })
-        );
-      };
-      touch('touchstart', 40);
-      [80, 160, 260, 340].forEach((x) => touch('touchmove', x));
-      touch('touchend', 340);
-    });
+    const touch = await fingerOn(page);
+    await settings.waitFor();
+    await swipeAlong(
+      page,
+      touch,
+      [40, 80, 160, 260, 340].map((x) => [x, 300])
+    );
     await page.waitForTimeout(400);
     assert.equal(await under.evaluate((layer) => layer.style.transform), before);
     await done();

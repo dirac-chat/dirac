@@ -192,7 +192,7 @@ check(
       }, answer);
     await say('denied');
     await refused.waitFor();
-    await settings.getByText('Turn them on in Windows Settings', { exact: false }).waitFor();
+    await settings.getByText(/(Turn them on in Windows|Allow them in System) Settings/).waitFor();
     // One the system has not asked yet is not refused.
     await say('prompt');
     await refused.waitFor({ state: 'detached' });
