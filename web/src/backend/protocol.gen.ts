@@ -3260,7 +3260,7 @@ age?: number, };
  * A setting kept in the account. A name never changes its meaning:
  * what means something else gets a name of its own.
  */
-export type SettingKey = "theme" | "monochrome" | "clock24" | "dateFormat" | "timeZone" | "enterForNewline" | "markdown" | "formattingToolbar" | "mentionNames" | "messageLayout" | "messageSpacing" | "pictureNameColors" | "showMembership" | "showProfileChanges" | "showDeleted" | "showHiddenEvents" | "linkPreviews" | "pictureRows" | "pictureThumbnails" | "pictureShrink" | "pictureHoverFit" | "viewerGallery" | "viewerInfo" | "viewerExtraMetadata" | "compress" | "compress.quality" | "compress.askHuge" | "compress.lossy" | "compress.lossless" | "compress.transparent" | "compress.animated" | "developerTools" | "askBeforeLinks" | "levels.dm" | "levels.encryptedDm" | "levels.room" | "levels.encryptedRoom" | "levels.userMention" | "levels.displayName" | "levels.username" | "levels.roomMention" | "levels.atRoom" | "levels.keyword" | "whoIsOnline" | "activity" | "encryptedPreviews" | "keywordMatch";
+export type SettingKey = "theme" | "monochrome" | "enterForNewline" | "markdown" | "formattingToolbar" | "mentionNames" | "messageLayout" | "messageSpacing" | "pictureNameColors" | "showMembership" | "showProfileChanges" | "linkPreviews" | "pictureRows" | "pictureThumbnails" | "pictureShrink" | "pictureHoverFit" | "viewerGallery" | "viewerInfo" | "compress" | "compress.quality" | "compress.askHuge" | "compress.lossy" | "compress.lossless" | "compress.transparent" | "compress.animated" | "askBeforeLinks" | "clock24" | "dateFormat" | "timeZone" | "showDeleted" | "showHiddenEvents" | "developerTools" | "viewerExtraMetadata" | "levels.dm" | "levels.encryptedDm" | "levels.room" | "levels.encryptedRoom" | "levels.userMention" | "levels.displayName" | "levels.username" | "levels.roomMention" | "levels.atRoom" | "levels.keyword" | "whoIsOnline" | "activity" | "encryptedPreviews" | "keywordMatch";
 
 export type SettingsChoice = "together" | "apart" | "overwrite" | "noted";
 
@@ -4334,9 +4334,6 @@ export const STREAMS = {
 export const SETTINGS = {
   'theme': { part: 'you' },
   'monochrome': { part: 'you' },
-  'clock24': { part: 'you' },
-  'dateFormat': { part: 'you' },
-  'timeZone': { part: 'you' },
   'enterForNewline': { part: 'you' },
   'markdown': { part: 'you' },
   'formattingToolbar': { part: 'you' },
@@ -4346,8 +4343,6 @@ export const SETTINGS = {
   'pictureNameColors': { part: 'you' },
   'showMembership': { part: 'you' },
   'showProfileChanges': { part: 'you' },
-  'showDeleted': { part: 'you' },
-  'showHiddenEvents': { part: 'you' },
   'linkPreviews': { part: 'you' },
   'pictureRows': { part: 'you' },
   'pictureThumbnails': { part: 'you' },
@@ -4355,7 +4350,6 @@ export const SETTINGS = {
   'pictureHoverFit': { part: 'you' },
   'viewerGallery': { part: 'you' },
   'viewerInfo': { part: 'you' },
-  'viewerExtraMetadata': { part: 'you' },
   'compress': { part: 'you' },
   'compress.quality': { part: 'you' },
   'compress.askHuge': { part: 'you' },
@@ -4363,8 +4357,14 @@ export const SETTINGS = {
   'compress.lossless': { part: 'you' },
   'compress.transparent': { part: 'you' },
   'compress.animated': { part: 'you' },
-  'developerTools': { part: 'you' },
   'askBeforeLinks': { part: 'youPrivate', careful: true },
+  'clock24': { part: 'youPrivate' },
+  'dateFormat': { part: 'youPrivate' },
+  'timeZone': { part: 'youPrivate' },
+  'showDeleted': { part: 'youPrivate' },
+  'showHiddenEvents': { part: 'youPrivate' },
+  'developerTools': { part: 'youPrivate' },
+  'viewerExtraMetadata': { part: 'youPrivate' },
   'levels.dm': { part: 'account' },
   'levels.encryptedDm': { part: 'account' },
   'levels.room': { part: 'account' },
