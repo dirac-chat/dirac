@@ -174,28 +174,60 @@ impl Record {
     }
 }
 
+/// The records read so far.
+#[derive(Default)]
+struct Records {
+    by_room: HashMap<OwnedRoomId, Record>,
+    /// The rooms that have one in the store, once read: every sync asks for
+    /// them, and they can be thousands.
+    listed: Option<BTreeSet<OwnedRoomId>>,
+}
+
+impl Records {
+    /// The rooms that have a record in the store; `None` while the store
+    /// cannot say.
+    async fn listed(&mut self, client: &Client) -> Option<&mut BTreeSet<OwnedRoomId>> {
+        if self.listed.is_none() {
+            self.listed = stored_rooms(client).await;
+        }
+        self.listed.as_mut()
+    }
+
+    /// Puts the rooms among those that have a record, before it is written.
+    async fn list(&mut self, client: &Client, rooms: impl IntoIterator<Item = &OwnedRoomId>) {
+        let Some(listed) = self.listed(client).await else {
+            return;
+        };
+        let before = listed.len();
+        listed.extend(rooms.into_iter().cloned());
+        if listed.len() != before {
+            store_rooms(client, listed).await;
+        }
+    }
+}
+
 /// The records read so far, and who is told of a change.
 pub(crate) struct Recency {
-    records: Mutex<HashMap<OwnedRoomId, Record>>,
+    records: Mutex<Records>,
     changed: broadcast::Sender<OwnedRoomId>,
 }
 
 impl Default for Recency {
     fn default() -> Self {
         Self {
-            records: Mutex::new(HashMap::new()),
+            records: Default::default(),
             changed: broadcast::channel(64).0,
         }
     }
 }
 
-async fn stored_rooms(client: &Client) -> BTreeSet<OwnedRoomId> {
+async fn stored_rooms(client: &Client) -> Option<BTreeSet<OwnedRoomId>> {
     match client.state_store().get_custom_value(ROOMS_KEY).await {
-        Ok(Some(bytes)) => crate::util::from_json_slice(&bytes).unwrap_or_default(),
-        Ok(None) => BTreeSet::new(),
+        Ok(Some(bytes)) => Some(crate::util::from_json_slice(&bytes).unwrap_or_default()),
+        Ok(None) => Some(BTreeSet::new()),
         Err(error) => {
             tracing::warn!(%error, "could not read the rooms of mention recency");
-            BTreeSet::new()
+            None
         }
     }
 }
@@ -243,16 +275,17 @@ impl Active {
         change: impl FnOnce(&mut Record) -> bool,
     ) -> Record {
         let mut records = self.recency.records.lock().await;
-        if !records.contains_key(room_id) {
+        if !records.by_room.contains_key(room_id) {
             let stored = stored_record(&self.client, room_id).await;
-            records.insert(room_id.to_owned(), stored);
+            records.by_room.insert(room_id.to_owned(), stored);
         }
-        let record = records.get_mut(room_id).expect("just inserted");
+        let record = records.by_room.get_mut(room_id).expect("just inserted");
         if !change(record) {
             return record.clone();
         }
         record.bound();
         let record = record.clone();
+        records.list(&self.client, [&room_id.to_owned()]).await;
         let bytes = serde_json::to_vec(&record).unwrap_or_default();
         if let Err(error) = self
             .client
@@ -261,10 +294,6 @@ impl Active {
             .await
         {
             tracing::warn!(room = %room_id, %error, "could not write the mention recency");
-        }
-        let mut rooms = stored_rooms(&self.client).await;
-        if rooms.insert(room_id.to_owned()) {
-            store_rooms(&self.client, &rooms).await;
         }
         drop(records);
         let _ = self.recency.changed.send(room_id.to_owned());
@@ -285,9 +314,7 @@ impl Active {
     /// Removes a room's record.
     pub(crate) async fn forget_recency(&self, room_id: &RoomId) {
         let mut records = self.recency.records.lock().await;
-        records.remove(room_id);
-        let mut rooms = stored_rooms(&self.client).await;
-        let listed = rooms.remove(room_id);
+        records.by_room.remove(room_id);
         if let Err(error) = self
             .client
             .state_store()
@@ -296,8 +323,10 @@ impl Active {
         {
             tracing::warn!(room = %room_id, %error, "could not remove the mention recency");
         }
-        if listed {
-            store_rooms(&self.client, &rooms).await;
+        if let Some(listed) = records.listed(&self.client).await
+            && listed.remove(room_id)
+        {
+            store_rooms(&self.client, listed).await;
         }
         drop(records);
         let _ = self.recency.changed.send(room_id.to_owned());
@@ -333,6 +362,15 @@ impl Active {
 
     /// Adds what a sync brought, and removes the records of rooms left.
     pub(crate) async fn note_recency_updates(&self, updates: &RoomUpdates) {
+        // All of them at once: the first syncs bring every room of the account.
+        let spoken = updates
+            .joined
+            .iter()
+            .filter(|(_, update)| !update.timeline.events.is_empty())
+            .map(|(room_id, _)| room_id);
+        let mut records = self.recency.records.lock().await;
+        records.list(&self.client, spoken).await;
+        drop(records);
         for (room_id, update) in &updates.joined {
             let events = timeline_values(&update.timeline.events);
             if !events.is_empty() {
@@ -348,10 +386,14 @@ impl Active {
     /// SDK knows it now (also from a leave no sync told of, see
     /// `reconcile`).
     async fn prune_recency(&self) {
-        for room_id in stored_rooms(&self.client).await {
-            if gone(&self.client, &room_id) {
-                self.forget_recency(&room_id).await;
-            }
+        let listed = async {
+            let mut records = self.recency.records.lock().await;
+            let listed = records.listed(&self.client).await?;
+            let gone = |room_id: &&OwnedRoomId| gone(&self.client, room_id);
+            Some(listed.iter().filter(gone).cloned().collect::<Vec<_>>())
+        };
+        for room_id in listed.await.unwrap_or_default() {
+            self.forget_recency(&room_id).await;
         }
     }
 
@@ -603,7 +645,7 @@ mod tests {
             .await;
 
         // As a restart reads it: from the store alone.
-        active.recency.records.lock().await.clear();
+        *active.recency.records.lock().await = Records::default();
         let stored = stored_record(&active.client, &room_id).await;
         assert_eq!(
             stored.users,
@@ -632,7 +674,8 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["@dee:example.org", "@ann:example.org"]
         );
-        assert!(stored_rooms(&active.client).await.contains(&room_id));
+        let listed = async || stored_rooms(&active.client).await.unwrap();
+        assert!(listed().await.contains(&room_id));
 
         let mut left = RoomUpdates::default();
         left.left.insert(room_id.clone(), LeftRoomUpdate::default());
@@ -641,7 +684,29 @@ mod tests {
             stored_record(&active.client, &room_id).await,
             Record::default()
         );
-        assert!(!stored_rooms(&active.client).await.contains(&room_id));
-        assert!(active.recency.records.lock().await.get(&room_id).is_none());
+        assert!(!listed().await.contains(&room_id));
+        let records = active.recency.records.lock().await;
+        assert!(!records.by_room.contains_key(&room_id));
+    }
+
+    /// With thousands of rooms, the list of those with a record is long: it is
+    /// not read from the store, nor written, for every message.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_message_in_a_known_room_leaves_the_list_of_rooms_alone() {
+        let (_account, active, _dir, _) = crate::account::auth::tests::signed_in(|_| None).await;
+        let mut updates = joined("!one:example.org", vec![message("@ann:example.org", 1)]);
+        let two = joined("!two:example.org", vec![message("@ann:example.org", 1)]);
+        updates.joined.extend(two.joined);
+        active.note_recency_updates(&updates).await;
+        assert_eq!(stored_rooms(&active.client).await.unwrap().len(), 2);
+
+        // Read or written again, this would show.
+        store_rooms(&active.client, &BTreeSet::new()).await;
+        let news = joined("!one:example.org", vec![message("@ann:example.org", 2)]);
+        active.note_recency_updates(&news).await;
+        active.prune_recency().await;
+        assert!(stored_rooms(&active.client).await.unwrap().is_empty());
+        let one = stored_record(&active.client, &owned_room_id!("!one:example.org")).await;
+        assert_eq!(one.users["@ann:example.org"].spoke, Some(2));
     }
 }
