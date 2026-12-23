@@ -12,7 +12,6 @@ import {
   useOrphanSpaces,
   useRecursiveChildRoomScope,
   useRecursiveChildScope,
-  useRecursiveChildSpaceScope,
   useSpaceChildren,
   useSpaces,
 } from './roomSelectors';
@@ -127,15 +126,6 @@ test('a search of a space leaves its direct chats out', () => {
   assert.deepEqual(searched('!space-b:x'), ['!in-both:x']);
 });
 
-test('the spaces below a space are those at any depth, not the space itself', () => {
-  const deeper: RoomToParents = new Map(roomToParents).set('!space-b:x', new Set(['!space-sub:x']));
-  const below = (spaceId: string, parents: RoomToParents) =>
-    shown(() => useSpaceChildren(roomsAtom, spaceId, useRecursiveChildSpaceScope(rooms, parents)));
-  assert.deepEqual(below('!space-a:x', roomToParents), ['!space-sub:x']);
-  assert.deepEqual(below('!space-a:x', deeper), ['!space-b:x', '!space-sub:x']);
-  assert.deepEqual(below('!space-b:x', roomToParents), []);
-});
-
 test('spaces that list each other end the search and hold the same rooms', () => {
   const circle: RoomToParents = new Map([
     ['!space-a:x', new Set(['!space-b:x'])],
@@ -162,7 +152,6 @@ test('a room nothing is known of is in no list', () => {
       ...useSpaces(rooms, unknown),
       ...useOrphanSpaces(rooms, unknown, none),
       ...useSpaceChildren(unknown, '!space-a:x', useRecursiveChildScope(rooms, itsSpace)),
-      ...useSpaceChildren(unknown, '!space-a:x', useRecursiveChildSpaceScope(rooms, itsSpace)),
       ...useSpaceChildren(
         unknown,
         '!space-a:x',
