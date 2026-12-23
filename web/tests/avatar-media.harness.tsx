@@ -14,7 +14,6 @@ import { UserAvatar } from '../src/app/components/user-avatar';
 import { Who } from '../src/app/features/person-card/Who';
 import { PictureRow } from '../src/app/features/preferences/PictureRow';
 import { LightTheme, ThemeContextProvider } from '../src/app/hooks/useTheme';
-import { settingsAtom } from '../src/app/state/settings';
 import {
   loadAvatarMedia,
   avatarKeys,
@@ -234,8 +233,6 @@ const file = async (name: string) => {
     );
     return url;
   },
-  settings: (value: boolean) =>
-    store.set(settingsAtom, { ...store.get(settingsAtom), optimizeAvatars: value }),
   preparationAbort: async () => {
     const controller = new AbortController();
     controller.abort();

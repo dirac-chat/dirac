@@ -85,8 +85,6 @@ export type Settings = {
     resolutionRedFlag: boolean;
     categories: Record<'lossy' | 'lossless' | 'transparent' | 'animated', CompressionCategory>;
   };
-  optimizePackImages: boolean;
-  optimizeAvatars: boolean;
 };
 
 let last: OldStore = {};

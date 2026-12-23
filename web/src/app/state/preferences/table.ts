@@ -393,8 +393,6 @@ const definitions: Definitions = {
   themeWhenLight: themeWhen('lightThemeId', 'light'),
   themeWhenDark: themeWhen('darkThemeId', 'dark'),
   themeOtherwise: themeWhen('themeId', 'light'),
-  shrinkPackPictures: flag('optimizePackImages', true),
-  shrinkAvatars: flag('optimizeAvatars', true),
   syncHiddenMedia: flag('syncHiddenMediaLists', true),
   syncRoomLevels: flag('syncRoomNotificationOverrides', true),
   indexEncryptedRooms: flag('encryptedSearchIndex', true),
@@ -445,6 +443,8 @@ const RETIRED = [
   'roundAvatars',
   'followingConversationAvatarStack',
   'legacyUsernameColor',
+  'optimizePackImages',
+  'optimizeAvatars',
 ];
 
 /**

@@ -86,8 +86,6 @@ type DeviceValues = {
   themeWhenDark: 'light' | 'dark';
   /** The theme last chosen by itself, also while the system's is followed. */
   themeOtherwise: 'light' | 'dark';
-  shrinkPackPictures: boolean;
-  shrinkAvatars: boolean;
   syncHiddenMedia: boolean;
   syncRoomLevels: boolean;
   /** An old choice, for accounts that have none of their own yet. */

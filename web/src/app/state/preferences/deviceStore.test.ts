@@ -107,8 +107,6 @@ const DEFAULTS = {
   dateFormatString: 'D MMM YYYY',
   timeZone: '',
   developerTools: false,
-  optimizePackImages: true,
-  optimizeAvatars: true,
   imageCompression: {
     enabled: true,
     quality: 'balanced',
