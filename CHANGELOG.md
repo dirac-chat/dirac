@@ -31,6 +31,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 ### When your homeserver is slow or refuses requests
 
 - Verifying a device or a person goes on when your homeserver refuses one of its steps or the connection drops for a moment. Dirac sends the step again by itself, and Try Again does so too. Before, one side could wait until the verification ran out.
+- When signing in with a QR code fails on the device that scanned the code, the other device says so too. It could go on asking for a number that was no longer shown.
 - When the answer to setting up your message backup is lost, trying again finishes it. Dirac said that your account has a message backup already until you restarted it.
 - The order and folders of your spaces, and the rooms you pin in your lists, are no longer lost when your homeserver refuses requests or cannot be reached and you close Dirac. What you move or pin there shows at once, and it is added to what you changed on another device meanwhile instead of replacing it.
 - When Dirac starts, your spaces stand in your own order from the first moment. They could show in another order for a blink.
