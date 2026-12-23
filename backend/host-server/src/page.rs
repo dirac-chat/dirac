@@ -13,7 +13,7 @@ use axum::{
 };
 use serde::Deserialize;
 
-use crate::{Reached, Server, Session, auth, https, neighbor};
+use crate::{Reached, Server, Session, auth, https};
 
 const STYLE: &str = "
 :root { color-scheme: light dark; --bg: #f2f2f2; --card: #ffffff; --line: #d9d9d9; --text: #1a1a1a; --muted: #5c5c5c; --field: #f5f5f5; --accent: #1a1a1a; --on-accent: #ffffff; --bad: #b3261e; }
@@ -218,10 +218,15 @@ pub(crate) struct Opening {
     token: String,
 }
 
+pub(crate) const OPEN_PATH: &str = "/_dirac/open";
+/// What a browser of another user is told.
+pub(crate) const ANOTHER_USER: &str = "Dirac runs as another user of this computer.";
+
 /// The address the desktop app opens in the browser: its one-time token
 /// lets this browser in for good (until it signs out, or the tabs are
 /// turned off), and the page it leads to has the token no more. Only a
-/// browser of the app's own user may use it ([`neighbor`]).
+/// browser of the app's own user may use it, as every address here
+/// ([`https::Peer::own`]).
 pub(crate) async fn open(
     State(server): State<Arc<Server>>,
     Query(opening): Query<Opening>,
@@ -237,14 +242,10 @@ pub(crate) async fn open(
     let own = request
         .extensions()
         .get::<ConnectInfo<https::Peer>>()
-        .is_some_and(|ConnectInfo(peer)| neighbor::is_own_user(peer.address, tabs.port()));
+        .is_some_and(|ConnectInfo(peer)| peer.own);
     if !own {
         tracing::warn!("an opening address was refused: another user of this computer opened it");
-        return tabs_page(
-            StatusCode::FORBIDDEN,
-            &server.mark,
-            Some("Dirac runs as another user of this computer."),
-        );
+        return tabs_page(StatusCode::FORBIDDEN, &server.mark, Some(ANOTHER_USER));
     }
     if !tabs.redeem(&opening.token) {
         tracing::warn!("an opening address was refused: its token was missing, used or old");

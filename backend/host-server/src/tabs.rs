@@ -34,6 +34,9 @@
 //! notices a moment later, so the page opened right after that asks until it
 //! has ([`Tabs::just_trusted`]).
 //!
+//! Every connection must come from a program of the app's own user, as far as
+//! the system tells ([`crate::https::Peer::own`]).
+//!
 //! Every request must name this listener by that name and its port in
 //! `Host`, so that a page of another site that rebinds its name to
 //! 127.0.0.1 is refused, and every socket and every request that changes

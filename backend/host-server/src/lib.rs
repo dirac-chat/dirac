@@ -428,7 +428,7 @@ impl Server {
                 "/_dirac/signin",
                 get(page::sign_in_page).post(page::sign_in),
             )
-            .route("/_dirac/open", get(page::open))
+            .route(page::OPEN_PATH, get(page::open))
             .route("/_dirac/secure", get(page::secure))
             .route("/_dirac/arrive", get(page::arrive))
             .merge(guarded)
@@ -557,6 +557,10 @@ async fn transport(
         && !(reached.loopback && server.origin(&reached, request.headers()).is_some())
     {
         return web::status(StatusCode::MISDIRECTED_REQUEST, "not Dirac's address");
+    }
+    // And this user alone. Where a browser is let in, a page says so.
+    if server.tabs().is_some() && !peer.own && request.uri().path() != page::OPEN_PATH {
+        return web::status(StatusCode::FORBIDDEN, page::ANOTHER_USER);
     }
     let health = request.uri().path() == "/_dirac/health";
     if !(reached.https || reached.loopback || server.config.allow_http || health) {
@@ -915,6 +919,89 @@ mod tests {
             assert!(answer.starts_with("HTTP/1.1 204"), "{answer}");
         }
         let _ = stop.send(());
+        backend.shutdown().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A listener whose connections are all of another user's programs.
+    struct OfAnother(tokio::net::TcpListener);
+
+    impl axum::serve::Listener for OfAnother {
+        type Io = tokio::net::TcpStream;
+        type Addr = https::Peer;
+
+        async fn accept(&mut self) -> (Self::Io, Self::Addr) {
+            let (stream, address) = axum::serve::Listener::accept(&mut self.0).await;
+            (stream, https::Peer::of_another(address))
+        }
+
+        fn local_addr(&self) -> std::io::Result<Self::Addr> {
+            self.0.local_addr().map(https::Peer::of_another)
+        }
+    }
+
+    impl axum::extract::connect_info::Connected<axum::serve::IncomingStream<'_, OfAnother>>
+        for https::Peer
+    {
+        fn connect_info(stream: axum::serve::IncomingStream<'_, OfAnother>) -> Self {
+            stream.remote_addr().clone()
+        }
+    }
+
+    /// The tabs are for the browsers of the app's own user, whatever a
+    /// request asks for and brings.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_tabs_answer_the_apps_own_user() {
+        let dir = std::env::temp_dir().join(format!("dirac-{}", dirac_core::util::random_id()));
+        let host = Arc::new(DirHost::new(dir.join("data"), "Dirac test"));
+        let backend = Backend::start(host.clone()).await.unwrap();
+        let assets: web::Assets =
+            Arc::new(|path| (path == "index.html").then(|| b"<html><head></head></html>".to_vec()));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = Server::for_tabs(
+            backend.clone(),
+            host,
+            &dir.join("tabs"),
+            address.port(),
+            assets,
+        )
+        .unwrap();
+        let app = server
+            .router()
+            .into_make_service_with_connect_info::<https::Peer>();
+        tokio::spawn(async move { axum::serve(OfAnother(listener), app).await });
+        let tabs = server.tabs().unwrap();
+        let cookie = format!("{}={}", tabs.cookie_name(false), server.auth.new_session());
+        let token = tabs.mint();
+        let client = reqwest::Client::builder()
+            .resolve(tabs.name(), address)
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap();
+        for path in [
+            "/",
+            "/_dirac/health",
+            "/_dirac/session",
+            "/_dirac/ws",
+            "/_dirac/signin",
+            "/_dirac/opening",
+            "/_dirac/move",
+            "/_dirac/app/notices",
+            &format!("/_dirac/open?token={token}"),
+        ] {
+            let answer = client
+                .get(format!("{}{path}", tabs.origin()))
+                .header("cookie", &cookie)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(answer.status().as_u16(), 403, "{path}");
+            assert!(answer.headers().get("set-cookie").is_none(), "{path}");
+            let text = answer.text().await.unwrap();
+            assert!(text.contains(page::ANOTHER_USER), "{path}: {text}");
+        }
+        assert!(tabs.redeem(&token), "the token is still the user's to use");
         backend.shutdown().await;
         let _ = std::fs::remove_dir_all(dir);
     }

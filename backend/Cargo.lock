@@ -1578,6 +1578,7 @@ dependencies = [
  "turn",
  "url",
  "webrtc-util",
+ "windows-sys 0.61.2",
  "zeroize",
 ]
 

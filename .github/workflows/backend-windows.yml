@@ -2,8 +2,9 @@ name: Backend on Windows
 
 # The desktop host on Windows: the Credential Manager for the store key,
 # SQLCipher with a vendored OpenSSL, renames a scanner holds up and the data
-# folder's lock, and the container that thumbnails are made in, which nothing
-# else here compiles or runs for Windows. Only for changes to the backend.
+# folder's lock, whose program connects to the browser tabs, and the container
+# that thumbnails are made in, which nothing else here compiles or runs for
+# Windows. Only for changes to the backend.
 on:
   push:
     branches: [master]
@@ -51,6 +52,9 @@ jobs:
         run: |
           cargo test -p dirac-host-tauri --lib -- --include-ignored store_key webview_storage process::tests::a_system_this_build
           cargo test -p dirac-core --lib -- store_ page_ prefetch::
+      - name: Whose program a connection to the browser tabs comes from
+        # Beside the app's crate, whose features the backend is built with.
+        run: cargo test -p dirac-host-tauri -p dirac-host-server --no-default-features --lib -- neighbor::
       - name: The thumbnail worker, and that it is shut in
         # As it is shipped: unoptimized, a large picture takes all the time it has.
         run: cargo test --release -p dirac-thumbnails

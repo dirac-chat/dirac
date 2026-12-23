@@ -52,6 +52,8 @@ use tokio_util::{
 };
 use zeroize::Zeroizing;
 
+use crate::neighbor;
+
 /// How long a TLS handshake may take.
 const HANDSHAKE_WITHIN: Duration = Duration::from_secs(10);
 /// How long a connection may take to begin, and then to bring a request of a
@@ -207,11 +209,25 @@ impl ResolvesServerCert for OnlyFor {
 pub struct Peer {
     pub address: SocketAddr,
     pub tls: bool,
+    /// Whether its program is this user's ([`neighbor`]), which the tabs'
+    /// listener asks for every connection.
+    pub own: bool,
     /// Its place among the tabs' new connections.
     newcomer: Option<Arc<Newcomer>>,
 }
 
 impl Peer {
+    /// A program of another user at `address`.
+    #[cfg(test)]
+    pub(crate) fn of_another(address: SocketAddr) -> Self {
+        Self {
+            address,
+            tls: false,
+            own: false,
+            newcomer: None,
+        }
+    }
+
     /// Notes that a browser that is let in uses the connection.
     pub(crate) fn stays(&self) {
         if let Some(newcomer) = &self.newcomer {
@@ -225,6 +241,7 @@ impl Connected<IncomingStream<'_, TcpListener>> for Peer {
         Self {
             address: *stream.remote_addr(),
             tls: false,
+            own: true,
             newcomer: None,
         }
     }
@@ -416,6 +433,12 @@ impl BothListener {
                 let newcomer = newcomers.come();
                 // On its own: a browser opens connections it may never use.
                 tokio::spawn(async move {
+                    // First, while it is surely open. The system's lists of
+                    // connections may be long.
+                    let asked = tokio::task::spawn_blocking(move || {
+                        neighbor::is_own_user(address, local.port())
+                    });
+                    let own = asked.await.unwrap_or(false);
                     let begun = tokio::select! {
                         begun = begin(stream, offer.as_ref()) => begun,
                         () = newcomer.end.cancelled() => None,
@@ -428,6 +451,7 @@ impl BothListener {
                     let peer = Peer {
                         address,
                         tls: matches!(stream, Either::Right(_)),
+                        own,
                         newcomer: Some(newcomer.clone()),
                     };
                     let connection = Connection::new(stream, newcomer.clone());
@@ -484,6 +508,7 @@ impl axum::serve::Listener for BothListener {
         Ok(Peer {
             address: self.local,
             tls: false,
+            own: true,
             newcomer: None,
         })
     }
