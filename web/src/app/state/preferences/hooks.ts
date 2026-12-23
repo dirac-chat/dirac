@@ -1,5 +1,5 @@
 import { atom, type Atom } from 'jotai';
-import { useCallback, useMemo, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { useShownAccount } from '../../../backend/hooks';
 import type { SetInfo, SettingInfo } from './shown';
 import { settings, type SetActs, type Update } from './store';
@@ -56,6 +56,25 @@ const subscribeToSets = (listener: () => void) =>
 export const useSettingsSet = (of: 'you' | (string & {})): SettingsSet => {
   const info = useSyncExternalStore(subscribeToSets, () => settings.setInfo(of));
   return useMemo(() => ({ ...info, ...settings.actsOf(of) }), [info, of]);
+};
+
+/** How much longer a first view waits for the settings of the account at most. */
+const FIRST_VIEW_WAITS = 2_000;
+
+/**
+ * Whether the first view of an account that just signed in is to wait, so
+ * that it shows with the user's settings and does not change its look right
+ * after. `ready` once everything else is there: from then on it is brief.
+ */
+export const useFirstViewWaits = (account: string, ready: boolean): boolean => {
+  const awaited = useSyncExternalStore(subscribeToSets, () => settings.awaits(account));
+  const [waited, setWaited] = useState(false);
+  useEffect(() => {
+    if (!ready || !awaited || waited) return undefined;
+    const timer = setTimeout(() => setWaited(true), FIRST_VIEW_WAITS);
+    return () => clearTimeout(timer);
+  }, [ready, awaited, waited]);
+  return awaited && !waited;
 };
 
 /**

@@ -87,7 +87,7 @@ import { makeMediaClient } from '../../utils/media/mediaClient';
 import { MediaClientProvider } from '../../hooks/useMediaClient';
 import { getHomePath, getLoginPath } from '../pathUtils';
 import { getLastActivePath } from '../lastActivePath';
-import { useSetting, useTimeZone } from '../../state/preferences';
+import { useFirstViewWaits, useSetting, useTimeZone } from '../../state/preferences';
 import { onShellNotificationClick, setShellNotificationSettings } from '../../utils/desktop';
 import { deleteAfterLoginRedirectPath } from '../afterLoginRedirectPath';
 import { clearSsoHistory } from '../auth/authHistory';
@@ -644,11 +644,16 @@ function ClientSession({ children }: { children: ReactNode }) {
 
   // A room list from an earlier run is shown at once. On a first login there
   // is nothing to show until the first sync response has been applied.
-  const loading =
-    !session || roomsStatus !== 'ready' || (!session.roomListLoaded && roomCount === 0);
+  const noList = session !== undefined && !session.roomListLoaded && roomCount === 0;
+  const loading = !session || roomsStatus !== 'ready' || noList;
+  // That view shows with the settings the account keeps.
+  const [firstLogin, setFirstLogin] = useState(false);
+  if (!firstLogin && noList) setFirstLogin(true);
+  const settingsAwaited = useFirstViewWaits(account, firstLogin && !loading);
   // Once shown, the client stays mounted while the account starts again.
   const [ran, setRan] = useState(false);
-  if (!ran && phase === 'ready' && !loading && mediaClient) setRan(true);
+  const shows = !loading && !(firstLogin && settingsAwaited);
+  if (!ran && phase === 'ready' && shows && mediaClient) setRan(true);
   // After that, only the account starting again (a cache clear, a takeover:
   // the user's own acts) covers the client, until its rooms are back. A rooms
   // stream that ends with an error and opens again on its own covers nothing:

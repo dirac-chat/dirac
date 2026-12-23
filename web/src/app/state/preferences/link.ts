@@ -32,6 +32,8 @@ export const linkSettings = ({
 
   let last = '';
   const look = () => {
+    // While it is asked for again, what it said before stands.
+    if (accounts.status === 'loading') return;
     const now = loggedInAccounts(accounts.all());
     const list = JSON.stringify(now.map(({ account, signIn }) => [account, signIn]));
     if (list === last) return;

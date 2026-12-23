@@ -180,12 +180,15 @@ const keeps = async (who, wanted, what) => {
 const oneAccount = async (me) => {
   assert.equal(await keptBy(me), undefined, 'the account keeps no settings before this');
 
-  // What this device had chosen goes to its account, in one write, and does
-  // not say when it was chosen: that is not known.
+  // What a device had chosen before this goes to its account, in one write,
+  // and does not say when it was chosen: that is not known.
   const chosen = { theme: 'dark', clock24: true, messageSpacing: '200' };
-  const first = await openDevice('first');
-  await change(first.page, chosen);
+  const first = await openDevice('first', { sync: false });
   await signIn(first, accounts[0]);
+  await change(first.page, chosen);
+  await first.turnOn();
+  await first.page.reload();
+  await first.page.getByTestId('account-tab').waitFor(PATIENCE);
   await keeps(me, chosen, 'the account has what the first device had chosen');
   const { set } = await me.getAccountData(PREFERENCES);
   assert.deepEqual(Object.keys(set).sort(), Object.keys(chosen).sort(), 'and only that');
@@ -199,10 +202,16 @@ const oneAccount = async (me) => {
   assert.equal(first.writes(), 1, 'one write for all of it');
   step('what a device had chosen goes to its account');
 
-  // A new device takes it over and writes nothing.
+  // A new device takes it over and writes nothing, also of what was chosen
+  // on it while nobody was signed in.
   const second = await openDevice('second');
+  await change(second.page, { showMembership: false, messageSpacing: '0' });
   await signIn(second, accounts[0]);
-  await shows(second.page, chosen, 'a new device shows what the account has');
+  await shows(
+    second.page,
+    { ...chosen, showMembership: true },
+    'a new device shows what the account has'
+  );
   const signedInLooks = (await looksOf(second.page)).filter(({ signedIn }) => signedIn);
   assert.ok(
     signedInLooks.length <= 1,
