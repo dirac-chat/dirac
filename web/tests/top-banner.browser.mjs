@@ -39,7 +39,7 @@ const VARIANTS = {
     atOnce: true,
   },
   unreachable: {
-    text: "Can't connect: this device does not trust the homeserver's certificate.",
+    text: "Can't connect: this device does not trust the homeserver's certificate. If this Wi-Fi has a sign-in page, sign in there first; Dirac then connects by itself.",
     session: {
       sync: 'offline',
       unreachable: {
