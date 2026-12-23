@@ -488,7 +488,7 @@ export async function mainViewSuite(define) {
       }, start);
       await context.addInitScript((stored) => {
         // A blank page between two apps stores nothing.
-        if (window.location.origin === 'null') return;
+        if (window.origin === 'null') return;
         // A player in a frame of its own has no storage.
         if (window !== window.top) return;
         // Only a new app gets them: a reload finds what the last one stored.

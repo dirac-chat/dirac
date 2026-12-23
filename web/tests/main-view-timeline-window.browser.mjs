@@ -220,7 +220,9 @@ await mainViewSuite((check) => {
 
     // On what is selected, a right click opens the browser's own menu.
     await view.page.evaluate(() => window.getSelection().removeAllRanges());
-    await row(two.id).click({ button: 'right' });
+    // At the place itself: a click on the row could scroll to it first.
+    const { x, y } = await row(two.id).boundingBox();
+    await view.page.mouse.click(x + 300, y + 20, { button: 'right' });
     const copy = view.over.getByRole('button', { name: 'Copy Text', exact: true });
     const at = await view.atRest(copy);
     await change(2);

@@ -11,7 +11,7 @@ const page = await browser.newPage({ viewport: { width: 1300, height: 900 } });
 page.setDefaultTimeout(20_000);
 // Every check starts with an empty message box, whatever the last one left there.
 await page.addInitScript(() => {
-  if (window.location.origin === 'null') return;
+  if (window.origin === 'null') return;
   Object.keys(window.localStorage)
     .filter((key) => key.startsWith('dirac.draft.text:'))
     .forEach((key) => window.localStorage.removeItem(key));
