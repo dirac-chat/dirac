@@ -1,13 +1,13 @@
 import React, { ReactNode, RefObject, useLayoutEffect, useRef } from 'react';
-import { FocusTrap } from 'focus-trap-react';
 import { Portal, usePopOutContainer } from 'folds';
+import { DialogTrap } from '../../components/DialogTrap';
 import { Drawer } from '../../components/drawer/Drawer';
 import { DialogErrorBoundary } from '../../components/error-boundary';
 import { ProfileRoomProvider } from '../../components/user-profile/context';
 import { navigateAfterModalHistory } from '../../hooks/useModalHistoryClose';
 import { useMenuInDrawer } from '../../hooks/usePointerInput';
 import { OpenPersonCard, useClosePersonCard, useOpenedPersonCard } from '../../state/personCard';
-import { stopPropagation } from '../../utils/keyboard';
+import { returnPlace } from '../../utils/dialogFocus';
 import { AsWithLists } from '../preferences/As';
 import { PersonCard } from './PersonCard';
 import { Placed, afterResize, placeBeside, within } from './placing';
@@ -77,14 +77,12 @@ function BesideCard({
   const acted = usePlace(opened, frame);
   return (
     <Portal container={usePopOutContainer()}>
-      <FocusTrap
+      <DialogTrap
+        startAtFrame
+        requestClose={onClose}
         focusTrapOptions={{
-          initialFocus: () => frame.current ?? false,
-          fallbackFocus: () => frame.current ?? document.body,
-          onDeactivate: onClose,
-          clickOutsideDeactivates: true,
-          escapeDeactivates: stopPropagation,
-          setReturnFocus: (before) => (leaving.current ? false : before),
+          setReturnFocus: (before) =>
+            (!leaving.current && returnPlace(frame.current, before as Element)) || false,
         }}
       >
         <div
@@ -99,7 +97,7 @@ function BesideCard({
         >
           {children}
         </div>
-      </FocusTrap>
+      </DialogTrap>
     </Portal>
   );
 }
