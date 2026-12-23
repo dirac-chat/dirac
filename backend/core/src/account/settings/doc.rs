@@ -142,7 +142,7 @@ impl Entry {
 pub(super) type Entries = BTreeMap<String, Entry>;
 
 /// The content of an event, readable.
-#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Serialize)]
 #[cfg_attr(test, derive(Debug))]
 pub(super) struct Doc {
     pub parts: BTreeMap<SettingsPart, Entries>,
@@ -151,10 +151,8 @@ pub(super) struct Doc {
     /// moment: what they brought is then two sets, which are compared and
     /// never mixed, and the one with the later name stands, whichever a
     /// device hears of first.
-    #[serde(default)]
     pub sets: BTreeMap<SettingsPart, String>,
     /// What a newer version added beside the parts.
-    #[serde(default)]
     pub rest: Map<String, Value>,
 }
 

@@ -45,13 +45,12 @@ const REPAIRS_APART: (u64, u64) = (10 * MINUTE, DAY);
 const SAME_REPAIRED: usize = 2;
 
 /// A value this device goes by instead of the account's.
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize)]
 struct Device {
     state: SettingsState,
     entries: OwnEntries,
     /// Whether the account gets them at some later moment, not at once,
     /// where it has none.
-    #[serde(default)]
     later: bool,
 }
 
@@ -65,44 +64,34 @@ struct Repairs {
     found: Vec<(u64, u64)>,
 }
 
-/// What is kept across restarts.
-#[derive(Clone, Default, Serialize, Deserialize)]
+/// What is kept across restarts; read back by `Record::read` alone.
+#[derive(Clone, Default, Serialize)]
 pub(super) struct Record {
     /// Everything this device knows the account to have, with what it
     /// changed since.
-    #[serde(default)]
     known: BTreeMap<Kind, Doc>,
     /// The parts in which this device goes by its own values.
-    #[serde(default)]
     device: BTreeMap<SettingsPart, Device>,
     /// The events the user changed something of, and from when on each may
     /// be written.
-    #[serde(default)]
     waiting: BTreeMap<Kind, u64>,
-    #[serde(default)]
     repairs: BTreeMap<Kind, Repairs>,
     /// The account's own parts this device offered once: a page that comes
     /// later (another browser of a server) changes nothing by it.
-    #[serde(default)]
     offered: BTreeSet<SettingsPart>,
     /// The parts this device gives the account, which had none. Until they
     /// are written nobody else can know of them: they get their name with
     /// the write, and another device's set goes before.
-    #[serde(default)]
     giving: BTreeSet<SettingsPart>,
     /// What this device ever learned of the encrypted settings.
-    #[serde(default)]
     private: Seen,
     /// Something the user is to be told once of the encrypted settings.
-    #[serde(default)]
     note: Option<SettingsNote>,
     /// This device just signed in, and whether the account had encrypted
     /// settings before is not said yet.
-    #[serde(default)]
     new_here: bool,
     /// The encryption identity was reset here before it was known what the
     /// account has: `identity_reset` is due once the private event comes.
-    #[serde(default)]
     reset: bool,
 }
 

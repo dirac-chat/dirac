@@ -70,7 +70,8 @@ impl Phone {
     /// The process ends and starts again.
     fn restart(self, now: u64) -> Self {
         let kept = serde_json::to_string(self.keeper.record()).unwrap();
-        let record = serde_json::from_str(&kept).unwrap();
+        let (record, whole) = Record::read(serde_json::from_str(&kept).unwrap());
+        assert!(whole);
         Self {
             keeper: Keeper::new(record, self.clock(now), || 0),
             ..self
