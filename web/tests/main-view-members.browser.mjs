@@ -181,6 +181,36 @@ await mainViewSuite((check) => {
     assert.equal(await over.getByRole('button', { name: 'Ban', exact: true }).count(), 0);
   });
 
+  check(
+    'a profile offers what to do about somebody only once it is known whether they are there',
+    {},
+    async (view) => {
+      const { over } = view;
+      await view.world('interruptMembers', HARBOR);
+      await view.world('change', HARBOR, {}, { membersLoaded: false });
+      await view.openRoom('Harbor Plans');
+      await view.timeline.getByRole('button', { name: 'Cleo Marsh' }).first().click();
+      await over.getByText('@cleo', { exact: true }).waitFor();
+      const acts = () => over.getByRole('button', { name: /^(Invite|Kick|Ban)$/ }).allInnerTexts();
+      await over.getByRole('button', { name: 'User options' }).waitFor();
+      assert.deepEqual(await acts(), [], 'while they are read');
+      await view.world('resumeMembers', HARBOR);
+      await eventually(acts, ['Kick', 'Ban'], 'she is there');
+      await view.page.keyboard.press('Escape');
+      await over.getByText('@cleo', { exact: true }).waitFor({ state: 'detached' });
+
+      // Somebody who wrote and is not among the members that came so far.
+      await view.world('push', HARBOR, { id: '$far', sender: '@fern:example.org', text: 'Hi all' });
+      await view.message('Hi all').waitFor();
+      await view.timeline.getByRole('button', { name: 'fern' }).first().click();
+      await over.getByText('@fern', { exact: true }).waitFor();
+      await over.getByRole('button', { name: 'User options' }).waitFor();
+      assert.deepEqual(await acts(), [], 'some are still to come');
+      await view.world('change', HARBOR, {}, { membersLoaded: true });
+      await eventually(acts, ['Invite', 'Ban'], 'all are known');
+    }
+  );
+
   check('the list is put away and stays away', { at }, async (view) => {
     const { page } = view;
     const members = view.button('Members');

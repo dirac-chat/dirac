@@ -18,7 +18,7 @@ import { CreatorChip } from './CreatorChip';
 import { getHomeNewChatPath, withSearchParam } from '../../pages/pathUtils';
 import { HomeNewChatSearchParams } from '../../pages/paths';
 import { useAccount, useCommand } from '../../../backend/hooks';
-import { useMember } from '../../hooks/useMembers';
+import { useMember, useMembersKnown } from '../../hooks/useMembers';
 import { useAccountDataContent, useRooms } from '../../hooks/useRooms';
 import { AccountDataEvent, MDirectContent } from '../../../types/matrix/accountData';
 import { StateEvent } from '../../../types/matrix/room';
@@ -50,7 +50,7 @@ export function UserRoomProfile({ userId }: UserRoomProfileProps) {
   const ignoredUsers = useIgnoredUsers();
   const ignored = ignoredUsers.includes(userId);
 
-  const { roomId, powerLevels, creators } = useProfileRoom();
+  const { roomId, details, powerLevels, creators } = useProfileRoom();
   const rooms = useRooms();
   const directContent = useAccountDataContent<MDirectContent>(AccountDataEvent.Direct);
 
@@ -65,7 +65,10 @@ export function UserRoomProfile({ userId }: UserRoomProfileProps) {
   const canInvite = permissions.action('invite', myUserId);
 
   const member = useMember(roomId, userId);
-  // Someone the room has never heard of is as good as someone who left.
+  // Someone the room has never heard of is as good as someone who left. While
+  // its members are still being read, that is not known of anybody missing.
+  const membersKnown = useMembersKnown(roomId) && !!details?.membersLoaded;
+  const known = !!member || membersKnown;
   const membership = member?.membership ?? 'left';
 
   // Who invited, kicked or banned the user, when and why, is in the event
@@ -186,9 +189,9 @@ export function UserRoomProfile({ userId }: UserRoomProfileProps) {
         {userId !== myUserId && (
           <UserModeration
             userId={userId}
-            canInvite={canInvite && membership === 'left'}
+            canInvite={known && canInvite && membership === 'left'}
             canKick={canKickUser && membership === 'joined'}
-            canBan={canBanUser && membership !== 'banned'}
+            canBan={known && canBanUser && membership !== 'banned'}
           />
         )}
         {/* For whoever sent the invite, whatever their moderation rights. */}

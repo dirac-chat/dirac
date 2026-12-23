@@ -1263,6 +1263,8 @@ export class World {
         return { visibility: 'private' };
       }
       if (/\/rooms\/[^/]+\/aliases$/.test(path)) return { aliases: [] };
+      const profile = /^\/_matrix\/client\/v3\/profile\/([^/]+)$/.exec(path);
+      if (profile) return { displayname: NAMES[decodeURIComponent(profile[1])] };
       if (path.includes('/media/preview_url')) {
         return {
           'og:title': 'The lighthouse at night',
