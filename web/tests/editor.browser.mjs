@@ -343,10 +343,11 @@ try {
     } else {
       // Elsewhere the view takes the focus, for its text field, and gives it
       // back to where it was: the composer, or the picture that opened it.
+      // Opened by itself while somebody writes, it starts at the view itself.
       await reset('Hello');
       await page.evaluate(() => window.editorTests.openViewer());
       await viewer.waitFor();
-      assert.equal(await holder(), 'caption');
+      assert.equal(await holder(), 'viewer');
       await closeViewer();
       await page.waitForTimeout(100);
       assert.equal(await holder(), 'composer');
