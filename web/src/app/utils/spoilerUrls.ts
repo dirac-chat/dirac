@@ -1,6 +1,7 @@
 import { htmlToDOM } from 'html-react-parser';
 import { ChildNode, Element, isTag, isText } from 'domhandler';
 import { URL_REG } from './regex';
+import { getSanitizedCustomHtml } from './sanitizedHtmlCache';
 
 /** Cheap pre-check so messages without spoilers never hit the parser. */
 const SPOILER_ATTR = 'data-mx-spoiler';
@@ -57,7 +58,8 @@ export const getSpoileredUrls = (
 
   let nodes: ChildNode[];
   try {
-    nodes = htmlToDOM(formattedBody);
+    // As the message is shown: cleaned, which also closes what was left open.
+    nodes = htmlToDOM(getSanitizedCustomHtml(formattedBody));
   } catch {
     return result;
   }

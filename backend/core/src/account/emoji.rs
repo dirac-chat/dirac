@@ -292,11 +292,7 @@ fn without_reply_quote(body: &str) -> &str {
 /// The emoji a message's content shows, each once, in order.
 fn message_emojis(content: &Value) -> Vec<EmojiUse> {
     let mut found = Vec::new();
-    let formatted = (content.get("format").and_then(Value::as_str)
-        == Some("org.matrix.custom.html"))
-    .then(|| content.get("formatted_body").and_then(Value::as_str))
-    .flatten();
-    if let Some(html) = formatted {
+    if let Some(html) = super::matching::formatted_body(content) {
         for child in Html::parse(html).children() {
             html_emojis(&child, &mut found);
         }

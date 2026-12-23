@@ -518,10 +518,13 @@ fn links_to_user(href: &str) -> Option<matrix_sdk::ruma::OwnedUserId> {
     matrix_sdk::ruma::OwnedUserId::try_from(id).ok()
 }
 
+/// The formatted body of a message, for whoever parses or searches it: none
+/// when it is not to be parsed, and then the plain body says what it says.
 pub(crate) fn formatted_body(content: &Value) -> Option<&str> {
     (content.get("format").and_then(Value::as_str) == Some("org.matrix.custom.html"))
         .then(|| content.get("formatted_body").and_then(Value::as_str))
         .flatten()
+        .filter(|html| matrix_sdk_ui::html::is_parsable(html))
 }
 
 /// The text of a message as it reads, normalized: the formatted body as
@@ -1025,6 +1028,23 @@ mod tests {
         );
         // A quote of the message's own stays.
         assert_eq!(text_of(&text("look:\n> Ada")), "look: > ada");
+    }
+
+    #[test]
+    fn a_message_of_too_many_elements_is_read_by_its_plain_body() {
+        for html in ["<div>".repeat(12_000), "<p><b>word</p>".repeat(4_000)] {
+            let message = json!({
+                "msgtype": "m.text",
+                "body": "the engine, Ada Lovelace",
+                "format": "org.matrix.custom.html",
+                "formatted_body": format!("{html}<a href=\"https://matrix.to/#/@ada:example.org\">x</a>"),
+            });
+            assert_eq!(text_of(&message), "the engine, ada lovelace");
+            assert_eq!(
+                kinds(&message, &rules(&["engine"])),
+                kinds(&text("the engine, Ada Lovelace"), &rules(&["engine"]))
+            );
+        }
     }
 
     #[test]

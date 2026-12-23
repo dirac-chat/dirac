@@ -126,7 +126,30 @@ const transformImgTag: Transformer = (tagName, attribs) => {
   };
 };
 
-export const sanitizeCustomHtml = (customHtml: string): string =>
+/** The permitted tags that a browser opens again by itself, in every block after them. */
+const FORMATTING = 'a|b|code|em|font|i|s|strike|strong|u';
+const TAG = new RegExp(`<(/?)(?:(${FORMATTING})(?![a-z0-9]))?`, 'g');
+const FORMATTING_TAG = new RegExp(`</?(?:${FORMATTING})(?![a-z0-9])[^>]*>`, 'g');
+
+/** The most elements a browser may have to open again for one message. */
+const MAX_REOPENED = 30_000;
+
+/**
+ * Cleaned HTML, without its formatting where a browser would make far more
+ * elements of it than it has tags. In cleaned HTML every tag is closed, in
+ * order, so that what is open at each tag can be counted.
+ */
+const withBoundedFormatting = (html: string): string => {
+  let open = 0;
+  let reopened = 0;
+  Array.from(html.matchAll(TAG)).forEach(([, closes, formatting]) => {
+    reopened += open;
+    if (formatting) open += closes ? -1 : 1;
+  });
+  return reopened > MAX_REOPENED ? html.replace(FORMATTING_TAG, '') : html;
+};
+
+const clean = (customHtml: string): string =>
   sanitizeHtml(customHtml, {
     allowedTags: permittedHtmlTags,
     allowedAttributes: permittedTagToAttributes,
@@ -155,6 +178,9 @@ export const sanitizeCustomHtml = (customHtml: string): string =>
     nonTextTags: ['style', 'script', 'textarea', 'option', 'noscript', 'mx-reply'],
     nestingLimit: MAX_TAG_NESTING,
   });
+
+export const sanitizeCustomHtml = (customHtml: string): string =>
+  withBoundedFormatting(clean(customHtml));
 
 export const sanitizeText = (body: string) => {
   const tagsToReplace: Record<string, string> = {
