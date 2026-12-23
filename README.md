@@ -75,14 +75,14 @@ To check the file first, compare its SHA-256 with the one GitHub shows beside it
 - A large preview with the name appears when you hover over or hold an emoji or reaction. The custom emoji used in a message open in an Emojis drawer.
 - Suggestions and reaction shortcuts are ranked by the emoji you actually send and react with. This history syncs between your devices, encrypted with your recovery key.
 - Stickers can be sent as replies and into threads.
-- An option shrinks emoji and sticker files before upload while keeping transparency and animation. Existing packs can be optimized too, and profile pictures have the same option.
-- Packs can be deleted and the personal pack can be reset.
+- Emoji, stickers and profile pictures are made smaller before upload, keeping transparency and animation. Pictures already in a pack can be made smaller too.
+- Packs can be deleted and the personal pack can be emptied.
 
 ### Hidden media, privacy and encryption
 
 - Any image, video, sticker or link preview can be hidden locally, and all media from a chosen sender can be filtered. Hidden items are blurred until you reveal them, and a reveal can be undone.
 - Spoilers, sender filters and single hides follow one set of rules everywhere: in the timeline, in link previews, in reply previews and in the image viewer. Hidden videos never autoplay.
-- The list of filtered users sits next to the ignored users in settings and can sync between your devices.
+- The list of filtered users sits next to the ignored users in settings and is the same on all your devices.
 - Location metadata is always removed from images you upload.
 - In encrypted rooms, Dirac asks once before it fetches link previews.
 - Recovery flows for encryption, verification of your devices and of other users with emoji or a QR code, clearer errors for messages that cannot be decrypted, support for the key backup preference shared between Matrix clients, and a note on messages decrypted with keys that were shared on invite.
@@ -90,7 +90,7 @@ To check the file first, compare its SHA-256 with the one GitHub shows beside it
 ### Notifications
 
 - Separate notification levels for regular messages and for mentions and highlights, set globally and per room.
-- The per-room menu (Regular Messages, @mentions & highlights, Suppress @room, Mute Room) is stored with your account, so it is the same on all your devices. A device can opt out and keep room settings of its own.
+- The per-room menu (Regular Messages, @mentions & highlights, Suppress @room, Mute Room) is stored with your account, so it is the same on all your devices.
 - Mute Room uses the standard Matrix mute rule, so other clients show the same rooms as muted.
 - Keywords match whole words or substrings.
 - Local notifications, unread badges and mention highlights are decided by the same rules, against the text as displayed.

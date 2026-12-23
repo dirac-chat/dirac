@@ -437,7 +437,7 @@ export const SETTINGS = list({
     page: 'media',
     section: 'Sending',
     title: 'Offer to shrink large pictures',
-    note: 'Where a picture was taken is always removed, also without this.',
+    note: 'Where pictures and videos were taken is always removed, also without this.',
     words: 'image compression compress upload location gps privacy',
   },
   compressQuality: {

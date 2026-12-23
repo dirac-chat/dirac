@@ -173,7 +173,7 @@ function OtherDeviceOutcome({
 export function AccountVerification({ named }: { named: boolean }) {
   const account = useAccount();
   const verification = useStreamValue('verification', {}, account) ?? undefined;
-  // A verified device asks one other device, from Settings > Devices.
+  // A verified device asks one other device, from its settings.
   // Who verifies whom, and Accept, rest on what is proven now; the end of a
   // verification shows this device's verification as last read, also while
   // it is checked again.

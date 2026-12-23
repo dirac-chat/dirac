@@ -192,10 +192,13 @@ export function UnverifiedTab() {
       )}
       {dialog === 'damaged' && <DamagedIdentityNotice onClose={close} />}
       {(dialog === 'keys' || (dialog === 'unverified' && verified && !settingUp)) && (
-        <MessageKeysDialog onClose={close} openDevices={() => {
+        <MessageKeysDialog
+          onClose={close}
+          openDevices={() => {
             close();
             openSettings({ page: 'devices' });
-          }} />
+          }}
+        />
       )}
     </>
   );

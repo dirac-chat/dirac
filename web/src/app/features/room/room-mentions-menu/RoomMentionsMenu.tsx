@@ -32,7 +32,6 @@ import { useRoomMentions } from '../../../hooks/useRoomMentions';
 import { useSetting } from '../../../state/hooks/settings';
 import { settingsAtom } from '../../../state/settings';
 import { useOpenSettings } from '../../preferences/useSettingsPlace';
-import { useSpaceIdOptionally } from '../../../hooks/useSpaceRooms';
 import { useInDrawer } from '../../../components/drawer/Drawer';
 import { formatDurationShort } from '../../../utils/time';
 import * as css from '../room-pin-menu/RoomPinMenu.css';
@@ -212,7 +211,6 @@ const RoomMentionsContent = forwardRef<
   }, [focusTab]);
   const { navigateRoom } = useRoomNavigate();
   const openSettings = useOpenSettings();
-  const spaceId = useSpaceIdOptionally();
   const {
     mentions,
     indexedResults: indexMode,

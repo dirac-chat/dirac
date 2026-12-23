@@ -4,6 +4,23 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+### Settings
+
+- The settings are new. They fill the window beside the rail instead of a box over it, on a phone the whole screen, and the chat under them stays as it was. The menu goes from your account to what all your accounts share and to this device.
+- Find a setting, over the menu, finds it by its name or by what it does, and leads to it.
+- With several accounts, you change the settings of any of them without switching to it.
+- What notifies you, and how loudly, is one table. Encrypted and other chats have one line together, as have the ways your name and @room can be written. With several accounts, you choose which of them notify on this device.
+- The people you blocked, whose media you hide and whose mentions stay quiet are one list, under Privacy.
+- Storage shows what takes the space on this device, and clears the cache of any of your accounts. Pictures fetched ahead and the search index are there too.
+- Appearance shows a chat that changes with what you choose. Your time zone can be set there without the developer tools.
+- Rooms and spaces have settings in the same form: first what is only for you, then what is for everyone. Permissions name who may do what in plain words, and without the right to change something you see it as text.
+- In a room or a space, what you change goes onto what is set there at that moment, also when somebody else changed it meanwhile.
+- The lists of hidden media and of rooms with their own notifications are the same on all your devices. A device that you had told to keep its own still does, and has a button to take over the others'.
+- Emoji, stickers and profile pictures are made smaller before upload by themselves, where nothing is lost by it.
+- The switches of the picture viewer are only in the viewer. Dirac has one light and one dark theme, so choosing which is which is gone.
+- A reload, or clearing the cache, leaves the settings open where they were.
+- On a computer, choosing something in the menu of a space on the rail no longer opens the space as well.
+
 ### Phones and tablets
 
 - On a phone or tablet, what you choose in a sheet from the bottom stays when it changes the page behind it: a date or the order of a message search was lost as the sheet closed. After it, one press of Back is enough again.

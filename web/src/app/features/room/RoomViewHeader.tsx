@@ -116,7 +116,6 @@ type RoomMenuProps = {
 const RoomMenu = forwardRef<HTMLDivElement, RoomMenuProps>(
   ({ room, phoneItems, via, canInvite, requestClose, openDialog }, ref) => {
     const openSettings = useOpenSettings();
-    const spaceId = useSpaceIdOptionally();
     const handleOpenSettings = () => {
       openSettings({ room: room.roomId });
       requestClose();

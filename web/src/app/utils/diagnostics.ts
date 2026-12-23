@@ -1,7 +1,6 @@
 /**
- * What the tab saw of its media, its connection and its reads, kept in memory so that
- * Settings > Developer Tools can copy it ("Copy Diagnostics") when something
- * went wrong: no console script, no reload that would lose it.
+ * What the tab saw of its media, its connection and its reads, kept in memory
+ * so that Settings > Developer Tools can copy it when something went wrong: no console script, no reload that would lose it.
  *
  * Nothing here holds message text, tokens, file names or addresses: media
  * are counted by kind and cause only, and an account, room or user ID is kept

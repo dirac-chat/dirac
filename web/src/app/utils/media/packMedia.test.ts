@@ -129,7 +129,7 @@ test('pack editing preserves unknown metadata and unrelated concurrent changes',
       mergePackChanges(base, draft, { ...base, images: { smile: { url: 'mxc://s/conflict' } } }),
     /changed/
   );
-  assert.throws(() => mergePackChanges(base, draft, {}), /changed/);
+  assert.throws(() => mergePackChanges(base, draft, {}), /deleted elsewhere/);
   assert.throws(() => assertPackEventSize({ extension: 'x'.repeat(61 * 1024) }), /too large/);
 });
 test('header inspection overrides misleading MIME and reads JPEG dimensions safely', () => {

@@ -113,10 +113,7 @@ const NO_SUBSCRIPTION = () => () => undefined;
  * color, `undefined` until it is known. A picture not read yet is read after
  * paint, and its hue remembered for the sign-in.
  */
-export const usePictureHue = (
-  mxc: string | undefined,
-  enabled = true
-): NameHue | undefined => {
+export const usePictureHue = (mxc: string | undefined, enabled = true): NameHue | undefined => {
   // Hues are kept per sign-in: none is read or shown before it is known.
   const signIn = useSignIn();
   const mx = useMediaClient();
