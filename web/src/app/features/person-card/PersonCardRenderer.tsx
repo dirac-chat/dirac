@@ -143,7 +143,14 @@ function OpenedCard({ opened }: { opened: OpenPersonCard }) {
     );
   }
   return (
-    <Drawer open requestClose={close} scope="person-card" labelledBy={nameId} toTheTop>
+    <Drawer
+      open
+      requestClose={close}
+      scope="person-card"
+      label="Profile"
+      labelledBy={nameId}
+      toTheTop
+    >
       <div ref={frame} className={css.Sheet} data-sheet tabIndex={-1} data-testid="user-profile">
         {card}
       </div>
