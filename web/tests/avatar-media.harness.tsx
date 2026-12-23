@@ -10,7 +10,7 @@ import type { Replica } from '../src/backend/replica';
 import { MediaConfigProvider } from '../src/app/hooks/useMediaConfig';
 import { ScreenSizeProvider, getScreenSize } from '../src/app/hooks/useScreenSize';
 import { UserAvatar } from '../src/app/components/user-avatar';
-import { UserHero } from '../src/app/components/user-profile/UserHero';
+import { Who } from '../src/app/features/person-card/Who';
 import { AvatarUpload, AvatarOptimizationSwitch } from '../src/app/components/avatar/AvatarUpload';
 import { useSetting } from '../src/app/state/hooks/settings';
 import { settingsAtom } from '../src/app/state/settings';
@@ -159,7 +159,17 @@ const file = async (name: string) => {
     ),
   unmount: () => root.render(providers(null)),
   hero: () =>
-    root.render(providers(<UserHero userId="@avatar:test" avatarUrl="mxc://server/hero" />)),
+    root.render(
+      providers(
+        <Who
+          userId="@avatar:test"
+          name="Avatar"
+          picture="mxc://server/hero"
+          presence={undefined}
+          verified={false}
+        />
+      )
+    ),
   upload: () => root.render(providers(<UploadHarness />)),
   uploads: () => uploads,
   failUpload: (value: boolean) => {

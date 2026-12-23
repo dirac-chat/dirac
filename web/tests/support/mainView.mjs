@@ -68,6 +68,10 @@ class MainView {
     this.context = context;
     this.page = page;
     this.errors = [];
+    /** The pictures the homeserver has, by the last part of their `mxc:` address. */
+    this.pictures = {};
+    /** Those the app asked it for, each with how large. */
+    this.fetched = [];
     page.on('pageerror', (error) => this.errors.push(error.message));
     /** The open room's messages, and what stands between them. */
     this.timeline = page.getByTestId('timeline');
@@ -349,7 +353,15 @@ export async function mainViewSuite(define) {
   try {
     for (const { name, options, run } of checks) {
       if (only && !name.includes(only)) continue;
-      const { at = '/home/', phone = false, settings = {}, screen = {}, now = NOW } = options;
+      const {
+        at = '/home/',
+        phone = false,
+        settings = {},
+        screen = {},
+        now = NOW,
+        start = {},
+        pictures = {},
+      } = options;
       const context = await browser.newContext({
         ...(phone ? PHONE : DESKTOP),
         locale: 'en-US',
@@ -365,8 +377,19 @@ export async function mainViewSuite(define) {
           localStorage.setItem('settings', JSON.stringify(stored));
         }
       }, settings);
+      await context.addInitScript((different) => {
+        window.worldStart = different;
+      }, start);
       const page = await context.newPage();
       const view = new MainView(context, page);
+      await context.route('**/_matrix/client/v1/media/**', (route) => {
+        const { pathname, search } = new URL(route.request().url());
+        const id = pathname.split('/').at(-1);
+        view.fetched.push(id + search);
+        const body = view.pictures[id];
+        return body ? route.fulfill({ body }) : route.fulfill({ status: 404, body: '{}' });
+      });
+      view.pictures = { ...pictures };
       const started = Date.now();
       try {
         await page.goto(`${base}/tests/main-view.html#${at}`);

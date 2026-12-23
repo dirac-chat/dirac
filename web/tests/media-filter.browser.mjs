@@ -281,7 +281,7 @@ const run = async () => {
   // Everything the friend posts is filtered from the first device: their
   // pictures are covered as "Filtered", the account keeps the list, and the
   // second device follows while it is open.
-  await messageMenu(first, words, "Hide User's Media");
+  await messageMenu(first, words, 'Hide media');
   await chip(first, harbor, 'Filtered').waitFor(PATIENCE);
   await eventually(async () => (await lists()).users.includes(friend.userId), PATIENCE);
   await chip(second, harbor, 'Filtered').waitFor(PATIENCE);
@@ -320,12 +320,8 @@ const run = async () => {
       .first()
       .click();
     const profile = page.getByTestId('user-profile');
-    await profile.getByRole('button', { name: 'User options' }).click();
-    await page
-      .getByRole('menuitem', { name: item, exact: true })
-      .or(page.getByRole('button', { name: item, exact: true }))
-      .first()
-      .click();
+    await profile.getByRole('button', { name: /^More about / }).click();
+    await page.getByRole('menuitem', { name: item, exact: true }).click();
     await page.keyboard.press('Escape');
     await profile.waitFor({ state: 'detached' });
     // Focus goes back to the avatar, which some browsers scroll into view;
@@ -336,11 +332,11 @@ const run = async () => {
       () => undefined
     );
   };
-  await profileMenu(first, "Hide User's Media");
+  await profileMenu(first, 'Hide media');
   await chip(first, harbor, 'Filtered').waitFor(PATIENCE);
   await eventually(async () => (await lists()).users.includes(friend.userId), PATIENCE);
   await chip(second, harbor, 'Filtered').waitFor(PATIENCE);
-  await profileMenu(first, "Unhide User's Media");
+  await profileMenu(first, 'Unhide media');
   await chip(first, harbor, 'Filtered').waitFor({ state: 'detached', ...PATIENCE });
   await eventually(async () => !(await lists()).users.includes(friend.userId), PATIENCE);
   await chip(second, harbor, 'Filtered').waitFor({ state: 'detached', ...PATIENCE });

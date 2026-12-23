@@ -1,7 +1,7 @@
 // Drives "block someone from mentioning you" in the real web app against a
 // real homeserver: rail badge, room list badge, favicon, timeline highlight
 // row, inline text highlight and self-mention pill, Recent Mentions, Inbox,
-// User Profile menu ("Block Mentions" / "Allow Mentions"), and Settings >
+// profile menu ("Block mentions" / "Allow mentions"), and Settings >
 // Notifications (persisted via account data across reload).
 
 import assert from 'node:assert/strict';
@@ -249,7 +249,7 @@ const run = async () => {
     return only !== undefined && only.count === 0 && only.highlight === false;
   }, PATIENCE);
 
-  // 7) Allow Mentions via User Profile menu ("Allow Mentions" -> then "Block Mentions"):
+  // 7) Mentions are allowed again in the menu of their profile:
   await page
     .locator(`[data-room-id="${sharedRoom}"]`)
     .getByText('BlockMentionsShared', { exact: true })
@@ -263,18 +263,12 @@ const run = async () => {
     .click(PATIENCE);
   const profile = page.getByTestId('user-profile');
   await profile.waitFor(PATIENCE);
-  await profile.getByRole('button', { name: 'User options', exact: true }).click();
-  await page.getByText('Allow Mentions', { exact: true }).waitFor(PATIENCE);
+  await profile.getByRole('button', { name: /^More about / }).click();
+  const allowItem = page.getByRole('menuitem', { name: 'Allow mentions', exact: true });
+  await allowItem.waitFor(PATIENCE);
   await shot('desktop-profile-menu-blocked');
-  await page
-    .getByRole('menuitem', { name: 'Allow Mentions', exact: true })
-    .or(page.getByRole('button', { name: 'Allow Mentions', exact: true }))
-    .first()
-    .click();
-  // The menu stays, with a spinner, until the homeserver has the change.
-  await page
-    .getByText('Allow Mentions', { exact: true })
-    .waitFor({ state: 'detached', ...PATIENCE });
+  await allowItem.click();
+  await allowItem.waitFor({ state: 'detached', ...PATIENCE });
   await page.keyboard.press('Escape');
   await profile.waitFor({ state: 'detached', ...PATIENCE });
 
@@ -295,7 +289,7 @@ const run = async () => {
 
   await shot('desktop-timeline-allowed');
 
-  // 9) At phone width, Block Mentions from the profile menu blocks again, and
+  // 9) At phone width, Block mentions from the profile menu blocks again, and
   //    the settings list shows the person.
   await page.setViewportSize({ width: 390, height: 844 });
   await timeline
@@ -304,8 +298,8 @@ const run = async () => {
     .first()
     .click(PATIENCE);
   await profile.waitFor(PATIENCE);
-  await profile.getByRole('button', { name: 'User options', exact: true }).click();
-  const blockItem = page.getByText('Block Mentions', { exact: true });
+  await profile.getByRole('button', { name: /^More about / }).click();
+  const blockItem = page.getByRole('menuitem', { name: 'Block mentions', exact: true });
   await blockItem.waitFor(PATIENCE);
   if (captures) {
     // The menu slides up as a sheet on a phone.
