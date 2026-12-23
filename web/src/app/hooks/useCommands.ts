@@ -186,7 +186,9 @@ export const useCommands = (roomId: string): CommandRecord => {
       forWords(
         typed,
         'a user ID or a server name',
-        (word) => isUserId(word) || isServerName(word),
+        // Any single word could name a server: it is more likely a user's name.
+        (word) =>
+          isUserId(word) || (isServerName(word) && (/[.:]/.test(word) || word === 'localhost')),
         async (words) => {
           const servers = words.filter((word) => !isUserId(word));
           const members = (await serverMembers(servers, !!left)).filter(
