@@ -1,29 +1,25 @@
-import React from 'react';
-import { as, Chip, Icon, Icons, Text } from 'folds';
-import classNames from 'classnames';
-import { TouchReach } from '../../styles/TouchReach.css';
-import * as css from './styles.css';
+import React, { ComponentProps, ReactNode } from 'react';
+import { Chip, Icon, Icons, Text } from 'folds';
 
-export const RoomNavCategoryButton = as<'button', { closed?: boolean }>(
-  ({ className, closed, children, ...props }, ref) => (
+type RoomNavCategoryButtonProps = Omit<ComponentProps<typeof Chip>, 'before' | 'children'> & {
+  closed: boolean;
+  children: ReactNode;
+};
+/** The name of a section, which opens and closes it. */
+export function RoomNavCategoryButton({ closed, children, ...props }: RoomNavCategoryButtonProps) {
+  return (
     <Chip
-      className={classNames(css.CategoryButton, TouchReach, className)}
+      type="button"
       variant="Background"
-      radii="Pill"
-      before={
-        <Icon
-          className={css.CategoryButtonIcon}
-          size="50"
-          src={closed ? Icons.ChevronRight : Icons.ChevronBottom}
-        />
-      }
+      radii="300"
       aria-expanded={!closed}
       {...props}
-      ref={ref}
+      style={{ minWidth: 0 }}
+      before={<Icon size="50" src={closed ? Icons.ChevronRight : Icons.ChevronBottom} />}
     >
-      <Text size="O400" priority="300" truncate>
+      <Text as="span" size="O400" priority="400" truncate>
         {children}
       </Text>
     </Chip>
-  )
-);
+  );
+}

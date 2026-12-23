@@ -168,10 +168,12 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Pinned rooms with something unread stay in sight when the Pinned section is closed, as in every other section.
 - After you leave a room with the keyboard, it goes on at the next one in the list, or at the page that takes the open room's place.
 - When a new order of your accounts made on the rail cannot be saved, a notice says so. The accounts only went back to where they were.
+- A room that could not be pinned, unpinned or moved among the pinned ones says so, and offers Retry. Nothing told you.
 
 ### Screen readers and the keyboard
 
 - The menu key, or Shift+F10, opens the menu of the message you went to with Tab. It opened the browser's menu, and the menu key moved to the message box.
+- In the list of rooms, a screen reader also says that someone is typing in a room, that the room is muted, and which notifications you chose for it.
 
 ## [v2.0.0-alpha.19] - 2026-12-23
 

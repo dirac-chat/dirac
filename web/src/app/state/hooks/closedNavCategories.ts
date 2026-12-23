@@ -5,11 +5,7 @@ const ClosedNavCategoriesAtomContext = createContext<ClosedNavCategoriesAtom | n
 export const ClosedNavCategoriesProvider = ClosedNavCategoriesAtomContext.Provider;
 
 export const useClosedNavCategoriesAtom = (): ClosedNavCategoriesAtom => {
-  const anAtom = useContext(ClosedNavCategoriesAtomContext);
-
-  if (!anAtom) {
-    throw new Error('ClosedNavCategoriesAtom is not provided!');
-  }
-
-  return anAtom;
+  const closedAtom = useContext(ClosedNavCategoriesAtomContext);
+  if (!closedAtom) throw new Error('ClosedNavCategoriesAtom is not provided!');
+  return closedAtom;
 };

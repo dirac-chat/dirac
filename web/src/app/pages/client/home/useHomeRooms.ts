@@ -1,13 +1,25 @@
+import { useMemo } from 'react';
 import { useAtomValue } from 'jotai';
 import { useRooms } from '../../../hooks/useRooms';
+import { useDirects, useOrphanRooms } from '../../../state/hooks/roomSelectors';
 import { mDirectAtom } from '../../../state/mDirectList';
-import { roomToParentsAtom } from '../../../state/room/roomToParents';
 import { allRoomsAtom } from '../../../state/room-list/roomList';
-import { useOrphanRooms } from '../../../state/hooks/roomSelectors';
+import { roomToParentsAtom } from '../../../state/room/roomToParents';
 
-export const useHomeRooms = () => {
+/** All direct chats, and the other rooms that are in no space. */
+export const useHomeSections = (): { people: string[]; others: string[] } => {
   const rooms = useRooms();
-  const mDirects = useAtomValue(mDirectAtom);
+  const directs = useAtomValue(mDirectAtom);
   const roomToParents = useAtomValue(roomToParentsAtom);
-  return useOrphanRooms(rooms, allRoomsAtom, mDirects, roomToParents);
+
+  return {
+    people: useDirects(rooms, allRoomsAtom, directs),
+    others: useOrphanRooms(rooms, allRoomsAtom, directs, roomToParents),
+  };
+};
+
+/** Every room Home holds. */
+export const useHomeRooms = (): string[] => {
+  const { people, others } = useHomeSections();
+  return useMemo(() => [...people, ...others], [people, others]);
 };

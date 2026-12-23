@@ -30,8 +30,8 @@ const CHANGES = [
   {
     what: 'the rows of the room list one pixel taller',
     file: 'src/app/components/nav/styles.css.ts',
-    from: '  minHeight: toRem(36),',
-    to: '  minHeight: toRem(37),',
+    from: 'export const ROW_HEIGHT = 36;',
+    to: 'export const ROW_HEIGHT = 37;',
     screen: 'home',
     says: /1 px (down|taller)/,
     kinds: ['place'],
@@ -96,8 +96,8 @@ const CHANGES = [
   {
     what: 'no hover on the rows of the room list',
     file: 'src/app/components/nav/styles.css.ts',
-    from: "    '&:hover, &:focus-visible': {",
-    to: "    '&:focus-visible': {",
+    from: "'&:hover, &:focus-visible, &[data-hover=true]': {",
+    to: "'&:focus-visible, &[data-hover=true]': {",
     screen: 'home',
     says: /background-color/,
     kinds: ['style', 'gone'],
@@ -106,8 +106,8 @@ const CHANGES = [
   {
     what: 'no focus ring on the rows of the room list',
     file: 'src/app/components/nav/styles.css.ts',
-    from: '      outline: `${config.borderWidth.B500} solid ${color.Other.FocusRing}`,\n      outlineOffset',
-    to: '      outline: `0 solid ${color.Other.FocusRing}`,\n      outlineOffset',
+    from: 'outline: `${config.borderWidth.B500} solid ${color.Other.FocusRing}`,',
+    to: "outline: 'none',",
     screen: 'home',
     says: /outline/,
     kinds: ['style', 'gone'],

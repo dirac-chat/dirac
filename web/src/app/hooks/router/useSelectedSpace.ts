@@ -1,9 +1,8 @@
-import { useMatch, useParams } from 'react-router-dom';
+import { useCallback, useMemo, useSyncExternalStore } from 'react';
+import { useParams } from 'react-router-dom';
+import { useAccount, useReplica, useSignIn } from '../../../backend/hooks';
 import { isRoomAlias } from '../../utils/matrix';
-import { useSpaces } from '../../state/hooks/roomSelectors';
-import { allRoomsAtom } from '../../state/room-list/roomList';
-import { useRoomIdForAlias, useRooms } from '../useRooms';
-import { getSpaceLobbyPath, getSpaceSearchPath } from '../../pages/pathUtils';
+import { useRoomIdForAlias } from '../useRooms';
 
 /** The space the address of the page names, by ID. */
 export const useSelectedSpace = (): string | undefined => {
@@ -14,33 +13,23 @@ export const useSelectedSpace = (): string | undefined => {
   return alias ? aliasSpaceId : spaceIdOrAlias;
 };
 
-/**
- * That space, when the account is in it. Only then does the address have the
- * space's list and pages: any other address of one part leads here too
- * (`/:spaceIdOrAlias/`), and shows the way into what it names.
- */
+/** The space the address names, while the account is in it. */
 export const useJoinedSelectedSpace = (): string | undefined => {
-  const joinedSpaces = useSpaces(useRooms(), allRoomsAtom);
-  const spaceId = useSelectedSpace();
-  return spaceId && joinedSpaces.includes(spaceId) ? spaceId : undefined;
-};
+  const spaceId = useSelectedSpace() ?? '';
+  // Listened to, not opened: the client root keeps the rooms, and the layout,
+  // which asks this too, may stand without them.
+  const replica = useReplica();
+  const account = useAccount();
+  const signIn = useSignIn();
+  const rooms = useMemo(
+    () => replica.store('rooms', {}, account, signIn),
+    [replica, account, signIn]
+  );
+  const subscribe = useCallback(
+    (listener: () => void) => rooms.subscribeKey(spaceId, listener),
+    [rooms, spaceId]
+  );
+  const space = useSyncExternalStore(subscribe, () => rooms.get(spaceId));
 
-export const useSpaceLobbySelected = (spaceIdOrAlias: string): boolean => {
-  const match = useMatch({
-    path: decodeURIComponent(getSpaceLobbyPath(spaceIdOrAlias)),
-    caseSensitive: true,
-    end: false,
-  });
-
-  return !!match;
-};
-
-export const useSpaceSearchSelected = (spaceIdOrAlias: string): boolean => {
-  const match = useMatch({
-    path: decodeURIComponent(getSpaceSearchPath(spaceIdOrAlias)),
-    caseSensitive: true,
-    end: false,
-  });
-
-  return !!match;
+  return space?.isSpace && space.membership === 'joined' ? space.roomId : undefined;
 };

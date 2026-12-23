@@ -5,11 +5,7 @@ const NavToActivePathAtomContext = createContext<NavToActivePathAtom | null>(nul
 export const NavToActivePathProvider = NavToActivePathAtomContext.Provider;
 
 export const useNavToActivePathAtom = (): NavToActivePathAtom => {
-  const anAtom = useContext(NavToActivePathAtomContext);
-
-  if (!anAtom) {
-    throw new Error('NavToActivePathAtom is not provided!');
-  }
-
-  return anAtom;
+  const pathsAtom = useContext(NavToActivePathAtomContext);
+  if (!pathsAtom) throw new Error('NavToActivePathAtom is not provided!');
+  return pathsAtom;
 };

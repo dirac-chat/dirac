@@ -1,80 +1,97 @@
-import React, { useState } from 'react';
-import { Avatar, Box, Icon, IconSrc, Icons, Text } from 'folds';
+import React, { ReactNode, useState } from 'react';
+import { Icon, IconButton, Icons } from 'folds';
 import { useNavigate } from 'react-router-dom';
-import { NavButton, NavItem, NavItemContent } from '../../components/nav';
 import { JoinAddressPrompt } from '../../components/join-address-prompt';
-import { encodeSearchParamValueArray, withSearchParam } from '../../pages/pathUtils';
-import { _RoomSearchParams } from '../../pages/paths';
+import { NavMenuButton, NavMenuGroup, NavMenuItem } from '../../components/nav';
+import {
+  encodeSearchParamValueArray,
+  getHomeNewChatPath,
+  getHomeRoomPath,
+  withSearchParam,
+} from '../../pages/pathUtils';
+import type { _RoomSearchParams } from '../../pages/paths';
+import { useOpenCreateBox } from '../../state/createBox';
+import { TouchReach } from '../../styles/TouchReach.css';
 
-type ActionNavItemProps = {
-  label: string;
-  icon: IconSrc;
-  selected?: boolean;
-  onClick: () => void;
-};
-/** A row at the top of a room list that does something instead of opening a room. */
-export function ActionNavItem({ label, icon, selected, onClick }: ActionNavItemProps) {
-  return (
-    <NavItem variant="Background" radii="400" aria-selected={selected}>
-      <NavButton onClick={onClick}>
-        <NavItemContent>
-          <Box as="span" grow="Yes" alignItems="Center" gap="200">
-            <Avatar size="200" radii="400">
-              <Icon src={icon} size="100" />
-            </Avatar>
-            <Box as="span" grow="Yes">
-              <Text as="span" size="Inherit" truncate>
-                {label}
-              </Text>
-            </Box>
-          </Box>
-        </NavItemContent>
-      </NavButton>
-    </NavItem>
-  );
-}
-
-/**
- * Asks for the address of a room and opens it. `getPath` says where a room
- * opens from this list; a room the account is not in shows its Join button
- * there.
- */
+/** Asks for a room's address, and opens the room at the path `pathOf` gives it. */
 export const useJoinAddressPrompt = (
-  getPath: (roomIdOrAlias: string, eventId?: string) => string
-): [() => void, React.ReactNode] => {
+  pathOf: (roomIdOrAlias: string, eventId?: string) => string
+): [ask: () => void, prompt: ReactNode] => {
   const navigate = useNavigate();
-  const [open, setOpen] = useState(false);
-
-  const prompt = open ? (
+  const [asked, setAsked] = useState(false);
+  const prompt = asked && (
     <JoinAddressPrompt
-      onCancel={() => setOpen(false)}
-      onOpen={(roomIdOrAlias, viaServers, eventId) => {
-        setOpen(false);
-        const path = getPath(roomIdOrAlias, eventId);
+      onCancel={() => setAsked(false)}
+      onOpen={(roomIdOrAlias, via, eventId) => {
+        setAsked(false);
+        const path = pathOf(roomIdOrAlias, eventId);
         navigate(
-          viaServers
+          via
             ? withSearchParam<_RoomSearchParams>(path, {
-                viaServers: encodeSearchParamValueArray(viaServers),
+                viaServers: encodeSearchParamValueArray(via),
               })
             : path
         );
       }}
     />
-  ) : null;
-
-  return [() => setOpen(true), prompt];
+  );
+  return [() => setAsked(true), prompt];
 };
 
-type JoinAddressNavItemProps = {
-  getPath: (roomIdOrAlias: string, eventId?: string) => string;
-};
-export function JoinAddressNavItem({ getPath }: JoinAddressNavItemProps) {
-  const [openPrompt, prompt] = useJoinAddressPrompt(getPath);
+/** Starts a direct message, from the heading of People. */
+export function NewChatButton() {
+  const navigate = useNavigate();
+  return (
+    <IconButton
+      type="button"
+      className={TouchReach}
+      size="300"
+      radii="300"
+      variant="Background"
+      fill="None"
+      aria-label="Direct Message"
+      onClick={() => navigate(getHomeNewChatPath())}
+    >
+      <Icon src={Icons.Plus} size="100" />
+    </IconButton>
+  );
+}
+
+/** The ways to another room, from the heading of Rooms. */
+export function AddRoomButton() {
+  const create = useOpenCreateBox();
+  const [join, joinPrompt] = useJoinAddressPrompt(getHomeRoomPath);
 
   return (
     <>
-      <ActionNavItem label="Join with Address" icon={Icons.Link} onClick={openPrompt} />
-      {prompt}
+      <NavMenuButton
+        label="Add a room"
+        icon={Icons.Plus}
+        small
+        menu={(close) => (
+          <NavMenuGroup>
+            <NavMenuItem
+              icon={Icons.Hash}
+              onClick={() => {
+                close();
+                create({ kind: 'room' });
+              }}
+            >
+              Create Room
+            </NavMenuItem>
+            <NavMenuItem
+              icon={Icons.Link}
+              onClick={() => {
+                close();
+                join();
+              }}
+            >
+              Join with Address
+            </NavMenuItem>
+          </NavMenuGroup>
+        )}
+      />
+      {joinPrompt}
     </>
   );
 }

@@ -1,45 +1,30 @@
 import React, { ReactNode } from 'react';
 import { useParams } from 'react-router-dom';
-import { useJoinedSelectedSpace, useSelectedSpace } from '../../../hooks/router/useSelectedSpace';
+import { JoinBeforeNavigate } from '../../../features/join-before-navigate';
+import { useSearchParamsViaServers } from '../../../hooks/router/useSearchParamsViaServers';
 import { useSelectedRoom } from '../../../hooks/router/useSelectedRoom';
+import { useJoinedSelectedSpace, useSelectedSpace } from '../../../hooks/router/useSelectedSpace';
 import { useRoomSummary } from '../../../hooks/useRooms';
 import { SpaceIdProvider } from '../../../hooks/useSpaceRooms';
-import { JoinBeforeNavigate } from '../../../features/join-before-navigate';
-import { Room } from '../../../features/room';
-import { useSearchParamsViaServers } from '../../../hooks/router/useSearchParamsViaServers';
 import { PageOverHome } from '../PageOverHome';
 
-type RouteSpaceProviderProps = {
-  children: ReactNode;
-};
-export function RouteSpaceProvider({ children }: RouteSpaceProviderProps) {
-  const joinedSpaceId = useJoinedSelectedSpace();
-  const selectedSpaceId = useSelectedSpace();
-  const room = useRoomSummary(useSelectedRoom() ?? '');
-  const { spaceIdOrAlias } = useParams();
+/** The space the address names, around its list and its page; or else the way into it. */
+export function RouteSpaceProvider({ children }: { children: ReactNode }) {
+  const { spaceIdOrAlias = '' } = useParams();
   const viaServers = useSearchParamsViaServers();
+  const spaceId = useSelectedSpace();
+  const joinedSpaceId = useJoinedSelectedSpace();
+  const room = useRoomSummary(useSelectedRoom() ?? '');
 
-  if (!joinedSpaceId) {
-    if (!spaceIdOrAlias) return null;
-    // The space was left while one of its rooms is read: the account is
-    // still in the room, which stays and moves to where it is listed now.
-    if (room?.membership === 'joined' && !room.isSpace) {
-      return (
-        <PageOverHome>
-          <Room scope="space" />
-        </PageOverHome>
-      );
-    }
-    // A space the account is not in: its public summary, and a way in.
+  // A room that is open outlives its space: its page finds the list that has
+  // the room now, and goes there with what was being written.
+  const named = spaceId ?? spaceIdOrAlias;
+  if (joinedSpaceId === undefined && room?.membership !== 'joined') {
     return (
       <PageOverHome>
-        <JoinBeforeNavigate
-          roomIdOrAlias={selectedSpaceId ?? spaceIdOrAlias}
-          viaServers={viaServers}
-        />
+        <JoinBeforeNavigate key={named} roomIdOrAlias={named} viaServers={viaServers} />
       </PageOverHome>
     );
   }
-
-  return <SpaceIdProvider value={joinedSpaceId}>{children}</SpaceIdProvider>;
+  return <SpaceIdProvider value={named}>{children}</SpaceIdProvider>;
 }
