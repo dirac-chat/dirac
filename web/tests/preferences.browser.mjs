@@ -1412,9 +1412,21 @@ check('a change the device cannot keep is said until it can', async (view) => {
       setItem.call(this, key, value);
     };
   });
+  const markdown = row('markdown').getByRole('switch');
+  await markdown.scrollIntoViewIfNeeded();
+  const before = await markdown.boundingBox();
   await flip('markdown')(at);
   await said.waitFor();
-  assert.equal(await row('markdown').getByRole('switch').getAttribute('aria-checked'), 'false');
+  // It moves nothing from under the pointer, and a screen reader hears of it.
+  assert.deepEqual(await markdown.boundingBox(), before);
+  const hasText = 'This device could not keep your last change.';
+  assert.equal(await settings.getByRole('status').filter({ hasText }).count(), 1);
+  const inView = await said.evaluate((words) => {
+    const { top, bottom } = words.getBoundingClientRect();
+    return top >= 0 && bottom <= window.innerHeight;
+  });
+  assert.ok(inView, 'and it is seen');
+  assert.equal(await markdown.getAttribute('aria-checked'), 'false');
   await page.evaluate(() => {
     delete document.body.dataset.full;
   });

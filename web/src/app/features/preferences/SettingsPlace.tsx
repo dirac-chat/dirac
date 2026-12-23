@@ -6,7 +6,7 @@ import { useRoomSummary } from '../../hooks/useRooms';
 import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
 import { useSetting } from '../../state/preferences';
 import { As, AsWithLists } from './As';
-import { PageNotices } from './Kept';
+import { NotKeptHere, PageNotices } from './Kept';
 import { SettingsColumns } from './SettingsColumns';
 import type { SettingsAddress } from './address';
 import {
@@ -306,6 +306,7 @@ export function SettingsPlace({ address }: { address: SettingsAddress }) {
                 </AsWithLists>
               )}
               {View && info.layer !== 'account' && <View who={who} accounts={accounts} />}
+              <NotKeptHere page={info.id} />
             </SettingsPage>
           </LinksProvider>
         </FoundProvider>

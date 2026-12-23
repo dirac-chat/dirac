@@ -8,6 +8,7 @@ import {
   useSettingsSet,
   type SettingName,
 } from '../../state/preferences';
+import { Announced } from '../../components/Announced';
 import { nameOf } from '../../pages/client/sidebar/AccountRail';
 import { PageId, rowOf, settingInfo } from './catalogue';
 import { Act, Pick } from './controls';
@@ -114,9 +115,26 @@ function NotTaken({ names, account }: { names: readonly SettingName[]; account?:
 export const NOT_KEPT_HERE =
   'This device could not keep your last change. It counts until you close Dirac.';
 
-function NotKeptHere() {
-  if (useDeviceKeepsAll()) return null;
-  return <Said icon={Icons.Warning} text={NOT_KEPT_HERE} />;
+/**
+ * Says so at the page's lower edge: it comes with a press on a row, and must
+ * not move that row from under the pointer.
+ */
+export function NotKeptHere({ page }: { page: PageId }) {
+  const keepsAll = useDeviceKeepsAll();
+  // The own pack is nothing the device keeps, and has its Save there.
+  if (page === 'ownPack') return null;
+  return (
+    <Announced>
+      {!keepsAll && (
+        <div className={css.NoticeBelow}>
+          <Icon src={Icons.Warning} size="100" />
+          <Text size="T300" className={css.NoticeText}>
+            {NOT_KEPT_HERE}
+          </Text>
+        </div>
+      )}
+    </Announced>
+  );
 }
 
 const NOTES = {
@@ -143,7 +161,6 @@ export function PageNotices({ page, who }: { page: PageId; who: AccountSummary }
   return (
     <>
       <Differs page={page} />
-      <NotKeptHere />
       {page === 'privacy' && <SaidOnce />}
       {yours && <NotTaken names={PARTS.yours} />}
       {accounts && <NotTaken names={PARTS.accounts} account={who.account} />}

@@ -220,6 +220,18 @@ export const NoticeWithActs = style([Notice, { flexWrap: 'wrap' }]);
 export const NoticeWords = style({ flex: `1 1 min(${toRem(220)}, 70%)`, minWidth: 0 });
 export const NoticeActs = style({ display: 'flex', flexWrap: 'wrap', gap: config.space.S200 });
 
+// At the page's lower edge, over its rows: none of them moves for it.
+export const NoticeBelow = style([
+  Notice,
+  {
+    position: 'sticky',
+    bottom: config.space.S300,
+    zIndex: 1,
+    color: color.SurfaceVariant.OnContainer,
+    boxShadow: `inset 0 0 0 1px ${hairline}, ${config.shadow.E300}`,
+  },
+]);
+
 // Over the app, below its headers: the box one writes in stays free.
 export const News = style({
   position: 'fixed',
