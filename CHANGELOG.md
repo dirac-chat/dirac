@@ -89,6 +89,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 - When you attach several files and one of them is a folder or can no longer be read, the others are attached, and Dirac says which one is not. Before, none was, and nothing was said.
 - Files you paste or drop into a room that is still loading are attached once it is there. They were lost.
+- A message you send right after choosing a large picture goes out with it. The words could go alone, and the picture stayed behind.
 
 ### Writing messages
 
