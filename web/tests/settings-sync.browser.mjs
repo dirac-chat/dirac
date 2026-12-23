@@ -15,6 +15,7 @@ import assert from 'node:assert/strict';
 import { launchBackendBrowser } from './support/backendBrowser.mjs';
 import { faultProxy } from './support/faultProxy.mjs';
 import { device, eventually, goOnUnverified, keepLinkPreviewsOff } from './support/homeserver.mjs';
+import { logOut } from './support/openSettings.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
@@ -390,12 +391,7 @@ const secondAccount = async ({ page, proxy }, mine, merged, other) => {
 const signOutAll = async ({ page }, merged) => {
   for (let left = 2; left > 0; left -= 1) {
     /* eslint-disable no-await-in-loop */
-    await page.getByTestId('account-tab').first().click(PATIENCE);
-    await page.getByRole('button', { name: 'Logout', exact: true }).click(PATIENCE);
-    await page
-      .getByTestId('logout-dialog')
-      .getByRole('button', { name: 'Logout', exact: true })
-      .click(PATIENCE);
+    await logOut(page, PATIENCE);
     await page.getByTestId('logout-dialog').waitFor({ state: 'detached', ...PATIENCE });
     await shows(page, merged, 'the look stays');
     /* eslint-enable no-await-in-loop */
