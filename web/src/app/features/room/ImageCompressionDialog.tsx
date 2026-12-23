@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Box, Button, Chip, Icon, Icons, Input, Line, Spinner, Text, color, config } from 'folds';
 
 import { DrawerOrModal } from '../../components/drawer/DrawerOrModal';
@@ -146,6 +146,13 @@ export function ImageCompressionDialog({
   // Same comparison as the upload card's size error.
   const overLimit = comp.originalSize >= allowSize;
 
+  // Enter takes the first answer, so that a pasted picture needs no mouse. A
+  // failure changes the answers, and the first of them has the focus again.
+  const firstAnswerRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    firstAnswerRef.current?.focus();
+  }, [failed]);
+
   // Show the planned transformation right away; swap in the real result (which
   // may differ slightly, e.g. exact resized dims) once the trial finishes.
   const plannedAction = useMemo(
@@ -194,6 +201,8 @@ export function ImageCompressionDialog({
       // An unmounted draft still owns its pending choice. Dismiss only for
       // an explicit keyboard or pointer action.
       focusTrapOptions={{
+        // Back to the message field, where the next Enter sends.
+        returnFocusOnDeactivate: true,
         onDeactivate: undefined,
         clickOutsideDeactivates: () => {
           onRequestClose();
@@ -336,7 +345,12 @@ export function ImageCompressionDialog({
         {failed ? (
           <Box direction="Column" gap="200">
             {!overLimit && (
-              <Button variant="Primary" radii="300" onClick={onDeclineOnce}>
+              <Button
+                ref={firstAnswerRef}
+                variant="Primary"
+                radii="300"
+                onClick={onDeclineOnce}
+              >
                 <Text size="B400">Keep it as it is</Text>
               </Button>
             )}
@@ -352,6 +366,7 @@ export function ImageCompressionDialog({
         ) : (
           <Box direction="Column" gap="200">
             <Button
+              ref={firstAnswerRef}
               variant="Primary"
               radii="300"
               onClick={handleCompressOnce}

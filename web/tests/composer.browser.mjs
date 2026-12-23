@@ -1154,6 +1154,33 @@ const run = async (page) => {
   assert.equal(afterChoice.content.body, 'compression-choice.png');
   done.compressionFollowsDraft = true;
 
+  // A pasted picture needs no mouse: Enter compresses it, the next one sends.
+  await composer.click();
+  const pasted = await nextSent(async () => {
+    await page.evaluate(
+      (bytes) => {
+        const data = new DataTransfer();
+        data.items.add(
+          new File([new Uint8Array(bytes)], 'compression-pasted.png', { type: 'image/png' })
+        );
+        document.activeElement.dispatchEvent(
+          new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true })
+        );
+      },
+      [...png(32, [120, 90, 50])]
+    );
+    await prompt.waitFor(PATIENCE);
+    await eventually(() =>
+      page.evaluate(() => /^Compress/.test(document.activeElement?.textContent ?? ''))
+    );
+    await page.keyboard.press('Enter');
+    await prompt.waitFor({ state: 'detached', ...PATIENCE });
+    await eventually(() => page.evaluate(() => document.activeElement?.isContentEditable));
+    await page.keyboard.press('Enter');
+  });
+  assert.equal(pasted.content.body, 'compression-pasted.png');
+  done.compressionByKeyboard = true;
+
   // A picture this device can't compress (its decoder refuses it, as a
   // phone's refuses a 100-megapixel PNG) is not sent in its place unasked,
   // not even with compression on automatic: the sheet says so and offers to
