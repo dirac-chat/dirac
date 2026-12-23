@@ -218,6 +218,19 @@ class MainView {
     return last;
   }
 
+  /** Where the element is once it has stopped moving: a turned wheel may glide on. */
+  async atRest(locator) {
+    let last = await locator.boundingBox();
+    let still = 0;
+    while (still < 4) {
+      await this.page.waitForTimeout(40);
+      const next = await locator.boundingBox();
+      still = next && JSON.stringify(next) === JSON.stringify(last) ? still + 1 : 0;
+      last = next;
+    }
+    return last;
+  }
+
   /** Whether the element is within what the window shows. */
   async inSight(locator) {
     if ((await locator.count()) === 0) return false;

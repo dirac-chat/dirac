@@ -579,7 +579,7 @@ await mainViewSuite((check) => {
       return false;
     }, true);
 
-    const { x, y, width, height } = await hall.boundingBox();
+    const { x, y, width, height } = await view.atRest(hall);
     await page.mouse.move(x + width / 2, y + height / 2);
     await page.mouse.down();
     await page.mouse.move(x + width / 2, y + height / 2 + 12, { steps: 4 });
