@@ -197,7 +197,7 @@ const run = async (page) => {
     const from = proxy.log.length;
     proxy.revoke();
     await page.getByText('Harbor', { exact: true }).first().click(PATIENCE);
-    const image = page.getByRole('img', { name: 'harbor.png' });
+    const image = page.getByRole('button', { name: 'harbor.png', exact: true });
     await eventually(
       () => image.evaluate((img) => img.complete && img.naturalWidth > 0).catch(() => false),
       { timeout: 40_000 }
