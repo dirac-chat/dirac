@@ -184,15 +184,28 @@ impl Store {
         let db_key = db_key.as_deref();
         std::fs::create_dir_all(dir).map_err(|e| format!("making the media cache: {e}"))?;
         finish_carrying_over(dir)?;
-        match (kept_in(&dir.join(DATABASE))?, db_key) {
-            (Kept::Clear, Some(db_key)) => carry_over(dir, db_key)?,
-            (Kept::Encrypted, db_key) if !opens(&dir.join(DATABASE), db_key)? => {
-                tracing::warn!("the media cache was kept with another key: begun anew");
-                remove_database(&dir.join(DATABASE))?;
+        let open = || {
+            match (kept_in(&dir.join(DATABASE))?, db_key) {
+                (Kept::Clear, Some(db_key)) => carry_over(dir, db_key)?,
+                (Kept::Encrypted, db_key) if !opens(&dir.join(DATABASE), db_key)? => {
+                    tracing::warn!("the media cache was kept with another key: begun anew");
+                    remove_database(&dir.join(DATABASE))?;
+                }
+                _ => {}
             }
-            _ => {}
+            Self::open_with(dir, key, budgets, db_key)
+        };
+        match open() {
+            // Only copies are kept here, and the settings, which say to
+            // fetch nothing until they are made again: nothing worth going
+            // without the pre-fetch, or a server not starting, for good.
+            Err(error) if error.contains(DAMAGED) => {
+                tracing::error!(%error, "the media cache is begun anew");
+                remove_database(&dir.join(DATABASE))?;
+                open()
+            }
+            opened => opened,
         }
-        Self::open_with(dir, key, budgets, db_key)
     }
 
     /// Whether what is kept here is encrypted with a store key. Where it is
@@ -222,7 +235,8 @@ impl Store {
         if let Some(db_key) = db_key {
             apply_key(&db, db_key)?;
         }
-        set_up(&db).map_err(|e| format!("opening the media cache: {e}"))?;
+        set_up(&db).map_err(sql)?;
+        check_settings(&db).map_err(sql)?;
         let store = Self {
             files,
             key: key.cloned(),
@@ -966,7 +980,7 @@ fn opens(path: &Path, key: Option<&[u8; 32]>) -> Result<bool, String> {
         Err(error) if error.sqlite_error_code() == Some(rusqlite::ErrorCode::NotADatabase) => {
             Ok(false)
         }
-        Err(error) => Err(format!("opening the media cache: {error}")),
+        Err(error) => Err(sql(error)),
     }
 }
 
@@ -1061,9 +1075,12 @@ fn set_up(db: &Connection) -> rusqlite::Result<()> {
             Some("the media cache was made by a newer version of the app".to_owned()),
         ));
     }
+    // Each step whole or not at all; one that an earlier version left part
+    // way, when it was stopped or the disk was full, is finished.
     if version < 1 {
         db.execute_batch(
-            "CREATE TABLE entry (
+            "BEGIN IMMEDIATE;
+             CREATE TABLE IF NOT EXISTS entry (
                id INTEGER PRIMARY KEY,
                file TEXT NOT NULL UNIQUE,
                pool INTEGER NOT NULL,
@@ -1082,27 +1099,42 @@ fn set_up(db: &Connection) -> rusqlite::Result<()> {
                last_access INTEGER,
                weight INTEGER NOT NULL
              );
-             CREATE INDEX entry_media ON entry (account, mxc);
-             CREATE INDEX entry_event ON entry (account, event_id);
-             CREATE INDEX entry_room ON entry (account, room_id);
-             CREATE INDEX entry_sender ON entry (account, sender);
-             CREATE INDEX entry_pool ON entry (pool);
-             CREATE TABLE usage (hour TEXT PRIMARY KEY, bytes INTEGER NOT NULL);
-             CREATE TABLE setting (name TEXT PRIMARY KEY, value TEXT NOT NULL);
-             CREATE TABLE room_choice (
+             CREATE INDEX IF NOT EXISTS entry_media ON entry (account, mxc);
+             CREATE INDEX IF NOT EXISTS entry_event ON entry (account, event_id);
+             CREATE INDEX IF NOT EXISTS entry_room ON entry (account, room_id);
+             CREATE INDEX IF NOT EXISTS entry_sender ON entry (account, sender);
+             CREATE INDEX IF NOT EXISTS entry_pool ON entry (pool);
+             CREATE TABLE IF NOT EXISTS usage (hour TEXT PRIMARY KEY, bytes INTEGER NOT NULL);
+             CREATE TABLE IF NOT EXISTS setting (name TEXT PRIMARY KEY, value TEXT NOT NULL);
+             CREATE TABLE IF NOT EXISTS room_choice (
                account TEXT NOT NULL,
                room_id TEXT NOT NULL,
                choice TEXT NOT NULL,
                PRIMARY KEY (account, room_id)
              );
-             PRAGMA user_version = 1;",
+             PRAGMA user_version = 1;
+             COMMIT;",
         )?;
     }
     if version < 2 {
         db.execute_batch(
-            "CREATE TABLE slot_account (slot TEXT PRIMARY KEY, account TEXT NOT NULL);
-             PRAGMA user_version = 2;",
+            "BEGIN IMMEDIATE;
+             CREATE TABLE IF NOT EXISTS slot_account
+               (slot TEXT PRIMARY KEY, account TEXT NOT NULL);
+             PRAGMA user_version = 2;
+             COMMIT;",
         )?;
+    }
+    Ok(())
+}
+
+/// Reads what a start reads besides the entries, so that damage to it is
+/// found where the database can still be begun anew.
+fn check_settings(db: &Connection) -> rusqlite::Result<()> {
+    for table in ["usage", "setting", "room_choice", "slot_account"] {
+        let mut rows = db.prepare(&format!("SELECT * FROM {table} NOT INDEXED"))?;
+        let mut rows = rows.query([])?;
+        while rows.next()?.is_some() {}
     }
     Ok(())
 }
@@ -1137,8 +1169,17 @@ fn random_name() -> Result<String, String> {
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
+/// In the error of a database that SQLite cannot read: it is damaged, or
+/// no database. Any other failure says nothing about what is stored.
+const DAMAGED: &str = "its database is damaged";
+
 fn sql(error: rusqlite::Error) -> String {
-    format!("the media cache: {error}")
+    match error.sqlite_error_code() {
+        Some(rusqlite::ErrorCode::DatabaseCorrupt | rusqlite::ErrorCode::NotADatabase) => {
+            format!("the media cache: {DAMAGED}: {error}")
+        }
+        _ => format!("the media cache: {error}"),
+    }
 }
 
 #[cfg(test)]
@@ -1686,6 +1727,74 @@ mod tests {
             .collect();
         assert_eq!(left, ["name"]);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The first start stopped, or the disk filled up, between two tables.
+    #[test]
+    fn a_first_start_cut_short_is_finished_by_the_next() {
+        let dir = dir();
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = Connection::open(dir.join(DATABASE)).unwrap();
+        set_up(&db).unwrap();
+        db.execute_batch(
+            "DROP TABLE slot_account; DROP TABLE setting; DROP INDEX entry_sender;
+             PRAGMA user_version = 0;",
+        )
+        .unwrap();
+        drop(db);
+        let store = Store::open(&dir, None, Budgets::new(1000 * MB, 0)).unwrap();
+        store.set_setting("settings", "kept").unwrap();
+        store.note_slot("slot", "@me:example.org").unwrap();
+        drop(store);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// What is kept is only copies: a database that cannot be read any more
+    /// is begun anew, and keeps neither the pre-fetch nor a server from
+    /// starting.
+    #[test]
+    fn a_damaged_database_is_begun_anew() {
+        use std::io::{Seek, SeekFrom, Write};
+        let key = StoreKey::generate().unwrap();
+        let budgets = Budgets::new(1000 * MB, 0);
+        for key in [None, cfg!(feature = "sqlcipher").then_some(&key)] {
+            let dir = dir();
+            let open = || Store::open(&dir, key, budgets);
+            let spoil = |from: u64, bytes: usize| {
+                let mut file = std::fs::OpenOptions::new()
+                    .write(true)
+                    .open(dir.join(DATABASE))
+                    .unwrap();
+                file.seek(SeekFrom::Start(from)).unwrap();
+                file.write_all(&vec![0xff; bytes]).unwrap();
+            };
+            let fill = |store: &Store| {
+                for n in 0..200 {
+                    let mxc = format!("mxc://example.org/{n}");
+                    let event = format!("${n}");
+                    let m = meta(Pool::Full, "!r:x", &event, &mxc, n);
+                    store.put(&m, b"picture", n).unwrap();
+                }
+            };
+            fill(&open().unwrap());
+            let path = dir.join(DATABASE);
+            let length = std::fs::metadata(&path).unwrap().len();
+            // Its rows, then its end, then its schema.
+            spoil(8192, length as usize - 8192);
+            let store = open().expect("begun anew");
+            assert_eq!(store.usage()[Pool::Full as usize].entries, 0);
+            fill(&store);
+            drop(store);
+            let file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+            file.set_len(4096).unwrap();
+            drop(file);
+            fill(&open().expect("begun anew"));
+            spoil(100, 3996);
+            fill(&open().expect("begun anew"));
+            // One that is whole is kept.
+            assert_eq!(open().unwrap().usage()[Pool::Full as usize].entries, 200);
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
     }
 
     #[test]
