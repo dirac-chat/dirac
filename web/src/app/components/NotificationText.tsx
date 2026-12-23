@@ -46,10 +46,13 @@ export function MentionSenderProvider({
 export function NotificationTextProvider({
   roomId,
   senderId,
+  names,
   children,
 }: {
   roomId: string;
   senderId?: string;
+  /** Names marked also where nothing notifies for them. */
+  names?: readonly string[];
   children: ReactNode;
 }) {
   const settings = useNotificationSettings();
@@ -63,18 +66,17 @@ export function NotificationTextProvider({
   const member = useMember(roomId, userId ?? account);
   const roomName = member?.displayName?.trim() ? member.displayName : undefined;
   const displayName = (roomName !== userId && roomName) || summary?.displayName;
-  const terms = useMemo(
-    () =>
-      !userId || senderId === userId || blocked
-        ? []
-        : notificationHighlightTerms(
-            settings,
-            roomId,
-            displayName,
-            getMxIdLocalPart(userId) ?? undefined
-          ),
-    [settings, roomId, userId, senderId, displayName, blocked]
-  );
+  const terms = useMemo(() => {
+    if (!userId || senderId === userId || blocked) return [];
+    const own = notificationHighlightTerms(
+      settings,
+      roomId,
+      displayName,
+      getMxIdLocalPart(userId) ?? undefined
+    );
+    const more = (names ?? []).filter((name) => !own.some(({ text }) => text === name));
+    return [...own, ...more.map((text): HighlightTerm => ({ text, mode: 'whole_word' }))];
+  }, [settings, roomId, userId, senderId, displayName, blocked, names]);
   return (
     <MentionHighlightSuppressedContext.Provider value={blocked}>
       <HighlightContext.Provider value={terms}>{children}</HighlightContext.Provider>

@@ -63,6 +63,7 @@ import {
   useSideSearchRooms,
   withoutSideSearch,
 } from './sideSearch';
+import { BESIDE_PARAM, besideOf, withBeside } from '../beside/besideAddress';
 import type { HeaderSearchBarMenu as HeaderSearchBarMenuComponent } from './HeaderSearchBarMenu';
 import { LazyPartBoundary, lazyPart } from '../../../components/lazy-part';
 import { TouchReach } from '../../../styles/TouchReach.css';
@@ -216,6 +217,8 @@ export function HeaderSearchBar({ room, direct, autoFocus, onDone }: HeaderSearc
     DRAFT_PARAMS.forEach((key) => applied.delete(key));
     next.forEach((value, key) => applied.set(key, value));
     applied.delete(CURSOR_PARAM);
+    // The results show, whatever lies over them.
+    applied.delete(BESIDE_PARAM);
     navigate({ pathname: location.pathname, search: `?${applied.toString()}` }, { replace: true });
   };
   const set = (key: string, value?: string) => change(withParam(draft, key, value));
@@ -256,11 +259,11 @@ export function HeaderSearchBar({ room, direct, autoFocus, onDone }: HeaderSearc
     }
     inputRef.current?.blur();
     onDone?.();
-    if (open) {
-      navigate(
-        { pathname: location.pathname, search: `?${withoutSideSearch(params).toString()}` },
-        { replace: true }
-      );
+    // The mentions or pins lie over the results, and go first.
+    const over = besideOf(params);
+    if (over || open) {
+      const next = over ? withBeside(params) : withoutSideSearch(params);
+      navigate({ pathname: location.pathname, search: `?${next.toString()}` }, { replace: true });
     }
     focusComposer();
   };

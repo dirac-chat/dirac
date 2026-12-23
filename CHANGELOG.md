@@ -4,6 +4,16 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+### Recent mentions and pinned messages
+
+- Recent mentions and pinned messages open beside the room, where the members and the search results are, instead of over the messages. The list stays while you go from one message to the next, and the one you opened is marked. The buttons above the room open and close it, and open search results come back as they were.
+- On a phone and in a narrow window, both are pages of their own. Back leads from a message to the list, at the same place.
+- Press anywhere on a mention or a pinned message to go to it. Links, pictures and files in it keep their own click, and the arrow keys and Enter work too.
+- A mention that comes while the list is open waits behind "1 new" at the top, so nothing moves while you read. Mentions you have not read have a red dot.
+- "Also messages with my name" adds messages that say your name without mentioning you, with the name marked.
+- "Search further back" looks through up to 2,500 older messages until it finds a mention, and you can stop it. The list says how far back it looked.
+- A message you pin or unpin shows so at once, also while your homeserver is slow or busy. If it refuses to unpin one, the message is back in the list, which says why and lets you try again.
+
 ### Messages and pictures
 
 - A message you send no longer changes its place for a moment when others write in the room at the same time.

@@ -1,27 +1,18 @@
-import React, { MouseEventHandler, ReactNode } from 'react';
+import React from 'react';
 import { HTMLReactParserOptions } from 'html-react-parser';
 import { Opts as LinkifyOpts } from 'linkifyjs';
-import { Avatar, Box, Chip, Icon, Icons, Text, color } from 'folds';
+import { Box, Text } from 'folds';
 import {
-  AvatarBase,
-  DefaultPlaceholder,
-  EmbeddedReply,
   ImageContent,
   MessageUnsupportedContent,
-  ModernLayout,
   MSticker,
   RedactedContent,
-  Time,
-  Username,
-  UsernameBold,
   UtdContent,
 } from '../../../components/message';
-import { UserAvatar } from '../../../components/user-avatar';
 import { MessageContent } from '../../../components/RenderMessageContent';
 import { MentionSenderProvider } from '../../../components/NotificationText';
 import { Image } from '../../../components/media';
 import { ImageViewer } from '../../../components/image-viewer';
-import { PowerIcon } from '../../../components/power';
 import * as customHtmlCss from '../../../styles/CustomHtml.css';
 import { EventItem, PollState } from '../../../../backend/protocol.gen';
 import { IImageContent } from '../../../../types/matrix/common';
@@ -32,12 +23,8 @@ import { settingsAtom } from '../../../state/settings';
 import { useRoomMediaAutoLoad } from '../../../state/hooks/hiddenMedia';
 import { SenderLook, useSenderLook } from '../../../hooks/usePowerTags';
 import { useRoomDetails } from '../../../hooks/useRoomDetails';
-import { senderNameOf, useMember, useMemberLookup } from '../../../hooks/useMembers';
-import { useMediaUrl } from '../../../hooks/useMediaClient';
+import { useMemberLookup } from '../../../hooks/useMembers';
 import { useMessageParsing } from '../useMessageParsing';
-import { useNameColor } from '../../../hooks/useNameColor';
-import { namePictureUrl } from '../../../utils/nameHue';
-import { useLastKnownPortrait } from '../../../utils/currentPortraits';
 import { getEventDisplayBody } from '../../../utils/room';
 
 const asObject = (value: unknown): Record<string, unknown> =>
@@ -74,7 +61,7 @@ export type RoomEventSummaryRenderer = {
 };
 
 /**
- * What the cards of a list of a room's messages share: how a message reads,
+ * What the rows of a list of a room's messages share: how a message reads,
  * as in the timeline, and how its sender is shown.
  */
 export function useRoomEventSummaryRenderer(
@@ -103,7 +90,7 @@ export function useRoomEventSummaryRenderer(
 }
 
 /** What a message says, as the timeline shows it. */
-const renderContent = (item: EventItem, senderName: string, r: RoomEventSummaryRenderer) => {
+export const renderContent = (item: EventItem, senderName: string, r: RoomEventSummaryRenderer) => {
   const { body } = item;
   if (body.t === 'redacted') return <RedactedContent reason={body.reason} />;
   if (body.t === 'utd') {
@@ -175,117 +162,3 @@ const renderContent = (item: EventItem, senderName: string, r: RoomEventSummaryR
     </Text>
   );
 };
-
-type RoomEventSummaryCardProps = {
-  /** The event, `undefined` while it loads, `null` when it could not be. */
-  item: EventItem | null | undefined;
-  renderer: RoomEventSummaryRenderer;
-  /** Shows the event where it stands in the room, in its thread if it has one. */
-  onOpen: (threadRootId?: string) => void;
-  action?: ReactNode;
-};
-
-/**
- * One message of a list of a room's messages (pinned, recent mentions): its
- * sender, when it was sent and what it says, as in the timeline, with a
- * way to open it in the room.
- */
-export function RoomEventSummaryCard({
-  item,
-  renderer,
-  onOpen,
-  action,
-}: RoomEventSummaryCardProps) {
-  const mediaUrl = useMediaUrl();
-  // The member list can arrive after the event: the card shows the
-  // sender's name and picture once it does.
-  const member = useMember(renderer.roomId, item?.sender ?? '');
-  // The name in the color the timeline gives it.
-  const lastPortrait = useLastKnownPortrait(renderer.roomId, item?.sender, member, item?.ts);
-  const nameColor = useNameColor(
-    item ? renderer.senderLook(item.sender) : undefined,
-    namePictureUrl(member, item?.senderProfile, lastPortrait),
-    !!item
-  );
-
-  const handleOpenClick: MouseEventHandler = (evt) => {
-    evt.stopPropagation();
-    // A message in a thread opens in its thread; so does the message a
-    // thread starts at.
-    const threadRootId = item?.threadRoot ?? (item?.threadSummary ? item.eventId : undefined);
-    onOpen(threadRootId);
-  };
-
-  const openChip = (
-    <Box shrink="No" gap="200" alignItems="Center">
-      <Chip onClick={handleOpenClick} variant="Secondary" radii="Pill">
-        <Text size="T200">Open</Text>
-      </Chip>
-      {action}
-    </Box>
-  );
-
-  if (item === undefined) return <DefaultPlaceholder variant="Secondary" />;
-  if (item === null) {
-    return (
-      <Box gap="300" justifyContent="SpaceBetween" alignItems="Center">
-        <Box>
-          <Text style={{ color: color.Critical.Main }}>Failed to load message!</Text>
-        </Box>
-        {openChip}
-      </Box>
-    );
-  }
-
-  const { sender } = item;
-  // The name and picture the message was sent under, as the timeline shows them.
-  const displayName = senderNameOf(member, item.senderProfile, sender);
-  const avatarMxc = item.senderProfile?.avatarUrl ?? member?.avatarUrl;
-  const look = renderer.senderLook(sender);
-
-  return (
-    <ModernLayout
-      before={
-        <AvatarBase>
-          <Avatar size="300">
-            <UserAvatar
-              userId={sender}
-              src={mediaUrl(avatarMxc, 48)}
-              alt={displayName}
-              renderFallback={() => <Icon size="200" src={Icons.User} filled />}
-            />
-          </Avatar>
-        </AvatarBase>
-      }
-    >
-      <Box gap="300" justifyContent="SpaceBetween" alignItems="Center" grow="Yes">
-        <Box gap="200" alignItems="Baseline">
-          <Box alignItems="Center" gap="200">
-            <Username style={{ color: nameColor }} data-user-id={sender}>
-              <Text as="span" truncate>
-                <UsernameBold>{displayName}</UsernameBold>
-              </Text>
-            </Username>
-            {look.tagIcon && <PowerIcon size="100" iconSrc={look.tagIcon} name={look.tagName} />}
-          </Box>
-          <Time
-            ts={item.ts}
-            hour24Clock={renderer.hour24Clock}
-            dateFormatString={renderer.dateFormatString}
-          />
-        </Box>
-        {openChip}
-      </Box>
-      {item.inReplyTo && (
-        <EmbeddedReply
-          roomId={renderer.roomId}
-          reply={item.inReplyTo}
-          threadRootId={item.threadRoot}
-          onClick={handleOpenClick}
-          senderLook={renderer.senderLook}
-        />
-      )}
-      {renderContent(item, displayName, renderer)}
-    </ModernLayout>
-  );
-}

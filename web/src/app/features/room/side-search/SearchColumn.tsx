@@ -1,5 +1,5 @@
 import React, { KeyboardEvent, useCallback, useMemo, useRef, useState } from 'react';
-import { Box, Icon, IconButton, Icons, Scroll, Text, config, toRem } from 'folds';
+import { Box, Icon, IconButton, Icons, Scroll, Text, config } from 'folds';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { useRoomSummary, useRooms } from '../../../hooks/useRooms';
 import { allOfScope } from '../../message-search/filterValues';
@@ -11,24 +11,13 @@ import { MergedSearch } from './MergedSearch';
 import { overlayOpen } from '../../../utils/dom';
 import { escapeTaken, takeEscape } from '../../../utils/escapeTaken';
 import {
-  SEARCH_COLUMN_MAX,
-  SEARCH_COLUMN_MIN,
-  TIMELINE_MIN,
+  SEARCH_COLUMN_WIDTH,
   focusComposer,
   fullPageSearch,
   useGlobalRooms,
   useSideSearchRooms,
   withoutSideSearch,
 } from './sideSearch';
-
-/**
- * Wider than the member list, whose place it takes: results need the room.
- * It narrows before the timeline does, down to its least, and the timeline
- * then down to its own.
- */
-const SEARCH_COLUMN_WIDTH = `clamp(${toRem(SEARCH_COLUMN_MIN)}, calc(100% - ${toRem(
-  TIMELINE_MIN
-)}), ${toRem(SEARCH_COLUMN_MAX)})`;
 
 type SearchColumnProps = {
   room: RoomSummary;

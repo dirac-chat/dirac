@@ -51,6 +51,7 @@ import {
   withoutSideSearch,
 } from './side-search/sideSearch';
 import type { SearchColumn as SearchColumnComponent } from './side-search/SearchColumn';
+import { BesideColumn, UnderBeside, useBeside, useUnreadMentions } from './beside';
 import { LazyPartBoundary, lazyPart } from '../../components/lazy-part';
 
 const SearchColumn = lazyPart<ComponentProps<typeof SearchColumnComponent>>(() =>
@@ -108,6 +109,10 @@ function JoinedRoom({ room, eventId }: { room: RoomSummary; eventId?: string }) 
   const sideSearch = useSideSearch();
   const searchOpen =
     sideSearch.open && screenSize !== ScreenSize.Mobile && sideSearchFits(roomWidth);
+  // The mentions or the pins take the same place, over a search that is open.
+  const beside = useBeside({ roomId, roomWidth, call: callView, chat });
+  const unreadMentions = useUnreadMentions(room);
+  const besideOpen = !!beside.what && !beside.page;
   const navigate = useNavigate();
   useLayoutEffect(() => {
     const element = roomRef.current;
@@ -125,9 +130,9 @@ function JoinedRoom({ room, eventId }: { room: RoomSummary; eventId?: string }) 
   const closeMembersOverlay = () => setMembersOverlayRoom(undefined);
   // Results beside the room take the member list's place: the list shows
   // as closed meanwhile, and asked for, it comes back in their place.
-  const membersOpen = desktop ? membersBeside && !searchOpen : membersOver;
+  const membersOpen = desktop ? membersBeside && !searchOpen && !besideOpen : membersOver;
   const toggleMembers = () => {
-    if (desktop && searchOpen) {
+    if (desktop && (searchOpen || besideOpen)) {
       setMembersBeside(true);
       navigate(
         {
@@ -154,9 +159,9 @@ function JoinedRoom({ room, eventId }: { room: RoomSummary; eventId?: string }) 
           canCall={permissions.stateEvent(StateEvent.GroupCallMemberPrefix)}
           callView={callView}
           pinnedEventIds={details?.pinnedEventIds}
-          canPinEvent={permissions.stateEvent('m.room.pinned_events')}
           membersOpen={membersOpen}
           onMembersToggle={toggleMembers}
+          beside={beside}
         />
       </Box>
     </PanelErrorBoundary>
@@ -164,7 +169,12 @@ function JoinedRoom({ room, eventId }: { room: RoomSummary; eventId?: string }) 
 
   return (
     <RoomWidthContext.Provider value={roomWidth}>
-      <Box ref={roomRef} grow="Yes" direction="Column" style={{ minWidth: 0 }}>
+      <Box
+        ref={roomRef}
+        grow="Yes"
+        direction="Column"
+        style={{ minWidth: 0, position: 'relative' }}
+      >
         {headerAbove && header}
         <Box grow="Yes" style={{ minHeight: 0 }}>
           {callView && (desktop || !chat) && (
@@ -194,19 +204,20 @@ function JoinedRoom({ room, eventId }: { room: RoomSummary; eventId?: string }) 
               }
             />
           )}
-          {desktop && chat && <Line variant="Background" direction="Vertical" size="300" />}
           {(!callView || chat) && (
-            <RoomView
-              key="chat"
-              room={room}
-              details={details}
-              direct={direct}
-              eventId={eventId}
-              callChat={chat}
-            />
+            <UnderBeside key="chat" hidden={chat && besideOpen}>
+              {desktop && chat && <Line variant="Background" direction="Vertical" size="300" />}
+              <RoomView
+                room={room}
+                details={details}
+                direct={direct}
+                eventId={eventId}
+                callChat={chat}
+              />
+            </UnderBeside>
           )}
           {searchOpen && !chat && (
-            <>
+            <UnderBeside hidden={besideOpen}>
               <Line variant="Background" direction="Vertical" size="300" />
               <PanelErrorBoundary label="Search" resetKeys={[roomId]}>
                 <LazyPartBoundary label="Search" show="message">
@@ -215,9 +226,22 @@ function JoinedRoom({ room, eventId }: { room: RoomSummary; eventId?: string }) 
                   </Suspense>
                 </LazyPartBoundary>
               </PanelErrorBoundary>
-            </>
+            </UnderBeside>
           )}
-          {desktop && membersBeside && !chat && !searchOpen && (
+          {besideOpen && <Line variant="Background" direction="Vertical" size="300" />}
+          <PanelErrorBoundary label="Messages beside the room" resetKeys={[roomId, beside.what]}>
+            <BesideColumn
+              key={roomId}
+              room={room}
+              details={details}
+              direct={direct}
+              eventId={eventId}
+              canPin={permissions.stateEvent('m.room.pinned_events')}
+              beside={beside}
+              unread={unreadMentions}
+            />
+          </PanelErrorBoundary>
+          {desktop && membersBeside && !chat && !searchOpen && !besideOpen && (
             <>
               <Line variant="Background" direction="Vertical" size="300" />
               <PanelErrorBoundary label="Member list" resetKeys={[roomId]}>
