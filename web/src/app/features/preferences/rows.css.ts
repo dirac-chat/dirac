@@ -11,6 +11,9 @@ import { narrow, pageWidth, wide } from './width.css';
 
 export const Fill = style({ containerType: 'inline-size', containerName: pageWidth });
 
+// A field is as narrow as its place, not as the letters it would like to show.
+globalStyle(`${Fill} input`, { minWidth: 0 });
+
 // The scroll area keeps a strip free at its right for the scrollbar, about as
 // wide as the padding: only the left has one of its own.
 export const Body = style({
@@ -102,7 +105,8 @@ export const Spot = style([Row, { display: 'block', padding: 0 }]);
 
 export const RowText = style({
   flex: '1 1 0',
-  minWidth: toRem(150),
+  // Of a very narrow row it leaves a switch its place at the end of the line.
+  minWidth: `min(${toRem(150)}, 60%)`,
   display: 'flex',
   flexDirection: 'column',
   gap: toRem(1),

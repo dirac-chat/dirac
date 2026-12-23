@@ -5,6 +5,7 @@ import { hairline, step } from './tints';
 // Two or three choices side by side.
 export const Segments = style({
   display: 'inline-flex',
+  flexWrap: 'wrap',
   maxWidth: '100%',
   padding: toRem(3),
   gap: toRem(2),
@@ -27,7 +28,7 @@ export const Segment = style({
   '@media': { '(pointer: coarse)': { padding: `${toRem(8)} ${toRem(12)}` } },
 });
 
-export const Stepper = style([Segments, { alignItems: 'center' }]);
+export const Stepper = style([Segments, { flexWrap: 'nowrap', alignItems: 'center' }]);
 
 export const Step = style([
   Segment,
@@ -68,6 +69,7 @@ export const Flag = style({
 });
 
 export const TextValue = style({
+  minWidth: 0,
   display: 'flex',
   flexWrap: 'wrap',
   alignItems: 'center',

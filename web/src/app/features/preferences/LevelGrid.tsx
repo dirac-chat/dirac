@@ -35,11 +35,11 @@ export function LevelGrid<K extends string>({
   const columns = LEVELS.length + (withUsual ? 1 : 0);
   return (
     <div
-      className={css.Grid}
+      className={withUsual ? css.GridWithUsual : css.Grid}
       style={{ '--levels': columns } as CSSProperties}
       data-disabled={disabled || undefined}
     >
-      <span />
+      <span className={css.GridCorner} />
       {withUsual && (
         <span className={css.GridHead} aria-hidden>
           <Icon src={Icons.User} size="100" />
