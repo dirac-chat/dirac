@@ -44,6 +44,7 @@ import {
   useCanStartPoll,
 } from './pollPermission';
 import { pollAnswerIds } from './pollAnswers';
+import { pollTransactions } from './pollTransaction';
 import { pollEditEvent, pollStartEvent, readPollStart } from '../../utils/pollContent';
 import { shownHeight } from '../../styles/shownHeight';
 
@@ -256,6 +257,7 @@ export function PollCreateDialog({
   const [undisclosed, setUndisclosed] = useState(initial.undisclosed);
   const [sending, setSending] = useState(false);
   const [refusal, setRefusal] = useState<string>();
+  const [transactionOf] = useState(() => pollTransactions());
   const connected = useConnected();
 
   useModalHistoryClose('poll-create', onClose);
@@ -331,6 +333,7 @@ export function PollCreateDialog({
         showHidden,
         eventType: event.eventType,
         content: event.content as JsonValue,
+        txnId: transactionOf(event),
       });
       onClose();
       if (!edit) onSent?.();
