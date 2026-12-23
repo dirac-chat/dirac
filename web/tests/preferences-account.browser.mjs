@@ -1136,6 +1136,26 @@ check('Account: without a clear answer nothing is said to be deleted', async (vi
   await done();
 });
 
+check('Account: a deletion still under way is not offered again', async (view) => {
+  const { page, window_, press, done } = await deleting(view);
+  const again = window_.getByRole('button', { name: 'Ask again' });
+  // Nothing came back in time, while the homeserver works on the request.
+  await answers(page, { t: 'unknown', look: 'underWay' }, 'underWay');
+  await inWorld(page, `world.refuse('account.deactivate', 'No answer in time')`);
+  await press('Delete account');
+  await window_.getByText('still waiting for your homeserver', { exact: false }).waitFor();
+  assert.equal((await asked(page, 'account.deletionCheck')).length, 1);
+  assert.equal(await again.count(), 0);
+  // It can be once the device has heard that the answer is lost.
+  await inWorld(page, `world.profile({ deletion: 'underWay' })`);
+  await page.waitForTimeout(200);
+  assert.equal(await again.count(), 0);
+  await inWorld(page, `world.profile({ deletion: 'notKnown' })`);
+  await again.waitFor();
+  assert.equal(await window_.getByText('still waiting', { exact: false }).count(), 0);
+  await done();
+});
+
 check('Account: a deletion this device could not note is finished from here', async (view) => {
   const { page, window_, press, confirm, done } = await deleting(view);
   await answers(page, { t: 'closed', recorded: false, removed: false, error: 'the disk is full' });
