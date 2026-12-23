@@ -1,218 +1,191 @@
-import sanitizeHtml, { Transformer } from 'sanitize-html';
+import sanitizeHtml, { Attributes, IOptions, Tag } from 'sanitize-html';
+import { fromMatrixUri } from '../plugins/matrix-to';
 
-const MAX_TAG_NESTING = 100;
-
-const permittedHtmlTags = [
-  'font',
-  'del',
-  'h1',
-  'h2',
-  'h3',
-  'h4',
-  'h5',
-  'h6',
-  'blockquote',
-  'p',
-  'a',
-  'ul',
-  'ol',
-  'sup',
-  'sub',
-  'li',
-  'b',
-  'i',
-  'u',
-  'strong',
-  'em',
-  'strike',
-  's',
-  'code',
-  'hr',
-  'br',
-  'div',
-  'table',
-  'thead',
-  'tbody',
-  'tr',
-  'th',
-  'td',
-  'caption',
-  'pre',
-  'span',
-  'img',
-  'details',
-  'summary',
-];
-
-const urlSchemes = ['https', 'http', 'ftp', 'mailto', 'magnet'];
-
-const permittedTagToAttributes = {
-  font: ['style', 'data-mx-bg-color', 'data-mx-color', 'color'],
-  span: [
-    'style',
-    'data-mx-bg-color',
-    'data-mx-color',
-    'data-mx-spoiler',
-    'data-mx-maths',
-    'data-mx-pill',
-    'data-mx-ping',
-    'data-md',
-  ],
-  div: ['data-mx-maths'],
-  blockquote: ['data-md'],
-  h1: ['data-md'],
-  h2: ['data-md'],
-  h3: ['data-md'],
-  h4: ['data-md'],
-  h5: ['data-md'],
-  h6: ['data-md'],
-  pre: ['data-md', 'class'],
-  ol: ['start', 'type', 'data-md'],
-  ul: ['data-md'],
-  a: ['name', 'target', 'href', 'rel', 'data-md'],
-  img: ['width', 'height', 'alt', 'title', 'src', 'data-mx-emoticon'],
-  code: ['class', 'data-md', 'data-label'],
-  strong: ['data-md'],
-  i: ['data-md'],
-  em: ['data-md'],
-  u: ['data-md'],
-  s: ['data-md'],
-  del: ['data-md'],
+const ESCAPED: Record<string, string> = {
+  '&': '&amp;',
+  '<': '&lt;',
+  '>': '&gt;',
+  '"': '&quot;',
+  "'": '&#39;',
 };
 
-const transformFontTag: Transformer = (tagName, attribs) => ({
-  tagName,
-  attribs: {
-    ...attribs,
-    style: `background-color: ${attribs['data-mx-bg-color']}; color: ${attribs['data-mx-color']}`,
-  },
-});
+/** A text as it is written in HTML. */
+export const sanitizeText = (text: string): string =>
+  text.replace(/[&<>"']/g, (sign) => ESCAPED[sign]);
 
-const transformSpanTag: Transformer = (tagName, attribs) => ({
-  tagName,
-  attribs: {
-    ...attribs,
-    style: `background-color: ${attribs['data-mx-bg-color']}; color: ${attribs['data-mx-color']}`,
-  },
-});
+/** Tags whose start ends an open paragraph, or that are laid out on their own. */
+const BLOCKS =
+  'h1 h2 h3 h4 h5 h6 p div blockquote pre ul ol li table caption thead tbody tr th td hr details summary';
+/** Tags that a browser opens again in what follows a paragraph it ended. */
+const FORMATS = 'a b code del em font i s strike strong u';
+const OTHERS = 'br img span sub sup';
 
-/**
- * The attributes of a link to an address on the web or the like. An address
- * without a scheme would lead into the app itself; which schemes are taken
- * is for `allowedSchemes`.
- */
-const linkAttributes = (href: string | undefined): Record<string, string> => ({
-  ...(href && /^[a-z][a-z0-9+.-]*:/i.test(href.trim()) ? { href } : {}),
-  rel: 'noreferrer noopener',
+const blocks = new Set(BLOCKS.split(' '));
+const formats = new Set(FORMATS.split(' '));
+
+/** Deeper than this only the words stay. */
+const MAX_DEPTH = 100;
+/** The cleaner stops within deeper markup, so it is not used in part. */
+const UNREADABLE_DEPTH = 1000;
+/** How many blocks may stand in open formats, each block counted for each format. */
+const MAX_FORMATTED_BLOCKS = 10_000;
+
+const LINK = /^(?:https?|ftp|mailto|magnet):/i;
+const HEX_COLOR = /^#(?:[0-9a-f]{3}){1,2}$/i;
+
+const linkTo = (href: string): Attributes => ({
+  href,
   target: '_blank',
+  rel: 'noopener noreferrer',
 });
 
-const transformATag: Transformer = (tagName, { href, ...attribs }) => ({
-  tagName,
-  attribs: { ...attribs, ...linkAttributes(href) },
-});
+/** The attributes among these that the tag has. */
+const kept = (attribs: Attributes, ...names: string[]): Attributes =>
+  Object.fromEntries(names.filter((name) => name in attribs).map((name) => [name, attribs[name]]));
 
-const transformImgTag: Transformer = (tagName, attribs) => {
-  const { src } = attribs;
-  // Without an address there is no picture, only what it says instead.
-  if (!src) return { tagName: 'span', attribs: {}, text: attribs.alt ?? '' };
-  if (src.startsWith('mxc://') === false) {
-    return {
-      tagName: 'a',
-      attribs: linkAttributes(src),
-      text: attribs.alt || src,
-    };
-  }
+const cleanLink = (attribs: Attributes): Attributes => {
+  const href = /^matrix:/i.test(attribs.href) ? fromMatrixUri(attribs.href) : attribs.href;
+  return href && LINK.test(href) ? { ...linkTo(href), ...kept(attribs, 'data-md') } : {};
+};
+
+const cleanColors = (attribs: Attributes): Attributes => {
+  const colors = [
+    ['background-color', 'data-mx-bg-color'],
+    ['color', 'data-mx-color'],
+  ].filter(([, name]) => HEX_COLOR.test(attribs[name]));
+  if (colors.length === 0) return {};
   return {
-    tagName,
-    attribs: {
-      ...attribs,
-    },
+    ...kept(attribs, ...colors.map(([, name]) => name)),
+    style: colors.map(([property, name]) => `${property}:${attribs[name]}`).join(';'),
   };
 };
 
-/** The permitted tags that a browser opens again by itself, in every block after them. */
-const FORMATTING = 'a|b|code|em|font|i|s|strike|strong|u';
-const TAG = new RegExp(`<(/?)(?:(${FORMATTING})(?![a-z0-9]))?`, 'g');
-const FORMATTING_TAG = new RegExp(`</?(?:${FORMATTING})(?![a-z0-9])[^>]*>`, 'g');
-
-/** The most elements a browser may have to open again for one message. */
-const MAX_REOPENED = 30_000;
-
-/**
- * Cleaned HTML, without its formatting where a browser would make far more
- * elements of it than it has tags. In cleaned HTML every tag is closed, in
- * order, so that what is open at each tag can be counted.
- */
-const withBoundedFormatting = (html: string): string => {
-  let open = 0;
-  let reopened = 0;
-  Array.from(html.matchAll(TAG)).forEach(([, closes, formatting]) => {
-    reopened += open;
-    if (formatting) open += closes ? -1 : 1;
-  });
-  return reopened > MAX_REOPENED ? html.replace(FORMATTING_TAG, '') : html;
+const cleanPicture = (attribs: Attributes, inLink: boolean): Tag => {
+  const { src, alt = '', title } = attribs;
+  if (src?.startsWith('mxc://')) {
+    const attributes = kept(attribs, 'alt', 'title', 'width', 'height', 'data-mx-emoticon');
+    return { tagName: 'img', attribs: { src, ...attributes } };
+  }
+  if (inLink || !/^https?:/i.test(src)) return { tagName: 'span', attribs: {}, text: alt };
+  return { tagName: 'a', attribs: linkTo(src), text: alt || title || src };
 };
 
-/** How many elements within each other `sanitize-html` reads; it drops all that follows. */
-const MOST_NESTED = 1000;
+const cleanTag = (tagName: string, attribs: Attributes): Tag => {
+  switch (tagName) {
+    case 'a':
+      return { tagName, attribs: cleanLink(attribs) };
+    case 'img':
+      // Only what `cleanPicture` left.
+      return { tagName, attribs };
+    case 'font':
+      return {
+        tagName,
+        attribs: { ...kept(attribs, 'color', 'data-md'), ...cleanColors(attribs) },
+      };
+    case 'span':
+      return {
+        tagName,
+        attribs: {
+          ...kept(attribs, 'data-mx-spoiler', 'data-mx-maths', 'data-md'),
+          ...cleanColors(attribs),
+        },
+      };
+    case 'div':
+      return { tagName, attribs: kept(attribs, 'data-mx-maths', 'data-md') };
+    case 'ol':
+      return { tagName, attribs: kept(attribs, 'start', 'type', 'data-md') };
+    case 'code': {
+      const language = attribs.class?.split(/\s+/).find((name) => /^language-./.test(name));
+      return {
+        tagName,
+        attribs: {
+          ...(language && { class: language }),
+          ...kept(attribs, 'data-label', 'data-md'),
+        },
+      };
+    }
+    default:
+      return { tagName, attribs: kept(attribs, 'data-md') };
+  }
+};
 
-/** Cleaned HTML, or nothing when it could not be read to its end. */
-const clean = (customHtml: string): string => {
-  let nested = 0;
+const OPTIONS: IOptions = {
+  allowedTags: [BLOCKS, FORMATS, OTHERS].join(' ').split(' '),
+  // `cleanTag` leaves only what may stay.
+  allowedAttributes: false,
+  parseStyleAttributes: false,
+  allowedSchemes: ['http', 'https', 'ftp', 'mailto', 'magnet'],
+  allowedSchemesByTag: { img: ['mxc'] },
+  allowProtocolRelative: false,
+  disallowedTagsMode: 'discard',
+  nonTextTags: ['style', 'script', 'textarea', 'option', 'noscript', 'mx-reply'],
+  nestingLimit: MAX_DEPTH,
+};
+
+type OpenTag = { name: string; start: number; end: number; blocks: number };
+
+/**
+ * Takes off the formats that hold a great many blocks. Where a paragraph ends
+ * within open formats a browser opens every one of them again in each block
+ * after it, so a short text could make a page of millions of elements.
+ */
+const withoutWideFormats = (clean: string): string => {
+  const open: OpenTag[] = [];
+  const wide: [number, number][] = [];
+  let count = 0;
+  let opened = 0;
+  // In cleaned HTML every tag is closed, in order, and `<` begins nothing but a tag.
+  Array.from(clean.matchAll(/<(\/?)([a-z0-9]+)[^>]*>/g)).forEach((match) => {
+    const [tag, closes, name] = match;
+    const start = match.index;
+    const end = start + tag.length;
+    if (blocks.has(name) && !closes) {
+      opened += 1;
+      count += open.reduce((sum, one) => sum + Number(formats.has(one.name)), 0);
+    }
+    if (tag.endsWith(' />')) return;
+    if (!closes) {
+      open.push({ name, start, end, blocks: opened });
+      return;
+    }
+    const begun = open.pop();
+    if (begun && formats.has(name) && opened > begun.blocks) {
+      wide.push([begun.start, begun.end], [start, end]);
+    }
+  });
+  if (count <= MAX_FORMATTED_BLOCKS) return clean;
+  let from = 0;
+  const parts = wide
+    .sort(([one], [other]) => one - other)
+    .map(([start, end]) => {
+      const part = clean.slice(from, start);
+      from = end;
+      return part;
+    });
+  return parts.join('') + clean.slice(from);
+};
+
+/**
+ * Formatted text with only the tags and attributes that a message may have.
+ * Nothing of it when it is nested too deep to be read whole.
+ */
+export const sanitizeCustomHtml = (customHtml: string): string => {
+  let depth = 0;
   let deepest = 0;
-  const cleaned = sanitizeHtml(customHtml, {
-    onOpenTag: () => {
-      nested += 1;
-      deepest = Math.max(deepest, nested);
+  let links = 0;
+  const clean = sanitizeHtml(customHtml, {
+    ...OPTIONS,
+    onOpenTag: (name) => {
+      depth += 1;
+      deepest = Math.max(deepest, depth);
+      if (name === 'a') links += 1;
     },
-    onCloseTag: () => {
-      nested -= 1;
+    onCloseTag: (name) => {
+      depth -= 1;
+      if (name === 'a') links -= 1;
     },
-    allowedTags: permittedHtmlTags,
-    allowedAttributes: permittedTagToAttributes,
-    disallowedTagsMode: 'discard',
-    allowedSchemes: urlSchemes,
-    allowedSchemesByTag: {
-      a: urlSchemes,
-    },
-    allowedSchemesAppliedToAttributes: ['href'],
-    allowProtocolRelative: false,
-    allowedClasses: {
-      code: ['language-*'],
-    },
-    allowedStyles: {
-      '*': {
-        color: [/^#(?:[0-9a-fA-F]{3}){1,2}$/],
-        'background-color': [/^#(?:[0-9a-fA-F]{3}){1,2}$/],
-      },
-    },
-    transformTags: {
-      font: transformFontTag,
-      span: transformSpanTag,
-      a: transformATag,
-      img: transformImgTag,
-    },
-    nonTextTags: ['style', 'script', 'textarea', 'option', 'noscript', 'mx-reply'],
-    nestingLimit: MAX_TAG_NESTING,
+    // What the first makes goes through the second.
+    transformTags: { img: (_, attribs) => cleanPicture(attribs, links > 0), '*': cleanTag },
   });
-  return deepest < MOST_NESTED ? cleaned : '';
-};
-
-/**
- * HTML from others as it may be shown. Empty when nothing of it can be, or
- * not all: the message's plain text then says what it says.
- */
-export const sanitizeCustomHtml = (customHtml: string): string =>
-  withBoundedFormatting(clean(customHtml));
-
-export const sanitizeText = (body: string) => {
-  const tagsToReplace: Record<string, string> = {
-    '&': '&amp;',
-    '<': '&lt;',
-    '>': '&gt;',
-    '"': '&quot;',
-    "'": '&#39;',
-  };
-  return body.replace(/[&<>'"]/g, (tag) => tagsToReplace[tag] || tag);
+  return deepest < UNREADABLE_DEPTH ? withoutWideFormats(clean) : '';
 };

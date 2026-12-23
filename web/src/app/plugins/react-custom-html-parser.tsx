@@ -1,691 +1,643 @@
-/* eslint-disable jsx-a11y/alt-text */
+/* eslint-disable no-use-before-define */
+// Reads the text of messages, plain and formatted, into what the app shows for
+// it: links, people and rooms, emoji, code, spoilers and pictures. Formatted
+// text has been cleaned before (`utils/sanitize.ts`).
+
 import React, {
   CSSProperties,
-  ComponentProps,
   ComponentPropsWithoutRef,
-  ReactEventHandler,
+  KeyboardEvent,
+  MouseEvent,
+  ReactElement,
   ReactNode,
+  memo,
   useId,
   useMemo,
   useState,
 } from 'react';
-import parse, {
-  Element,
-  Text as DOMText,
-  DOMNode,
-  HTMLReactParserOptions,
-  attributesToProps,
-  domToReact,
-} from 'html-react-parser';
 import classNames from 'classnames';
-import { Box, Chip, config, Header, Icon, IconButton, Icons, Scroll, Text, toRem } from 'folds';
+import parse, { DOMNode, HTMLReactParserOptions, domToReact } from 'html-react-parser';
+import { ChildNode, Element, Text as DomText, isTag, isText } from 'domhandler';
 import { IntermediateRepresentation, Opts as LinkifyOpts, OptFn } from 'linkifyjs';
+import { Box, Chip, Header, Icon, IconButton, Icons, Scroll, Text } from 'folds';
 import { ErrorBoundary } from 'react-error-boundary';
-import { ChildNode } from 'domhandler';
-import { codeBlockAttribs, extractTextFromChildren, spoilerReason } from './htmlNodes';
+import * as css from '../styles/CustomHtml.css';
+import { NotificationText, useMentionHighlightSuppressed } from '../components/NotificationText';
+import { nameApart } from '../components/nameApart';
 import { CustomEmoji } from '../components/message/CustomEmoji';
 import { InlinePicture } from '../components/message/InlinePicture';
 import { ClosedSpoiler, Spoiler } from '../components/message/Spoiler';
-import { nameApart } from '../components/nameApart';
-import { NotificationText, useMentionHighlightSuppressed } from '../components/NotificationText';
-import * as css from '../styles/CustomHtml.css';
-import { getMxIdLocalPart } from '../utils/matrix';
-import { SPOILER_INSIDE, onlySpoilers, separateSpoilers } from '../utils/spoilers';
-import { inWrittenOrder, otherAddress, saysMoreThanRoom, setsDirection } from '../utils/linkWords';
-import { Ink, THEMES, namedColor, readableColor } from '../utils/textColors';
-import { ADDRESS_OR_EMOJI_REG_G, sanitizeForRegex } from '../utils/regex';
-import { getHexcodeForEmoji, getShortcodeFor } from './emoji';
+import { usePushNotice } from '../hooks/useNotice';
+import { useTimeoutToggle } from '../hooks/useTimeoutToggle';
+import { copyToClipboard } from '../utils/dom';
 import { findAndReplace } from '../utils/findAndReplace';
+import { onEnterOrSpace } from '../utils/keyboard';
+import { inWrittenOrder, otherAddress, saysMoreThanRoom, setsDirection } from '../utils/linkWords';
+import { getMxIdLocalPart } from '../utils/matrix';
+import { ADDRESS_OR_EMOJI_REG_G, sanitizeForRegex } from '../utils/regex';
+import { SPOILER_INSIDE, onlySpoilers, separateSpoilers } from '../utils/spoilers';
+import { Ink, THEMES, Theme, namedColor, readableColor } from '../utils/textColors';
+import { CodeText } from './code-colors/CodeText';
+import { countLines, languageTitle } from './code-colors/colored';
+import { surelyIn } from './code-colors/surely';
+import { getHexcodeForEmoji, getShortcodeFor } from './emoji';
+import { codeBlockAttribs, extractTextFromChildren, spoilerReason } from './htmlNodes';
 import {
+  getMatrixToRoom,
+  getMatrixToRoomEvent,
+  getMatrixToUser,
   parseMatrixToRoom,
   parseMatrixToRoomEvent,
   parseMatrixToUser,
   testMatrixTo,
 } from './matrix-to';
-import { onEnterOrSpace } from '../utils/keyboard';
-import { copyToClipboard, tryDecodeURIComponent } from '../utils/dom';
-import { useTimeoutToggle } from '../hooks/useTimeoutToggle';
-import { CodeText } from './code-colors/CodeText';
-import { countLines, languageTitle } from './code-colors/colored';
-import { surelyIn } from './code-colors/surely';
+
+/** What the reader asks of the account and the room a message is in. */
+export type MessageRenderContext = {
+  /** The user who reads. */
+  userId: string;
+  /** A room the user knows, by its ID or its address. */
+  room: (roomIdOrAlias: string) => { roomId: string; name: string } | undefined;
+  /** What a person is called in the message's room. */
+  memberName: (userId: string) => string | undefined;
+  /** The same as an element that follows a new name, with what to show while there is none. */
+  liveMemberName?: (userId: string, fallback: string) => ReactNode;
+  mediaUrl: (mxc: string) => string | null | undefined;
+};
+
+/* Links */
+
+const OUTSIDE = { target: '_blank', rel: 'noopener noreferrer' };
 
 export const LINKIFY_OPTS: LinkifyOpts = {
-  attributes: {
-    target: '_blank',
-    rel: 'noreferrer noopener',
-  },
+  attributes: OUTSIDE,
   validate: {
-    url: (value) => /^(https|http|ftp|mailto|magnet)?:/.test(value),
+    // Not what only looks like an address, such as a file's name.
+    url: (value) => /^(?:https?|ftp|mailto|magnet):/i.test(value),
   },
-  ignoreTags: ['span'],
 };
 
-export const makeMentionCustomProps = (
-  handleMentionClick?: ReactEventHandler<HTMLElement>
-): ComponentPropsWithoutRef<'a'> =>
-  ({
-    style: { cursor: 'pointer' },
-    target: '_blank',
-    rel: 'noreferrer noopener',
-    role: 'link',
-    'data-internal-mention': handleMentionClick ? 'true' : undefined,
-    tabIndex: handleMentionClick ? 0 : -1,
-    onKeyDown: handleMentionClick ? onEnterOrSpace(handleMentionClick) : undefined,
-    onClick: handleMentionClick,
-  } as ComponentPropsWithoutRef<'a'>);
+/* Emoji */
 
-/**
- * What rendering a message needs to know about the account and its rooms:
- * who the user is, what rooms and members are called, and where media loads
- * from.
- */
-export type MessageRenderContext = {
-  userId: string | null;
-  /** A room the account is in, by ID or alias. */
-  room(roomIdOrAlias: string): { roomId: string; name: string } | undefined;
-  /** The display name of a member of the room the message is shown in. */
-  memberName(userId: string): string | undefined;
-  /**
-   * Draws a mentioned member's name so that it follows the member (it arrives
-   * with the member list, or changes); `fallback` is the name known now, or
-   * the user ID's local part. Without it the name is `memberName` as drawn.
-   */
-  renderMemberName?(userId: string, fallback: string): ReactNode;
-  /** The address an `mxc://` URI loads from. */
-  mediaUrl(mxcUrl: string): string | null;
+const emojiPiece = (emoji: string, key: number): ReactElement => (
+  <span key={key} className={css.EmoticonBase}>
+    <span className={css.Emoticon()} title={getShortcodeFor(getHexcodeForEmoji(emoji))}>
+      {emoji}
+    </span>
+  </span>
+);
+
+/** The text with each of its emoji a little larger, and named under the pointer. */
+export const scaleSystemEmoji = (text: string): (string | ReactElement)[] =>
+  findAndReplace<string | ReactElement, string>(
+    text,
+    ADDRESS_OR_EMOJI_REG_G,
+    ({ 0: found, 1: emoji, index }) => (emoji ? emojiPiece(emoji, index ?? 0) : found),
+    (part) => part
+  );
+
+/** A message with a spoiler in one line: its words and emoji, the spoilers closed. */
+export const scaleSystemEmojiWithSpoilers = (formattedHtml: string): ReactNode => {
+  const options: HTMLReactParserOptions = {
+    replace: (node) => {
+      if (isText(node as ChildNode)) return <>{scaleSystemEmoji((node as DomText).data)}</>;
+      const reason = spoilerReason(node as ChildNode);
+      if (reason === undefined) return undefined;
+      return (
+        <ClosedSpoiler reason={reason || undefined}>
+          {domToReact((node as Element).children as DOMNode[], options)}
+        </ClosedSpoiler>
+      );
+    },
+  };
+  return parse(onlySpoilers(formattedHtml).replace(/\s+/g, ' ').trim(), options);
 };
 
-function UserMentionPill({
-  href,
-  userId,
-  selfHighlight,
-  label,
-  customProps,
-}: {
-  href: string;
-  userId: string;
-  selfHighlight: boolean;
-  label: ReactNode;
-  customProps: ComponentPropsWithoutRef<'a'>;
-}) {
+/* Marks of a search */
+
+/** Finds any of these words, however large their letters are; undefined for none. */
+export const makeHighlightRegex = (words: string[]): RegExp | undefined => {
+  const parts = words.filter(Boolean).map(sanitizeForRegex);
+  return parts.length > 0 ? new RegExp(parts.join('|'), 'gi') : undefined;
+};
+
+export const highlightText = (regex: RegExp, texts: string[]): ReactNode[] =>
+  texts.flatMap((text) =>
+    findAndReplace<ReactNode, ReactNode>(
+      text,
+      regex,
+      (match) => (
+        <span key={`${text}-${match.index}`} className={css.highlightText}>
+          {match[0]}
+        </span>
+      ),
+      (part) => part
+    )
+  );
+
+/* People, rooms and messages */
+
+type MentionProps = ComponentPropsWithoutRef<'a'> & {
+  'data-mention-id': string;
+  /** It is about the user, or the room that is open. */
+  highlight?: boolean;
+  /** Its sender's own words are shown, as those of any other link. */
+  plain?: boolean;
+};
+function Mention({ highlight, plain, children, ...props }: MentionProps) {
   const suppressed = useMentionHighlightSuppressed();
-  const highlighted = selfHighlight && !suppressed;
+  const stands = (highlight && !plain && !suppressed) || undefined;
   return (
     <a
-      href={href}
-      {...customProps}
-      className={css.Mention({ highlight: highlighted })}
-      data-mention-id={userId}
-      data-mention-highlight={highlighted ? 'true' : undefined}
+      {...props}
+      className={plain ? undefined : css.Mention({ highlight: stands })}
+      data-internal-mention="true"
+      data-mention-highlight={stands}
     >
-      @{label}
+      {children}
     </a>
   );
 }
 
-/** What a link says, as text and as it is shown. */
-type LinkWords = { text: string; shown: () => ReactNode };
+type MentionCustomProps = ComponentPropsWithoutRef<'a'>;
+
+/** What makes a link to a person or a room one of the app's own, given what to do when it is pressed. */
+export const makeMentionCustomProps = (
+  handler?: (evt: MouseEvent<HTMLElement> | KeyboardEvent<HTMLElement>) => void
+): MentionCustomProps => ({
+  ...OUTSIDE,
+  role: 'link',
+  tabIndex: handler ? 0 : -1,
+  onClick: handler,
+  onKeyDown: handler && onEnterOrSpace(handler),
+});
+
+type Named = { roomId?: string; name?: string };
+
+/** The props of a link to a room or to a message in it, and that room as far as it is known. */
+const roomLink = (
+  context: MessageRenderContext,
+  currentRoomId: string,
+  href: string
+): { props: MentionProps; room: Named; isMessage: boolean } | undefined => {
+  const event = parseMatrixToRoomEvent(href);
+  const target = event ?? parseMatrixToRoom(href);
+  if (!target) return undefined;
+  const { roomIdOrAlias, viaServers } = target;
+  const room = context.room(roomIdOrAlias);
+  return {
+    props: {
+      href: event
+        ? getMatrixToRoomEvent(roomIdOrAlias, event.eventId, viaServers, event.threadRootId)
+        : getMatrixToRoom(roomIdOrAlias, viaServers),
+      highlight: !event && (room?.roomId ?? roomIdOrAlias) === currentRoomId,
+      'data-mention-id': roomIdOrAlias,
+      ...{
+        'data-mention-event-id': event?.eventId,
+        'data-mention-thread-id': event?.threadRootId,
+        'data-mention-via': viaServers?.join(','),
+      },
+    },
+    room: { roomId: room?.roomId ?? roomIdOrAlias, name: room?.name },
+    isMessage: !!event,
+  };
+};
 
 /**
- * A link to a person, a room or a message as a mention: it always says whom or
- * what it leads to, by the name they have here or else their ID. A link to a
- * room or a message whose own words say more than that stays a link.
+ * A link to a person, a room or a message, called what they are called here;
+ * undefined for any other link.
  */
 export const renderMention = (
   context: MessageRenderContext,
-  currentRoomId: string | undefined,
+  currentRoomId: string,
   href: string,
-  customProps: ComponentPropsWithoutRef<'a'>,
-  words?: LinkWords
-) => {
+  customProps: MentionCustomProps
+): ReactElement | undefined => {
   const userId = parseMatrixToUser(href);
   if (userId) {
-    const label = context.renderMemberName
-      ? context.renderMemberName(
-          userId,
-          context.memberName(userId) ?? getMxIdLocalPart(userId) ?? userId
-        )
-      : nameApart(context.memberName(userId) ?? getMxIdLocalPart(userId) ?? userId);
+    const name = context.memberName(userId) || getMxIdLocalPart(userId) || userId;
     return (
-      <UserMentionPill
-        href={href}
-        userId={userId}
-        selfHighlight={context.userId === userId}
-        label={label}
-        customProps={customProps}
-      />
+      <Mention
+        {...customProps}
+        href={getMatrixToUser(userId)}
+        data-mention-id={userId}
+        highlight={userId === context.userId}
+      >
+        @{context.liveMemberName?.(userId, name) ?? nameApart(name)}
+      </Mention>
     );
   }
-
-  const toRoom = parseMatrixToRoom(href);
-  const toEvent = toRoom ? undefined : parseMatrixToRoomEvent(href);
-  const target = toRoom ?? toEvent;
-  if (!target) return undefined;
-
-  const { roomIdOrAlias, viaServers } = target;
-  const room = context.room(roomIdOrAlias);
-  const mentionId = room?.roomId ?? roomIdOrAlias;
-  const linkProps = {
-    href,
-    ...customProps,
-    'data-mention-id': mentionId,
-    'data-mention-event-id': toEvent?.eventId,
-    'data-mention-thread-root-id': toEvent?.threadRootId,
-    'data-mention-via': viaServers?.join(','),
-  };
-  if (words && saysMoreThanRoom(words.text, room?.name)) {
-    return <a {...linkProps}>{words.shown()}</a>;
-  }
-  const name = nameApart(room ? `#${room.name}` : roomIdOrAlias);
+  const link = roomLink(context, currentRoomId, href);
+  if (!link) return undefined;
+  const { props, room, isMessage } = link;
   return (
-    <a {...linkProps} className={css.Mention({ highlight: currentRoomId === mentionId })}>
-      {toEvent && (toEvent.threadRootId ? 'Thread message: ' : 'Message: ')}
-      {name}
-    </a>
+    <Mention {...customProps} {...props}>
+      {isMessage && 'Message: '}
+      {room.name ? '#' : props['data-mention-id']}
+      {room.name && nameApart(room.name)}
+    </Mention>
   );
 };
 
+/** Draws the addresses found in a text, those of people and rooms by `mention`. */
 export const factoryRenderLinkifyWithMention = (
-  mentionRender: (href: string) => React.JSX.Element | undefined
-): OptFn<(ir: IntermediateRepresentation) => any> => {
-  const render: OptFn<(ir: IntermediateRepresentation) => any> = ({
-    tagName,
-    attributes,
-    content,
-  }) => {
-    if (tagName === 'a' && testMatrixTo(tryDecodeURIComponent(attributes.href))) {
-      const mention = mentionRender(tryDecodeURIComponent(attributes.href));
-      if (mention) return mention;
-    }
-
-    return <a {...attributes}>{content}</a>;
-  };
-  return render;
-};
-
-export const scaleSystemEmoji = (text: string): (string | React.JSX.Element)[] => {
-  const parts: (string | React.JSX.Element)[] = [];
-  let end = 0;
-  Array.from(text.matchAll(ADDRESS_OR_EMOJI_REG_G)).forEach(({ 1: emoji, index = 0 }) => {
-    if (!emoji) return;
-    parts.push(text.slice(end, index));
-    parts.push(
-      <span key={`scaleSystemEmoji-${parts.length}`} className={css.EmoticonBase}>
-        <span className={css.Emoticon()} title={getShortcodeFor(getHexcodeForEmoji(emoji))}>
-          {emoji}
-        </span>
-      </span>
-    );
-    end = index + emoji.length;
-  });
-  parts.push(text.slice(end));
-  return parts;
-};
-
-/** The same for the words of a link. */
-export const scaleLinkEmoji = (text: string) => scaleSystemEmoji(inWrittenOrder(text));
-
-// Render a reply preview from a formatted body, keeping spoiler contents
-// censored. The plain `body` has no spoiler markup, so deriving the preview
-// from it would leak spoilered text. We strip the formatted body down to plain
-// text plus spoiler spans, then render those spans hidden and non-interactive.
-export const scaleSystemEmojiWithSpoilers = (formattedBody: string): ReactNode => {
-  const opts: HTMLReactParserOptions = {
-    replace: (domNode) => {
-      if (domNode instanceof DOMText) {
-        return <>{scaleSystemEmoji(domNode.data)}</>;
-      }
-      const reason = spoilerReason(domNode);
-      if (reason !== undefined) {
-        return (
-          <ClosedSpoiler reason={reason}>
-            {domToReact((domNode as Element).children as DOMNode[], opts)}
-          </ClosedSpoiler>
-        );
-      }
-      return undefined;
-    },
+  mention: (href: string) => ReactElement | undefined
+): OptFn<(ir: IntermediateRepresentation) => unknown> =>
+  function drawLink(link) {
+    const { tagName, attributes, content } = link;
+    const { href } = attributes;
+    const found =
+      tagName === 'a' && typeof href === 'string' && testMatrixTo(href) ? mention(href) : undefined;
+    return found ?? React.createElement(tagName, attributes, content);
   };
 
-  return parse(onlySpoilers(formattedBody), opts);
+/* Code */
+
+/** A longer block is folded at first. */
+const FOLDED_LINES = 14;
+
+/** Whether a title says no more than what file the code is from. */
+const isFileName = (title: string): boolean =>
+  title.length <= 200 && /^[^\s:\p{C}]*\.[^\s:/.\p{C}]+$/u.test(title);
+
+const codeTitle = (code: string, language: string | undefined): string => {
+  const named = language ?? surelyIn(code);
+  if (!named) return 'Code';
+  // A name nobody knows is shown as it is, if it is one.
+  return languageTitle(named) ?? (/^[\w.+#-]{1,40}$/.test(named) ? named : 'Code');
 };
 
-/** Matches any of these texts, each taken literally; an empty one matches nothing. */
-export const makeHighlightRegex = (highlights: string[]): RegExp | undefined => {
-  // An empty alternative would match everywhere without getting ahead: endlessly.
-  const pattern = highlights.filter(Boolean).map(sanitizeForRegex).join('|');
-  if (!pattern) return undefined;
-  return new RegExp(pattern, 'gi');
+type CodeBlockProps = {
+  code: string;
+  language?: string;
+  /** What its sender calls it. */
+  label?: string;
+  highlightRegex?: RegExp;
 };
-
-export const highlightText = (
-  regex: RegExp,
-  data: (string | React.JSX.Element)[]
-): (string | React.JSX.Element)[] =>
-  data.flatMap((text) => {
-    if (typeof text !== 'string') return text;
-
-    return findAndReplace(
-      text,
-      regex,
-      (match, pushIndex) => (
-        <span key={`highlight-${pushIndex}`} className={css.highlightText}>
-          {match[0]}
-        </span>
-      ),
-      (txt) => txt
-    );
-  });
-
-/** The name of the language in the class of a `code` element. */
-const languageOfClass = (className: string | undefined): string | undefined =>
-  className?.split(' ')[0].replace(/^language-/, '') || undefined;
-
-// Letters, digits and signs that show, with a dot between them.
-const FILE_NAME =
-  /^(?!.*[\u115F\u1160\u2800\u3164\uFFA0])[\p{L}\p{M}\p{N}\p{P}\p{S}]+\.[\p{L}\p{N}_+~-]+$/u;
-const LANGUAGE_NAME = /^[\w+#.-]{1,24}$/;
-
-export function CodeBlock({ children, content }: { children: ChildNode[]; content: ReactNode }) {
-  const attribs = codeBlockAttribs(children);
-  const label = attribs?.['data-label'];
-  const language = languageOfClass(attribs?.class);
-  const contentId = useId();
-
-  const LINE_LIMIT = 14;
-  const [largeCodeBlock, lines, known] = useMemo(() => {
-    const code = extractTextFromChildren(children);
-    const name = language ?? surelyIn(code);
-    const count = countLines(code);
-    return [
-      count > LINE_LIMIT,
-      // The end of the last line starts no other.
-      code.endsWith('\n') ? count - 1 : count,
-      name && languageTitle(name),
-    ];
-  }, [children, language]);
-  // What the sender calls it: its file, or a language not known here.
-  let given = known || !language || !LANGUAGE_NAME.test(language) ? undefined : language;
-  if (label && FILE_NAME.test(label)) given = label;
-
-  const [expanded, setExpand] = useState(false);
+const CodeBlock = memo(({ code, language, label, highlightRegex }: CodeBlockProps) => {
+  const id = useId();
+  const [open, setOpen] = useState(false);
   const [copied, setCopied] = useTimeoutToggle();
+  const pushNotice = usePushNotice();
+  const file = label && isFileName(label) ? label : undefined;
+  const title = useMemo(() => file ?? codeTitle(code, language), [file, code, language]);
+  const lines = useMemo(() => countLines(code) - (code.endsWith('\n') ? 1 : 0), [code]);
+  const long = lines > FOLDED_LINES;
 
-  const handleCopy = () => {
-    copyToClipboard(extractTextFromChildren(children));
-    setCopied();
-  };
-
-  const toggleExpand = () => {
-    setExpand(!expanded);
+  const copy = async () => {
+    if (await copyToClipboard(code)) setCopied();
+    else pushNotice('Could not copy the code.', 'error');
   };
 
   return (
-    <Text size="T300" as="pre" className={css.CodeBlock}>
-      <Header data-copy="skip" variant="Surface" size="400" className={css.CodeBlockHeader}>
-        <Box grow="Yes" alignItems="Center" gap="200">
-          <Text size="L400" truncate className={given && css.CodeBlockName}>
-            {given ?? known ?? 'Code'}
+    <Text as="pre" size="T400" className={css.CodeBlock}>
+      <Header variant="SurfaceVariant" size="300" className={css.CodeBlockHeader} data-copy="skip">
+        <Box grow="Yes" alignItems="Center" gap="200" style={{ minWidth: 0 }}>
+          <Text as="span" size="L400" truncate className={file && css.CodeBlockFile}>
+            {title}
           </Text>
-          {largeCodeBlock && (
-            <Text className={css.CodeBlockLines} size="T200" priority="300">
+          {long && (
+            <Text as="span" size="T200" priority="300" style={{ flexShrink: 0 }}>
               {`${lines} lines`}
             </Text>
           )}
         </Box>
-        <Box shrink="No" alignItems="Center" gap="200">
-          <Chip
-            variant={copied ? 'Success' : 'Surface'}
-            fill="None"
-            radii="Pill"
-            onClick={handleCopy}
-            before={copied && <Icon size="50" src={Icons.Check} />}
+        <Chip
+          variant={copied ? 'Success' : 'SurfaceVariant'}
+          radii="300"
+          style={{ flexShrink: 0 }}
+          onClick={copy}
+          before={copied && <Icon size="50" src={Icons.Check} />}
+        >
+          <Text as="span" size="B300">
+            {copied ? 'Copied' : 'Copy'}
+          </Text>
+        </Chip>
+        {long && (
+          <IconButton
+            size="300"
+            variant="SurfaceVariant"
+            radii="300"
+            aria-label="Show all lines"
+            aria-expanded={open}
+            aria-controls={id}
+            onClick={() => setOpen(!open)}
           >
-            <Text size="B300">{copied ? 'Copied' : 'Copy'}</Text>
-          </Chip>
-          {largeCodeBlock && (
-            <IconButton
-              size="300"
-              variant="SurfaceVariant"
-              outlined
-              radii="300"
-              onClick={toggleExpand}
-              aria-label="Show all lines"
-              aria-expanded={expanded}
-              aria-controls={contentId}
-            >
-              <Icon size="50" src={expanded ? Icons.ChevronTop : Icons.ChevronBottom} />
-            </IconButton>
-          )}
-        </Box>
+            <Icon size="50" src={open ? Icons.ChevronTop : Icons.ChevronBottom} />
+          </IconButton>
+        )}
       </Header>
       <Scroll
-        data-code-scroll
-        style={{
-          maxHeight: largeCodeBlock && !expanded ? toRem(300) : undefined,
-          paddingBottom: largeCodeBlock ? config.space.S400 : undefined,
-        }}
+        id={id}
+        className={classNames(css.CodeBlockScroll, long && !open && css.CodeBlockFolded)}
         direction="Both"
         variant="SurfaceVariant"
         size="300"
         visibility="Hover"
         hideTrack
+        data-code-scroll
       >
-        <div id={contentId} className={css.CodeBlockInternal}>
-          {content}
+        <div className={css.CodeBlockInternal}>
+          <ErrorBoundary fallback={<code>{code}</code>}>
+            <CodeText
+              className={language && `language-${language}`}
+              code={code}
+              language={language}
+              highlightRegex={highlightRegex}
+            />
+          </ErrorBoundary>
         </div>
       </Scroll>
-      {largeCodeBlock && !expanded && <Box className={css.CodeBlockBottomShadow} />}
     </Text>
   );
-}
+});
+CodeBlock.displayName = 'CodeBlock';
 
-/**
- * How the headings of a message show, and which they are on the page: below
- * the page's own, which are of the first two levels.
- */
-const HEADINGS: Partial<
-  Record<string, { as: 'h3' | 'h4' | 'h5' | 'h6'; size: ComponentProps<typeof Text>['size'] }>
-> = {
+/* Colors */
+
+const THEME_NAMES: Theme[] = ['light', 'dark'];
+
+/** The color for a text in each theme, as the variables of the class `Ink`. */
+const inkStyle = (ink: Ink): CSSProperties =>
+  Object.fromEntries(
+    THEME_NAMES.map((theme) => [`--ink-${theme}`, readableColor(ink, theme) ?? ink.color]).filter(
+      ([, shown]) => shown !== undefined
+    )
+  );
+
+/** The same for a link, which has a color of its own in each theme. */
+const linkInkStyle = (background: string): CSSProperties =>
+  Object.fromEntries(
+    THEME_NAMES.map((theme) => {
+      const { link } = THEMES[theme];
+      return [`--ink-${theme}`, readableColor({ color: link, background }, theme) ?? link];
+    })
+  );
+
+/* Formatted text */
+
+const HEADINGS = {
   h1: { as: 'h3', size: 'H2' },
   h2: { as: 'h4', size: 'H3' },
   h3: { as: 'h5', size: 'H4' },
-  h4: { as: 'h6', size: 'H4' },
-  h5: { as: 'h6', size: 'H5' },
+  h4: { as: 'h6', size: 'H5' },
+  h5: { as: 'h6', size: 'H6' },
   h6: { as: 'h6', size: 'H6' },
-};
+} as const;
 
-/** The colors an element of a message was given; cleaned HTML has them as digits. */
-const colorsOf = ({ name, attribs }: Element): Ink => {
-  const { style = '', color } = attribs;
-  return {
-    color:
-      style.match(/(?:^|;)\s*color:\s*(#\w+)/)?.[1] ??
-      (name === 'font' && color ? namedColor(color) : undefined),
-    background: style.match(/background-color:\s*(#\w+)/)?.[1],
-  };
-};
+/** Whether some element in these nodes is as asked. */
+const holds = (nodes: ChildNode[], check: (element: Element) => boolean): boolean =>
+  nodes.some((node) => isTag(node) && (check(node) || holds(node.children, check)));
 
-/** The colors of the text in an element and behind it, `around` those of the text it is in. */
-const inkIn = (element: Element, around: Ink): Ink => {
-  let color: string | undefined;
-  let behind: Ink | undefined;
-  for (let up: DOMNode | null = element; up && !(color && behind); up = up.parent as DOMNode) {
-    if (up instanceof Element) {
-      const own = colorsOf(up);
-      color ??= own.color;
-      if (!behind && own.background) behind = { background: own.background };
-      else if (!behind && spoilerReason(up) !== undefined) behind = { inSpoiler: true };
-    }
-  }
-  return { ...(behind ?? around), color: color ?? around.color };
-};
+const isPicture = ({ name, attribs }: Element): boolean =>
+  name === 'img' && attribs['data-mx-emoticon'] === undefined;
 
-/** How text in these colors is shown: as its sender chose, or so that it can be read. */
-const inkStyle = (ink: Ink): { className?: string; style: CSSProperties } => {
-  const { color, background } = ink;
-  const readable = (['light', 'dark'] as const).map((theme) => ({
-    text: readableColor(ink, theme),
-    link: background && readableColor({ ...ink, color: THEMES[theme].link }, theme),
-  }));
-  const [light, dark] = readable;
-  if (!readable.some(({ text, link }) => text || link))
-    return { style: { color, backgroundColor: background } };
-  return {
-    className: css.OwnInk,
-    style: {
-      backgroundColor: background,
-      '--ink-light': light.text ?? color ?? 'currentcolor',
-      '--ink-dark': dark.text ?? color ?? 'currentcolor',
-      '--ink-link-light': light.link ?? THEMES.light.link,
-      '--ink-link-dark': dark.link ?? THEMES.dark.link,
-    } as CSSProperties,
-  };
-};
-
-const BLOCK = /<(?:blockquote|details|div|h[1-6]|hr|ol|p|pre|table|ul)[ >/]/;
-const PICTURE = /<img(?![^>]* data-mx-emoticon)/;
-/** What a spoiler has to have room for, from the HTML it carries or else from its nodes. */
-const heldBy = (
-  html: string | undefined,
-  children: DOMNode[]
-): 'blocks' | 'picture' | undefined => {
-  if (html && BLOCK.test(html)) return 'blocks';
-  const picture = (node: DOMNode): boolean =>
-    node instanceof Element &&
-    ((node.name === 'img' && !('data-mx-emoticon' in node.attribs)) ||
-      (node.children as DOMNode[]).some(picture));
-  return (html ? PICTURE.test(html) : children.some(picture)) ? 'picture' : undefined;
-};
-
-/** Where a part of a message stands that is read by itself. */
-type Around = { link: boolean; ink: Ink };
-
-/** Cleaned HTML as it is shown. */
-export const parseMessageHtml = (clean: string, options: HTMLReactParserOptions): ReactNode =>
-  parse(
-    separateSpoilers(
-      setsDirection(clean) ? clean.replace(/<a(?=[ >])/g, '<a data-apart="true"') : clean
-    ),
-    options
-  );
-
-const isWithin = (node: DOMNode, name: string): boolean => {
-  for (let up = node.parent; up; up = up.parent) {
-    if ('name' in up && up.name === name) return true;
-  }
-  return false;
-};
-
-type HtmlParserParams = {
+type ParserOptions = {
   linkifyOpts: LinkifyOpts;
   highlightRegex?: RegExp;
-  handleMentionClick?: ReactEventHandler<HTMLElement>;
-  useAuthentication?: boolean;
+  handleMentionClick?: Parameters<typeof makeMentionCustomProps>[0];
+};
+/** What a part of a message stands in. */
+type Around = {
+  /** The colors its sender gave it, and whether a spoiler is behind it. */
+  ink: Ink;
+  /** It is in a link, whose words change the direction of what follows or not. */
+  link?: { turns: boolean };
 };
 
+/** How to read cleaned HTML for a room; made once for all of its messages. */
 export const getHtmlParser = (
   context: MessageRenderContext,
-  roomId: string | undefined,
-  params: HtmlParserParams
+  roomId: string,
+  { linkifyOpts, highlightRegex, handleMentionClick }: ParserOptions
 ): HTMLReactParserOptions => {
-  const renderPlainText = (text: string) => text;
-  const renderBlockCode = (code: string, props: ComponentPropsWithoutRef<'code'>) => (
-    <ErrorBoundary fallback={<code {...props}>{code}</code>}>
-      <CodeText
-        {...props}
-        code={code}
-        language={languageOfClass(props.className)}
-        highlightRegex={params.highlightRegex}
+  const mentionProps = makeMentionCustomProps(handleMentionClick);
+
+  const readerIn = (around: Around): HTMLReactParserOptions => {
+    const { ink, link } = around;
+
+    const childrenOf = (node: Element, within?: Partial<Around>): ReactNode =>
+      domToReact(node.children as DOMNode[], within ? readerIn({ ...around, ...within }) : options);
+
+    const readText = (node: DomText): ReactElement => (
+      <NotificationText
+        text={node.data}
+        node={node}
+        render={link?.turns ? (part) => scaleSystemEmoji(inWrittenOrder(part)) : scaleSystemEmoji}
+        linkifyOpts={link ? undefined : linkifyOpts}
+        highlightRegex={highlightRegex}
       />
-    </ErrorBoundary>
-  );
-  const optionsWithin = (around: Around): HTMLReactParserOptions => {
-    const opts: HTMLReactParserOptions = {
-      replace: (domNode) => {
-        if (domNode instanceof Element && 'name' in domNode) {
-          const { name, attribs } = domNode;
-          // An element parsed from HTML holds only these kinds of nodes.
-          const children = domNode.children as DOMNode[];
-          // The attributes read below come from the HTML as text.
-          const props = attributesToProps(attribs) as ReturnType<typeof attributesToProps> &
-            Record<string, string>;
+    );
 
-          const heading = HEADINGS[name];
-          if (heading) {
-            return (
-              <Text {...props} as={heading.as} className={css.Heading} size={heading.size}>
-                {domToReact(children, opts)}
-              </Text>
-            );
-          }
+    const readLink = (node: Element): ReactElement => {
+      const { href } = node.attribs;
+      const words = extractTextFromChildren(node.children);
+      const turns = setsDirection(words);
+      const apart = { 'data-apart': turns || undefined };
+      const children = () => childrenOf(node, { link: { turns } });
+      if (!href) return <a {...apart}>{children()}</a>;
 
-          if (name === 'p') {
-            return (
-              <Text
-                {...props}
-                className={classNames(css.Paragraph, css.MarginSpaced)}
-                size="Inherit"
-              >
-                {domToReact(children, opts)}
-              </Text>
-            );
-          }
-
-          if (name === 'pre') {
-            const codeAttribs = codeBlockAttribs(children);
-            const codeProps = codeAttribs ? attributesToProps(codeAttribs) : {};
-            return (
-              <CodeBlock content={renderBlockCode(extractTextFromChildren(children), codeProps)}>
-                {children}
-              </CodeBlock>
-            );
-          }
-
-          if (name === 'blockquote') {
-            return (
-              <Text {...props} dir="auto" size="Inherit" as="blockquote" className={css.BlockQuote}>
-                {domToReact(children, opts)}
-              </Text>
-            );
-          }
-
-          if (name === 'ul') {
-            return (
-              <ul {...props} dir="auto" className={css.List}>
-                {domToReact(children, opts)}
-              </ul>
-            );
-          }
-          if (name === 'ol') {
-            return (
-              <ol {...props} dir="auto" className={css.List}>
-                {domToReact(children, opts)}
-              </ol>
-            );
-          }
-
-          if (name === 'table') {
-            return (
-              <div dir="auto" className={css.TableScroll}>
-                <table {...props} className={css.Table}>
-                  {domToReact(children, opts)}
-                </table>
-              </div>
-            );
-          }
-
-          if (name === 'code') {
-            return (
-              <Text as="code" size="T300" {...props} className={css.Code}>
-                <NotificationText
-                  text={extractTextFromChildren(children)}
-                  render={renderPlainText}
-                  highlightRegex={params.highlightRegex}
-                />
-              </Text>
-            );
-          }
-
-          if (name === 'a' && props.href) {
-            const text = extractTextFromChildren(children);
-            const href = tryDecodeURIComponent(props.href);
-            const mention =
-              testMatrixTo(href) &&
-              renderMention(
-                context,
-                roomId,
-                href,
-                {
-                  ...makeMentionCustomProps(params.handleMentionClick),
-                  ...('data-apart' in props && { 'data-apart': true }),
-                },
-                { text, shown: () => domToReact(children, opts) }
-              );
-            if (mention) return mention;
-
-            const other = otherAddress(text, props.href);
-            if (other) {
-              return (
-                <a {...props} title={other} data-other-address="true">
-                  {domToReact(children, opts)}
-                </a>
-              );
-            }
-          }
-
-          const reason = spoilerReason(domNode);
-          if (reason !== undefined) {
-            const inside = props[SPOILER_INSIDE];
-            const ink = inkIn(domNode, around.ink);
-            return (
-              <Spoiler reason={reason} holds={heldBy(inside, children)} {...inkStyle(ink)}>
-                {inside === undefined
-                  ? domToReact(children, opts)
-                  : parseMessageHtml(
-                      inside,
-                      optionsWithin({ link: around.link || isWithin(domNode, 'a'), ink })
-                    )}
-              </Spoiler>
-            );
-          }
-
-          if (name === 'span' || name === 'font') {
-            const { color, background } = colorsOf(domNode);
-            if (color || background || props.color) {
-              return React.createElement(
-                name,
-                {
-                  ...props,
-                  color: undefined,
-                  ...(color || background ? inkStyle(inkIn(domNode, around.ink)) : {}),
-                },
-                domToReact(children, opts)
-              );
-            }
-          }
-
-          if (name === 'img') {
-            const htmlSrc = context.mediaUrl(props.src);
-            if (htmlSrc && props.src.startsWith('mxc://') === false) {
-              return (
-                <a href={htmlSrc} target="_blank" rel="noreferrer noopener">
-                  {props.alt || props.title || htmlSrc}
-                </a>
-              );
-            }
-            if (htmlSrc && 'data-mx-emoticon' in props) {
-              return <CustomEmoji {...props} mxc={props.src} size={64} roomId={roomId} />;
-            }
-            if (htmlSrc) {
-              const { src, alt, title, width, height } = props;
-              const picture = { mxc: src, alt, title, width, height, roomId };
-              return <InlinePicture key={src} {...picture} />;
-            }
-          }
-        }
-
-        if (domNode instanceof DOMText) {
-          // An address in a link is a part of it, however far within.
-          const inLink = around.link || isWithin(domNode, 'a');
-          const linkify = !inLink && !isWithin(domNode, 'code');
-
-          const jsx = (
-            <NotificationText
-              text={domNode.data}
-              node={domNode}
-              linkifyOpts={linkify ? params.linkifyOpts : undefined}
-              highlightRegex={params.highlightRegex}
-              render={inLink ? scaleLinkEmoji : scaleSystemEmoji}
-            />
+      if (testMatrixTo(href)) {
+        const own = roomLink(context, roomId, href);
+        if (own && saysMoreThanRoom(words, own.room.name)) {
+          return (
+            <Mention {...mentionProps} {...own.props} {...apart} plain>
+              {children()}
+            </Mention>
           );
-
-          return jsx;
         }
-        return undefined;
+        const mention = renderMention(context, roomId, href, mentionProps);
+        if (mention) return mention;
+      }
+
+      const other = otherAddress(words, href);
+      return (
+        <a
+          href={href}
+          {...OUTSIDE}
+          {...apart}
+          title={other}
+          data-other-address={other && true}
+          className={ink.background && css.Ink}
+          style={ink.background ? linkInkStyle(ink.background) : undefined}
+        >
+          {children()}
+        </a>
+      );
+    };
+
+    /** The look of an element with colors of its own, and the colors of what is in it. */
+    const colorsOf = ({ name, attribs }: Element, inSpoiler: boolean) => {
+      const background = attribs['data-mx-bg-color'];
+      const color =
+        attribs['data-mx-color'] ??
+        (name === 'font' && attribs.color ? namedColor(attribs.color) : undefined);
+      const inner: Ink = {
+        color: color ?? ink.color,
+        background: background ?? (inSpoiler ? undefined : ink.background),
+        inSpoiler: inSpoiler || ink.inSpoiler,
+      };
+      if (!background && !color && !(inSpoiler && inner.color)) return { inner };
+      return {
+        inner,
+        className: css.Ink,
+        style: { ...inkStyle(inner), backgroundColor: background },
+      };
+    };
+
+    const readSpoiler = (node: Element, reason: string): ReactElement => {
+      const { inner, className, style } = colorsOf(node, true);
+      const inside: string | undefined = node.attribs[SPOILER_INSIDE];
+      let room: 'picture' | 'blocks' | undefined;
+      let children: ReactNode;
+      if (inside === undefined) {
+        if (holds(node.children, isPicture)) room = 'picture';
+        children = childrenOf(node, { ink: inner });
+      } else {
+        const nodes = /<(?:blockquote|details|div|h[1-6]|hr|[ou]l|p|pre|table)\b/.test(inside);
+        if (nodes) room = 'blocks';
+        else if (/<img(?![^>]* data-mx-emoticon)/.test(inside)) room = 'picture';
+        children = parseMessageHtml(inside, readerIn({ ...around, ink: inner }));
+      }
+      return (
+        <Spoiler reason={reason || undefined} holds={room} className={className} style={style}>
+          {children}
+        </Spoiler>
+      );
+    };
+
+    const readCodeBlock = (node: Element): ReactElement => {
+      const attribs = codeBlockAttribs(node.children);
+      return (
+        <CodeBlock
+          code={extractTextFromChildren(node.children)}
+          language={attribs?.class?.replace(/^language-/, '')}
+          label={attribs?.['data-label']}
+          highlightRegex={highlightRegex}
+        />
+      );
+    };
+
+    const readPicture = ({ attribs }: Element): ReactElement => {
+      const { src, alt, title, width, height } = attribs;
+      const picture = { mxc: src, roomId, alt, title };
+      if (!src?.startsWith('mxc://')) return <span>{alt}</span>;
+      return attribs['data-mx-emoticon'] !== undefined ? (
+        <CustomEmoji {...picture} />
+      ) : (
+        <InlinePicture {...picture} width={width} height={height} />
+      );
+    };
+
+    const readElement = (node: Element): ReactElement | undefined => {
+      const { name, attribs } = node;
+      switch (name) {
+        case 'h1':
+        case 'h2':
+        case 'h3':
+        case 'h4':
+        case 'h5':
+        case 'h6':
+          return (
+            <Text {...HEADINGS[name]} className={css.Heading}>
+              {childrenOf(node)}
+            </Text>
+          );
+        case 'p':
+          return <p className={css.Paragraph}>{childrenOf(node)}</p>;
+        // The side of a line or a dot is that of the first letter.
+        case 'blockquote':
+          return (
+            <blockquote className={css.BlockQuote} dir="auto">
+              {childrenOf(node)}
+            </blockquote>
+          );
+        case 'ul':
+          return (
+            <ul className={css.List} dir="auto">
+              {childrenOf(node)}
+            </ul>
+          );
+        case 'ol': {
+          const type = /^[1aAiI]$/.test(attribs.type) ? attribs.type : undefined;
+          return (
+            <ol
+              className={css.List}
+              dir="auto"
+              start={/^-?\d{1,9}$/.test(attribs.start) ? Number(attribs.start) : undefined}
+              type={type as ComponentPropsWithoutRef<'ol'>['type']}
+            >
+              {childrenOf(node)}
+            </ol>
+          );
+        }
+        case 'hr':
+          return <hr className={css.Rule} />;
+        case 'summary':
+          return <summary className={css.Summary}>{childrenOf(node)}</summary>;
+        case 'table':
+          return (
+            <Scroll
+              className={css.TableScroll}
+              direction="Horizontal"
+              size="300"
+              visibility="Hover"
+              hideTrack
+            >
+              <table className={css.Table}>{childrenOf(node)}</table>
+            </Scroll>
+          );
+        case 'pre':
+          return readCodeBlock(node);
+        case 'code':
+          return (
+            <code className={css.Code}>
+              <NotificationText
+                text={extractTextFromChildren(node.children)}
+                render={(part) => part}
+                highlightRegex={highlightRegex}
+              />
+            </code>
+          );
+        case 'a':
+          return readLink(node);
+        case 'img':
+          return readPicture(node);
+        case 'strike':
+          return <s>{childrenOf(node)}</s>;
+        case 'font':
+        case 'span': {
+          const reason = spoilerReason(node);
+          if (reason !== undefined) return readSpoiler(node, reason);
+          const { inner, className, style } = colorsOf(node, false);
+          return (
+            <span className={className} style={style}>
+              {childrenOf(node, { ink: inner })}
+            </span>
+          );
+        }
+        default:
+          return undefined;
+      }
+    };
+
+    const options: HTMLReactParserOptions = {
+      replace: (dom) => {
+        const node = dom as ChildNode;
+        if (isTag(node)) return readElement(node);
+        if (!isText(node)) return undefined;
+        // Between the rows of a table no text may stand, not even a space.
+        const between = node.parent && isTag(node.parent) && /^t(?:able|head|body|r)$/;
+        if (between && between.test((node.parent as Element).name) && !node.data.trim())
+          return undefined;
+        return readText(node);
       },
     };
-    return opts;
+    return options;
   };
-  return optionsWithin({ link: false, ink: {} });
+  return readerIn({ ink: {} });
 };
+
+/** Shows cleaned HTML as `getHtmlParser` reads it. */
+export const parseMessageHtml = (cleanHtml: string, options: HTMLReactParserOptions): ReactNode =>
+  parse(separateSpoilers(cleanHtml), options);

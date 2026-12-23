@@ -96,6 +96,10 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - A mention of a room shows the room's own name, or its address if you are not in it. A link to a room or a message with words of its own shows as a link.
 - The title of a code block is the name of its file, in the letters of code, or its language.
 - A link whose words are one address and that leads to another shows where it leads and asks before it opens.
+- A link to a person that also names servers, and a link that begins with `matrix:`, are mentions like any other, and open in Dirac.
+- A line that divides a message is as wide as the message can be. It was only as wide as the words around it.
+- A message whose formatted text is in another format than the one Dirac knows shows its plain text.
+- The line above a reply and the line of a pinned message run from the right in Arabic, Hebrew and the like, too.
 - Words after a link or a name that runs from the right keep their own direction.
 - Custom emoji keep the proportions of their picture, and pictures within a text are never taller than a tall phone screenshot.
 - Text that can hardly be told from the background, such as white or yellow text in the light theme, is moved just far enough from it to be read, and yellow stays yellow. All other colors stay as they are.
@@ -149,7 +153,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - A bold or otherwise formatted word that holds a sign, such as **snake_case**, does not get a backslash when you edit its message.
 - A line that starts with a backslash and a sign, such as `\#`, keeps the backslash when you edit the message.
 - What you type after `/poll` is the question of the new poll. It was lost.
-- A long text with thousands of signs such as `*`, `_` or `|`, for example a pasted log or table, can be sent, and changed later. Pressing Enter did nothing.
+- A long text with thousands of signs such as `*`, `_` or `|`, for example a pasted log or table, can be sent, and changed later. Pressing Enter did nothing. It goes out at once, however many signs it has.
 - When a command such as `/invite` fails, what you typed is back in the message box to be corrected. If you have written something else there meanwhile, the notice says what it was and stays until you close it.
 - When you cancel a message, or remove one that failed, after you have begun another one, its words and files are kept above the message box. "Put back" returns them once the box is empty, also after you close Dirac. They were lost.
 - In a browser, a tab that is already open goes on when another tab loads a new version of Dirac. The whole page went blank for a moment and what you typed just then was lost.

@@ -1,12 +1,24 @@
-import React from 'react';
-import { HTMLReactParserOptions } from 'html-react-parser';
-import { Opts } from 'linkifyjs';
+import React, { ReactNode, useMemo } from 'react';
+import type { HTMLReactParserOptions } from 'html-react-parser';
+import type { Opts as LinkifyOpts } from 'linkifyjs';
 import { config } from 'folds';
+import type {
+  IAudioContent,
+  IFileContent,
+  IImageContent,
+  IVideoContent,
+} from '../../types/matrix/common';
+import { previewedUrls } from '../utils/previewedUrls';
+import { NotificationTextProvider } from './NotificationText';
+import { PdfViewer } from './Pdf-viewer';
+import { ImageViewer } from './image-viewer';
+import { Image, MediaControl, Video } from './media';
 import {
   AudioContent,
   DownloadFile,
   FileContent,
   ImageContent,
+  ImageContentProps,
   MAudio,
   MBadEncrypted,
   MEmote,
@@ -18,312 +30,230 @@ import {
   MVideo,
   ReadPdfFile,
   ReadTextFile,
-  RenderBody,
+  SpoileredUrls,
   ThumbnailContent,
   UnsupportedContent,
   VideoContent,
-  ImageThumbnailPreference,
-  SpoileredUrls,
 } from './message';
-import { UrlPreviewCard, UrlPreviewHolder } from './url-preview';
-import { Image, MediaControl, Video } from './media';
-import { ImageViewer } from './image-viewer';
-import { PdfViewer } from './Pdf-viewer';
+import { RenderBody } from './message/RenderBody';
 import { TextViewer } from './text-viewer';
-import { previewedUrls } from '../utils/previewedUrls';
-import { IImageContent } from '../../types/matrix/common';
-import { NotificationTextProvider } from './NotificationText';
+import { UrlPreviewCard, UrlPreviewHolder } from './url-preview';
 
-type RenderMessageContentProps = {
+const HTML_FORMAT = 'org.matrix.custom.html';
+/** A longer video starts only when it is asked to. */
+const MAX_AUTOPLAY_MS = 15_000;
+
+type Content = Record<string, unknown>;
+
+/** The content without formatted text that is in another format than the one Dirac reads. */
+const withKnownFormat = (content: Content): Content => {
+  const { format } = content;
+  if (format === undefined || format === null || format === HTML_FORMAT) return content;
+  const { formatted_body: other, ...rest } = content;
+  return other === undefined ? content : rest;
+};
+
+type MessageContentProps = {
   roomId: string;
   displayName: string;
-  senderId?: string;
+  senderId: string;
   msgType: string;
   ts: number;
   edited?: boolean;
-  decryptionFailureReason?: string | null;
   getContent: <T>() => T;
   mediaAutoLoad?: boolean;
   urlPreview?: boolean;
-  highlightRegex?: RegExp;
   htmlReactParserOptions: HTMLReactParserOptions;
-  linkifyOpts: Opts;
+  linkifyOpts: LinkifyOpts;
+  highlightRegex?: RegExp;
   outlineAttachment?: boolean;
-  onImageViewerOpen?: (src: string, alt: string) => void;
   onImageViewerRequest?: (alt: string) => void;
-  imageThumbnailPreference?: ImageThumbnailPreference;
+  imageThumbnailPreference?: ImageContentProps['thumbnailPreference'];
   showDeveloperTools?: boolean;
 };
 
-const VIDEO_AUTOPLAY_LIMIT_MS = 16_000;
-
-const MsgType = {
-  Text: 'm.text',
-  Emote: 'm.emote',
-  Notice: 'm.notice',
-  Image: 'm.image',
-  Video: 'm.video',
-  Audio: 'm.audio',
-  File: 'm.file',
-  Location: 'm.location',
-} as const;
-
-/**
- * Renders the content of a message by its `msgtype`. Keyword highlighting
- * inside the text comes from a `NotificationTextProvider` above, when there
- * is one.
- */
+/** What a message says or holds, by its kind. */
 export function MessageContent({
   displayName,
   senderId,
   msgType,
   ts,
   edited,
-  decryptionFailureReason,
   getContent,
   mediaAutoLoad,
   urlPreview,
-  highlightRegex,
   htmlReactParserOptions,
   linkifyOpts,
+  highlightRegex,
   outlineAttachment,
-  onImageViewerOpen,
   onImageViewerRequest,
   imageThumbnailPreference,
   showDeveloperTools,
-}: RenderMessageContentProps) {
-  const renderUrlsPreview = (urls: string[], spoileredUrls?: SpoileredUrls) => {
-    const previewed = previewedUrls(urls);
-    if (previewed.length === 0) return undefined;
+}: MessageContentProps) {
+  const given = getContent<Content>();
+  const content = useMemo(() => withKnownFormat(given), [given]);
+
+  const textProps = {
+    content,
+    edited,
+    renderBody: (props: { body: string; customBody?: string }) => (
+      <RenderBody
+        {...props}
+        htmlReactParserOptions={htmlReactParserOptions}
+        linkifyOpts={linkifyOpts}
+        highlightRegex={highlightRegex}
+      />
+    ),
+    renderUrlsPreview: urlPreview
+      ? (urls: string[], spoileredUrls?: SpoileredUrls) => {
+          const shown = previewedUrls(urls);
+          if (shown.length === 0) return null;
+          return (
+            <UrlPreviewHolder>
+              {shown.map((url) => (
+                <UrlPreviewCard
+                  key={url}
+                  url={url}
+                  ts={ts}
+                  senderId={senderId}
+                  mediaAutoLoad={mediaAutoLoad}
+                  markedAsSpoiler={spoileredUrls?.has(url)}
+                  spoilerReason={spoileredUrls?.get(url)}
+                />
+              ))}
+            </UrlPreviewHolder>
+          );
+        }
+      : undefined,
+  };
+
+  /** Media with the words that came with it, if any. */
+  const withCaption = (media: ReactNode): ReactNode => {
+    const { filename, body } = content;
+    const captioned =
+      typeof filename === 'string' && typeof body === 'string' && body !== '' && body !== filename;
     return (
-      <UrlPreviewHolder data-copy="skip" data-testid="url-previews">
-        {previewed.map((url) => (
-          <UrlPreviewCard
-            key={url}
-            url={url}
-            ts={ts}
-            senderId={senderId}
-            mediaAutoLoad={mediaAutoLoad}
-            // A link inside a spoiler span: the whole card is a spoiler, same
-            // handling as a spoilered attachment.
-            markedAsSpoiler={spoileredUrls?.has(url)}
-            spoilerReason={spoileredUrls?.get(url)}
-          />
-        ))}
-      </UrlPreviewHolder>
+      <>
+        {media}
+        {captioned && <MText {...textProps} style={{ marginTop: config.space.S200 }} />}
+      </>
     );
   };
-  const renderCaption = () => {
-    const content: IImageContent = getContent();
-    if (content.filename && content.filename !== content.body) {
-      return (
-        <MText
-          style={{ marginTop: config.space.S200 }}
-          edited={edited}
-          content={content}
-          renderBody={(props) => (
-            <RenderBody
-              {...props}
-              highlightRegex={highlightRegex}
-              htmlReactParserOptions={htmlReactParserOptions}
-              linkifyOpts={linkifyOpts}
-            />
-          )}
-          renderUrlsPreview={urlPreview ? renderUrlsPreview : undefined}
-        />
-      );
-    }
-    return null;
-  };
-  const shouldAutoPlayVideo = (duration?: number): boolean =>
-    !!mediaAutoLoad && typeof duration === 'number' && duration < VIDEO_AUTOPLAY_LIMIT_MS;
 
-  const renderFile = () => (
-    <>
-      <MFile
-        content={getContent()}
-        renderFileContent={({ body, mimeType, info, encInfo, url }) => (
+  const file = () => (
+    <MFile
+      content={content as IFileContent}
+      outlined={outlineAttachment}
+      renderFileContent={({ body, mimeType, info, encInfo, url }) => {
+        const source = { body, mimeType, url, encInfo };
+        return (
           <FileContent
             body={body}
             mimeType={mimeType}
-            renderAsPdfFile={() => (
-              <ReadPdfFile
-                body={body}
-                mimeType={mimeType}
-                url={url}
-                encInfo={encInfo}
-                renderViewer={(p) => <PdfViewer {...p} />}
-              />
-            )}
             renderAsTextFile={() => (
-              <ReadTextFile
-                body={body}
-                mimeType={mimeType}
-                url={url}
-                encInfo={encInfo}
-                renderViewer={(p) => <TextViewer {...p} />}
-              />
+              <ReadTextFile {...source} renderViewer={(props) => <TextViewer {...props} />} />
+            )}
+            renderAsPdfFile={() => (
+              <ReadPdfFile {...source} renderViewer={(props) => <PdfViewer {...props} />} />
             )}
           >
-            <DownloadFile body={body} mimeType={mimeType} url={url} encInfo={encInfo} info={info} />
+            <DownloadFile {...source} info={info} />
           </FileContent>
-        )}
-        outlined={outlineAttachment}
-      />
-      {renderCaption()}
-    </>
+        );
+      }}
+    />
   );
 
-  if (msgType === MsgType.Text) {
-    return (
-      <MText
-        edited={edited}
-        content={getContent()}
-        renderBody={(props) => (
-          <RenderBody
-            {...props}
-            highlightRegex={highlightRegex}
-            htmlReactParserOptions={htmlReactParserOptions}
-            linkifyOpts={linkifyOpts}
-          />
-        )}
-        renderUrlsPreview={urlPreview ? renderUrlsPreview : undefined}
-      />
-    );
-  }
-
-  if (msgType === MsgType.Emote) {
-    return (
-      <MEmote
-        displayName={displayName}
-        edited={edited}
-        content={getContent()}
-        renderBody={(props) => (
-          <RenderBody
-            {...props}
-            highlightRegex={highlightRegex}
-            htmlReactParserOptions={htmlReactParserOptions}
-            linkifyOpts={linkifyOpts}
-          />
-        )}
-        renderUrlsPreview={urlPreview ? renderUrlsPreview : undefined}
-      />
-    );
-  }
-
-  if (msgType === MsgType.Notice) {
-    return (
-      <MNotice
-        edited={edited}
-        content={getContent()}
-        renderBody={(props) => (
-          <RenderBody
-            {...props}
-            highlightRegex={highlightRegex}
-            htmlReactParserOptions={htmlReactParserOptions}
-            linkifyOpts={linkifyOpts}
-          />
-        )}
-        renderUrlsPreview={urlPreview ? renderUrlsPreview : undefined}
-      />
-    );
-  }
-
-  if (msgType === MsgType.Image) {
-    return (
-      <>
+  switch (msgType) {
+    case 'm.text':
+      return <MText {...textProps} />;
+    case 'm.emote':
+      return <MEmote {...textProps} displayName={displayName} />;
+    case 'm.notice':
+      return <MNotice {...textProps} />;
+    case 'm.image':
+      return withCaption(
         <MImage
-          content={getContent()}
+          content={content as IImageContent}
+          outlined={outlineAttachment}
           renderImageContent={(props) => (
             <ImageContent
               {...props}
               autoPlay={mediaAutoLoad}
               senderId={senderId}
-              onImageViewerOpen={onImageViewerOpen}
               onImageViewerRequest={onImageViewerRequest}
               thumbnailPreference={imageThumbnailPreference}
               showDeveloperTools={showDeveloperTools}
-              renderImage={(p) => <Image {...p} />}
-              renderViewer={(p) => <ImageViewer {...p} />}
+              renderImage={(image) => <Image {...image} />}
+              renderViewer={(viewer) => <ImageViewer {...viewer} />}
             />
           )}
-          outlined={outlineAttachment}
         />
-        {renderCaption()}
-      </>
-    );
-  }
-
-  if (msgType === MsgType.Video) {
-    return (
-      <>
+      );
+    case 'm.video':
+      return withCaption(
         <MVideo
-          content={getContent()}
-          renderAsFile={renderFile}
-          renderVideoContent={({ body, info, ...props }) => (
+          content={content as IVideoContent}
+          outlined={outlineAttachment}
+          renderAsFile={file}
+          renderVideoContent={({ info, ...props }) => (
             <VideoContent
-              body={body}
-              info={info}
-              autoPlay={shouldAutoPlayVideo(info.duration)}
-              senderId={senderId}
               {...props}
+              info={info}
+              senderId={senderId}
+              autoPlay={
+                mediaAutoLoad &&
+                typeof info.duration === 'number' &&
+                info.duration <= MAX_AUTOPLAY_MS
+              }
               renderThumbnail={
                 mediaAutoLoad
                   ? () => (
                       <ThumbnailContent
                         info={info}
                         renderImage={(src) => (
-                          <Image alt={body} title={body} src={src} loading="lazy" />
+                          <Image alt={props.body} title={props.body} src={src} />
                         )}
                       />
                     )
                   : undefined
               }
-              renderVideo={(p) => <Video {...p} />}
+              renderVideo={(video) => <Video {...video} />}
             />
           )}
-          outlined={outlineAttachment}
         />
-        {renderCaption()}
-      </>
-    );
-  }
-
-  if (msgType === MsgType.Audio) {
-    return (
-      <>
+      );
+    case 'm.audio':
+      return withCaption(
         <MAudio
-          content={getContent()}
-          renderAsFile={renderFile}
-          renderAudioContent={(props) => (
-            <AudioContent {...props} renderMediaControl={(p) => <MediaControl {...p} />} />
-          )}
+          content={content as IAudioContent}
           outlined={outlineAttachment}
+          renderAsFile={file}
+          renderAudioContent={(props) => (
+            <AudioContent
+              {...props}
+              renderMediaControl={(control) => <MediaControl {...control} />}
+            />
+          )}
         />
-        {renderCaption()}
-      </>
-    );
+      );
+    case 'm.file':
+      return withCaption(file());
+    case 'm.location':
+      return <MLocation content={content} />;
+    case 'm.bad.encrypted':
+      return <MBadEncrypted />;
+    default:
+      return <UnsupportedContent />;
   }
-
-  if (msgType === MsgType.File) {
-    return renderFile();
-  }
-
-  if (msgType === MsgType.Location) {
-    return <MLocation content={getContent()} />;
-  }
-
-  if (msgType === 'm.bad.encrypted') {
-    return <MBadEncrypted reason={decryptionFailureReason} />;
-  }
-
-  return <UnsupportedContent />;
 }
 
-export function RenderMessageContent({ roomId, senderId, ...props }: RenderMessageContentProps) {
+/** The same with the user's name and keywords marked in it. */
+export function RenderMessageContent(props: MessageContentProps) {
+  const { roomId, senderId } = props;
   return (
     <NotificationTextProvider roomId={roomId} senderId={senderId}>
-      <MessageContent {...props} roomId={roomId} senderId={senderId} />
+      <MessageContent {...props} />
     </NotificationTextProvider>
   );
 }

@@ -1,67 +1,50 @@
-import React, { ReactNode, useMemo } from 'react';
-import { HTMLReactParserOptions } from 'html-react-parser';
-import { Opts } from 'linkifyjs';
-import { clearSanitizedHtmlCache, getSanitizedCustomHtml } from '../../utils/sanitizedHtmlCache';
-import { NotificationText } from '../NotificationText';
+import React, { memo, useMemo } from 'react';
+import type { HTMLReactParserOptions } from 'html-react-parser';
+import type { Opts as LinkifyOpts } from 'linkifyjs';
 import { parseMessageHtml, scaleSystemEmoji } from '../../plugins/react-custom-html-parser';
-import { hasSpoiler } from '../../utils/spoilers';
-import { Spoiler } from './Spoiler';
+import { trimReplyFromFormattedBody } from '../../utils/room';
+import { getSanitizedCustomHtml } from '../../utils/sanitizedHtmlCache';
+import { NotificationText } from '../NotificationText';
+import { MessageEmptyContent } from './content';
 
-export { clearSanitizedHtmlCache, getSanitizedCustomHtml };
+/** Whether cleaned HTML has anything to see: a word, a picture or a line. */
+const showsSomething = (clean: string): boolean =>
+  /<(?:img|hr)\b/.test(clean) || clean.replace(/<[^>]*>/g, '').trim() !== '';
 
 type RenderBodyProps = {
   body: string;
   customBody?: string;
-
-  highlightRegex?: RegExp;
   htmlReactParserOptions: HTMLReactParserOptions;
-  linkifyOpts: Opts;
+  linkifyOpts: LinkifyOpts;
+  highlightRegex?: RegExp;
 };
-export function RenderBody({
-  body,
-  customBody,
-  highlightRegex,
-  htmlReactParserOptions,
-  linkifyOpts,
-}: RenderBodyProps) {
-  // The parsed trees are memoized on their actual inputs so a re-render of the
-  // message (new receipt, echo status, reaction, unrelated timeline change)
-  // returns the very same React elements, which lets React skip reconciling
-  // the whole body subtree. Anything that changes what is rendered — an edit
-  // (new body), a different parser or linkify configuration (new handlers,
-  // client, room), a new highlight — is a dependency and rebuilds the tree.
-  // Nothing is left of it when it cannot be shown: the plain text is, then.
-  const cleanBody = useMemo(
-    () => (customBody ? getSanitizedCustomHtml(customBody) : ''),
-    [customBody]
-  );
-  const customBodyJSX = useMemo<ReactNode>(
-    () => (cleanBody ? parseMessageHtml(cleanBody, htmlReactParserOptions) : undefined),
-    [cleanBody, htmlReactParserOptions]
-  );
-  const plainBodyJSX = useMemo<ReactNode>(() => {
-    if (cleanBody) return undefined;
-    return (
+
+/** The words of a message: its formatted text, or where that shows nothing its plain one. */
+export const RenderBody = memo(
+  ({ body, customBody, htmlReactParserOptions, linkifyOpts, highlightRegex }: RenderBodyProps) => {
+    const formatted = useMemo(() => {
+      const clean = customBody && getSanitizedCustomHtml(trimReplyFromFormattedBody(customBody));
+      return clean && showsSomething(clean)
+        ? parseMessageHtml(clean, htmlReactParserOptions)
+        : undefined;
+    }, [customBody, htmlReactParserOptions]);
+
+    if (formatted !== undefined) return formatted;
+    if (!body) return <MessageEmptyContent />;
+    const plain = (
       <NotificationText
         text={body}
+        render={scaleSystemEmoji}
         linkifyOpts={linkifyOpts}
         highlightRegex={highlightRegex}
-        render={scaleSystemEmoji}
       />
     );
-  }, [body, cleanBody, highlightRegex, linkifyOpts]);
-
-  if (cleanBody) {
-    return customBodyJSX;
-  }
-  // What is around it was made for HTML, which joins lines.
-  if (customBody !== undefined) {
-    return (
-      <span style={{ whiteSpace: 'pre-wrap' }}>
-        {/* Which part of it is the spoiler cannot be told. */}
-        {hasSpoiler(customBody) ? <Spoiler>{plainBodyJSX}</Spoiler> : plainBodyJSX}
-      </span>
+    // Around formatted text the lines of the source are none of the message's.
+    return customBody === undefined ? (
+      plain
+    ) : (
+      <span style={{ whiteSpace: 'pre-wrap' }}>{plain}</span>
     );
   }
-  return plainBodyJSX;
-}
+);
+RenderBody.displayName = 'RenderBody';

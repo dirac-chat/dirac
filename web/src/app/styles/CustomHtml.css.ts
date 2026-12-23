@@ -1,342 +1,287 @@
-import { globalStyle, style } from '@vanilla-extract/css';
+// How formatted text looks: in messages, and in the message box while it is
+// written. What applies to a whole message, such as the direction of its
+// lines, is in `components/message/layout/layout.css.ts`.
+
+import { ComplexStyleRule, globalStyle, style } from '@vanilla-extract/css';
 import { recipe } from '@vanilla-extract/recipes';
-import { color, config, darkTheme, DefaultReset, lightTheme, toRem } from 'folds';
+import { color, config, darkTheme, lightTheme, toRem } from 'folds';
 import { diracColor } from '../../colors.css';
-import { ContainerColor } from './ContainerColor.css';
 
-export const MarginSpaced = style({
-  marginBottom: config.space.S200,
-  marginTop: config.space.S200,
-  selectors: {
-    '&:first-child': {
-      marginTop: 0,
-    },
-    '&:last-child': {
-      marginBottom: 0,
-    },
-  },
-});
-
-export const Paragraph = style([DefaultReset]);
-
-export const Heading = style([
-  DefaultReset,
-  MarginSpaced,
-  {
-    marginTop: config.space.S400,
-    selectors: {
-      '&:first-child': {
-        marginTop: 0,
-      },
-    },
-  },
-]);
-
-export const BlockQuote = style([
-  DefaultReset,
-  MarginSpaced,
-  {
-    paddingInlineStart: config.space.S200,
-    borderInlineStart: `${config.borderWidth.B700} solid ${color.SurfaceVariant.ContainerLine}`,
-    fontStyle: 'italic',
-  },
-]);
-
-const BaseCode = style({
-  color: color.SurfaceVariant.OnContainer,
-  background: color.SurfaceVariant.Container,
-  border: `${config.borderWidth.B300} solid ${color.SurfaceVariant.ContainerLine}`,
-  borderRadius: config.radii.R300,
-});
-const CodeFont = style({
-  fontFamily: 'monospace',
-});
-
-export const Code = style([
-  DefaultReset,
-  BaseCode,
-  CodeFont,
-  {
-    padding: `0 ${config.space.S100}`,
-  },
-]);
-
-export const Spoiler = recipe({
-  base: [
-    DefaultReset,
-    {
-      padding: `0 ${config.space.S100}`,
-      backgroundColor: color.SurfaceVariant.ContainerActive,
-      borderRadius: config.radii.R300,
-    },
-  ],
-  variants: {
-    closed: {
-      true: {
-        cursor: 'pointer',
-      },
-    },
-    // As large as what is in it, also where that is more than words in a line.
-    holds: {
-      picture: { display: 'inline-block', maxWidth: '100%' },
-      blocks: { display: 'block' },
-    },
-  },
-});
-/** What is in a closed spoiler takes its place, and nothing of it is seen, heard or copied. */
-export const SpoilerClosed = style({
-  visibility: 'hidden',
-  userSelect: 'none',
-  WebkitUserSelect: 'none',
-});
-
-/** Text, and links in it, in colors of their own for each theme (`inkStyle`). */
-export const OwnInk = style({
-  selectors: {
-    [`:root.${lightTheme} &`]: {
-      color: 'var(--ink-light)',
-      vars: { '--tc-link': 'var(--ink-link-light)' },
-    },
-    [`:root.${darkTheme} &`]: {
-      color: 'var(--ink-dark)',
-      vars: { '--tc-link': 'var(--ink-link-dark)' },
-    },
-  },
-});
-
-export const CodeBlock = style([
-  DefaultReset,
-  BaseCode,
-  MarginSpaced,
-  {
-    fontStyle: 'normal',
-    position: 'relative',
-    overflow: 'hidden',
-  },
-]);
-export const CodeBlockHeader = style([
-  ContainerColor({ variant: 'Surface' }),
-  {
-    padding: `0 ${config.space.S200} 0 ${config.space.S300}`,
-    borderBottomWidth: config.borderWidth.B300,
-    gap: config.space.S200,
-  },
-]);
-/** What its sender calls the code: in the letters of the code, not in the app's. */
-export const CodeBlockName = style([CodeFont, { fontWeight: config.fontWeight.W400 }]);
-export const CodeBlockLines = style({
-  flexShrink: 0,
-});
-export const CodeBlockInternal = style([
-  CodeFont,
-  {
-    padding: `${config.space.S200} ${config.space.S200} 0`,
-    minWidth: toRem(200),
-    tabSize: 4,
-  },
-]);
-
-export const CodeBlockBottomShadow = style({
-  position: 'absolute',
-  bottom: 0,
-  left: 0,
-  right: 0,
-  pointerEvents: 'none',
-
-  height: config.space.S400,
-  background: `linear-gradient(to top, #00000022, #00000000)`,
-});
-
-export const List = style([
-  DefaultReset,
-  MarginSpaced,
-  {
-    padding: `0 ${config.space.S100}`,
-    paddingInlineStart: config.space.S600,
-  },
-]);
-
-// Lists and quotes further within each other than anyone writes them go no
-// further in, so that there is room for their words on a phone.
-const MOST_INDENTED = 6;
-globalStyle(`:is(${List}, ${BlockQuote}) `.repeat(MOST_INDENTED + 1).trim(), {
-  paddingInlineStart: 0,
-  borderInlineStartWidth: 0,
-});
-
-/** A table is as wide as its words need, and scrolls in its message when that is too wide. */
-export const TableScroll = style([MarginSpaced, { maxWidth: '100%', overflowX: 'auto' }]);
-export const Table = style({ borderCollapse: 'collapse' });
-globalStyle(`${Table} :is(td, th)`, {
-  padding: `${config.space.S100} ${config.space.S200}`,
-  border: `${config.borderWidth.B300} solid ${color.SurfaceVariant.ContainerLine}`,
-  // Only a word that is longer than a cell may be is broken.
-  wordBreak: 'normal',
-  overflowWrap: 'break-word',
-  maxWidth: toRem(320),
-  textAlign: 'start',
-});
-
-/** The largest a picture within the text of a message is, in pixels. */
+/** Pictures in a text are no larger than this, in pixels. */
 export const IMG_MAX_WIDTH = 296;
 export const IMG_MAX_HEIGHT = 640;
 
-export const InlinePicture = style([
-  DefaultReset,
-  MarginSpaced,
-  {
-    display: 'inline-block',
-    maxWidth: `min(100%, ${toRem(IMG_MAX_WIDTH)})`,
-  },
-]);
+/** A cell of a table is as wide as its words, up to this. */
+const CELL_MAX_WIDTH = 320;
+/** As many lines of a folded code block are in view as a short one has, with their padding. */
+const FOLDED_CODE_HEIGHT = 14 * 22 + 16;
 
-export const InlinePictureImg = style([
-  DefaultReset,
-  {
-    maxWidth: '100%',
-    maxHeight: toRem(IMG_MAX_HEIGHT),
-    objectFit: 'contain',
-    borderRadius: config.radii.R300,
-  },
-]);
+const line = `${config.borderWidth.B300} solid ${color.SurfaceVariant.ContainerLine}`;
+const blockMargin = `${config.space.S200} 0`;
 
-export const InlinePictureButton = style({
-  border: 0,
-  padding: 0,
-  background: 'transparent',
-  color: 'inherit',
-  font: 'inherit',
-  textAlign: 'start',
-  textDecoration: 'underline',
-  cursor: 'pointer',
-});
+/** A row of a few letters on a ground of its own. */
+const pill: ComplexStyleRule = {
+  color: color.SurfaceVariant.OnContainer,
+  borderRadius: config.radii.R300,
+};
+const outline = (lineColor: string): string => `0 0 0 ${config.borderWidth.B300} ${lineColor}`;
 
+/** Keeps the caret apart from the edge of a format: Chromium cannot place it there otherwise. */
 export const InlineChromiumBugfix = style({
   fontSize: 0,
   lineHeight: 0,
 });
 
+export const Paragraph = style({
+  margin: 0,
+});
+
+export const Heading = style({
+  margin: `${config.space.S400} 0 ${config.space.S200}`,
+});
+
+/** Within as many quotes and lists the next ones move in no further, so that words keep their room. */
+const DEEP = `${':is(blockquote, ul, ol) '.repeat(6)}&`;
+
+export const BlockQuote = style({
+  margin: blockMargin,
+  paddingInlineStart: config.space.S200,
+  borderInlineStart: `${config.borderWidth.B700} solid ${color.SurfaceVariant.ContainerLine}`,
+  fontStyle: 'italic',
+  selectors: {
+    [DEEP]: { paddingInlineStart: 0, borderInlineStartWidth: 0 },
+  },
+});
+
+export const List = style({
+  margin: blockMargin,
+  paddingBlock: 0,
+  paddingInline: `${config.space.S600} ${config.space.S100}`,
+  selectors: {
+    [DEEP]: { paddingInline: 0, listStylePosition: 'inside' },
+  },
+});
+
+export const Rule = style({
+  // The text is as wide as its widest part: this one asks for all the room there is.
+  width: '100vw',
+  maxWidth: '100%',
+  margin: blockMargin,
+  border: 0,
+  borderTop: line,
+});
+
+export const TableScroll = style({
+  height: 'auto',
+  margin: blockMargin,
+});
+export const Table = style({
+  borderCollapse: 'collapse',
+  // Its words stay whole.
+  wordBreak: 'normal',
+});
+globalStyle(`${Table} :is(td, th)`, {
+  maxWidth: toRem(CELL_MAX_WIDTH),
+  padding: `${config.space.S100} ${config.space.S200}`,
+  border: line,
+  overflowWrap: 'break-word',
+  textAlign: 'start',
+});
+globalStyle(`${Table} caption`, {
+  padding: config.space.S100,
+});
+
+export const Summary = style({
+  cursor: 'pointer',
+});
+
+// Code runs from the left, whatever the text around it does.
+export const Code = style({
+  ...pill,
+  padding: `0 ${config.space.S100}`,
+  backgroundColor: color.SurfaceVariant.Container,
+  border: line,
+  direction: 'ltr',
+  unicodeBidi: 'isolate',
+  fontFamily: 'monospace',
+});
+
+export const CodeBlock = style({
+  ...pill,
+  margin: blockMargin,
+  backgroundColor: color.SurfaceVariant.Container,
+  border: line,
+  direction: 'ltr',
+  fontStyle: 'normal',
+  textAlign: 'left',
+  overflow: 'hidden',
+});
+export const CodeBlockInternal = style({
+  width: 'max-content',
+  minWidth: '100%',
+  padding: config.space.S200,
+  fontFamily: 'monospace',
+  tabSize: 4,
+  whiteSpace: 'pre',
+});
+export const CodeBlockHeader = style({
+  gap: config.space.S200,
+  padding: `0 ${config.space.S100} 0 ${config.space.S200}`,
+  borderBottomWidth: config.borderWidth.B300,
+  whiteSpace: 'normal',
+});
+/** A title that is the name of a file. */
+export const CodeBlockFile = style({
+  fontFamily: 'monospace',
+});
+export const CodeBlockScroll = style({
+  height: 'auto',
+});
+export const CodeBlockFolded = style({
+  maxHeight: toRem(FOLDED_CODE_HEIGHT),
+});
+
 export const Mention = recipe({
-  base: [
-    DefaultReset,
-    {
-      backgroundColor: color.SurfaceVariant.Container,
-      color: color.SurfaceVariant.OnContainer,
-      boxShadow: `0 0 0 ${config.borderWidth.B300} ${color.SurfaceVariant.ContainerLine}`,
-      padding: `0 ${toRem(2)}`,
-      borderRadius: config.radii.R300,
-      fontWeight: config.fontWeight.W500,
-    },
-  ],
+  base: {
+    ...pill,
+    padding: `0 ${toRem(2)}`,
+    backgroundColor: color.SurfaceVariant.Container,
+    boxShadow: outline(color.SurfaceVariant.ContainerLine),
+    fontWeight: config.fontWeight.W500,
+  },
   variants: {
     highlight: {
       true: {
-        backgroundColor: diracColor.MentionPill,
         color: diracColor.OnMentionPill,
-        boxShadow: `0 0 0 ${config.borderWidth.B300} ${diracColor.MentionPillLine}`,
+        backgroundColor: diracColor.MentionPill,
+        boxShadow: outline(diracColor.MentionPillLine),
       },
     },
+    /** With the caret on it. */
     focus: {
-      true: {
-        boxShadow: `0 0 0 ${config.borderWidth.B300} ${color.SurfaceVariant.OnContainer}`,
-      },
+      true: { boxShadow: outline(color.SurfaceVariant.OnContainer) },
     },
   },
 });
 
 export const Command = recipe({
-  base: [
-    DefaultReset,
-    {
-      padding: `0 ${toRem(2)}`,
-      borderRadius: config.radii.R300,
-      fontWeight: config.fontWeight.W500,
-    },
-  ],
+  base: {
+    ...pill,
+    padding: `0 ${toRem(2)}`,
+    fontWeight: config.fontWeight.W500,
+  },
   variants: {
+    /** With the caret on it. */
     focus: {
-      true: {
-        boxShadow: `0 0 0 ${config.borderWidth.B300} ${color.Warning.OnContainer}`,
-      },
+      true: { boxShadow: outline(color.SurfaceVariant.OnContainer) },
     },
+    /** The one that the message runs. */
     active: {
       true: {
-        backgroundColor: color.Warning.Container,
         color: color.Warning.OnContainer,
-        boxShadow: `0 0 0 ${config.borderWidth.B300} ${color.Warning.ContainerLine}`,
+        backgroundColor: color.Warning.Container,
+        boxShadow: outline(color.Warning.ContainerLine),
       },
     },
   },
 });
 
-export const EmoticonBase = style([
-  DefaultReset,
-  {
-    display: 'inline-block',
-    padding: '0.05rem',
-    height: '1em',
-    maxWidth: '100%',
-    verticalAlign: 'middle',
-  },
-]);
-
+export const EmoticonBase = style({
+  display: 'inline-block',
+  // A little less than its height, so that no line is taller for it.
+  marginBlock: '-0.05em',
+  verticalAlign: 'middle',
+  lineHeight: 0,
+});
+/** A third larger than the text, in a line as high as any other. */
 export const Emoticon = recipe({
-  base: [
-    DefaultReset,
-    {
-      display: 'inline-flex',
-      justifyContent: 'center',
-      alignItems: 'center',
-
-      height: '1em',
-      minWidth: '1em',
-      maxWidth: '100%',
-      fontSize: '1.33em',
-      lineHeight: '1em',
-      verticalAlign: 'middle',
-      position: 'relative',
-      top: '-0.35em',
-      borderRadius: config.radii.R300,
-      // The emoji is a void element. Without this, tapping it on mobile selects
-      // the void (the "white border") and blurs the composer — collapsing the
-      // keyboard / emoji board. Making the visual unselectable means a tap falls
-      // through to placing a caret in the editable text instead.
-      userSelect: 'none',
-      WebkitUserSelect: 'none',
-      WebkitTouchCallout: 'none',
-    },
-  ],
+  base: {
+    display: 'inline-flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    minWidth: '1em',
+    height: '1em',
+    fontSize: '1.3333em',
+    lineHeight: '1em',
+    verticalAlign: 'top',
+    borderRadius: config.radii.R300,
+  },
   variants: {
+    /** With the caret on it. */
     focus: {
-      true: {
-        boxShadow: `0 0 0 ${config.borderWidth.B300} ${color.SurfaceVariant.OnContainer}`,
-      },
+      true: { boxShadow: outline(color.SurfaceVariant.OnContainer) },
     },
   },
 });
+export const EmoticonImg = style({
+  width: 'auto',
+  maxWidth: '8em',
+  height: '1em',
+  objectFit: 'contain',
+});
 
-export const EmoticonImg = style([
-  DefaultReset,
-  {
-    height: '1em',
-    // As wide as its picture is for this height, but not wider than ten others.
-    maxWidth: 'min(100%, 10em)',
-    objectFit: 'contain',
-    cursor: 'default',
+export const InlinePicture = style({
+  display: 'inline-block',
+  maxWidth: '100%',
+  verticalAlign: 'bottom',
+});
+export const InlinePictureImg = style({
+  display: 'block',
+  maxWidth: `min(100%, ${toRem(IMG_MAX_WIDTH)})`,
+  maxHeight: toRem(IMG_MAX_HEIGHT),
+  objectFit: 'contain',
+});
+export const InlinePictureButton = style({
+  ...pill,
+  maxWidth: toRem(IMG_MAX_WIDTH),
+  padding: `0 ${config.space.S100}`,
+  backgroundColor: color.SurfaceVariant.Container,
+  border: line,
+  cursor: 'pointer',
+});
+
+export const Spoiler = recipe({
+  base: {
+    ...pill,
+    padding: `0 ${config.space.S100}`,
+    backgroundColor: color.SurfaceVariant.ContainerActive,
   },
-]);
-
-export const highlightText = style([
-  DefaultReset,
-  {
-    backgroundColor: 'yellow',
-    color: 'black',
+  variants: {
+    closed: {
+      true: { cursor: 'pointer' },
+    },
+    // Its box is as large as what it covers.
+    holds: {
+      picture: { display: 'inline-block', maxWidth: '100%', verticalAlign: 'bottom' },
+      blocks: { display: 'block', maxWidth: '100%' },
+    },
   },
-]);
+});
+export const SpoilerClosed = style({});
+// All that is in it, so that nothing shows through: neither a color nor a frame.
+globalStyle(`${SpoilerClosed}, ${SpoilerClosed} *`, {
+  visibility: 'hidden !important' as 'hidden',
+});
 
+/** What a search found. */
+export const highlightText = style({
+  color: 'black',
+  backgroundColor: 'yellow',
+});
+/** A keyword of the user, or their name. */
 export const NotificationTextMatch = style({
   color: 'inherit',
-  backgroundColor: 'rgba(250, 166, 26, 0.24)',
-  borderBottom: '1px solid rgba(250, 166, 26, 0.5)',
-  borderRadius: '2px',
+  backgroundColor: diracColor.MentionPill,
+  borderRadius: config.radii.R300,
+});
+
+/**
+ * Text in the color its sender gave it, or as near to that as each theme can
+ * show. An element with this class has the variables of its text.
+ */
+export const Ink = style({
+  selectors: {
+    [`.${lightTheme} &`]: { color: 'var(--ink-light, inherit)' },
+    [`.${darkTheme} &`]: { color: 'var(--ink-dark, inherit)' },
+  },
 });

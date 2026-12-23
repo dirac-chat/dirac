@@ -144,6 +144,12 @@ test('a line that starts with a sign makes a block', () => {
     ['```\na\n```', '<pre><code>a\n</code></pre>'],
   ]);
   asItIs(block, ['#One', '####### Seven', 'a > b', '-one', '*one', '1.one', '1) one', '- ', '#']);
+  asItIs(block, ['-. one', '1 one', 'a one', '```', '```js']);
+  // Neither is code that is left open, or that holds no line.
+  all(block, [
+    ['```js\na', '```js<br/>a'],
+    ['```\n```', '```<br/>```'],
+  ]);
 });
 
 test('code names its language, or a file and so its language', () => {
@@ -183,12 +189,39 @@ test('a text with thousands of marks or blocks is read whole', () => {
   assert.equal(unescapeMarkdownInlineSequences(many('a\\_')), many('a_'));
 });
 
+test('formatting around an address ends with it', () => {
+  all(inline, [
+    ['**https://example.org**', '<b>https://example.org</b>'],
+    ['_https://example.org/a_b_!', '<i>https://example.org/a_b</i>!'],
+    ['||https://example.org/a||, b', '<span data-mx-spoiler>https://example.org/a</span>, b'],
+    ['**_https://example.org/_**', '<b><i>https://example.org/</i></b>'],
+  ]);
+});
+
 /** What makes the text again when it is read as Markdown. */
 const escaped = (text: string) =>
   text
     .split('\n')
     .map((line) => escapeMarkdownBlockSequences(line, escapeMarkdownInlineSequences))
     .join('\n');
+
+test('60,000 signs are read at once, whatever they are', () => {
+  const pieces =
+    '* _ ~~ || ` \\ [ ] ( *_ _* *_~~||` *a a* _a _a* **a_ *a**b [a]( [a](https://x [[a](https://x) ' +
+    '`a``b ||https://a|| https://a_ a:// \\* (((';
+  [...pieces.split(' '), '*a ', ' a*', '** _', '```js\n', '- \n', '> *\n', '1. _\n'].forEach(
+    (piece) => {
+      const text = piece.repeat(Math.ceil(60_000 / piece.length));
+      // The time of the processor: other tests may keep this one waiting.
+      const start = process.cpuUsage();
+      parseBlockMD(text, parseInlineMD);
+      unescapeMarkdownInlineSequences(escaped(text));
+      const { user, system } = process.cpuUsage(start);
+      const took = (user + system) / 1000;
+      assert.ok(took < 1000, `${JSON.stringify(piece)}: ${Math.round(took)} ms`);
+    }
+  );
+});
 const TEXTS = [
   'plain words',
   '*a* _b_ __c__ ~~d~~ ||e|| `f` **g**',
@@ -201,6 +234,8 @@ const TEXTS = [
   '2 * 3 * 4',
   '¯\\(ツ)/¯',
   '\\# a\n\\\\> b\n\\- c',
+  '\\* a\n\\* *b*',
+  '[a *b*](https://example.org/_c_) \\[a](https://example.org)',
 ];
 
 test('an escaped text reads as the text it was', () => {

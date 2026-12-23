@@ -1,60 +1,54 @@
-import { ReactEventHandler, useCallback } from 'react';
+import { KeyboardEvent, MouseEvent, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { useRoomNavigate } from './useRoomNavigate';
-import { isRoomId, isUserId } from '../utils/matrix';
 import { getHomeRoomPath, withSearchParam } from '../pages/pathUtils';
 import { _RoomSearchParams } from '../pages/paths';
 import { useOpenPersonCard } from '../state/personCard';
+import { isSpaceRoom, roomIdForAlias } from '../state/rooms';
+import { isRoomAlias, isUserId } from '../utils/matrix';
+import { useRoomNavigate } from './useRoomNavigate';
 import { useRooms } from './useRooms';
-import { isSpaceRoom } from '../state/rooms';
 
-export const useMentionClickHandler = (roomId: string): ReactEventHandler<HTMLElement> => {
+type Press = MouseEvent<HTMLElement> | KeyboardEvent<HTMLElement>;
+
+/**
+ * Follows the link to a person, a room or a message that was pressed in this
+ * room. A room the user is not in opens as a preview, looked for on the
+ * servers the link names.
+ */
+export const useMentionClickHandler = (roomId: string): ((evt: Press) => void) => {
   const rooms = useRooms();
-  const { navigateRoom, navigateSpace } = useRoomNavigate();
   const navigate = useNavigate();
-  const openProfile = useOpenPersonCard();
+  const { navigateRoom, navigateSpace } = useRoomNavigate();
+  const openPersonCard = useOpenPersonCard();
 
-  const handleClick: ReactEventHandler<HTMLElement> = useCallback(
+  return useCallback(
     (evt) => {
-      const target = evt.currentTarget;
-      const mentionId = target.getAttribute('data-mention-id');
-      if (typeof mentionId !== 'string') return;
-
-      if (isUserId(mentionId)) {
-        evt.stopPropagation();
-        evt.preventDefault();
-        openProfile(roomId, mentionId, target.getBoundingClientRect());
-        return;
-      }
-
-      const eventId = target.getAttribute('data-mention-event-id') || undefined;
-      const threadRootId = target.getAttribute('data-mention-thread-root-id') || undefined;
-      const mentioned = isRoomId(mentionId) ? rooms.get(mentionId) : undefined;
-      if (mentioned) {
-        evt.stopPropagation();
-        evt.preventDefault();
-        if (isSpaceRoom(mentioned)) navigateSpace(mentionId);
-        else navigateRoom(mentionId, eventId, undefined, threadRootId);
-        return;
-      }
-
-      const viaServers = target.getAttribute('data-mention-via') || undefined;
-      const path = getHomeRoomPath(mentionId, eventId);
-      const searchParams: _RoomSearchParams = {
-        ...(viaServers ? { viaServers } : {}),
-        ...(threadRootId ? { thread: threadRootId } : {}),
-      };
-
-      evt.stopPropagation();
       evt.preventDefault();
-      navigate(
-        Object.keys(searchParams).length > 0
-          ? withSearchParam<_RoomSearchParams>(path, searchParams)
-          : path
-      );
-    },
-    [rooms, navigate, navigateRoom, navigateSpace, roomId, openProfile]
-  );
+      const {
+        mentionId: id,
+        mentionEventId: eventId,
+        mentionThreadId: thread,
+        mentionVia: viaServers,
+      } = evt.currentTarget.dataset;
+      if (!id) return;
+      if (isUserId(id)) {
+        openPersonCard(roomId, id, evt.currentTarget.getBoundingClientRect());
+        return;
+      }
 
-  return handleClick;
+      const knownId = isRoomAlias(id) ? roomIdForAlias(rooms, id) : id;
+      const known = knownId ? rooms.get(knownId) : undefined;
+      if (known && isSpaceRoom(known)) navigateSpace(known.roomId);
+      else if (known) navigateRoom(known.roomId, eventId, undefined, thread);
+      else {
+        const params: _RoomSearchParams = {
+          ...(viaServers && { viaServers }),
+          ...(thread && { thread }),
+        };
+        const path = getHomeRoomPath(id, eventId);
+        navigate(Object.keys(params).length > 0 ? withSearchParam(path, params) : path);
+      }
+    },
+    [roomId, rooms, navigate, navigateRoom, navigateSpace, openPersonCard]
+  );
 };

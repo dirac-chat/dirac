@@ -102,6 +102,27 @@ test('colors are taken as three or six digits only', () => {
   );
 });
 
+test('a matrix: link is the link of the web that leads there', () => {
+  assert.match(
+    sanitizeCustomHtml('<a href="matrix:u/ann:example.org">a</a>'),
+    /^<a href="https:\/\/matrix\.to\/#\/%40ann:example\.org" /
+  );
+  assert.equal(sanitizeCustomHtml('<a href="matrix:x/ann">a</a>'), '<a>a</a>');
+});
+
+test('a picture from elsewhere is a link, but not within another', () => {
+  assert.match(
+    sanitizeCustomHtml('<img src="https://example.org/a.png" title="b">'),
+    /^<a href="https:\/\/example\.org\/a\.png" [^>]*>b<\/a>$/
+  );
+  assert.match(
+    sanitizeCustomHtml(
+      '<a href="https://example.org"><img src="https://example.org/a" alt="b"></a>'
+    ),
+    /^<a [^>]*><span>b<\/span><\/a>$/
+  );
+});
+
 test('cleaning what is clean changes nothing', () => {
   const html =
     '<h1>a</h1><p>b <a href="https://example.org">c</a> <font data-mx-color="#ff0000">d</font></p>' +

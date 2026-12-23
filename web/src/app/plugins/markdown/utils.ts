@@ -1,79 +1,65 @@
-import { findAndReplace } from '../../utils/findAndReplace';
-import { ESC_BLOCK_SEQ, UN_ESC_BLOCK_SEQ } from './block/rules';
-import { EscapeRule, CAP_INLINE_SEQ } from './inline/rules';
-import { runInlineRules } from './inline/runner';
-import { replaceMatch } from './internal';
+import { BLOCK_START, sidesOf, tokensOf } from './internal';
 
-/**
- * Removes escape sequences from markdown inline elements in the given plain-text.
- * This function unescapes characters that are escaped with backslashes (e.g., `\*`, `\_`)
- * in markdown syntax, returning the original plain-text with markdown characters in effect.
- *
- * @param text - The input markdown plain-text containing escape characters (e.g., `"some \*italic\*"`)
- * @returns The plain-text with markdown escape sequences removed (e.g., `"some *italic*"`)
- */
+type ProcessInline = (text: string) => string;
+
+/** A text with a backslash before the signs that would be read as Markdown. */
+export const escapeMarkdownInlineSequences = (text: string): string =>
+  tokensOf(text)
+    .map((token) => {
+      const { kind, start, end } = token;
+      const part = text.slice(start, end);
+      switch (kind) {
+        case 'mark': {
+          // The text may stand beside something else.
+          const { begins, ends } = sidesOf(text, start, end, 'unknown');
+          return begins || ends ? `\\${part}` : part;
+        }
+        case 'escaped':
+          return `\\${part}`;
+        case 'code': {
+          const ticks = part.slice(0, token.ticks);
+          const code = part.slice(token.ticks, -token.ticks);
+          return `\\${ticks}${escapeMarkdownInlineSequences(code)}\\${ticks}`;
+        }
+        case 'link':
+          return `\\[${escapeMarkdownInlineSequences(part.slice(1))}`;
+        case 'text':
+          return part.startsWith('`') ? `\\${part}` : part;
+        default:
+          return part;
+      }
+    })
+    .join('');
+
+/** A text as it reads: without the backslashes that keep its signs from being Markdown. */
 export const unescapeMarkdownInlineSequences = (text: string): string =>
-  runInlineRules(text, [EscapeRule], (t) => t);
+  tokensOf(text)
+    .map((token) => {
+      const { kind, start, end } = token;
+      if (kind === 'escaped') return text.slice(start + 1, end);
+      if (kind !== 'link') return text.slice(start, end);
+      const words = unescapeMarkdownInlineSequences(text.slice(start + 1, token.wordsEnd));
+      return `[${words}${text.slice(token.wordsEnd, end)}`;
+    })
+    .join('');
 
-/**
- * Recovers the markdown escape sequences in the given plain-text.
- * This function adds backslashes (`\`) before markdown characters that may need escaping
- * (e.g., `*`, `_`) to ensure they are treated as literal characters and not part of markdown formatting.
- *
- * @param text - The input plain-text that may contain markdown sequences (e.g., `"some *italic*"`)
- * @returns The plain-text with markdown escape sequences added (e.g., `"some \*italic\*"`)
- */
-export const escapeMarkdownInlineSequences = (text: string): string => {
-  const regex = new RegExp(`(${CAP_INLINE_SEQ})`, 'g');
-  const parts = findAndReplace(
-    text,
-    regex,
-    (match) => {
-      const [, g1] = match;
-      return `\\${g1}`;
-    },
-    (t) => t
-  );
-
-  return parts.join('');
+/** Changes what stands before the start of a block, and with `processInline` what comes after it. */
+const processStart = (
+  line: string,
+  processInline: ProcessInline,
+  processSlashes: (slashes: string) => string
+): string => {
+  const [begun, slashes, sign] = BLOCK_START.exec(line) ?? [];
+  if (begun === undefined) return processInline(line);
+  return processSlashes(slashes) + sign + processInline(line.slice(begun.length));
 };
 
-/**
- * Removes escape sequences from markdown block elements in the given plain-text.
- * This function unescapes characters that are escaped with backslashes (e.g., `\>`, `\#`)
- * in markdown syntax, returning the original plain-text with markdown characters in effect.
- *
- * @param {string} text - The input markdown plain-text containing escape characters (e.g., `\> block quote`).
- * @param {function} processPart - It takes the plain-text as input and returns a modified version of it.
- * @returns {string} The plain-text with markdown escape sequences removed and markdown formatting applied.
- */
+/** A line that is no block of Markdown though it may look like one. */
+export const escapeMarkdownBlockSequences = (line: string, processInline: ProcessInline): string =>
+  processStart(line, processInline, (slashes) => `\\${slashes}`);
+
+/** The line as it reads, without the backslash that keeps it from being a block. */
 export const unescapeMarkdownBlockSequences = (
-  text: string,
-  processPart: (text: string) => string
-): string => {
-  const match = text.match(ESC_BLOCK_SEQ);
-
-  if (!match) return processPart(text);
-
-  const [, g1] = match;
-  return replaceMatch(text, match, g1, (t) => [processPart(t)]).join('');
-};
-
-/**
- * Escapes markdown block elements by adding backslashes before markdown characters
- * (e.g., `\>`, `\#`) that are normally interpreted as markdown syntax.
- *
- * @param {string} text - The input markdown plain-text that may contain markdown elements (e.g., `> block quote`).
- * @param {function} processPart - It takes the plain-text as input and returns a modified version of it.
- * @returns {string} The plain-text with markdown escape sequences added, preventing markdown formatting.
- */
-export const escapeMarkdownBlockSequences = (
-  text: string,
-  processPart: (text: string) => string
-): string => {
-  const match = text.match(UN_ESC_BLOCK_SEQ);
-
-  if (!match) return processPart(text);
-
-  return replaceMatch(text, match, `\\${match[0]}`, (t) => [processPart(t)]).join('');
-};
+  line: string,
+  processInline: ProcessInline
+): string => processStart(line, processInline, (slashes) => slashes.slice(1));

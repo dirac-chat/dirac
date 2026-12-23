@@ -1,33 +1,19 @@
-// Reading the nodes that html-react-parser hands to a `replace` callback.
-// They are domhandler nodes it has made its own, so `instanceof Element`
-// holds for them; nodes straight from `htmlToDOM` are not, and need `isTag`.
+import { ChildNode, isTag, isText } from 'domhandler';
 
-import { Element, DOMNode } from 'html-react-parser';
-import type { ChildNode } from 'domhandler';
+/** The attributes of the code element among what a `pre` element holds, if there is one. */
+export const codeBlockAttribs = (children: ChildNode[]): Record<string, string> | undefined =>
+  children.filter(isTag).find(({ name }) => name === 'code')?.attribs;
 
-/** The text of nodes, with a line break for each `br`. */
-export const extractTextFromChildren = (nodes: ChildNode[]): string => {
-  let text = '';
+/** The text in these nodes, with their line breaks. */
+export const extractTextFromChildren = (children: ChildNode[]): string =>
+  children
+    .map((node) => {
+      if (isText(node)) return node.data;
+      if (!isTag(node)) return '';
+      return node.name === 'br' ? '\n' : extractTextFromChildren(node.children);
+    })
+    .join('');
 
-  nodes.forEach((node) => {
-    if (node.type === 'text') {
-      text += node.data;
-    } else if (node instanceof Element && node.children) {
-      text += node.name === 'br' ? '\n' : extractTextFromChildren(node.children);
-    }
-  });
-
-  return text;
-};
-
-/** The attributes of a code block's `code` element, when its first child is one. */
-export const codeBlockAttribs = (children: ChildNode[]): Record<string, string> | undefined => {
-  const code = children[0];
-  return code instanceof Element && code.name === 'code' ? code.attribs : undefined;
-};
-
-/** A spoiler's reason (empty when it gives none), or undefined for anything but a spoiler. */
-export const spoilerReason = (node: DOMNode): string | undefined =>
-  node instanceof Element && node.name === 'span' && 'data-mx-spoiler' in node.attribs
-    ? node.attribs['data-mx-spoiler']
-    : undefined;
+/** Why a part is a spoiler, empty when its sender did not say; undefined for any other node. */
+export const spoilerReason = (node: ChildNode): string | undefined =>
+  isTag(node) && node.name === 'span' ? node.attribs['data-mx-spoiler'] : undefined;
