@@ -6,7 +6,6 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
-import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -197,7 +196,9 @@ object DiracNotifications {
   }
 
   private fun sound(context: Context, raw: Int): Uri =
-    Uri.parse("${ContentResolver.SCHEME_ANDROID_RESOURCE}://${context.packageName}/$raw")
+    with(context.resources) {
+      Uri.parse(ChannelSound.address(context.packageName, getResourceTypeName(raw), getResourceEntryName(raw)))
+    }
 
   /**
    * Shows or replaces one notification, as the backend's notifier asks, and
