@@ -2,8 +2,9 @@ import { useCallback, useLayoutEffect, useRef } from 'react';
 import { getTouchGesture, isTouchActivation, TouchGesture } from '../utils/timelineTouch';
 
 const LONG_PRESS_DURATION = 500;
+// A picture opens when pressed, and held it still is a part of its message.
 const INTERACTIVE_SELECTORS =
-  'a, button, [role="button"], input, textarea, select, [contenteditable]';
+  'a, button, [role="button"]:not(img), input, textarea, select, [contenteditable]';
 
 export const isInteractivePressTarget = (target: EventTarget): boolean =>
   target instanceof Element && !!target.closest(INTERACTIVE_SELECTORS);

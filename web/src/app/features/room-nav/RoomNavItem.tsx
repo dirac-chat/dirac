@@ -454,7 +454,7 @@ function RoomNavRow({
   };
 
   const avatarNode = (
-    <Avatar size="200" radii="400">
+    <Avatar size="200" radii="400" aria-hidden>
       {showAvatar ? (
         <RoomAvatar
           roomId={room.roomId}

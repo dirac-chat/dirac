@@ -952,6 +952,12 @@ export class World {
       if (method !== 'GET') throw this.backend.unsupported(`raw.request ${method} ${path}`);
       if (path === '/_matrix/client/v3/capabilities') return { capabilities: {} };
       if (path === '/_matrix/client/v1/media/config') return {};
+      if (path.includes('/media/preview_url')) {
+        return {
+          'og:title': 'The lighthouse at night',
+          'og:description': 'It has been lit every evening since the harbor was built. '.repeat(20),
+        };
+      }
       if (path === '/_matrix/client/v3/joined_rooms') {
         return { joined_rooms: this.roomList.all().map(({ roomId }) => roomId) };
       }

@@ -21,6 +21,9 @@ export const TopBannerText = style({
   paddingLeft: `calc(var(--safe-area-left) + ${config.space.S300})`,
 });
 
+/** What holds a banner that shows, for what stands below it. */
+export const TopBannerShown = style({});
+
 /*
  * Everything the banner stands above. While there is one, what is laid out
  * here begins below the status bar already: the inset at the top is zero for
@@ -31,7 +34,7 @@ export const TopBannerText = style({
 export const BelowTopBanner = style({
   display: 'contents',
   selectors: {
-    [`${TopBanner} ~ &`]: {
+    [`${TopBannerShown} ~ &`]: {
       vars: { '--safe-area-top': '0px' },
     },
   },

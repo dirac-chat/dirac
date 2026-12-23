@@ -1,6 +1,7 @@
 import React, { createContext, ReactNode, useCallback, useState } from 'react';
 import { Box, Button, Icon, IconButton, Icons, Text } from 'folds';
 import { useAtom } from 'jotai';
+import { Announced } from '../../components/Announced';
 import { Notice, noticesAtom } from '../../state/notices';
 // Reuse the download toast styling so the two bar systems are visually identical.
 import * as css from './DownloadToasts.css';
@@ -101,13 +102,16 @@ export function NoticeToasts() {
     [setNotices]
   );
 
-  if (notices.length === 0) return null;
-
   return (
-    <div className={css.DownloadToasts}>
-      {notices.map((notice) => (
-        <NoticeToastBar key={notice.id} notice={notice} onDismiss={handleDismiss} />
-      ))}
-    </div>
+    // Only the notice that is new is announced, not those above it again.
+    <Announced aria-atomic={false}>
+      {notices.length > 0 && (
+        <div className={css.DownloadToasts}>
+          {notices.map((notice) => (
+            <NoticeToastBar key={notice.id} notice={notice} onDismiss={handleDismiss} />
+          ))}
+        </div>
+      )}
+    </Announced>
   );
 }

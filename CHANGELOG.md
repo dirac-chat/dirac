@@ -4,6 +4,11 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+### Fixed
+
+- Screen readers are told more: which room, space or choice is the open one, whether a section, menu or toolbar is open and whether a button is busy, what sets two buttons for one person or file apart, and, once each, that a message failed to send, the connection was lost or a search has results.
+- With the keyboard, pictures in messages and "Read more" in link previews open with Enter, and closing a menu with Escape goes back to where you were instead of to the top of the window.
+
 ## [v2.0.0-alpha.17] - 2026-12-22
 
 ### Code

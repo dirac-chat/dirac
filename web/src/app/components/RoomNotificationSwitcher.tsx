@@ -155,26 +155,30 @@ export function RoomNotificationModeSwitcher({
                   Regular Messages
                 </Text>
               </Box>
-              {REGULAR_MODES.map((mode) => (
-                <MenuItem
-                  key={mode.label}
-                  size="300"
-                  variant="Surface"
-                  radii="300"
-                  aria-selected={isRegularSelected(mode.value)}
-                  disabled={muted}
-                  onClick={() => handleRegularChange(mode.value)}
-                  before={
-                    <Icon
-                      size="100"
-                      src={getRoomNotificationModeIcon(mode.icon)}
-                      filled={isRegularSelected(mode.value)}
-                    />
-                  }
-                >
-                  <Text size="T300">{isRegularSelected(mode.value) ? <b>{mode.label}</b> : mode.label}</Text>
-                </MenuItem>
-              ))}
+              <Box direction="Column" gap="100" role="group" aria-label="Regular Messages">
+                {REGULAR_MODES.map((mode) => (
+                  <MenuItem
+                    key={mode.label}
+                    size="300"
+                    variant="Surface"
+                    radii="300"
+                    aria-current={isRegularSelected(mode.value)}
+                    disabled={muted}
+                    onClick={() => handleRegularChange(mode.value)}
+                    before={
+                      <Icon
+                        size="100"
+                        src={getRoomNotificationModeIcon(mode.icon)}
+                        filled={isRegularSelected(mode.value)}
+                      />
+                    }
+                  >
+                    <Text size="T300">
+                      {isRegularSelected(mode.value) ? <b>{mode.label}</b> : mode.label}
+                    </Text>
+                  </MenuItem>
+                ))}
+              </Box>
               <Line variant="Surface" size="300" />
               <Box
                 direction="Column"
@@ -186,26 +190,30 @@ export function RoomNotificationModeSwitcher({
                   @mentions & highlights
                 </Text>
               </Box>
-              {SPECIAL_MODES.map((mode) => (
-                <MenuItem
-                  key={mode.label}
-                  size="300"
-                  variant="Surface"
-                  radii="300"
-                  aria-selected={isSpecialSelected(mode.value)}
-                  disabled={muted}
-                  onClick={() => handleSpecialChange(mode.value)}
-                  before={
-                    <Icon
-                      size="100"
-                      src={getSpecialIcon(mode.value)}
-                      filled={isSpecialSelected(mode.value)}
-                    />
-                  }
-                >
-                  <Text size="T300">{isSpecialSelected(mode.value) ? <b>{mode.label}</b> : mode.label}</Text>
-                </MenuItem>
-              ))}
+              <Box direction="Column" gap="100" role="group" aria-label="@mentions & highlights">
+                {SPECIAL_MODES.map((mode) => (
+                  <MenuItem
+                    key={mode.label}
+                    size="300"
+                    variant="Surface"
+                    radii="300"
+                    aria-current={isSpecialSelected(mode.value)}
+                    disabled={muted}
+                    onClick={() => handleSpecialChange(mode.value)}
+                    before={
+                      <Icon
+                        size="100"
+                        src={getSpecialIcon(mode.value)}
+                        filled={isSpecialSelected(mode.value)}
+                      />
+                    }
+                  >
+                    <Text size="T300">
+                      {isSpecialSelected(mode.value) ? <b>{mode.label}</b> : mode.label}
+                    </Text>
+                  </MenuItem>
+                ))}
+              </Box>
               <Line variant="Surface" size="300" />
               <Box
                 direction="Column"
@@ -221,7 +229,8 @@ export function RoomNotificationModeSwitcher({
                 size="300"
                 variant="Surface"
                 radii="300"
-                aria-selected={roomOverride.suppressAtRoom === true}
+                role="switch"
+                aria-checked={roomOverride.suppressAtRoom === true}
                 disabled={muted}
                 onClick={toggleSuppressAtRoom}
                 before={
@@ -240,7 +249,8 @@ export function RoomNotificationModeSwitcher({
                 size="300"
                 variant="Surface"
                 radii="300"
-                aria-selected={roomOverride.muted === true}
+                role="switch"
+                aria-checked={roomOverride.muted === true}
                 onClick={toggleMute}
                 before={
                   <Icon

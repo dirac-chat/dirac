@@ -54,8 +54,8 @@ await withRoomOptions(async (harness) => {
     open: () => button('Notifications').click(),
     messages: (choice) => button(choice).first(),
     mentions: (choice) => button(choice).last(),
-    suppress: () => button('Suppress @room'),
-    mute: () => button('Mute Room'),
+    suppress: () => page.getByRole('switch', { name: 'Suppress @room', exact: true }),
+    mute: () => page.getByRole('switch', { name: 'Mute Room', exact: true }),
   };
 
   const overrides = () => stored(`roomNotificationOverrides${ME}`);

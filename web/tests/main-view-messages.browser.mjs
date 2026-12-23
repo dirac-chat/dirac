@@ -15,7 +15,7 @@ const live = { roomId: HARBOR, focus: { t: 'live' }, showHidden: false };
 
 const TIDES = 'High tide is at noon';
 const PIER = 'See you at the pier';
-const QUICK = ['thumbsup', 'heart', 'joy', 'tada'];
+const QUICK = ['thumbsup', 'heart', 'joy', 'tada'].map((name) => `React with ${name}`);
 
 /** The last message sent, without the ID the app made up for it. */
 const sent = async (view) => {
@@ -151,8 +151,8 @@ await mainViewSuite((check) => {
     // Who reacted, with each of them.
     await thumbs.click({ button: 'right' });
     await view.over.getByText('Reacted with :thumbsup:').waitFor();
+    await view.over.getByRole('tab', { name: '👍 3', selected: true }).waitFor();
     assert.deepEqual(await view.offered(), [
-      '👍\n3',
       'Close reactions',
       'Bram Tenfold',
       'Cleo Marsh',

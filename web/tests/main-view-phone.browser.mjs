@@ -161,10 +161,10 @@ await mainViewSuite((define) => {
     await finger.open('Harbor Plans', PIER);
     await finger.hold(PIER);
     assert.deepEqual(await finger.offered(), [
-      'thumbsup',
-      'heart',
-      'joy',
-      'tada',
+      'React with thumbsup',
+      'React with heart',
+      'React with joy',
+      'React with tada',
       'Add Reaction',
       'Reply',
       'Reply in Thread',
@@ -182,7 +182,7 @@ await mainViewSuite((define) => {
     await view.sees(view.message(PIER));
 
     await finger.hold(TIDES);
-    await finger.pick('heart');
+    await finger.pick('React with heart');
     await view.timeline.getByRole('button', { name: '❤️ 1', exact: true }).waitFor();
     await view.askedFor('timeline.react', {
       ...live,

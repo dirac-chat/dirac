@@ -1264,7 +1264,7 @@ const run = async (page) => {
   // A room's notifications are set from its menu.
   await page.getByRole('button', { name: 'More options' }).click();
   await page.getByRole('button', { name: 'Notifications', exact: true }).click();
-  await page.getByRole('button', { name: 'Mute Room' }).click();
+  await page.getByRole('switch', { name: 'Mute Room' }).click();
   await eventually(() =>
     page.evaluate(
       (roomId) => Object.values(window.localStorage).some((value) => value.includes(roomId)),

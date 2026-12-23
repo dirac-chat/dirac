@@ -41,7 +41,7 @@ export function ThreadNavItem({
       <NavButton onClick={onClick}>
         <NavItemContent>
           <Box as="span" grow="Yes" alignItems="Center" gap="200" style={{ minWidth: 0 }}>
-            <Avatar size="300" radii="Pill">
+            <Avatar size="300" radii="Pill" aria-hidden>
               {latestSenderId ? (
                 <UserAvatar
                   userId={latestSenderId}

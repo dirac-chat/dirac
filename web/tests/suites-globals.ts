@@ -83,6 +83,10 @@ declare global {
      */
     calledFrames: boolean[];
     contextHits: (string | null)[];
+    /** What `support/controls.mjs` puts in the pages it looks at. */
+    controlsOf: any;
+    tabWalk: any;
+    said: { text: string; live: string }[];
     clipboardAsked: string[];
     copies: any;
     copied: any;

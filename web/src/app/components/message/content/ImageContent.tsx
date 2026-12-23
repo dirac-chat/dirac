@@ -29,6 +29,7 @@ import { useShownMediaUrls } from '../../../hooks/useMediaShownFor';
 import { useMediaClient } from '../../../hooks/useMediaClient';
 import * as css from './style.css';
 import { bytesToSize } from '../../../utils/common';
+import { onEnterOrSpace } from '../../../utils/keyboard';
 import {
   FALLBACK_MIMETYPE,
   isAnimatedImageSource,
@@ -97,6 +98,9 @@ type RenderImageProps = {
   onLoad: () => void;
   onError: () => void;
   onClick: () => void;
+  onKeyDown?: React.KeyboardEventHandler;
+  role?: 'button';
+  'aria-label'?: string;
   tabIndex: number;
 };
 export type ImageThumbnailPreference = {
@@ -1140,6 +1144,11 @@ export const ImageContent = as<'div', ImageContentProps>(
       mx,
     ]);
     const viewerOriginalSrc = useObjectUrl(viewer ? viewerOriginalBlob : undefined);
+    const openViewer = (src: string) => {
+      if (onImageViewerRequest) onImageViewerRequest(body);
+      else if (onImageViewerOpen) onImageViewerOpen(src, body);
+      else setViewer(true);
+    };
 
     return (
       <Box
@@ -1233,18 +1242,16 @@ export const ImageContent = as<'div', ImageContentProps>(
                 handleError(imageSrc);
                 if (cachedPack) packDisplay.onError(srcForCurrent);
               },
-              onClick: () => {
-                if (onImageViewerRequest) {
-                  onImageViewerRequest(body);
-                  return;
-                }
-                if (onImageViewerOpen) {
-                  onImageViewerOpen(imageSrc, body);
-                  return;
-                }
-                setViewer(true);
-              },
-              tabIndex: 0,
+              onClick: () => openViewer(imageSrc),
+              // Under the blur only the chip that reveals it is a control.
+              ...(blurred
+                ? { tabIndex: -1 }
+                : {
+                    role: 'button' as const,
+                    'aria-label': body || 'Picture',
+                    onKeyDown: onEnterOrSpace(() => openViewer(imageSrc)),
+                    tabIndex: 0,
+                  }),
             })}
           </Box>
         )}

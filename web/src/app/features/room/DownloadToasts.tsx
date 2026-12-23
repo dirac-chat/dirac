@@ -23,7 +23,12 @@ function DownloadToastBar({
     <div className={css.DownloadToast}>
       <div className={css.DownloadToastRow}>
         {downloading && <Spinner size="100" variant="Secondary" />}
-        <Box className={css.DownloadToastText}>
+        {/* How it ended is announced, not each percent on the way there. */}
+        <Box
+          className={css.DownloadToastText}
+          role="status"
+          aria-live={downloading ? 'off' : 'polite'}
+        >
           <Text size="T200" truncate>
             {statusText(task)}
           </Text>

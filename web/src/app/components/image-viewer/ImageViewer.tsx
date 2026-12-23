@@ -1742,8 +1742,9 @@ export const ImageViewer = as<'div', ImageViewerProps>(
               <div className={css.ImageViewerMetaPanelScroll}>
                 <Box className={css.ImageViewerMetaPanelInner} direction="Column" gap="300">
                   <Text size="L400">Image Metadata</Text>
-                  <Box wrap="Wrap" gap="100">
+                  <Box wrap="Wrap" gap="100" role="tablist" aria-label="Image Metadata">
                     <Chip
+                      role="tab"
                       variant={activeMetadataTab === 'metadata' ? 'SurfaceVariant' : 'Secondary'}
                       outlined={activeMetadataTab !== 'metadata'}
                       radii="300"
@@ -1754,6 +1755,7 @@ export const ImageViewer = as<'div', ImageViewerProps>(
                     </Chip>
                     {showCharacterCardTab && (
                       <Chip
+                        role="tab"
                         variant={
                           activeMetadataTab === 'character-card' ? 'SurfaceVariant' : 'Secondary'
                         }
@@ -1767,6 +1769,7 @@ export const ImageViewer = as<'div', ImageViewerProps>(
                     )}
                     {showGenerationMetadataTab && (
                       <Chip
+                        role="tab"
                         variant={
                           activeMetadataTab === 'generation-metadata'
                             ? 'SurfaceVariant'
