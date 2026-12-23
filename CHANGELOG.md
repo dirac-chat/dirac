@@ -7,6 +7,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 ### Dirac on your server
 
 - After your computer slept or changed its network, a tab of a Dirac server connects again soon. It could stay disconnected for minutes.
+- A Dirac server lets go of a tab the browser froze in the background, instead of keeping everything it could not send it. The tab connects again when you come back to it.
 
 ### Everything else
 
