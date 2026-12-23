@@ -242,8 +242,12 @@ type Told = {
   show?: () => { noti: Notification; confirmed: Promise<boolean> };
 };
 
+/** How long after a ring the messages told have that one. */
+const RING_MS = 1000;
+
 function MessageNotifications({ shown, slot }: { shown: boolean; slot: string }) {
   const audioRef = useRef<HTMLAudioElement>(null);
+  const ringRef = useRef<{ at: number; played: Promise<boolean> }>(undefined);
   const notifRef = useRef<Notification>(undefined);
   // Counts the notifications asked for, and keeps the newest one shown in
   // each place.
@@ -412,16 +416,21 @@ function MessageNotifications({ shown, slot }: { shown: boolean; slot: string })
     if (!showContent && toldRef.current) showAgain(toldRef.current).catch(notificationFailed);
   }, [showContent, showAgain]);
 
-  const playSound = useCallback(async () => {
+  // Messages that come together ring once: what is told within a second of a
+  // ring has that one, and shares whether the browser played it.
+  const playSound = useCallback((): Promise<boolean> => {
     const audioElement = audioRef.current;
-    if (!audioElement) return false;
+    if (!audioElement) return Promise.resolve(false);
+    const at = performance.now();
+    const last = ringRef.current;
+    if (last && at - last.at < RING_MS) return last.played;
     audioElement.currentTime = 0;
-    try {
-      await audioElement.play();
-      return true;
-    } catch {
-      return false;
-    }
+    const played = audioElement.play().then(
+      () => true,
+      () => false
+    );
+    ringRef.current = { at, played };
+    return played;
   }, []);
 
   const ignoredUsers = useIgnoredUsers();

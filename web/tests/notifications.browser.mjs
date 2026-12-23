@@ -730,12 +730,11 @@ const run = async (context, page) => {
   );
   await eventually(async () => {
     const { notifications, sounds } = await recorded(page);
-    return (
-      background.every((id) => notifications.some(hasTag(id))) && sounds.length >= priorSounds + 2
-    );
+    return background.every((id) => notifications.some(hasTag(id))) && sounds.length > priorSounds;
   }, PATIENCE);
   const delivered = await recorded(page);
-  assert.equal(delivered.sounds.length, priorSounds + 2);
+  // They came together, and ring once.
+  assert.equal(delivered.sounds.length, priorSounds + 1);
   for (const id of background) assert.equal(delivered.notifications.filter(hasTag(id)).length, 1);
   const clickNotification = (eventId) =>
     page.evaluate((tag) => {
