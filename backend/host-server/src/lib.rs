@@ -148,7 +148,10 @@ impl Server {
             );
         }
         let relay = match call_frame {
-            web::CallFrame::Relayed => Some(relay::Relay::new(config.relay_private)?),
+            web::CallFrame::Relayed => Some(relay::Relay::new(
+                config.relay_private,
+                config.proxy.as_deref(),
+            )?),
             _ => None,
         };
         #[cfg(feature = "turn")]
@@ -316,7 +319,9 @@ impl Server {
         // goes from this computer to the SFU, as the app's window sends it.
         let calls = config::Calls::Direct;
         let web = web::Web::from_assets(assets, calls)?;
-        let relay = relay::Relay::new(false)?;
+        // Through the app's proxy, as everything else the app asks for.
+        let proxy = dirac_core::host::Host::proxy(host.as_ref());
+        let relay = relay::Relay::new(false, proxy.as_deref())?;
         let config = Config {
             listen: SocketAddr::from(([127, 0, 0, 1], port)),
             data_dir: dir.to_owned(),

@@ -23,6 +23,12 @@
 //! it runs in. Nothing of the browser's goes along: no cookie,
 //! no address, only the type, the accepted types and the authorization of
 //! the request.
+//!
+//! With a proxy (the desktop app's), requests and signaling go through it,
+//! to anything but this machine itself. The proxy finds the address of a
+//! name then; whether the name of another participant's service leads into a
+//! private network is asked here first, as for every other address the
+//! backend goes to unasked.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -200,6 +206,8 @@ pub struct Relay {
     open: reqwest::Client,
     /// For the rest: reaches public addresses only.
     public: reqwest::Client,
+    /// For signaling, where a proxy carries it.
+    proxied: Option<reqwest::Client>,
     /// The SFUs that token answers passed on here named.
     sfus: Mutex<HashSet<Sfu>>,
     /// Of those, the ones the account's own call services named, which may
@@ -231,24 +239,111 @@ impl reqwest::dns::Resolve for PublicOnly {
     }
 }
 
+/// Whether an address is this machine itself, which no proxy leads to.
+fn here(url: &url::Url) -> bool {
+    match url.host() {
+        Some(url::Host::Domain(name)) => {
+            let name = name.trim_end_matches('.');
+            name == "localhost" || name.ends_with(".localhost")
+        }
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => IpAddr::V6(ip).to_canonical().is_loopback(),
+        None => false,
+    }
+}
+
+/// Whether the host of an address, as this machine finds it, has public
+/// addresses alone.
+async fn leads_outside(url: &url::Url) -> bool {
+    let name = match url.host() {
+        Some(url::Host::Domain(name)) => name,
+        Some(url::Host::Ipv4(ip)) => return public(ip.into()),
+        Some(url::Host::Ipv6(ip)) => return public(ip.into()),
+        None => return false,
+    };
+    let Ok(found) = tokio::net::lookup_host((name, 0)).await else {
+        return false;
+    };
+    let found: Vec<SocketAddr> = found.collect();
+    !found.is_empty() && found.iter().all(|addr| public(addr.ip()))
+}
+
+/// Opens the WebSocket `url` with `client`, which goes through its proxy.
+async fn open_with(
+    client: &reqwest::Client,
+    url: &url::Url,
+) -> Result<tokio_tungstenite::WebSocketStream<reqwest::Upgraded>, String> {
+    let mut url = url.clone();
+    let scheme = if url.scheme() == "wss" {
+        "https"
+    } else {
+        "http"
+    };
+    url.set_scheme(scheme).map_err(|()| "not an address")?;
+    let key = tungstenite::handshake::client::generate_key();
+    let answer = client
+        .get(url)
+        .header(header::CONNECTION, "Upgrade")
+        .header(header::UPGRADE, "websocket")
+        .header(header::SEC_WEBSOCKET_VERSION, "13")
+        .header(header::SEC_WEBSOCKET_KEY, &key)
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    let accepted = tungstenite::handshake::derive_accept_key(key.as_bytes());
+    if answer.status() != StatusCode::SWITCHING_PROTOCOLS
+        || answer
+            .headers()
+            .get(header::SEC_WEBSOCKET_ACCEPT)
+            .is_none_or(|said| said.as_bytes() != accepted.as_bytes())
+    {
+        return Err(format!("answered with {}", answer.status()));
+    }
+    let upgraded = answer.upgrade().await.map_err(|e| e.to_string())?;
+    Ok(tokio_tungstenite::WebSocketStream::from_raw_socket(
+        upgraded,
+        tungstenite::protocol::Role::Client,
+        None,
+    )
+    .await)
+}
+
 impl Relay {
-    pub fn new(allow_private: bool) -> Result<Self, String> {
+    /// With `proxy` (`http://`, `socks5://` or `socks5h://`), everything but
+    /// what stays on this machine goes through it.
+    pub fn new(allow_private: bool, proxy: Option<&str>) -> Result<Self, String> {
+        let could_not = |e: reqwest::Error| format!("the call relay could not start: {e}");
+        if let Some(proxy) = proxy {
+            reqwest::Proxy::all(proxy).map_err(could_not)?;
+        }
         let builder = || {
-            reqwest::Client::builder()
+            let builder = reqwest::Client::builder()
                 .redirect(reqwest::redirect::Policy::none())
-                .timeout(PATIENCE)
-                .no_proxy()
+                .no_proxy();
+            match proxy.map(str::to_owned) {
+                Some(proxy) => builder.proxy(reqwest::Proxy::custom(move |url| {
+                    (!here(url)).then(|| proxy.clone())
+                })),
+                None => builder,
+            }
         };
-        let open = builder()
-            .build()
-            .map_err(|e| format!("the call relay could not start: {e}"))?;
-        let public = builder()
-            .dns_resolver(Arc::new(PublicOnly))
-            .build()
-            .map_err(|e| format!("the call relay could not start: {e}"))?;
+        let open = builder().timeout(PATIENCE).build().map_err(could_not)?;
+        let mut public = builder().timeout(PATIENCE);
+        // A proxy may well be on a private address: names are asked for
+        // apart from it (`leads_outside`).
+        if proxy.is_none() {
+            public = public.dns_resolver(Arc::new(PublicOnly));
+        }
+        let public = public.build().map_err(could_not)?;
+        // A WebSocket opens over HTTP/1.1, and stays open.
+        let proxied = proxy
+            .map(|_| builder().http1_only().build())
+            .transpose()
+            .map_err(could_not)?;
         Ok(Self {
             open,
             public,
+            proxied,
             sfus: Mutex::default(),
             own_sfus: Mutex::default(),
             own_services: Mutex::default(),
@@ -418,6 +513,11 @@ pub async fn route(
     if !open && literal.is_some_and(|ip| !relay.reachable(ip)) {
         return refuse("a private address");
     }
+    // Through a proxy it is not `public` that finds the address.
+    if !open && relay.proxied.is_some() && !leads_outside(&url).await {
+        tracing::info!("a call request is for a name without a public address");
+        return web::status(StatusCode::BAD_GATEWAY, "the call service did not answer");
+    }
     let client = if open { &relay.open } else { &relay.public };
     let mut request = client.request(method.clone(), url.clone());
     for name in [header::CONTENT_TYPE, header::ACCEPT, header::AUTHORIZATION] {
@@ -494,6 +594,31 @@ pub async fn socket(
     let Some(own) = relay.sfu(|sfu| sfu.signals_at(&origin, url.path())) else {
         return refuse("not a call's signaling");
     };
+    if let Some(client) = relay.proxied.as_ref().filter(|_| !here(&url)) {
+        if !own && !relay.allow_private && !leads_outside(&url).await {
+            return web::status(
+                StatusCode::BAD_GATEWAY,
+                "the call's server has no address to reach",
+            );
+        }
+        let upstream = match tokio::time::timeout(PATIENCE, open_with(client, &url)).await {
+            Ok(Ok(upstream)) => upstream,
+            Ok(Err(error)) => {
+                tracing::info!(%error, "a call's signaling could not be opened");
+                return web::status(
+                    StatusCode::BAD_GATEWAY,
+                    "the call's server refused the signaling",
+                );
+            }
+            Err(_) => {
+                return web::status(StatusCode::BAD_GATEWAY, "the call's server did not answer");
+            }
+        };
+        let closing = server.closing.subscribe();
+        return upgrade
+            .on_upgrade(move |socket| carry(socket, upstream, closing))
+            .into_response();
+    }
     let host = host
         .trim_start_matches('[')
         .trim_end_matches(']')
@@ -598,7 +723,7 @@ mod tests {
 
     #[test]
     fn an_sfu_is_known_by_its_origin_whatever_its_scheme() {
-        let relay = Relay::new(false).unwrap();
+        let relay = Relay::new(false, None).unwrap();
         relay.learn_sfu(br#"{"jwt":"t","url":"wss://sfu.example.org/"}"#, false);
         // Only an SFU the account's own call service named may be private.
         assert_eq!(
@@ -622,7 +747,7 @@ mod tests {
             "wss://example.org/livekit/sfu",
             "wss://example.org/livekit/sfu/",
         ] {
-            let relay = Relay::new(false).unwrap();
+            let relay = Relay::new(false, None).unwrap();
             relay.learn_sfu(format!(r#"{{"url":"{named}"}}"#).as_bytes(), true);
             for path in [
                 "/livekit/sfu/rtc",
@@ -656,7 +781,7 @@ mod tests {
         }
         // Another service's word for a place beside an own SFU makes that
         // place none of the account's own.
-        let relay = Relay::new(false).unwrap();
+        let relay = Relay::new(false, None).unwrap();
         relay.learn_sfu(br#"{"url":"ws://10.0.0.7/livekit/sfu"}"#, true);
         relay.learn_sfu(br#"{"url":"ws://10.0.0.7/other"}"#, false);
         assert_eq!(asked(&relay, "http://10.0.0.7/livekit/sfu/rtc"), Some(true));
@@ -763,6 +888,165 @@ mod tests {
             .fallback(answer);
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         origin
+    }
+
+    /// A SOCKS5 proxy that leads every name to `there` (an address of this
+    /// machine), and the names it was asked for.
+    async fn proxy_to(there: &str) -> (String, Arc<Mutex<Vec<String>>>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let there = there.strip_prefix("http://").unwrap().to_owned();
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let named = asked.clone();
+        tokio::spawn(async move {
+            loop {
+                let (mut from, _) = listener.accept().await.unwrap();
+                let (there, named) = (there.clone(), named.clone());
+                tokio::spawn(async move {
+                    // Hello, without a password.
+                    let mut hello = [0; 2];
+                    from.read_exact(&mut hello).await?;
+                    from.read_exact(&mut vec![0; hello[1].into()]).await?;
+                    from.write_all(&[5, 0]).await?;
+                    // Connect to a name (3), its length, the name, the port.
+                    let mut request = [0; 5];
+                    from.read_exact(&mut request).await?;
+                    assert_eq!(request[..4], [5, 1, 0, 3], "a name, not an address");
+                    let mut name = vec![0; request[4].into()];
+                    from.read_exact(&mut name).await?;
+                    let port = from.read_u16().await?;
+                    let name = String::from_utf8(name).unwrap();
+                    named.lock().unwrap().push(format!("{name}:{port}"));
+                    let mut to = tokio::net::TcpStream::connect(there).await?;
+                    from.write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0]).await?;
+                    tokio::io::copy_bidirectional(&mut from, &mut to).await
+                });
+            }
+        });
+        (format!("socks5h://{address}"), asked)
+    }
+
+    /// A call in a browser tab goes through the app's proxy as the rest of
+    /// the app does: its requests, and its signaling.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_tabs_call_goes_through_the_apps_proxy() {
+        use dirac_core::host::native::DirHost;
+        let dir = std::env::temp_dir().join(format!("dirac-{}", dirac_core::util::random_id()));
+        let there = elsewhere().await;
+        let (proxy, asked) = proxy_to(&there).await;
+        let host = Arc::new(DirHost::new(dir.join("data"), "Dirac test").with_proxy(Some(proxy)));
+        let backend = dirac_core::Backend::start(host.clone()).await.unwrap();
+        let assets: web::Assets =
+            Arc::new(|path| (path == "index.html").then(|| b"<html><head></head></html>".to_vec()));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = Server::for_tabs(
+            backend.clone(),
+            host,
+            &dir.join("tabs"),
+            address.port(),
+            assets,
+        )
+        .unwrap();
+        // The account's own service, at a name this machine does not find,
+        // and another's, at one that leads into this machine's network.
+        let relay = server.relay.as_ref().unwrap();
+        relay.learn_sfu(
+            br#"{"url":"ws://sfu.example.invalid:7880/livekit/sfu"}"#,
+            true,
+        );
+        relay.learn_sfu(br#"{"url":"ws://localhost:7881"}"#, false);
+        relay.learn_sfu(br#"{"url":"ws://other.example.invalid:7882"}"#, false);
+        let tabs = server.tabs().unwrap();
+        let origin = tabs.origin();
+        let cookie = format!("{}={}", tabs.cookie_name(false), server.auth.new_session());
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        tokio::spawn(crate::serve_tabs(server.clone(), listener, async move {
+            let _ = stopped.await;
+        }));
+        let client = reqwest::Client::builder()
+            .resolve(tabs.name(), address)
+            .build()
+            .unwrap();
+        let encoded =
+            |to: &str| url::form_urlencoded::byte_serialize(to.as_bytes()).collect::<String>();
+        let ask = async |to: &str| {
+            let answer = client
+                .get(format!("{origin}/_dirac/relay?to={}", encoded(to)))
+                .header("cookie", &cookie)
+                .header("origin", &origin)
+                .header("sec-fetch-site", "same-origin")
+                .header("sec-fetch-mode", "cors")
+                .header("sec-fetch-dest", "empty")
+                .send()
+                .await
+                .unwrap();
+            (answer.status().as_u16(), answer.text().await.unwrap())
+        };
+        let open = async |to: &str| {
+            use tungstenite::client::IntoClientRequest;
+            let mut request = format!("ws://{address}/_dirac/relay/socket?to={}", encoded(to))
+                .into_client_request()
+                .unwrap();
+            let headers = request.headers_mut();
+            let host = origin.strip_prefix("http://").unwrap();
+            headers.insert("host", host.parse().unwrap());
+            headers.insert("origin", origin.parse().unwrap());
+            headers.insert("cookie", cookie.parse().unwrap());
+            tokio_tungstenite::connect_async(request).await
+        };
+
+        let answer = ask("http://sfu.example.invalid:7880/livekit/sfu/rtc/validate").await;
+        assert_eq!(answer, (200, PAGE.to_owned()));
+        let (mut socket, _) =
+            open("ws://sfu.example.invalid:7880/livekit/sfu/rtc/v1?access_token=t")
+                .await
+                .unwrap();
+        for said in ["offer", "candidate"] {
+            socket.send(tungstenite::Message::text(said)).await.unwrap();
+            let answer = socket.next().await.unwrap().unwrap();
+            assert_eq!(answer, tungstenite::Message::text(said));
+        }
+        let through = ["sfu.example.invalid:7880"; 2];
+        assert_eq!(*asked.lock().unwrap(), through);
+        // A server that does not take the signaling.
+        for to in [
+            "ws://sfu.example.invalid:7880/livekit/sfu/rtc/other",
+            // Another's service without a public address: not asked for.
+            "ws://localhost:7881/rtc",
+            "ws://other.example.invalid:7882/rtc",
+        ] {
+            match open(to).await {
+                Err(tungstenite::Error::Http(refused)) => assert_eq!(refused.status(), 502, "{to}"),
+                other => panic!("{to}: {other:?}"),
+            }
+        }
+        for to in [
+            "http://localhost:7881/rtc/validate",
+            "http://other.example.invalid:7882/rtc/validate",
+        ] {
+            assert_eq!(ask(to).await.0, 502, "{to}");
+        }
+        assert_eq!(asked.lock().unwrap().len(), 3);
+        let _ = stop.send(());
+        backend.shutdown().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn what_is_on_this_machine_needs_no_proxy() {
+        for (url, stays) in [
+            ("http://localhost:8008/x", true),
+            ("ws://sfu.localhost/rtc", true),
+            ("https://127.0.0.2/x", true),
+            ("https://[::1]:7880/x", true),
+            ("https://10.0.0.7/x", false),
+            ("https://localhost.example.org/x", false),
+            ("wss://sfu.example.org/rtc", false),
+        ] {
+            assert_eq!(here(&url::Url::parse(url).unwrap()), stays, "{url}");
+        }
     }
 
     const PAGE: &str = "<!doctype html><script>document.title = 'ran'</script>";
