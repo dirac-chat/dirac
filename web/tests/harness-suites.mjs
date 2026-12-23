@@ -63,6 +63,7 @@ const SUITES = {
   'mobile-surfaces': { prefix: 'MOBILE_SURFACES', html: ['tests/mobile-surfaces.html'] },
   'search-settings': { prefix: 'SEARCH_SETTINGS', html: ['tests/search-settings.html'] },
   'search-filters': { prefix: 'WHOLE_APP', html: ['tests/whole-app.html'] },
+  'search-pick': { prefix: 'WHOLE_APP', html: ['tests/whole-app.html'] },
   'settings-stored': { prefix: 'SETTINGS_VALUES', html: ['tests/settings-values.html'] },
   'settings-sent': { prefix: 'SETTINGS_VALUES', html: ['tests/settings-values.html'] },
   'settings-questions': { prefix: 'SETTINGS_VALUES', html: ['tests/settings-values.html'] },
