@@ -16,11 +16,7 @@ import { useIgnoredUsers } from '../../hooks/useIgnoredUsers';
 import { usePrefetchMakesThumbnails } from '../../hooks/usePrefetchMakesThumbnails';
 import { downloadDecryptedMedia, downloadMedia, mxcUrlToHttp } from '../../utils/matrix';
 import { buildMediaCacheKey, loadCachedMedia, MediaPool } from '../../utils/media-cache';
-import {
-  decodeHeicToDisplayBlob,
-  isHeicMimeType,
-  maybeDecodeHeicForDisplay,
-} from '../../utils/media/codecs/heicCodec';
+import { isHeicMimeType, maybeDecodeHeicForDisplay } from '../../utils/media/codecs/heicCodec';
 import { FALLBACK_MIMETYPE } from '../../utils/mimeTypes';
 import { mediaShownFor, readWithin } from '../../utils/media/mediaClient';
 import { isAppMediaUrl, receivedImage } from '../../utils/media/receivedMedia';
@@ -251,11 +247,11 @@ export const useTimelineImageViewer = (
             mx.getAccessToken(),
             maxBytes
           );
-          return maybeDecodeHeicForDisplay(fileContent, mimeType);
+          return maybeDecodeHeicForDisplay(fileContent);
         });
         // Only a passive raster is published: an SVG or other document type
         // opened from the image menu would run in the app's origin.
-        const display = await receivedImage(cached, mimeType);
+        const display = await receivedImage(cached);
         return { src: URL.createObjectURL(display), ownedSrc: true };
       }
       if (useAuthentication || isAppMediaUrl(mediaUrl)) {
@@ -267,11 +263,11 @@ export const useTimelineImageViewer = (
             undefined,
             maxBytes
           );
-          return maybeDecodeHeicForDisplay(fileContent, mimeType);
+          return maybeDecodeHeicForDisplay(fileContent);
         });
         // Only a passive raster is published: an SVG or other document type
         // opened from the image menu would run in the app's origin.
-        const display = await receivedImage(cached, mimeType);
+        const display = await receivedImage(cached);
         return { src: URL.createObjectURL(display), ownedSrc: true };
       }
       if (isHeicMimeType(mimeType)) {
@@ -281,7 +277,7 @@ export const useTimelineImageViewer = (
           if (!response.ok) throw new Error(`Media download failed: ${response.status}`);
           const blob =
             maxBytes === undefined ? await response.blob() : await readWithin(response, maxBytes);
-          return receivedImage(await decodeHeicToDisplayBlob(blob), mimeType);
+          return receivedImage(await maybeDecodeHeicForDisplay(blob));
         });
         return { src: URL.createObjectURL(display), ownedSrc: true };
       }

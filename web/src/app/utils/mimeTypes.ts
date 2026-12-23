@@ -109,6 +109,10 @@ export const FALLBACK_MIMETYPE = 'application/octet-stream';
 
 export const normalizeMimeType = (mimeType?: string) => mimeType?.split(';')[0]?.trim().toLowerCase();
 
+/** Whether a type names an SVG: a document that draws a picture, not a picture. */
+export const isPictureDocumentMimeType = (mimeType?: unknown): boolean =>
+  typeof mimeType === 'string' && /^image\/svg\b/.test(normalizeMimeType(mimeType) ?? '');
+
 export const isAnimatedImageSource = (name?: string, mimeType?: string) => {
   const normalizedMimeType = normalizeMimeType(mimeType);
   if (normalizedMimeType === 'image/gif' || normalizedMimeType === 'image/apng') return true;

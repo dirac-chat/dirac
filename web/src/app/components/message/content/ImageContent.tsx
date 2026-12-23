@@ -24,7 +24,7 @@ import {
   MATRIX_IMAGE_ANIMATED_PROPERTY_NAME,
 } from '../../../../types/matrix/common';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
-import { isAppMediaUrl, receivedImage } from '../../../utils/media/receivedMedia';
+import { NotAPictureError, isAppMediaUrl, receivedImage } from '../../../utils/media/receivedMedia';
 import { useShownMediaUrls } from '../../../hooks/useMediaShownFor';
 import { useMediaClient } from '../../../hooks/useMediaClient';
 import * as css from './style.css';
@@ -67,11 +67,7 @@ import { pictureLoadStarted, queueReduction } from '../../../utils/media/picture
 import { useMediaRetry } from '../../../hooks/useMediaRetry';
 import { diagnostics, mediaFailureCause, mediaFailureLasting } from '../../../utils/diagnostics';
 import { useMediaAuthentication } from '../../../hooks/useMediaAuthentication';
-import {
-  decodeHeicToDisplayBlob,
-  isHeicMimeType,
-  maybeDecodeHeicForDisplay,
-} from '../../../utils/media/codecs/heicCodec';
+import { isHeicMimeType, maybeDecodeHeicForDisplay } from '../../../utils/media/codecs/heicCodec';
 import { AttachmentViewerOverlay } from '../../attachment-viewer';
 import { StartDownloadParams } from '../../../hooks/useMediaDownload';
 import { mediaStableId } from '../../../utils/downloadName';
@@ -159,6 +155,8 @@ export type ImageContentProps = {
   senderId?: string;
   onImageViewerOpen?: (src: string, alt: string) => void;
   onImageViewerRequest?: (alt: string) => void;
+  /** The file turned out to be no picture: the caller offers it as a file. */
+  onNotAPicture?: () => void;
   thumbnailPreference?: ImageThumbnailPreference;
   renderViewer: (props: RenderViewerProps) => ReactNode;
   renderImage: (props: RenderImageProps) => ReactNode;
@@ -262,14 +260,10 @@ const previewFits = (
 };
 
 /** The picture `cached` shows as; bytes that are no picture are dropped, and fetched again. */
-const decodedPicture = async (
-  cached: Blob,
-  cacheKey: string,
-  mimeType?: string
-): Promise<DecodedPicture> => {
+const decodedPicture = async (cached: Blob, cacheKey: string): Promise<DecodedPicture> => {
   const known = decodedPictures.get(cached);
   if (known) return known;
-  const display = await receivedImage(cached, mimeType);
+  const display = await receivedImage(cached);
   const dimensions = await imageDecodes(display).catch((undecodable) => {
     invalidateCachedMedia(cacheKey);
     throw undecodable;
@@ -296,6 +290,7 @@ export const ImageContent = as<'div', ImageContentProps>(
       senderId,
       onImageViewerOpen,
       onImageViewerRequest,
+      onNotAPicture,
       thumbnailPreference,
       renderViewer,
       renderImage,
@@ -354,6 +349,8 @@ export const ImageContent = as<'div', ImageContentProps>(
     // A thumbnail the homeserver could not make (Synapse makes none of a HEIC
     // picture, for one) gives way to the picture itself.
     const [generatedThumbnailFailed, setGeneratedThumbnailFailed] = useState(false);
+    // So does a thumbnail sent with it that is no picture itself.
+    const [refusedThumbnail, setRefusedThumbnail] = useState<string>();
     // A host with the media pre-fetch switched on makes thumbnails of
     // encrypted pictures sent without one, which no homeserver can. Settled
     // once known, so the picture is asked for in one form only.
@@ -364,7 +361,8 @@ export const ImageContent = as<'div', ImageContentProps>(
       typeof (info?.thumbnail_file?.url ?? info?.thumbnail_url) !== 'string';
     const preferredSource = useMemo<ImageContentSource>(() => {
       const thumbnailUrl = info?.thumbnail_file?.url ?? info?.thumbnail_url;
-      const hasExplicitThumbnail = typeof thumbnailUrl === 'string';
+      const hasExplicitThumbnail =
+        typeof thumbnailUrl === 'string' && thumbnailUrl !== refusedThumbnail;
       const explicitThumbnailIsDefinitelyStatic = isDefinitelyStaticImageMimeType(
         info?.thumbnail_info?.mimetype
       );
@@ -433,6 +431,7 @@ export const ImageContent = as<'div', ImageContentProps>(
       thumbnailPreference,
       url,
       generatedThumbnailFailed,
+      refusedThumbnail,
       thumbnailsMadeHere,
     ]);
     const generatedThumbnail =
@@ -649,13 +648,9 @@ export const ImageContent = as<'div', ImageContentProps>(
             mx.getAccessToken()
           );
           // The webview can't render image/heic; transcode to JPEG for display.
-          return maybeDecodeHeicForDisplay(fileContent, preferredSource.mimeType);
+          return maybeDecodeHeicForDisplay(fileContent);
         });
-        const { blob: display, dimensions } = await decodedPicture(
-          cached,
-          cacheKey,
-          preferredSource.mimeType
-        );
+        const { blob: display, dimensions } = await decodedPicture(cached, cacheKey);
         return maybeDownscaleForInline(cached, display, cacheKey, previewCacheKey, dimensions);
       }
       if (memoryCacheKey) {
@@ -671,13 +666,9 @@ export const ImageContent = as<'div', ImageContentProps>(
         if (preview) return preview;
         const cached = await loadCachedMedia(mediaPool, cacheKey, async () => {
           const fileContent = await downloadMedia(mediaUrl, mx.getAccessToken());
-          return maybeDecodeHeicForDisplay(fileContent, preferredSource.mimeType);
+          return maybeDecodeHeicForDisplay(fileContent);
         });
-        const { blob: display, dimensions } = await decodedPicture(
-          cached,
-          cacheKey,
-          preferredSource.mimeType
-        );
+        const { blob: display, dimensions } = await decodedPicture(cached, cacheKey);
         return maybeDownscaleForInline(cached, display, cacheKey, previewCacheKey, dimensions);
       }
       // Anonymous media: only fetch bytes when we must decode HEIC ourselves;
@@ -698,7 +689,7 @@ export const ImageContent = as<'div', ImageContentProps>(
         if (preview) return preview;
         const display = await loadCachedMedia(mediaPool, cacheKey, async () => {
           const response = await fetch(mediaUrl);
-          return decodeHeicToDisplayBlob(await response.blob());
+          return receivedImage(await maybeDecodeHeicForDisplay(await response.blob()));
         });
         return maybeDownscaleForInline(display, display, cacheKey, previewCacheKey);
       }
@@ -910,6 +901,22 @@ export const ImageContent = as<'div', ImageContentProps>(
       pendingKey === requestKey &&
       srcState.status === AsyncStatus.Error &&
       srcState.error instanceof MediaTooLargeError;
+    // The file is no picture, whatever its message says: it is not asked for
+    // again, and the view around it offers it as a file.
+    const notAPicture =
+      !cachedPack &&
+      pendingKey === requestKey &&
+      srcState.status === AsyncStatus.Error &&
+      srcState.error instanceof NotAPictureError;
+    const explicitThumbnail =
+      preferredSource.kind === 'thumbnail' && !generatedThumbnail ? preferredSource.url : undefined;
+    const onNotAPictureRef = useRef(onNotAPicture);
+    onNotAPictureRef.current = onNotAPicture;
+    useEffect(() => {
+      if (!notAPicture || generatedThumbnail) return;
+      if (explicitThumbnail !== undefined) setRefusedThumbnail(explicitThumbnail);
+      else onNotAPictureRef.current?.();
+    }, [notAPicture, generatedThumbnail, explicitThumbnail]);
     useEffect(() => {
       if (requestFailed && generatedThumbnail && !tooLargeToShow) {
         setGeneratedThumbnailFailed(true);
@@ -993,10 +1000,17 @@ export const ImageContent = as<'div', ImageContentProps>(
     // The picture itself is asked for at once when its thumbnail was asked
     // for by hand.
     useEffect(() => {
-      if (!generatedThumbnailFailed || autoPlay) return;
+      if ((!generatedThumbnailFailed && refusedThumbnail === undefined) || autoPlay) return;
       if (pendingKey === undefined || pendingKey === requestKey) return;
       loadCurrentSrc();
-    }, [generatedThumbnailFailed, autoPlay, pendingKey, requestKey, loadCurrentSrc]);
+    }, [
+      generatedThumbnailFailed,
+      refusedThumbnail,
+      autoPlay,
+      pendingKey,
+      requestKey,
+      loadCurrentSrc,
+    ]);
     const unbroken = resolvedSrc !== undefined && resolvedSrc === broken ? undefined : resolvedSrc;
     const srcForCurrent = cachedPack ? packDisplay.src : unbroken;
     // What the image shows: a new picture (one made again for a grown tile,
@@ -1094,16 +1108,16 @@ export const ImageContent = as<'div', ImageContentProps>(
                   parsedEncInfo,
                   mx.getAccessToken()
                 );
-                return maybeDecodeHeicForDisplay(fileContent, mimeType);
+                return maybeDecodeHeicForDisplay(fileContent);
               }
               if (useAuthentication || isAppMediaUrl(originalMediaUrl)) {
                 const fileContent = await downloadMedia(originalMediaUrl, mx.getAccessToken());
-                return maybeDecodeHeicForDisplay(fileContent, mimeType);
+                return maybeDecodeHeicForDisplay(fileContent);
               }
               const response = await fetch(originalMediaUrl);
-              return decodeHeicToDisplayBlob(await response.blob());
+              return maybeDecodeHeicForDisplay(await response.blob());
             }));
-          const display = await receivedImage(loaded, mimeType);
+          const display = await receivedImage(loaded);
           if (!cancelled) setViewerOriginalBlob(display);
         } catch {
           /* Keep showing the already-loaded preview if full original cannot be reloaded. */
@@ -1280,34 +1294,43 @@ export const ImageContent = as<'div', ImageContentProps>(
             <Text size="T300">Too large to preview</Text>
           </Box>
         )}
-        {(error || requestFailed) && !retrying && !tooLargeToShow && !srcForCurrent && (
+        {notAPicture && !srcForCurrent && (
           <Box className={css.AbsoluteContainer} alignItems="Center" justifyContent="Center">
-            <TooltipProvider
-              tooltip={
-                <Tooltip variant="Critical">
-                  <Text>Failed to load image!</Text>
-                </Tooltip>
-              }
-              position="Top"
-              align="Center"
-            >
-              {(triggerRef) => (
-                <Button
-                  ref={triggerRef}
-                  size="300"
-                  variant="Critical"
-                  fill="Soft"
-                  outlined
-                  radii="300"
-                  onClick={handleRetry}
-                  before={<Icon size="Inherit" src={Icons.Warning} filled />}
-                >
-                  <Text size="B300">Retry</Text>
-                </Button>
-              )}
-            </TooltipProvider>
+            <Text size="T300">No preview</Text>
           </Box>
         )}
+        {(error || requestFailed) &&
+          !retrying &&
+          !tooLargeToShow &&
+          !notAPicture &&
+          !srcForCurrent && (
+            <Box className={css.AbsoluteContainer} alignItems="Center" justifyContent="Center">
+              <TooltipProvider
+                tooltip={
+                  <Tooltip variant="Critical">
+                    <Text>Failed to load image!</Text>
+                  </Tooltip>
+                }
+                position="Top"
+                align="Center"
+              >
+                {(triggerRef) => (
+                  <Button
+                    ref={triggerRef}
+                    size="300"
+                    variant="Critical"
+                    fill="Soft"
+                    outlined
+                    radii="300"
+                    onClick={handleRetry}
+                    before={<Icon size="Inherit" src={Icons.Warning} filled />}
+                  >
+                    <Text size="B300">Retry</Text>
+                  </Button>
+                )}
+              </TooltipProvider>
+            </Box>
+          )}
         {hovered && !blurred && typeof srcForCurrent === 'string' && visibility.hideLabel && (
           <Box className={css.HideCorner}>
             <TooltipProvider

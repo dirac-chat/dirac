@@ -1,0 +1,140 @@
+// Received pictures are told by their bytes, not by the type they came with:
+// pictures made of pixels show, also under a wrong type; an SVG is offered as
+// a file to download and never handed to the browser to decode, wherever it
+// would have shown.
+import assert from 'node:assert/strict';
+import { openHarnessBrowser } from './support/harnessBrowser.mjs';
+
+const browser = await openHarnessBrowser(process.env.RECEIVED_PICTURES_TEST_BROWSER ?? 'msedge');
+const base = process.env.RECEIVED_PICTURES_TEST_URL ?? 'http://127.0.0.1:8082';
+
+const SVG =
+  '<svg xmlns="http://www.w3.org/2000/svg" width="37" height="23"><rect width="37" height="23"/></svg>';
+const LATE_SVG = `<?xml version="1.0"?><!-- ${'a picture '.repeat(100)} -->${SVG}`;
+
+try {
+  const page = await browser.newPage({ viewport: { width: 900, height: 700 } });
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+  await page.goto('about:blank');
+  const png = Buffer.from(
+    await page.evaluate(async () => {
+      const canvas = new OffscreenCanvas(48, 32);
+      const context = canvas.getContext('2d');
+      context.fillStyle = 'teal';
+      context.fillRect(0, 0, 48, 32);
+      const bytes = new Uint8Array(await (await canvas.convertToBlob()).arrayBuffer());
+      return btoa(String.fromCharCode(...bytes));
+    }),
+    'base64'
+  );
+
+  /** What the homeserver has, by media ID: the type it names and the bytes. */
+  const files = {
+    svg: ['image/svg+xml', SVG],
+    'svg-as-png': ['image/png', SVG],
+    'svg-as-bytes': ['application/octet-stream', SVG],
+    'svg-late': ['image/svg+xml', LATE_SVG],
+    'svg-thumb': ['image/png', SVG],
+    png: ['image/png', png],
+    'png-as-html': ['text/html', png],
+    'png-as-svg': ['image/svg+xml', png],
+  };
+  await page.route('**/_matrix/client/v1/media/**', async (route) => {
+    const [contentType, body] = files[new URL(route.request().url()).pathname.split('/').pop()];
+    await route.fulfill({ contentType, body });
+  });
+
+  await page.goto(`${base}/tests/received-pictures.html`);
+  await page.waitForFunction(() => window.receivedPictureTests);
+  const seen = () => page.evaluate(() => window.receivedPictureTests.seen());
+  const until = async (what, holds) => {
+    const end = Date.now() + 15_000;
+    for (;;) {
+      const now = await seen();
+      if (holds(now)) return now;
+      if (Date.now() > end) assert.fail(`${what}: ${JSON.stringify(now)}`);
+      await page.waitForTimeout(50);
+    }
+  };
+  /** Shows a picture message of the file `id` that says it is a `mimetype`. */
+  const message = (id, mimetype, thumbnail) =>
+    page.evaluate(
+      ([file, type, thumb]) =>
+        window.receivedPictureTests.message({
+          msgtype: 'm.image',
+          body: 'drawing',
+          url: `mxc://fixture/${file}`,
+          info: {
+            w: 48,
+            h: 32,
+            size: 900,
+            mimetype: type,
+            ...(thumb
+              ? {
+                  thumbnail_url: `mxc://fixture/${thumb}`,
+                  thumbnail_info: { mimetype: 'image/png' },
+                }
+              : {}),
+          },
+        }),
+      [id, mimetype, thumbnail]
+    );
+
+  // Offered as a file, whatever type its message and the homeserver name.
+  for (const [id, mimetype] of [
+    ['svg', 'image/svg+xml'],
+    ['svg', 'image/png'],
+    ['svg-as-png', 'image/png'],
+    ['svg-as-bytes', undefined],
+    ['svg-late', 'image/webp'],
+    ['svg', 'image/heic'],
+  ]) {
+    await message(id, mimetype);
+    const file = await until(`${id} as ${mimetype}`, ({ download }) => download);
+    assert.match(file.text, /drawing/, 'the file is named');
+    assert.deepEqual(file.pictures, [], `${id} as ${mimetype}: no picture`);
+  }
+
+  // Pictures show, also under a wrong type.
+  for (const [id, mimetype] of [
+    ['png', 'image/png'],
+    ['png-as-html', 'image/png'],
+    ['png-as-svg', undefined],
+  ]) {
+    await message(id, mimetype);
+    await until(`${id} as ${mimetype}`, ({ pictures }) => pictures[0] === 48);
+  }
+  // An SVG with a small picture of itself shows that, and a picture whose
+  // thumbnail is none shows itself.
+  await message('svg', 'image/svg+xml', 'png');
+  await until('an SVG with a thumbnail', ({ pictures }) => pictures[0] === 48);
+  await message('png', 'image/png', 'svg-thumb');
+  await until('a thumbnail that is no picture', ({ pictures }) => pictures[0] === 48);
+
+  // Custom emoji and avatars: the name or the letter stays.
+  for (const id of ['svg', 'svg-as-png']) {
+    await page.evaluate((file) => window.receivedPictureTests.emoji(`mxc://fixture/${file}`), id);
+    await page.waitForTimeout(700);
+    assert.deepEqual((await seen()).pictures, [], `${id} as an emoji`);
+    await page.evaluate((file) => window.receivedPictureTests.avatar(`mxc://fixture/${file}`), id);
+    await page.waitForTimeout(700);
+    const avatar = await seen();
+    assert.deepEqual(avatar.pictures, [], `${id} as an avatar`);
+    assert.match(avatar.text, /T/);
+  }
+  await page.evaluate(() => window.receivedPictureTests.emoji('mxc://fixture/png'));
+  await until('a picture as an emoji', ({ pictures }) => pictures[0] === 48);
+  await page.evaluate(() => window.receivedPictureTests.avatar('mxc://fixture/png'));
+  await until('a picture as an avatar', ({ pictures }) => pictures[0] === 48);
+
+  assert.deepEqual(
+    await page.evaluate(() => window.receivedPictureTests.documents()),
+    [],
+    'no SVG was given an address to decode it from'
+  );
+  assert.deepEqual(errors, []);
+  console.log('received pictures: ok');
+} finally {
+  await browser.close();
+}
