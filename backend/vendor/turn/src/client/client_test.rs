@@ -126,7 +126,7 @@ impl AuthHandler for TestAuthHandler {
     }
 }
 
-// Create an allocation, and then delete all nonces
+// Create an allocation, and then let its nonce grow old
 // The subsequent Write on the allocation will cause a CreatePermission
 // which will be forced to handle a stale nonce response
 #[tokio::test]
@@ -174,10 +174,10 @@ async fn test_client_nonce_expiration() -> Result<()> {
 
     let allocation = client.allocate().await?;
 
-    {
-        let mut nonces = server.nonces.lock().await;
-        nonces.clear();
-    }
+    server
+        .nonces
+        .passed
+        .store(3600, std::sync::atomic::Ordering::Relaxed);
 
     allocation
         .send_to(&[0x00], SocketAddr::from_str("127.0.0.1:8080")?)

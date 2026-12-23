@@ -1,16 +1,14 @@
 #[cfg(test)]
 mod request_test;
 
-use std::collections::HashMap;
 use std::marker::{Send, Sync};
 use std::net::SocketAddr;
 #[cfg(feature = "metrics")]
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
-use std::time::SystemTime;
 
 use super::integrity::Integrity;
-use md5::{Digest, Md5};
+use super::nonces::Nonces;
 use stun::agent::*;
 use stun::attributes::*;
 use stun::error_code::*;
@@ -21,8 +19,7 @@ use stun::message::*;
 use stun::textattrs::*;
 use stun::uattrs::*;
 use stun::xoraddr::*;
-use tokio::sync::Mutex;
-use tokio::time::{Duration, Instant};
+use tokio::time::Duration;
 use util::Conn;
 
 use crate::allocation::allocation_manager::*;
@@ -55,7 +52,7 @@ pub struct Request {
 
     // Server State
     pub allocation_manager: Arc<Manager>,
-    pub nonces: Arc<Mutex<HashMap<String, Instant>>>,
+    pub nonces: Arc<Nonces>,
 
     // User Configuration
     pub auth_handler: Arc<dyn AuthHandler + Send + Sync>,
@@ -75,7 +72,7 @@ impl Request {
             src_addr,
             buff: vec![],
             allocation_manager,
-            nonces: Arc::new(Mutex::new(HashMap::new())),
+            nonces: Arc::new(Nonces::new().expect("the system gives random bytes")),
             auth_handler,
             realm: String::new(),
             channel_bind_timeout: Duration::from_secs(0),
@@ -232,12 +229,7 @@ impl Request {
         }
         integrity.sha256 = negotiated;
         // Verify integrity before reporting a stale nonce (RFC 8489, 9.2.4).
-        let stale = {
-            let mut nonces = self.nonces.lock().await;
-            nonces.retain(|_, created| created.elapsed() < NONCE_LIFETIME);
-            !nonces.contains_key(&nonce.text)
-        };
-        if stale {
+        if !self.nonces.good(&nonce.text) {
             self.respond_with_nonce(m, calling_method, CODE_STALE_NONCE)
                 .await?;
             return Ok(None);
@@ -353,18 +345,7 @@ impl Request {
         calling_method: Method,
         response_code: ErrorCode,
     ) -> Result<()> {
-        let nonce = build_nonce()?;
-
-        {
-            // Nonce has already been taken
-            let mut nonces = self.nonces.lock().await;
-            nonces.retain(|_, created| created.elapsed() < NONCE_LIFETIME);
-            if nonces.contains_key(&nonce) {
-                return Err(Error::ErrDuplicatedNonce);
-            }
-            nonces.insert(nonce.clone(), Instant::now());
-        }
-
+        let nonce = self.nonces.make();
         let msg = build_msg(
             m.transaction_id,
             MessageType::new(calling_method, CLASS_ERROR_RESPONSE),
@@ -986,28 +967,6 @@ pub(crate) fn rand_seq(n: usize) -> String {
     use rand::distr::{Alphabetic, SampleString};
 
     Alphabetic.sample_string(&mut rand::rng(), n)
-}
-
-pub(crate) fn build_nonce() -> Result<String> {
-    /* #nosec */
-    let mut s = String::new();
-    s.push_str(
-        format!(
-            "{}",
-            SystemTime::now()
-                .duration_since(SystemTime::UNIX_EPOCH)?
-                .as_nanos()
-        )
-        .as_str(),
-    );
-    s.push_str(format!("{}", rand::random::<u64>()).as_str());
-
-    let mut h = Md5::new();
-    h.update(s.as_bytes());
-    // RFC 8489 section 9.2 explicitly encodes feature 0 as 80 00 00.
-    // Erratum 6290 changes section 18.1's registry numbering but leaves
-    // section 9.2 unchanged; retain its wire format (also used by rustun).
-    Ok(format!("obMatJos2gAAA{:x}", h.finalize()))
 }
 
 pub(crate) async fn build_and_send(

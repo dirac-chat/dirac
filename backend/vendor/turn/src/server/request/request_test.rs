@@ -2,7 +2,7 @@ use std::net::IpAddr;
 use std::str::FromStr;
 
 use tokio::net::UdpSocket;
-use tokio::time::{Duration, Instant};
+use tokio::time::Duration;
 use util::vnet::net::*;
 
 use super::*;
@@ -75,11 +75,7 @@ async fn test_allocation_lifetime_deletion_zero_lifetime() -> Result<()> {
     let mut r = Request::new(l, socket, allocation_manager, Arc::new(TestAuthHandler {}));
     r.realm = STATIC_KEY.into();
 
-    {
-        let mut nonces = r.nonces.lock().await;
-        nonces.insert(STATIC_KEY.to_owned(), Instant::now());
-    }
-
+    let nonce = r.nonces.make();
     let five_tuple = FiveTuple {
         src_addr: r.src_addr,
         dst_addr: r.conn.local_addr()?,
@@ -104,7 +100,7 @@ async fn test_allocation_lifetime_deletion_zero_lifetime() -> Result<()> {
 
     let mut m = Message::new();
     Lifetime::default().add_to(&mut m)?;
-    Nonce::new(ATTR_NONCE, STATIC_KEY.to_owned()).add_to(&mut m)?;
+    Nonce::new(ATTR_NONCE, nonce).add_to(&mut m)?;
     Realm::new(ATTR_REALM, STATIC_KEY.to_owned()).add_to(&mut m)?;
     Username::new(ATTR_USERNAME, "user".to_owned()).add_to(&mut m)?;
     MessageIntegrity(STATIC_KEY.as_bytes().to_vec()).add_to(&mut m)?;
@@ -138,11 +134,7 @@ async fn test_allocate_retransmission_replays_success() -> Result<()> {
         Arc::new(TestAuthHandler {}),
     );
     request.realm = "realm".into();
-    request
-        .nonces
-        .lock()
-        .await
-        .insert("nonce".to_owned(), Instant::now());
+    let nonce = request.nonces.make();
 
     let transaction_id = TransactionId::new();
     let mut allocate = Message::new();
@@ -154,7 +146,7 @@ async fn test_allocate_retransmission_replays_success() -> Result<()> {
         }),
         Box::new(Username::new(ATTR_USERNAME, "user".to_owned())),
         Box::new(Realm::new(ATTR_REALM, "realm".to_owned())),
-        Box::new(Nonce::new(ATTR_NONCE, "nonce".to_owned())),
+        Box::new(Nonce::new(ATTR_NONCE, nonce)),
     ])?;
     MessageIntegrity(STATIC_KEY.as_bytes().to_vec()).add_to(&mut allocate)?;
 

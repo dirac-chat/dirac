@@ -3,17 +3,19 @@ mod server_test;
 
 pub mod config;
 mod integrity;
+pub mod nonces;
 pub mod request;
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
 use config::*;
+use nonces::Nonces;
 use request::*;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::broadcast::{self};
 use tokio::sync::{mpsc, oneshot, Mutex};
-use tokio::time::{Duration, Instant};
+use tokio::time::Duration;
 use util::Conn;
 
 use crate::allocation::allocation_manager::*;
@@ -31,7 +33,8 @@ pub struct Server {
     auth_handler: Arc<dyn AuthHandler + Send + Sync>,
     realm: String,
     channel_bind_timeout: Duration,
-    pub(crate) nonces: Arc<Mutex<HashMap<String, Instant>>>,
+    #[cfg(test)]
+    pub(crate) nonces: Arc<Nonces>,
     command_tx: Mutex<Option<broadcast::Sender<Command>>>,
     reservations: Arc<Reservations>,
 }
@@ -42,6 +45,7 @@ impl Server {
         config.validate()?;
 
         let (command_tx, _) = broadcast::channel(16);
+        let nonces = Arc::new(Nonces::new()?);
         let mut s = Server {
             auth_handler: config.auth_handler,
             realm: if config.realm.is_empty() {
@@ -50,7 +54,8 @@ impl Server {
                 crate::auth::prepare_realm(&config.realm)?
             },
             channel_bind_timeout: config.channel_bind_timeout,
-            nonces: Arc::new(Mutex::new(HashMap::new())),
+            #[cfg(test)]
+            nonces: Arc::clone(&nonces),
             command_tx: Mutex::new(Some(command_tx.clone())),
             reservations: Arc::new(Reservations::default()),
         };
@@ -60,7 +65,7 @@ impl Server {
         }
 
         for p in config.conn_configs.into_iter() {
-            let nonces = Arc::clone(&s.nonces);
+            let nonces = Arc::clone(&nonces);
             let auth_handler = Arc::clone(&s.auth_handler);
             let realm = s.realm.clone();
             let channel_bind_timeout = s.channel_bind_timeout;
@@ -148,7 +153,7 @@ impl Server {
     async fn read_loop(
         conn: Arc<dyn Conn + Send + Sync>,
         allocation_manager: Arc<Manager>,
-        nonces: Arc<Mutex<HashMap<String, Instant>>>,
+        nonces: Arc<Nonces>,
         auth_handler: Arc<dyn AuthHandler + Send + Sync>,
         realm: String,
         channel_bind_timeout: Duration,

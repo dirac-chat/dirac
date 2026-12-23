@@ -1,5 +1,9 @@
 # webrtc-turn changelog
 
+## Vendored in Dirac
+
+* The published 0.17.3 without its examples, benchmarks and integration tests, and one change: a server knows its nonces by a keyed hash in them (`src/server/nonces.rs`) and keeps none.
+
 ## Unreleased
 
 * [#330 Fix the problem that the UDP port of the server relay is not released](https://github.com/webrtc-rs/webrtc/pull/330) by [@clia](https://github.com/clia).

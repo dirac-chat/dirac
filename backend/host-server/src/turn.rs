@@ -297,6 +297,44 @@ mod tests {
         turn.close().await;
     }
 
+    /// A STUN header alone, asking for a relay without a user name.
+    fn bare_request(n: u64) -> Vec<u8> {
+        let mut header = vec![0, 3, 0, 0, 0x21, 0x12, 0xa4, 0x42, 0, 0, 0, 0];
+        header.extend_from_slice(&n.to_be_bytes());
+        header
+    }
+
+    /// The relay answers the 20,000th request for a nonce as fast as the
+    /// first ones: it keeps nothing of any.
+    #[tokio::test]
+    async fn every_nonce_costs_the_same() {
+        use std::time::Instant;
+        let turn = Turn::start("127.0.0.1:0".parse().unwrap(), None, false)
+            .await
+            .unwrap();
+        let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        socket.connect(("127.0.0.1", turn.port)).await.unwrap();
+        let mut buf = [0u8; 1500];
+        let mut took = Vec::new();
+        for thousand in 0..20u64 {
+            let start = Instant::now();
+            for n in 0..1000 {
+                socket
+                    .send(&bare_request(thousand * 1000 + n))
+                    .await
+                    .unwrap();
+                tokio::time::timeout(Duration::from_secs(10), socket.recv(&mut buf))
+                    .await
+                    .expect("the relay answers")
+                    .unwrap();
+            }
+            took.push(start.elapsed());
+        }
+        let (first, last) = (took[..4].iter().min(), took[16..].iter().min());
+        assert!(last < first.map(|first| *first * 4).as_ref(), "{took:?}");
+        turn.close().await;
+    }
+
     /// What the relay itself adds to a packet's round trip: the same echo
     /// peer on this machine, reached directly and through the relay, 2000
     /// round trips of a 1200-byte packet each (a video packet's size).
