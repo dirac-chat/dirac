@@ -43,7 +43,7 @@ import { SpaceSettingsPage } from '../../state/spaceSettings';
 import { nameInitials } from '../../utils/common';
 import { openExternalUrl } from '../../utils/desktop';
 import { copyToClipboard, selectFile } from '../../utils/dom';
-import { getMxIdServer } from '../../utils/matrix';
+import { getMxIdLocalPart, getMxIdServer } from '../../utils/matrix';
 import { personOf } from '../../utils/profilePerson';
 import { bannerOf, hasProfileFields, maySetBanner } from '../places/profileBanner';
 import { hasCamera } from '../verification/qr';
@@ -76,7 +76,7 @@ type Asked =
 /** Which of several accounts the card is looked at with. */
 function AccountPlate({ own }: { own: AccountSummary }) {
   const { account, displayName } = own;
-  const name = displayName ?? account;
+  const name = displayName ?? getMxIdLocalPart(account) ?? account;
   return (
     <span
       className={css.Plate}

@@ -49,13 +49,6 @@ export const Frame = style({
   boxShadow: '0 0 0 1px rgb(255 255 255 / 85%), 0 0 0 100vmax rgb(0 0 0 / 62%)',
   pointerEvents: 'none',
 });
-export const Fill = style({
-  position: 'absolute',
-  inset: 0,
-  width: '100%',
-  height: '100%',
-  objectFit: 'cover',
-});
 /** Where the person's picture will cover the banner. */
 export const Person = style({
   position: 'absolute',
@@ -63,6 +56,7 @@ export const Person = style({
   left: `${(14 / 340) * 100}%`,
   top: `${(1 - 30 / (340 / 3)) * 100}%`,
   width: `${(84 / 340) * 100}%`,
+  height: 'auto',
   aspectRatio: '1',
   borderRadius: '25%',
   overflow: 'hidden',
@@ -80,6 +74,8 @@ const thumb = {
   borderRadius: '50%',
   backgroundColor: 'var(--dirac-accent)',
 };
+export const Initial = style({ fontSize: toRem(25), fontWeight: config.fontWeight.W600 });
+
 export const Zoom = style({ display: 'flex', alignItems: 'center', gap: toRem(12) });
 export const Slider = style({
   flex: '1 1 0',
