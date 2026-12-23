@@ -11,6 +11,8 @@ export { Spoken } from '../../styles/Text.css';
 const page = 'explore-rooms';
 const compact = `${page} (max-width: ${559 / 16}rem)`;
 const roomy = `${page} (min-width: ${800 / 16}rem)`;
+/** So narrow only for its letters: a phone with much larger ones than usual. */
+const squeezed = `${page} (max-width: 17rem)`;
 const coarse = '(pointer: coarse)';
 
 // Lines and fills made of the text's own color fit every theme.
@@ -388,6 +390,8 @@ export const RowTitle = style({
   gap: config.space.S200,
   minWidth: 0,
   minHeight: toRem(22),
+  // The name keeps the first line, before "Space".
+  '@container': { [squeezed]: { flexWrap: 'wrap' } },
 });
 export const RowName = style({
   minWidth: 0,

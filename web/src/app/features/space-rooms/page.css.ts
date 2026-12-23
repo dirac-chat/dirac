@@ -1,7 +1,7 @@
 import { createVar, globalStyle, style } from '@vanilla-extract/css';
 import { color, config, toRem } from 'folds';
 import { diracColor } from '../../../colors.css';
-import { GROUP_HEADING, LINE, LINE_DISTANCE } from '../../styles/listMeasure';
+import { BUTTON, GROUP_HEADING, LINE, LINE_DISTANCE } from '../../styles/listMeasure';
 import { pageWidth } from '../preferences/width.css';
 import { faint, hairline } from '../preferences/tints';
 import * as frame from '../preferences/frame.css';
@@ -17,6 +17,8 @@ export { Spoken } from '../../styles/Text.css';
 /** A page as narrow as a phone's, also beside the room list of a small window. */
 const compact = `${pageWidth} (max-width: ${559 / 16}rem)`;
 const roomy = `${pageWidth} (min-width: ${560 / 16}rem)`;
+/** So narrow only for its letters: a phone with much larger ones than usual. */
+const squeezed = `${pageWidth} (max-width: 17rem)`;
 const coarse = '(pointer: coarse)';
 
 /** What only a page of one of the two widths shows. */
@@ -129,6 +131,7 @@ export const Find = style([
   frame.SearchField,
   {
     flex: '1 1 0',
+    minWidth: 0,
     selectors: { '&&': { height: toRem(36), borderRadius: config.radii.R400 } },
     '@media': { [coarse]: { selectors: { '&&': { height: toRem(44) } } } },
   },
@@ -167,6 +170,10 @@ export const GroupHead = style({
   margin: 0,
   boxShadow: `inset 0 -1px ${hairline}`,
   selectors: { '&[data-dragged=true]': { zIndex: 2, opacity: 0.9 } },
+  // The buttons go below the name, which has the first line to itself.
+  '@container': {
+    [squeezed]: { height: 'auto', minHeight: toRem(GROUP_HEADING + LINE), flexWrap: 'wrap' },
+  },
 });
 export const GroupName = style({
   display: 'flex',
@@ -186,6 +193,7 @@ export const GroupHeading = style({
   display: 'flex',
   margin: 0,
   font: 'inherit',
+  '@container': { [squeezed]: { flexBasis: '100%', minHeight: toRem(BUTTON) } },
 });
 export const GroupTitle = style({ minWidth: 0, display: 'flex' });
 // Darker under the pointer, which is all that shows there; a finger leaves no
@@ -254,6 +262,8 @@ export const RowTitle = style({
   gap: config.space.S200,
   minWidth: 0,
   minHeight: toRem(22),
+  // The name keeps the first line, before "Suggested".
+  '@container': { [squeezed]: { flexWrap: 'wrap' } },
 });
 export const RowName = style({
   minWidth: 0,

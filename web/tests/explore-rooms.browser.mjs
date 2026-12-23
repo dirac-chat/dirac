@@ -7,6 +7,7 @@
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { openHarnessBrowser } from './support/harnessBrowser.mjs';
+import { lostNames, pastEdge } from './support/largeLetters.mjs';
 
 const origin = process.env.EXPLORE_ROOMS_TEST_URL ?? 'http://127.0.0.1:8099';
 const browser = await openHarnessBrowser(process.env.EXPLORE_ROOMS_TEST_BROWSER ?? 'msedge');
@@ -499,6 +500,14 @@ const CHECKS = {
     await unknown.getByRole('button', { name: 'Join: #nowhere', exact: true }).click();
     await unknown.getByText('No such room', { exact: true }).waitFor();
     await unknown.getByText('Try again', { exact: true }).waitFor();
+    await at.close();
+  },
+
+  'with letters twice as large every room still has its name': async () => {
+    const at = await open('phone');
+    await at.row('garden').waitFor();
+    assert.deepEqual(await lostNames(at.main, '[data-row] [class*=RowName]'), []);
+    assert.deepEqual(await pastEdge(at.main, '[data-row] button'), []);
     await at.close();
   },
 

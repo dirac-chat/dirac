@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import { unevenButtons } from './support/unevenButtons.mjs';
 import { openHarnessBrowser } from './support/harnessBrowser.mjs';
+import { lostNames, pastEdge } from './support/largeLetters.mjs';
 
 const origin = process.env.SPACE_ROOMS_TEST_URL ?? 'http://127.0.0.1:8098';
 const browser = await openHarnessBrowser(process.env.SPACE_ROOMS_TEST_BROWSER ?? 'msedge');
@@ -239,6 +240,18 @@ check(
     assert.equal((await at.calls('raw.request')).length, 2, 'a join asks for nothing');
     await at.done();
   }
+);
+
+check(
+  'with letters twice as large every room and group still has its name',
+  async (view) => {
+    const at = await open(view);
+    const names = '[data-heading] h2 span > span, [data-row] [class*=RowName]';
+    assert.deepEqual(await lostNames(at.main, names), []);
+    assert.deepEqual(await pastEdge(at.main, 'input, button, h2'), []);
+    await at.done();
+  },
+  ['phone']
 );
 
 check('the keyboard stays at a room or a group it joined', async (view) => {
