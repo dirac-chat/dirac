@@ -284,7 +284,7 @@ const run = async (page) => {
   await reactedWith(morning, '🎉');
   await message('hello there').hover();
   await message('hello there').getByRole('button', { name: 'Message options' }).click();
-  await page.getByRole('button', { name: 'tada', exact: true }).click();
+  await page.getByRole('button', { name: 'React with tada', exact: true }).click();
   await message('hello there')
     .locator('[data-reaction-key="🎉"][aria-pressed="true"]')
     .waitFor(PATIENCE);
@@ -634,7 +634,7 @@ const run = async (page) => {
   await secondTile.getByRole('button', { name: 'Image options' }).click();
   const imageMenuLink = page.getByRole('button', { name: 'Copy Link', exact: true });
   await imageMenuLink.waitFor(PATIENCE);
-  await page.getByRole('button', { name: 'tada', exact: true }).click(PATIENCE);
+  await page.getByRole('button', { name: 'React with tada', exact: true }).click(PATIENCE);
   await imageMenuLink.waitFor({ state: 'hidden', ...PATIENCE });
   await reactedWith(secondPicture, '🎉');
   await secondTile.getByRole('button', { name: 'Image options' }).click();
