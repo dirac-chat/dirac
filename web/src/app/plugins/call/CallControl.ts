@@ -251,7 +251,8 @@ export class CallControl extends EventEmitter implements CallControlState {
     const { data } = evt.detail;
     if (!data) return;
 
-    const audio = this.reconcileMedia('audio', data.audio_enabled, this.microphone);
+    const spoke = this.microphone;
+    const audio = this.reconcileMedia('audio', data.audio_enabled, spoke);
     const video = this.reconcileMedia('video', data.video_enabled, this.video);
     if (audio.revert || video.revert) {
       // Only the device(s) EC reset: never resend a stale value for the other one.
@@ -273,7 +274,9 @@ export class CallControl extends EventEmitter implements CallControlState {
     this.state = state;
     this.emitStateUpdate();
 
-    if (this.microphone && !this.sound) {
+    // Turning the microphone on brings the sound along. A report that it is still on, from
+    // before the sound went off and took it along, does not.
+    if (this.microphone && !spoke && !this.sound) {
       this.toggleSound();
     }
   }

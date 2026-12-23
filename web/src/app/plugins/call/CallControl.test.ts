@@ -135,6 +135,25 @@ test('host toggles only name their own device', async () => {
   assert.equal(sent.length, 1);
 });
 
+test('the sound comes back with a press of the user, never with a late report', async () => {
+  const { control, sent, report, shown } = setup(true, false);
+  report(true, false);
+
+  // The camera is still on its way when the sound goes off, and the microphone with it.
+  await control.toggleVideo();
+  control.toggleSound();
+  assert.deepEqual(sent, [{ video_enabled: true }, { audio_enabled: false }]);
+  report(true, true);
+  assert.equal(control.sound, false, 'the report of the camera turns nothing on');
+  report(false, true);
+  assert.deepEqual([shown(), control.sound], [[false, true], false]);
+
+  // The user turns the microphone on: with it they hear again.
+  await control.toggleMicrophone();
+  report(true, true);
+  assert.deepEqual([shown(), control.sound], [[true, true], true]);
+});
+
 test('turning the camera on or off is a message to EC alone, never a change of capture', async () => {
   const said: string[] = [];
   const call = {
