@@ -1540,6 +1540,45 @@ mod tests {
             signed.end().await;
         }
 
+        /// A position the homeserver does not know is counted as a failure
+        /// a moment before the state of the room list's sync says what it
+        /// was. A look in between is no word of an ordinary failure, after
+        /// which the next push would try again.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_lost_position_is_no_failure_before_the_sync_says_why() {
+            let signed = away().await;
+            signed.pushed("$second").await;
+            signed.server.lock().unwrap().forgot_rooms = true;
+            let failed = || signed.active.sync.health().room_list.failed;
+            let before = failed();
+            // While this is read, the sync cannot say anything.
+            let state = signed.active.sync.room_list_service().state();
+            let read = state.read();
+            let syncing = spawn({
+                let active = signed.active.clone();
+                async move {
+                    active
+                        .sync_briefly(Instant::now() + Duration::from_secs(10))
+                        .await
+                }
+            });
+            // This thread runs no other task, and what waits for the state
+            // meanwhile may hold up the timers.
+            let until = Instant::now() + Duration::from_secs(8);
+            while failed() == before {
+                assert!(Instant::now() < until, "nothing failed");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            // Many looks long.
+            std::thread::sleep(LOOK_EVERY * 10);
+            let early = syncing.is_finished();
+            drop(read);
+            assert_eq!(syncing.await.unwrap(), BriefSync::NoPosition);
+            assert!(!early, "it was known before the sync said why");
+            assert!(signed.active.lost_position().await);
+            signed.end().await;
+        }
+
         /// Without its position the encryption sync starts over by itself
         /// when a key is needed, and the room list goes on from its own.
         #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
