@@ -95,6 +95,16 @@ export const readTrail = async (view, cut) => {
   return shown;
 };
 
+/** Turns the wheel, a screen or two at a time, until a note of the long room is in sight. */
+export const goToNote = (view, number) =>
+  eventually(async () => {
+    const shown = (await restingRows(view)).map(({ id }) => Number(id.slice(6)));
+    if (shown.includes(number)) return true;
+    const away = number - (shown.find((one) => !Number.isNaN(one)) ?? 260);
+    await view.wheel(Math.sign(away) * Math.min(1500, Math.max(200, Math.abs(away) * 50)));
+    return false;
+  }, true);
+
 /** Marks what is drawn now, for `drawnAnew`. */
 export const markDrawn = (view, selector) =>
   view.timeline.evaluate((timeline, wanted) => {

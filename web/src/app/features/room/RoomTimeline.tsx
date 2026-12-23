@@ -14,6 +14,7 @@ import React, {
   useRef,
   useState,
 } from 'react';
+import { flushSync } from 'react-dom';
 import { HTMLReactParserOptions } from 'html-react-parser';
 import classNames from 'classnames';
 import { ReactEditor } from 'slate-react';
@@ -2364,8 +2365,12 @@ export function RoomTimeline({
     eventAnchorRef.current = undefined;
     // A "New Messages" line still to be placed no longer moves the view.
     lineOwedRef.current = undefined;
-    setFollowingState(true);
-    setHighlight(undefined);
+    // Drawn at once: a message sent asks for this between two frames, and a
+    // scroll told before the newest rows are there would take it back.
+    flushSync(() => {
+      setFollowingState(true);
+      setHighlight(undefined);
+    });
     place.halt();
     if (scroll) pinToBottom(scroll);
     // The event the address named has been left behind: also when this live

@@ -78,6 +78,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ### Reading a room
 
+- A message you send from far up in a room is in sight at once. On a busy device the view could stay where it was, with the message somewhere below.
 - A picture stays as it is when the sender's next one joins it to a row of pictures, or leaves it again. It was drawn anew.
 - When someone deletes the message you are editing, the message box has the focus. No field had it.
 - While you read further up, a reaction or an edit on the message cut off at the top moves nothing below it. All of it moved down.
