@@ -6,7 +6,7 @@
 //! its own address:
 //!
 //! - `/_dirac/relay?to=<address>&account=<MXID>`: a request, answered with
-//!   the answer's status, type and body;
+//!   the answer's status and body, as JSON or plain text;
 //! - `/_dirac/relay/socket?to=<address>`: a WebSocket, the SFU's signaling.
 //!
 //! Only what a call needs passes: a token request to a call service (a
@@ -99,13 +99,28 @@ pub async fn frame_script() -> Response<Body> {
     response
 }
 
-/// Whether the browser says a page of this server sent the request: a
-/// request the frame relays is never one another site could make.
-fn from_this_server(headers: &HeaderMap) -> bool {
-    headers
-        .get("sec-fetch-site")
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|site| site == "same-origin")
+/// Whether the browser says that a script of this server's page sent the
+/// request and reads the answer, as the frame's does: not another site, and
+/// not an address that is opened, framed or loaded as part of a page.
+fn from_a_script_of_this_server(headers: &HeaderMap) -> bool {
+    let says = |name: &str| headers.get(name).and_then(|v| v.to_str().ok());
+    says("sec-fetch-site") == Some("same-origin")
+        && says("sec-fetch-dest") == Some("empty")
+        && says("sec-fetch-mode").is_some_and(|mode| mode != "navigate")
+}
+
+/// The type an answer is passed back as: JSON where it says so, else plain
+/// text. The frame reads nothing else.
+fn passed_type(said: Option<&HeaderValue>) -> &'static str {
+    let json = said
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split(';').next())
+        .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("application/json"));
+    if json {
+        "application/json"
+    } else {
+        "text/plain; charset=utf-8"
+    }
 }
 
 /// The most of a request body passed on: a token request is far smaller.
@@ -326,7 +341,7 @@ pub async fn route(
     let Some(relay) = &server.relay else {
         return web::status(StatusCode::NOT_FOUND, "calls do not go through this server");
     };
-    if !from_this_server(&headers) {
+    if !from_a_script_of_this_server(&headers) {
         return refuse("not a request of this server's page");
     }
     let Ok(url) = url::Url::parse(&target.to) else {
@@ -389,7 +404,7 @@ pub async fn route(
         }
     };
     let status = answer.status();
-    let kind_of = answer.headers().get(header::CONTENT_TYPE).cloned();
+    let passed_as = passed_type(answer.headers().get(header::CONTENT_TYPE));
     if answer
         .content_length()
         .is_some_and(|length| length > MAX_ANSWER as u64)
@@ -410,16 +425,17 @@ pub async fn route(
     if status.is_success() && matches!(kind, Kind::CallService | Kind::Homeserver) {
         relay.learn_sfu(&bytes, own);
     }
-    let mut response = Response::new(Body::from(bytes));
-    *response.status_mut() =
-        StatusCode::from_u16(status.as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
-    if let Some(kind) = kind_of {
-        response.headers_mut().insert(header::CONTENT_TYPE, kind);
-    }
-    response
-        .headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    response
+    // Of its headers only the type goes along: the answer is another
+    // server's, and never a page of this one.
+    Response::builder()
+        .status(status.as_u16())
+        .header(header::CONTENT_TYPE, passed_as)
+        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+        .header(header::CONTENT_SECURITY_POLICY, web::NO_PAGE)
+        .header("cross-origin-resource-policy", "same-origin")
+        .header(header::CACHE_CONTROL, "no-store")
+        .body(Body::from(bytes))
+        .unwrap_or_else(|_| web::status(StatusCode::BAD_GATEWAY, "not an answer"))
 }
 
 /// `/_dirac/relay/socket`: an SFU's signaling, carried both ways.
@@ -538,6 +554,7 @@ async fn carry<S>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::media;
 
     #[test]
     fn an_sfu_is_known_by_its_origin_whatever_its_scheme() {
@@ -607,5 +624,191 @@ mod tests {
         use reqwest::dns::Resolve;
         let name: reqwest::dns::Name = "localhost".parse().unwrap();
         assert!(PublicOnly.resolve(name).await.is_err());
+    }
+
+    /// A page elsewhere, whose every answer is of the type its query asks
+    /// for (`as`), with headers of its own.
+    async fn elsewhere() -> String {
+        async fn answer(uri: axum::http::Uri) -> Response<Body> {
+            let kind = media::asked(uri.query(), "as").unwrap_or_default();
+            let status = media::asked(uri.query(), "status").unwrap_or("200".to_owned());
+            let mut answer = Response::builder()
+                .status(status.parse::<u16>().unwrap())
+                .header("set-cookie", "dirac-desktop=theirs; Path=/")
+                .header("refresh", "0; url=/")
+                .header("location", "/")
+                .header("content-disposition", "inline")
+                .header("access-control-allow-origin", "*")
+                .header("clear-site-data", "\"*\"")
+                .header("content-security-policy", "script-src *");
+            if !kind.is_empty() {
+                answer = answer.header(header::CONTENT_TYPE, kind);
+            }
+            answer.body(Body::from(PAGE)).unwrap()
+        }
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let app = axum::Router::new().fallback(answer);
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        origin
+    }
+
+    const PAGE: &str = "<!doctype html><script>document.title = 'ran'</script>";
+
+    /// What comes back is an answer to the frame's own request and nothing
+    /// else: never a page, whatever it says it is, and none of its headers.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_answer_is_never_a_page_of_this_server() {
+        let dir = std::env::temp_dir().join(format!("dirac-{}", dirac_core::util::random_id()));
+        let host = Arc::new(dirac_core::host::native::DirHost::new(
+            dir.join("data"),
+            "Dirac test",
+        ));
+        let backend = dirac_core::Backend::start(host.clone()).await.unwrap();
+        let assets: web::Assets =
+            Arc::new(|path| (path == "index.html").then(|| b"<html><head></head></html>".to_vec()));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = Server::for_tabs(
+            backend.clone(),
+            host,
+            &dir.join("tabs"),
+            address.port(),
+            assets,
+        )
+        .unwrap();
+        let there = elsewhere().await;
+        let relay = server.relay.as_ref().unwrap();
+        relay.learn_sfu(format!(r#"{{"url":"{there}"}}"#).as_bytes(), true);
+        relay.own_services.lock().unwrap().insert(
+            "@a:example.org".to_owned(),
+            (Instant::now(), HashSet::from([there.clone()])),
+        );
+        let tabs = server.tabs().unwrap();
+        let origin = tabs.origin();
+        let cookie = format!("{}={}", tabs.cookie_name(false), server.auth.new_session());
+        let client = reqwest::Client::builder()
+            .resolve(tabs.name(), address)
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap();
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        tokio::spawn(crate::serve_tabs(server.clone(), listener, async move {
+            let _ = stopped.await;
+        }));
+        let ask = async |method: Method, path: &str, mode: &str, dest: &str| {
+            let to: String =
+                url::form_urlencoded::byte_serialize(format!("{there}{path}").as_bytes()).collect();
+            client
+                .request(
+                    method,
+                    format!("{origin}/_dirac/relay?to={to}&account=%40a%3Aexample.org"),
+                )
+                .header("cookie", &cookie)
+                .header("origin", &origin)
+                .header("sec-fetch-site", "same-origin")
+                .header("sec-fetch-mode", mode)
+                .header("sec-fetch-dest", dest)
+                .send()
+                .await
+                .unwrap()
+        };
+
+        // The frame's requests get the answer's status and body, as JSON or
+        // as plain text.
+        for (path, status, kind) in [
+            (
+                "/rtc/validate?as=text/html",
+                200,
+                "text/plain; charset=utf-8",
+            ),
+            (
+                "/rtc/validate?as=image/svg%2Bxml",
+                200,
+                "text/plain; charset=utf-8",
+            ),
+            (
+                "/rtc/v1/validate?as=text/javascript",
+                200,
+                "text/plain; charset=utf-8",
+            ),
+            ("/rtc/validate", 200, "text/plain; charset=utf-8"),
+            (
+                "/rtc/validate?as=text/html&status=401",
+                401,
+                "text/plain; charset=utf-8",
+            ),
+            (
+                "/rtc/validate?as=text/html&status=302",
+                302,
+                "text/plain; charset=utf-8",
+            ),
+            (
+                "/settings/regions?as=application/json",
+                200,
+                "application/json",
+            ),
+            (
+                "/settings/regions?as=Application/JSON;%20charset=utf-8",
+                200,
+                "application/json",
+            ),
+            (
+                "/settings/regions?as=application/jsonx",
+                200,
+                "text/plain; charset=utf-8",
+            ),
+            ("/sfu/get?as=text/html", 200, "text/plain; charset=utf-8"),
+            (
+                "/sfu/get?as=application/json&status=400",
+                400,
+                "application/json",
+            ),
+        ] {
+            let method = if path.starts_with("/sfu") {
+                Method::POST
+            } else {
+                Method::GET
+            };
+            let answer = ask(method, path, "cors", "empty").await;
+            assert_eq!(answer.status().as_u16(), status, "{path}");
+            let headers = answer.headers().clone();
+            assert_eq!(headers[header::CONTENT_TYPE], kind, "{path}");
+            assert_eq!(headers[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+            let policies: Vec<_> = headers
+                .get_all(header::CONTENT_SECURITY_POLICY)
+                .iter()
+                .collect();
+            assert_eq!(policies, [web::NO_PAGE], "{path}");
+            for name in [
+                "set-cookie",
+                "refresh",
+                "location",
+                "content-disposition",
+                "access-control-allow-origin",
+                "clear-site-data",
+            ] {
+                assert!(!headers.contains_key(name), "{path}: {name}");
+            }
+            assert_eq!(answer.text().await.unwrap(), PAGE);
+        }
+
+        // An address opened, framed or loaded as part of a page.
+        for (mode, dest) in [
+            ("navigate", "document"),
+            ("navigate", "iframe"),
+            ("navigate", "empty"),
+            ("no-cors", "script"),
+            ("no-cors", "image"),
+            ("cors", "style"),
+            ("same-origin", "worker"),
+        ] {
+            let answer = ask(Method::GET, "/rtc/validate?as=text/html", mode, dest).await;
+            assert_eq!(answer.status().as_u16(), 403, "{mode} {dest}");
+            assert_ne!(answer.text().await.unwrap(), PAGE);
+        }
+        let _ = stop.send(());
+        backend.shutdown().await;
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

@@ -9,6 +9,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 ### Security
 
 - This release closes security gaps in how Dirac verifies devices and people, in how it keeps a new encrypted chat encrypted, and in who can read earlier messages after a verification request, most of them found in the Matrix library Dirac is built on. They needed a dishonest homeserver or a dishonest contact. Please update on all your devices. Most people need to do nothing more. If you have a reason to doubt your homeserver, look through Settings > Devices, sign out any device you do not know, and verify your own again: with your Recovery Key at hand, sign out and back in on each.
+- A Dirac server is stricter about what it passes on during calls, and so are the desktop app's browser tabs. If you run a Dirac server, please update it.
 
 ### Fewer requests to your homeserver
 

@@ -20,6 +20,10 @@ pub const HOST_META: &str = r#"<meta name="dirac-host" content="server" />"#;
 /// What tells the page it is a browser tab of the desktop app.
 pub const DESKTOP_META: &str = r#"<meta name="dirac-host" content="desktop" />"#;
 
+/// The policy of an answer that is no page of this server's own: opened as
+/// one, it runs and loads nothing, belongs to no origin and is never framed.
+pub const NO_PAGE: &str = "default-src 'none'; sandbox; frame-ancestors 'none'";
+
 /// Element Call's page, from the root of the web client.
 const CALL_PAGE: &str = "public/element-call/index.html";
 
