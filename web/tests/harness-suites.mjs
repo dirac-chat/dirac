@@ -42,6 +42,7 @@ const SUITES = {
     html: ['tests/settings-navigation.html'],
   },
   editor: { prefix: 'EDITOR', html: ['tests/editor.html'] },
+  'received-pictures': { prefix: 'RECEIVED_PICTURES', html: ['tests/received-pictures.html'] },
   'message-edit': { prefix: 'EDITOR', html: ['tests/message-edit.html'] },
   'pack-management': { prefix: 'PACK', html: ['tests/pack-management.html'] },
   'phone-pages': { prefix: 'CRYPTO_DIALOGS', html: ['tests/crypto-dialogs.html'] },

@@ -13,6 +13,7 @@ import type {} from './login-switch.harness';
 import type {} from './near-viewport.harness';
 import type {} from './pack-management.harness';
 import type {} from './pack-media.harness';
+import type {} from './received-pictures.harness';
 import type {} from './search-settings.harness';
 import type {} from './support/mockBackend';
 import type {} from './top-banner.harness';

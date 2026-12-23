@@ -1,4 +1,6 @@
 /* eslint-disable max-classes-per-file */
+import { asPicture } from './receivedMedia';
+
 const validations = new WeakMap<Blob, Promise<void>>();
 const dimensions = new WeakMap<Blob, { width: number; height: number }>();
 const invalid = new WeakSet<Blob>();
@@ -16,8 +18,11 @@ export const validatePackMedia = (blob: Blob): Promise<void> => {
   const cached = validations.get(blob);
   if (cached) return cached;
   const validation = (async () => {
+    const picture = await asPicture(blob).catch(() => {
+      throw new InvalidPackMediaError('Not a picture');
+    });
     const image = new Image();
-    const url = URL.createObjectURL(blob);
+    const url = URL.createObjectURL(picture);
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       image.src = url;

@@ -48,14 +48,14 @@ export function ThumbnailContent({ info, renderImage, renderLoading }: Thumbnail
           encInfo,
           mx.getAccessToken()
         );
-        const thumbnail = await receivedImage(fileContent, mimeType);
+        const thumbnail = await receivedImage(fileContent);
         await imageDecodes(thumbnail);
         return thumbnail;
       }
 
       if (useAuthentication || isAppMediaUrl(mediaUrl)) {
         const fileContent = await downloadMedia(mediaUrl, mx.getAccessToken());
-        const thumbnail = await receivedImage(fileContent, mimeType);
+        const thumbnail = await receivedImage(fileContent);
         await imageDecodes(thumbnail);
         return thumbnail;
       }

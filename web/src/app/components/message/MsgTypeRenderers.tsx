@@ -1,10 +1,11 @@
-import React, { CSSProperties, ReactNode, useMemo } from 'react';
+import React, { CSSProperties, ReactNode, useMemo, useState } from 'react';
 import { Box, Chip, Icon, Icons, Text, toRem } from 'folds';
 import { JUMBO_EMOJI_REG, URL_REG } from '../../utils/regex';
 import { getSpoileredUrls } from '../../utils/spoilerUrls';
 import { trimReplyFromBody, trimReplyFromFormattedBody } from '../../utils/room';
 import { MessageTextBody } from './layout';
 import {
+  DownloadFile,
   MessageBadEncryptedContent,
   MessageBrokenContent,
   MessageDeletedContent,
@@ -25,7 +26,11 @@ import {
   MATRIX_SPOILER_PROPERTY_NAME,
   MATRIX_SPOILER_REASON_PROPERTY_NAME,
 } from '../../../types/matrix/common';
-import { FALLBACK_MIMETYPE, getBlobSafeMimeType } from '../../utils/mimeTypes';
+import {
+  FALLBACK_MIMETYPE,
+  getBlobSafeMimeType,
+  isPictureDocumentMimeType,
+} from '../../utils/mimeTypes';
 import { parseGeoUri, scaleYDimension } from '../../utils/common';
 import { Attachment, AttachmentBox, AttachmentContent, AttachmentHeader } from './attachment';
 import { FileHeader, FileDownloadButton } from './FileHeader';
@@ -233,6 +238,8 @@ type RenderImageContentProps = {
   encInfo?: IEncryptedFile;
   markedAsSpoiler?: boolean;
   spoilerReason?: string;
+  /** Called when the file turns out to be no picture. */
+  onNotAPicture?: () => void;
 };
 type MImageProps = {
   content: IImageContent;
@@ -242,8 +249,25 @@ type MImageProps = {
 export function MImage({ content, renderImageContent, outlined }: MImageProps) {
   const imgInfo = content?.info;
   const mxcUrl = content.file?.url ?? content.url;
+  // The file its bytes showed to be no picture, whatever the message says.
+  const [notAPicture, setNotAPicture] = useState<string>();
   if (typeof mxcUrl !== 'string') {
     return <BrokenContent />;
+  }
+  // An SVG is a document and not shown here: it is a file to download,
+  // unless it came with a small picture of itself.
+  const document =
+    isPictureDocumentMimeType(imgInfo?.mimetype) &&
+    !imgInfo?.thumbnail_file &&
+    !imgInfo?.thumbnail_url;
+  if (document || notAPicture === mxcUrl) {
+    return (
+      <MFile
+        content={{ ...content, msgtype: 'm.file' }}
+        renderFileContent={(props) => <DownloadFile {...props} />}
+        outlined={outlined}
+      />
+    );
   }
   const height = scaleYDimension(imgInfo?.w || 300, 300, imgInfo?.h || 300);
 
@@ -255,6 +279,7 @@ export function MImage({ content, renderImageContent, outlined }: MImageProps) {
         }}
       >
         {renderImageContent({
+          onNotAPicture: () => setNotAPicture(mxcUrl),
           body: content.body || 'Image',
           filename: typeof content.filename === 'string' ? content.filename : undefined,
           info: imgInfo,

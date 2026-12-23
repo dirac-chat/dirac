@@ -5,11 +5,13 @@ import {
   diagnostics,
   diagnosticsReport,
   mediaFailureCause,
+  mediaFailureLasting,
   pseudonym,
   resetDiagnostics,
   stallsReport,
   watchSyncDiagnostics,
 } from './diagnostics';
+import { NotAPictureError } from './media/receivedMedia';
 
 const ACCOUNT = '@reader:example.org';
 
@@ -88,6 +90,8 @@ test('media failures are told apart by cause', () => {
   assert.equal(mediaFailureCause(new Error('Media download failed: 429')), 'http-429');
   assert.equal(mediaFailureCause(new TypeError('Failed to fetch')), 'network');
   assert.equal(mediaFailureCause(new Error('Image decode timed out')), 'undecodable');
+  assert.equal(mediaFailureCause(new NotAPictureError()), 'not-a-picture');
+  assert.equal(mediaFailureLasting('not-a-picture'), true);
 });
 
 test('a read is kept with its answer, and a room still unread after it is told of', async (t) => {

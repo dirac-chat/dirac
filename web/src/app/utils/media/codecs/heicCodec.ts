@@ -111,19 +111,8 @@ export const decodeHeicPreview = async (file: Blob, maxSize: number): Promise<Bl
   return canvasToBlob(canvas, 'image/jpeg', 0.85);
 };
 
-// Receive-side pass-through: given the raw bytes of an inbound media blob (and
-// its declared mime), return a displayable JPEG blob if it is HEIC/HEIF, or the
-// original blob untouched otherwise. Sniffs the bytes when the mime is missing
-// or non-committal, since senders frequently mislabel HEIC.
-export const maybeDecodeHeicForDisplay = async (
-  blob: Blob,
-  mimeType?: string
-): Promise<Blob> => {
-  // Trust a committal image mime; only sniff bytes when the label is missing or
-  // generic (senders routinely ship HEIC as application/octet-stream).
-  const type = mimeType?.split(';')[0].trim().toLowerCase();
-  const shouldSniff = !type || type === 'application/octet-stream';
-  const heic = isHeicMimeType(type) || (shouldSniff && (await sniffIsHeicFile(blob)));
-  if (!heic) return blob;
-  return decodeHeicToDisplayBlob(blob);
-};
+// Receive-side pass-through: given the raw bytes of an inbound media blob,
+// return a displayable JPEG blob if they are HEIC/HEIF, or the original blob
+// untouched otherwise. The bytes decide, as senders frequently mislabel HEIC.
+export const maybeDecodeHeicForDisplay = async (blob: Blob): Promise<Blob> =>
+  (await sniffIsHeicFile(blob)) ? decodeHeicToDisplayBlob(blob) : blob;
