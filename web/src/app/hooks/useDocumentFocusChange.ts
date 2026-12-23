@@ -1,31 +1,22 @@
-import { useEffect } from 'react';
+import { useEffect, useEffectEvent } from 'react';
 
-export const useDocumentFocusChange = (onChange: (focus: boolean) => void) => {
+// The window's own events as well: with nothing in the page focused, only they
+// say that the window came to the front.
+const EVENTS = ['focus', 'blur', 'focusin', 'focusout'] as const;
+
+/** Calls `onChange` each time the document gains or loses the focus. */
+export const useDocumentFocusChange = (onChange: (focus: boolean) => void): void => {
+  const tell = useEffectEvent(onChange);
+
   useEffect(() => {
-    let localFocus = document.hasFocus();
-
-    const handleFocus = () => {
-      if (document.hasFocus()) {
-        if (localFocus) return;
-        localFocus = true;
-        onChange(localFocus);
-      } else if (localFocus) {
-        localFocus = false;
-        onChange(localFocus);
-      }
+    let focused = document.hasFocus();
+    // The events come for each field and frame too: the document knows better.
+    const check = () => {
+      if (document.hasFocus() === focused) return;
+      focused = !focused;
+      tell(focused);
     };
-
-    // The window coming back to the front, with nothing in it focused,
-    // fires no `focusin`: its own `focus` says so.
-    document.addEventListener('focusin', handleFocus);
-    document.addEventListener('focusout', handleFocus);
-    window.addEventListener('focus', handleFocus);
-    window.addEventListener('blur', handleFocus);
-    return () => {
-      document.removeEventListener('focusin', handleFocus);
-      document.removeEventListener('focusout', handleFocus);
-      window.removeEventListener('focus', handleFocus);
-      window.removeEventListener('blur', handleFocus);
-    };
-  }, [onChange]);
+    EVENTS.forEach((name) => window.addEventListener(name, check));
+    return () => EVENTS.forEach((name) => window.removeEventListener(name, check));
+  }, []);
 };

@@ -1,41 +1,44 @@
-import { useCallback, useRef } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 
-export interface ThrottleOptions {
+interface ThrottleOptions {
+  /** The least time between two calls, in milliseconds. */
   wait?: number;
+  /** Changes nothing: the first call always runs at once. */
   immediate?: boolean;
 }
 
-export type ThrottleCallback<T extends unknown[]> = (...args: T) => void;
-
+/**
+ * `callback`, called at once and then not again for `wait`; at the end of the
+ * wait it is called with the newest arguments. That last call is dropped when
+ * the component unmounts first.
+ */
 export function useThrottle<T extends unknown[]>(
-  callback: ThrottleCallback<T>,
-  options?: ThrottleOptions
-): ThrottleCallback<T> {
-  const timeoutIdRef = useRef<number>(undefined);
-  const argsRef = useRef<T>(undefined);
-  const { wait, immediate } = options ?? {};
+  callback: (...args: T) => void,
+  options: ThrottleOptions
+): (...args: T) => void {
+  const { wait } = options;
+  const timer = useRef<number>(undefined);
+  const newest = useRef<() => void>(undefined);
 
-  const debounceCallback = useCallback(
-    (...cbArgs: T) => {
-      argsRef.current = cbArgs;
-
-      if (timeoutIdRef.current) {
-        return;
-      }
-      if (immediate) {
-        callback(...cbArgs);
-      }
-
-      timeoutIdRef.current = window.setTimeout(() => {
-        if (argsRef.current) {
-          callback(...argsRef.current);
-        }
-        argsRef.current = undefined;
-        timeoutIdRef.current = undefined;
-      }, wait);
+  useEffect(
+    () => () => {
+      window.clearTimeout(timer.current);
+      timer.current = undefined;
     },
-    [callback, wait, immediate]
+    []
   );
 
-  return debounceCallback;
+  return useCallback(
+    (...args) => {
+      newest.current = () => callback(...args);
+      if (timer.current !== undefined) return;
+      timer.current = window.setTimeout(() => {
+        // The wait is over first: a callback that throws must not hold it.
+        timer.current = undefined;
+        newest.current?.();
+      }, wait);
+      callback(...args);
+    },
+    [callback, wait]
+  );
 }

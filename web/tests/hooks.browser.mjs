@@ -251,6 +251,59 @@ const asyncCases = async (page, strict, mode) => {
     ]);
   });
 
+  await test(`a failed call keeps the last answer, for its own callback (${mode})`, async () => {
+    const seen = await page.evaluate(async (on) => {
+      const t = window.hookTests;
+      /** The state's status, and the answer it still carries. */
+      const now = () => {
+        const [state] = t.asyncCallback.latest;
+        if ('data' in state) return `${state.status} ${state.data}`;
+        return `${state.status} ${('previous' in state && state.previous) || '-'}`;
+      };
+      const shown = [];
+      const call = async (end) => {
+        t.asyncCallback.latest[1]().catch(() => undefined);
+        await t.settle();
+        shown.push(now());
+        end(t.asks[t.asks.length - 1]);
+        await t.settle();
+        shown.push(now());
+      };
+      const fail = (ask) => ask.reject(new Error('unreachable'));
+      t.clear();
+      t.asyncCallback.mount({ by: 'room a' }, on);
+      await call(fail);
+      const nothingYet = 'previous' in t.asyncCallback.latest[0];
+      await call((ask) => ask.resolve('one'));
+      await call(fail);
+      await call(fail);
+      await call((ask) => ask.resolve('two'));
+      t.asyncCallback.render({ by: 'room b' });
+      await call(fail);
+      // A component that keeps the state itself is told the same.
+      t.clear();
+      t.async.mount({ by: 'a', to: 'told' }, on);
+      const load = () => t.async.latest().catch(() => undefined);
+      load();
+      t.asks[0].resolve('kept');
+      await t.settle();
+      load();
+      fail(t.asks[1]);
+      await t.settle();
+      const { status, previous } = t.heard[t.heard.length - 1].args[0];
+      return { nothingYet, shown, told: { status, previous } };
+    }, strict);
+    assert.deepEqual(seen, {
+      nothingYet: false,
+      shown: [
+        ...['loading -', 'error -', 'loading -', 'success one'],
+        ...['loading one', 'error one', 'loading one', 'error one'],
+        ...['loading one', 'success two', 'loading -', 'error -'],
+      ],
+      told: { status: 'error', previous: 'kept' },
+    });
+  });
+
   await test(`another callback starts without the last one's answer (${mode})`, async () => {
     const seen = await page.evaluate(async (on) => {
       const t = window.hookTests;
@@ -377,6 +430,29 @@ const listCases = async (page, strict, mode) => {
       return steps;
     }, strict);
     assert.deepEqual(seen, [0, 1, 2, 0, 2, 1, 0, 2, 0, 0, 0, 2]);
+  });
+
+  await test(`going back never leaves the list without a chosen row (${mode})`, async () => {
+    const seen = await page.evaluate(async (on) => {
+      const t = window.hookTests;
+      const steps = [];
+      const back = async (...sizes) => {
+        t.listFocus.latest.previous();
+        await t.settle();
+        steps.push(t.listFocus.latest.index);
+        sizes.forEach((size) => t.listFocus.render({ size }));
+      };
+      // Nothing is listed yet, then the results come.
+      t.listFocus.mount({ size: 0, initial: 0 }, on);
+      await back();
+      await back(5);
+      await back(2);
+      // The chosen row is gone: the last one there is.
+      await back();
+      await back();
+      return steps;
+    }, strict);
+    assert.deepEqual(seen, [0, 0, 4, 1, 0]);
   });
 
   await test(`the list's functions stay the same while its length does (${mode})`, async () => {
@@ -507,6 +583,32 @@ const timedCases = async (page, strict, mode) => {
     const late = await heard();
     assert.equal(late.length, 1);
     assert.match(late[0], /:4$/);
+  });
+
+  await test(`a throttled callback that fails is called again (${mode})`, async () => {
+    // Two calls that fail each time: at once, and at the end of the wait.
+    const round = async () => {
+      await assert.rejects(call('throttle', 1), /the callback failed/);
+      const atOnce = await heard();
+      await assert.rejects(pass(200), /the callback failed/);
+      return [atOnce, await heard()];
+    };
+    await mount('throttle', { by: 'fails', wait: 200, immediate: true });
+    assert.deepEqual(await round(), [['fails:1'], ['fails:1']]);
+    assert.deepEqual(await round(), [['fails:1'], ['fails:1']]);
+  });
+
+  await test(`a call that still waits ends with the component (${mode})`, async () => {
+    await mount('debounce', { by: 'a', wait: 200 });
+    await call('debounce', 1);
+    await page.evaluate(() => window.hookTests.debounce.unmount());
+    await pass(1000);
+    assert.deepEqual(await heard(), []);
+    await mount('throttle', { by: 'a', wait: 200, immediate: true });
+    await call('throttle', 1, 2);
+    await page.evaluate(() => window.hookTests.throttle.unmount());
+    await pass(1000);
+    assert.deepEqual(await heard(), ['a:1']);
   });
 
   await test(`a toggle holds for a second and a half after the last press (${mode})`, async () => {
@@ -686,6 +788,18 @@ const pageCases = async (page, strict, mode) => {
     assert.deepEqual(await sizes(), []);
   });
 
+  await test(`an element hidden from the start tells its size too (${mode})`, async () => {
+    await box({ display: 'none', width: '200px', height: '100px' });
+    await page.evaluate((on) => {
+      window.hookTests.clear();
+      window.hookTests.size.mount({ of: 'box', by: 'a' }, on);
+    }, strict);
+    assert.deepEqual(await sizes(), ['a:0x0:box']);
+    await box({ display: 'block' });
+    assert.deepEqual(await sizes(), ['a:210x110:box']);
+    await page.evaluate(() => window.hookTests.size.unmount());
+  });
+
   await test(`an element that is not there tells no size (${mode})`, async () => {
     await page.evaluate((on) => {
       window.hookTests.clear();
@@ -813,6 +927,32 @@ const backendCases = async (page, strict, mode) => {
     await until(ignored, { users: [], known: true, alike: true });
   });
 
+  await test(`ignored users are only what names a user (${mode})`, async () => {
+    const set = (content) =>
+      page.evaluate((next) => window.hookTests.ignored.me.set(next), content);
+    await page.evaluate(
+      (on) => window.hookTests.ignoredUsers.mount({ account: '@me:example.org' }, on),
+      strict
+    );
+    for (const damaged of ['a text', ['@list:example.org'], 7, null]) {
+      // A user before each, so that the damaged list is seen to arrive.
+      await set({ ignored_users: { '@a:example.org': {} } });
+      await until(ignored, { users: ['@a:example.org'], known: true, alike: true });
+      await set({ ignored_users: damaged });
+      await until(ignored, { users: [], known: true, alike: true });
+    }
+    // One damaged entry does not bring back the others' messages, and a user
+    // stays ignored whatever is noted for them.
+    await set({ ignored_users: { note: {}, '@b:example.org': 'odd', '@a:example.org': {} } });
+    await until(ignored, {
+      users: ['@b:example.org', '@a:example.org'],
+      known: true,
+      alike: true,
+    });
+    await set({});
+    await until(ignored, { users: [], known: true, alike: true });
+  });
+
   await test(`ignored users are those of the account shown (${mode})`, async () => {
     await page.evaluate(
       (on) => window.hookTests.ignoredUsers.mount({ account: '@me:example.org' }, on),
@@ -868,6 +1008,19 @@ const backendCases = async (page, strict, mode) => {
     });
     await until(
       () => joined('#later:example.org', [...all, '!later:example.org']),
+      '!later:example.org'
+    );
+    // Its address changes while it is shown, and nothing else does.
+    await joined('#moved-later:example.org', [...all, '!later:example.org']);
+    await page.evaluate(() => {
+      const { rooms } = window.hookTests;
+      rooms.upsert({
+        ...rooms.get('!later:example.org'),
+        canonicalAlias: '#moved-later:example.org',
+      });
+    });
+    await until(
+      () => page.evaluate(() => window.hookTests.joinedRoom.latest ?? null),
       '!later:example.org'
     );
     await page.evaluate(() => window.hookTests.joinedRoom.unmount());

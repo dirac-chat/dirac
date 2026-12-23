@@ -78,9 +78,10 @@ const perName = <T,>(make: (name: string) => T) => {
     return made.get(name)!;
   };
 };
-/** A callback that notes its calls. */
+/** A callback that notes its calls; the one named `fails` throws after it. */
 const listener = perName((by) => (...args: unknown[]) => {
   heard.push({ by, args });
+  if (by === 'fails') throw new Error('the callback failed');
 });
 
 /** The calls of an asynchronous callback, each answered by the suite. */
