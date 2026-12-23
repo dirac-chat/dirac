@@ -167,6 +167,48 @@ await signInSuite((check) => {
   );
 
   check(
+    'a single sign-on or a QR code on its way is given up with the mouse too',
+    {
+      at: HARBOR,
+      start: {
+        servers: { 'example.org': { sso: [ONE], qrLogin: { show: true } } },
+        signedIn: [ROBIN],
+      },
+    },
+    async (view) => {
+      const { page } = view;
+      const waiting = page.getByRole('status', { name: 'Signing in' });
+      await title(view).waitFor();
+      await view.open(adding);
+      await view.play('hold', 'auth.loginToken');
+      await pick(await signOnWindow(view), 'Wren');
+      await waiting.waitFor();
+      await view.button('Cancel').click();
+      await closed(view);
+      await view.play('release', 'auth.loginToken');
+      await page.waitForTimeout(200);
+      await eventually(() => signedIn(view), [ROBIN]);
+      // An account that a code signed in, still starting.
+      await view.open(adding);
+      await view.play('hold', 'started');
+      await view.play('signOnAs', WREN);
+      await view.button('Sign In with QR Code').click();
+      await waiting.waitFor();
+      await view.button('Cancel').click();
+      await closed(view);
+      await view.play('release', 'started');
+      await page.waitForTimeout(200);
+      await eventually(() => signedIn(view), [ROBIN]);
+      assert.equal(await view.at(), HARBOR);
+      const removed = await view.asked('accounts.remove');
+      assert.deepEqual(
+        removed.map(({ reason }) => reason),
+        ['abandonedLogin', 'abandonedLogin']
+      );
+    }
+  );
+
+  check(
     'the pages of the dialog, and Back from each',
     { at: HARBOR, start: withRobin },
     async (view) => {

@@ -1,15 +1,15 @@
 import React, { useCallback, useState } from 'react';
-import { Button, Overlay, OverlayBackdrop, Spinner, Text } from 'folds';
+import { Button, Text } from 'folds';
 import { LoggedIn, QrLoginSupport } from '../../../../backend/protocol.gen';
 import { useStreamValue } from '../../../../backend/hooks';
 import { useAppBackend } from '../../../components/BackendLoader';
-import { OverlayCenter } from '../../../components/OverlayCenter';
 import { QrSignInDialog } from '../../../features/qr-sign-in/QrSignInDialog';
 import { shownQrLogin } from '../../../features/qr-sign-in/qrSignIn';
 import { useQrAttempt } from '../../../features/qr-sign-in/useQrAttempt';
 import { useDeviceDisplayName } from '../../../hooks/useDeviceDisplayName';
 import { navigateAfterModalHistory } from '../../../hooks/useModalHistoryClose';
 import { useServerInfo } from '../../../hooks/useServerInfo';
+import { AuthWaiting } from '../AuthWaiting';
 import { useHandOver } from '../leftLogin';
 import { LoginTokenError } from './TokenLogin';
 import { LoginFailure, loginWithQr, useLoginComplete } from './loginUtil';
@@ -121,11 +121,7 @@ export function QrLogin({ support, canScan }: { support: QrLoginSupport; canScan
           onClose={() => setOpen(false)}
         />
       )}
-      <Overlay open={!!done && !switchFailure} backdrop={<OverlayBackdrop />}>
-        <OverlayCenter>
-          <Spinner variant="Secondary" size="600" />
-        </OverlayCenter>
-      </Overlay>
+      {done && !switchFailure && <AuthWaiting label="Signing in" />}
     </>
   );
 }

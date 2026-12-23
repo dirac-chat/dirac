@@ -125,6 +125,9 @@ export class SignInWorld {
 
   private readonly people = PEOPLE.map((one) => ({ ...one }));
 
+  /** Whom `signOnAs` named. */
+  private other: Person | undefined = this.people[0];
+
   private next = 2;
 
   constructor(start: SignInStart) {
@@ -221,6 +224,11 @@ export class SignInWorld {
     if (summary) this.accounts.upsert({ ...summary, attention, phase: 'failed', sync: 'idle' });
   }
 
+  /** Who signs in where the page is not told: by a QR code, or in the system's browser. */
+  signOnAs(userId: string) {
+    this.other = this.people.find((one) => one.userId === userId);
+  }
+
   /** What the device that signs this one in with a QR code has come to. */
   qr(account: string, value: JsonValue) {
     this.backend.fixture('auth.qr', {}, account)?.set(value);
@@ -274,6 +282,8 @@ export class SignInWorld {
     if (resume) throw backendError('conflict', 'That is another account.');
     const summary = this.summaryOf(userId, blank.slot);
     const started = () => {
+      // Removed before it started: it does not start any more.
+      if (!this.accounts.get(blank.account)) return;
       this.accounts.remove(blank.account);
       this.accounts.upsert(summary);
       this.keep();
@@ -400,7 +410,8 @@ export class SignInWorld {
         slidingSync: offered.slidingSync ?? true,
         passwordLogin: offered.password ?? true,
         ...(offered.sso && { sso: { providers: offered.sso } }),
-        oauth: false,
+        // The codes come with it.
+        oauth: offered.qrLogin !== undefined,
         ...(offered.qrLogin && { qrLogin: offered.qrLogin }),
       };
     });
@@ -425,8 +436,8 @@ export class SignInWorld {
       url.searchParams.set('redirectUrl', redirectUrl);
       return { url: url.toString() };
     });
-    this.on('auth.loginSso', (_, account) => this.signIn(this.people[0], account));
-    this.on('auth.loginQr', (_, account) => this.signIn(this.people[0], account));
+    this.on('auth.loginSso', (_, account) => this.signIn(this.other, account));
+    this.on('auth.loginQr', (_, account) => this.signIn(this.other, account));
     backend.onStream('auth.qr', (_, account) => {
       if (account === undefined) return undefined;
       return backend.value('auth.qr', {}, null, account);
@@ -500,7 +511,7 @@ export class SignInWorld {
 
 export type SignInControl = Pick<
   SignInWorld,
-  'offer' | 'hold' | 'release' | 'refuse' | 'allow' | 'listed' | 'end' | 'qr'
+  'offer' | 'hold' | 'release' | 'refuse' | 'allow' | 'listed' | 'end' | 'signOnAs' | 'qr'
 > & {
   /** What the pages asked the backend by a command, in order. */
   asked: (method: CommandName) => { params: JsonValue; account: string | undefined }[];
@@ -514,6 +525,7 @@ export const signInControlOf = (signIn: SignInWorld): SignInControl => ({
   allow: signIn.allow.bind(signIn),
   listed: signIn.listed.bind(signIn),
   end: signIn.end.bind(signIn),
+  signOnAs: signIn.signOnAs.bind(signIn),
   qr: signIn.qr.bind(signIn),
   asked: (method) =>
     JSON.parse(

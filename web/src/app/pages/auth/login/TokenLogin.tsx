@@ -1,6 +1,5 @@
-import { Box, Icon, Icons, Overlay, OverlayBackdrop, Spinner, Text, color, config } from 'folds';
+import { Box, Icon, Icons, Text, color, config } from 'folds';
 import React, { useCallback, useEffect, useState } from 'react';
-import { OverlayCenter } from '../../../components/OverlayCenter';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
 import { useDeviceDisplayName } from '../../../hooks/useDeviceDisplayName';
 import { useServerInfo } from '../../../hooks/useServerInfo';
@@ -17,6 +16,7 @@ import {
   redirected,
   takeSsoAttempt,
 } from './loginUtil';
+import { AuthWaiting } from '../AuthWaiting';
 import { useHandOver } from '../leftLogin';
 import type { LoggedIn } from '../../../../backend/protocol.gen';
 
@@ -112,14 +112,9 @@ export function TokenLogin({ token, ssoAttempt, slot }: TokenLoginProps) {
           )}
         </>
       )}
-      <Overlay
-        open={loginState.status !== AsyncStatus.Error && !switchFailure}
-        backdrop={<OverlayBackdrop />}
-      >
-        <OverlayCenter>
-          <Spinner size="600" variant="Secondary" />
-        </OverlayCenter>
-      </Overlay>
+      {loginState.status !== AsyncStatus.Error && !switchFailure && (
+        <AuthWaiting label="Signing in" />
+      )}
     </>
   );
 }
