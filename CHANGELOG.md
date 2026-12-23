@@ -46,6 +46,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - When a homeserver asks you to wait before you create another chat, room or space, Dirac says for how many seconds instead of "0 minutes".
 - In the developer tools, the cursor goes to the mistake in the JSON in every browser.
 - Lists in Developer Tools stay on screen when reading them again fails. The error shows beside them instead of in their place.
+- A reason after `-r` in `/kick`, `/ban` and other commands may hold words that start with a hyphen. It was cut off there.
 
 ## [v2.0.0-alpha.17] - 2026-12-22
 

@@ -235,6 +235,12 @@ await check('/kick and /ban take servers that are addresses, whole and with thei
   assert.deepEqual(users(await made(from, 'room.ban')), [BOB]);
 });
 
+await check('a reason may hold words that start with a hyphen', async () => {
+  const from = await run('ban', `${BOB} -r he said -no and left -t once`);
+  const [banned] = await made(from, 'room.ban');
+  assert.deepEqual([banned.userId, banned.reason], [BOB, 'he said -no and left -t once']);
+});
+
 await check('/ignore and /unignore', async () => {
   let from = await run('ignore', `${ALICE} ${BOB}`);
   assert.deepEqual((await made(from, 'user.ignore'))[0].userIds, [ALICE, BOB]);
