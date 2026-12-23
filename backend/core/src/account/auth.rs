@@ -2007,9 +2007,14 @@ async fn erase_stored(
         host.remove(&super::unread::rules_key(slot))
             .await
             .context("removing the unread rules")?;
-        host.remove(&super::settings::record_key(slot))
-            .await
-            .context("removing the settings kept here")?;
+        for key in [
+            super::settings::record_key(slot),
+            super::settings::aside_key(slot),
+        ] {
+            host.remove(&key)
+                .await
+                .context("removing the settings kept here")?;
+        }
         host.remove(&super::presence::idle_key(slot))
             .await
             .context("removing the account's idle")?;

@@ -180,13 +180,13 @@ async fn settings_follow_the_account_to_every_device() {
     };
 
     // Two changes are one write, and the other device has them.
-    let clock = json!(first == "dark");
+    let gray = json!(first == "dark");
     a.set(&[("theme", json!(first))]).await;
-    a.set(&[("clock24", clock.clone())]).await;
-    a.has(&[("theme", json!(first)), ("clock24", clock.clone())])
+    a.set(&[("monochrome", gray.clone())]).await;
+    a.has(&[("theme", json!(first)), ("monochrome", gray.clone())])
         .await;
     assert_eq!(a.writes(), 1);
-    b.has(&[("theme", json!(first)), ("clock24", clock.clone())])
+    b.has(&[("theme", json!(first)), ("monochrome", gray.clone())])
         .await;
     assert_eq!(b.writes(), 0);
 
@@ -195,7 +195,7 @@ async fn settings_follow_the_account_to_every_device() {
     b.away.store(true, SeqCst);
     b.set(&[
         ("theme", json!("system")),
-        ("dateFormat", json!("DD/MM/YYYY")),
+        ("pictureRows", json!("wrapped")),
     ])
     .await;
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
@@ -205,9 +205,9 @@ async fn settings_follow_the_account_to_every_device() {
     b.away.store(false, SeqCst);
     let all = [
         ("theme", json!(second)),
-        ("dateFormat", json!("DD/MM/YYYY")),
+        ("pictureRows", json!("wrapped")),
         ("messageSpacing", json!("200")),
-        ("clock24", clock.clone()),
+        ("monochrome", gray.clone()),
     ];
     a.has(&all).await;
     b.has(&all).await;
@@ -215,24 +215,16 @@ async fn settings_follow_the_account_to_every_device() {
     // Both write in the same moment: whichever the homeserver keeps, both
     // changes are there in the end.
     let before = a.writes() + b.writes();
-    let (developer, markdown) = (json!(first == "dark"), json!(first != "dark"));
+    let (names, markdown) = (json!(first == "dark"), json!(first != "dark"));
     futures_util::join!(
-        async {
-            let one = ("exploreServer:one.example", json!(true));
-            a.set(&[("developerTools", developer.clone()), one]).await
-        },
-        async {
-            let two = ("exploreServer:two.example", json!(true));
-            b.set(&[("markdown", markdown.clone()), two]).await
-        }
+        async { a.set(&[("mentionNames", names.clone())]).await },
+        async { b.set(&[("markdown", markdown.clone())]).await }
     );
-    let both = [("developerTools", developer), ("markdown", markdown)];
+    let both = [("mentionNames", names), ("markdown", markdown)];
     a.has(&both).await;
     b.has(&both).await;
     let writes = a.writes() + b.writes() - before;
     assert!(writes <= 4, "{writes} writes for two changes");
-    let servers = ["one.example", "two.example"];
-    assert_eq!(a.servers(servers).await, b.servers(servers).await);
 
     // Entries from clocks that are wrong: a month ahead is changed all the
     // same, and a time nothing can have yet counts for nothing.
@@ -240,13 +232,13 @@ async fn settings_follow_the_account_to_every_device() {
     a.write_raw(json!({ "v": 1, "s": {
         "theme": { "v": first, "t": now() + month },
         "messageSpacing": { "v": "500", "t": 9_000_000_000_000_000_u64 },
-        "clock24": { "v": !clock.as_bool().unwrap(), "t": 5 },
+        "monochrome": { "v": !gray.as_bool().unwrap(), "t": 5 },
     } }))
     .await;
     let after = [
         ("theme", json!(first)),
         ("messageSpacing", json!("200")),
-        ("clock24", clock.clone()),
+        ("monochrome", gray.clone()),
     ];
     a.has(&after).await;
     b.has(&after).await;
@@ -259,7 +251,6 @@ async fn settings_follow_the_account_to_every_device() {
     let mut c = Device::new("settings-c", &homeserver, me).await;
     c.has(&[("theme", json!(second)), ("messageSpacing", json!("200"))])
         .await;
-    assert_eq!(c.servers(servers).await, a.servers(servers).await);
     let writes = a.writes() + b.writes() - before;
     // The first is the one that emptied it.
     assert!((2..=3).contains(&writes), "{writes} writes");
@@ -311,6 +302,8 @@ async fn private_settings_follow_the_account_to_verified_devices() {
         ("activity", json!(false)),
         ("askBeforeLinks", json!(false)),
         ("keyword:kettle", json!(true)),
+        ("timeZone", json!("America/Chicago")),
+        ("exploreServer:one.example", json!(true)),
     ])
     .await;
     a.until("the encrypted settings are written", |now| {
@@ -323,7 +316,8 @@ async fn private_settings_follow_the_account_to_verified_devices() {
     );
     let account = a.account.clone();
     let event = raw_get(&mut a.ui, &account, path).await.to_string();
-    for word in ["activity", "askBeforeLinks", "keyword", "kettle"] {
+    let secret = ["askBeforeLinks", "timeZone", "Chicago", "one.example"];
+    for word in secret.into_iter().chain(["activity", "keyword", "kettle"]) {
         assert!(!event.contains(word), "{event}");
     }
 
@@ -352,12 +346,23 @@ async fn private_settings_follow_the_account_to_verified_devices() {
         private_has(now, &all)
             && now["keywords"] == json!(["kettle"])
             && now["youPrivate"]["values"]["askBeforeLinks"] == false
+            && now["youPrivate"]["values"]["timeZone"] == "America/Chicago"
+            && now["exploreServers"] == json!(["one.example"])
     })
     .await;
     a.until("the first device has the change", |now| {
         private_has(now, &all)
     })
     .await;
+
+    // Both add a server in the same moment: in the end both have both, in
+    // the same order.
+    futures_util::join!(
+        async { a.set(&[("exploreServer:two.example", json!(true))]).await },
+        async { b.set(&[("exploreServer:three.example", json!(true))]).await }
+    );
+    let servers = ["two.example", "three.example"];
+    assert_eq!(a.servers(servers).await, b.servers(servers).await);
 
     // The identity is reset while the second device is away.
     b.away.store(true, SeqCst);

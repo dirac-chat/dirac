@@ -14,6 +14,7 @@ mod seal;
 mod tests;
 
 use std::{
+    collections::BTreeMap,
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -59,11 +60,19 @@ use crate::{
 
 /// How long a sign-out waits for the last changes to reach the homeserver.
 const FLUSH_PATIENCE: Duration = Duration::from_secs(2);
+/// After how long the record is looked for again where it could not be read.
+const FIND_AGAIN: Duration = Duration::from_secs(20);
 
 /// Where the settings this device knows of an account are kept, beside its
 /// session: they outlast its stores.
 pub(super) fn record_key(slot: &str) -> String {
     format!("settings/{slot}")
+}
+
+/// Where a record goes that this version does not understand whole, before
+/// another takes its place: a newer version wrote it, or it is damaged.
+pub(super) fn aside_key(slot: &str) -> String {
+    format!("settings-aside/{slot}")
 }
 
 fn random() -> u64 {
@@ -89,7 +98,33 @@ fn print(content: &str) -> u64 {
 #[derive(Deserialize)]
 struct Stored {
     user: String,
-    record: Record,
+    record: Value,
+}
+
+/// What the host has of the record.
+struct AtHost {
+    /// None while it could not be read: nothing is stored over it.
+    text: Option<String>,
+    /// There is something in it that this version does not understand.
+    keep_aside: bool,
+}
+
+/// The record in `text`, if it is `user`'s, with what the host has.
+fn read_record(text: Option<String>, user: &str) -> (Option<Record>, AtHost) {
+    let text = text.unwrap_or_default();
+    let (record, whole) = match serde_json::from_str::<Stored>(&text) {
+        Ok(stored) if stored.user == user => {
+            let (record, whole) = Record::read(stored.record);
+            (Some(record), whole)
+        }
+        Ok(_) => (None, true),
+        Err(_) => (None, text.is_empty()),
+    };
+    let at_host = AtHost {
+        text: Some(text),
+        keep_aside: !whole,
+    };
+    (record, at_host)
 }
 
 #[derive(Serialize)]
@@ -104,8 +139,10 @@ pub(crate) struct Settings {
     /// What the UI sees.
     shown: SharedObservable<AccountSettings>,
     /// The private event as the homeserver last said it: opened again when
-    /// this device gets the key, or loses it.
-    sealed: Mutex<Option<String>>,
+    /// this device gets the key, or loses it. With how often it said one.
+    sealed: Mutex<(u64, Option<String>)>,
+    /// The print of each event as it was said last.
+    said: Mutex<BTreeMap<Kind, u64>>,
     /// Held from the reading of the key to what follows from it, so that
     /// the last word on it is the latest one.
     opening: tokio::sync::Mutex<()>,
@@ -113,26 +150,30 @@ pub(crate) struct Settings {
     changed: Notify,
     host: Arc<dyn Host>,
     key: String,
+    aside: String,
     user: String,
-    /// What the host has; held through a write, so that the last one wins.
-    stored: tokio::sync::Mutex<String>,
+    /// Held through a write, so that the last one wins.
+    at_host: tokio::sync::Mutex<AtHost>,
+    /// The record is read. Until then it is not known what this device goes
+    /// by: nothing is said, written or taken from the UI.
+    found: SharedObservable<bool>,
 }
 
 impl Settings {
     /// `fresh` for an account that signs in now.
     pub async fn load(host: Arc<dyn Host>, slot: &str, user: &str, fresh: bool) -> Self {
         let key = record_key(slot);
-        let stored = match host.load(&key).await {
-            Ok(stored) => stored.unwrap_or_default(),
+        let (record, at_host) = match host.load(&key).await {
+            Ok(text) => read_record(text, user),
             Err(error) => {
                 tracing::warn!(%error, "could not read the settings kept here");
-                String::new()
+                let nothing = AtHost {
+                    text: None,
+                    keep_aside: false,
+                };
+                (None, nothing)
             }
         };
-        let record = serde_json::from_str::<Stored>(&stored)
-            .ok()
-            .filter(|stored| stored.user == user)
-            .map(|stored| stored.record);
         let new_here = fresh && record.is_none();
         let mut keeper = Keeper::new(record.unwrap_or_default(), doc::now(), random);
         if new_here {
@@ -142,13 +183,32 @@ impl Settings {
             shown: SharedObservable::new(keeper.shown()),
             keeper: Mutex::new(keeper),
             sealed: Mutex::default(),
+            said: Mutex::default(),
             opening: tokio::sync::Mutex::default(),
             changed: Notify::new(),
             host,
             key,
+            aside: aside_key(slot),
             user: user.to_owned(),
-            stored: tokio::sync::Mutex::new(stored),
+            found: SharedObservable::new(at_host.text.is_some()),
+            at_host: tokio::sync::Mutex::new(at_host),
         }
+    }
+
+    /// Reads the record where that could not be done yet.
+    async fn find(&self, at_host: &mut AtHost) -> Result<()> {
+        if at_host.text.is_some() {
+            return Ok(());
+        }
+        let text = self.host.load(&self.key).await;
+        let text = text.context("reading the settings kept here")?;
+        let (record, found) = read_record(text, &self.user);
+        *at_host = found;
+        if let Some(record) = record {
+            self.with(|keeper, now| keeper.found(record, now));
+        }
+        self.found.set(true);
+        Ok(())
     }
 
     /// Does something with the settings at the present time, and shows what
@@ -160,14 +220,22 @@ impl Settings {
         result
     }
 
-    /// What this device goes by now.
+    /// What this device goes by now; nothing is known before the record is
+    /// read.
     pub fn current(&self) -> AccountSettings {
-        self.shown.get()
+        match self.found.get() {
+            true => self.shown.get(),
+            false => AccountSettings::default(),
+        }
     }
 
     /// Keeps what changed on this device.
     async fn store(&self) {
-        let mut stored = self.stored.lock().await;
+        let mut at_host = self.at_host.lock().await;
+        if let Err(error) = self.find(&mut at_host).await {
+            tracing::warn!(%error, "could not read the settings kept here yet");
+            return;
+        }
         let record = serde_json::to_string(&ToStore {
             user: &self.user,
             record: self.keeper.lock().unwrap().record(),
@@ -176,28 +244,41 @@ impl Settings {
             tracing::error!("the settings kept here cannot be written");
             return;
         };
-        if *stored == record {
+        if at_host.text.as_ref() == Some(&record) {
             return;
         }
+        if at_host.keep_aside {
+            let text = at_host.text.as_deref().unwrap_or_default();
+            if let Err(error) = self.host.save(&self.aside, text).await {
+                tracing::warn!(%error, "could not put the settings kept here aside");
+                return;
+            }
+            at_host.keep_aside = false;
+        }
         match self.host.save(&self.key, &record).await {
-            Ok(()) => *stored = record,
+            Ok(()) => at_host.text = Some(record),
             Err(error) => tracing::warn!(%error, "could not store the settings kept here"),
         }
     }
 
     /// Something the user did: stored before it is answered, and written to
     /// the homeserver by the task.
-    async fn act<R>(&self, act: impl FnOnce(&mut Keeper, u64) -> R) -> R {
+    async fn act<R>(&self, act: impl FnOnce(&mut Keeper, u64) -> R) -> Result<R> {
+        // The UI keeps what is not taken, and asks again.
+        self.find(&mut *self.at_host.lock().await).await?;
         let result = self.with(act);
         self.changed.notify_one();
         self.store().await;
-        result
+        Ok(result)
     }
 
-    /// Takes in what the homeserver has of an open event.
-    fn arrived(&self, kind: Kind, content: &str) {
-        let print = print(content);
-        self.with(|keeper, now| keeper.arrived(kind, Doc::read(kind, content, now), print, now));
+    /// Takes in what an event holds, as the homeserver says it now (`news`)
+    /// or said it before.
+    fn arrived(&self, kind: Kind, read: impl Into<Read>, print: u64, news: bool) {
+        self.with(|keeper, now| match news {
+            true => keeper.arrived(kind, read, print, now),
+            false => keeper.reread(kind, read, print, now),
+        });
     }
 
     /// Before the session ends: what still waits is written now, as far as
@@ -320,11 +401,14 @@ pub(super) async fn run(active: Arc<Active>, listening: Listening) {
     loop {
         settings.store().await;
         active.rules_follow_settings();
-        let (write, wait) = settings.with(|keeper, now| match keeper.due(now) {
-            Some((at, kind)) if at <= now => (keeper.write(kind, now).map(|doc| (kind, doc)), None),
-            Some((at, _)) => (None, Some(at - now)),
-            None => (None, None),
-        });
+        let (write, wait) = match settings.found.get() {
+            false => (None, Some(FIND_AGAIN)),
+            true => settings.with(|keeper, now| match keeper.due(now) {
+                Some((at, kind)) if at <= now => (Some((kind, keeper.write(kind, now))), None),
+                Some((at, _)) => (None, Some(Duration::from_millis(at - now))),
+                None => (None, None),
+            }),
+        };
         if let Some((kind, doc)) = write {
             // It reads the key under a lock of the encryption, which this
             // loop, and the sync, may want while it is under way.
@@ -335,14 +419,16 @@ pub(super) async fn run(active: Arc<Active>, listening: Listening) {
         }
         let due = async {
             match wait {
-                Some(wait) => matrix_sdk::sleep::sleep(Duration::from_millis(wait)).await,
+                Some(wait) => matrix_sdk::sleep::sleep(wait).await,
                 None => std::future::pending().await,
             }
         };
         tokio::select! {
             // What a sync brought is taken in before the sync counts as in.
             biased;
-            Some((kind, content)) = arrivals.recv() => active.take_setting(kind, content).await,
+            Some((kind, content)) = arrivals.recv() => {
+                active.take_setting(kind, content, true).await;
+            }
             Some(()) = trust.next() => active.open_private_settings().await,
             Some((kind, doc, result)) = writes.next() => {
                 let failed = result.is_err();
@@ -377,7 +463,13 @@ impl Active {
         for kind in Kind::ALL {
             let event_type = kind.event_type().into();
             match client.account().account_data_raw(event_type).await {
-                Ok(Some(content)) => self.take_setting(kind, content.json().get().into()).await,
+                Ok(Some(content)) => {
+                    let content = content.json().get();
+                    // What it said last is no news.
+                    let said = self.settings.said.lock().unwrap().get(&kind).copied();
+                    let news = said != Some(print(content));
+                    self.take_setting(kind, content.to_owned(), news).await;
+                }
                 Ok(None) => {}
                 Err(error) => tracing::warn!(%error, "could not read the settings stored here"),
             }
@@ -387,12 +479,19 @@ impl Active {
         self.settings.changed.notify_one();
     }
 
-    async fn take_setting(&self, kind: Kind, content: String) {
+    async fn take_setting(&self, kind: Kind, content: String, news: bool) {
+        let settings = &self.settings;
+        let print = print(&content);
+        settings.said.lock().unwrap().insert(kind, print);
         if kind == Kind::Private {
-            *self.settings.sealed.lock().unwrap() = Some(content);
-            self.open_private_settings().await;
+            if news {
+                let mut sealed = settings.sealed.lock().unwrap();
+                *sealed = (sealed.0 + 1, Some(content));
+            }
+            self.open_private(news).await;
         } else {
-            self.settings.arrived(kind, &content);
+            let read = Doc::read(kind, &content, doc::now());
+            settings.arrived(kind, read, print, news);
         }
     }
 
@@ -435,13 +534,17 @@ impl Active {
         }
     }
 
-    /// Reads the private event with the key this device has now.
+    /// Reads the private event again, with the key this device has now.
     pub(super) async fn open_private_settings(&self) {
+        self.open_private(false).await;
+    }
+
+    async fn open_private(&self, news: bool) {
         let settings = &self.settings;
         let _opening = settings.opening.lock().await;
         let (key, can_write) = self.private_settings_key().await;
         settings.with(|keeper, _| keeper.key(can_write));
-        let sealed = settings.sealed.lock().unwrap().clone();
+        let (_, sealed) = settings.sealed.lock().unwrap().clone();
         if let Some(event) = sealed {
             let (read, print) = if seal::is_empty(&event) {
                 (Read::Open(None), print(&event))
@@ -455,7 +558,7 @@ impl Active {
                     ),
                 }
             };
-            settings.with(|keeper, now| keeper.arrived(Kind::Private, read, print, now));
+            settings.arrived(Kind::Private, read, print, news);
         }
         self.look_for_earlier_choices().await;
         // Something may be due now.
@@ -483,9 +586,10 @@ impl Active {
     /// The account's encryption identity was reset on this device.
     pub(super) async fn settings_after_reset(&self) {
         self.open_private_settings().await;
-        self.settings
-            .act(|keeper, now| keeper.identity_reset(now))
-            .await;
+        let reset = |keeper: &mut Keeper, now| keeper.identity_reset(now);
+        if let Err(error) = self.settings.act(reset).await {
+            tracing::warn!(%error, "the settings do not know of the reset");
+        }
     }
 
     /// The private event that holds `content`.
@@ -522,10 +626,15 @@ impl Active {
             }
             _ => content,
         };
+        let before = self.settings.sealed.lock().unwrap().0;
         let result = put(&self.client, kind, &content).await;
         if result.is_ok() {
             if kind == Kind::Private {
-                *self.settings.sealed.lock().unwrap() = Some(content.to_string());
+                let mut sealed = self.settings.sealed.lock().unwrap();
+                // What came meanwhile may be later than this (`Keeper::written`).
+                if sealed.0 == before {
+                    sealed.1 = Some(content.to_string());
+                }
             }
             let event_type = kind.event_type().to_owned();
             let _ = self.account_data_written.send((None, event_type, content));
@@ -536,7 +645,7 @@ impl Active {
     pub(super) async fn set_settings(&self, params: SetSettingsParams) -> Result<()> {
         self.settings
             .act(|keeper, now| keeper.set(&params.changes, now))
-            .await
+            .await?
     }
 
     pub(super) async fn offer_settings(
@@ -546,18 +655,20 @@ impl Active {
         let (outcome, differs) = self
             .settings
             .act(|keeper, now| keeper.offer(params.part, &params.values, params.later, now))
-            .await?;
+            .await??;
         Ok(SettingsOffered { outcome, differs })
     }
 
     pub(super) async fn choose_settings(&self, params: ChooseSettingsParams) -> Result<()> {
         self.settings
             .act(|keeper, now| keeper.choose(params.part, params.choice, now))
-            .await;
-        Ok(())
+            .await
     }
 
     pub(super) async fn settings_stream(&self, emitter: &Emitter) -> Result<()> {
+        // What the UI knew last goes on showing until then.
+        let mut found = self.settings.found.subscribe_reset();
+        while found.next().await == Some(false) {}
         let mut shown = self.settings.shown.subscribe_reset();
         while let Some(now) = shown.next().await {
             emitter.snap(&now);

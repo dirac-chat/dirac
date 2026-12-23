@@ -198,7 +198,7 @@ async fn a_change_reaches_the_account_and_another_device_s_comes_back() {
         .await
         .unwrap();
     active
-        .set_settings(change("clock24", json!(true)))
+        .set_settings(change("monochrome", json!(true)))
         .await
         .unwrap();
     assert!(active.settings.shown.get().you.waiting);
@@ -210,17 +210,17 @@ async fn a_change_reaches_the_account_and_another_device_s_comes_back() {
     let theirs = {
         let mut home = home.lock().unwrap();
         assert_eq!(home.has("theme"), json!("dark"));
-        assert_eq!(home.has("clock24"), json!(true));
+        assert_eq!(home.has("monochrome"), json!(true));
         let mut theirs = home.events[PREFERENCES].1.clone();
         let time = theirs["s"]["theme"]["t"].as_u64().unwrap();
         theirs["s"]["theme"] = json!({ "v": "light", "t": time + 1 });
-        theirs["s"]["dateFormat"] = json!({ "v": "YYYY-MM-DD", "t": time + 1 });
+        theirs["s"]["messageLayout"] = json!({ "v": "compact", "t": time + 1 });
         home.put(PREFERENCES, theirs.clone());
         theirs
     };
     until("told", || value(&active, "theme") == Some(json!("light"))).await;
-    assert_eq!(value(&active, "dateFormat"), Some(json!("YYYY-MM-DD")));
-    assert_eq!(value(&active, "clock24"), Some(json!(true)));
+    assert_eq!(value(&active, "messageLayout"), Some(json!("compact")));
+    assert_eq!(value(&active, "monochrome"), Some(json!(true)));
     tokio::time::sleep(Duration::from_secs(3)).await;
     {
         let home = home.lock().unwrap();
@@ -258,7 +258,7 @@ async fn a_homeserver_that_asks_for_a_pause_gets_it() {
     // What the user does meanwhile waits as well.
     tokio::time::sleep(Duration::from_millis(500)).await;
     active
-        .set_settings(change("clock24", json!(true)))
+        .set_settings(change("monochrome", json!(true)))
         .await
         .unwrap();
     assert!(active.settings.shown.get().you.waiting);
@@ -269,7 +269,7 @@ async fn a_homeserver_that_asks_for_a_pause_gets_it() {
         let apart = home.asked[1].0 - home.asked[0].0;
         assert!(apart >= Duration::from_millis(6900), "{apart:?}");
         assert_eq!(home.has("theme"), json!("dark"));
-        assert_eq!(home.has("clock24"), json!(true));
+        assert_eq!(home.has("monochrome"), json!(true));
     }
     account.shutdown().await;
     drop((account, active));
@@ -296,7 +296,7 @@ async fn what_the_homeserver_refuses_is_said_and_not_repeated() {
     tokio::time::sleep(Duration::from_secs(6)).await;
     assert_eq!(home.lock().unwrap().asked.len(), 1);
     active
-        .set_settings(change("clock24", json!(true)))
+        .set_settings(change("monochrome", json!(true)))
         .await
         .unwrap();
     until("taken", || home.lock().unwrap().has("theme") == "dark").await;
@@ -326,13 +326,13 @@ async fn a_change_made_without_a_connection_outlives_the_app() {
     {
         let mut home = home.lock().unwrap();
         assert_eq!(home.events.get(PREFERENCES), None);
-        let theirs = json!({ "v": 1, "s": { "clock24": { "v": true, "t": 7 } } });
+        let theirs = json!({ "v": 1, "s": { "monochrome": { "v": true, "t": 7 } } });
         home.put(PREFERENCES, theirs);
         home.away = false;
     }
     until("written", || home.lock().unwrap().has("theme") == "dark").await;
-    assert_eq!(home.lock().unwrap().has("clock24"), json!(true));
-    assert_eq!(value(&active, "clock24"), Some(json!(true)));
+    assert_eq!(home.lock().unwrap().has("monochrome"), json!(true));
+    assert_eq!(value(&active, "monochrome"), Some(json!(true)));
     account.shutdown().await;
     drop((account, active));
     std::fs::remove_dir_all(dir).unwrap();
@@ -424,6 +424,185 @@ async fn a_record_that_cannot_be_read_does_not_stop_a_start() {
         until("back", || value(&active, "theme") == Some(json!("dark"))).await;
     }
     assert_eq!(home.lock().unwrap().asked.len(), 1, "nothing is written");
+    account.shutdown().await;
+    drop((account, active));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// The file that holds `text`, below `dir`.
+#[cfg(unix)]
+fn file_with(dir: &std::path::Path, text: &str) -> Option<std::path::PathBuf> {
+    std::fs::read_dir(dir).ok()?.flatten().find_map(|entry| {
+        let path = entry.path();
+        if path.is_dir() {
+            return file_with(&path, text);
+        }
+        let content = std::fs::read(&path).ok()?;
+        let found = String::from_utf8_lossy(&content).contains(text);
+        found.then_some(path)
+    })
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_record_the_storage_cannot_give_stays_and_is_read_later() {
+    use std::os::unix::fs::PermissionsExt;
+
+    use dirac_protocol::settings::{SettingsChoice, SettingsPart, SettingsState};
+
+    let home = Shared::default();
+    let of = home.clone();
+    let (account, active, dir, _) = tests::signed_in(move |received| answer(&of, received)).await;
+    known(&active).await;
+    active
+        .choose_settings(ChooseSettingsParams {
+            part: SettingsPart::Account,
+            choice: SettingsChoice::Apart,
+        })
+        .await
+        .unwrap();
+    let level = |value: &str| change("levels.dm", json!(value));
+    active.set_settings(level("ignore")).await.unwrap();
+    drop(active);
+    account.shutdown().await;
+    let file = file_with(&dir, "levels.dm").expect("the record");
+    let before = std::fs::read(&file).unwrap();
+    let mode = |mode| std::fs::set_permissions(&file, std::fs::Permissions::from_mode(mode));
+
+    mode(0o000).unwrap();
+    let (account, active) = tests::restarted(account, &dir).await;
+    known(&active).await;
+    // Nothing is known of what this device goes by: nothing is said, taken
+    // or written.
+    assert_eq!(
+        active.settings.current().account.kept,
+        SettingsKept::Unknown
+    );
+    assert!(active.set_settings(level("notifyLoud")).await.is_err());
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    mode(0o600).unwrap();
+    assert_eq!(std::fs::read(&file).unwrap(), before);
+    assert!(home.lock().unwrap().asked.is_empty());
+
+    // It is read as soon as that works, and says what it said.
+    let of = |active: &Active| {
+        let account = active.settings.current().account;
+        (account.state, account.values.get("levels.dm").cloned())
+    };
+    active
+        .set_settings(change("theme", json!("dark")))
+        .await
+        .unwrap();
+    assert_eq!(of(&active), (SettingsState::Apart, Some(json!("ignore"))));
+    until("written", || home.lock().unwrap().has("theme") == "dark").await;
+    drop(active);
+    account.shutdown().await;
+    let (account, active) = tests::restarted(account, &dir).await;
+    known(&active).await;
+    assert_eq!(of(&active), (SettingsState::Apart, Some(json!("ignore"))));
+    account.shutdown().await;
+    drop((account, active));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_record_with_words_of_a_newer_version_is_kept_aside() {
+    let home = Shared::default();
+    let of = home.clone();
+    let (account, active, dir, _) = tests::signed_in(move |received| answer(&of, received)).await;
+    known(&active).await;
+    active
+        .set_settings(change("theme", json!("dark")))
+        .await
+        .unwrap();
+    until("done", || !active.settings.shown.get().you.waiting).await;
+    let host = active.settings.host.clone();
+    drop(active);
+    account.shutdown().await;
+    let stored = host.load(&record_key("slot")).await.unwrap().unwrap();
+    assert_eq!(host.load(&aside_key("slot")).await.unwrap(), None);
+    let mut newer: Value = serde_json::from_str(&stored).unwrap();
+    newer["record"]["note"] = json!("somethingNewer");
+    let newer = newer.to_string();
+    host.save(&record_key("slot"), &newer).await.unwrap();
+    home.lock().unwrap().away = true;
+    let (account, active) = tests::restarted(account, &dir).await;
+    assert_eq!(value(&active, "theme"), Some(json!("dark")));
+    active
+        .set_settings(change("monochrome", json!(true)))
+        .await
+        .unwrap();
+    assert_eq!(host.load(&aside_key("slot")).await.unwrap(), Some(newer));
+    home.lock().unwrap().away = false;
+    let inner = account.inner.clone();
+    drop(active);
+    inner.logout(&inner.bind(None)).await.unwrap();
+    // It goes with the account.
+    for key in [record_key("slot"), aside_key("slot")] {
+        assert_eq!(host.load(&key).await.unwrap(), None);
+    }
+    account.shutdown().await;
+    drop((account, inner));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_this_device_goes_by_shows_until_the_user_is_asked() {
+    use dirac_protocol::settings::{OfferedSetting, SettingsChoice, SettingsPart, SettingsState};
+
+    let home = Shared::default();
+    let of = home.clone();
+    let (mut account, mut active, dir, _) =
+        tests::signed_in(move |received| answer(&of, received)).await;
+    known(&active).await;
+    let mine = OfferSettingsParams {
+        part: SettingsPart::You,
+        values: vec![OfferedSetting {
+            key: "theme".to_owned(),
+            value: json!("dark"),
+            chosen: true,
+            age: None,
+        }],
+        later: false,
+    };
+    active.offer_settings(mine).await.unwrap();
+    until("written", || home.lock().unwrap().has("theme") == "dark").await;
+    for _ in 0..5 {
+        until("done", || !active.settings.shown.get().you.waiting).await;
+        drop(active);
+        account.shutdown().await;
+        // Another device gave its settings a moment later, and they stand.
+        let other = json!({
+            "v": 1, "set": doc::set_name(doc::now() + 1000),
+            "s": { "messageLayout": { "v": "compact", "t": 0 } },
+        });
+        home.lock().unwrap().put(PREFERENCES, other);
+        (account, active) = tests::restarted(account, &dir).await;
+        let mut shown = active.settings.shown.subscribe_reset();
+        let asked = async {
+            while let Some(now) = shown.next().await {
+                if now.you.state == SettingsState::Undecided {
+                    return now.you;
+                }
+                assert!(now.you.state == SettingsState::Together);
+                assert_eq!(now.you.values.get("theme"), Some(&json!("dark")));
+            }
+            unreachable!("the settings are there as long as the account");
+        };
+        let asked = tokio::time::timeout(Duration::from_secs(30), asked).await;
+        assert_eq!(asked.unwrap().differs, ["theme"]);
+        // The user keeps the account's, chooses the theme again, and it goes on.
+        let (part, choice) = (SettingsPart::You, SettingsChoice::Together);
+        active
+            .choose_settings(ChooseSettingsParams { part, choice })
+            .await
+            .unwrap();
+        active
+            .set_settings(change("theme", json!("dark")))
+            .await
+            .unwrap();
+        until("written", || home.lock().unwrap().has("theme") == "dark").await;
+    }
     account.shutdown().await;
     drop((account, active));
     std::fs::remove_dir_all(dir).unwrap();

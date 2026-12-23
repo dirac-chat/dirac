@@ -18,6 +18,8 @@ use serde_json::Value;
 
 use super::doc::{self, Doc, Entries, Entry, Kind, Own, OwnEntries};
 
+mod reading;
+
 const SECOND: u64 = 1000;
 const MINUTE: u64 = 60 * SECOND;
 const HOUR: u64 = 60 * MINUTE;
@@ -32,8 +34,15 @@ const RETRY: (u64, u64) = (5 * SECOND, HOUR);
 /// When this device puts back what another write or the homeserver lost:
 /// not at once, since the account's other devices may do the same.
 const REPAIR_AFTER: (u64, u64) = (2 * SECOND, 20 * SECOND);
+/// The same while its own last write may still come back with the sync, which
+/// a homeserver far away takes seconds for.
+const REPAIR_AFTER_WRITE: (u64, u64) = (10 * SECOND, 30 * SECOND);
 /// How far apart such writes are at least: doubling, up to the second.
 const REPAIRS_APART: (u64, u64) = (10 * MINUTE, DAY);
+/// How often within two days the same content is replaced before that is done
+/// once a day only. Once would not do: a device that has not heard of this
+/// one's change may write the same again.
+const SAME_REPAIRED: usize = 2;
 
 /// A value this device goes by instead of the account's.
 #[derive(Clone, Serialize, Deserialize)]
@@ -76,6 +85,11 @@ pub(super) struct Record {
     /// later (another browser of a server) changes nothing by it.
     #[serde(default)]
     offered: BTreeSet<SettingsPart>,
+    /// The parts this device gives the account, which had none. Until they
+    /// are written nobody else can know of them: they get their name with
+    /// the write, and another device's set goes before.
+    #[serde(default)]
+    giving: BTreeSet<SettingsPart>,
     /// What this device ever learned of the encrypted settings.
     #[serde(default)]
     private: Seen,
@@ -100,6 +114,11 @@ enum Seen {
     NotYet,
     /// The account had none.
     Nothing,
+    /// The account had some, which it could not read.
+    Shut,
+    /// The same, and later there were none: somebody emptied the event,
+    /// which says nothing of what was chosen. The user was told.
+    Gone,
     /// It read or wrote them: a choice it does not have was none.
     Them,
 }
@@ -138,6 +157,11 @@ struct Remote {
 struct Writing {
     /// When the write under way was started.
     since: Option<u64>,
+    /// What the account had then.
+    found: u64,
+    /// The homeserver said something of the event since: which of the two it
+    /// got later the answer to the write does not say.
+    news: bool,
     failures: u32,
     retry_at: u64,
     /// Until when the homeserver asked not to be written to.
@@ -222,6 +246,17 @@ impl Keeper {
         for at in record.waiting.values_mut() {
             *at = (*at).min(now + LATER_WITHIN);
         }
+        // A name from a clock that was far ahead is none to the others: the
+        // next write gives another.
+        for doc in record.known.values_mut() {
+            doc.sets.retain(|part, name| {
+                let good = doc::is_set_name(name, now);
+                if !good {
+                    record.giving.insert(*part);
+                }
+                good
+            });
+        }
         Self {
             record,
             remote: BTreeMap::new(),
@@ -300,19 +335,20 @@ impl Keeper {
         if !remote.shut {
             return;
         }
-        if self.keep_careful() {
-            self.record.note = Some(SettingsNote::CarefulAfterReset);
-        }
+        self.keep_careful();
         if self.knows_something(kind) {
             self.changed(kind, now + WRITE_AFTER);
         }
     }
 
     /// Where this device never could read what the account has, its careful
-    /// side becomes a choice: what shows is what it writes. Says whether.
-    fn keep_careful(&mut self) -> bool {
-        if self.record.private == Seen::Them {
-            return false;
+    /// side becomes a choice: what shows is what it writes. The user is told,
+    /// once.
+    fn keep_careful(&mut self) {
+        match self.record.private {
+            Seen::Them => return,
+            Seen::Gone => {}
+            _ => self.record.note = Some(SettingsNote::CarefulAfterReset),
         }
         self.record.private = Seen::Them;
         for key in SettingKey::ALL {
@@ -322,7 +358,6 @@ impl Keeper {
                 entries.entry(key.name().to_owned()).or_insert_with(careful);
             }
         }
-        true
     }
 
     fn saw(&mut self, kind: Kind, seen: Seen) {
@@ -333,12 +368,16 @@ impl Keeper {
 
     /// Whether the user may have chosen something this device does not know.
     fn is_careful(&self) -> bool {
-        let remote = self.remote.get(&Kind::Private);
-        match self.record.private {
-            Seen::NotYet => true,
-            // Another device wrote some since, which this one cannot read.
-            Seen::Nothing => remote.is_some_and(|remote| remote.shut),
-            Seen::Them => false,
+        !matches!(self.record.private, Seen::Nothing | Seen::Them)
+    }
+
+    /// There are no encrypted settings, or none any more. Where there were
+    /// some, which this device could not read, the user is told that they
+    /// are not found.
+    fn found_none(&mut self) {
+        if self.record.private == Seen::Shut {
+            self.record.private = Seen::Gone;
+            self.record.note = Some(SettingsNote::NothingFound);
         }
     }
 
@@ -359,6 +398,15 @@ impl Keeper {
     /// The homeserver said what the event `kind` holds: what was read of
     /// it, or why it cannot be. `print` tells the content from another.
     pub fn arrived(&mut self, kind: Kind, read: impl Into<Read>, print: u64, now: u64) {
+        if let Some(writing) = self.writing.get_mut(&kind) {
+            writing.news = true;
+        }
+        self.reread(kind, read, print, now);
+    }
+
+    /// The same of an event the homeserver said before: this device got the
+    /// key to it, or lost it.
+    pub fn reread(&mut self, kind: Kind, read: impl Into<Read>, print: u64, now: u64) {
         let remote = self.remote.entry(kind).or_default();
         let (doc, shut, lock) = match read.into() {
             Read::Open(doc) => (doc, false, None),
@@ -368,23 +416,61 @@ impl Keeper {
             remote.overwrite = false;
         }
         *remote = Remote {
-            doc: doc.clone(),
+            doc,
             print,
             shut,
             lock,
             overwrite: remote.overwrite,
         };
-        if let Some(doc) = doc {
-            self.saw(kind, Seen::Them);
-            for (part, ..) in kind.parts() {
-                self.take(*part, &doc);
-            }
-            self.record.known.entry(kind).or_default().rest = doc.rest;
-        }
+        self.look_at(kind);
         if kind == Kind::Private && self.record.reset {
             self.identity_reset(now);
         }
         self.settle(now);
+    }
+
+    /// Goes by what the homeserver said of an event.
+    fn look_at(&mut self, kind: Kind) {
+        let remote = self.remote.get(&kind);
+        if let Some(doc) = remote.and_then(|remote| remote.doc.clone()) {
+            self.take_in(kind, &doc);
+        } else if kind == Kind::Private {
+            match remote {
+                Some(remote) if remote.shut => {
+                    if self.record.private != Seen::Them {
+                        self.record.private = Seen::Shut;
+                    }
+                }
+                Some(_) => self.found_none(),
+                None if self.answered => self.found_none(),
+                None => {}
+            }
+        }
+    }
+
+    /// Takes in what the account has of an event.
+    fn take_in(&mut self, kind: Kind, doc: &Doc) {
+        for (part, ..) in kind.parts() {
+            self.take(*part, doc);
+        }
+        self.saw(kind, Seen::Them);
+        self.record.known.entry(kind).or_default().rest = doc.rest.clone();
+    }
+
+    /// Whether `theirs` has a careful value that nobody chose (`keep_careful`
+    /// of another device) for a setting this device knows to be on its
+    /// default: it changes here without the user's doing.
+    fn turns_careful(&self, part: SettingsPart, theirs: &Entries) -> bool {
+        let ours = self.known(part);
+        self.record.private == Seen::Them
+            && SettingKey::ALL.iter().any(|key| {
+                let new = || ours.is_none_or(|ours| !ours.contains_key(key.name()));
+                let written = theirs.get(key.name()).filter(|entry| entry.time == 0);
+                let careful = key.careful().filter(|_| key.part() == part);
+                careful.is_some()
+                    && written.map(|entry| &entry.value) == careful.map(Value::from).as_ref()
+                    && new()
+            })
     }
 
     /// Takes in what the account has of one part.
@@ -393,13 +479,27 @@ impl Keeper {
         let known = self.record.known.entry(Kind::of(part)).or_default();
         let ours = known.sets.get(&part);
         let named = doc.sets.get(&part);
-        if let (Some(ours), Some(named)) = (ours, named)
-            && ours != named
-        {
+        let theirs_stand = match named {
+            Some(_) if self.record.giving.contains(&part) => true,
+            Some(named) => match ours {
+                // An earlier one than this device's: `wanted` puts that back.
+                Some(ours) if ours > named => return,
+                Some(ours) => ours < named,
+                None => false,
+            },
+            None => false,
+        };
+        if let Some(named) = named.filter(|_| theirs_stand) {
+            if !self.answered {
+                // The first sync may bring another yet, and the UI would
+                // take these before it hears that they are not its own.
+                return;
+            }
             // Another device brought its settings at the same moment, and
             // they stand. What this one had is its own now.
             let had = known.parts.insert(part, theirs).unwrap_or_default();
             known.sets.insert(part, named.clone());
+            self.record.giving.remove(&part);
             self.record.device.entry(part).or_insert_with(|| Device {
                 state: SettingsState::Starting,
                 entries: had
@@ -421,13 +521,25 @@ impl Keeper {
         if let Some(named) = named {
             known.sets.insert(part, named.clone());
         }
-        doc::merge(known.parts.entry(part).or_default(), &theirs);
+        if self.turns_careful(part, &theirs) {
+            self.record.note = Some(SettingsNote::CarefulAfterReset);
+        }
+        doc::merge(self.known_mut(part), &theirs);
     }
 
     /// This run's first sync is in: an event that did not come is not there.
     pub fn answered(&mut self, now: u64) {
         self.answered = true;
         self.record.reset = false;
+        Kind::ALL.into_iter().for_each(|kind| self.look_at(kind));
+        self.settle(now);
+    }
+
+    /// The record, which could not be read when this run began, is here.
+    pub fn found(&mut self, record: Record, now: u64) {
+        let new = Self::new(record, now, self.random);
+        self.record = new.record;
+        Kind::ALL.into_iter().for_each(|kind| self.look_at(kind));
         self.settle(now);
     }
 
@@ -483,7 +595,8 @@ impl Keeper {
         if chose {
             let kind = Kind::of(part);
             let known = self.record.known.entry(kind).or_default();
-            known.sets.insert(part, crate::util::random_id());
+            known.sets.remove(&part);
+            self.record.giving.insert(part);
             let brought = device.entries.into_iter().filter(|(_, own)| own.chosen);
             *self.known_mut(part) = brought.map(|(name, own)| (name, own.entry)).collect();
             let wait = match device.later {
@@ -503,6 +616,8 @@ impl Keeper {
         let writing = self.writing.entry(kind).or_default();
         *writing = Writing {
             since: writing.since,
+            found: writing.found,
+            news: writing.news,
             pause_until: writing.pause_until,
             ..Writing::default()
         };
@@ -640,15 +755,25 @@ impl Keeper {
         let nothing = Remote::default();
         let remote = self.remote.get(&kind).unwrap_or(&nothing);
         if remote.shut {
-            return remote.overwrite || (self.is_outdated(kind) && self.knows_something(kind));
+            // One that does not open with the account's key holds nothing
+            // any device wrote.
+            let damaged = kind == Kind::Private
+                && remote.lock == Some(SettingsLock::Damaged)
+                && self.record.private == Seen::Them;
+            return remote.overwrite
+                || damaged
+                || (self.is_outdated(kind) && self.knows_something(kind));
         }
         let Some(known) = self.record.known.get(&kind) else {
             return false;
         };
+        let nothing = Doc::default();
+        let theirs = remote.doc.as_ref().unwrap_or(&nothing);
         let none = Entries::new();
         known.parts.iter().any(|(part, ours)| {
-            let theirs = remote.doc.as_ref().and_then(|doc| doc.parts.get(part));
-            doc::adds(ours, theirs.unwrap_or(&none))
+            let earlier = |ours| theirs.sets.get(part).is_some_and(|theirs| theirs < ours);
+            known.sets.get(part).is_some_and(earlier)
+                || doc::adds(ours, theirs.parts.get(part).unwrap_or(&none))
         })
     }
 
@@ -705,26 +830,38 @@ impl Keeper {
             last if now.saturating_sub(last) >= DAY => 0,
             last => last + repairs.apart,
         };
-        let again = repairs
-            .found
-            .iter()
-            .find(|(found, _)| *found == print)
-            .map_or(0, |(_, when)| when + DAY);
+        let of_same = |(found, _): &&(u64, u64)| *found == print;
+        let mut same = repairs.found.iter().rev().filter(of_same);
+        let again = match (same.next(), same.count() + 1 >= SAME_REPAIRED) {
+            (Some((_, latest)), true) => latest + DAY,
+            _ => 0,
+        };
         Some(at.max(apart).max(again).max(not_before))
     }
 
-    /// The event to write now. The answer goes to `written`.
-    pub fn write(&mut self, kind: Kind, now: u64) -> Option<Doc> {
-        if kind == Kind::Private && self.remote.get(&kind).is_some_and(|remote| remote.shut) {
+    /// The event to write now: what this device knows, or an empty one of
+    /// this version where it is to replace one it cannot read. The answer
+    /// goes to `written`.
+    pub fn write(&mut self, kind: Kind, now: u64) -> Doc {
+        if kind == Kind::Private && self.is_careful() {
             self.keep_careful();
         }
-        let known = self.record.known.get(&kind)?.clone();
-        self.writing.entry(kind).or_default().since = Some(now);
-        Some(known)
+        let known = self.record.known.entry(kind).or_default();
+        for (part, ..) in kind.parts() {
+            if self.record.giving.remove(part) {
+                known.sets.insert(*part, doc::set_name(now));
+            }
+        }
+        let writing = self.writing.entry(kind).or_default();
+        writing.since = Some(now);
+        writing.news = false;
+        writing.found = self.remote.get(&kind).map_or(0, |remote| remote.print);
+        known.clone()
     }
 
-    /// The session is about to end: what waits is due now. Says of which
-    /// events; what cannot be written now is left out.
+    /// The session is about to end: what waits is due now, and so is what
+    /// was to be put back later. Says of which events; what cannot be written
+    /// now is left out.
     pub fn hurry(&mut self, now: u64) -> Vec<Kind> {
         if !self.answered {
             return Vec::new();
@@ -735,10 +872,7 @@ impl Keeper {
             let under_way = writing.is_some_and(|writing| writing.since.is_some());
             let failed =
                 writing.is_some_and(|writing| writing.failures > 0 || writing.pause_until > now);
-            if !failed
-                && self.record.waiting.contains_key(&kind)
-                && (under_way || self.due_at(kind, now).is_some())
-            {
+            if !failed && (under_way || self.due_at(kind, now).is_some()) {
                 self.record.waiting.insert(kind, now);
                 kinds.push(kind);
             }
@@ -751,18 +885,25 @@ impl Keeper {
     pub fn written(&mut self, kind: Kind, wrote: Doc, result: Result<u64, Failure>, now: u64) {
         let writing = self.writing.entry(kind).or_default();
         let since = writing.since.take().unwrap_or(now);
+        let (found, news) = (writing.found, writing.news);
         match result {
             Ok(print) => {
                 writing.failures = 0;
                 writing.retry_at = 0;
-                writing.repair_at = None;
-                let remote = self.remote.entry(kind).or_default();
-                let found = remote.print;
-                *remote = Remote {
-                    doc: Some(wrote),
-                    print,
-                    ..Remote::default()
-                };
+                let (least, most) = REPAIR_AFTER_WRITE;
+                let random = self.random;
+                writing.repair_at = news.then(|| now + least + random() % (most - least));
+                // What the homeserver said meanwhile may be from before the
+                // write or from after it. If it was before, it says this
+                // write yet; if after, that is what the account has.
+                if !news {
+                    let remote = Remote {
+                        doc: Some(wrote),
+                        print,
+                        ..Remote::default()
+                    };
+                    self.remote.insert(kind, remote);
+                }
                 self.saw(kind, Seen::Them);
                 match self.record.waiting.get(&kind) {
                     // Changed again meanwhile: that is written as any change.
@@ -779,12 +920,11 @@ impl Keeper {
                             false => (repairs.apart * 2).clamp(least, most),
                         };
                         repairs.last = now;
-                        repairs
-                            .found
-                            .retain(|(print, when)| *print != found && when + DAY > now);
+                        repairs.found.retain(|(_, when)| when + 2 * DAY > now);
                         repairs.found.push((found, now));
                     }
                 }
+                self.settle(now);
             }
             Err(Failure::Refused) => writing.refused = true,
             Err(Failure::ForNow { wait }) => {
@@ -844,7 +984,9 @@ impl Keeper {
             };
             match part {
                 SettingsPart::AccountPrivate => shown.keywords = doc::items(force, KEYWORD),
-                SettingsPart::You => shown.explore_servers = doc::items(force, EXPLORE_SERVER),
+                SettingsPart::YouPrivate => {
+                    shown.explore_servers = doc::items(force, EXPLORE_SERVER);
+                }
                 _ => {}
             }
         }

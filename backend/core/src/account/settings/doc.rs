@@ -146,10 +146,11 @@ pub(super) type Entries = BTreeMap<String, Entry>;
 #[cfg_attr(test, derive(Debug))]
 pub(super) struct Doc {
     pub parts: BTreeMap<SettingsPart, Entries>,
-    /// A random name for the settings a device brought along when the
+    /// A name (`set_name`) for the settings a device brought along when the
     /// account had none, by part. Two devices may do that in the same
-    /// moment, and the later event replaces the earlier: what they brought
-    /// is then two sets, which are compared and never mixed.
+    /// moment: what they brought is then two sets, which are compared and
+    /// never mixed, and the one with the later name stands, whichever a
+    /// device hears of first.
     #[serde(default)]
     pub sets: BTreeMap<SettingsPart, String>,
     /// What a newer version added beside the parts.
@@ -245,6 +246,37 @@ fn void(time: u64, now: u64) -> bool {
     time > now.saturating_add(AHEAD_MS)
 }
 
+/// How many digits (0 to z) of a set's name say when it was written, enough
+/// for some thousand years; the rest is random.
+const WHEN: usize = 9;
+
+/// A name for a set that is written first at `now`: of two, the one written
+/// later is the greater.
+pub(super) fn set_name(now: u64) -> String {
+    let mut left = now;
+    let mut when = [0; WHEN];
+    for digit in when.iter_mut().rev() {
+        *digit = (left % 36) as u32;
+        left /= 36;
+    }
+    let when = when
+        .into_iter()
+        .filter_map(|digit| char::from_digit(digit, 36));
+    when.chain(crate::util::random_id().chars())
+        .take(16)
+        .collect()
+}
+
+/// Whether `name` is one a set can have by `now`. One with a time nothing
+/// can beat would stand for ever.
+pub(super) fn is_set_name(name: &str, now: u64) -> bool {
+    crate::util::is_random_id(name)
+        && name
+            .get(..WHEN)
+            .and_then(|when| u64::from_str_radix(when, 36).ok())
+            .is_some_and(|when| !void(when, now))
+}
+
 impl Doc {
     /// Reads what an event holds: its content, or a private event's once
     /// opened. `None` where it holds nothing any version wrote. What cannot
@@ -268,7 +300,7 @@ impl Doc {
         let mut sets = BTreeMap::new();
         for (part, field, set) in kind.parts() {
             if let Some(Value::String(set)) = content.remove(*set)
-                && crate::util::is_random_id(&set)
+                && is_set_name(&set, now)
             {
                 sets.insert(*part, set);
             }

@@ -80,13 +80,16 @@ impl Phone {
     /// A sync brings what the homeserver has.
     fn sync(&mut self, server: &Server, now: u64) {
         let now = self.clock(now);
-        for kind in [Kind::Preferences, Kind::Account] {
-            if let Some(content) = server.events.get(&kind) {
-                self.keeper
-                    .arrived(kind, Doc::read(kind, content, now), print(content), now);
-            }
-        }
+        self.hear(server, now);
         self.keeper.answered(now);
+    }
+
+    /// What the homeserver has, encrypted or not: this device has the key.
+    fn hear(&mut self, server: &Server, now: u64) {
+        for (kind, content) in &server.events {
+            let read = Doc::read(*kind, content, now);
+            self.keeper.arrived(*kind, read, print(content), now);
+        }
     }
 
     fn due(&mut self, now: u64) -> Option<u64> {
@@ -102,7 +105,7 @@ impl Phone {
         while let Some((at, kind)) = self.keeper.due(clock)
             && at <= clock
         {
-            let doc = self.keeper.write(kind, clock).unwrap();
+            let doc = self.keeper.write(kind, clock);
             let content = doc.content(kind).unwrap().to_string();
             self.keeper.written(kind, doc, Ok(print(&content)), clock);
             server.events.insert(kind, content);
@@ -167,7 +170,7 @@ fn a_change_is_written_once_two_seconds_after_the_last() {
     );
     device.sync(&server, T0);
     assert_eq!(device.due(T0), Some(2 * SECOND));
-    device.set("clock24", json!(true), T0 + SECOND);
+    device.set("monochrome", json!(true), T0 + SECOND);
     assert_eq!(device.due(T0 + SECOND), Some(2 * SECOND));
     device.run(&mut server, T0 + 3 * SECOND);
     assert_eq!(server.writes, 1);
@@ -176,7 +179,7 @@ fn a_change_is_written_once_two_seconds_after_the_last() {
         content,
         json!({ "v": 1, "s": {
             "theme": { "v": "dark", "t": T0 },
-            "clock24": { "v": true, "t": T0 + SECOND },
+            "monochrome": { "v": true, "t": T0 + SECOND },
         } })
     );
     // Its own write comes back, the same again is chosen, it starts again.
@@ -210,12 +213,12 @@ fn changes_made_apart_both_stay_and_of_one_the_later() {
     // Offline, in an order of their own.
     a.set("theme", json!("dark"), T0 + MINUTE);
     b.set("theme", json!("light"), T0 + 2 * MINUTE);
-    b.set("clock24", json!(true), T0 + 2 * MINUTE);
+    b.set("monochrome", json!(true), T0 + 2 * MINUTE);
     a.set("markdown", json!(false), T0 + 3 * MINUTE);
     calm(&mut server, &mut [&mut b, &mut a, &mut c], T0 + 4 * MINUTE);
     for device in [&a, &b, &c] {
         assert_eq!(device.value("theme"), Some(json!("light")));
-        assert_eq!(device.value("clock24"), Some(json!(true)));
+        assert_eq!(device.value("monochrome"), Some(json!(true)));
         assert_eq!(device.value("markdown"), Some(json!(false)));
     }
     assert!(server.writes <= 3, "{} writes", server.writes);
@@ -228,14 +231,14 @@ fn a_write_that_another_replaced_is_put_back_once() {
     calm(&mut server, &mut [&mut a, &mut b], T0);
     // Both write in the same second; B's replaces A's.
     a.set("theme", json!("dark"), T0);
-    b.set("clock24", json!(true), T0);
+    b.set("monochrome", json!(true), T0);
     a.run(&mut server, T0 + 2 * SECOND);
     b.run(&mut server, T0 + 2 * SECOND);
     assert!(!server.events[&Kind::Preferences].contains("dark"));
     calm(&mut server, &mut [&mut a, &mut b], T0 + 3 * SECOND);
     assert_eq!(server.writes, 3);
     assert_eq!(b.value("theme"), Some(json!("dark")));
-    assert_eq!(a.value("clock24"), Some(json!(true)));
+    assert_eq!(a.value("monochrome"), Some(json!(true)));
 }
 
 #[test]
@@ -294,7 +297,7 @@ fn what_is_put_back_again_and_again_is_so_ever_more_rarely() {
     let mut minutes = Vec::new();
     for minute in 0..24 * 60 {
         let now = T0 + DAY + minute * MINUTE;
-        let content = json!({ "v": 1, "s": { "clock24": { "v": true, "t": minute } } });
+        let content = json!({ "v": 1, "s": { "monochrome": { "v": true, "t": minute } } });
         server.events.insert(Kind::Preferences, content.to_string());
         let before = server.writes;
         device.sync(&server, now);
@@ -325,7 +328,7 @@ fn a_write_that_fails_is_tried_again_ever_later() {
     let mut waits = Vec::new();
     for _ in 0..12 {
         let (_, kind) = device.keeper.due(now).unwrap();
-        let doc = device.keeper.write(kind, now).unwrap();
+        let doc = device.keeper.write(kind, now);
         assert_eq!(device.keeper.due(now), None, "one at a time");
         device
             .keeper
@@ -342,7 +345,7 @@ fn a_write_that_fails_is_tried_again_ever_later() {
     );
     // The homeserver names its own time, which holds when the network
     // comes back.
-    let doc = device.keeper.write(Kind::Preferences, now).unwrap();
+    let doc = device.keeper.write(Kind::Preferences, now);
     let wait = Some(2 * HOUR);
     device
         .keeper
@@ -361,7 +364,7 @@ fn a_write_that_is_refused_waits_for_a_change_or_a_start() {
     let mut device = Phone::new();
     device.set("theme", json!("dark"), T0);
     device.sync(&server, T0);
-    let doc = device.keeper.write(Kind::Preferences, T0).unwrap();
+    let doc = device.keeper.write(Kind::Preferences, T0);
     device
         .keeper
         .written(Kind::Preferences, doc, Err(Failure::Refused), T0);
@@ -385,7 +388,7 @@ fn a_change_made_while_a_write_is_under_way_is_written_too() {
     device.set("theme", json!("dark"), T0);
     device.sync(&server, T0);
     let now = T0 + 2 * SECOND;
-    let doc = device.keeper.write(Kind::Preferences, now).unwrap();
+    let doc = device.keeper.write(Kind::Preferences, now);
     device.set("theme", json!("light"), now + 100);
     let content = doc.content(Kind::Preferences).unwrap().to_string();
     device
@@ -422,7 +425,7 @@ fn an_event_that_cannot_be_read_is_left_alone_until_the_user_says_so() {
     server
         .events
         .insert(Kind::Preferences, json!({ "v": 99, "s": {} }).to_string());
-    device.set("clock24", json!(true), T0 + HOUR);
+    device.set("monochrome", json!(true), T0 + HOUR);
     device.sync(&server, T0 + HOUR);
     let shown = device.keeper.shown().you;
     assert_eq!(shown.locked, Some(SettingsLock::NewerDirac));
@@ -437,7 +440,7 @@ fn an_event_that_cannot_be_read_is_left_alone_until_the_user_says_so() {
     assert_eq!(server.writes, 2);
     device.sync(&server, T0 + 2 * DAY);
     assert_eq!(device.keeper.shown().you.locked, None);
-    assert!(server.events[&Kind::Preferences].contains("clock24"));
+    assert!(server.events[&Kind::Preferences].contains("monochrome"));
 }
 
 #[test]
@@ -475,6 +478,8 @@ fn more_than_fits_stays_here_and_is_told() {
 fn servers_added_at_once_both_stay_in_the_order_they_were_added() {
     let mut server = Server::default();
     let (mut one, mut two) = (Phone::new(), Phone::new());
+    one.keeper.key(Ok(()));
+    two.keeper.key(Ok(()));
     calm(&mut server, &mut [&mut one, &mut two], T0);
     one.set("exploreServer:one.example", json!(true), T0 + 20);
     two.set("exploreServer:two.example", json!(true), T0 + 10);
@@ -498,20 +503,23 @@ fn servers_added_at_once_both_stay_in_the_order_they_were_added() {
 fn a_list_that_is_given_keeps_its_order_and_says_no_times() {
     let mut server = Server::default();
     let mut device = Phone::new();
+    device.keeper.key(Ok(()));
     device.sync(&server, T0);
     let names = ["two.example", "one.example", "three.example"];
-    let mut values = vec![offered("theme", json!("dark"), true)];
+    let mut values = vec![offered("showDeleted", json!(true), true)];
     values.extend(names.map(|name| offered(&format!("{EXPLORE_SERVER}{name}"), json!(true), true)));
-    let answer = device.keeper.offer(SettingsPart::You, &values, false, T0);
+    let answer = device
+        .keeper
+        .offer(SettingsPart::YouPrivate, &values, false, T0);
     assert_eq!(answer.unwrap().0, OfferOutcome::Given);
     assert_eq!(device.keeper.shown().explore_servers, names);
     device.set("exploreServer:four.example", json!(true), T0 + SECOND);
     calm(&mut server, &mut [&mut device], T0 + SECOND);
 
-    let content: Value = serde_json::from_str(&server.events[&Kind::Preferences]).unwrap();
-    assert_eq!(content["s"]["theme"]["t"], json!(0));
+    let content: Value = serde_json::from_str(&server.events[&Kind::Private]).unwrap();
+    assert_eq!(content["you"]["showDeleted"]["t"], json!(0));
     for name in names {
-        let time = content["s"][format!("{EXPLORE_SERVER}{name}")]["t"].as_u64();
+        let time = content["you"][format!("{EXPLORE_SERVER}{name}")]["t"].as_u64();
         assert!(time.unwrap() < 10);
     }
     let mut other = Phone::new();
@@ -533,10 +541,10 @@ fn more_servers_than_an_account_keeps_are_told() {
     let add = |at: usize| change(&format!("{EXPLORE_SERVER}s{at}.example"), json!(true));
     let most: Vec<_> = (0..doc::MAX_SERVERS).map(add).collect();
     device.keeper.set(&most, T0).unwrap();
-    assert_eq!(device.keeper.shown().you.problem, None);
+    assert_eq!(device.keeper.shown().you_private.problem, None);
     device.keeper.set(&[add(doc::MAX_SERVERS)], T0).unwrap();
     let shown = device.keeper.shown();
-    assert_eq!(shown.you.problem, Some(SettingsProblem::TooLarge));
+    assert_eq!(shown.you_private.problem, Some(SettingsProblem::TooLarge));
     assert_eq!(shown.explore_servers.len(), doc::MAX_SERVERS + 1);
 }
 
@@ -716,7 +724,7 @@ fn two_devices_that_give_at_the_same_moment_do_not_mix_their_settings() {
         events: server.events.clone(),
         writes: 0,
     };
-    b.run(&mut server, T0 + 2 * SECOND);
+    b.run(&mut server, T0 + 2 * SECOND + 1);
     // B hears of A's event before its own.
     b.sync(&first, T0 + 3 * SECOND);
     b.sync(&server, T0 + 3 * SECOND);
@@ -741,7 +749,7 @@ fn two_devices_that_give_at_the_same_moment_do_not_mix_their_settings() {
         device.offer(&[offered("levels.dm", json!("ignore"), true)], T0);
     }
     a.run(&mut server, T0 + 2 * SECOND);
-    b.run(&mut server, T0 + 2 * SECOND);
+    b.run(&mut server, T0 + 2 * SECOND + 1);
     calm(&mut server, &mut [&mut a, &mut b], T0 + 3 * SECOND);
     for device in [&a, &b] {
         assert_eq!(device.state(SettingsPart::Account), SettingsState::Together);
@@ -785,13 +793,13 @@ fn an_offer_of_the_users_part_is_answered_and_not_kept() {
     assert_eq!(offer(&mut device, &mine), (OfferOutcome::Joined, vec![]));
     let other = [
         offered("theme", json!("system"), false),
-        offered("clock24", json!(true), true),
+        offered("monochrome", json!(true), true),
     ];
     assert_eq!(
         offer(&mut device, &other),
         (
             OfferOutcome::Differs,
-            vec!["clock24".to_owned(), "theme".to_owned()]
+            vec!["monochrome".to_owned(), "theme".to_owned()]
         )
     );
     assert_eq!(device.state(SettingsPart::You), SettingsState::Together);
@@ -841,15 +849,12 @@ fn a_pause_the_homeserver_asked_for_is_kept_through_a_change() {
     let mut device = Phone::new();
     device.sync(&Server::default(), T0);
     device.set("theme", json!("dark"), T0);
-    let doc = device
-        .keeper
-        .write(Kind::Preferences, T0 + 2 * SECOND)
-        .unwrap();
+    let doc = device.keeper.write(Kind::Preferences, T0 + 2 * SECOND);
     let limit = Failure::ForNow { wait: Some(HOUR) };
     device
         .keeper
         .written(Kind::Preferences, doc, Err(limit), T0 + 2 * SECOND);
-    device.set("clock24", json!(true), T0 + 3 * SECOND);
+    device.set("monochrome", json!(true), T0 + 3 * SECOND);
     device.keeper.reached();
     assert_eq!(device.due(T0 + 2 * SECOND), Some(HOUR));
     assert_eq!(device.keeper.hurry(T0 + 4 * SECOND), Vec::<Kind>::new());
@@ -935,18 +940,31 @@ fn a_private_choice_is_careful_until_something_is_known() {
     let (careful, locked, _, values) = of(&phone);
     assert_eq!((careful, locked), (false, Some(SettingsLock::Damaged)));
     assert_eq!(values["activity"], json!(false));
+    // Nothing any device wrote is in it: this one, which knows better, puts
+    // the settings back after a moment, and no more often than anything.
     phone.keeper.key(Ok(()));
-    assert_eq!(
-        phone.due(T0 + MINUTE),
-        None,
-        "a damaged event is the user's to replace"
-    );
-    phone
-        .keeper
-        .choose(HAS, SettingsChoice::Overwrite, T0 + MINUTE);
-    phone.run(&mut server, T0 + MINUTE);
+    assert_eq!(phone.due(T0 + MINUTE), Some(REPAIR_AFTER.0));
+    phone.run(&mut server, T0 + 2 * MINUTE);
     assert_eq!(server.writes, 2);
     assert_eq!(of(&phone).1, None);
+    let other = Some("{\"v\":7}");
+    private(
+        &mut phone,
+        other,
+        Some(SettingsLock::Damaged),
+        T0 + 3 * MINUTE,
+    );
+    assert!(phone.due(T0 + 3 * MINUTE).unwrap() >= 9 * MINUTE);
+
+    // One that never read them leaves it to the user.
+    let mut new = Phone::new();
+    new.keeper.key(Ok(()));
+    private(&mut new, other, Some(SettingsLock::Damaged), T0);
+    assert_eq!(new.due(T0), None);
+    new.keeper.choose(HAS, SettingsChoice::Overwrite, T0);
+    new.run(&mut server, T0);
+    assert_eq!(server.writes, 3);
+    assert_eq!(of(&new).1, None);
 }
 
 #[test]
@@ -1023,7 +1041,24 @@ fn an_event_under_an_earlier_key_is_replaced_by_who_knows_something() {
     let wrote: Value = serde_json::from_str(&server.events[&Kind::Private]).unwrap();
     assert_eq!(wrote["account"]["activity"], json!({ "v": false, "t": 0 }));
     assert_eq!(wrote["you"]["askBeforeLinks"]["v"], json!(true));
-    assert!(new.keeper.shown().part(HAS).note.is_none());
+    let told = Some(SettingsNote::CarefulAfterReset);
+    assert_eq!(new.keeper.shown().part(HAS).note, told);
+    // So is the user of a device that knew typing to be shown: nobody
+    // changed that.
+    let mut knows = Phone::new();
+    knows.keeper.key(Ok(()));
+    let before = sealed(json!({ "encryptedPreviews": { "v": true, "t": 5 } }));
+    private(&mut knows, Some(&before), None, T0);
+    knows.hear(&server, T0 + MINUTE);
+    assert_eq!(knows.value("activity"), Some(json!(false)));
+    assert_eq!(knows.keeper.shown().part(HAS).note, told);
+    knows.keeper.choose(HAS, SettingsChoice::Noted, T0 + MINUTE);
+    knows.hear(&server, T0 + HOUR);
+    assert_eq!(knows.keeper.shown().part(HAS).note, None, "once");
+    // One that takes them for the first time has nothing to be told.
+    let mut third = Phone::new();
+    third.sync(&server, T0 + HOUR);
+    assert_eq!(third.keeper.shown().part(HAS).note, None);
 
     let mut phone = Phone::new();
     phone.keeper.key(Ok(()));
@@ -1041,7 +1076,10 @@ fn an_event_under_an_earlier_key_is_replaced_by_who_knows_something() {
     assert!(server.events[&Kind::Private].contains("keyword:tea"));
     // The homeserver that keeps the old one is not written to without end.
     private(&mut phone, Some(&event), outdated, T0 + MINUTE);
-    assert!(phone.due(T0 + MINUTE).unwrap() >= DAY - MINUTE);
+    assert_eq!(phone.due(T0 + MINUTE), Some(10 * MINUTE));
+    phone.run(&mut server, T0 + 11 * MINUTE);
+    private(&mut phone, Some(&event), outdated, T0 + 11 * MINUTE);
+    assert_eq!(phone.due(T0 + 11 * MINUTE), Some(DAY));
 }
 
 #[test]
@@ -1161,4 +1199,436 @@ fn a_new_device_that_finds_nothing_says_so_once_where_others_could_have_written(
     let mut phone = Phone::new();
     private(&mut phone, None, None, T0);
     assert!(!phone.keeper.may_find_nothing());
+}
+
+/// A write of `phone` under way: what it writes, and what the homeserver
+/// answers with.
+fn begins(phone: &mut Phone, kind: Kind, now: u64) -> (Doc, String) {
+    let doc = phone.keeper.write(kind, now);
+    let content = doc.content(kind).unwrap().to_string();
+    (doc, content)
+}
+
+#[test]
+fn what_comes_during_a_write_is_what_the_account_has_until_it_says_otherwise() {
+    const KIND: Kind = Kind::Preferences;
+    let mut server = Server::default();
+    let (mut a, mut b) = (Phone::new(), Phone::new());
+    calm(&mut server, &mut [&mut a, &mut b], T0);
+    b.set("theme", json!("light"), T0);
+    a.set("theme", json!("dark"), T0 + 100);
+    let now = T0 + 3 * SECOND;
+    // A's write reaches the homeserver first, then B's, which A hears of
+    // before it has its answer.
+    let (doc, content) = begins(&mut a, KIND, now);
+    b.run(&mut server, now);
+    a.sync(&server, now + 100);
+    let answer = Ok(print(&content));
+    a.keeper.written(KIND, doc, answer, now + 200);
+    assert_eq!(a.value("theme"), Some(json!("dark")));
+    // It goes again soon, or at once where the session ends.
+    assert_eq!(a.due(now + 200), Some(REPAIR_AFTER_WRITE.0));
+    let mut leaves = a.restart(now + 300);
+    leaves.sync(&server, now + 300);
+    assert_eq!(leaves.keeper.hurry(now + 300), [KIND]);
+    assert_eq!(leaves.due(now + 300), Some(0));
+    leaves.run(&mut server, now + 300);
+    assert!(server.events[&KIND].contains("dark"));
+    assert_eq!(leaves.keeper.hurry(now + 400), []);
+
+    // The other way round, its own write comes back and nothing is to do.
+    let mut c = Phone::new();
+    c.sync(&server, T0 + HOUR);
+    c.set("theme", json!("system"), T0 + HOUR);
+    let now = T0 + HOUR + 2 * SECOND;
+    let (doc, content) = begins(&mut c, KIND, now);
+    c.sync(&server, now);
+    let answer = Ok(print(&content));
+    c.keeper.written(KIND, doc, answer, now + 100);
+    assert!(c.due(now + 100).is_some());
+    server.events.insert(KIND, content);
+    c.sync(&server, now + 200);
+    assert_eq!(c.due(now + 200), None);
+}
+
+#[test]
+fn an_event_of_a_newer_version_is_replaced_where_nothing_is_known_and_holds_up_nothing() {
+    let mut server = Server::default();
+    let newer = json!({ "v": 99, "s": {} }).to_string();
+    server.events.insert(Kind::Preferences, newer);
+    let mut device = Phone::new();
+    device.sync(&server, T0);
+    // Another event is written while the user has said nothing.
+    device.set("levels.dm", json!("ignore"), T0);
+    device.run(&mut server, T0 + 2 * SECOND);
+    assert!(server.events.contains_key(&Kind::Account));
+    device
+        .keeper
+        .choose(SettingsPart::You, SettingsChoice::Overwrite, T0 + MINUTE);
+    device.set("levels.dm", json!("notifyLoud"), T0 + MINUTE);
+    device.run(&mut server, T0 + 2 * MINUTE);
+    assert_eq!(server.events[&Kind::Preferences], r#"{"s":{},"v":1}"#);
+    assert!(server.events[&Kind::Account].contains("notifyLoud"));
+    let shown = device.keeper.shown().you;
+    assert_eq!((shown.locked, shown.kept), (None, SettingsKept::Nothing));
+    assert_eq!(device.due(T0 + HOUR), None);
+}
+
+#[test]
+fn another_devices_set_is_no_news_before_the_first_sync() {
+    let mut server = Server::default();
+    let (mut a, mut b) = (Phone::new(), Phone::new());
+    let part = SettingsPart::You;
+    for (device, name) in [(&mut a, "pictureRows"), (&mut b, "messageLayout")] {
+        device.sync(&server, T0);
+        let mine = [offered(name, json!("compact"), true)];
+        device.keeper.offer(part, &mine, false, T0).unwrap();
+    }
+    a.run(&mut server, T0 + 2 * SECOND);
+    b.run(&mut server, T0 + 3 * SECOND);
+    // A was closed before it heard of B's, and has that from its own store
+    // at the next start.
+    let mut a = a.restart(T0 + HOUR);
+    a.hear(&server, T0 + HOUR);
+    let shown = a.keeper.shown().you;
+    assert_eq!(shown.state, SettingsState::Together);
+    assert_eq!(shown.values.keys().collect::<Vec<_>>(), ["pictureRows"]);
+    a.keeper.answered(T0 + HOUR);
+    let shown = a.keeper.shown().you;
+    assert_eq!(shown.state, SettingsState::Undecided);
+    assert_eq!(shown.values.keys().collect::<Vec<_>>(), ["messageLayout"]);
+    assert_eq!(shown.differs, ["pictureRows"]);
+}
+
+#[test]
+fn a_set_that_was_replaced_does_not_come_back() {
+    let mut server = Server::default();
+    let mut give = |value: Value, at: u64| {
+        let mut phone = Phone::new();
+        phone.keeper.key(Ok(()));
+        private(&mut phone, None, None, T0);
+        let mine = [
+            offered("activity", value, true),
+            offered("keyword:tea", json!(true), true),
+        ];
+        phone.keeper.offer(HAS, &mine, false, T0).unwrap();
+        phone.run(&mut server, at);
+        (phone, server.events[&Kind::Private].clone())
+    };
+    // Two devices gave in the same moment, and the second stands.
+    let (mut a, first) = give(json!(true), T0 + 2 * SECOND);
+    let (mut phone, second) = give(json!(false), T0 + 3 * SECOND);
+    phone.set("keyword:tea", Value::Null, T0 + HOUR);
+    phone.set("encryptedPreviews", json!(false), T0 + HOUR);
+    phone.run(&mut server, T0 + 2 * HOUR);
+    let before = phone.keeper.shown();
+    // The first is said again, a year later.
+    let later = T0 + 300 * DAY;
+    private(&mut phone, Some(&first), None, later);
+    let now = phone.keeper.shown();
+    let of = |shown: &AccountSettings| shown.part(HAS).clone();
+    assert!(of(&now) == of(&before) && now.keywords.is_empty());
+    assert_eq!(of(&now).state, SettingsState::Together);
+    assert_eq!(phone.due(later), Some(REPAIR_AFTER.0));
+    phone.run(&mut server, later + MINUTE);
+    assert!(server.events[&Kind::Private].contains("encryptedPreviews"));
+    // The device that gave it is asked, whichever it hears of last.
+    for event in [&second, &first] {
+        private(&mut a, Some(event), None, later);
+        assert_eq!(a.state(HAS), SettingsState::Undecided);
+        assert_eq!(a.value("activity"), Some(json!(true)), "its screen stays");
+    }
+
+    // One that is not written yet goes behind any that is.
+    let mut late = Phone::new();
+    late.sync(&Server::default(), T0);
+    let mine = [offered("levels.dm", json!("ignore"), true)];
+    late.offer(&mine, T0 + DAY);
+    let theirs = json!({
+        "v": 1, "set": doc::set_name(T0), "s": { "levels.room": { "v": "ignore", "t": 0 } },
+    });
+    let theirs = Server {
+        events: BTreeMap::from([(Kind::Account, theirs.to_string())]),
+        writes: 0,
+    };
+    late.sync(&theirs, T0 + DAY + SECOND);
+    assert_eq!(late.state(SettingsPart::Account), SettingsState::Undecided);
+    assert_eq!(late.due(T0 + DAY + MINUTE), None);
+}
+
+#[test]
+fn settings_that_were_there_are_missed_and_not_taken_for_none() {
+    let of = |phone: &Phone| {
+        let shown = phone.keeper.shown();
+        (shown.part(HAS).careful, shown.part(HAS).note)
+    };
+    let event = sealed(json!({}));
+    let locked = Some(SettingsLock::Unverified);
+    let told = Some(SettingsNote::NothingFound);
+    for restarts in [false, true] {
+        let mut phone = Phone::new();
+        private(&mut phone, Some(&event), locked, T0);
+        assert_eq!(of(&phone), (true, None));
+        if restarts {
+            phone = phone.restart(T0 + HOUR);
+        }
+        // Emptied, or not there at all any more.
+        match restarts {
+            true => private(&mut phone, None, None, T0 + HOUR),
+            false => private(&mut phone, Some("{}"), None, T0 + HOUR),
+        }
+        assert_eq!(of(&phone), (true, told));
+        phone.keeper.choose(HAS, SettingsChoice::Noted, T0 + HOUR);
+        let mut phone = phone.restart(T0 + DAY);
+        private(&mut phone, Some("{}"), None, T0 + DAY);
+        assert_eq!(of(&phone), (true, None), "told once");
+        // The user chooses one: the others are written as they show.
+        phone.keeper.key(Ok(()));
+        phone.set("encryptedPreviews", json!(true), T0 + DAY);
+        let mut server = Server::default();
+        phone.run(&mut server, T0 + DAY + MINUTE);
+        assert_eq!(of(&phone), (false, None));
+        assert_eq!(phone.value("activity"), Some(json!(false)));
+        assert_eq!(phone.value("encryptedPreviews"), Some(json!(true)));
+    }
+}
+
+#[test]
+fn a_word_of_a_newer_version_costs_only_itself() {
+    let part = SettingsPart::Account;
+    let mut phone = Phone::new();
+    phone.sync(&Server::default(), T0);
+    phone.keeper.choose(part, SettingsChoice::Apart, T0);
+    phone.set("levels.dm", json!("ignore"), T0);
+    phone.set("theme", json!("dark"), T0);
+    let kept = serde_json::to_value(phone.keeper.record()).unwrap();
+    let (record, whole) = Record::read(kept.clone());
+    assert!(whole);
+    assert_eq!(serde_json::to_value(&record).unwrap(), kept);
+
+    let change = |pointer: &str, value: Value| {
+        let mut kept = kept.clone();
+        let (above, name) = pointer.rsplit_once('/').unwrap();
+        kept.pointer_mut(above).unwrap()[name] = value;
+        kept
+    };
+    let entry = json!({ "v": 1, "t": 1 });
+    for newer in [
+        change("/note", json!("somethingNewer")),
+        change("/private", json!("somethingNewer")),
+        change("/later", json!([1])),
+        change("/device/account/state", json!("somethingNewer")),
+        change("/device/accountLater", json!({})),
+        change("/known/later", json!({ "parts": {} })),
+        change("/known/preferences/parts/later", json!({ "x": entry })),
+        change("/known/preferences/parts/you/markdown", json!(7)),
+        change("/waiting/later", json!(5)),
+        change("/offered", json!(["later"])),
+        change("/repairs", json!(null)),
+        change("/repairs", json!([])),
+    ] {
+        let missing = newer["repairs"].is_null();
+        let (record, whole) = Record::read(newer);
+        assert_eq!(whole, missing, "said, so that it is kept aside");
+        let phone = Phone::with(record, 0);
+        assert_ne!(phone.state(part), SettingsState::Together);
+        assert_eq!(phone.value("levels.dm"), Some(json!("ignore")));
+        assert_eq!(phone.value("theme"), Some(json!("dark")));
+    }
+    // What was seen of the encrypted ones is not known then.
+    let (record, _) = Record::read(change("/private", json!("somethingNewer")));
+    assert!(Phone::with(record, 0).keeper.shown().part(HAS).careful);
+    for nothing in [json!(null), json!(7), json!([]), json!({})] {
+        let (record, _) = Record::read(nothing);
+        assert_eq!(
+            serde_json::to_value(record).unwrap(),
+            serde_json::to_value(Record::default()).unwrap()
+        );
+    }
+}
+
+#[test]
+fn a_record_found_later_takes_in_what_the_run_heard() {
+    let part = SettingsPart::Account;
+    let mut server = Server::default();
+    let mut a = Phone::new();
+    a.set("levels.dm", json!("notifySilent"), T0);
+    a.set("theme", json!("light"), T0);
+    calm(&mut server, &mut [&mut a], T0);
+    let mut phone = Phone::new();
+    phone.sync(&server, T0);
+    phone.keeper.choose(part, SettingsChoice::Apart, T0);
+    phone.set("levels.dm", json!("ignore"), T0);
+    let kept = serde_json::to_value(phone.keeper.record()).unwrap();
+    a.set("theme", json!("dark"), T0 + HOUR);
+    calm(&mut server, &mut [&mut a], T0 + HOUR);
+
+    let mut again = Phone::new();
+    again.sync(&server, T0 + DAY);
+    again.keeper.found(Record::read(kept).0, T0 + DAY);
+    assert_eq!(again.state(part), SettingsState::Apart);
+    assert_eq!(again.value("levels.dm"), Some(json!("ignore")));
+    assert_eq!(again.value("theme"), Some(json!("dark")));
+    assert_eq!(again.due(T0 + DAY), None);
+}
+
+/// How a history of three devices went whose events, answers and syncs come
+/// in any order a homeserver can give them.
+struct History {
+    /// The minutes until the account had every last change; none if it never
+    /// did.
+    took: Option<u64>,
+    writes: usize,
+}
+
+/// `slow`: how many turns of nothing else there are for one of an answer or
+/// a sync. A sync tells a device of an event only when it changed since.
+fn history(random: &mut impl FnMut(u64) -> u64, slow: u64, gives: bool) -> History {
+    const KIND: Kind = Kind::Account;
+    const PART: SettingsPart = SettingsPart::Account;
+    let names = ["levels.dm", "levels.room", "levels.atRoom", "whoIsOnline"];
+    let mut phones = [Phone::new(), Phone::new(), Phone::new()];
+    phones
+        .iter_mut()
+        .for_each(|phone| phone.keeper.answered(T0));
+    let (mut event, mut version, mut heard) = (String::new(), 0_u64, [0_u64; 3]);
+    let mut open: [Option<(u64, Doc)>; 3] = [None, None, None];
+    let mut last = BTreeMap::new();
+    let (mut now, mut writes, mut took) = (T0, 0, None);
+    if gives {
+        for (nth, phone) in phones.iter_mut().enumerate() {
+            now += random(5);
+            let mine = [offered(names[nth], json!(format!("given{nth}")), true)];
+            phone.offer(&mine, now);
+        }
+    }
+    const CHANGES: u64 = 60;
+    for step in 0..CHANGES + 60 * 24 * slow {
+        now += match step < CHANGES {
+            true => random(1500),
+            false => MINUTE / slow,
+        };
+        let at = random(3) as usize;
+        let phone = &mut phones[at];
+        match random(if step < CHANGES - 20 { 4 } else { 3 }) {
+            0 if heard[at] < version => {
+                let read = Doc::read(KIND, &event, now);
+                phone.keeper.arrived(KIND, read, print(&event), now);
+                heard[at] = version;
+            }
+            1 if open[at].is_none() => {
+                if let Some((when, kind)) = phone.keeper.due(now)
+                    && when <= now
+                {
+                    let (doc, content) = begins(phone, kind, now);
+                    event = content;
+                    version += 1;
+                    writes += 1;
+                    open[at] = Some((print(&event), doc));
+                }
+            }
+            2 => {
+                if let Some((print, doc)) = open[at].take() {
+                    phone.keeper.written(KIND, doc, Ok(print), now);
+                }
+            }
+            // Of a device that is asked, a change is its own.
+            3 if !gives => {
+                let name = names[random(4) as usize];
+                // Twice in a millisecond is no later than once.
+                now += 1;
+                phone.set(name, json!(now), now);
+                last.insert(name, now);
+            }
+            _ => {}
+        }
+        let has = |value: &u64| event.contains(&format!("\"v\":{value}"));
+        let there = match gives {
+            false => last.values().all(has),
+            // All know the same set.
+            true => {
+                let sets = phones.each_ref().map(|phone| {
+                    let known = phone.keeper.record().known.get(&KIND);
+                    known.and_then(|known| known.sets.get(&PART).cloned())
+                });
+                let name = sets[0].clone();
+                sets.iter().all(|set| *set == name)
+                    && name.is_some_and(|name| event.contains(&name))
+            }
+        };
+        match there {
+            true => took = took.or(Some(now)),
+            false => took = None,
+        }
+        // Everyone has heard it, and has nothing to add: so it stays.
+        let rests = there
+            && step >= CHANGES
+            && open.iter().all(Option::is_none)
+            && heard.iter().all(|heard| *heard == version)
+            && phones
+                .iter_mut()
+                .all(|phone| phone.keeper.due(now).is_none());
+        if rests {
+            for (name, value) in &last {
+                let shown = phones.each_ref().map(|phone| phone.value(name));
+                assert!(shown.iter().all(|shown| *shown == Some(json!(value))));
+            }
+            break;
+        }
+    }
+    if gives {
+        // One of them stands, and the others kept what they had.
+        let stands = phones
+            .iter()
+            .filter(|phone| phone.state(PART) == SettingsState::Together);
+        assert_eq!(stands.count(), 1);
+        for (nth, phone) in phones.iter().enumerate() {
+            assert_eq!(phone.value(names[nth]), Some(json!(format!("given{nth}"))));
+        }
+    }
+    let quiet = T0 + CHANGES * 1500;
+    History {
+        took: took.map(|when| when.saturating_sub(quiet) / MINUTE),
+        writes,
+    }
+}
+
+#[test]
+fn whatever_the_order_the_account_ends_with_every_last_change() {
+    let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut random = move |most: u64| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed % most
+    };
+    // An answer after minutes, and after seconds.
+    for (slow, rounds, gives) in [
+        (1, 3000, false),
+        (30, 300, false),
+        (1, 1000, true),
+        (30, 100, true),
+    ] {
+        let mut minutes = Vec::new();
+        let mut writes = 0;
+        for round in 0..rounds {
+            let History { took, writes: some } = history(&mut random, slow, gives);
+            minutes.push(took.unwrap_or_else(|| panic!("round {round} of {slow}: not in a day")));
+            writes += some;
+        }
+        minutes.sort_unstable();
+        let at = |share: usize| minutes[(minutes.len() - 1) * share / 100];
+        println!(
+            "slow {slow}, gives {gives}: {writes} writes, minutes {} {} {}",
+            at(50),
+            at(99),
+            at(100)
+        );
+        // Answers and syncs that take minutes themselves take their time.
+        let most = match slow {
+            1 => 3 * 60,
+            _ => 15,
+        };
+        assert!(at(100) <= most, "{}", at(100));
+    }
 }
