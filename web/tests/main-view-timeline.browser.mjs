@@ -426,7 +426,7 @@ await mainViewSuite((check) => {
     await eventually(async () => {
       const before = asks;
       asks = (await view.asked('timeline.paginate')).length;
-      await view.page.waitForTimeout(500);
+      await view.page.waitForTimeout(1500);
       return asks === before;
     }, true);
     await view.message('Trail note 201').waitFor({ state: 'attached' });
