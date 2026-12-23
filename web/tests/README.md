@@ -36,6 +36,26 @@ A harness page whose components talk to the backend mounts them on the mock back
 - The suites are checked as JavaScript (`tsconfig.suites.json`). A harness page declares the API it puts on `window` with its type (`declare global`), and `suites-globals.ts` brings those declarations in, so a suite calling a helper that is gone, misspelled or given the wrong arguments fails, as do wrong imports and misused Playwright or Node APIs.
 - What the suites pass does not catch: the suites carry no annotations, so values without an inferable type are `any`, and null access, `catch` values and `call`/`apply` arguments are not checked. `suites-globals.ts` lets page code read any found element as an HTML element (`innerText`, `src`, `click()`), and leaves untyped the globals a suite installs itself and those of harness pages that build their API inline (it names them).
 
+## Comparing how the app looks
+
+`node tests/screen-compare.mjs` shows whether the app looks the same before and after a change. It builds both versions, opens some 100 screens of the real app on the mock backend in each (`support/screens.mjs`: every page, the usual menus and dialogs, the empty, loading and error states), in light and dark, at 390, 820 and 1440 pixels width, and says in words what differs. It needs neither a homeserver nor the backend package, and takes four to five minutes on four cores; a few screens take seconds.
+
+```sh
+node tests/screen-compare.mjs                       # this checkout against where it left origin/master
+node tests/screen-compare.mjs room message-menu     # these screens only; --list names them all
+node tests/screen-compare.mjs --before v2.0.0 --after ../other-checkout --widths 390
+```
+
+- **Options.** `--before` and `--after` take a commit, the folder of a checkout or a folder with the page already built; `--widths` some of the three widths; `--report` another place for the report, by default `tmp/screens/report.html`, which git ignores. `SCREENS_BROWSER` names the browser, as a channel (`chrome`) or the path of a Chromium; without it the first installed one is taken. `SCREENS_WORKERS` is the number of browsers at work, by default one more than there are cores.
+- **Result.** The report has both pictures of each difference, what changed, and every screen it is on. It ends with 0 when nothing differs, 1 when something does, 2 when it could not compare.
+- **What counts.** The place and size of each visible element, its computed colors and type, its name, role and states, also below the fold and at 1440 with every control hovered and focused on the main screens; then the pictures, for what no element tells. A shift of one pixel and one step of a color count. Letters whose edges are drawn a little differently in the same place do not, nor do a few faint pixels at the edge of a corner or an icon. A difference in a picture right beside one that is already told is not told again: compare once more after settling that one.
+- **A screen that is not reached any more** counts as a difference: its steps find controls by name, so a renamed one shows there first. Change the step in `support/screens.mjs` with the control.
+- **Both versions get the test page of this checkout**, so a version whose protocol is another one than today's may not start on it; the notes in the report then have the page's errors.
+
+`node tests/screen-compare.proof.mjs` proves the comparison itself: ten small changes made on purpose are all told (`changes`), letters drawn a shade heavier are not (`letters`), and the same build compared with itself five times has no difference (`same`, about 20 minutes). Run it after changing the comparison, the page or the mock world; a name runs that part alone.
+
+The page is `app-screens.html`: the app itself, unchanged, with the account in `support/mockWorld.ts` and the variations of it in `support/worldVariations.ts`. Its clock stands until `window.stillPage` moves it, random values are the same on every load, and animations are over at once (`support/stillPage.js`). A harness page of its own starts the same app on any `MockBackend` with `startRealApp` (`support/realApp.tsx`); both need the harness build, which `harness-suites.mjs` and the comparison use, and not a dev server.
+
 ## Running a suite
 
 All commands run from `web/`.

@@ -444,12 +444,16 @@ const makeTimeline = (now: number): TimelineItem[] => {
   say('notice', '@dunlin:example.org', 3 * HOUR, {
     ...media('m.notice', 'The gate closes at six this evening.', {}),
   });
-  say('emote', '@siskin:example.org', 2 * HOUR, { ...media('m.emote', 'waves from the dunes', {}) });
+  say('emote', '@siskin:example.org', 2 * HOUR, {
+    ...media('m.emote', 'waves from the dunes', {}),
+  });
   items.push({ kind: 'virtual', id: 'marker', v: { t: 'readMarker' } });
   say('mention', '@heron:example.org', 40 * MINUTE, {
     body: textBody('Wren: could you take the north side tomorrow?', {
       format: 'org.matrix.custom.html',
-      formatted_body: `<a href="https://matrix.to/#/${ME}">Wren</a>: could you take the north side tomorrow?`,
+      formatted_body:
+        `<a href="https://matrix.to/#/${ME}">Wren</a>: ` +
+        'could you take the north side tomorrow?',
     }),
     highlighted: true,
   });
@@ -995,7 +999,9 @@ export const makeWorld = (backend: MockBackend, now: number): World => {
   backend.onStream('timeline', (params, account, mock) => {
     const { roomId, focus } = params;
     let items = makeShortTimeline(roomId, now);
-    if (roomId === ROOMS.empty) items = [{ kind: 'virtual', id: 'start', v: { t: 'timelineStart' } }];
+    if (roomId === ROOMS.empty) {
+      items = [{ kind: 'virtual', id: 'start', v: { t: 'timelineStart' } }];
+    }
     if (roomId === ROOMS.general) items = world.timeline;
     if (focus.t === 'thread') items = makeThread(now);
     if (focus.t === 'pinned') {
@@ -1119,7 +1125,11 @@ export const makeWorld = (backend: MockBackend, now: number): World => {
   });
   backend.handle('room.mentions', mentions);
   backend.handle('room.mentionsLoaded', mentions);
-  backend.handle('room.mention', () => ({ item: eventOf('$mention'), stamp: STAMP, withheld: false }));
+  backend.handle('room.mention', () => ({
+    item: eventOf('$mention'),
+    stamp: STAMP,
+    withheld: false,
+  }));
   const stateOf = (roomId: string, type: string): JsonValue[] =>
     (makeState(now, roomId, roomOf(roomId))[type] ?? []).map((event) => ({
       type,

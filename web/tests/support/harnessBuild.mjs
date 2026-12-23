@@ -1,6 +1,7 @@
 // Builds the harness pages (`tests/*.html`) and serves them: for the harness
 // suites from memory, and for the screen comparison into a folder, as a
-// program of its own that runs inside the checkout it builds:
+// program of its own that runs inside the checkout it builds, with the public
+// files beside the pages:
 //
 //   node tests/support/harnessBuild.mjs <folder> <page>...
 
@@ -224,6 +225,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   // The page's classic script, which the bundler leaves alone.
   const still = 'tests/support/stillPage.js';
   files.set(still, fs.readFileSync(path.join(web, still)));
+  fs.cpSync(path.join(web, 'public'), folder, { recursive: true });
   for (const [name, body] of files) {
     const file = path.join(folder, name);
     fs.mkdirSync(path.dirname(file), { recursive: true });
