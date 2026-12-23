@@ -32,4 +32,30 @@ await mainViewSuite((check) => {
     await shown('one').click({ button: 'right' });
     await view.over.getByRole('button', { name: 'Reply', exact: true }).waitFor();
   });
+
+  check('the focus goes on in the message box when an edit is taken away', {}, async (view) => {
+    await view.openRoom('Harbor Plans');
+    await view.act('See you at the pier', 'Edit Message');
+    await view.button('Save').waitFor();
+    await view.page.keyboard.type(' early');
+    await view.world('patch', HARBOR, '$pier', { body: { t: 'redacted' } });
+    await view.button('Save').waitFor({ state: 'detached' });
+    await view.page.getByText('The message was deleted while you were editing it.').waitFor();
+    await view.ready();
+
+    // The focus elsewhere stays where it is.
+    await view.world('push', HARBOR, {
+      id: '$again',
+      sender: '@robin:example.org',
+      text: 'See you at the bridge',
+    });
+    await view.act('See you at the bridge', 'Edit Message');
+    await view.button('Save').waitFor();
+    const search = view.page.getByPlaceholder('Search', { exact: true });
+    await search.click();
+    await view.world('patch', HARBOR, '$again', { body: { t: 'redacted' } });
+    await view.button('Save').waitFor({ state: 'detached' });
+    await view.page.waitForTimeout(200);
+    assert.equal(await search.evaluate((field) => field === document.activeElement), true);
+  });
 });

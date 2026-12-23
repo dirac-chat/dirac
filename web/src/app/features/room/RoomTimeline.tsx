@@ -3235,8 +3235,10 @@ export function RoomTimeline({
         : undefined);
     if (edited?.kind !== 'event' || edited.body.t !== 'redacted') return;
     onEdit(undefined);
+    // Its editor went with the focus: what is typed on goes to the message box.
+    if (!mobileOrTablet() && document.activeElement === document.body) ReactEditor.focus(editor);
     pushNotice('The message was deleted while you were editing it.');
-  }, [editId, items, onEdit, pushNotice]);
+  }, [editId, items, onEdit, pushNotice, editor]);
 
   // If the live page cannot reach the address, ask for a focused timeline.
   useEffect(() => {

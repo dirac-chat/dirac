@@ -79,6 +79,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 ### Reading a room
 
 - A picture stays as it is when the sender's next one joins it to a row of pictures, or leaves it again. It was drawn anew.
+- When someone deletes the message you are editing, the message box has the focus. No field had it.
 
 ### Messages and pictures
 
