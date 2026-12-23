@@ -562,6 +562,27 @@ check('Access: which address is the main one, and which show', async (view) => {
   await done();
 });
 
+check('Access: two addresses changed one right after the other are both kept', async (view) => {
+  const at_ = await open(view, { at: at(ASTRO, 'access') });
+  const { page, settings, done } = at_;
+  await settings.getByText(STARS).waitFor();
+  const before = await state(page, ASTRO, ALIAS);
+  assert.deepEqual(before.alt_aliases, [SHORT]);
+  // The first is on its way when the second is pressed.
+  await inWorld(page, `world.backend.hold((method) => method === 'room.setState')`);
+  await more(at_, SHORT, 'Stop showing it');
+  await eventually(async () => (await setBy(page, ALIAS)).length, 1);
+  await settings.getByRole('button', { name: `Make ${STARS} the main address` }).click();
+  await page.waitForTimeout(100);
+  await inWorld(page, 'world.backend.letGo()');
+  await eventually(() => state(page, ASTRO, ALIAS), {
+    alias: STARS,
+    alt_aliases: [MAIN],
+    'org.example.note': 'kept',
+  });
+  await done();
+});
+
 check('Access: an address is deleted once asked, from the room first', async (view) => {
   const at_ = await open(view, { at: at(ASTRO, 'access') });
   const { page, settings, done } = at_;

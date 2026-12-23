@@ -151,21 +151,39 @@ export const useReadState = () => {
   );
 };
 
+/** The last change under way of each state event. */
+const underWay = new Map<string, Promise<unknown>>();
+
+/** Runs `act` once those before it of the same `key` are over, however they ended. */
+const inTurn = async (key: string, act: () => Promise<void>): Promise<void> => {
+  const own = (underWay.get(key) ?? Promise.resolve()).then(act, act);
+  underWay.set(key, own);
+  try {
+    await own;
+  } finally {
+    if (underWay.get(key) === own) underWay.delete(key);
+  }
+};
+
 /**
  * Changes a state event as the homeserver has it at that moment, not as this
- * page showed it: what others changed and what is not known here stays.
+ * page showed it: what others changed and what is not known here stays. Two
+ * changes of one event go one after the other, or the second would write over
+ * the first without having read it.
  */
 export const useChangeState = () => {
   const command = useCommand();
   const read = useReadState();
+  const account = useAccount();
   const { roomId } = useRoomHere().room;
   return useCallback(
-    async (type: string, change: (now: Content) => Content | Promise<Content>, stateKey = '') => {
-      const now = (await read(roomId, type, stateKey)) ?? {};
-      const next = await change(now);
-      if (packContentEqual(now, next)) return;
-      await command('room.setState', { roomId, type, stateKey, content: next as JsonValue });
-    },
-    [command, read, roomId]
+    (type: string, change: (now: Content) => Content | Promise<Content>, stateKey = '') =>
+      inTurn(JSON.stringify([account, roomId, type, stateKey]), async () => {
+        const now = (await read(roomId, type, stateKey)) ?? {};
+        const next = await change(now);
+        if (packContentEqual(now, next)) return;
+        await command('room.setState', { roomId, type, stateKey, content: next as JsonValue });
+      }),
+    [command, read, account, roomId]
   );
 };
