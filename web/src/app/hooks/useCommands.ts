@@ -1,5 +1,6 @@
 import { useMemo, useRef } from 'react';
 import { getMxIdServer, isRoomAlias, isRoomId, isServerName, isUserId } from '../utils/matrix';
+import { isOnServer } from '../utils/isOnServer';
 import { ServerRules, changeServerRules } from '../utils/serverAcl';
 import { useRoomNavigate } from './useRoomNavigate';
 import { usePushNotice } from './useNotice';
@@ -198,7 +199,7 @@ export const useCommands = (roomId: string): CommandRecord => {
         .map((event) => event.state_key)
         .filter(
           (userId): userId is string =>
-            typeof userId === 'string' && servers.some((server) => userId.endsWith(`:${server}`))
+            typeof userId === 'string' && servers.some((server) => isOnServer(userId, server))
         );
     };
 
