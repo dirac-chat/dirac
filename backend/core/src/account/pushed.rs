@@ -5241,13 +5241,8 @@ mod tests {
             assert_eq!(active.handle_push(&push, deadline).await, outcome, "{now}");
         }
         assert_eq!(told.lock().unwrap().len(), 1);
-        let asked = log.lock().unwrap();
-        assert!(
-            !asked
-                .iter()
-                .any(|line| line.contains("/account_data/chat.dirac.account"))
-        );
-        drop(asked);
+        let asks = |line: &String| line.contains("/account_data/chat.dirac.account");
+        assert!(!log.lock().unwrap().iter().any(asks));
 
         account.shutdown().await;
         drop((account, active));
