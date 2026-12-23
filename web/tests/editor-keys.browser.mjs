@@ -530,6 +530,51 @@ await textEditorSuite((check) => {
     await editor.has([['p', '']]);
   });
 
+  check('a key that selects is kept when the box is drawn again just then', {}, async (editor) => {
+    /**
+     * Presses a key, and has the box drawn again once the browser moved the
+     * caret and before it says so, as anything new in the room may do.
+     */
+    const pressWhileDrawn = async (key) => {
+      await editor.page.evaluate(() => {
+        window.addEventListener(
+          'selectionchange',
+          () => document.querySelector('[aria-label="Formatting"]').click(),
+          { capture: true, once: true }
+        );
+      });
+      await editor.press(key);
+    };
+    await editor.fill([['p', 'Half a sentence']]);
+    await pressWhileDrawn('Control+a');
+    await editor.type('A whole one');
+    await editor.has([['p', 'A whole one']], 'what was selected is written over');
+    // Nor is what was selected before taken for what is selected now.
+    await editor.press('Control+a');
+    await editor.drawn();
+    await pressWhileDrawn('ArrowRight');
+    await editor.type(', and more');
+    await editor.has([['p', 'A whole one, and more']], 'what was let go of stays');
+    // Where the caret was put, one goes on writing.
+    await pressWhileDrawn('Home');
+    await editor.type('So: ');
+    await editor.has([['p', 'So: A whole one, and more']], 'the caret at the start');
+  });
+
+  check('keys in quick succession each act on what the last one selected', {}, async (editor) => {
+    await editor.fill([['p', 'one two']]);
+    await editor.press('Control+a', 'ArrowRight');
+    await editor.type('!');
+    await editor.has([['p', 'one two!']], 'nothing is written over');
+    await editor.press('Control+a', 'ArrowLeft');
+    await editor.type('zero ');
+    await editor.has([['p', 'zero one two!']], 'nor at the start');
+    await editor.press('End', 'Control+Shift+ArrowLeft', 'Control+Shift+ArrowLeft', 'Control+b');
+    await editor.press('End', 'Enter');
+    const [message] = await editor.sent(1);
+    assert.equal(message.formatted_body, 'zero one <strong>two!</strong>');
+  });
+
   check('Tab leaves the box when nothing is suggested', {}, async (editor) => {
     await editor.fill([['ul', 'one']]);
     await editor.press('Tab');

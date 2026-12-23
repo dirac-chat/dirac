@@ -1,8 +1,58 @@
 diff --git a/node_modules/slate-react/dist/index.es.js b/node_modules/slate-react/dist/index.es.js
-index a847c87..fa542d5 100644
+index a847c87..d80cb04 100644
 --- a/node_modules/slate-react/dist/index.es.js
 +++ b/node_modules/slate-react/dist/index.es.js
-@@ -3223,7 +3223,10 @@ const Editable = /*#__PURE__*/forwardRef((props, forwardedRef) => {
+@@ -3117,6 +3117,41 @@ const Editable = /*#__PURE__*/forwardRef((props, forwardedRef) => {
+   // and non-standard so it doesn't fire until after a selection has been
+   // released. This causes issues in situations where another change happens
+   // while a selection is being dragged.
++  // Dirac patch: the browser tells of a moved caret (`selectionchange`) only
++  // after it moved it. A render in between took the page for out of date and
++  // put the caret back, so what a key had just selected was written beside,
++  // not over, and what it had let go of was written over. Remembers where the
++  // page stood for the editor's selection; while the text is the same, a page
++  // that stands elsewhere now was moved by the user.
++  const syncedSelection = useRef(null);
++  const noteSyncedSelection = domSelection => {
++    const { anchorNode, anchorOffset, focusNode, focusOffset } = domSelection;
++    syncedSelection.current = {
++      selection: editor.selection,
++      children: editor.children,
++      anchorNode,
++      anchorOffset,
++      anchorText: anchorNode && anchorNode.nodeValue,
++      focusNode,
++      focusOffset,
++      focusText: focusNode && focusNode.nodeValue
++    };
++  };
++  const readMovedSelection = domSelection => {
++    const synced = syncedSelection.current;
++    const androidInputManager = androidInputManagerRef.current;
++    if (!synced || !editor.selection || synced.selection !== editor.selection || synced.children !== editor.children) return null;
++    // Text that was drawn anew moves the caret of the page by itself.
++    if (!synced.anchorNode || !synced.focusNode || !synced.anchorNode.isConnected || !synced.focusNode.isConnected || synced.anchorNode.nodeValue !== synced.anchorText || synced.focusNode.nodeValue !== synced.focusText) return null;
++    if (domSelection.anchorNode === synced.anchorNode && domSelection.anchorOffset === synced.anchorOffset && domSelection.focusNode === synced.focusNode && domSelection.focusOffset === synced.focusOffset) return null;
++    if (state.isDraggingInternally || ReactEditor.isComposing(editor) || androidInputManager && (androidInputManager.hasPendingChanges() || androidInputManager.isFlushing())) return null;
++    if (!(ReactEditor.hasEditableTarget(editor, domSelection.anchorNode) || ReactEditor.isTargetInsideNonReadonlyVoid(editor, domSelection.anchorNode)) || !ReactEditor.hasTarget(editor, domSelection.focusNode)) return null;
++    const range = ReactEditor.toSlateRange(editor, domSelection, {
++      exactMatch: false,
++      suppressThrow: true
++    });
++    return range && !Range.equals(range, editor.selection) ? range : null;
++  };
+   const onDOMSelectionChange = useMemo(() => throttle(() => {
+     if (IS_NODE_MAP_DIRTY.get(editor)) {
+       onDOMSelectionChange();
+@@ -3172,6 +3207,7 @@ const Editable = /*#__PURE__*/forwardRef((props, forwardedRef) => {
+               restoreDomSelection(editor, domSelection, state);
+             } else {
+               Transforms.select(editor, range);
++              noteSyncedSelection(domSelection);
+             }
+           } else {
+             androidInputManager === null || androidInputManager === void 0 || androidInputManager.handleUserSelect(range);
+@@ -3223,7 +3259,10 @@ const Editable = /*#__PURE__*/forwardRef((props, forwardedRef) => {
      previousSelection.current = selection;
      const root = ReactEditor.findDocumentOrShadowRoot(editor);
      const domSelection = getSelection(root);
@@ -14,7 +64,36 @@ index a847c87..fa542d5 100644
        return;
      }
      const setDomSelection = forceChange => {
-@@ -3327,6 +3330,12 @@ const Editable = /*#__PURE__*/forwardRef((props, forwardedRef) => {
+@@ -3269,6 +3308,7 @@ const Editable = /*#__PURE__*/forwardRef((props, forwardedRef) => {
+           if (selectionChangedByInput) {
+             scrollSelectionIntoView(editor, domSelection.getRangeAt(0));
+           }
++          noteSyncedSelection(domSelection);
+           return;
+         }
+       }
+@@ -3285,6 +3325,12 @@ const Editable = /*#__PURE__*/forwardRef((props, forwardedRef) => {
+       }
+       const pending = state.pendingSelection;
+       state.pendingSelection = null;
++      const moved = hasDomSelection && !forceChange ? readMovedSelection(domSelection) : null;
++      if (moved) {
++        Transforms.select(editor, moved);
++        noteSyncedSelection(domSelection);
++        return;
++      }
+       if (pending && !forceChange && pending.basedOn === selection && !(selection && Range.equals(pending.range, selection))) {
+         Transforms.select(editor, pending.range);
+         return;
+@@ -3302,6 +3348,7 @@ const Editable = /*#__PURE__*/forwardRef((props, forwardedRef) => {
+         } else {
+           domSelection.setBaseAndExtent(newDomRange.startContainer, newDomRange.startOffset, newDomRange.endContainer, newDomRange.endOffset);
+         }
++        noteSyncedSelection(domSelection);
+         scrollSelectionIntoView(editor, newDomRange);
+       } else {
+         domSelection.removeAllRanges();
+@@ -3327,6 +3374,12 @@ const Editable = /*#__PURE__*/forwardRef((props, forwardedRef) => {
            if (!el) {
              return;
            }
@@ -27,7 +106,7 @@ index a847c87..fa542d5 100644
            el.focus();
            setDomSelection(forceChange);
          };
-@@ -3948,7 +3957,10 @@ const Editable = /*#__PURE__*/forwardRef((props, forwardedRef) => {
+@@ -3948,7 +4001,10 @@ const Editable = /*#__PURE__*/forwardRef((props, forwardedRef) => {
          isEventHandled(event, attributes.onBlur);
          return;
        }
@@ -39,3 +118,19 @@ index a847c87..fa542d5 100644
          return;
        }
        // COMPAT: If the current `activeElement` is still the previous
+@@ -4355,6 +4411,15 @@ const Editable = /*#__PURE__*/forwardRef((props, forwardedRef) => {
+         if (ReactEditor.isComposing(editor) && (nativeEvent.isComposing === false || isDeletingInVoid(editor, nativeEvent))) {
+           setComposing(false);
+         }
++        // Dirac patch: a key acts on what is selected on the page now, not on
++        // what was up to a tenth of a second ago (see `onDOMSelectionChange`).
++        const domSelection = getSelection(ReactEditor.findDocumentOrShadowRoot(editor));
++        const moved = domSelection ? readMovedSelection(domSelection) : null;
++        if (moved) {
++          state.pendingSelection = null;
++          Transforms.select(editor, moved);
++          noteSyncedSelection(domSelection);
++        }
+         if (isEventHandled(event, attributes.onKeyDown) || ReactEditor.isComposing(editor)) {
+           return;
+         }

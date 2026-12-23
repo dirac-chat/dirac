@@ -6,6 +6,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ### Messages and pictures
 
+- What you select in the message box is what the next key acts on, however fast you press it. Ctrl+A and the right arrow followed by a letter could replace all you had written, and Ctrl+A and a word could write it beside the old text.
 - A vote in a poll that could not be sent says so, with the reason, above the message box. Your choice stays on the poll as not counted yet, and you can send it again. Nothing showed that it was lost.
 - A poll that could not be ended says why, and asks again. The question closed as if the poll had ended.
 - A reaction or a pin that failed says why, and whether it was not given or not taken back.
