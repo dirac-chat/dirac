@@ -66,7 +66,7 @@ composerSuite((check) => {
     await composer.holds('Look at this');
     await composer.letRead();
     await composer.sent([ATTIC, 'a.txt']);
-    assert.equal((await composer.files())[0].content.body, 'Look at this');
+    assert.equal((await composer.file(0)).content.body, 'Look at this');
     await composer.holds('');
 
     // Who writes on is not done yet.
@@ -121,7 +121,7 @@ composerSuite((check) => {
     await composer.keys.type('   ');
     await composer.keys.press('Enter');
     await eventually(async () => (await composer.files()).length, 3);
-    assert.equal((await composer.files())[2].content.body, 'c.txt');
+    assert.equal((await composer.file(2)).content.body, 'c.txt');
     await composer.holds('');
   });
 
@@ -213,7 +213,7 @@ composerSuite((check) => {
     await composer.has('c.txt');
     await composer.send();
     await eventually(async () => (await roots()).length, 4);
-    assert.equal((await composer.files())[2].threadRoot, '$tides');
+    assert.equal((await composer.file(2)).threadRoot, '$tides');
   });
 
   check('of many pictures the first goes before all are ready', {}, async (composer, view) => {
@@ -576,7 +576,7 @@ composerSuite((check) => {
     await composer.keys.type('who knows');
     await composer.keys.press('Enter');
     await composer.sent([ATTIC, 'a.txt'], [ATTIC, '¯\\_(ツ)_/¯ who knows']);
-    assert.equal((await composer.files())[0].content.body, 'a.txt');
+    assert.equal((await composer.file(0)).content.body, 'a.txt');
     await composer.holds('');
   });
 

@@ -635,7 +635,7 @@ composerSuite((check) => {
       assert.equal(await composer.board.getByText(/exceeds the limit/).count(), 0);
       await composer.send();
       await eventually(async () => (await composer.files()).length, 1);
-      assert.ok((await composer.files())[0].size < 800_000);
+      assert.ok((await composer.file(0)).size < 800_000);
     }
   );
 
