@@ -111,6 +111,19 @@ pub(crate) fn body_from_raw(event: &Value) -> EventBody {
     }
 }
 
+/// When something last came to the room, for the lists sorted by that. An
+/// invite counts by when it was seen: a chat just accepted with nothing in it
+/// yet is among the newest.
+fn recency_ts(room: &Room) -> Option<u64> {
+    let ts = room
+        .latest_event_timestamp()
+        .or_else(|| match room.latest_event() {
+            LatestEventValue::RemoteInvite { timestamp, .. } => Some(timestamp),
+            _ => None,
+        })?;
+    Some(ts.0.into())
+}
+
 fn latest(room: &Room) -> Option<EventSummary> {
     match room.latest_event() {
         LatestEventValue::None => None,
@@ -286,7 +299,7 @@ pub(crate) async fn summarize(
         tombstoned: room.is_tombstoned(),
         successor: room.successor_room().map(|s| s.room_id.to_string()),
         join_rule: room.join_rule().map(|rule| rule.as_str().to_owned()),
-        recency_ts: room.latest_event_timestamp().map(|ts| ts.0.into()),
+        recency_ts: recency_ts(room),
         latest: latest(room),
         unread: ledger::as_unread(rules, room, &book.shown(room, rules).await),
         notification_mode,
@@ -496,6 +509,59 @@ impl Active {
 #[cfg(test)]
 mod tests {
     use super::{CallDevice, members};
+
+    /// An invite carries no time: the one it was seen at is shown with it, and
+    /// says how recent the room is until something is written there.
+    #[tokio::test]
+    async fn an_invite_is_as_recent_as_it_was_seen() {
+        use matrix_sdk::{
+            config::SyncSettings,
+            ruma::{MilliSecondsSinceUnixEpoch, room_id},
+            test_utils::mocks::MatrixMockServer,
+        };
+        use serde_json::json;
+
+        let server = MatrixMockServer::new().await;
+        let client = server.client_builder().build().await;
+        let own = client.user_id().unwrap().to_string();
+        let room_id = room_id!("!invited:example.org");
+        let before = u64::from(MilliSecondsSinceUnixEpoch::now().get());
+        server
+            .mock_sync()
+            .ok_json(json!({
+                "next_batch": "invite",
+                "rooms": { "invite": { room_id: { "invite_state": { "events": [{
+                    "type": "m.room.member", "state_key": own,
+                    "sender": "@friend:example.org",
+                    "content": { "membership": "invite" },
+                }] } } } }
+            }))
+            .mock_once()
+            .mount()
+            .await;
+        let mut room_updates = client.room_info_notable_update_receiver();
+        client
+            .latest_events()
+            .await
+            .unwrap()
+            .listen_to_room(room_id)
+            .await
+            .unwrap();
+        client.sync_once(SyncSettings::default()).await.unwrap();
+        let room = client.get_room(room_id).unwrap();
+        let shown = tokio::time::timeout(super::Duration::from_secs(3), async {
+            loop {
+                if let Some(shown) = super::latest(&room) {
+                    break shown;
+                }
+                room_updates.recv().await.unwrap();
+            }
+        })
+        .await
+        .expect("the invite is told");
+        assert!(shown.ts >= before);
+        assert_eq!(super::recency_ts(&room), Some(shown.ts));
+    }
 
     #[tokio::test]
     async fn deleting_the_only_message_clears_the_room_preview() {

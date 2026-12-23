@@ -4,6 +4,10 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+### Messages and pictures
+
+- A message you send no longer changes its place for a moment when others write in the room at the same time.
+
 ## [v2.0.0-alpha.18] - 2026-12-23
 
 ### Phones and tablets

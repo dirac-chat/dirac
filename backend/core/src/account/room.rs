@@ -3137,9 +3137,10 @@ mod tests {
 
         let mut receivers = vec![first.subscribe(), second.subscribe()];
         second
-            .send(RoomMembersUpdate::Partial(BTreeSet::from([
-                owned_user_id!("@other:x.y"),
-            ])))
+            .send(RoomMembersUpdate::Partial {
+                user_ids: BTreeSet::from([owned_user_id!("@other:x.y")]),
+                power_levels_changed: false,
+            })
             .unwrap();
         assert!(
             tokio::time::timeout(soon, members_touched(&mut receivers, user, Some(own)))
@@ -3148,15 +3149,19 @@ mod tests {
             "someone else's member woke it"
         );
         second
-            .send(RoomMembersUpdate::Partial(BTreeSet::from(
-                [user.to_owned()],
-            )))
+            .send(RoomMembersUpdate::Partial {
+                user_ids: BTreeSet::from([user.to_owned()]),
+                power_levels_changed: false,
+            })
             .unwrap();
         assert!(members_touched(&mut receivers, user, Some(own)).await);
         first.send(RoomMembersUpdate::FullReload).unwrap();
         assert!(members_touched(&mut receivers, user, Some(own)).await);
         second
-            .send(RoomMembersUpdate::Partial(BTreeSet::from([own.to_owned()])))
+            .send(RoomMembersUpdate::Partial {
+                user_ids: BTreeSet::from([own.to_owned()]),
+                power_levels_changed: false,
+            })
             .unwrap();
         assert!(members_touched(&mut receivers, user, Some(own)).await);
 
@@ -3501,8 +3506,8 @@ async fn members_touched(
             Ok(matrix_sdk_base::RoomMembersUpdate::FullReload) | Err(RecvError::Lagged(_)) => {
                 return true;
             }
-            Ok(matrix_sdk_base::RoomMembersUpdate::Partial(users)) => {
-                if users.contains(user) || own.is_some_and(|own| users.contains(own)) {
+            Ok(matrix_sdk_base::RoomMembersUpdate::Partial { user_ids, .. }) => {
+                if user_ids.contains(user) || own.is_some_and(|own| user_ids.contains(own)) {
                     return true;
                 }
             }
