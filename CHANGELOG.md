@@ -75,6 +75,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 - In Safari, in the Mac app and on an iPad, a room, pin or space can be dragged again right after one was let go outside its list. That next drag did nothing.
 - In a space's lobby, the first spaces and rooms on the screen can always be dragged to another place. They often stayed where they were, in Safari almost always.
+- On a slow device, what you open from a menu stays open. It could close again at once, as if nothing had happened.
 
 ### Writing messages
 
