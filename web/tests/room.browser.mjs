@@ -1336,9 +1336,9 @@ const run = async (page) => {
   );
   const [monthShort, dayNumber, yearNumber] = todayInFormat.replace(',', '').split(' ');
   await jumpDialog
-    .getByRole('button', { name: `${dayNumber} ${monthShort} ${yearNumber}`, exact: true })
+    .getByRole('button', { name: `Date ${dayNumber} ${monthShort} ${yearNumber}`, exact: true })
     .waitFor(PATIENCE);
-  await jumpDialog.getByRole('button', { name: /^\d{1,2}:\d{2}( [AP]M)?$/ }).click();
+  await jumpDialog.getByRole('button', { name: /^Time \d{1,2}:\d{2}( [AP]M)?$/ }).click();
   const picker = page
     .getByText('Minutes', { exact: true })
     .locator('xpath=ancestor::*[.//*[text()="Hour"]][1]');
