@@ -1,0 +1,489 @@
+// The suggestions of the message box: what "@", "#", ":" and "/" offer and in
+// which order, how a suggestion is taken with the pointer and the keys, and
+// how the list goes away.
+
+import assert from 'node:assert/strict';
+import { eventually, textEditorSuite } from './support/textEditor.mjs';
+
+/** Writes on an empty box, as a person does, and waits for the suggestions. */
+const write = async (editor, text, heading) => {
+  await editor.fill([['p', '']]);
+  await editor.type(text);
+  if (heading) await editor.offers(heading);
+};
+
+/** Waits until the rows start with these names. */
+const first = (editor, names, what) =>
+  eventually(async () => (await editor.names()).slice(0, names.length), names, what);
+
+/** Waits until the rows are these and no more. */
+const only = (editor, names, what) => eventually(() => editor.names(), names, what);
+
+await textEditorSuite((check) => {
+  check('each sign brings its own list, at the start of any word', {}, async (editor) => {
+    for (const [sign, heading] of [
+      ['@', 'Mentions'],
+      ['#', 'Rooms'],
+      [':', 'Emojis'],
+      ['/', 'Commands'],
+    ]) {
+      await write(editor, sign, heading);
+      await write(editor, `some words ${sign}`, heading);
+      await editor.press('Space');
+      await editor.offersNothing();
+      await write(editor, `one`);
+      await editor.press('Shift+Enter');
+      await editor.type(sign);
+      await editor.offers(heading);
+      // Within a word it is a sign like any other.
+      await write(editor, `a${sign}`);
+      await editor.type('b');
+      await editor.offersNothing();
+    }
+  });
+
+  check('people of the room are offered, but none who left', {}, async (editor) => {
+    await write(editor, '@', 'Mentions');
+    const rows = await editor.rows();
+    assert.equal(rows.length, 20);
+    const shown = rows.map((lines) => lines.filter((line) => line.length > 1));
+    assert.deepEqual(shown.slice(0, 7), [
+      ['Robin Vale', '@robin:example.org'],
+      ['Ada Quill', '@ada:example.org'],
+      ['Bram Tenfold', '@bram:example.org'],
+      ['Zoë', '@adrian:example.net'],
+      // Without a name of their own they go by their user name.
+      ['nameless', '@nameless:example.org'],
+      // Someone invited can be mentioned.
+      ['Edda Finch', '@edda:example.org'],
+      ['Guest 0', '@guest0:example.org'],
+    ]);
+    // Someone who left or is banned is no longer known here.
+    for (const [text, unknown] of [
+      ['@gone', '@gone:example.org'],
+      ['@out', '@out:example.org'],
+    ]) {
+      await write(editor, text, 'Mentions');
+      await only(editor, [unknown]);
+    }
+  });
+
+  check('a person is found by a part of their name or user name', {}, async (editor) => {
+    await write(editor, '@tenf', 'Mentions');
+    await only(editor, ['Bram Tenfold']);
+    await write(editor, '@NAMEL', 'Mentions');
+    await only(editor, ['nameless']);
+    // The server counts once a colon is written.
+    await write(editor, '@example', 'Mentions');
+    await only(editor, ['@example:example.org']);
+    await write(editor, '@ada:exam', 'Mentions');
+    await only(editor, ['Ada Quill']);
+    await write(editor, '@@bram', 'Mentions');
+    await only(editor, ['Bram Tenfold']);
+    // The names that start with the text come before the others.
+    await write(editor, '@b', 'Mentions');
+    await only(editor, ['Bram Tenfold', 'Robin Vale']);
+  });
+
+  check('who spoke last comes first, and stays put while the list is open', {}, async (editor) => {
+    await editor.call('setRecency', [
+      { userId: '@guest7:example.org', spoke: 50 },
+      { userId: '@bram:example.org', spoke: 10, mentioned: 90 },
+    ]);
+    await write(editor, '@', 'Mentions');
+    await first(editor, ['Bram Tenfold', 'Guest 7', 'Robin Vale', 'Ada Quill']);
+    await editor.call('setRecency', [{ userId: '@ada:example.org', spoke: 200 }]);
+    await editor.page.waitForTimeout(200);
+    await first(editor, ['Bram Tenfold', 'Guest 7'], 'nothing moves under the pointer');
+    await editor.type('a');
+    await first(editor, ['Ada Quill'], 'the next letter takes the new order');
+  });
+
+  check('a list that is open keeps its place while the room changes', {}, async (editor) => {
+    await write(editor, '@guest1', 'Mentions');
+    const before = await editor.names();
+    await editor.page.evaluate(() => {
+      Object.assign(window, { menusGone: 0 });
+      const menu = document.querySelector('[data-autocomplete-menu]');
+      new MutationObserver(() => {
+        if (!menu.isConnected || !menu.querySelector('button')) {
+          Object.assign(window, { menusGone: 1 });
+        }
+      }).observe(document.body, { childList: true, subtree: true });
+    });
+    await editor.call('addMember', '@guest1a:example.org', 'Guest 1a');
+    await eventually(async () => (await editor.names()).includes('Guest 1a'), true);
+    assert.deepEqual(
+      (await editor.names()).filter((name) => name !== 'Guest 1a'),
+      before
+    );
+    assert.equal(await editor.page.evaluate(() => Reflect.get(window, 'menusGone')), 0);
+  });
+
+  check('a mention takes the place of what was typed', {}, async (editor) => {
+    await write(editor, 'Hi @bra', 'Mentions');
+    await editor.menu.getByRole('button', { name: /Bram Tenfold/ }).click();
+    await editor.has([['p', 'Hi [mention @bram:example.org] ']]);
+    await editor.offersNothing();
+    await editor.focused();
+    // The caret stands after the space.
+    await editor.type('there');
+    await editor.has([['p', 'Hi [mention @bram:example.org] there']]);
+    const mention = editor.field.getByText('@Bram Tenfold', { exact: true });
+    await mention.waitFor();
+    const [{ children }] = await editor.call('children');
+    assert.equal(children[1].name, '@Bram Tenfold');
+    assert.equal(children[1].highlight, false);
+    // Only the word before the caret goes, not what follows it.
+    await editor.fill([['p', '@bra tail']], [0, 0], 3);
+    await editor.type('a');
+    await editor.press('Backspace');
+    await editor.offers('Mentions');
+    await editor.press('Tab');
+    await editor.has([['p', '[mention @bram:example.org] a tail']]);
+  });
+
+  check('one’s own mention and the whole room’s are marked', {}, async (editor) => {
+    await write(editor, '@robin', 'Mentions');
+    await editor.press('Tab');
+    await editor.type('@room');
+    await editor.offers('Mentions');
+    // The whole room comes first, for exactly this word.
+    await first(editor, ['@room']);
+    await editor.press('Tab');
+    await editor.has([['p', '[mention @robin:example.org] [mention #hall:example.org] ']]);
+    const pieces = (await editor.call('children'))[0].children.filter(({ type }) => type);
+    assert.deepEqual(
+      pieces.map(({ name, highlight }) => [name, highlight]),
+      [
+        ['@Robin Vale', true],
+        ['@room', true],
+      ]
+    );
+    await write(editor, '@roo', 'Mentions');
+    await only(editor, ['@roo:example.org']);
+  });
+
+  check('someone not in the room can be mentioned by their user ID', {}, async (editor) => {
+    for (const [text, id] of [
+      ['@nobody', '@nobody:example.org'],
+      ['@nobody:', '@nobody:example.org'],
+      ['@nobody:example.net', '@nobody:example.net'],
+    ]) {
+      await write(editor, text, 'Mentions');
+      await only(editor, [id]);
+      await editor.press('Tab');
+      await editor.has([['p', `[mention ${id}] `]]);
+      const [{ children }] = await editor.call('children');
+      assert.equal(children[1].name, id);
+    }
+  });
+
+  check('rooms are offered, the one written in last first', {}, async (editor) => {
+    await write(editor, '#', 'Rooms');
+    const rows = await editor.rows();
+    assert.equal(rows.length, 20);
+    assert.deepEqual(rows.slice(0, 4), [
+      ['Town Hall', '#hall:example.org'],
+      ['Garden Club', '#garden:example.org'],
+      ['Attic'],
+      ['Shed 0', '#shed0:example.org'],
+    ]);
+    // By name and by address, direct chats too.
+    await write(editor, '#GARD', 'Rooms');
+    await only(editor, ['Garden Club']);
+    await write(editor, '#ashby', 'Rooms');
+    await only(editor, ['Dov Ashby']);
+    await write(editor, '#garden:', 'Rooms');
+    await editor.press('Tab');
+    await editor.has([['p', '[mention #garden:example.org] ']]);
+    let [{ children }] = await editor.call('children');
+    assert.equal(children[1].name, '#Garden Club');
+    assert.equal(children[1].highlight, false);
+    assert.equal(children[1].viaServers, undefined);
+    // The room written in is marked, as a mention of oneself is.
+    await write(editor, '#town', 'Rooms');
+    await only(editor, ['Town Hall']);
+    await editor.press('Tab');
+    await editor.has([['p', '[mention #hall:example.org] ']]);
+    [{ children }] = await editor.call('children');
+    assert.equal(children[1].highlight, true);
+  });
+
+  check('a room not known can be linked by its address', {}, async (editor) => {
+    for (const [text, alias] of [
+      ['#zzz', '#zzz:example.org'],
+      ['#zzz:', '#zzz:example.org'],
+      ['#zzz:example.net', '#zzz:example.net'],
+    ]) {
+      await write(editor, text, 'Rooms');
+      await only(editor, [alias]);
+      await editor.press('Tab');
+      await editor.has([['p', `[mention ${alias}] `]]);
+      const [{ children }] = await editor.call('children');
+      assert.equal(children[1].name, alias);
+    }
+  });
+
+  check('a room without an address is linked with its servers', {}, async (editor) => {
+    const servers = async () => (await editor.call('children'))[0].children[1]?.viaServers;
+    const asked = () =>
+      editor.page.evaluate(() =>
+        window.mockBackend
+          .calls()
+          .filter(({ method }) => method === 'room.via')
+          .map(({ params }) => /** @type {{ roomId: string }} */ (params).roomId)
+      );
+    // They are asked for as it is offered, so that the mention has them at once.
+    await write(editor, '#attic', 'Rooms');
+    await only(editor, ['Attic']);
+    await eventually(async () => (await asked()).includes('!attic:example.org'), true);
+    await editor.drawn();
+    await editor.press('Tab');
+    assert.deepEqual(await servers(), ['example.org', 'example.net']);
+    await editor.has([['p', '[mention !attic:example.org] ']]);
+    // One with an address is never asked about.
+    assert.ok((await asked()).every((id) => !/hall|garden|shed/.test(id)));
+  });
+
+  check('servers that answer late join the mention, without a step to undo', {}, async (editor) => {
+    const servers = async () => (await editor.call('children'))[0].children[1]?.viaServers;
+    await editor.call('holdVia');
+    await write(editor, '#attic', 'Rooms');
+    await editor.press('Tab');
+    await editor.has([['p', '[mention !attic:example.org] ']]);
+    assert.equal(await servers(), undefined);
+    await editor.call('answerVia');
+    await eventually(servers, ['example.org', 'example.net']);
+    // One step back is the word that was typed, not the mention without them.
+    await editor.press('Control+z');
+    await editor.has([['p', '#attic']]);
+  });
+
+  check('emoji are offered by what one sends most, then by name', {}, async (editor) => {
+    await write(editor, ':', 'Emojis');
+    await only(editor, [':wave:', ':seedling:']);
+    await write(editor, ':seedl', 'Emojis');
+    await only(editor, [':seedling:']);
+    await editor.press('Tab');
+    await editor.has([['p', '[emoji 🌱] ']]);
+    // An emoji of the room's pack shows as its picture.
+    await write(editor, ':hallw', 'Emojis');
+    await only(editor, [':hallwave:']);
+    await editor.menu.getByRole('img', { name: 'hallwave' }).waitFor();
+    await editor.press('Tab');
+    await editor.has([['p', '[emoji mxc://example.org/hallwave] ']]);
+    await editor.field.getByRole('img', { name: 'hallwave' }).waitFor();
+    await editor.press('Enter');
+    const [message] = await editor.sent(1);
+    assert.equal(message.body, ':hallwave:');
+    assert.match(
+      message.formatted_body,
+      /^<img data-mx-emoticon src="mxc:\/\/example.org\/hallwave"/
+    );
+    // Never more than 20.
+    await write(editor, ':a', 'Emojis');
+    await eventually(async () => (await editor.names()).length, 20);
+  });
+
+  check('with nothing to offer there is no list', { few: true }, async (editor) => {
+    // The emoji are loaded when they are first asked for.
+    await write(editor, ':seedl', 'Emojis');
+    for (const text of [':', ':zzzz', '/zzzz']) {
+      await write(editor, text);
+      await editor.page.waitForTimeout(400);
+      await editor.offersNothing();
+      await editor.has([['p', text]]);
+      // It is sent as it was typed.
+      if (text !== ':') continue;
+      await editor.press('Enter');
+      assert.equal((await editor.sent(1))[0].body, ':');
+    }
+    // Alone in the room, one is still there to mention, and so is the room.
+    await write(editor, '@', 'Mentions');
+    await only(editor, ['Robin Vale']);
+    await write(editor, '#', 'Rooms');
+    await only(editor, ['Town Hall']);
+  });
+
+  check('commands are offered with what they do', {}, async (editor) => {
+    await write(editor, '/', 'Commands');
+    const rows = await editor.rows();
+    assert.deepEqual(
+      rows.map(([name]) => name),
+      [
+        ...['/me', '/notice', '/shrug', '/tableflip', '/unflip', '/startdm', '/join', '/leave'],
+        ...['/invite', '/disinvite', '/kick', '/ban', '/unban', '/ignore', '/unignore'],
+        ...['/myroomnick', '/myroomavatar', '/converttodm', '/converttoroom', '/delete', '/acl'],
+        '/poll',
+      ]
+    );
+    assert.ok(rows.every((lines) => lines.length === 2 && lines[1].length > 5));
+    assert.deepEqual(rows[0], ['/me', 'Send action message']);
+    await write(editor, '/ban', 'Commands');
+    await only(editor, ['/ban', '/unban']);
+    await editor.press('Tab');
+    await editor.has([['p', '[command ban] ']]);
+    // A poll is offered only where the account may start one.
+    await editor.call('allowPolls', false);
+    await write(editor, '/', 'Commands');
+    await eventually(async () => (await editor.names()).includes('/poll'), false);
+    await editor.call('allowPolls', true);
+    await eventually(async () => (await editor.names()).includes('/poll'), true);
+  });
+
+  check('a command that starts the message is marked, any other is not', {}, async (editor) => {
+    const look = (name) =>
+      editor.field
+        .getByText(name, { exact: true })
+        .evaluate((element) => getComputedStyle(element).backgroundColor);
+    const active = await editor.call('themeValue', 'Warning.Container');
+    await write(editor, '/me', 'Commands');
+    await editor.press('Tab');
+    await editor.type('/shrug');
+    await editor.offers('Commands');
+    await editor.press('Tab');
+    await editor.has([['p', '[command me] [command shrug] ']]);
+    assert.equal(await look('/me'), active);
+    assert.equal(await look('/shrug'), 'rgba(0, 0, 0, 0)');
+  });
+
+  check(
+    'the arrows go through the list, and Enter, Space and Tab take from it',
+    {},
+    async (editor) => {
+      for (const [keys, taken] of /** @type {[string[], number][]} */ ([
+        [['Tab'], 0],
+        [['ArrowDown', 'Enter'], 0],
+        [['ArrowDown', 'ArrowDown', 'Enter'], 1],
+        [['ArrowDown', 'ArrowDown', 'ArrowUp', 'Space'], 0],
+        [['ArrowDown', 'ArrowDown', 'Tab'], 1],
+        // Round the ends: up from the box is the last.
+        [['ArrowUp', 'Enter'], 19],
+        [['ArrowUp', 'ArrowDown', 'Enter'], 0],
+        [['ArrowDown', 'ArrowDown', 'Shift+Tab', 'Enter'], 0],
+      ])) {
+        await write(editor, '@guest', 'Mentions');
+        await eventually(async () => (await editor.names()).length, 20);
+        const names = await editor.names();
+        await editor.press(...keys);
+        await editor.offersNothing();
+        const [{ children }] = await editor.call('children');
+        assert.equal(children[1]?.name, `@${names[taken]}`, keys.join(', '));
+        await editor.focused();
+      }
+    }
+  );
+
+  check('Enter in the box sends what was typed, not what is offered', {}, async (editor) => {
+    await write(editor, '@bra', 'Mentions');
+    await editor.press('Enter');
+    assert.equal((await editor.sent(1))[0].body, '@bra');
+    await editor.has([['p', '']]);
+  });
+
+  check('Escape closes the list and leaves the words', {}, async (editor) => {
+    for (const keys of [['Escape'], ['ArrowDown', 'Escape']]) {
+      await write(editor, 'Hi @guest', 'Mentions');
+      await editor.press(...keys);
+      await editor.offersNothing();
+      await editor.focused();
+      await editor.has([['p', 'Hi @guest']]);
+      // The next letter brings it back.
+      await editor.type('1');
+      await editor.offers('Mentions');
+    }
+  });
+
+  check(
+    'a press elsewhere closes the list, and the box is written in again',
+    {},
+    async (editor) => {
+      await write(editor, '@guest', 'Mentions');
+      await editor.page.mouse.click(600, 60);
+      await editor.offersNothing();
+      await editor.focused();
+      await editor.has([['p', '@guest']]);
+    }
+  );
+
+  check('pressing a suggestion never takes the focus from the box', {}, async (editor) => {
+    await write(editor, '@guest', 'Mentions');
+    await editor.field.evaluate((element) => {
+      Object.assign(window, { left: 0 });
+      element.addEventListener('blur', () => {
+        Object.assign(window, { left: 1 });
+      });
+    });
+    await editor.menu.getByRole('button').nth(2).click();
+    await editor.offersNothing();
+    await editor.focused();
+    assert.equal(await editor.page.evaluate(() => Reflect.get(window, 'left')), 0);
+  });
+
+  check('taking a suggestion can be undone', {}, async (editor) => {
+    await write(editor, 'Hi @bra', 'Mentions');
+    await editor.press('Tab');
+    await editor.has([['p', 'Hi [mention @bram:example.org] ']]);
+    await editor.press('Control+z');
+    await editor.has([['p', 'Hi @bra']]);
+  });
+
+  check('a mention goes with one press, from either side', {}, async (editor) => {
+    await write(editor, 'Hi @bra', 'Mentions');
+    await editor.press('Tab', 'Backspace');
+    await editor.has([['p', 'Hi [mention @bram:example.org]']]);
+    await editor.press('Backspace');
+    await editor.has([['p', 'Hi ']]);
+    await editor.focused();
+  });
+
+  check('the words of a command are read apart', { view: 'plain' }, async (editor) => {
+    const read = (name, ...args) =>
+      editor.page.evaluate(
+        ([method, given]) => window.textEditor.commandText[method](...given),
+        [name, args]
+      );
+    const split = 'splitPayloadContentAndFlags';
+    assert.deepEqual(await read(split, '@ada:example.org -r too loud'), [
+      '@ada:example.org',
+      ' -r too loud',
+    ]);
+    assert.deepEqual(await read(split, '-r loud'), ['', '-r loud']);
+    assert.equal((await read(split, 'a-b.example.org'))[0], 'a-b.example.org');
+    assert.deepEqual(await read('parseFlags', ' -past 1d -t m.room.message -r too loud '), {
+      past: '1d',
+      t: 'm.room.message',
+      r: 'too loud',
+    });
+    assert.deepEqual(await read('parseFlags', '-r one -r two'), { r: 'two' });
+    assert.deepEqual(await read('parseFlags', '-r well-known'), { r: 'well-known' });
+    assert.deepEqual(await read('parseFlags', '-r'), { r: '' });
+    assert.deepEqual(await read('parseFlags'), {});
+    const words = '@ada:example.org example.net #hall:example.org nobody @bo:example.org';
+    assert.deepEqual(await read('parseUsers', words), ['@ada:example.org', '@bo:example.org']);
+    assert.ok((await read('parseServers', words)).includes('example.net'));
+    assert.deepEqual(await read('parseServers', 'nobody example.net a.b.example.org'), [
+      'example.net',
+      'a.b.example.org',
+    ]);
+    assert.deepEqual(await read('parseUsers', '  '), []);
+    const DAY = 86_400_000;
+    for (const [text, ago] of /** @type {[string, number][]} */ ([
+      ['1d', DAY],
+      ['2h', DAY / 12],
+      ['1.5h', DAY / 16],
+      ['5m', 300_000],
+      ['30s', 30_000],
+    ])) {
+      const given = await editor.page.evaluate(
+        (value) => Date.now() - window.textEditor.commandText.parseTimestampFlag(value),
+        text
+      );
+      assert.ok(Math.abs(given - ago) < 1000, `${text} is ${given} ms ago`);
+    }
+    for (const wrong of ['', '1', 'd', '1w', '-1d', '1 d', '1D']) {
+      assert.equal(await read('parseTimestampFlag', wrong), undefined, wrong);
+    }
+  });
+});
