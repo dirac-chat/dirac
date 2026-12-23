@@ -232,9 +232,6 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - On a Mac with several users, each of them can have Dirac open at the same time.
 - `/acl` works in a room that has no server rules yet. Before, homeservers refused it, as it left no server allowed. It now changes only what you name, and says why when a change would let no server in or would shut out your own.
 - `/kick` and `/ban` say so, and for whom, when the homeserver refuses them. Before, nothing was said.
-- Dirac starts also when its stored settings are damaged, with the settings that can still be read.
-- Changing different settings in two windows or tabs at the same time keeps both changes.
-- After you sign out of the last account, the next change of a setting no longer brings back all the settings from before.
 
 ## [v2.0.0-alpha.16] - 2026-12-22
 
