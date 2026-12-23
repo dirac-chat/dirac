@@ -432,6 +432,35 @@ await mainViewSuite((check) => {
     assert.equal(await card(view).getByRole('alert').count(), 0);
   });
 
+  check(
+    'why a role could not be given stands beside the role',
+    { at, screen: { viewport: { width: 1000, height: 420 } } },
+    async (view) => {
+      const { page } = view;
+      await view.world('setPowers', HARBOR, { users: { [ADA]: 100, [ROBIN]: 100 } });
+      await face(view, 'Cleo Marsh').click();
+      await card(view)
+        .getByRole('button', { name: /mutual rooms/ })
+        .click();
+      const role = inCard(view, 'Role: Member');
+      await role.scrollIntoViewIfNeeded();
+      await view.world('refuse', 'room.setState', 'You may not set this level');
+      await role.click();
+      await page.getByRole('menuitemradio').getByText('Moderator').click();
+      const why = card(view).getByRole('alert').getByText('You may not set this level');
+      await why.waitFor();
+      await page.getByRole('menu').waitFor({ state: 'detached' });
+      const [button, words] = [await boxOf(role), await boxOf(why)];
+      const below = words.y - (button.y + button.height);
+      assert.ok(below >= 0 && below < 24, `under the role: ${below}`);
+      await view.world('allow', 'room.setState');
+      await role.click();
+      await page.getByRole('menuitemradio').getByText('Moderator').click();
+      await inCard(view, 'Role: Moderator').waitFor();
+      assert.equal(await why.count(), 0);
+    }
+  );
+
   check('someone who is not in the room is shown by their profile', { at }, async (view) => {
     await view.world('setProfile', GUEST, { displayname: 'Greta Holm' });
     const content = {

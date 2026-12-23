@@ -317,6 +317,13 @@ export const Role = style({
   maxWidth: '60%',
 });
 
+export const RoleProblem = style({
+  margin: 0,
+  paddingBottom: toRem(8),
+  color: color.Critical.Main,
+  overflowWrap: 'anywhere',
+});
+
 export const RoleButton = style({
   minWidth: 0,
   selectors: { [sheet]: { minHeight: toRem(48) } },

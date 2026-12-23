@@ -210,6 +210,7 @@ export function PersonCard({
   // --- What it does.
   const [asked, setAsked] = useState<Asked>();
   const doing = useDoing();
+  const giving = useDoing();
   const rooms = useRoomList();
   const answered = () => {
     setAsked(undefined);
@@ -260,7 +261,7 @@ export function PersonCard({
   const chooseRole = (choice: RoleChoice) => {
     const question = askBeforeRole({ own, from: level, to: choice.level, ownPower });
     if (question) setAsked({ t: 'role', choice, resign: question === 'resign' });
-    else doing.run(() => setRole(choice.level));
+    else giving.run(() => setRole(choice.level));
   };
 
   const choose = (entry: Entry) => {
@@ -441,7 +442,8 @@ export function PersonCard({
                 tag={tag}
                 level={level}
                 choices={choices}
-                busy={doing.busy}
+                busy={giving.busy}
+                problem={giving.problem}
                 onChoose={chooseRole}
               />
             )}
