@@ -166,7 +166,7 @@ struct Wrong {
 
 /// The address a guess from `from` counts for: one network has every IPv6
 /// address of a /64.
-fn counted_as(from: IpAddr) -> IpAddr {
+pub(crate) fn counted_as(from: IpAddr) -> IpAddr {
     match from {
         IpAddr::V6(ip) => IpAddr::V6((u128::from(ip) & (u128::MAX << 64)).into()),
         v4 => v4,

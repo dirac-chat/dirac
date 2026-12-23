@@ -14,9 +14,10 @@
 
 use std::{
     any::Any,
+    collections::HashMap,
     net::{IpAddr, Ipv4Addr, SocketAddr},
-    sync::Arc,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    sync::{Arc, Mutex},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use async_trait::async_trait;
@@ -33,7 +34,10 @@ use turn::{
 };
 use util::Conn;
 
-use crate::config::public;
+use crate::{
+    auth::counted_as,
+    config::{canonical, public},
+};
 
 /// The realm the relay names.
 const REALM: &str = "dirac";
@@ -41,6 +45,10 @@ const REALM: &str = "dirac";
 /// How long a browser's user name and password stay good. A call needs
 /// them as long as it lasts, for each refresh of its relay.
 const VALID_FOR: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// How many answers a second one public address gets to what it asks before
+/// it gave a password: a browser needs a few for each call it joins.
+const OPEN_ANSWERS: u32 = 50;
 
 pub struct Turn {
     server: Server,
@@ -74,7 +82,10 @@ impl Turn {
         let key = Arc::new(key);
         let server = Server::new(ServerConfig {
             conn_configs: vec![ConnConfig {
-                conn: Arc::new(socket),
+                conn: Arc::new(Front {
+                    socket,
+                    answers: Mutex::new((Instant::now(), HashMap::new())),
+                }),
                 relay_addr_generator: Box::new(Relays {
                     relay_ip,
                     allow_private,
@@ -150,6 +161,88 @@ impl AuthHandler for Passwords {
             realm,
             &password(&self.key, username),
         ))
+    }
+}
+
+/// The socket browsers reach the relay at. What it answers without a
+/// password (a refusal, the address a browser has) it sends to one public
+/// address only so often ([`OPEN_ANSWERS`]); what a browser with a relay
+/// gets passes as it is.
+struct Front {
+    socket: UdpSocket,
+    /// How many of those answers each address got since the moment beside.
+    answers: Mutex<(Instant, HashMap<IpAddr, u32>)>,
+}
+
+impl Front {
+    /// Whether `packet` is an answer that needs no password: a refusal, or
+    /// the answer to a binding request.
+    fn open_answer(packet: &[u8]) -> bool {
+        const REFUSAL: u16 = 0x0110;
+        const BINDING: u16 = 0x0101;
+        let [high, low, ..] = *packet else {
+            return false;
+        };
+        let kind = u16::from_be_bytes([high, low]);
+        high & 0xc0 == 0 && (kind & REFUSAL == REFUSAL || kind == BINDING)
+    }
+
+    /// Whether `to` may get one more of those answers at `now`.
+    fn may_answer(&self, to: IpAddr, now: Instant) -> bool {
+        let to = canonical(to);
+        if !public(to) {
+            return true;
+        }
+        let mut answers = self.answers.lock().unwrap();
+        if now.duration_since(answers.0) >= Duration::from_secs(1) {
+            *answers = (now, HashMap::new());
+        }
+        let count = answers.1.entry(counted_as(to)).or_insert(0);
+        *count += 1;
+        *count <= OPEN_ANSWERS
+    }
+}
+
+#[async_trait]
+impl Conn for Front {
+    async fn connect(&self, addr: SocketAddr) -> Result<(), util::Error> {
+        Ok(self.socket.connect(addr).await?)
+    }
+
+    async fn recv(&self, buf: &mut [u8]) -> Result<usize, util::Error> {
+        Ok(self.socket.recv(buf).await?)
+    }
+
+    async fn recv_from(&self, buf: &mut [u8]) -> Result<(usize, SocketAddr), util::Error> {
+        Ok(self.socket.recv_from(buf).await?)
+    }
+
+    async fn send(&self, buf: &[u8]) -> Result<usize, util::Error> {
+        Ok(self.socket.send(buf).await?)
+    }
+
+    async fn send_to(&self, buf: &[u8], target: SocketAddr) -> Result<usize, util::Error> {
+        if Self::open_answer(buf) && !self.may_answer(target.ip(), Instant::now()) {
+            // Dropped, as the network would drop it.
+            return Ok(buf.len());
+        }
+        Ok(self.socket.send_to(buf, target).await?)
+    }
+
+    fn local_addr(&self) -> Result<SocketAddr, util::Error> {
+        Ok(self.socket.local_addr()?)
+    }
+
+    fn remote_addr(&self) -> Option<SocketAddr> {
+        None
+    }
+
+    async fn close(&self) -> Result<(), util::Error> {
+        Ok(())
+    }
+
+    fn as_any(&self) -> &(dyn Any + Send + Sync) {
+        self
     }
 }
 
@@ -278,6 +371,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn one_address_gets_so_many_answers_without_a_password() {
+        let front = Front {
+            socket: UdpSocket::bind("127.0.0.1:0").await.unwrap(),
+            answers: Mutex::new((Instant::now(), HashMap::new())),
+        };
+        let ip = |text: &str| text.parse::<IpAddr>().unwrap();
+        let now = Instant::now();
+        for _ in 0..OPEN_ANSWERS {
+            assert!(front.may_answer(ip("93.184.215.14"), now));
+            assert!(front.may_answer(ip("2606:4700::1"), now));
+        }
+        assert!(!front.may_answer(ip("93.184.215.14"), now));
+        assert!(!front.may_answer(ip("::ffff:93.184.215.14"), now));
+        assert!(!front.may_answer(ip("2606:4700::2"), now));
+        assert!(front.may_answer(ip("93.184.215.15"), now));
+        // A second later, and at home, where a proxy may stand for many.
+        assert!(front.may_answer(ip("93.184.215.14"), now + Duration::from_secs(1)));
+        for _ in 0..OPEN_ANSWERS * 2 {
+            assert!(front.may_answer(ip("172.18.0.1"), now));
+        }
+        // A refusal and a binding's answer, but not a relay given, nor what
+        // comes for a call.
+        assert!(Front::open_answer(&[0x01, 0x13, 0, 0]));
+        assert!(Front::open_answer(&[0x01, 0x01, 0, 0]));
+        assert!(!Front::open_answer(&[0x01, 0x03, 0, 0]));
+        assert!(!Front::open_answer(&[0x00, 0x17, 0, 0]));
+        assert!(!Front::open_answer(&[0x41, 0x10, 0, 0]));
+    }
+
+    #[tokio::test]
     async fn only_fresh_names_and_their_passwords_pass() {
         let turn = Turn::start("127.0.0.1:0".parse().unwrap(), None, false)
             .await
@@ -308,7 +431,6 @@ mod tests {
     /// first ones: it keeps nothing of any.
     #[tokio::test]
     async fn every_nonce_costs_the_same() {
-        use std::time::Instant;
         let turn = Turn::start("127.0.0.1:0".parse().unwrap(), None, false)
             .await
             .unwrap();
@@ -341,7 +463,6 @@ mod tests {
     #[tokio::test]
     #[ignore = "a measurement: cargo test -p dirac-host-server relay_forwarding_cost -- --ignored --nocapture"]
     async fn relay_forwarding_cost() {
-        use std::time::Instant;
         let turn = Turn::start(
             "127.0.0.1:0".parse().unwrap(),
             Some(IpAddr::V4(Ipv4Addr::LOCALHOST)),
