@@ -840,9 +840,12 @@ const REFUSALS = [
     says: 'The poll was refused',
     run: async (page) => {
       await choose(page, 'Poll');
-      await page.getByRole('textbox', { name: 'Question' }).fill('Which day?', PATIENCE);
-      await page.getByPlaceholder('Option 1').fill('Monday');
-      await page.getByPlaceholder('Option 2').fill('Tuesday');
+      // Typed: what Playwright fills in at once stays empty here in Firefox.
+      await page
+        .getByRole('textbox', { name: 'Question' })
+        .pressSequentially('Which day?', PATIENCE);
+      await page.getByPlaceholder('Option 1').pressSequentially('Monday');
+      await page.getByPlaceholder('Option 2').pressSequentially('Tuesday');
       await choose(page, 'Create poll');
     },
   },
