@@ -388,7 +388,9 @@ export function SelectRoomButton({
   trigger,
 }: SelectRoomButtonProps) {
   const roomStore = useRooms();
-  const scrollRef = useRef<HTMLDivElement>(null);
+  // State, not a ref: a sheet may draw its content after this has rendered, and
+  // the list then has to render again to fill it.
+  const [scroller, setScroller] = useState<HTMLDivElement | null>(null);
   const [menuAnchor, setMenuAnchor] = useState<RectCords>();
 
   const getRoomNameStr: SearchItemStrGetter<string> = useCallback(
@@ -405,7 +407,7 @@ export function SelectRoomButton({
 
   const virtualizer = useVirtualizer({
     count: rooms.length,
-    getScrollElement: () => scrollRef.current,
+    getScrollElement: () => scroller,
     estimateSize: () => 32,
     overscan: 5,
   });
@@ -481,7 +483,7 @@ export function SelectRoomButton({
                   }
                 />
               </Box>
-              <Scroll ref={scrollRef} size="300" hideTrack>
+              <Scroll ref={setScroller} size="300" hideTrack>
                 <Box
                   direction="Column"
                   gap="100"
@@ -573,7 +575,7 @@ export function SelectAuthorButton({
   trigger,
 }: SelectAuthorButtonProps) {
   const command = useCommand();
-  const scrollRef = useRef<HTMLDivElement>(null);
+  const [scroller, setScroller] = useState<HTMLDivElement | null>(null);
   const [menuAnchor, setMenuAnchor] = useState<RectCords>();
   const [query, setQuery] = useState('');
   const [foundAuthors, setAuthors, stamp, failAuthors, authorsFailed] = useStampedState<string[]>(
@@ -624,7 +626,7 @@ export function SelectAuthorButton({
 
   const virtualizer = useVirtualizer({
     count: authors.length,
-    getScrollElement: () => scrollRef.current,
+    getScrollElement: () => scroller,
     estimateSize: () => 32,
     overscan: 5,
   });
@@ -678,7 +680,7 @@ export function SelectAuthorButton({
                   placeholder={FILTER_NAMES.senders}
                 />
               </Box>
-              <Scroll ref={scrollRef} size="300" hideTrack>
+              <Scroll ref={setScroller} size="300" hideTrack>
                 <Box
                   direction="Column"
                   gap="100"
@@ -765,7 +767,7 @@ export function SelectMentionButton({
   trigger,
 }: SelectMentionButtonProps) {
   const command = useCommand();
-  const scrollRef = useRef<HTMLDivElement>(null);
+  const [scroller, setScroller] = useState<HTMLDivElement | null>(null);
   const [menuAnchor, setMenuAnchor] = useState<RectCords>();
   const [query, setQuery] = useState('');
   const [foundMentioned, setMentionedUsers, stamp, failMentioned, mentionedFailed] =
@@ -815,7 +817,7 @@ export function SelectMentionButton({
 
   const virtualizer = useVirtualizer({
     count: mentionedUsers.length,
-    getScrollElement: () => scrollRef.current,
+    getScrollElement: () => scroller,
     estimateSize: () => 32,
     overscan: 5,
   });
@@ -869,7 +871,7 @@ export function SelectMentionButton({
                   placeholder={FILTER_NAMES.mentions}
                 />
               </Box>
-              <Scroll ref={scrollRef} size="300" hideTrack>
+              <Scroll ref={setScroller} size="300" hideTrack>
                 <Box
                   direction="Column"
                   gap="100"
@@ -956,7 +958,7 @@ export function SelectDomainButton({
   trigger,
 }: SelectDomainButtonProps) {
   const command = useCommand();
-  const scrollRef = useRef<HTMLDivElement>(null);
+  const [scroller, setScroller] = useState<HTMLDivElement | null>(null);
   const [menuAnchor, setMenuAnchor] = useState<RectCords>();
   const [query, setQuery] = useState('');
   const [foundDomains, setDomains, stamp, failDomains, domainsFailed] = useStampedState<string[]>(
@@ -1002,7 +1004,7 @@ export function SelectDomainButton({
 
   const virtualizer = useVirtualizer({
     count: domains.length,
-    getScrollElement: () => scrollRef.current,
+    getScrollElement: () => scroller,
     estimateSize: () => 32,
     overscan: 5,
   });
@@ -1056,7 +1058,7 @@ export function SelectDomainButton({
                   placeholder={FILTER_NAMES.domains}
                 />
               </Box>
-              <Scroll ref={scrollRef} size="300" hideTrack>
+              <Scroll ref={setScroller} size="300" hideTrack>
                 <Box
                   direction="Column"
                   gap="100"

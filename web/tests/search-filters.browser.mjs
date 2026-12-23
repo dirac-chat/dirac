@@ -130,6 +130,23 @@ await check('a date saved on a phone stays, and Back takes it off again', async 
   await page.getByTestId('search-page-filters').waitFor();
 });
 
+await check('the rooms are listed on a phone, and one can be picked', async () => {
+  await openSearch();
+  // Once the page is quiet: nothing else then draws the list a second time.
+  await page.waitForTimeout(1500);
+  await button('In rooms').click();
+  await button('Harbor').waitFor();
+  await button('Lighthouse').click();
+  await searches({ rooms: 'elsewhere' }, 'the room is in the address');
+  await settled();
+  await sheetsOpen(1, 'the rooms stay open');
+  await back();
+  await sheetsOpen(0, 'they close');
+  await settled();
+  await button('In rooms').click();
+  await button('Harbor').waitFor();
+});
+
 await check('the order picked on a phone stays', async () => {
   await openSearch();
   await button('Newest').click();
