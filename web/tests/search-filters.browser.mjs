@@ -272,6 +272,32 @@ await check('a page opened from another sheet stays, and Back leaves it', async 
   );
 });
 
+await check('a search of this room suggests the people of this room', async () => {
+  await open(`/home/${encodeURIComponent(HERE)}/`, desktop);
+  await page.getByRole('textbox', { name: 'Search messages' }).click();
+  const asked = () =>
+    page.evaluate(() =>
+      window.mockBackend
+        .calls()
+        .filter((call) => call.method === 'search.suggest')
+        .map((call) => Object(call.params))
+        .map(({ kind, rooms }) => ({ kind, rooms: [...rooms].sort() }))
+    );
+  const menu = page.getByTestId('header-search-filters');
+  await menu.getByRole('button', { name: 'This room, #Harbor' }).click();
+  await menu.getByRole('button', { name: 'From a person' }).click();
+  await person(ALICE).waitFor();
+  const first = await until(asked, (got) => got.length > 0, 'people are asked for');
+  assert.deepEqual(first.at(-1), { kind: 'senders', rooms: [HERE] });
+  await page.locator('input[placeholder="From a person"]').click();
+  await page.keyboard.press('Escape');
+  await person(ALICE).waitFor({ state: 'detached' });
+  await menu.getByRole('button', { name: 'All of Home' }).click();
+  await menu.getByRole('button', { name: 'From a person' }).click();
+  const second = await until(asked, (got) => got.length > first.length, 'they are asked again');
+  assert.equal(second.at(-1).rooms.length, 2, 'the whole scope offers everyone in it');
+});
+
 if (errors.length > 0) failed.push(`page errors: ${errors.join('; ')}`);
 await browser.close();
 console.log(`search-filters: ${checks - failed.length} of ${checks} checks passed`);

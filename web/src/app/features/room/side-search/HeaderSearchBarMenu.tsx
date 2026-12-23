@@ -87,6 +87,8 @@ export function HeaderSearchBarMenu({
   submit,
 }: HeaderSearchBarMenuProps) {
   const popTop = anchor.y + anchor.height + 6;
+  // Suggested is what the rooms searched have: this room's alone, or the picked ones'.
+  const searchedRooms = pickedRooms.length > 0 ? pickedRooms : roomList;
 
   const row = (
     label: string,
@@ -186,7 +188,7 @@ export function HeaderSearchBarMenu({
             <Line variant="Surface" size="300" />
             {heading('Filters')}
             <SelectAuthorButton
-              roomScope={roomList}
+              roomScope={searchedRooms}
               selectedSenders={filters.senders}
               onChange={(next) => set('senders', listParam(next))}
               trigger={(openPicker) =>
@@ -200,7 +202,7 @@ export function HeaderSearchBarMenu({
               }
             />
             <SelectMentionButton
-              roomScope={roomList}
+              roomScope={searchedRooms}
               selectedMentionedUserIds={filters.mentionedUserIds}
               onChange={(next) => set('mentions', listParam(next))}
               trigger={(openPicker) =>
@@ -239,7 +241,7 @@ export function HeaderSearchBarMenu({
               }
             />
             <SelectDomainButton
-              roomScope={roomList}
+              roomScope={searchedRooms}
               selectedDomains={filters.domains}
               onChange={(next) => set('domains', listParam(next))}
               trigger={(openPicker) =>
@@ -253,7 +255,7 @@ export function HeaderSearchBarMenu({
               }
             />
             <ReactionFilterButton
-              roomScope={roomList}
+              roomScope={searchedRooms}
               reactionFilters={filters.reactions}
               onChange={(next) => set('reactions', stringifyReactionSearchParam(next))}
               trigger={(openPicker) =>

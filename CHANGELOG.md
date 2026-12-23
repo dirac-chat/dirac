@@ -43,6 +43,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - A flag, a family or a letter with an accent in front of a name is shown whole in an avatar without a picture, and spaces before a name no longer leave it blank.
 - Block All in the spam invites also blocks senders with a space in their user ID.
 - Commands that take server names, such as `/kick` and `/ban`, also take `localhost` and IP addresses.
+- A message search in one room suggests the people, sites and reactions of that room, no longer those of the whole space.
 
 ### Everything else
 
