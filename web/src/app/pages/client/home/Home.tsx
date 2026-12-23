@@ -97,6 +97,7 @@ import { PopOut } from '../../../components/popout';
 import { TouchReach } from '../../../styles/TouchReach.css';
 import { UnreadBadge } from '../../../components/unread-badge';
 import { WarmInviteSenders } from '../inbox/useInvitations';
+import { waysToBeginAtom } from '../../../state/waysToBegin';
 
 type HomeMenuProps = {
   requestClose: () => void;
@@ -542,7 +543,10 @@ export function Home() {
   const selectedThreadId = useSelectedThread();
   const pinnedRoomIds = usePinnedRoomIds();
   const pinnedRooms = usePinnedRooms();
-  const noRoomToDisplay = rooms.length === 0 && directs.length === 0 && inviteCount === 0;
+  const noRooms = rooms.length === 0 && directs.length === 0;
+  // The page beside the list offers the ways to begin: the list then only
+  // says that it is empty.
+  const waysBeside = useAtomValue(waysToBeginAtom);
   const [closedCategories, setClosedCategories] = useAtom(useClosedNavCategoriesAtom());
 
   // Home is drawn again whenever a room changes, so that a renamed room, a
@@ -677,9 +681,13 @@ export function Home() {
             <MessageSearchNavItem />
             <ExploreEntry />
           </NavCategory>
-          {noRoomToDisplay ? (
-            <HomeEmpty />
-          ) : (
+          {noRooms && waysBeside && (
+            <Text size="T300" priority="300" align="Center" style={{ padding: config.space.S400 }}>
+              No rooms yet
+            </Text>
+          )}
+          {noRooms && !waysBeside && inviteCount === 0 && <HomeEmpty />}
+          {(!noRooms || (!waysBeside && inviteCount > 0)) && (
             <>
               <PinnedRoomsCategory
                 allPinnedRoomIds={pinnedRoomIds}

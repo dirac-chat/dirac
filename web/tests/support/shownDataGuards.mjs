@@ -88,8 +88,6 @@ export const KNOWN = {
   // `navigateRoom` itself, which keeps the search beside the open room.
   'src/app/hooks/useRoomNavigate.ts': { [MESSAGES.roomAddress]: 2 },
   // From a page that is no room, into one: nothing is open beside it yet.
-  'src/app/features/create-chat/CreateChat.tsx': { [MESSAGES.roomAddress]: 1 },
-  'src/app/pages/client/direct/DirectCreate.tsx': { [MESSAGES.roomAddress]: 1 },
   // The kept read itself.
   'src/app/hooks/useKeptRead.ts': { [MESSAGES.directQuery]: 1 },
 };

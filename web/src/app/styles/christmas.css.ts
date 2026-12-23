@@ -170,7 +170,7 @@ export const WinterLogo = style({
   display: 'inline-flex',
   position: 'relative',
   selectors: {
-    // Its ring wears it.
-    [`${on} &::after`]: worn(31, 28.5, 9),
+    // Its ring wears it; the logo is 56 px.
+    [`${on} &::after`]: worn(24.8, 22.8, 7.2),
   },
 });

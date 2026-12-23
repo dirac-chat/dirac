@@ -43,11 +43,12 @@ import { followAddress } from '../state/leftRoom';
 import { EntryOwner, switchState, switchedOwner } from '../state/accountSwitch';
 import { ClientBindAtoms, ClientLayout, ClientRoot } from './client';
 import { Home } from './client/home';
-import { DirectCreate } from './client/direct';
 import { Invites, Notifications } from './client/inbox';
 import { ExploreRooms } from '../features/explore-rooms';
 import { SpacePage } from '../features/space-rooms';
 import { CreateBox } from '../features/create';
+import { NewChat } from '../features/new-chat';
+import { StartPage } from '../features/start-page';
 import { ClientCapabilities } from './client/ClientCapabilities';
 import { ClientNonUIFeatures } from './client/ClientNonUIFeatures';
 import { CallEmbedProvider, CallFrame } from '../components/CallEmbedProvider';
@@ -69,7 +70,6 @@ import { setAfterLoginRedirectPath } from './afterLoginRedirectPath';
 import { takeSsoReturnPath } from './auth/authHistory';
 import { isStaleClientEntry } from './client/clientHistory';
 import { adoptLegacyLastActivePath, getLastActivePath } from './lastActivePath';
-import { WelcomePage } from './client/WelcomePage';
 import { SidebarNav } from './client/SidebarNav';
 import { PageRoot } from '../components/page';
 import { ScreenSize } from '../hooks/useScreenSize';
@@ -338,7 +338,7 @@ export const createRouter = (
           }
         >
           <Route path={HOME_PATH}>
-            {mobile ? null : <Route index element={<WelcomePage />} />}
+            {mobile ? null : <Route index element={<StartPage />} />}
             <Route path={_CREATE_PATH} loader={createLoader('room')} element={null} />
             <Route
               path={_SEARCH_PATH}
@@ -353,7 +353,7 @@ export const createRouter = (
             <Route path={_JOIN_PATH} loader={aliasLoader} element={null} />
             <Route path={_NOTIFICATIONS_PATH} element={<Notifications />} />
             <Route path={_INVITES_PATH} element={<Invites />} />
-            <Route path={_NEW_CHAT_PATH} element={<DirectCreate />} />
+            <Route path={_NEW_CHAT_PATH} element={<NewChat />} />
             <Route path={_ROOM_PATH} element={<Room scope="home" />} />
           </Route>
           <Route path={EXPLORE_PATH} element={<ExploreRooms />} />
@@ -389,7 +389,7 @@ export const createRouter = (
                 }
                 return null;
               }}
-              element={<WelcomePage />}
+              element={null}
             />
           )}
           <Route path={_LOBBY_PATH} element={<SpacePage />} />
