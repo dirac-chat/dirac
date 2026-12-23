@@ -193,6 +193,28 @@ await check(
   }
 );
 
+await check('of very many different pictures the first hundred load', async () => {
+  const loaded = new Set();
+  const media = /\/example\.org\/boat(\d+)/;
+  await page.route(media, (route) => {
+    loaded.add(media.exec(route.request().url())[1]);
+    return route.fulfill({ status: 404, body: '' });
+  });
+  const boats = Array.from(
+    { length: 400 },
+    (_, id) => `<img data-mx-emoticon src="mxc://example.org/boat${id}" alt=":boat${id}:">`
+  ).join(' ');
+  const [row] = await show(html(`<p>${boats}</p>`));
+  await row.getByText(':boat399:').waitFor();
+  await until(
+    () => loaded.size,
+    (size) => size > 0
+  );
+  await page.waitForTimeout(1500);
+  await page.unroute(media);
+  assert.ok(loaded.size <= 100, `${loaded.size} pictures loaded`);
+});
+
 await check('styles cannot leave the message or hide a part of it', async () => {
   const cover =
     'position:fixed;top:0;left:0;width:100vw;height:100vh;z-index:9999;margin:-900px;' +

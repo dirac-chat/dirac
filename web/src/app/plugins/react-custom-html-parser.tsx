@@ -32,6 +32,7 @@ import * as css from '../styles/CustomHtml.css';
 import { getMxIdLocalPart } from '../utils/matrix';
 import { SPOILER_INSIDE, onlySpoilers, separateSpoilers } from '../utils/spoilers';
 import { inWrittenOrder, otherAddress, saysMoreThanRoom, setsDirection } from '../utils/linkWords';
+import { withFewPictures } from '../utils/messagePictures';
 import { Ink, THEMES, namedColor, readableColor } from '../utils/textColors';
 import { ADDRESS_OR_EMOJI_REG_G, sanitizeForRegex } from '../utils/regex';
 import { getHexcodeForEmoji, getShortcodeFor } from './emoji';
@@ -465,13 +466,15 @@ const heldBy = (
 type Around = { link: boolean; ink: Ink };
 
 /** Cleaned HTML as it is shown. */
-export const parseMessageHtml = (clean: string, options: HTMLReactParserOptions): ReactNode =>
-  parse(
+export const parseMessageHtml = (cleaned: string, options: HTMLReactParserOptions): ReactNode => {
+  const clean = withFewPictures(cleaned);
+  return parse(
     separateSpoilers(
       setsDirection(clean) ? clean.replace(/<a(?=[ >])/g, '<a data-apart="true"') : clean
     ),
     options
   );
+};
 
 const isWithin = (node: DOMNode, name: string): boolean => {
   for (let up = node.parent; up; up = up.parent) {
