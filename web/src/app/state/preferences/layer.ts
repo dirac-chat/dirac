@@ -58,12 +58,13 @@ const NEXT_WORD = 2_000;
 
 type Answered = { key: string; hear: (account: string, said: AccountSettings) => void };
 
-const parsed = <T>(text: string | null): T | undefined => {
+const parsed = (text: string | null): Record<string, unknown> => {
   try {
     const value: unknown = JSON.parse(text ?? 'null');
-    return typeof value === 'object' && value !== null ? (value as T) : undefined;
+    return typeof value === 'object' && value !== null ? { ...value } : {};
   } catch {
-    return undefined;
+    // Damaged: it starts over.
+    return {};
   }
 };
 
@@ -399,26 +400,27 @@ export class AccountsLayer {
   }
 
   private load(): void {
-    const stored = parsed<StoredYou>(this.read(YOU_KEY));
-    if (!stored?.you?.halves || !stored.you.own) {
+    const stored = parsed(this.read(YOU_KEY));
+    const you = follow.readYou(stored.you);
+    if (!you) {
       this.state = undefined;
       this.gave = {};
       return;
     }
     const accounts = Array.from(this.state?.kept.keys() ?? []);
-    this.gave = stored.gave ?? {};
+    const { gave } = stored;
+    this.gave = typeof gave === 'object' && gave !== null ? { ...gave } : {};
     const kept = new Map<string, ofAccount.AccountKept>();
     accounts.forEach((account) => kept.set(account, this.readAccount(account)));
-    const { follows } = stored.you;
+    const { follows } = you;
     // Before the accounts are known, the one followed shows as last time.
     if (follows !== undefined && !kept.has(follows)) kept.set(follows, this.readAccount(follows));
-    this.state = { you: stored.you, kept, known: this.state?.known ?? new Map() };
+    this.state = { you, kept, known: this.state?.known ?? new Map() };
   }
 
   /** What the page knew last of an account. */
   private readAccount(account: string): ofAccount.AccountKept {
-    const stored = parsed<ofAccount.AccountKept>(this.read(accountSettingsKey(account)));
-    return { ...ofAccount.unknownAccount(), ...stored };
+    return ofAccount.readAccount(parsed(this.read(accountSettingsKey(account))));
   }
 
   private read(key: string): string | null {

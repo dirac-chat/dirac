@@ -392,7 +392,8 @@ export const definitionOf = <K extends SettingName>(name: K): Definition<Setting
 
 export const SETTING_NAMES = Object.keys(definitions) as SettingName[];
 
-export const isSettingName = (name: string): name is SettingName => name in definitions;
+export const isSettingName = (name: string): name is SettingName =>
+  Object.prototype.hasOwnProperty.call(definitions, name);
 
 /** The part of an account a setting is kept in; undefined for this device's own. */
 export const partOf = (name: SettingName): SettingsPart | undefined => {

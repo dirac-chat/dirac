@@ -7,7 +7,7 @@ import type {
   SettingsPart,
 } from '../../../backend/protocol.gen';
 import { sameValue } from './same';
-import { SETTING_NAMES, definitionOf, partOf } from './table';
+import { SETTING_NAMES, definitionOf, isSettingName, partOf } from './table';
 import type { SettingName } from './values';
 
 /*
@@ -90,6 +90,64 @@ const withEntries = (own: Entries, drop: readonly SettingName[], put: Entries): 
   const next = { ...own };
   drop.forEach((name) => delete next[name]);
   return { ...next, ...put };
+};
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
+/** A value as it was stored, or undefined for what cannot be one. */
+export const readKept = (raw: unknown): Kept | undefined => {
+  if (!isRecord(raw) || raw.v === undefined) return undefined;
+  const { v, at, mine } = raw;
+  return { v, ...(typeof at === 'number' && { at }), ...(mine === true && { mine }) };
+};
+
+/** Values by name as they were stored, without those that cannot be read. */
+export const readByName = (raw: unknown): Record<string, Kept> =>
+  Object.fromEntries(
+    Object.entries(isRecord(raw) ? raw : {}).flatMap(([name, value]) => {
+      const kept = readKept(value);
+      return kept ? [[name, kept]] : [];
+    })
+  );
+
+export const readTexts = (raw: unknown): string[] =>
+  Array.isArray(raw) ? raw.filter((one) => typeof one === 'string') : [];
+
+const STATES: Half['state'][] = ['alone', 'starting', 'together', 'undecided', 'apart'];
+const WAYS: How[] = ['take', 'join', 'give', 'hand'];
+
+const readHalf = (raw: unknown): Half | undefined => {
+  if (!isRecord(raw)) return undefined;
+  const state = STATES.find((one) => one === raw.state);
+  const how = WAYS.find((one) => one === raw.how);
+  if (state === undefined || (state === 'starting' && how === undefined)) return undefined;
+  const differs = readTexts(raw.differs).filter(isSettingName);
+  return { state, ...(how && { how }), ...(state === 'undecided' && { differs }) };
+};
+
+/**
+ * The state as it was stored, value by value: one that cannot be read is
+ * missing. Undefined where it is not known what the device goes by: that
+ * starts over.
+ */
+export const readYou = (raw: unknown): You | undefined => {
+  if (!isRecord(raw) || !isRecord(raw.halves) || !isRecord(raw.own)) return undefined;
+  const { halves, follows } = raw;
+  const [you, youPrivate] = HALVES.map((name) => readHalf(halves[name]));
+  const followed = typeof follows === 'string';
+  const alone = you?.state === 'alone' && youPrivate?.state === 'alone';
+  if (!you || !youPrivate || followed === alone) return undefined;
+  const own = readByName(raw.own);
+  return {
+    ...(followed && { follows }),
+    halves: { you, youPrivate },
+    own: Object.fromEntries(Object.entries(own).filter(([name]) => isSettingName(name))),
+    waiting: readTexts(raw.waiting).filter(
+      (name) => isSettingName(name) && name in own
+    ) as SettingName[],
+    seen: readTexts(raw.seen),
+  };
 };
 
 const withHalf = (you: You, name: HalfName, half: Half): You =>

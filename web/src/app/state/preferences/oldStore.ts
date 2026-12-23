@@ -7,6 +7,8 @@ import { OldStore, tidyOld } from './table';
  * version that comes back finds what it knows.
  */
 export const OLD_STORE_KEY = 'settings';
+/** Where one that cannot be read goes when the first change takes its place. */
+export const UNREADABLE_KEY = 'settingsUnreadable';
 
 export type OldStoreRead = {
   old: OldStore;
@@ -22,7 +24,7 @@ const parse = (text: string | null): OldStoreRead => {
         return { old: parsed as OldStore, unreadable: false };
       }
     } catch {
-      // Damaged: as if nothing were there. The next change writes it anew.
+      // Damaged: as if nothing were there, until the first change.
     }
   }
   return { old: {}, unreadable: true };
@@ -57,6 +59,8 @@ export const changeOldStore = (
   const storage = pageStorage();
   const old = change(tidyOld(storage ? readOldStore().old : shown));
   try {
+    const before = storage?.getItem(OLD_STORE_KEY);
+    if (before && parse(before).unreadable) storage?.setItem(UNREADABLE_KEY, before);
     storage?.setItem(OLD_STORE_KEY, JSON.stringify(old));
     return { old, stored: storage !== undefined };
   } catch {

@@ -5,7 +5,7 @@ import {
   type SettingChange,
   type SettingsPart,
 } from '../../../backend/protocol.gen';
-import type { Kept } from './follow';
+import { type Kept, readByName, readTexts } from './follow';
 import { sameValue } from './same';
 import { SETTING_NAMES, carefulOf, definitionOf, partOf } from './table';
 import type { SettingName } from './values';
@@ -60,6 +60,19 @@ export const unknownAccount = (offer?: ByKey): AccountKept => ({
   waiting: {},
   ...(offer && { offer }),
 });
+
+/** As it was stored, value by value: what cannot be read is missing. */
+export const readAccount = (raw: unknown): AccountKept => {
+  if (typeof raw !== 'object' || raw === null) return unknownAccount();
+  const { values, keywords, careful, waiting, offer } = raw as Partial<AccountKept>;
+  return {
+    values: typeof values === 'object' && values !== null ? { ...values } : {},
+    keywords: readTexts(keywords),
+    careful: careful === true,
+    waiting: readByName(waiting),
+    ...(offer !== undefined && { offer: readByName(offer) }),
+  };
+};
 
 /** What the account's backend says. */
 export const accountHeard = (kept: AccountKept, settings: AccountSettings): AccountKept => {

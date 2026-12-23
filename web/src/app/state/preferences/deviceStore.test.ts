@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { afterEach, test } from 'node:test';
 import { SETTINGS } from '../../../backend/protocol.gen';
 import { DeviceStore } from './deviceStore';
-import { SETTING_NAMES, definitionOf, isAccountSetting, partOf } from './table';
+import { type OldStore, SETTING_NAMES, definitionOf, isAccountSetting, partOf } from './table';
 import type { SettingName } from './values';
 
 class MemoryStorage {
@@ -25,6 +25,9 @@ afterEach(() => {
   if (before) Object.defineProperty(globalThis, 'localStorage', before);
   else delete (globalThis as { localStorage?: unknown }).localStorage;
 });
+
+const isPlain = (value: unknown): value is object =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
 
 const open = (stored?: unknown) => {
   const storage = new MemoryStorage();
@@ -285,15 +288,68 @@ test('a theme under the system that is the same for both is that theme', () => {
   assert.deepEqual(kept(), { useSystemTheme: true });
 });
 
-test('a damaged store starts with the defaults, and the next change repairs it', () => {
+test('a store that cannot be read gives the defaults, and is kept aside at the first change', () => {
   ['', 'undefined', 'null', '{"themeId":', '[1]', '7', '"text"'].forEach((stored) => {
-    const { store, kept } = open(stored);
-    SETTING_NAMES.forEach((name) =>
-      assert.deepEqual(store.get(name), definitionOf(name).fallback(), `${stored} ${name}`)
-    );
+    const { store, storage, kept } = open(stored);
+    SETTING_NAMES.forEach((name) => {
+      assert.deepEqual(store.get(name), definitionOf(name).fallback(), `${stored} ${name}`);
+      assert.equal(store.says(name), false);
+      store.subscribe(name, () => undefined);
+    });
+    store.reload();
+    assert.deepEqual(Array.from(storage.items), [['settings', stored]], 'a start writes nothing');
     store.set('clock24', true);
     assert.deepEqual(kept(), { hour24Clock: true });
+    assert.equal(storage.items.get('settingsUnreadable'), stored === '' ? undefined : stored);
+    store.set('clock24', false);
+    assert.deepEqual(kept(), { hour24Clock: false });
+    assert.equal(storage.items.get('settingsUnreadable'), stored === '' ? undefined : stored);
   });
+});
+
+test('a value of a wrong shape is its default, and every other holds', () => {
+  const wrong = [null, 0, -1, 'x', [], [null], {}, { v: 1 }];
+  const { store: right } = open(CHOSEN);
+  const chosen = new Map(SETTING_NAMES.map((name) => [name, right.get(name)]));
+  /** Every place in the stored object, those inside of others too. */
+  const places = (value: unknown, path: string[] = []): string[][] => {
+    const inner = isPlain(value)
+      ? Object.entries(value).flatMap(([name, one]) => places(one, [...path, name]))
+      : [];
+    return path.length > 0 ? [path, ...inner] : inner;
+  };
+  const put = (value: unknown, [name, ...rest]: string[], to: unknown): unknown =>
+    name === undefined
+      ? to
+      : { ...(value as object), [name]: put((value as OldStore)[name], rest, to) };
+  places(CHOSEN).forEach((path) =>
+    wrong.forEach((value) => {
+      const stored = JSON.stringify(put(CHOSEN, path, value));
+      const { store, storage } = open(stored);
+      const lost = SETTING_NAMES.filter((name) => {
+        const now = store.get(name);
+        assert.deepEqual(definitionOf(name).check(now as never), now, `${name} in ${stored}`);
+        return JSON.stringify(now) !== JSON.stringify(chosen.get(name));
+      });
+      const what = `${path.join('.')} as ${JSON.stringify(value)}: ${lost.join()}`;
+      if (path[0] === 'notificationSettings') {
+        assert.ok(
+          lost.every((name) => /^(levels\.|keyword)/.test(name)),
+          what
+        );
+      } else if (path[0] === 'imageCompression') {
+        assert.ok(
+          lost.every((name) => name.startsWith('compress')),
+          what
+        );
+      }
+      if (!isPlain(path.reduce<unknown>((soFar, name) => (soFar as OldStore)[name], CHOSEN))) {
+        // Two where one stored value says two things.
+        assert.ok(lost.length <= 2, what);
+      }
+      assert.equal(storage.items.get('settings'), stored, 'nothing is written');
+    })
+  );
 });
 
 test('values no version knows are their defaults, and stay until that setting is changed', () => {

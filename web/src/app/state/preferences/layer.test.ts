@@ -403,3 +403,40 @@ test('a storage that takes nothing loses nothing in this page', async () => {
   await settle();
   assert.deepEqual(ann.values, { theme: 'dark', clock24: true });
 });
+
+test('a record that cannot be read starts over, and one value of it goes alone', async () => {
+  const device = newDevice();
+  const backends = new Map([[ANN, new Backend()]]);
+  const first = open(device, backends);
+  first.layer.accountsAre([ANN]);
+  first.layer.set('clock24', true);
+  first.layer.set('theme', 'dark');
+  await first.settle();
+  const whole = device.storage.getItem(YOU_KEY) as string;
+  const ofAnn = device.storage.getItem(accountSettingsKey(ANN)) as string;
+
+  const start = async (you: string, account = ofAnn) => {
+    device.storage.setItem(YOU_KEY, you);
+    device.storage.setItem(accountSettingsKey(ANN), account);
+    const next = open(device, backends);
+    next.layer.accountsAre([ANN]);
+    const before = [next.show('clock24'), next.show('theme')];
+    await next.settle();
+    // The account has them all the same.
+    assert.deepEqual([next.show('clock24'), next.show('theme')], [true, 'dark'], you);
+    assert.equal(next.layer.state?.you.halves.you.state, 'together', you);
+    return before;
+  };
+  const damaged = ['{"you":', '7', 'null', '[]', '{}', '{"you":{"halves":{},"own":{}}}'];
+  for (let index = 0; index < damaged.length; index += 1) {
+    // eslint-disable-next-line no-await-in-loop
+    await start(damaged[index]);
+  }
+  const { you, gave } = JSON.parse(whole);
+  const without = { ...you, own: { ...you.own, theme: 5, clock24: { v: true }, other: { v: 1 } } };
+  assert.deepEqual(await start(JSON.stringify({ you: without, gave })), [true, 'system']);
+  const lists = { ...you, waiting: 'theme', seen: [1, null] };
+  assert.deepEqual(await start(JSON.stringify({ you: lists, gave: [] })), [true, 'dark']);
+  await start(whole, '{"values":7,"keywords":{"a":1},"waiting":[],"offer":null}');
+  await start(whole, 'damaged');
+});
