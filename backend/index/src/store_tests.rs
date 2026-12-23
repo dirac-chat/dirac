@@ -1517,6 +1517,10 @@ fn the_file_opens_again() {
     }
     let index = Index::open(&path, Journal::Wal).unwrap();
     assert_eq!(find(&index, filter("kept")), ids(&["$1"]));
+    // Nothing was written for it: a full disk would have refused that, and
+    // there would be no search until a later start.
+    let log = std::fs::metadata(dir.join("search.sqlite3-wal"));
+    assert_eq!(log.map_or(0, |log| log.len()), 0);
     drop(index);
     std::fs::remove_dir_all(&dir).unwrap();
 }

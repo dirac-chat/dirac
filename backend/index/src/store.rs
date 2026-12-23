@@ -313,7 +313,12 @@ impl Index {
         // Before anything is set that the file keeps, as its journal mode.
         refuse_newer(&conn)?;
         add_functions(&conn)?;
-        conn.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
+        // Not set again: that is a write even where nothing changes, which a
+        // full disk refuses, and the index would not open.
+        const INCREMENTAL: i64 = 2;
+        if conn.query_row("PRAGMA auto_vacuum", [], |r| r.get::<_, i64>(0))? != INCREMENTAL {
+            conn.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
+        }
         let mode = match journal {
             Journal::Wal => "WAL",
             Journal::Truncate => "TRUNCATE",
@@ -341,11 +346,20 @@ impl Index {
         index.read_live_gaps_again()?;
         index.opened_choice = index.meta_number(CHOICE)?;
         // Words of a deleted message leave the word index at once, instead
-        // of at its next merge. The setting is kept in the table.
-        index.conn.execute(
-            "INSERT INTO fts (fts, rank) VALUES ('secure-delete', 1)",
+        // of at its next merge. The setting is kept in the table, and written
+        // only where it is not yet: a full disk takes no write, and is no
+        // reason to go without the search.
+        let set: bool = index.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM fts_config WHERE k = 'secure-delete' AND v = 1)",
             [],
+            |r| r.get(0),
         )?;
+        if !set {
+            index.conn.execute(
+                "INSERT INTO fts (fts, rank) VALUES ('secure-delete', 1)",
+                [],
+            )?;
+        }
         // Deleted text an earlier run could not write out of the files is,
         // now; if it still cannot be, the next removal tries again.
         let _ = index.finish_removal(false);
