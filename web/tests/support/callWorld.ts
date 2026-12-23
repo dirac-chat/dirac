@@ -84,8 +84,6 @@ export class CallWorld {
       this.fromScreen(JSON.parse(message) as Message);
       return null;
     });
-    // For going all over the app during a call.
-    backend.handle('notifications.list', async () => ({ notifications: [] }));
     backend.handle('call.transports', async () => {
       if (this.livekit === 'unreachable') throw backendError('network', 'Not reachable');
       return { transports: [], livekit: this.livekit };

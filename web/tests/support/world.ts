@@ -1377,13 +1377,6 @@ export class World {
         withheld: (this.searchIndex?.get().withheld ?? 0) > 0,
       };
     });
-    this.on('notifications.stillUnread', ({ messages }) =>
-      messages.map(({ roomId, eventId }) => {
-        const { events, details } = this.room(roomId);
-        const at = (id?: string) => events.findIndex((event) => event.eventId === id);
-        return at(eventId) > at(details.fullyReadEventId);
-      })
-    );
     this.on('user.rooms', ({ userId }) => this.roomsWith(userId));
     this.on('threads.more', () => ({ reachedEnd: true }));
     this.on('call.transports', () => ({ transports: [], livekit: false }));
