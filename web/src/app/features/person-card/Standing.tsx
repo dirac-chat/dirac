@@ -186,7 +186,8 @@ export function Standing({
 }) {
   const command = useCommand();
   const { busy, problem, run } = useDoing();
-  const facts = member && standing !== 'away' && <Facts roomId={roomId} member={member} />;
+  const byOthers = standing !== 'away' && standing !== 'asking';
+  const facts = member && byOthers && <Facts roomId={roomId} member={member} />;
   // Whether earlier messages went along with an invitation sent from here.
   const share = (
     <div className={css.Shared}>
@@ -218,7 +219,9 @@ export function Standing({
       </>
     );
   }
-  const title = `${standing === 'kicked' ? 'Kicked from' : 'Not in'} ${roomName}`;
+  // An invitation is also what lets someone in who asked.
+  const words = { kicked: 'Kicked from', asking: 'Asked to join', away: 'Not in' }[standing];
+  const title = `${words} ${roomName}`;
   return rights.invite ? (
     <InviteNotice roomId={roomId} userId={userId} title={title} facts={facts} />
   ) : (

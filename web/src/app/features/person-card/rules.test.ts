@@ -25,7 +25,7 @@ test('a person stands to the room as their membership says', () => {
   assert.equal(of('left', BRAM), 'kicked');
   assert.equal(of('left', ADA), 'away', 'who left by themselves was not kicked');
   assert.equal(of('left'), 'away');
-  assert.equal(of('knocked'), 'away');
+  assert.equal(of('knocked'), 'asking');
   assert.equal(standingOf(undefined), 'away', 'someone the room does not know');
 });
 

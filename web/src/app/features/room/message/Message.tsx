@@ -433,7 +433,7 @@ export function MessageHideUserMediaItem({ item, onClose }: MessageItemProps) {
       title={filtered ? UNHIDE_USER_MEDIA_TITLE : HIDE_USER_MEDIA_TITLE}
     >
       <Text className={css.MessageMenuItemText} as="span" size="T300" truncate>
-        {filtered ? "Unhide User's Media" : "Hide User's Media"}
+        {filtered ? 'Unhide media' : 'Hide media'}
       </Text>
     </MenuItem>
   );

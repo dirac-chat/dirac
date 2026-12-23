@@ -288,6 +288,12 @@ await mainViewSuite((check) => {
     await view.askedFor('room.ban', { roomId: HARBOR, userId: DOV });
     await inCard(view, 'Unban').click();
     await card(view).getByText('Not in Harbor Plans', { exact: true }).waitFor();
+
+    // Someone who asked to join is let in with an invitation.
+    await view.world('setMembership', HARBOR, DOV, 'knocked', DOV);
+    await card(view).getByText('Asked to join Harbor Plans', { exact: true }).waitFor();
+    await inCard(view, 'Invite').click();
+    await card(view).getByText('Invited to Harbor Plans', { exact: true }).waitFor();
   });
 
   check('blocking, mentions and media are done at once', { at }, async (view) => {

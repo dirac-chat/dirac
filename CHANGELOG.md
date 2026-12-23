@@ -12,6 +12,8 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - For someone who was kicked, banned or invited, the profile says by whom, when and why.
 - With several accounts, a profile shows which of them you are looking with.
 - The dot on a person's picture says Online, Away or Offline.
+- For someone who asked to join a room, the profile says so.
+- Hide User's Media in the menu of a message is called Hide media, as on the profile.
 
 ### Code
 

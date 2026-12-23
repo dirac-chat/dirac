@@ -78,9 +78,7 @@ export const HIDDEN_ROOM_MEDIA_PREFIX = 'room:';
 export const hiddenRoomMediaKey = (roomId: string): string =>
   `${HIDDEN_ROOM_MEDIA_PREFIX}${roomId}`;
 
-// Shared hover explanations for the "Hide User's Media" action, used by every
-// surface that offers it (message context menu, profile options menu) so the
-// wording never drifts between them.
+// What "Hide media" and "Unhide media" in a message's menu say on hovering.
 export const HIDE_USER_MEDIA_TITLE =
   'Blur all media and link previews this user posts, everywhere, until revealed per item. ' +
   'Softer than blocking — their messages still arrive. Manage the list under ' +

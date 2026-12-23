@@ -281,7 +281,7 @@ const run = async () => {
   // Everything the friend posts is filtered from the first device: their
   // pictures are covered as "Filtered", the account keeps the list, and the
   // second device follows while it is open.
-  await messageMenu(first, words, "Hide User's Media");
+  await messageMenu(first, words, 'Hide media');
   await chip(first, harbor, 'Filtered').waitFor(PATIENCE);
   await eventually(async () => (await lists()).users.includes(friend.userId), PATIENCE);
   await chip(second, harbor, 'Filtered').waitFor(PATIENCE);

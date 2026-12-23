@@ -1,7 +1,7 @@
 import type { Member, Membership } from '../../../backend/protocol.gen';
 
 /** How a person stands to the room the card is opened for. */
-export type Standing = 'here' | 'invited' | 'banned' | 'kicked' | 'away';
+export type Standing = 'here' | 'invited' | 'banned' | 'kicked' | 'asking' | 'away';
 
 export const standingOf = (
   member: Pick<Member, 'userId' | 'membership' | 'changedBy'> | undefined
@@ -10,7 +10,7 @@ export const standingOf = (
   const { membership, changedBy, userId } = member;
   if (membership === 'joined') return 'here';
   if (membership === 'invited' || membership === 'banned') return membership;
-  // Who asks to be let in is not here either; an invitation lets them in.
+  if (membership === 'knocked') return 'asking';
   if (membership === 'left' && changedBy && changedBy !== userId) return 'kicked';
   return 'away';
 };

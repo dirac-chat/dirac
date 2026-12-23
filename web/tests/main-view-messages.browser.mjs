@@ -35,7 +35,7 @@ await mainViewSuite((check) => {
       'Reply in Thread',
       'Read Receipts',
       'Copy Text',
-      "Hide User's Media",
+      'Hide media',
       'Copy Link',
       'Pin Message',
       'Delete',
