@@ -59,6 +59,32 @@ try {
     assert.equal(await page.locator('#m code').textContent(), 'if (a) return "b";');
   }
 
+  // The header names the language as people know it, or the name as it was
+  // written, and says how long a folded block is.
+  const headerOf = async (language, text) => {
+    await page.evaluate(
+      (shown) => window.codeBlocks.show({ messages: [shown] }),
+      message(`header-${language}`, language, text)
+    );
+    return (await page.locator('header, [data-copy="skip"]').first().textContent()).trim();
+  };
+  assert.equal(await headerOf('ts', 'let a;'), 'TypeScriptCopy');
+  assert.equal(await headerOf('no-such-language', 'let a;'), 'no-such-languageCopy');
+  assert.equal(await headerOf('', 'let a;'), 'CodeCopy');
+  assert.equal(await headerOf('', '{ "a": 1 }'), 'JSONCopy');
+  assert.equal(await headerOf('sh', 'ls\n'.repeat(20)), 'Shell20 linesCopy');
+
+  // The button that unfolds a block can be used without seeing it.
+  const fold = page.getByRole('button', { name: 'Show all lines' });
+  assert.equal(await fold.getAttribute('aria-expanded'), 'false');
+  const controlled = await fold.getAttribute('aria-controls');
+  assert.equal(
+    await page.evaluate((id) => document.getElementById(id)?.textContent, controlled),
+    'ls\n'.repeat(20)
+  );
+  await fold.press('Enter');
+  assert.equal(await fold.getAttribute('aria-expanded'), 'true');
+
   // What stands in code is text, whatever it says.
   const markup = '<img src="x" onerror="alert(1)"><b>a</b> &amp; <script>let a;</script>';
   await page.evaluate(
@@ -116,7 +142,7 @@ try {
       [step.toString(), argument]
     );
   const unfolded = await bareAfter(() =>
-    /** @type {HTMLElement} */ (document.querySelector('[aria-label="Expand"]')).click()
+    /** @type {HTMLElement} */ (document.querySelector('[aria-expanded="false"]')).click()
   );
   assert.deepEqual(unfolded, { bare: [], grown: 0 });
   for (const share of [0.5, 1, 0.2, 0.8]) {
@@ -161,7 +187,7 @@ try {
     });
   const selected = await select();
   assert.equal(selected.trimEnd(), mixed.trimEnd());
-  await page.getByRole('button', { name: 'Expand' }).click();
+  await page.getByRole('button', { name: 'Show all lines' }).click();
   await select();
   await page.waitForTimeout(700);
   assert.equal(await page.evaluate(() => window.getSelection().toString()), selected);
@@ -173,7 +199,7 @@ try {
     const plain = end.querySelector('.token') === null;
     window.getSelection().setBaseAndExtent(blocks[0], 0, end.firstChild, 3);
     const before = window.getSelection().toString();
-    /** @type {HTMLElement} */ (document.querySelector('#held [aria-label="Expand"]')).click();
+    /** @type {HTMLElement} */ (document.querySelector('#held [aria-expanded="false"]')).click();
     await new Promise((resolve) => {
       setTimeout(resolve, 700);
     });
