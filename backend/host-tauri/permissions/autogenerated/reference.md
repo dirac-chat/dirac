@@ -14,6 +14,7 @@ Lets the window run the backend: talk to it, check that its answers still come, 
 - `allow-save`
 - `allow-cancel-save`
 - `allow-stage-share`
+- `allow-amend-share`
 - `allow-store-encryption`
 - `allow-set-aside-unreadable-data`
 - `allow-page-storage-load`
@@ -35,6 +36,32 @@ Lets the window run the backend: talk to it, check that its answers still come, 
 <th>Description</th>
 </tr>
 
+
+<tr>
+<td>
+
+`dirac-host-tauri:allow-amend-share`
+
+</td>
+<td>
+
+Enables the amend_share command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`dirac-host-tauri:deny-amend-share`
+
+</td>
+<td>
+
+Denies the amend_share command without any pre-configured scope.
+
+</td>
+</tr>
 
 <tr>
 <td>

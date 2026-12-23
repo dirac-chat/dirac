@@ -1,5 +1,6 @@
-// A photo that says where it was taken, for the suites of the screens that
-// upload pictures. The place is an invented name in the EXIF's GPS directory.
+// A photo and a film that say where they were taken, for the suites of the
+// screens that upload them. The place is an invented name, in the photo in the
+// EXIF's GPS directory.
 
 import { readFile } from 'node:fs/promises';
 
@@ -41,6 +42,24 @@ const photo = async () => {
 
 /** The photo as a file for a file chooser. */
 export const PLACED_PHOTO = { name: 'photo.jpg', mimeType: 'image/jpeg', buffer: await photo() };
+
+const film = async () => {
+  const box = (type, content) => {
+    const bytes = Buffer.alloc(8 + content.length);
+    bytes.writeUInt32BE(bytes.length, 0);
+    bytes.write(type, 4, 'latin1');
+    bytes.set(content, 8);
+    return bytes;
+  };
+  const about = [box('\xa9mod', Buffer.from(CAMERA)), box('\xa9xyz', Buffer.from(PLACE))];
+  return Buffer.concat([
+    await readFile(new URL('../fixtures/share/pattern.mp4', import.meta.url)),
+    box('udta', Buffer.concat(about)),
+  ]);
+};
+
+/** The film's bytes. */
+export const PLACED_FILM = await film();
 
 /** Of a file's bytes: whether they still name the camera and the place. */
 export const tells = (bytes) => ({

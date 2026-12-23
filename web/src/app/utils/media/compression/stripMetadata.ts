@@ -1,9 +1,10 @@
 /* eslint-disable no-bitwise, no-continue, no-use-before-define */
 
 // Unconditional, lossless geo-data stripping. Removes the GPS IFD, embedded
-// EXIF thumbnail (which can itself carry geo), and location XMP properties from
-// JPEG / PNG / WebP / HEIC / AVIF / TIFF containers WITHOUT re-encoding pixels. Camera/lens/exposure
-// EXIF and PNG text chunks (character cards / AI-gen payloads) are preserved.
+// EXIF thumbnail (which can itself carry geo), and the places XMP and IPTC name
+// from JPEG / PNG / GIF / WebP / HEIC / AVIF / TIFF containers WITHOUT
+// re-encoding pixels. Camera/lens/exposure EXIF and PNG text chunks (character
+// cards / AI-gen payloads) are preserved. Films are in ../filmPlace.ts.
 //
 // See docs/media.md, "Metadata policy".
 
@@ -36,6 +37,8 @@ const GPS_INFO_TAG = 0x8825;
 const EXIF_IFD_TAG = 0x8769;
 const INTEROP_IFD_TAG = 0xa005;
 const XMP_TAG = 0x02bc;
+const IPTC_TAG = 0x83bb;
+const PHOTOSHOP_TAG = 0x8649;
 
 const EXIF_HEADER = 'Exif\0\0';
 
@@ -201,7 +204,7 @@ const blankIfd = (bytes: Uint8Array, offset: number) => {
   bytes.fill(0, offset, end);
 };
 
-// Takes GPS (and the location properties of an XMP packet) out of a TIFF in
+// Takes GPS (and the places an XMP, IPTC or Photoshop block names) out of a TIFF in
 // place: nothing else moves, so it also serves a whole TIFF file, whose pixels
 // are found by their offsets. Says whether there was anything to take out.
 const dropTiffGeoInPlace = (bytes: Uint8Array): boolean => {
@@ -227,9 +230,11 @@ const dropTiffGeoInPlace = (bytes: Uint8Array): boolean => {
         count -= 1;
         view.setUint16(ifd, count, little);
         changed = true;
-      } else if (tag === XMP_TAG) {
+      } else {
+        const clean = TIFF_PACKETS.get(tag);
         const start = u32(entry + 8);
-        if (blankXmpLocation(bytes.subarray(start, start + u32(entry + 4)))) changed = true;
+        const size = (TIFF_TYPE_SIZES[u16(entry + 2)] ?? 0) * u32(entry + 4);
+        if (clean && size > 4 && clean(bytes.subarray(start, start + size))) changed = true;
       }
     }
     ifd = u32(ifd + 2 + count * 12);
@@ -251,17 +256,29 @@ const stripExifTiff = (bytes: Uint8Array): Uint8Array | null => {
 
     return serializeTiff(reader.little, parsed.ifd);
   } catch {
-    // Too damaged to rebuild: take out what can be found, move nothing.
-    const copy = bytes.slice();
-    return dropTiffGeoInPlace(copy) ? copy : null;
+    return null;
   }
+};
+
+// An EXIF block that has to keep its length.
+const stripExifInPlace = (tiff: Uint8Array): boolean => {
+  const dropped = dropTiffGeoInPlace(tiff);
+  // What is left to do takes rebuilding: the thumbnail, GPS deeper inside.
+  const rebuilt = stripExifTiff(tiff);
+  if (!rebuilt || rebuilt.length > tiff.length) return dropped;
+  // Zero-fill the freed tail: the IFD chain does not refer to it.
+  tiff.fill(0);
+  tiff.set(rebuilt);
+  return true;
 };
 
 // An EXIF payload as it is in a PNG or WebP chunk: some encoders put JPEG's
 // `Exif\0\0` before the TIFF there too.
 const stripExifChunk = (data: Uint8Array): Uint8Array | null => {
   const start = readAscii(data, 0, EXIF_HEADER.length) === EXIF_HEADER ? EXIF_HEADER.length : 0;
-  const rebuilt = stripExifTiff(data.subarray(start));
+  const tiff = data.slice(start);
+  const dropped = dropTiffGeoInPlace(tiff);
+  const rebuilt = stripExifTiff(tiff) ?? (dropped ? tiff : null);
   return rebuilt && (start ? concat([data.subarray(0, start), rebuilt]) : rebuilt);
 };
 
@@ -270,9 +287,10 @@ const stripExifChunk = (data: Uint8Array): Uint8Array | null => {
 // ---------------------------------------------------------------------------
 
 // Coordinates under any prefix (`exif:GPSLatitude`, and what drones write,
-// `drone-dji:GpsLatitude`), and the IPTC locations.
+// `drone-dji:GpsLatitude`), and the places IPTC and Photoshop name.
 const XMP_LOCATION_NAME =
-  '(?:[\\w.-]+:(?:G[Pp][Ss]\\w+|Latitude|Longitude)|Iptc4xmp(?:Ext|Core):Location\\w*)';
+  '(?:[\\w.-]+:(?:G[Pp][Ss]\\w+|Latitude|Longitude)|photoshop:(?:City|State|Country)|' +
+  'Iptc4xmp(?:Ext|Core):(?:Location\\w*|CountryCode))';
 
 const XMP_LOCATION_PATTERNS: RegExp[] = [
   new RegExp(`\\s+${XMP_LOCATION_NAME}\\s*=\\s*(?:"[^"]*"|'[^']*')`, 'g'),
@@ -292,7 +310,7 @@ const stripXmpLocation = (xmp: string): string | null => {
 };
 
 // The same with spaces in their place, where the packet must keep its length.
-const blankXmpLocation = (bytes: Uint8Array): boolean => {
+export const blankXmpLocation = (bytes: Uint8Array): boolean => {
   let changed = false;
   XMP_LOCATION_PATTERNS.forEach((pattern) => {
     // One character for each byte, so that a match's index is a byte's.
@@ -306,94 +324,206 @@ const blankXmpLocation = (bytes: Uint8Array): boolean => {
 };
 
 // ---------------------------------------------------------------------------
-// JPEG
+// IPTC — the places a caption names, in the block Photoshop introduced.
+// ---------------------------------------------------------------------------
+
+// Of record 2: content location code and name, city, sublocation, state,
+// country code and country.
+const IPTC_PLACES = new Set([26, 27, 90, 92, 95, 100, 101]);
+
+// Closes up what is left and fills the end with zeros, which end the block.
+const dropIptcPlaces = (bytes: Uint8Array): boolean => {
+  let read = 0;
+  let write = 0;
+  while (read + 5 <= bytes.length && bytes[read] === 0x1c) {
+    const length = bytes[read + 3] * 256 + bytes[read + 4];
+    const end = read + 5 + length;
+    // The top bit says that a longer length follows: no place's name does.
+    if (length >= 0x8000 || end > bytes.length) break;
+    if (bytes[read + 1] !== 2 || !IPTC_PLACES.has(bytes[read + 2])) {
+      bytes.copyWithin(write, read, end);
+      write += end - read;
+    }
+    read = end;
+  }
+  if (read === write) return false;
+  bytes.copyWithin(write, read);
+  bytes.fill(0, bytes.length - (read - write));
+  return true;
+};
+
+const cleanPhotoshop = (bytes: Uint8Array): boolean => {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  let changed = false;
+  let offset = 0;
+  while (offset + 12 <= bytes.length && readAscii(bytes, offset, 4) === '8BIM') {
+    const id = view.getUint16(offset + 4, false);
+    // A name with its length before it, then the size, both on even offsets.
+    const size = offset + 6 + 2 * Math.ceil((bytes[offset + 6] + 1) / 2);
+    if (size + 4 > bytes.length) break;
+    const start = size + 4;
+    const end = start + view.getUint32(size, false);
+    if (end > bytes.length) break;
+    const clean = PHOTOSHOP_BLOCKS.get(id);
+    if (clean?.(bytes.subarray(start, end))) changed = true;
+    offset = end + (end % 2 === offset % 2 ? 0 : 1);
+  }
+  return changed;
+};
+
+const PHOTOSHOP_BLOCKS = new Map<number, (bytes: Uint8Array) => boolean>([
+  [0x0404, dropIptcPlaces],
+  [0x0422, stripExifInPlace],
+  [0x0424, blankXmpLocation],
+]);
+
+const TIFF_PACKETS = new Map<number, (bytes: Uint8Array) => boolean>([
+  [XMP_TAG, blankXmpLocation],
+  [IPTC_TAG, dropIptcPlaces],
+  [PHOTOSHOP_TAG, cleanPhotoshop],
+]);
+
+// ---------------------------------------------------------------------------
+// JPEG — every block keeps its length: what comes after the main picture (a
+// gain map, the film of a motion photo) is found by its offset.
 // ---------------------------------------------------------------------------
 
 const XMP_NS = 'http://ns.adobe.com/xap/1.0/\0';
+const XMP_EXTENSION_NS = 'http://ns.adobe.com/xmp/extension/\0';
+// After it come the packet's checksum, its size and the offset in it.
+const XMP_EXTENSION_HEAD = XMP_EXTENSION_NS.length + 40;
+const PHOTOSHOP_HEADER = 'Photoshop 3.0\0';
 
-const stripJpegGeo = (bytes: Uint8Array): Uint8Array | null => {
-  if (bytes.length < 4 || bytes[0] !== 0xff || bytes[1] !== 0xd8) return null;
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-
-  const segments: Uint8Array[] = [bytes.subarray(0, 2)]; // SOI
-  let offset = 2;
-  let changed = false;
-
-  while (offset + 4 <= bytes.length) {
-    if (bytes[offset] !== 0xff) break;
-    const marker = bytes[offset + 1];
-    // Any number of fill bytes may stand before a marker.
-    if (marker === 0xff) {
-      segments.push(bytes.subarray(offset, offset + 1));
-      offset += 1;
-      continue;
-    }
-    // SOS (0xDA) — rest is entropy-coded scan data; copy verbatim and stop.
-    if (marker === 0xda) {
-      segments.push(bytes.subarray(offset));
-      offset = bytes.length;
-      break;
-    }
-    // Standalone markers without length (RSTn, TEM) — shouldn't appear here.
-    if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) {
-      segments.push(bytes.subarray(offset, offset + 2));
-      offset += 2;
-      continue;
-    }
-    const length = view.getUint16(offset + 2, false);
-    const segStart = offset;
-    const segEnd = offset + 2 + length;
-    if (segEnd > bytes.length) break;
-    const dataStart = offset + 4;
-    const data = bytes.subarray(dataStart, segEnd);
-
-    if (marker === 0xe1 && readAscii(data, 0, 6) === EXIF_HEADER) {
-      const tiff = data.subarray(6);
-      const rebuilt = stripExifTiff(tiff);
-      if (rebuilt) {
-        changed = true;
-        const payload = new Uint8Array(6 + rebuilt.length);
-        payload.set(new TextEncoder().encode(EXIF_HEADER), 0);
-        payload.set(rebuilt, 6);
-        segments.push(buildJpegSegment(0xe1, payload));
-      } else {
-        segments.push(bytes.subarray(segStart, segEnd));
-      }
-    } else if (marker === 0xe1 && readAscii(data, 0, XMP_NS.length) === XMP_NS) {
-      const xmp = new TextDecoder('utf-8').decode(data.subarray(XMP_NS.length));
-      const stripped = stripXmpLocation(xmp);
-      if (stripped !== null) {
-        changed = true;
-        const enc = new TextEncoder();
-        const head = enc.encode(XMP_NS);
-        const body = enc.encode(stripped);
-        const payload = new Uint8Array(head.length + body.length);
-        payload.set(head, 0);
-        payload.set(body, head.length);
-        segments.push(buildJpegSegment(0xe1, payload));
-      } else {
-        segments.push(bytes.subarray(segStart, segEnd));
-      }
-    } else {
-      segments.push(bytes.subarray(segStart, segEnd));
-    }
-    offset = segEnd;
+const cleanJpegBlock = (marker: number, data: Uint8Array): boolean => {
+  const starts = (header: string) => readAscii(data, 0, header.length) === header;
+  if (marker === 0xe1) {
+    if (starts(EXIF_HEADER)) return stripExifInPlace(data.subarray(EXIF_HEADER.length));
+    if (starts(XMP_NS)) return blankXmpLocation(data.subarray(XMP_NS.length));
+    if (starts(XMP_EXTENSION_NS)) return blankXmpLocation(data.subarray(XMP_EXTENSION_HEAD));
   }
-
-  if (offset < bytes.length) segments.push(bytes.subarray(offset));
-  if (!changed) return null;
-  return concat(segments);
+  if (marker === 0xed && starts(PHOTOSHOP_HEADER)) {
+    return cleanPhotoshop(data.subarray(PHOTOSHOP_HEADER.length));
+  }
+  return false;
 };
 
-const buildJpegSegment = (marker: number, payload: Uint8Array): Uint8Array => {
-  const length = payload.length + 2;
-  const seg = new Uint8Array(payload.length + 4);
-  seg[0] = 0xff;
-  seg[1] = marker;
-  seg[2] = (length >> 8) & 0xff;
-  seg[3] = length & 0xff;
-  seg.set(payload, 4);
-  return seg;
+// Cleans the picture that starts at `start`, and says where it ends.
+const cleanJpeg = (bytes: Uint8Array, start: number): { changed: boolean; end: number } => {
+  let offset = start + 2; // SOI
+  let changed = false;
+  while (offset + 4 <= bytes.length) {
+    const marker = bytes[offset + 1];
+    if (bytes[offset] !== 0xff) break;
+    if (marker === 0xd9) return { changed, end: offset + 2 };
+    if (marker === 0xff) {
+      offset += 1; // any number of fill bytes may stand before a marker
+    } else if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) {
+      offset += 2; // without a length
+    } else {
+      const end = offset + 2 + bytes[offset + 2] * 256 + bytes[offset + 3];
+      if (end > bytes.length) break;
+      if (cleanJpegBlock(marker, bytes.subarray(offset + 4, end))) changed = true;
+      offset = end;
+      if (marker === 0xda) {
+        // The scan: up to the next marker that is not part of it.
+        while (
+          offset + 1 < bytes.length &&
+          (bytes[offset] !== 0xff ||
+            bytes[offset + 1] === 0 ||
+            (bytes[offset + 1] >= 0xd0 && bytes[offset + 1] <= 0xd7))
+        ) {
+          offset += 1;
+        }
+      }
+    }
+  }
+  const ended = bytes[offset] === 0xff && bytes[offset + 1] === 0xd9;
+  return { changed, end: ended ? offset + 2 : bytes.length };
+};
+
+const indexOfBytes = (bytes: Uint8Array, wanted: number[], from: number): number => {
+  const [first] = wanted;
+  for (let at = bytes.indexOf(first, from); at >= 0; at = bytes.indexOf(first, at + 1)) {
+    let same = 1;
+    while (same < wanted.length && bytes[at + same] === wanted[same]) same += 1;
+    if (same === wanted.length) return at;
+  }
+  return -1;
+};
+
+const JPEG_START = [0xff, 0xd8, 0xff];
+const FILM_START = [0x66, 0x74, 0x79, 0x70]; // ftyp
+
+type Range = { start: number; end: number };
+
+// Cleans a JPEG and the pictures after it, and says where films are among them.
+const cleanJpegFile = (bytes: Uint8Array): { changed: boolean; films: Range[] } => {
+  const films: Range[] = [];
+  let { changed, end } = cleanJpeg(bytes, 0);
+  while (end < bytes.length) {
+    const picture = indexOfBytes(bytes, JPEG_START, end);
+    const film = indexOfBytes(bytes, FILM_START, end + 4) - 4;
+    if (film >= 0 && (picture < 0 || film < picture)) {
+      let box = readIsoBox(bytes, film, bytes.length);
+      end = film + 8;
+      while (box && /^[\w ]{4}$/.test(box.type)) {
+        end = box.end;
+        box = readIsoBox(bytes, end, bytes.length);
+      }
+      films.push({ start: film, end });
+    } else if (picture >= 0) {
+      const next = cleanJpeg(bytes, picture);
+      if (next.changed) changed = true;
+      end = next.end;
+    } else {
+      break;
+    }
+  }
+  return { changed, films };
+};
+
+const stripJpegGeo = (bytes: Uint8Array): Uint8Array | null => {
+  const out = bytes.slice();
+  return cleanJpegFile(out).changed ? out : null;
+};
+
+// ---------------------------------------------------------------------------
+// GIF — an XMP packet stands between its header and 258 bytes that lead every
+// reader to its end, or in blocks of up to 255 bytes like other data.
+// ---------------------------------------------------------------------------
+
+const GIF_XMP = [0x21, 0xff, 0x0b, ...new TextEncoder().encode('XMP DataXMP')];
+
+const stripGifGeo = (bytes: Uint8Array): Uint8Array | null => {
+  const out = bytes.slice();
+  let changed = false;
+  let at = indexOfBytes(out, GIF_XMP, 0);
+  while (at >= 0) {
+    const start = at + GIF_XMP.length;
+    if (out[start] === 0x3c) {
+      const trailer = indexOfBytes(out, [0x01, 0xff, 0xfe, 0xfd], start);
+      const end = trailer < 0 ? start : trailer;
+      if (blankXmpLocation(out.subarray(start, end))) changed = true;
+    } else {
+      const blocks: Uint8Array[] = [];
+      let block = start;
+      while (out[block]) {
+        blocks.push(out.subarray(block + 1, block + 1 + out[block]));
+        block += 1 + out[block];
+      }
+      const packet = concat(blocks);
+      if (blankXmpLocation(packet)) {
+        changed = true;
+        let read = 0;
+        blocks.forEach((data) => {
+          data.set(packet.subarray(read, read + data.length));
+          read += data.length;
+        });
+      }
+    }
+    at = indexOfBytes(out, GIF_XMP, start);
+  }
+  return changed ? out : null;
 };
 
 // ---------------------------------------------------------------------------
@@ -412,7 +542,7 @@ const crc32Table = (() => {
   return table;
 })();
 
-const crc32 = (bytes: Uint8Array): number => {
+export const crc32 = (bytes: Uint8Array): number => {
   let crc = 0xffffffff;
   for (let i = 0; i < bytes.length; i += 1) {
     crc = crc32Table[(crc ^ bytes[i]) & 0xff] ^ (crc >>> 8);
@@ -433,7 +563,7 @@ const buildPngChunk = (type: string, data: Uint8Array): Uint8Array => {
 };
 
 // Those, and a coordinate in a text chunk of its own (`exif:GPSLatitude`).
-const PNG_PLACE_KEYWORD = /^raw profile type (?:exif|app1|xmp)$|^(?:[\w.-]+:)?gps/;
+const PNG_PLACE_KEYWORD = /^raw profile type (?:exif|app1|xmp|iptc|8bim)$|^(?:[\w.-]+:)?gps/;
 
 const stripPngGeo = (bytes: Uint8Array): Uint8Array | null => {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -745,14 +875,7 @@ const stripHeicGeo = (bytes: Uint8Array): Uint8Array | null => {
 const stripExifItem = (payload: Uint8Array): boolean => {
   if (payload.length < 4) return false;
   const tiff = payload.subarray(Math.min(4 + readUintBE(payload, 0, 4), payload.length));
-  const rebuilt = stripExifTiff(tiff);
-  if (!rebuilt) return false; // no GPS / thumbnail → nothing to strip
-  // Aligning its values can make a rebuilt block longer than a tight one was.
-  if (rebuilt.length > tiff.length) return dropTiffGeoInPlace(tiff);
-  // Zero-fill the freed tail: the IFD chain does not refer to it.
-  tiff.fill(0);
-  tiff.set(rebuilt);
-  return true;
+  return stripExifInPlace(tiff);
 };
 
 // ---------------------------------------------------------------------------
@@ -771,6 +894,7 @@ const concat = (parts: Uint8Array[]): Uint8Array => {
 export const stripGeoMetadataBytes = (bytes: Uint8Array, format: string): Uint8Array | null => {
   try {
     if (format === 'jpeg') return stripJpegGeo(bytes);
+    if (format === 'gif') return stripGifGeo(bytes);
     if (format === 'png') return stripPngGeo(bytes);
     if (format === 'webp') return stripWebpGeo(bytes);
     if (format === 'heic' || format === 'avif') return stripHeicGeo(bytes);
@@ -781,5 +905,22 @@ export const stripGeoMetadataBytes = (bytes: Uint8Array, format: string): Uint8A
     return null;
   } catch {
     return null;
+  }
+};
+
+// Where films are inside a picture's file, as in a motion photo.
+export const filmsInPicture = (bytes: Uint8Array, format: string): Range[] => {
+  try {
+    if (format === 'jpeg') return cleanJpegFile(bytes.slice()).films;
+    if (format !== 'heic') return [];
+    const films: Range[] = [];
+    let box = readIsoBox(bytes, 0, bytes.length);
+    while (box) {
+      if (box.type === 'mpvd') films.push({ start: box.dataStart, end: box.dataEnd });
+      box = readIsoBox(bytes, box.end, bytes.length);
+    }
+    return films;
+  } catch {
+    return [];
   }
 };

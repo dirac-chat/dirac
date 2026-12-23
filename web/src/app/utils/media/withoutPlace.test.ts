@@ -209,7 +209,7 @@ test('a PNG drops metadata in text it cannot look into, and keeps other text', a
 test('other files are handed on as they are, and only their first bytes are read', async () => {
   const type = box('ftyp', text('isom'), u32(0), text('mp42'));
   await Promise.all(
-    [type, text('%PDF-1.7'), new Uint8Array(), text('GIF89a')].map(async (bytes) => {
+    [type, text('%PDF-1.7'), new Uint8Array(), box('ftyp', text('isom'))].map(async (bytes) => {
       const file = new File([bytes as BlobPart], 'a');
       file.arrayBuffer = () => Promise.reject(new Error('read as a whole'));
       assert.equal(await withoutPlace(file), file);

@@ -25,6 +25,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - A numbered list you type goes on after 9, and keeps its numbers when you edit it.
 - Editing a message keeps what another app wrote a spoiler is about.
 - A room you open without a connection gets its New Messages line once you are back online, also when you looked at it for more than a few seconds before.
+- Videos you send (MP4, MOV, WebM and MKV) no longer say where they were taken; picture and sound stay as they are. The same goes for the video inside a motion photo, for GIFs, and for the city and country in the caption of a photo. A track in which an action camera or a drone recorded its position is left out.
 
 ### Dialogs
 

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { openHarnessBrowser } from './support/harnessBrowser.mjs';
-import { PLACED_PHOTO, tells } from './support/placedPicture.mjs';
+import { PLACED_FILM, PLACED_PHOTO, tells } from './support/placedPicture.mjs';
 import {
   eventually,
   openValues,
@@ -230,17 +230,28 @@ try {
     await done();
   }
   {
-    // A photo tells nobody where it was taken, also when it is sent as a file.
+    // Neither a photo nor a film tells where it was taken, also when it is sent
+    // as a file.
     const { page, done } = await openPicture();
     assert.deepEqual(tells(PLACED_PHOTO.buffer), { camera: true, place: true });
-    for (const type of ['image/jpeg', 'application/octet-stream', '']) {
-      await page.evaluate(
-        ({ bytes, given }) => window.settingsHarness.attachFile(bytes, given),
-        { bytes: [...PLACED_PHOTO.buffer], given: type }
-      );
+    assert.deepEqual(tells(PLACED_FILM), { camera: true, place: true });
+    const picked = [
+      { file: PLACED_PHOTO.buffer, type: 'image/jpeg' },
+      { file: PLACED_PHOTO.buffer, type: 'application/octet-stream' },
+      { file: PLACED_PHOTO.buffer, type: '' },
+      { file: PLACED_FILM, type: 'video/mp4' },
+    ];
+    for (const { file, type } of picked) {
+      await page.evaluate(({ bytes, given }) => window.settingsHarness.attachFile(bytes, given), {
+        bytes: [...file],
+        given: type,
+      });
     }
     const files = await page.evaluate(() => window.settingsHarness.attachedBytes());
-    assert.deepEqual(files.map(tells), Array(3).fill({ camera: true, place: false }));
+    assert.deepEqual(
+      files.map(tells),
+      picked.map(() => ({ camera: true, place: false }))
+    );
     await done();
   }
   {

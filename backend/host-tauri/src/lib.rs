@@ -16,7 +16,9 @@
 //!   share target copied into the app's cache and named by an ID: it hands
 //!   the copy itself to the backend, which deletes it once read. The page
 //!   never holds the file: it shows it from the media scheme, which serves
-//!   the copy a range at a time (`<base>/share/<ID>`).
+//!   the copy a range at a time (`<base>/share/<ID>`). `amend_share` writes
+//!   over a few bytes of the copy before, where a film says where it was
+//!   taken.
 //!
 //! Media loads by URL from the `dirac-media` scheme ([`media`]), which the
 //! backend answers from the account's media cache or its homeserver.
@@ -559,6 +561,47 @@ impl HostState {
         tracing::debug!(%id, %share, "staged a shared file");
         self.host.put_copy(id.clone(), path);
         Ok(FileRef { id })
+    }
+
+    /// Writes `changes` over the copy of a shared file, which keeps its
+    /// length. A copy the backend took already is gone by its ID.
+    fn amend_share(&self, share: &str, changes: &[ShareChange]) -> Result<(), String> {
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        use std::io::{Read, Seek, SeekFrom, Write};
+        let path = self.share_path(share)?;
+        let failed = |error: std::io::Error| format!("the shared file cannot be written: {error}");
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .open(path)
+            .map_err(failed)?;
+        let size = file.metadata().map_err(failed)?.len();
+        for change in changes {
+            let bytes = change
+                .bytes
+                .as_deref()
+                .map(|text| STANDARD.decode(text))
+                .transpose()
+                .map_err(|error| format!("a change is not base64: {error}"))?;
+            let fits = change
+                .start
+                .checked_add(change.length)
+                .is_some_and(|end| end <= size)
+                && bytes
+                    .as_ref()
+                    .is_none_or(|bytes| bytes.len() as u64 == change.length);
+            if !fits {
+                return Err("a change does not fit the shared file".to_owned());
+            }
+            file.seek(SeekFrom::Start(change.start)).map_err(failed)?;
+            match bytes {
+                Some(bytes) => file.write_all(&bytes),
+                None => {
+                    std::io::copy(&mut std::io::repeat(0).take(change.length), &mut file).map(drop)
+                }
+            }
+            .map_err(failed)?;
+        }
+        Ok(())
     }
 
     fn new(process: Arc<process::Process>, downloads: PathBuf, shares: Option<PathBuf>) -> Self {
@@ -1239,6 +1282,26 @@ async fn stage_share(state: State<'_, HostState>, share: String) -> Result<FileR
     state.stage_share(&share)
 }
 
+/// Bytes to write over a shared file from `start`: `length` zeros unless
+/// `bytes` (base64) is given.
+#[derive(serde::Deserialize)]
+struct ShareChange {
+    start: u64,
+    length: u64,
+    bytes: Option<String>,
+}
+
+/// Changes the app's copy of a file shared to it, by its ID, before
+/// [`stage_share`] hands it over.
+#[tauri::command]
+async fn amend_share(
+    state: State<'_, HostState>,
+    share: String,
+    changes: Vec<ShareChange>,
+) -> Result<(), String> {
+    state.amend_share(&share, &changes)
+}
+
 /// Removes the folder of the app's cache where builds that staged files on
 /// disk kept them (`staging`): a file such a build left after a crash holds
 /// what was being attached, unencrypted. Files are staged in memory now, so
@@ -1476,6 +1539,7 @@ pub fn init<R: Runtime>(options: Options) -> TauriPlugin<R> {
             save,
             cancel_save,
             stage_share,
+            amend_share,
             store_encryption,
             set_aside_unreadable_data,
             page_storage_load,
@@ -2025,6 +2089,38 @@ mod tests {
             .is_err()
         );
         assert!(part_of(&InvokeBody::Json(serde_json::json!([1, 2, 3]))).is_err());
+    }
+
+    #[tokio::test]
+    async fn a_shared_file_is_changed_in_place_before_it_is_staged() {
+        let (state, dir) = state();
+        let shares = dir.join("shares");
+        std::fs::create_dir_all(&shares).unwrap();
+        std::fs::write(shares.join("4f0c-film"), b"a film of a place").unwrap();
+        let change = |start, length, bytes: Option<&str>| ShareChange {
+            start,
+            length,
+            bytes: bytes.map(str::to_owned),
+        };
+        // "sea", then zeros.
+        let changes = [change(2, 3, Some("c2Vh")), change(12, 5, None)];
+        state.amend_share("4f0c-film", &changes).unwrap();
+        // Nothing makes the file longer, and nothing else can be named.
+        for refused in [
+            change(16, 2, None),
+            change(u64::MAX, 2, None),
+            change(0, 2, Some("c2Vh")),
+            change(0, 3, Some("?")),
+        ] {
+            assert!(state.amend_share("4f0c-film", &[refused]).is_err());
+        }
+        assert!(state.amend_share("../keys", &[]).is_err());
+        let staged = state.stage_share("4f0c-film").unwrap();
+        assert_eq!(
+            state.host.take_file(&staged.id).await.as_deref(),
+            Some(&b"a seam of a \0\0\0\0\0"[..])
+        );
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]
