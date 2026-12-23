@@ -187,6 +187,52 @@ test('a read that waits for the socket says how long ago its message was seen as
   t.close();
 });
 
+test('an attempt the network never answers is given up, and the next one opens', async (ctx) => {
+  ctx.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  FakeSocket.made = [];
+  let asked = 0;
+  const t = new ServerTransport({
+    url: 'ws://server.example/_dirac/ws',
+    WebSocketImpl: FakeSocket as unknown as typeof WebSocket,
+    // As over a link that died in the computer's sleep: no answer, no error.
+    fetchImpl: ((_url: string, init?: RequestInit) => {
+      asked += 1;
+      return new Promise((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(new Error('aborted')));
+      });
+    }) as unknown as typeof fetch,
+  });
+  const heard: Down[] = [];
+  t.onMessage = (down) => heard.push(down);
+  FakeSocket.made[0].open();
+  FakeSocket.made[0].drop();
+  ctx.mock.timers.tick(300);
+  assert.equal(asked, 1);
+  ctx.mock.timers.tick(20_000);
+  await flushMicrotasks();
+  assert.equal(FakeSocket.made.length, 2, 'the socket is tried without the answer');
+  // This one hangs as well: it neither opens nor closes.
+  t.send({ t: 'req', id: 5, method: 'app.state', params: {} });
+  ctx.mock.timers.tick(20_000);
+  assert.equal(FakeSocket.made[1].readyState, 3, 'the hung socket is closed');
+  ctx.mock.timers.tick(2_000);
+  assert.equal(asked, 2);
+  ctx.mock.timers.tick(20_000);
+  await flushMicrotasks();
+  assert.equal(FakeSocket.made.length, 3);
+  FakeSocket.made[2].open();
+  assert.deepEqual(
+    FakeSocket.made[2].sentUps().map((up) => up.id),
+    [5],
+    'what waited goes out once'
+  );
+  // An open socket has no deadline.
+  ctx.mock.timers.tick(14_000);
+  assert.equal(FakeSocket.made[2].readyState, 1);
+  assert.deepEqual(heard, []);
+  t.close();
+});
+
 test('a browser the server no longer knows goes to sign in', async (ctx) => {
   ctx.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
   FakeSocket.made = [];

@@ -4,6 +4,10 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+### Dirac on your server
+
+- After your computer slept or changed its network, a tab of a Dirac server connects again soon. It could stay disconnected for minutes.
+
 ## [v2.0.0-alpha.19] - 2026-12-23
 
 ### Recent mentions and pinned messages

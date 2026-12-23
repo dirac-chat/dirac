@@ -24,6 +24,12 @@ const PING_EVERY_MS = 15_000;
 /** How long an answer to it may take before the socket counts as dead. */
 const PONG_WITHIN_MS = 10_000;
 /**
+ * How long the socket may take to open, and the server to say whether it
+ * knows this browser. Over a link that died in the computer's sleep, or a
+ * network that swallows what it is sent, neither ends by itself for minutes.
+ */
+const ANSWER_WITHIN_MS = 15_000;
+/**
  * How often an open page asks after its session. A sign-in never ends by
  * time; the answer gives the browser the cookie again when it is due, so
  * that a tab left open never reaches the browser's own cap on a cookie's
@@ -76,6 +82,8 @@ export class ServerTransport implements Transport {
 
   private pongTimer: ReturnType<typeof setTimeout> | undefined;
 
+  private openTimer: ReturnType<typeof setTimeout> | undefined;
+
   private retryTimer: ReturnType<typeof setTimeout> | undefined;
 
   private keepTimer: ReturnType<typeof setInterval> | undefined;
@@ -101,8 +109,15 @@ export class ServerTransport implements Transport {
     const Impl = this.options.WebSocketImpl ?? WebSocket;
     const socket = new Impl(this.url());
     this.socket = socket;
+    clearTimeout(this.openTimer);
+    this.openTimer = setTimeout(() => {
+      if (this.socket !== socket) return;
+      this.lost();
+      socket.close();
+    }, ANSWER_WITHIN_MS);
     socket.onopen = () => {
       if (this.socket !== socket) return;
+      clearTimeout(this.openTimer);
       const again = this.everOpened;
       this.everOpened = true;
       this.attempts = 0;
@@ -172,6 +187,7 @@ export class ServerTransport implements Transport {
   /** The socket is gone: answer what was on its way, and open it again. */
   private lost() {
     this.socket = undefined;
+    clearTimeout(this.openTimer);
     this.stopPinging();
     const unanswered = Array.from(this.inFlight);
     this.inFlight.clear();
@@ -206,15 +222,20 @@ export class ServerTransport implements Transport {
    * reached counts as knowing it: the socket is tried again.
    */
   private async checkSignedIn(): Promise<boolean> {
+    const late = new AbortController();
+    const timer = setTimeout(() => late.abort(), ANSWER_WITHIN_MS);
     try {
       const fetchImpl = this.options.fetchImpl ?? fetch;
       const response = await fetchImpl(`${SERVER_BASE}/session`, {
         credentials: 'same-origin',
         cache: 'no-store',
+        signal: late.signal,
       });
       return response.status !== 401;
     } catch {
       return true;
+    } finally {
+      clearTimeout(timer);
     }
   }
 
@@ -283,6 +304,7 @@ export class ServerTransport implements Transport {
 
   close(): void {
     this.closed = true;
+    clearTimeout(this.openTimer);
     clearTimeout(this.retryTimer);
     clearInterval(this.keepTimer);
     this.stopPinging();
