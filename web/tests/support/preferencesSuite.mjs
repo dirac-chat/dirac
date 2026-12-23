@@ -140,6 +140,11 @@ export const preferencesSuite = async (prefix) => {
   const check = (name, run, views = Object.keys(VIEWS)) =>
     views.forEach((view) => checks.push({ name: `${name} (${view})`, view, run }));
 
+  /** Leaves a picture of what shows now. */
+  const shoot = async (page, name, view) => {
+    if (shots) await page.screenshot({ path: path.join(shots, `${name}.${view}.png`) });
+  };
+
   /** What holds on every page; leaves its picture too. */
   const checkPage = (name, at, query, views) =>
     check(
@@ -226,6 +231,7 @@ export const preferencesSuite = async (prefix) => {
     open,
     origin,
     run,
+    shoot,
     unevenButtons,
   };
 };

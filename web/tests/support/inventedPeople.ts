@@ -1,13 +1,17 @@
 // The accounts and the people the settings' harness pages know.
-import ada from '../fixtures/portraits/ada.svg';
-import finn from '../fixtures/portraits/finn.svg';
-import iris from '../fixtures/portraits/iris.svg';
-import jun from '../fixtures/portraits/jun.svg';
-import mika from '../fixtures/portraits/mika.svg';
-import nova from '../fixtures/portraits/nova.svg';
-import piet from '../fixtures/portraits/piet.svg';
-import rho from '../fixtures/portraits/rho.svg';
-import tomas from '../fixtures/portraits/tomas.svg';
+import { portrait } from './inventedMedia';
+
+const [ada, finn, iris, jun, mika, nova, piet, rho, tomas] = [
+  'ada',
+  'finn',
+  'iris',
+  'jun',
+  'mika',
+  'nova',
+  'piet',
+  'rho',
+  'tomas',
+].map(portrait);
 
 export const MIKA = '@mika:harbor.example';
 export const STUDIO = '@m.arai:lumen.example';

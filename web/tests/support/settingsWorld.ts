@@ -22,9 +22,9 @@ import { INVENTED, inventedRoom, pack } from './inventedRooms';
 import { ASTRO, FILM, MIKA, OWL, PIET, RHO, STUDIO } from './inventedPeople';
 import { KeyedFixture, MockBackend, ValueFixture, backendError } from './mockBackend';
 import { SettingsRooms } from './settingsRooms';
-import mika from '../fixtures/portraits/mika.svg';
-import owl from '../fixtures/portraits/owl.svg';
-import studio from '../fixtures/portraits/studio.svg';
+import { portrait } from './inventedMedia';
+
+const [mika, owl, studio] = ['mika', 'owl', 'studio'].map(portrait);
 
 const account = (
   id: string,
@@ -151,7 +151,16 @@ export class SettingsWorld {
   };
 
   /** What each account's homeserver lets its users do; everything if it does not say. */
-  readonly allows: Record<string, Record<string, JsonValue>> = {};
+  readonly allows: Record<string, Record<string, JsonValue>> = {
+    [MIKA]: { 'm.profile_fields': { enabled: true } },
+    [STUDIO]: { 'm.profile_fields': { enabled: true } },
+  };
+
+  /** What each account's profile holds besides its name and picture. */
+  readonly profiles: Record<string, Record<string, JsonValue>> = {};
+
+  /** Why a homeserver refuses to change a profile's field, if it does. */
+  readonly refusedFields: Record<string, string> = {};
 
   /** The message backup on each account's homeserver. */
   readonly backup: Record<string, BackupInfo> = Object.fromEntries(
@@ -564,6 +573,18 @@ export class SettingsWorld {
         }
         if (path.endsWith('/capabilities')) {
           return { capabilities: { 'm.room_versions': VERSIONS, ...this.allows[id] } };
+        }
+        const [, person, field] = path.match(/\/profile\/([^/]+)(?:\/(.+))?$/) ?? [];
+        if (person) {
+          const whose = decodeURIComponent(person);
+          const held = this.profiles[whose] ?? {};
+          this.profiles[whose] = held;
+          if (!field) return held;
+          const errcode = this.refusedFields[field];
+          if (errcode) throw backendError('matrix', 'Refused', { status: 403, errcode });
+          if (method === 'DELETE') delete held[field];
+          else Object.assign(held, body);
+          return {};
         }
         if (path.endsWith('/joined_rooms')) return { joined_rooms: this.rooms.joinedBy(id) };
         if (path.endsWith('/media/config')) return { 'm.upload.size': this.uploadLimit };

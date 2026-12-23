@@ -47,7 +47,8 @@ import { pageCovered } from '../src/app/utils/pageCover';
 import { ClientInitStorageAtom } from '../src/app/pages/client/ClientInitStorageAtom';
 import { AccountProvider } from '../src/backend/hooks';
 import type { PrefetchState } from '../src/backend/protocol.gen';
-import { MockBackendProvider, exposeMockBackend, fixtureMediaClient } from './support/mockBackend';
+import { MockBackendProvider, exposeMockBackend } from './support/mockBackend';
+import { inventedMedia, mediaAsked } from './support/inventedMedia';
 import { MIKA, SettingsWorld } from './support/settingsWorld';
 
 document.body.classList.add(configClass, varsClass);
@@ -173,17 +174,7 @@ function Harness() {
 
 const store = getDefaultStore();
 
-/** A picture of a pack is the drawing its address names; all others are one picture. */
-const plain = fixtureMediaClient(MIKA);
-const media = {
-  ...plain,
-  getAccessToken: () => 'token-of-the-tests',
-  mxcUrlToHttp: (mxc: string) => {
-    const [, name] = mxc.match(/\/emoji-(\w+)$/) ?? [];
-    if (!name) return plain.mxcUrlToHttp(mxc);
-    return `${window.location.origin}/tests/fixtures/emojis/${name}.png`;
-  },
-};
+const media = inventedMedia(MIKA);
 
 declare global {
   interface Window {
@@ -192,6 +183,8 @@ declare global {
       settings: () => ReturnType<typeof store.get<import('../src/app/state/settings').Settings>>;
       covered: () => boolean;
       prefetch: () => PrefetchState;
+      /** What was asked of the homeserver's media. */
+      mediaAsked: string[];
       /** What the accounts' homeservers hold. */
       world: SettingsWorld;
     };
@@ -201,6 +194,7 @@ window.preferences = {
   settings: () => store.get(settingsAtom),
   covered: pageCovered,
   prefetch: () => prefetch,
+  mediaAsked,
   world,
 };
 

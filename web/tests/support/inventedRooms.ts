@@ -21,9 +21,9 @@ import {
   STUDIO,
   TOMAS,
 } from './inventedPeople';
-import astro from '../fixtures/portraits/astro.svg';
-import finn from '../fixtures/portraits/finn.svg';
-import nova from '../fixtures/portraits/nova.svg';
+import { portrait } from './inventedMedia';
+
+const [astro, finn, nova] = ['astro', 'finn', 'nova'].map(portrait);
 
 /** A picture of a pack; the harness serves the drawing its address names. */
 const image = (name: string) => ({
