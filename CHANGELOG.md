@@ -76,6 +76,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - A message you send right after choosing a large picture goes out with it. The words could go alone, and the picture stayed behind.
 - The closed list of files above the message box no longer says "0%" beside a turning circle, as if your files were being uploaded. They are once you send them.
 - When a file is too large to be sent and the list of files is closed, sending opens it, so that you see why nothing goes out.
+- A file exactly as large as your homeserver allows can be sent.
 
 ### Writing messages
 

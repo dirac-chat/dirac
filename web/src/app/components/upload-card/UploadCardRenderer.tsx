@@ -204,7 +204,7 @@ export function UploadCardRenderer({
   const { metadata, compression } = fileItem;
   const { upload, startUpload, cancelUpload } = useBindUploadAtom(uploadAtom, isEncrypted);
   const { file } = upload;
-  const fileSizeExceeded = file.size >= allowSize;
+  const fileSizeExceeded = file.size > allowSize;
   const held = compression?.held === true;
   const isHeicConvert = compression?.classification.format === 'heic';
   let heldStatusText = 'Preparing image…';
