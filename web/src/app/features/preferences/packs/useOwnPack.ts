@@ -1,6 +1,9 @@
 import { useMemo } from 'react';
 import type { PackContent } from '../../../plugins/custom-emoji/types';
-import { readCurrentAccountData, resetPersonalPack } from '../../../plugins/custom-emoji/managePack';
+import {
+  readCurrentAccountData,
+  resetPersonalPack,
+} from '../../../plugins/custom-emoji/managePack';
 import { usePackClient } from '../../../hooks/usePackClient';
 import { useAccount, useStreamValue } from '../../../../backend/hooks';
 import { AccountDataEvent } from '../../../../types/matrix/accountData';

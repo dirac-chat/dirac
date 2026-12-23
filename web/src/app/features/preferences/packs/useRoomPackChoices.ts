@@ -71,7 +71,10 @@ export const useRoomPackChoices = () => {
     account
   );
   const joined = useMemo(
-    () => new Map(allRooms.filter((one) => one.membership === 'joined').map((one) => [one.roomId, one])),
+    () =>
+      new Map(
+        allRooms.filter((one) => one.membership === 'joined').map((one) => [one.roomId, one])
+      ),
     [allRooms]
   );
   const roomIds = useMemo(() => [...joined.keys()].sort(), [joined]);

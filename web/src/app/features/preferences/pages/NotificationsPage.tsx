@@ -31,13 +31,11 @@ function Allowed() {
   const asking = useAct();
   if (permission === 'granted' && blocked.length === 0) return null;
   let title = 'Notifications do not show';
-  let note = REFUSED[permission];
+  const note = REFUSED[permission];
   if (permission === 'ask') {
     title = 'Notifications wait for your permission';
-    note = 'Your system or browser asks you once.';
   } else if (permission === 'granted') {
     title = 'Some notifications are turned off';
-    note = 'In the settings your system has for Dirac.';
   }
   return (
     <Row
@@ -99,12 +97,7 @@ function HereSection({ who, accounts }: PageProps) {
   const android = usePlatform() === 'android';
   return (
     <Section title="On this device" mark={<Mark kind="device" words="Not synced" />}>
-      <Toggle
-        s="notifyHere"
-        note={several ? 'For all your accounts.' : undefined}
-        value={on}
-        onChange={setOn}
-      />
+      <Toggle s="notifyHere" value={on} onChange={setOn} />
       {on && <Allowed />}
       {on && <Toggle s="notifyContent" value={content} onChange={setContent} />}
       {/* Android's sound is a notification's own; elsewhere it plays without one too. */}
@@ -141,10 +134,7 @@ function LevelsSection({ who, accounts }: PageProps) {
     (theirs) => JSON.stringify(theirs) === JSON.stringify(levels)
   );
   return (
-    <Section
-      title="What notifies you"
-      note={several ? `In the rooms of ${nameOf(who)}, on every device.` : 'On every device.'}
-    >
+    <Section title="What notifies you">
       <Spot s="levels">
         <LevelGrid
           lines={LINES.map((line) => ({
@@ -157,7 +147,6 @@ function LevelsSection({ who, accounts }: PageProps) {
       </Spot>
       <LinkRow
         title="People whose mentions stay quiet"
-        note="With the people you have blocked, in Privacy."
         shown={quiet && String(quiet.length)}
         onClick={() => follow({ page: 'privacy', account: who.account, at: 'people' }, 'levels')}
       />

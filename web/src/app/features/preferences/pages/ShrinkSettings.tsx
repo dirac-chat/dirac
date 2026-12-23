@@ -94,7 +94,7 @@ export function ShrinkSettings() {
             />
           </Row>
           <Spot s="compressKinds">
-            <Row title="From which size" note="For each kind of picture.">
+            <Row title="From which size">
               <button
                 type="button"
                 className={css.More}
@@ -133,7 +133,7 @@ export function ShrinkSettings() {
             onChange={(resolutionRedFlag) => setCompression({ ...compression, resolutionRedFlag })}
           />
           {changed && (
-            <Row title="Back to how it was at first" note="Quality and sizes.">
+            <Row title="Reset quality and sizes">
               <Act onClick={() => setCompression(usual)} label="Reset quality and sizes">
                 Reset
               </Act>

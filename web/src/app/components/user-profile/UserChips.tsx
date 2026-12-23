@@ -1,5 +1,4 @@
 import React, { MouseEventHandler, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
 import { FocusTrap } from 'focus-trap-react';
 import { isKeyHotkey } from 'is-hotkey';
 import {
@@ -26,7 +25,6 @@ import { stopPropagation } from '../../utils/keyboard';
 import { copyToClipboard } from '../../utils/dom';
 import { getExploreServerPath } from '../../pages/pathUtils';
 import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
-import { useRoomNavigate } from '../../hooks/useRoomNavigate';
 import { RoomAvatar, RoomIcon } from '../room-avatar';
 import { nameInitials } from '../../utils/common';
 import { useAccount, useCommand } from '../../../backend/hooks';
@@ -57,10 +55,11 @@ import {
 } from '../drawer/focusTrap';
 import { ReportViewer } from '../report-viewer/ReportViewer';
 import { userReportFailure } from './userReport';
+import { useProfileLinks } from './context';
 
 export function ServerChip({ server }: { server: string }) {
   const myServer = getMxIdServer(useAccount());
-  const navigate = useNavigate();
+  const { toPath } = useProfileLinks();
   const closeProfile = useCloseUserRoomProfile();
   const [copied, setCopied] = useTimeoutToggle();
 
@@ -112,7 +111,7 @@ export function ServerChip({ server }: { server: string }) {
                 onClick={() => {
                   navigateAfterModalHistory(() => {
                     closeProfile();
-                    navigate(getExploreServerPath(server));
+                    toPath(getExploreServerPath(server));
                   });
                 }}
               >
@@ -255,7 +254,7 @@ export function MutualRoomsChip({ userId }: { userId: string }) {
   const myUserId = useAccount();
   const rooms = useRooms();
   const directs = useAtomValue(mDirectAtom);
-  const { navigateRoom, navigateSpace } = useRoomNavigate();
+  const { toRoom, toSpace } = useProfileLinks();
   const closeUserRoomProfile = useCloseUserRoomProfile();
 
   // The rooms this device knows the user to be in. They are asked for once
@@ -325,9 +324,9 @@ export function MutualRoomsChip({ userId }: { userId: string }) {
           navigateAfterModalHistory(() => {
             closeUserRoomProfile();
             if (room.isSpace) {
-              navigateSpace(roomId);
+              toSpace(roomId);
             } else {
-              navigateRoom(roomId);
+              toRoom(roomId);
             }
           });
         }}

@@ -22,11 +22,7 @@ function LoadingSettings() {
   ];
   const prefetches = state?.settings.enabled ? 'On' : 'Off';
   return (
-    <Section
-      title="Loading"
-      mark={<Mark kind="device" />}
-      note="Each device has its own connection."
-    >
+    <Section title="Loading" mark={<Mark kind="device" />}>
       <Row s="autoLoad" below>
         <Segments
           label="Load pictures and videos"
@@ -38,7 +34,6 @@ function LoadingSettings() {
       {offered && (
         <LinkRow
           title="Fetch pictures as they arrive"
-          note="And how much storage they may use."
           shown={state && prefetches}
           onClick={() => follow({ page: 'storage', at: 'prefetch' }, 'autoLoad')}
         />

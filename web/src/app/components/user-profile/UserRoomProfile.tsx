@@ -1,10 +1,8 @@
 import { Box, Button, config, Icon, Icons, Text } from 'folds';
 import React from 'react';
-import { useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { UserHero, UserHeroName } from './UserHero';
 import { getMxIdServer } from '../../utils/matrix';
-import { useRoomNavigate } from '../../hooks/useRoomNavigate';
 import { IgnoredUserAlert, MutualRoomsChip, OptionsChip, ServerChip, ShareChip } from './UserChips';
 import { useCloseUserRoomProfile } from '../../state/hooks/userRoomProfile';
 import { PowerChip } from './PowerChip';
@@ -22,7 +20,7 @@ import { useMember } from '../../hooks/useMembers';
 import { useAccountDataContent, useRooms } from '../../hooks/useRooms';
 import { AccountDataEvent, MDirectContent } from '../../../types/matrix/accountData';
 import { StateEvent } from '../../../types/matrix/room';
-import { useProfileRoom } from './context';
+import { useProfileLinks, useProfileRoom } from './context';
 import { profileBadge, useUserPresence } from '../../hooks/useUserPresence';
 import { ProfileChips } from './styles.css';
 
@@ -44,8 +42,7 @@ type UserRoomProfileProps = {
 export function UserRoomProfile({ userId }: UserRoomProfileProps) {
   const command = useCommand();
   const myUserId = useAccount();
-  const navigate = useNavigate();
-  const { navigateRoom } = useRoomNavigate();
+  const { toRoom, toPath } = useProfileLinks();
   const closeUserRoomProfile = useCloseUserRoomProfile();
   const ignoredUsers = useIgnoredUsers();
   const ignored = ignoredUsers.includes(userId);
@@ -120,13 +117,13 @@ export function UserRoomProfile({ userId }: UserRoomProfileProps) {
     // lets the token unwind cleanly, then we navigate.
     setTimeout(() => {
       if (existingDm) {
-        navigateRoom(existingDm);
+        toRoom(existingDm);
         return;
       }
       const directSearchParam: HomeNewChatSearchParams = {
         userId,
       };
-      navigate(withSearchParam(getHomeNewChatPath(), directSearchParam));
+      toPath(withSearchParam(getHomeNewChatPath(), directSearchParam));
     }, 100);
   };
 

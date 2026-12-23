@@ -23,7 +23,7 @@ export function PushState({ who }: { who: AccountSummary }) {
   if (push.pusher === 'failed') {
     note = `Your homeserver did not agree to send them here${
       push.error ? `: ${push.error.message}` : ''
-    }. Dirac asks again when it starts.`;
+    }.`;
   } else if (push.pusher === 'noToken') {
     note = 'This phone has no push service that Dirac can use.';
   } else if (push.lastPushAt) {

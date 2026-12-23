@@ -55,11 +55,7 @@ export function MenuEntry({
       aria-current={selected ? 'page' : undefined}
       onClick={onClick}
     >
-      <span
-        className={css.ItemInner}
-        style={tone && { color: color[tone].Main }}
-        data-tone={tone}
-      >
+      <span className={css.ItemInner} style={tone && { color: color[tone].Main }} data-tone={tone}>
         <Icon className={css.ItemIcon} src={icon} size="100" filled={selected} />
         <Text
           as="span"
@@ -220,6 +216,17 @@ export function WhoseAll({ accounts }: { accounts: AccountSummary[] }) {
       </span>
       <Text as="span" size="T300" truncate>
         All accounts
+      </Text>
+    </span>
+  );
+}
+
+export function Whose({ face, children }: { face: ReactNode; children: ReactNode }) {
+  return (
+    <span className={css.Whose}>
+      {face}
+      <Text as="span" size="T300" truncate>
+        {children}
       </Text>
     </span>
   );

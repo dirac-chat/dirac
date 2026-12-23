@@ -70,7 +70,7 @@ function ProfileSection({ who }: { who: AccountSummary }) {
   const mayPicture = allowed?.['m.set_avatar_url']?.enabled !== false;
   const mayName = allowed?.['m.set_displayname']?.enabled !== false;
   return (
-    <Section title="Profile" note="What other people see of you.">
+    <Section title="Profile">
       <EditableProvider value={mayPicture}>
         <PictureRow
           s="picture"
@@ -131,18 +131,11 @@ export function LogOut({ onClose }: { onClose: () => void }) {
   );
 }
 
-function LeavingSection({ several }: { several: boolean }) {
+function LeavingSection() {
   const [leaving, setLeaving] = useState(false);
   return (
     <Section title="Leaving">
-      <Row
-        s="logOut"
-        note={
-          several
-            ? 'Removes this account and its messages from this device. Your other devices and your other accounts stay signed in.'
-            : undefined
-        }
-      >
+      <Row s="logOut">
         <Act tone="Critical" icon={Icons.Power} onClick={() => setLeaving(true)}>
           Log out
         </Act>
@@ -153,11 +146,11 @@ function LeavingSection({ several }: { several: boolean }) {
 }
 
 /** Who one is on an account, and the ways to leave it. */
-export function AccountPage({ who, accounts }: PageProps) {
+export function AccountPage({ who }: PageProps) {
   return (
     <>
       <ProfileSection who={who} />
-      <LeavingSection several={accounts.length > 1} />
+      <LeavingSection />
     </>
   );
 }

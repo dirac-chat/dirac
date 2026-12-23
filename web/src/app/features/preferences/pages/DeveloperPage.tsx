@@ -1,30 +1,23 @@
-import React, { useMemo, useState } from 'react';
-import { Icon, Icons, Input } from 'folds';
-import type { AccountSummary, JsonValue } from '../../../../backend/protocol.gen';
+import React from 'react';
 import { useAccount, useCommand, useStreamItems } from '../../../../backend/hooks';
 import { useMediaClient } from '../../../hooks/useMediaClient';
 import { useTimeoutToggle } from '../../../hooks/useTimeoutToggle';
-import { nameOf } from '../../../pages/client/sidebar/AccountRail';
 import { copyToClipboard } from '../../../utils/dom';
 import type { PageProps } from '../SettingsPlace';
 import { AsWithLists } from '../As';
 import { Act } from '../controls';
 import { Diagnostics } from '../developer/Diagnostics';
-import { JsonDialog } from '../developer/JsonDialog';
+import { EventList } from '../developer/EventList';
 import { WhoseAccount } from '../frame';
-import { LinkRow, Row, Section, Spot, Toggle } from '../rows';
+import { Row, Section, Spot, Toggle } from '../rows';
 import { useSetting } from '../store';
 import { useSettingsPlace, useSettingsAddress } from '../useSettingsPlace';
-import * as css from '../controls.css';
 
 function AccessToken() {
   const media = useMediaClient();
   const [copied, setCopied] = useTimeoutToggle();
   return (
-    <Row
-      s="token"
-      note="Whoever has it can read and write everything as you, until you log out here."
-    >
+    <Row s="token" note="Whoever has it can act as you until you log out here.">
       <Act
         label="Copy the access token"
         disabled={!media.getAccessToken()}
@@ -39,66 +32,20 @@ function AccessToken() {
   );
 }
 
-function AccountData({ who }: { who: AccountSummary }) {
+function AccountData() {
   const command = useCommand();
-  const account = useAccount();
-  const entries = useStreamItems('accountDataEvents', {}, account);
-  const [query, setQuery] = useState('');
-  const [open, setOpen] = useState<string>();
-  const [adding, setAdding] = useState(false);
-  const shown = useMemo(() => {
-    const wanted = query.trim().toLowerCase();
-    return entries
-      .filter(({ type }) => type.toLowerCase().includes(wanted))
-      .sort((a, b) => a.type.localeCompare(b.type));
-  }, [entries, query]);
-  const now = entries.find(({ type }) => type === open);
-  const save = ({ type, content }: { type: string; content: JsonValue }) =>
-    command('account.setData', { type, content });
+  const entries = useStreamItems('accountDataEvents', {}, useAccount());
   return (
-    <Section title="Account data" note={`What ${nameOf(who)} keeps on its homeserver.`}>
+    <Section title="Account data">
       <Spot s="accountData">
-        <Row title={`${entries.length.toLocaleString()} kinds`}>
-          <Act icon={Icons.Plus} label="Add account data" onClick={() => setAdding(true)}>
-            Add
-          </Act>
-        </Row>
-        <div className={css.WideField}>
-          <Input
-            variant="Secondary"
-            size="400"
-            radii="400"
-            aria-label="Find account data by its type"
-            placeholder="Find by type"
-            value={query}
-            before={<Icon size="100" src={Icons.Search} />}
-            onChange={(evt: React.ChangeEvent<HTMLInputElement>) => setQuery(evt.target.value)}
-          />
-        </div>
-        {shown.map(({ type }) => (
-          <LinkRow key={type} title={type} onClick={() => setOpen(type)} />
-        ))}
-        {entries.length > 0 && shown.length === 0 && <Row title="No type has that in it" />}
-      </Spot>
-      {now && (
-        <JsonDialog
+        <EventList
+          entries={entries}
+          what="account data"
           title="Account Data"
-          named={{ type: now.type }}
-          content={now.content}
-          onSave={save}
-          onClose={() => setOpen(undefined)}
-        />
-      )}
-      {adding && (
-        <JsonDialog
-          title="New Account Data"
-          named={{ type: '' }}
           names={['type']}
-          content={{}}
-          onSave={save}
-          onClose={() => setAdding(false)}
+          onSave={({ type, content }) => command('account.setData', { type, content })}
         />
-      )}
+      </Spot>
     </Section>
   );
 }
@@ -131,7 +78,7 @@ export function DeveloperPage({ who, accounts }: PageProps) {
         >
           <AccessToken />
         </Section>
-        <AccountData who={who} />
+        <AccountData />
       </AsWithLists>
     </>
   );

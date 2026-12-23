@@ -122,11 +122,7 @@ export function AppearancePage({ who }: PageProps) {
         <TimeZoneSetting now={now} />
       </Section>
 
-      <Section
-        title="Size"
-        mark={<Mark kind="device" />}
-        note="Screens differ, so each device has its own."
-      >
+      <Section title="Size" mark={<Mark kind="device" />}>
         <ZoomSetting />
       </Section>
     </>

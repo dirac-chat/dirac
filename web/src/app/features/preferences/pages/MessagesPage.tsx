@@ -34,13 +34,7 @@ export function MessagesPage({ who, accounts }: PageProps) {
   return (
     <>
       <Section title="Writing">
-        <Row
-          s="enterKey"
-          below
-          note={
-            enter === 'newline' ? `${send} and Enter sends.` : 'Shift and Enter starts a new line.'
-          }
-        >
+        <Row s="enterKey" below note={enter === 'newline' ? `${send} and Enter sends.` : undefined}>
           <Segments
             label="Enter key"
             value={enter}
@@ -54,7 +48,7 @@ export function MessagesPage({ who, accounts }: PageProps) {
         <Toggle s="markdown" value={markdown} onChange={setMarkdown} />
       </Section>
 
-      <Section title="Shown in chats" note="Between the messages.">
+      <Section title="Shown in chats">
         <Toggle s="joins" value={joins} onChange={setJoins} />
         <Toggle s="profileChanges" value={profiles} onChange={setProfiles} />
         <Toggle s="deleted" value={deleted} onChange={setDeleted} />
@@ -65,11 +59,7 @@ export function MessagesPage({ who, accounts }: PageProps) {
         {previews && (
           <LinkRow
             title="In encrypted rooms"
-            note={
-              several
-                ? 'Each account decides, because its homeserver then learns the link'
-                : 'Your homeserver then learns the link'
-            }
+            note="Your homeserver then learns the links."
             shown={several ? undefined : inEncrypted}
             onClick={() =>
               follow({ page: 'privacy', account: who.account, at: 'encryptedPreviews' }, 'previews')

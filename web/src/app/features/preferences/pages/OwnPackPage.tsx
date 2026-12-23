@@ -11,12 +11,10 @@ export function OwnPackPage() {
       packKey={key}
       content={content}
       place={place}
-      note="Yours in every room, on every device."
       deleting={{
         title: 'Starting over',
         act: 'Empty your pack',
-        note: 'Takes out every picture, the name and the credits.',
-        question: 'Every picture, the name and the credits go, on all your devices.',
+        question: 'It goes on all your devices.',
         run: empty,
       }}
     />

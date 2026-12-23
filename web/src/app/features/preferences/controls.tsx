@@ -1,4 +1,12 @@
-import React, { KeyboardEvent, ReactNode, useId, useMemo, useRef, useState } from 'react';
+import React, {
+  KeyboardEvent,
+  MouseEvent,
+  ReactNode,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { FocusTrap } from 'focus-trap-react';
 import {
   Box,
@@ -13,6 +21,7 @@ import {
   Scroll,
   Spinner,
   Text,
+  TextArea,
   config,
   toRem,
 } from 'folds';
@@ -417,6 +426,8 @@ export function Act({
   disabled,
   label,
   submit,
+  dot,
+  opens,
   onClick,
 }: {
   children: ReactNode;
@@ -428,9 +439,13 @@ export function Act({
   label?: string;
   /** Sends the form it stands in. */
   submit?: boolean;
-  onClick?: () => void;
+  /** A color shown before its words. */
+  dot?: string;
+  /** Whether what it opens is open; absent where it opens nothing beside it. */
+  opens?: boolean;
+  onClick?: (evt: MouseEvent<HTMLButtonElement>) => void;
 }) {
-  const before = icon ? <Icon src={icon} size="100" /> : undefined;
+  const before = icon ? <Icon src={icon} size="100" /> : dot && <RoleDot of={dot} />;
   const fill = tone === 'Primary' ? 'Solid' : 'Soft';
   return (
     <Button
@@ -440,6 +455,8 @@ export function Act({
       fill={fill}
       before={busy ? <Spinner size="100" variant={tone} fill={fill} /> : before}
       aria-label={label}
+      aria-expanded={opens}
+      aria-haspopup={opens === undefined ? undefined : 'dialog'}
       aria-busy={busy || undefined}
       aria-disabled={busy || undefined}
       disabled={disabled}
@@ -552,6 +569,7 @@ export function TextValue({
   note,
   problem,
   busy,
+  lines,
   onSave,
   onChange,
 }: {
@@ -564,6 +582,8 @@ export function TextValue({
   /** Why the last save, or what is typed, does not do. */
   problem?: string;
   busy?: boolean;
+  /** Text of several lines, over the whole width; Enter begins a new one. */
+  lines?: number;
   onSave: (value: string) => void;
   onChange?: (value: string) => void;
 }) {
@@ -577,6 +597,21 @@ export function TextValue({
     onChange?.(next ?? value);
   };
   const changed = shown.trim() !== value;
+  const field = {
+    variant: 'Secondary',
+    radii: '400',
+    'aria-label': label,
+    'aria-describedby': note || problem ? noteId : undefined,
+    'aria-invalid': !!problem || undefined,
+    placeholder,
+    value: shown,
+    readOnly: busy,
+    onKeyDown: (evt: KeyboardEvent<HTMLElement>) => {
+      if (evt.key !== 'Escape' || !changed || evt.nativeEvent.isComposing) return;
+      evt.stopPropagation();
+      type(undefined);
+    },
+  } as const;
   return (
     <form
       className={css.TextValue}
@@ -585,27 +620,23 @@ export function TextValue({
         if (changed && !busy) onSave(shown.trim());
       }}
     >
-      <div className={css.Field}>
-        <Input
-          variant="Secondary"
-          size="400"
-          radii="400"
-          aria-label={label}
-          aria-describedby={note || problem ? noteId : undefined}
-          aria-invalid={!!problem || undefined}
-          autoCapitalize="off"
-          autoComplete="off"
-          spellCheck={false}
-          placeholder={placeholder}
-          value={shown}
-          readOnly={busy}
-          onChange={(evt: React.ChangeEvent<HTMLInputElement>) => type(evt.target.value)}
-          onKeyDown={(evt) => {
-            if (evt.key !== 'Escape' || !changed) return;
-            evt.stopPropagation();
-            type(undefined);
-          }}
-        />
+      <div className={lines ? css.Lines : css.Field}>
+        {lines ? (
+          <TextArea
+            {...field}
+            rows={lines}
+            onChange={(evt: React.ChangeEvent<HTMLTextAreaElement>) => type(evt.target.value)}
+          />
+        ) : (
+          <Input
+            {...field}
+            size="400"
+            autoCapitalize="off"
+            autoComplete="off"
+            spellCheck={false}
+            onChange={(evt: React.ChangeEvent<HTMLInputElement>) => type(evt.target.value)}
+          />
+        )}
       </div>
       {changed && (
         <Button type="submit" size="400" radii="400" variant="Primary" aria-disabled={busy}>

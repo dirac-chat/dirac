@@ -8,27 +8,19 @@ import type {
   Device,
   IndexedRoom,
   JsonValue,
-  RoomSummary,
+  RoomPrefetch,
   Session,
   UiaError,
 } from '../../src/backend/protocol.gen';
 import { AccountDataEvent } from '../../src/types/matrix/accountData';
 import { roomSummary } from './fixtures';
+import { INVENTED, inventedRoom, pack } from './inventedRooms';
+import { ASTRO, FILM, MIKA, OWL, PIET, RHO, STUDIO } from './inventedPeople';
 import { KeyedFixture, MockBackend, ValueFixture, backendError } from './mockBackend';
-import ada from '../fixtures/portraits/ada.svg';
-import astro from '../fixtures/portraits/astro.svg';
-import finn from '../fixtures/portraits/finn.svg';
-import iris from '../fixtures/portraits/iris.svg';
+import { SettingsRooms } from './settingsRooms';
 import mika from '../fixtures/portraits/mika.svg';
-import nova from '../fixtures/portraits/nova.svg';
 import owl from '../fixtures/portraits/owl.svg';
-import piet from '../fixtures/portraits/piet.svg';
-import rho from '../fixtures/portraits/rho.svg';
 import studio from '../fixtures/portraits/studio.svg';
-
-export const MIKA = '@mika:harbor.example';
-export const STUDIO = '@m.arai:lumen.example';
-export const OWL = '@nightowl:sky.example';
 
 const account = (
   id: string,
@@ -49,70 +41,13 @@ const account = (
   sync: 'running',
   unread: { notifications: 0, mentions: 0 },
 });
+export { ASTRO, FILM, MIKA, OWL, STUDIO } from './inventedPeople';
+
 export const ACCOUNTS = [
   account(STUDIO, 'Mika · Lumen Studio', studio, 1),
   account(MIKA, 'Mika Arai', mika, 0),
   account(OWL, 'nightowl', owl, 2),
 ];
-
-export const ASTRO = '!astro:harbor.example';
-export const FILM = '!film:harbor.example';
-const person = (userId: string, displayName: string, avatarUrl?: string) => ({
-  userId,
-  displayName,
-  avatarUrl,
-});
-const FINN = person('@finn:harbor.example', 'Finn', finn);
-const IRIS = person('@iris:harbor.example', 'Iris Vale', iris);
-const PIET = person('@piet:harbor.example', 'Piet', piet);
-const RHO = person('@rho:sky.example', 'Rho', rho);
-const ADA = person('@ada:lumen.example', 'Ada', ada);
-
-const ROOMS: Record<string, RoomSummary[]> = {
-  [MIKA]: [
-    roomSummary({
-      roomId: ASTRO,
-      name: 'Astrophotography',
-      avatarUrl: astro,
-      topic: 'Clear skies, long exposures',
-      heroes: [FINN, IRIS, PIET],
-      joinedCount: 48,
-      encrypted: true,
-    }),
-    roomSummary({
-      roomId: FILM,
-      name: 'Film Club',
-      heroes: [IRIS, RHO],
-      joinedCount: 12,
-    }),
-    roomSummary({
-      roomId: '!finn:harbor.example',
-      name: 'Finn',
-      avatarUrl: finn,
-      isDirect: true,
-      directTargets: [FINN.userId],
-      heroes: [FINN],
-      encrypted: true,
-    }),
-    roomSummary({
-      roomId: '!sky:harbor.example',
-      name: 'Night Sky',
-      avatarUrl: nova,
-      isSpace: true,
-      roomType: 'm.space',
-      joinedCount: 61,
-    }),
-  ],
-  [STUDIO]: [
-    roomSummary({
-      roomId: '!briefs:lumen.example',
-      name: 'Briefs',
-      heroes: [ADA],
-      joinedCount: 6,
-    }),
-  ],
-  [OWL]: [],
-};
 
 const session = (summary: AccountSummary, fields: Partial<Session> = {}): Session => ({
   userId: summary.account,
@@ -161,6 +96,18 @@ const INDEXED = [
   indexedRoom('!finn:harbor.example', { messages: 1, oldest: Date.UTC(2026, 11, 20, 12) }),
 ];
 
+/** The versions of rooms the homeservers make. */
+const VERSIONS = {
+  default: '11',
+  available: {
+    9: 'stable',
+    10: 'stable',
+    11: 'stable',
+    12: 'stable',
+    'org.example.next': 'unstable',
+  },
+};
+
 const NEW_KEY = 'EsTc aaaa bbbb cccc dddd';
 
 const SEEN = Date.UTC(2026, 11, 22, 18, 5);
@@ -182,16 +129,6 @@ const DEVICES = [
   device('SCRIPT', 'Backup script', { hasKeys: false, verified: undefined }),
 ];
 
-/** A picture of a pack; the harness serves the drawing its address names. */
-const image = (name: string) => ({
-  url: `mxc://harbor.example/emoji-${name}`,
-  info: { w: 96, h: 96, mimetype: 'image/png' },
-});
-const pack = (name: string, names: string[], meta: Record<string, string> = {}): JsonValue => ({
-  pack: { display_name: name, ...meta },
-  images: Object.fromEntries(names.map((one) => [one, image(one)])),
-});
-
 /** Everything a page wrote, and what it can read back. */
 export class SettingsWorld {
   readonly backend: MockBackend;
@@ -210,7 +147,7 @@ export class SettingsWorld {
   };
 
   /** What each account's homeserver lets its users do; everything if it does not say. */
-  readonly allows: Record<string, JsonValue> = {};
+  readonly allows: Record<string, Record<string, JsonValue>> = {};
 
   /** The message backup on each account's homeserver. */
   readonly backup: Record<string, BackupInfo> = Object.fromEntries(
@@ -229,15 +166,10 @@ export class SettingsWorld {
   /** The largest file the homeservers take. */
   uploadLimit = 50e6;
 
-  /** The packs of each room, by state key. */
-  readonly packs: Record<string, Record<string, JsonValue>> = {
-    [ASTRO]: {
-      sky: pack('Sky watchers', ['moon', 'comet', 'startrail'], { attribution: 'Drawn by Finn' }),
-      odd: { pack: { display_name: 7 }, images: { gone: null, text: 'x', fine: image('star') } },
-    },
-    '!sky:harbor.example': { '': pack('Night Sky', ['scope', 'dew']) },
-    [FILM]: { old: {} },
-  };
+  readonly rooms: SettingsRooms;
+
+  /** What each room fetches ahead. */
+  private readonly choices: Record<string, RoomPrefetch> = {};
 
   private asks = 0;
 
@@ -248,7 +180,8 @@ export class SettingsWorld {
     backend.fixture('accounts', {}, null)?.reset(several ? ACCOUNTS : [ACCOUNTS[1]]);
     ACCOUNTS.forEach((summary) => {
       const id = summary.account;
-      backend.keyed('rooms', {}, ROOMS[id], id);
+      const rooms = INVENTED[id].map(({ summary: room }) => room);
+      backend.keyed('rooms', {}, rooms, id);
       backend.value('blockedMentions', {}, { users: [] }, id);
       backend.value(
         'searchIndex',
@@ -281,8 +214,10 @@ export class SettingsWorld {
       );
       backend.value('verification', {}, null, id);
       backend.value('devices.link', {}, null, id);
+      backend.value('recentEmoji', {}, { reaction: [], message: [] }, id);
       backend.value('push', {}, { pusher: 'set', lastPushAt: Date.UTC(2026, 11, 23, 2, 14) }, id);
     });
+    this.rooms = new SettingsRooms(backend, INVENTED, MIKA);
     backend.fixture('blockedMentions', {}, MIKA)?.set({ users: [PIET.userId, RHO.userId] });
     this.write(MIKA, 'm.ignored_user_list', { ignored_users: { '@gale:elsewhere.example': {} } });
     this.write(MIKA, AccountDataEvent.DiracHiddenMedia, {
@@ -309,13 +244,17 @@ export class SettingsWorld {
       return fixture;
     });
     backend.onStream('accountDataEvents', ({ roomId }, id = MIKA) => {
-      const own = [...this.data].filter(([key]) => key.startsWith(`${id} `));
+      const own = roomId
+        ? Object.entries(this.rooms.dataOf(roomId))
+        : [...this.data]
+            .filter(([key]) => key.startsWith(`${id} `))
+            .map(([key, content]) => [key.slice(id.length + 1), content] as const);
       const fixture = new KeyedFixture<'accountDataEvents'>(
         backend,
         'type',
-        roomId ? [] : own.map(([key, content]) => ({ type: key.slice(id.length + 1), content }))
+        own.map(([type, content]) => ({ type, content }))
       );
-      if (!roomId) this.listed.set(id, fixture);
+      this.listed.set(roomId ?? id, fixture);
       return fixture;
     });
     this.answer();
@@ -379,8 +318,8 @@ export class SettingsWorld {
   profile(fields: Partial<AccountSummary>, id = MIKA) {
     const fixture = this.backend.fixture('accounts', {}, null);
     fixture?.reset(
-      ACCOUNTS.map((one) => (one.account === id ? Object.assign(one, fields) : one)).filter(
-        (one) => fixture.get(one.account)
+      ACCOUNTS.map((one) => (one.account === id ? Object.assign(one, fields) : one)).filter((one) =>
+        fixture.get(one.account)
       )
     );
   }
@@ -423,15 +362,6 @@ export class SettingsWorld {
     await this.confirm(requestId, { errcode: 'M_FORBIDDEN', message: 'Invalid password' });
   }
 
-  private packEvents(roomId: string) {
-    return Object.entries(this.packs[roomId] ?? {}).map(([stateKey, content]) => ({
-      type: 'im.ponies.room_emotes',
-      state_key: stateKey,
-      event_id: `$${roomId}${stateKey}`,
-      content,
-    }));
-  }
-
   private answer() {
     const { backend } = this;
     const ignore = (id: string, change: (users: Record<string, object>) => void) => {
@@ -469,7 +399,12 @@ export class SettingsWorld {
         return { recoveryKey: NEW_KEY, change: 'one' };
       })
       .handle('crypto.keepRecoveryKey', () => null)
-      .handle('crypto.restoreBackup', () => ({ total: 4812, imported: 1, skipped: 4810, failed: 1 }))
+      .handle('crypto.restoreBackup', () => ({
+        total: 4812,
+        imported: 1,
+        skipped: 4810,
+        failed: 1,
+      }))
       .handle('crypto.exportKeys', () => ({ data: '-----BEGIN MEGOLM SESSION DATA-----' }))
       .handle('crypto.importKeys', ({ passphrase }) => {
         if (passphrase !== this.password) {
@@ -506,8 +441,8 @@ export class SettingsWorld {
         return null;
       })
       .handle('session.syncStalls', () => [])
-      .handle('room.getStates', ({ roomIds }) =>
-        roomIds.map((roomId) => ({ roomId, events: this.packEvents(roomId) }))
+      .handle('room.getStates', ({ roomIds, type }) =>
+        roomIds.map((roomId) => ({ roomId, events: this.rooms.events(roomId, type) }))
       )
       .handle('user.ignore', ({ userIds }, id = MIKA) =>
         ignore(id, (users) => userIds.forEach((one) => Object.assign(users, { [one]: {} })))
@@ -521,8 +456,24 @@ export class SettingsWorld {
         fixture?.set({ users: blocked ? [...users, userId] : users });
         return null;
       })
-      .handle('account.setData', ({ type, content }, id = MIKA) => {
-        this.write(id, type, content);
+      .handle('account.setData', ({ roomId, type, content }, id = MIKA) => {
+        if (roomId) this.listed.get(roomId)?.upsert({ type, content });
+        else this.write(id, type, content);
+        return null;
+      })
+      .handle('room.setState', ({ roomId, type, stateKey, content }) => {
+        this.rooms.set(roomId, type, content, stateKey);
+        return { eventId: '$set' };
+      })
+      .handle('room.via', () => ['harbor.example'])
+      .handle('room.join', ({ idOrAlias }, id = MIKA) => {
+        this.rooms.add(id, inventedRoom(roomSummary({ roomId: idOrAlias, name: 'The new one' })));
+        return { roomId: idOrAlias };
+      })
+      .handle('timeline.sendConfirmed', () => ({ eventId: '$sent' }))
+      .handle('prefetch.roomChoice', ({ roomId }) => this.choices[roomId] ?? 'default')
+      .handle('prefetch.setRoomChoice', ({ roomId, choice }) => {
+        this.choices[roomId] = choice;
         return null;
       })
       .handle('notifications.muteRoom', ({ roomId, muted }, id = MIKA) => {
@@ -531,6 +482,8 @@ export class SettingsWorld {
       })
       .handle('notifications.setRules', () => null)
       .handle('raw.request', ({ method, path, body }, id = MIKA) => {
+        const ofRoom = this.rooms.request({ method, path, body }, id);
+        if (ofRoom !== undefined) return ofRoom;
         const email = this.email[id];
         const type = path.split('/account_data/')[1];
         if (method === 'GET' && type) {
@@ -538,7 +491,10 @@ export class SettingsWorld {
           if (content) return content;
           throw backendError('matrix', 'Not found', { status: 404, errcode: 'M_NOT_FOUND' });
         }
-        if (path.endsWith('/capabilities')) return { capabilities: this.allows[id] ?? {} };
+        if (path.endsWith('/capabilities')) {
+          return { capabilities: { 'm.room_versions': VERSIONS, ...this.allows[id] } };
+        }
+        if (path.endsWith('/joined_rooms')) return { joined_rooms: this.rooms.joinedBy(id) };
         if (path.endsWith('/media/config')) return { 'm.upload.size': this.uploadLimit };
         if (path.endsWith('/account/3pid')) {
           return { threepids: email.address ? [{ medium: 'email', address: email.address }] : [] };

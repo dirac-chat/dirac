@@ -1,5 +1,5 @@
 import React, { FormEventHandler, useMemo, useState } from 'react';
-import { Icons, Input, Text, toRem } from 'folds';
+import { Icons, Input } from 'folds';
 import { useAtomValue } from 'jotai';
 import type { AccountSummary } from '../../../../backend/protocol.gen';
 import { useEncUrlPreview } from '../../../state/hooks/encUrlPreview';
@@ -29,16 +29,7 @@ function ActivitySections({ who }: { who: AccountSummary }) {
   return (
     <>
       <Section title="What others see" mark={<Mark kind="sealed" />}>
-        <Toggle
-          s="activity"
-          note={
-            activity
-              ? undefined
-              : 'Others do not see when you are typing or how far you have read. You do not see when they type.'
-          }
-          value={activity}
-          onChange={setActivity}
-        />
+        <Toggle s="activity" value={activity} onChange={setActivity} />
       </Section>
       <Section title="What you see">
         <Toggle s="presence" value={presence} onChange={setPresence} />
@@ -55,7 +46,6 @@ function PreviewSection() {
       <Toggle s="encryptedPreviews" value={show} onChange={choose} />
       <LinkRow
         title="Previews in other rooms"
-        note="In Messages, for all your chats."
         onClick={() => follow({ page: 'messages', at: 'previews' }, 'encryptedPreviews')}
       />
     </Section>
@@ -122,7 +112,7 @@ function PeopleSection({ who }: { who: AccountSummary }) {
   };
   const problem = wrong ?? adding.problem;
   return (
-    <Section title="People" note="Also in the menu of each person. They are not told.">
+    <Section title="People" note="They are not told.">
       <JoinList controller={controller} copy={HIDDEN_MEDIA_SYNC_COPY} />
       <Spot s="people">
         <form className={css.Row} onSubmit={submit}>
@@ -153,10 +143,6 @@ function PeopleSection({ who }: { who: AccountSummary }) {
       {people.map((person) => (
         <PersonRow key={person.id} person={person} change={change} />
       ))}
-      <Text size="T200" priority="300" style={{ paddingTop: toRem(10) }}>
-        Blocked: you see none of their messages and invites. Media hidden: their pictures are
-        blurred until you press them. Mentions quiet: a mention by them does not notify you.
-      </Text>
     </Section>
   );
 }
@@ -173,7 +159,7 @@ function HiddenRoomsSection({ who }: { who: AccountSummary }) {
   );
   const rooms = useRoomsOf(who.account, ids);
   return (
-    <Section title="Rooms without media" note="Pictures there wait for a press.">
+    <Section title="Rooms without media">
       <Spot s="hiddenRooms">
         {rooms.length === 0 && <Row title="None" />}
         {rooms.map((room) => (

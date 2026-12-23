@@ -26,7 +26,7 @@ function TabsState({ status }: { status: BrowserTabsStatus }) {
         note={
           status.listening
             ? `${secure} port ${status.port}. Only this computer can connect.`
-            : status.problem ?? 'Dirac is not listening for them.'
+            : status.problem
         }
         under={out.problem && <Problem>{out.problem}</Problem>}
       >

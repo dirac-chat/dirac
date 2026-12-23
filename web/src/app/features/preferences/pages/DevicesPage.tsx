@@ -176,7 +176,7 @@ function RecoveryRow({ encryption, show }: RowProps) {
   let note: string | undefined = 'Checking whether there is one.';
   if (set) {
     title = 'Recovery key is set up';
-    note = 'It opens your messages on a new device when no other one is at hand.';
+    note = undefined;
   } else if (recovery === 'disabled') {
     title = 'No recovery key yet';
     note = 'Without one, losing your devices loses your encrypted messages.';
@@ -202,7 +202,7 @@ function RecoveryRow({ encryption, show }: RowProps) {
                   option={{
                     value: 'change',
                     label: 'Replace the recovery key…',
-                    note: 'The old one works until you have saved the new one.',
+                    note: 'The old one stops working.',
                   }}
                   chosen={false}
                   onChoose={() => {
@@ -246,13 +246,12 @@ function BackupRow({ encryption, backup, show }: RowProps & { backup: Backup }) 
   let good: boolean | undefined;
   if (there && unfinished) {
     title = 'The message backup is not finished';
-    note = 'Its key is not with your recovery yet: a new device could not open it.';
+    note = 'A new device could not open it yet.';
     good = false;
   } else if (there) {
     title = 'Message keys are backed up';
     good = !stream?.uploadFailed;
-    if (stream?.uploadFailed)
-      note = 'Some keys could not be backed up. They are tried again later.';
+    if (stream?.uploadFailed) note = 'Some keys could not be backed up yet.';
     else if (stream?.waiting) note = `Backing up ${counted(stream.waiting)}.`;
     else note = info?.count === null || !info ? undefined : `${counted(info.count)} in it.`;
   } else if (there === false) {
@@ -260,7 +259,7 @@ function BackupRow({ encryption, backup, show }: RowProps & { backup: Backup }) 
     note =
       recovery === 'disabled'
         ? 'Starts with the recovery key.'
-        : 'A new device can then not read your older messages.';
+        : 'A new device cannot read your older messages.';
     good = false;
   }
   return (
@@ -289,7 +288,7 @@ function EncryptionSection() {
   const backup = useMessageBackup();
   const [open, show] = useState<Open>();
   return (
-    <Section title="Encryption" note="What keeps your messages readable to you alone.">
+    <Section title="Encryption">
       <VerifiedRow encryption={encryption} show={show} />
       <RecoveryRow encryption={encryption} show={show} />
       <BackupRow encryption={encryption} backup={backup} show={show} />

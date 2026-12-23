@@ -21,17 +21,24 @@ export type GridLine<K extends string> = {
 export function LevelGrid<K extends string>({
   lines,
   withUsual,
+  disabled,
   onChange,
 }: {
   lines: GridLine<K>[];
   /** Adds the column that leaves the choice to the account. */
   withUsual?: boolean;
+  /** Shows what is chosen, without a say for as long as something else holds. */
+  disabled?: boolean;
   onChange: (kind: K, level: Level | undefined) => void;
 }) {
   const id = useId();
   const columns = LEVELS.length + (withUsual ? 1 : 0);
   return (
-    <div className={css.Grid} style={{ '--levels': columns } as CSSProperties}>
+    <div
+      className={css.Grid}
+      style={{ '--levels': columns } as CSSProperties}
+      data-disabled={disabled || undefined}
+    >
       <span />
       {withUsual && (
         <span className={css.GridHead} aria-hidden>
@@ -82,6 +89,7 @@ export function LevelGrid<K extends string>({
                   aria-checked={usual}
                   aria-label={line.usual ? `As usual, now ${levelName(line.usual)}` : 'As usual'}
                   tabIndex={radioTab(!!usual)}
+                  disabled={disabled}
                   onClick={() => !usual && onChange(line.kind, undefined)}
                 >
                   <span className={css.Dot} />
@@ -101,6 +109,7 @@ export function LevelGrid<K extends string>({
                     data-usual={(usual && line.usual === level) || undefined}
                     aria-label={name}
                     tabIndex={radioTab(checked, !usual && line.value.length !== 1, index)}
+                    disabled={disabled}
                     onClick={() => !checked && onChange(line.kind, level)}
                   >
                     <span className={css.Dot} />
@@ -112,9 +121,7 @@ export function LevelGrid<K extends string>({
         );
       })}
       <Text as="span" size="T200" priority="300" className={css.GridNote}>
-        Sound and Silent notify you and count the message in the list, in red, or in gray for a room
-        set to Silent. Mark only shows it in the list.
-        {withUsual && ' Usual follows your account; the gray dot is what that says now.'}
+        With Mark, only the room list shows it.
       </Text>
     </div>
   );

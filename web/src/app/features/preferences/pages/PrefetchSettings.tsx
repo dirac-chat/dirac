@@ -53,7 +53,7 @@ export function PrefetchSection({ prefetch }: { prefetch: Prefetch }) {
     : [...LIMITS, [networkLimit ?? 0, networkPeriod] as [number, PrefetchPeriod]];
 
   return (
-    <Section title="Fetch ahead" note="Only what is posted from now on, never old history.">
+    <Section title="Fetch ahead" note="Only what is posted from now on.">
       <Toggle
         s="prefetch"
         value={settings.enabled}
@@ -62,10 +62,7 @@ export function PrefetchSection({ prefetch }: { prefetch: Prefetch }) {
       />
       {settings.enabled && (
         <>
-          <Row
-            s="prefetchSpace"
-            note="When it is full, the oldest go first. Each room keeps its share."
-          >
+          <Row s="prefetchSpace" note="When it is full, the oldest go first.">
             <Pick
               label="Storage for pictures"
               value={String(settings.pictureStorage)}

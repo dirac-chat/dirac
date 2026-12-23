@@ -36,7 +36,7 @@ export function Diagnostics() {
   return (
     <Row
       s="diagnostics"
-      note="What this window saw of its connection and its pictures, for a report. Without messages, names or addresses."
+      note="Without messages, names or addresses."
       under={copying.problem && <Problem>{copying.problem}</Problem>}
     >
       <Act label="Copy the diagnostics" busy={copying.busy} onClick={() => copying.run(copy)}>

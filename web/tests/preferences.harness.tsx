@@ -29,6 +29,7 @@ import {
   createHashRouter,
   createRoutesFromElements,
 } from 'react-router-dom';
+import { UserRoomProfileRenderer } from '../src/app/components/UserRoomProfileRenderer';
 import { ClientLayout } from '../src/app/pages/client/ClientLayout';
 import { AuthRouteThemeManager } from '../src/app/pages/ThemeManager';
 import { Page, PageHeader, PageNav, PageNavHeader, PageRoot } from '../src/app/components/page';
@@ -138,9 +139,12 @@ const router = createHashRouter(
   createRoutesFromElements(
     <Route
       element={
-        <ClientLayout nav={<Rail />} over={<SettingsLayer />}>
-          <Outlet />
-        </ClientLayout>
+        <>
+          <ClientLayout nav={<Rail />} over={<SettingsLayer />}>
+            <Outlet />
+          </ClientLayout>
+          <UserRoomProfileRenderer />
+        </>
       }
     >
       <Route

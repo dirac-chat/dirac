@@ -72,9 +72,7 @@ export const usePictureUpload = (save: (mxc: string) => Promise<unknown>) => {
         check();
       }
       // Spares fetching what is here; without it the picture is fetched.
-      await seedAvatarMedia(media, now.mxc, prepared.file, true, generation).catch(
-        () => undefined
-      );
+      await seedAvatarMedia(media, now.mxc, prepared.file, true, generation).catch(() => undefined);
       check();
       setStep('Saving…');
       await latest.current(now.mxc);

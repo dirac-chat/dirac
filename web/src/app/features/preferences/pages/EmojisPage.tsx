@@ -31,7 +31,7 @@ function OwnPack() {
   if (staying.length === 1) title = '1 emoji or sticker';
   if (staying.length === 0) title = 'None yet';
   return (
-    <Section title="Your own" note="Yours in every room, on every device.">
+    <Section title="Your own">
       <Spot s="ownPack">
         {staying.length > 0 && (
           <div className={css.Strip}>
@@ -141,13 +141,12 @@ function RoomPacks() {
   const { packs, read, choose } = useRoomPackChoices();
   const failed = !!read.error;
   return (
-    <Section title="From your rooms" note="Packs you can use everywhere, not only in their room.">
+    <Section title="From your rooms" note="On, a pack can be used in every room.">
       <Spot s="packs">
         {failed && (
           <Row
             before={<StateIcon good={false} />}
             title="Dirac could not read the packs of your rooms"
-            note={read.data ? 'What shows is what it knew last.' : undefined}
           >
             <Act icon={Icons.Reload} onClick={() => read.refetch()}>
               Try again
@@ -158,10 +157,7 @@ function RoomPacks() {
           <RoomPackRow key={pack.id} pack={pack} onChoose={(on) => choose(pack, on)} />
         ))}
         {packs.length === 0 && !failed && (
-          <Row
-            title={read.loading ? 'Looking through your rooms' : 'None'}
-            note={read.loading ? undefined : 'None of your rooms and spaces has a pack.'}
-          />
+          <Row title={read.loading ? 'Looking through your rooms' : 'None'} />
         )}
       </Spot>
     </Section>

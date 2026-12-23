@@ -11,6 +11,7 @@ import { ProfileRoomProvider } from './user-profile/context';
 import { UserRoomProfileState } from '../state/userRoomProfile';
 import { useRoomSummary } from '../hooks/useRooms';
 import { stopPropagation } from '../utils/keyboard';
+import { AsWithLists } from '../features/preferences/As';
 import { PopOut } from './popout';
 import { DialogErrorBoundary } from './error-boundary';
 
@@ -54,9 +55,11 @@ export function UserRoomProfileRenderer() {
   const close = useCloseUserRoomProfile();
 
   if (!state) return null;
+  const { who } = state;
+  const profile = <UserRoomProfileContextMenu state={state} />;
   return (
     <DialogErrorBoundary label="User profile" onClose={close}>
-      <UserRoomProfileContextMenu state={state} />
+      {who ? <AsWithLists who={who}>{profile}</AsWithLists> : profile}
     </DialogErrorBoundary>
   );
 }

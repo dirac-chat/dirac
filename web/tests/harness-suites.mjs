@@ -30,6 +30,7 @@ import { serveHarnesses } from './support/harnessBuild.mjs';
  */
 const SUITES = {
   preferences: { prefix: 'PREFERENCES', html: ['tests/preferences.html'] },
+  'preferences-rooms': { prefix: 'PREFERENCES_ROOMS', html: ['tests/preferences.html'] },
   'page-addresses': { prefix: 'CLIENT_PAGES', html: ['tests/client-pages.html'] },
   'crypto-dialogs': { prefix: 'CRYPTO_DIALOGS', html: ['tests/crypto-dialogs.html'] },
   'message-markdown': { prefix: 'WHOLE_APP', html: ['tests/whole-app.html'] },

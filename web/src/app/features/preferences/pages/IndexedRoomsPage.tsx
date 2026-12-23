@@ -5,63 +5,28 @@ import { useCommand, useStreamItems, useStreamValue } from '../../../../backend/
 import type { PageProps } from '../SettingsPlace';
 import { Option, PickFromMany } from '../controls';
 import { RoomFace } from '../faces';
+import { ForgetIndex, useIndexWords } from '../indexed';
 import { useFollow } from '../links';
-import { Question } from '../Question';
 import { LinkRow, Row, Section } from '../rows';
 import { Problem, useAct } from '../useAct';
-import { useDates } from '../useDates';
 import * as css from '../controls.css';
 
 /** From how many rooms on a field to find one by its name helps. */
 const MANY = 12;
 
-const counted = (count: number, one: string, many: string) =>
-  `${count.toLocaleString()} ${count === 1 ? one : many}`;
-
-const historyWords = ({ history, error }: IndexedRoom): string | undefined => {
-  switch (history) {
-    case 'fetching':
-      return 'Fetching older ones.';
-    case 'retrying':
-      return `Fetching older ones failed and is tried again${error ? `: ${error}` : '.'}`;
-    case 'complete':
-      return 'Everything is in.';
-    case 'incomplete':
-      return 'Some older ones could not be fetched.';
-    default:
-      return 'Only what this device has seen.';
-  }
-};
-
-const keysWords = ({ waitingForKeys, missing }: IndexedRoom): string | undefined => {
-  const words = [
-    waitingForKeys > 0 && `${counted(waitingForKeys, 'waits', 'wait')} for a key`,
-    missing > 0 && `${missing.toLocaleString()} had no key and were left out`,
-  ].filter(Boolean);
-  return words.length > 0 ? `${words.join(', ')}.` : undefined;
-};
-
 function IndexedRoomRow({ room, status }: { room: RoomSummary; status: IndexedRoom }) {
   const command = useCommand();
-  const { day } = useDates();
+  const words = useIndexWords();
   const picking = useAct();
-  const forgetting = useAct();
   const [asking, setAsking] = useState(false);
   const { roomId, name } = room;
-  const { messages, oldest, picked } = status;
-  const since = oldest === undefined ? '' : ` back to ${day(oldest)}`;
+  const { picked } = status;
   return (
     <>
       <Row
         before={<RoomFace id={roomId} name={name} picture={room.avatarUrl} />}
         title={name}
-        note={[
-          `${counted(messages, 'message', 'messages')}${since}.`,
-          historyWords(status),
-          keysWords(status),
-        ]
-          .filter(Boolean)
-          .join(' ')}
+        note={words(status)}
         under={picking.problem && <Problem>{picking.problem}</Problem>}
       >
         <Switch
@@ -84,22 +49,7 @@ function IndexedRoomRow({ room, status }: { room: RoomSummary; status: IndexedRo
           <Icon src={Icons.Delete} size="100" />
         </IconButton>
       </Row>
-      {asking && (
-        <Question
-          title="Delete This Room's Index?"
-          act="Delete"
-          doing={forgetting}
-          onAct={async () => {
-            if (await forgetting.run(() => command('search.forgetRoom', { roomId }))) {
-              setAsking(false);
-            }
-          }}
-          onClose={() => setAsking(false)}
-        >
-          Messages of {name} are then not found any more on this device. The messages themselves
-          stay. You can index the room again.
-        </Question>
-      )}
+      {asking && <ForgetIndex roomId={roomId} name={name} onClose={() => setAsking(false)} />}
     </>
   );
 }
@@ -143,21 +93,17 @@ export function IndexedRoomsPage({ who }: PageProps) {
       <Section title="Rooms">
         <LinkRow
           title="The search index is off for this account"
-          note="Turn it on in Storage to choose rooms."
           onClick={() => follow({ page: 'storage', at: 'index', account })}
         />
       </Section>
     );
   }
   return (
-    <Section
-      title="Rooms"
-      note="New messages are indexed as they arrive. With the switch on, Dirac also fetches the older ones."
-    >
+    <Section title="Rooms" note="Switched on, a room's older messages are fetched too.">
       {others.length > 0 && (
         <Row
           title="Index another room"
-          note="Dirac fetches all its messages, which can take a while."
+          note="Fetching all its messages can take a while."
           under={adding.problem && <Problem>{adding.problem}</Problem>}
         >
           <PickFromMany

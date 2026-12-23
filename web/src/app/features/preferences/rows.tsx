@@ -1,4 +1,12 @@
-import React, { ReactNode, createContext, useContext, useEffect, useId, useRef } from 'react';
+import React, {
+  MouseEvent,
+  ReactNode,
+  createContext,
+  useContext,
+  useEffect,
+  useId,
+  useRef,
+} from 'react';
 import classNames from 'classnames';
 import { Icon, IconSrc, Icons, Switch, Text, config } from 'folds';
 import { touchFocusUi } from '../../utils/touchFocusGuard';
@@ -207,7 +215,7 @@ export function LinkRow({
   before?: ReactNode;
   /** What holds there now, in a word. */
   shown?: ReactNode;
-  onClick: () => void;
+  onClick: (evt: MouseEvent<HTMLButtonElement>) => void;
 }) {
   const { ref, here } = useFound(s);
   return (

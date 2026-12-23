@@ -28,7 +28,7 @@ type Keys = {
 };
 
 /** How the keys of older messages stand on a verified device. */
-const keysNote = ({ status, error, partial }: Keys): string => {
+const keysNote = ({ status, error, partial }: Keys): string | undefined => {
   switch (status) {
     case 'waiting':
       return 'Waiting for the keys needed to read your messages.';
@@ -42,7 +42,7 @@ const keysNote = ({ status, error, partial }: Keys): string => {
         ? `${partial.failed} of ${partial.total} message keys could not be loaded.`
         : 'Some message keys could not be loaded.';
     default:
-      return 'Your other devices and the people you write with can trust it.';
+      return undefined;
   }
 };
 

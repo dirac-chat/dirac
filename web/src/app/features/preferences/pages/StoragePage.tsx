@@ -14,6 +14,7 @@ import { clearCacheAndReload } from '../../../utils/clearCache';
 import { indexUnavailableReason } from '../../message-search/searchIndex';
 import type { PageProps } from '../SettingsPlace';
 import { As } from '../As';
+import { settingInfo } from '../catalogue';
 import { Act, Choice, Opens, PlainValue } from '../controls';
 import { AccountFace } from '../faces';
 import { useFollow } from '../links';
@@ -154,11 +155,7 @@ function IndexSwitch({ who, alone }: { who: AccountSummary; alone: boolean }) {
     <Toggle
       before={alone ? undefined : <AccountFace who={who} size={32} />}
       title={alone ? 'Search index' : nameOf(who)}
-      note={
-        alone
-          ? 'Your homeserver cannot search encrypted messages, so Dirac keeps an index of them here, encrypted.'
-          : note
-      }
+      note={alone ? settingInfo('index').note : note}
       value={index?.enabled ?? false}
       disabled={!index || setting.busy}
       onChange={(enabled) =>
@@ -179,8 +176,7 @@ function IndexSection({ who, accounts }: PageProps) {
       <Spot s="index">
         {!alone && (
           <Text size="T200" priority="300" className={css.Lead}>
-            Homeservers cannot search encrypted messages, so Dirac keeps an index of them here,
-            encrypted. For the rooms of:
+            {settingInfo('index').note}
           </Text>
         )}
         {accounts.map((one) => (
@@ -191,7 +187,6 @@ function IndexSection({ who, accounts }: PageProps) {
       </Spot>
       <LinkRow
         title="Indexed rooms"
-        note="How far back each one goes, and rooms to add."
         onClick={() => follow({ page: 'indexedRooms', account: who.account }, 'index')}
       />
     </Section>

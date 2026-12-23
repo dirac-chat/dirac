@@ -1,6 +1,7 @@
 import { useCallback } from 'react';
 import { useAtomValue, useSetAtom } from 'jotai';
 import { Position, RectCords } from 'folds';
+import type { AccountSummary } from '../../../backend/protocol.gen';
 import { userRoomProfileAtom, UserRoomProfileState } from '../userRoomProfile';
 
 export const useUserRoomProfileState = (): UserRoomProfileState | undefined => {
@@ -25,14 +26,15 @@ type OpenCallback = (
   spaceId: string | undefined,
   userId: string,
   cords: RectCords,
-  position?: Position
+  position?: Position,
+  who?: AccountSummary
 ) => void;
 export const useOpenUserRoomProfile = (): OpenCallback => {
   const setUserRoomProfile = useSetAtom(userRoomProfileAtom);
 
   const open: OpenCallback = useCallback(
-    (roomId, spaceId, userId, cords, position) => {
-      setUserRoomProfile({ roomId, spaceId, userId, cords, position });
+    (roomId, spaceId, userId, cords, position, who) => {
+      setUserRoomProfile({ roomId, spaceId, userId, cords, position, who });
     },
     [setUserRoomProfile]
   );

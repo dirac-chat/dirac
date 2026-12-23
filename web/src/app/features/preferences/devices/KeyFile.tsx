@@ -4,7 +4,7 @@ import { BackendError } from '../../../../backend/client';
 import type { ImportedKeys } from '../../../../backend/protocol.gen';
 import { useAccount, useBackend, useCommand } from '../../../../backend/hooks';
 import { PasswordInput } from '../../../components/password-input';
-import { isTauriApp } from '../../../host/ways';
+import { backendRuns } from '../../../host/ways';
 import { saveFile } from '../../../utils/desktop';
 import { selectFile } from '../../../utils/dom';
 import { nativeSaveMade } from '../../../utils/nativeSave';
@@ -70,15 +70,17 @@ export function ExportKeys({ onClose }: { onClose: () => void }) {
   const differs = password !== again;
 
   const write = async () => {
-    const saved = isTauriApp()
-      ? await nativeSaveMade(
-          (file) => command('crypto.exportKeys', { passphrase: password, into: file }),
-          FILE_NAME
-        )
-      : await command('crypto.exportKeys', { passphrase: password }).then(({ data }) => {
-          if (data === undefined) throw new Error('The export is missing.');
-          return saveFile(new Blob([data], { type: 'text/plain' }), FILE_NAME, { secret: true });
-        });
+    // In the app the backend writes the file itself, and the page never holds the keys.
+    const saved =
+      backendRuns() === 'app'
+        ? await nativeSaveMade(
+            (file) => command('crypto.exportKeys', { passphrase: password, into: file }),
+            FILE_NAME
+          )
+        : await command('crypto.exportKeys', { passphrase: password }).then(({ data }) => {
+            if (data === undefined) throw new Error('The export is missing.');
+            return saveFile(new Blob([data], { type: 'text/plain' }), FILE_NAME, { secret: true });
+          });
     // Closing the system's dialog saves nothing, and is no failure.
     if (saved === 'dismissed') return;
     setPassword('');
@@ -101,8 +103,7 @@ export function ExportKeys({ onClose }: { onClose: () => void }) {
     <RecoveryDialog title="Export Message Keys" onClose={onClose} testId="export-keys">
       <Box as="form" direction="Column" gap="400" onSubmit={submit}>
         <Text size="T300">
-          Whoever has the file and its password can read your encrypted messages. Choose a password
-          for it.
+          Whoever has the file and its password can read your encrypted messages.
         </Text>
         <Password label="New password" value={password} onChange={setPassword} />
         <Password
@@ -168,10 +169,7 @@ export function ImportKeys({ onClose }: { onClose: () => void }) {
   return (
     <RecoveryDialog title="Import Message Keys" onClose={onClose} testId="import-keys">
       <Box as="form" direction="Column" gap="400" onSubmit={submit}>
-        <Text size="T300">
-          From a file that Dirac or another Matrix app exported. This device can then read the
-          messages those keys are for.
-        </Text>
+        <Text size="T300">From a file that Dirac or another Matrix app exported.</Text>
         <Box gap="200" alignItems="Center" wrap="Wrap">
           <Act onClick={() => choose().catch(() => undefined)}>
             {file ? 'Choose another file' : 'Choose a file'}

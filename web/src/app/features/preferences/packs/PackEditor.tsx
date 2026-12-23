@@ -1,4 +1,4 @@
-import React, { ReactNode, useState } from 'react';
+import React, { useState } from 'react';
 import { Icon, IconButton, Icons, Text } from 'folds';
 import type { PackContent } from '../../../plugins/custom-emoji/types';
 import { selectFile } from '../../../utils/dom';
@@ -153,9 +153,7 @@ function PictureOfPack({
       under={
         !removed &&
         editable &&
-        (open || problem) && (
-          <PictureFields picture={picture} problem={problem} editing={editing} />
-        )
+        (open || problem) && <PictureFields picture={picture} problem={problem} editing={editing} />
       }
     >
       {editable && removed && (
@@ -197,15 +195,7 @@ function PictureOfPack({
   );
 }
 
-function AboutPack({
-  editing,
-  named,
-  note,
-}: {
-  editing: PackEditing;
-  named: boolean;
-  note?: ReactNode;
-}) {
+function AboutPack({ editing, named }: { editing: PackEditing; named: boolean }) {
   const { draft, change, saving } = editing;
   const { meta } = draft;
   const set = (fields: typeof meta) =>
@@ -216,11 +206,10 @@ function AboutPack({
   const first = draft.pictures.find((one) => !one.removed);
   const missing = named && !name.trim() ? 'A pack needs a name.' : undefined;
   return (
-    <Section title="Pack" note={note}>
+    <Section title="Pack">
       <PictureRow
         title="Picture"
         of={name || 'the pack'}
-        note={face || !first ? undefined : 'Its first one, until you choose another.'}
         face={<PackFace image={face ? { url: face } : first?.image} size={64} />}
         has={!!face}
         save={async (url) => set({ avatar_url: url })}
@@ -234,7 +223,7 @@ function AboutPack({
           onChange={(typed) => set({ display_name: typed })}
         />
       </Row>
-      <Row title="Credits" note="Who made the pictures, or where they are from." below>
+      <Row title="Credits" below>
         <TextField
           label="Credits"
           value={text(meta.attribution)}
@@ -243,7 +232,7 @@ function AboutPack({
           onChange={(attribution) => set({ attribution })}
         />
       </Row>
-      <Row title="Used as" note="A picture can be set apart from the rest." below>
+      <Row title="Used as" below>
         <Segments
           label="The pack is used as"
           value={kindOf(meta.usage) ?? 'both'}
@@ -266,7 +255,6 @@ export function PackEditor({
   roomId,
   /** Whether it has to have a name, as others see it in a list. */
   named = false,
-  note,
   deleting,
 }: {
   packKey: string;
@@ -274,11 +262,9 @@ export function PackEditor({
   place: PackPlace;
   roomId?: string;
   named?: boolean;
-  note?: ReactNode;
   /** How the whole pack goes. */
   deleting: {
     title: string;
-    note: string;
     act: string;
     question: string;
     run: () => Promise<unknown>;
@@ -293,18 +279,16 @@ export function PackEditor({
   const unnamed = named && editing.changed && !String(draft.meta.display_name ?? '').trim();
   return (
     <>
-      <AboutPack editing={editing} named={named} note={note} />
+      <AboutPack editing={editing} named={named} />
       <Section title="Pictures" note={pictures(staying.length)}>
         {editable && (
           <Row
             title={draft.pictures.length === 0 ? 'No pictures yet' : 'Add pictures'}
             note={
-              editing.shrunk ? (
+              editing.shrunk && (
                 <Text as="span" size="T200" role="status">
                   {editing.shrunk}
                 </Text>
-              ) : (
-                'Dirac makes them smaller where nothing is lost by it.'
               )
             }
           >
@@ -337,7 +321,7 @@ export function PackEditor({
       </Section>
       {editable && staying.length + Object.keys(content.pack ?? {}).length > 0 && (
         <Section title={deleting.title}>
-          <Row title={deleting.act} note={deleting.note}>
+          <Row title={deleting.act}>
             <Act tone="Critical" onClick={() => setAsking(true)}>
               {`${deleting.act}…`}
             </Act>
@@ -366,7 +350,7 @@ export function PackEditor({
           }
           onClose={() => setAsking(false)}
         >
-          {deleting.question} Messages sent before keep their pictures.
+          {deleting.question} Messages sent with it keep their pictures.
         </Question>
       )}
     </>

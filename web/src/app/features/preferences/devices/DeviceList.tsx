@@ -101,7 +101,9 @@ function DeviceRow({
           )}
         </>
       }
-      note={[trust.words, device.lastSeenTs && `Last seen ${moment(device.lastSeenTs)}`].filter(Boolean).join(' · ')}
+      note={[trust.words, device.lastSeenTs && `Last seen ${moment(device.lastSeenTs)}`]
+        .filter(Boolean)
+        .join(' · ')}
       under={
         (open || problem) && (
           <>
@@ -218,7 +220,6 @@ export function DeviceList() {
         <Row
           before={<StateIcon good={false} />}
           title="Dirac could not read the list of your devices"
-          note={devices.length > 0 ? 'What shows is what it knew last.' : undefined}
           under={refreshing.problem && <Problem>{refreshing.problem}</Problem>}
         >
           <Act
@@ -263,7 +264,7 @@ export function DeviceList() {
         </Row>
       )}
       {provider?.devices && (
-        <Row title="Your homeserver's page of your devices" note="There you can also log them out.">
+        <Row title="Your homeserver's page of your devices">
           <Act
             icon={Icons.External}
             onClick={() => openExternalUrl(provider.devices ?? '').catch(() => undefined)}

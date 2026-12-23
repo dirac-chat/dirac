@@ -8,6 +8,7 @@ export const Grid = style({
   display: 'grid',
   gridTemplateColumns: `minmax(0, 1fr) repeat(var(--levels), ${toRem(76)})`,
   alignItems: 'stretch',
+  selectors: { '&[data-disabled]': { opacity: config.opacity.Disabled } },
   '@container': {
     [narrow]: { gridTemplateColumns: `minmax(0, 1fr) repeat(var(--levels), ${toRem(50)})` },
   },

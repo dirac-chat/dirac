@@ -73,9 +73,7 @@ export function BackupDetails({
       {failed && (
         <Problem>{`Could not read the backup from the homeserver: ${reasonOf(error)}`}</Problem>
       )}
-      {stream?.uploadFailed && (
-        <Text size="T300">Some keys could not be backed up. They are tried again later.</Text>
-      )}
+      {stream?.uploadFailed && <Text size="T300">Some keys could not be backed up yet.</Text>}
       {stream?.restore && <BackupProgress {...stream.restore} />}
       {restored && (
         <Text size="T300" role="status">

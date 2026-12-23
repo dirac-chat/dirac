@@ -2,6 +2,7 @@ import React, { ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import { Box, Icon, IconButton, Icons, Scroll, Text, toRem } from 'folds';
 import type { AccountSummary } from '../../../backend/protocol.gen';
 import { PageNav, PageNavHeader, SettingsPageRoot } from '../../components/page';
+import { useRoomSummary } from '../../hooks/useRooms';
 import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
 import { As, AsWithLists } from './As';
 import type { SettingsAddress } from './address';
@@ -26,7 +27,8 @@ import {
   WhoseIcon,
 } from './frame';
 import { LinksProvider } from './links';
-import { Platform, usePlatform } from './platform';
+import { pageName } from './names';
+import { usePlatform } from './platform';
 import { FoundProvider, Mark, onlyHere, pathOf } from './rows';
 import { SearchField, onResultKeys } from './SearchField';
 import { useSetting } from './store';
@@ -48,22 +50,6 @@ import { StoragePage } from './pages/StoragePage';
 import { IndexedRoomsPage } from './pages/IndexedRoomsPage';
 import { DeveloperPage } from './pages/DeveloperPage';
 import { AboutPage } from './pages/AboutPage';
-
-const APP_NAMES: Record<Platform, string> = {
-  desktop: 'Desktop App',
-  android: 'Android App',
-  web: 'This Browser',
-  server: 'This Browser',
-};
-
-export const pageName = (id: PageId, platform: Platform): string =>
-  id === 'app' ? APP_NAMES[platform] : pageInfo(id).name;
-
-/** The page a link was followed from, by name; a room's is told by the room. */
-const nameOfFrom = ({ page, room }: SettingsAddress, platform: Platform): string => {
-  if (room || !page || !isPage(page)) return 'the room';
-  return pageName(page, platform);
-};
 
 export type PageProps = {
   /** The account whose settings show. */
@@ -122,8 +108,7 @@ function Results({
   return (
     <>
       <Text size="T300" priority="300" role="status" style={{ padding: found.length ? 0 : 12 }}>
-        {found.length === 0 &&
-          'No setting is called that. Room and space settings are in the menu of each room and space.'}
+        {found.length === 0 && 'No setting is called that.'}
       </Text>
       {found.map(({ id, info }, index) => (
         <button
@@ -280,12 +265,17 @@ export function SettingsPlace({ address }: { address: SettingsAddress }) {
   }
   const View = shown && VIEWS[shown];
   const { from } = address;
+  const fromRoom = useRoomSummary(from?.room ?? '');
   const here: SettingsAddress = { page: shown, account };
   // Where no link led, a page that a row of another opens goes up to that one.
   const up = info?.under;
   let back: { name: string; go: () => void } | undefined;
-  if (from) back = { name: nameOfFrom(from, platform), go: place.goBack };
-  else if (up) {
+  if (from) {
+    // A link of a room's page led here, or one of another page.
+    let name = fromRoom?.name ?? 'the room';
+    if (!from.room && from.page && isPage(from.page)) name = pageName(from.page, platform);
+    back = { name, go: place.goBack };
+  } else if (up) {
     back = { name: pageName(up, platform), go: () => place.replace({ page: up, account }) };
   }
 

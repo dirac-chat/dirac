@@ -59,8 +59,8 @@ export function LogOutDevices({
       onClose={onClose}
     >
       {one
-        ? `${one} has to sign in again. Messages that only it could read may be lost.`
-        : 'They have to sign in again. Messages that only they could read may be lost.'}
+        ? `Messages that only ${one} could read may be lost.`
+        : 'Messages that only they could read may be lost.'}
     </Question>
   );
 }

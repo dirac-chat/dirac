@@ -14,6 +14,10 @@ const SettingsPlace = lazyPart<{ address: SettingsAddress }>(() =>
   import('./SettingsPlace').then((module) => module.SettingsPlace)
 );
 
+const RoomPlace = lazyPart<{ address: SettingsAddress }>(() =>
+  import('./room/RoomPlace').then((module) => module.RoomPlace)
+);
+
 /** Escape leaves the settings, unless a dialog or a menu open over them takes it. */
 const useEscape = (leave: () => void) => {
   useEffect(() => {
@@ -83,7 +87,7 @@ function OpenSettings({ address }: { address: SettingsAddress }) {
       >
         <LazyPartBoundary label="Settings" show="message" onClose={close}>
           <Suspense fallback={null}>
-            <SettingsPlace address={address} />
+            {address.room ? <RoomPlace address={address} /> : <SettingsPlace address={address} />}
           </Suspense>
         </LazyPartBoundary>
       </PanelErrorBoundary>

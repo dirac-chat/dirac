@@ -7,96 +7,22 @@
 // every page in.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import path from 'node:path';
-import { openHarnessBrowser } from './support/harnessBrowser.mjs';
+import { preferencesSuite } from './support/preferencesSuite.mjs';
 
-const origin = process.env.PREFERENCES_TEST_URL ?? 'http://127.0.0.1:8098';
-const browser = await openHarnessBrowser(process.env.PREFERENCES_TEST_BROWSER ?? 'msedge');
-const only = process.env.PREFERENCES_ONLY;
-const shots = process.env.PREFERENCES_SHOTS;
-
-const VIEWS = {
-  wide: { viewport: { width: 1440, height: 900 } },
-  tablet: { viewport: { width: 1100, height: 780 }, hasTouch: true, isMobile: true },
-  phone: { viewport: { width: 412, height: 892 }, hasTouch: true, isMobile: true },
-};
-const ROOM = '/home/!room:harbor.example';
-
-/**
- * Opens the harness: `at` is what the address says of the settings, `stored`
- * what the device has kept, `before` runs on the page before anything else.
- */
-const open = async (view, { at = '', query = '', stored, before, ...options } = {}) => {
-  const context = await browser.newContext({
-    ...VIEWS[view],
-    colorScheme: 'dark',
-    deviceScaleFactor: shots ? 1.5 : 1,
-    reducedMotion: 'reduce',
-    locale: 'en-US',
-    timezoneId: 'UTC',
-    ...options,
-  });
-  const page = await context.newPage();
-  if (stored) {
-    await page.addInitScript((items) => {
-      if (sessionStorage.getItem('stored')) return;
-      sessionStorage.setItem('stored', '1');
-      Object.entries(items).forEach(([key, value]) =>
-        localStorage.setItem(key, JSON.stringify(value))
-      );
-    }, stored);
-  }
-  if (before) await page.addInitScript(before);
-  const problems = [];
-  page.on('pageerror', (error) => problems.push(String(error)));
-  await page.goto(`${origin}/tests/preferences.html?${query}#${ROOM}${at && `?${at}`}`);
-  const settings = page.getByTestId('settings');
-  await page.getByTestId('room').waitFor({ state: at ? 'attached' : 'visible' });
-  // They load with their first opening; on a phone the menu lies beside its page.
-  if (at) {
-    await settings
-      .locator('[data-settings-menu], [data-testid="settings-page"]')
-      .first()
-      .waitFor({ state: 'attached' });
-  }
-  return {
-    page,
-    context,
-    settings,
-    phone: view === 'phone',
-    kept: () => page.evaluate(() => window.preferences.settings()),
-    address: () => page.evaluate(() => window.location.hash.split('?')[1] ?? ''),
-    heading: (name) => settings.getByRole('heading', { level: 1, name, exact: true }),
-    row: (id) => settings.locator(`[data-setting="${id}"]`),
-    done: async () => {
-      const unhandled = await page.evaluate(() => window.mockBackend.unhandled());
-      await context.close();
-      assert.deepEqual(problems, [], 'errors on the page');
-      assert.deepEqual(unhandled, [], 'asked the backend for something unknown');
-    },
-  };
-};
-
-const eventually = async (read, wanted, what) => {
-  let last;
-  for (let tries = 0; tries < 60; tries += 1) {
-    last = await read();
-    try {
-      assert.deepEqual(last, wanted);
-      return;
-    } catch {
-      await new Promise((resolve) => {
-        setTimeout(resolve, 50);
-      });
-    }
-  }
-  assert.deepEqual(last, wanted, what);
-};
-
-const checks = [];
-/** A check in each of the views named, or in all three. */
-const check = (name, run, views = Object.keys(VIEWS)) =>
-  views.forEach((view) => checks.push({ name: `${name} (${view})`, view, run }));
+const {
+  ROOM,
+  asked,
+  check,
+  checkPage,
+  chooseFiles,
+  eventually,
+  held,
+  inWorld,
+  open,
+  origin,
+  run,
+  unevenButtons,
+} = await preferencesSuite('PREFERENCES');
 
 // The frame.
 
@@ -284,7 +210,7 @@ check('a setting is found by its words and marked on its page', async (view) => 
     await page.keyboard.press('Escape');
     assert.equal(await find.inputValue(), '');
     await find.fill('zzz');
-    await settings.getByText('No setting is called that.', { exact: false }).waitFor();
+    await settings.getByText('No setting is called that.').waitFor();
     await find.fill('size');
     await page.keyboard.press('ArrowDown');
     await page.keyboard.press('ArrowDown');
@@ -657,7 +583,7 @@ check(
     const menu = await open(view, { at: 'settings=menu', query: 'app=android' });
     await menu.settings.getByRole('button', { name: 'Android App' }).waitFor();
     await menu.settings.getByLabel('Find a setting').fill('tray');
-    await menu.settings.getByText('No setting is called that.', { exact: false }).waitFor();
+    await menu.settings.getByText('No setting is called that.').waitFor();
     await menu.done();
   },
   ['phone']
@@ -670,19 +596,6 @@ const OWL = '@nightowl:sky.example';
 const PIET = '@piet:harbor.example';
 const RHO = '@rho:sky.example';
 const GALE = '@gale:elsewhere.example';
-/** What the page asked the backend, one kind of command. */
-const asked = (page, method) =>
-  page.evaluate(
-    (name) =>
-      window.mockBackend
-        .calls()
-        .filter((call) => call.method === name)
-        .map((call) => call.params),
-    method
-  );
-const held = (page, type, account = MIKA) =>
-  page.evaluate(([id, name]) => window.preferences.world.read(id, name) ?? null, [account, type]);
-
 const levelsOf = async ({ kept }) => {
   const { defaults, specials } = (await kept()).notificationSettings;
   return { ...defaults, ...specials };
@@ -789,8 +702,6 @@ check('an account can stay quiet on this device', async (view) => {
   );
   await row('notifyAccount').getByRole('switch', { name: 'nightowl' }).click();
   await eventually(quiet, null);
-  // The other account's levels are its own page's.
-  assert.equal(await settings.getByText('In the rooms of Mika Arai, on every device.').count(), 1);
   await done();
 });
 
@@ -798,7 +709,7 @@ check('a browser that has not allowed notifications is asked from here', async (
   const { page, settings, done } = await open(view, {
     at: 'settings=notifications',
     before: () => {
-      window.Notification = class {
+      /** @type {any} */ (window).Notification = class {
         static permission = 'default';
 
         static async requestPermission() {
@@ -814,7 +725,7 @@ check('a browser that has not allowed notifications is asked from here', async (
   await settings.getByText('They are turned off for Dirac', { exact: false }).waitFor();
   // Allowed meanwhile in the browser's own settings: seen on coming back.
   await page.evaluate(() => {
-    window.Notification.permission = 'granted';
+    /** @type {any} */ (window.Notification).permission = 'granted';
     window.dispatchEvent(new Event('focus'));
   });
   await settings.getByText('Notifications do not show').waitFor({ state: 'detached' });
@@ -919,14 +830,7 @@ check(
 
 settingChecks('Privacy', 'settings=privacy', '', [
   ['unseen', flip('activity'), { hideActivity: true }],
-  [
-    'seen again',
-    async (at) => {
-      await at.row('activity').getByText('Others do not see', { exact: false }).waitFor();
-      await flip('activity')(at);
-    },
-    { hideActivity: false },
-  ],
+  ['seen again', flip('activity'), { hideActivity: false }],
   ['who is online', flip('presence'), { showPresence: false }],
 ]);
 
@@ -1059,15 +963,6 @@ check('a device with a list of its own can take the account’s', async (view) =
 
 /** The dialog that is open, by its heading. */
 const dialog = ({ page }, name) => page.getByRole('dialog').filter({ hasText: name });
-const inWorld = (page, act, value) =>
-  page.evaluate(
-    ([source, given]) => {
-      // eslint-disable-next-line no-new-func
-      new Function('world', 'value', source)(window.preferences.world, given);
-    },
-    [act, value]
-  );
-
 check('Devices: verification says how it stands and what to do', async (view) => {
   const at = await open(view, { at: 'settings=devices' });
   const { page, row, settings, done } = at;
@@ -1194,7 +1089,9 @@ check('Devices: keys are exported and imported with a password', async (view) =>
   const importing = page.getByTestId('import-keys');
   const chooser = page.waitForEvent('filechooser');
   await importing.getByRole('button', { name: 'Choose a file' }).click();
-  await (await chooser).setFiles({
+  await (
+    await chooser
+  ).setFiles({
     name: 'keys.txt',
     mimeType: 'text/plain',
     buffer: Buffer.from('-----BEGIN MEGOLM SESSION DATA-----'),
@@ -1210,18 +1107,22 @@ check('Devices: keys are exported and imported with a password', async (view) =>
   await done();
 });
 
-const deviceRow = ({ row }, name) =>
-  row('deviceList').locator('> div').filter({ hasText: name });
+const deviceRow = ({ row }, name) => row('deviceList').locator('> div').filter({ hasText: name });
 
 check('Devices: each is named, renamed and verified', async (view) => {
   const at = await open(view, { at: 'settings=devices' });
   const { page, row, done } = at;
   await deviceRow(at, 'Dirac on Linux').getByText('This device').waitFor();
-  await deviceRow(at, 'Old tablet').getByText(/^Not verified/).waitFor();
-  await deviceRow(at, 'Backup script').getByText(/^No encryption/).waitFor();
+  await deviceRow(at, 'Old tablet')
+    .getByText(/^Not verified/)
+    .waitFor();
+  await deviceRow(at, 'Backup script')
+    .getByText(/^No encryption/)
+    .waitFor();
   await page.getByRole('button', { name: 'Verify Old tablet' }).click();
   await eventually(
-    () => asked(page, 'crypto.requestDeviceVerification').then((all) => all.map((one) => one.deviceId)),
+    () =>
+      asked(page, 'crypto.requestDeviceVerification').then((all) => all.map((one) => one.deviceId)),
     ['OLDTAB']
   );
   await page.getByRole('button', { name: 'Name and details of Old tablet' }).click();
@@ -1265,7 +1166,10 @@ check('Devices: logging others out asks first, then for the password', async (vi
   const password = page.getByTestId('log-out-devices');
   await password.getByRole('textbox').or(password.locator('input')).first().fill('nonsense');
   await password.getByRole('button', { name: 'Log Out' }).click();
-  await password.getByText(/invalid|wrong|not/i).first().waitFor();
+  await password
+    .getByText(/invalid|wrong|not/i)
+    .first()
+    .waitFor();
   await password.locator('input').first().fill('open sesame');
   await password.getByRole('button', { name: 'Log Out' }).click();
   await password.waitFor({ state: 'detached' });
@@ -1280,7 +1184,7 @@ check('Devices: an identity provider logs devices out on its own page', async (v
     at: 'settings=devices',
     before: () => {
       window.opened = [];
-      window.open = (url) => {
+      /** @type {any} */ (window).open = (url) => {
         const tab = {
           closed: false,
           opener: null,
@@ -1319,7 +1223,9 @@ check('Devices: an identity provider logs devices out on its own page', async (v
 });
 
 check("Devices: another account's are its own", async (view) => {
-  const at = await open(view, { at: `settings=devices&settingsAccount=${encodeURIComponent(OWL)}` });
+  const at = await open(view, {
+    at: `settings=devices&settingsAccount=${encodeURIComponent(OWL)}`,
+  });
   const { page, row, done } = at;
   await page.getByText(`4 for ${OWL}`).waitFor();
   await inWorld(page, `world.session({ verified: false }, value)`, OWL);
@@ -1414,7 +1320,9 @@ check('Account: logging out asks first', async (view) => {
 
 check('the menu logs out the account chosen in it', async (view) => {
   const at = await open(view, {
-    at: `settings=${view === 'phone' ? 'menu' : 'media'}&settingsAccount=${encodeURIComponent(OWL)}`,
+    at: `settings=${view === 'phone' ? 'menu' : 'media'}&settingsAccount=${encodeURIComponent(
+      OWL
+    )}`,
   });
   const { page, settings, done } = at;
   await settings.getByRole('button', { name: /^Log out of / }).click();
@@ -1431,13 +1339,6 @@ check('the menu logs out the account chosen in it', async (view) => {
 const OWN_PACK = 'im.ponies.user_emotes';
 const FAVORITES = 'im.ponies.emote_rooms';
 const FIXTURE = 'tests/fixtures/pack-media/small.png';
-/** Chooses files where the button given asks for them. */
-const chooseFiles = async (page, button, files) => {
-  const chooser = page.waitForEvent('filechooser');
-  await button.click();
-  await (await chooser).setFiles(files);
-};
-
 check('Emojis: packs of rooms are taken along with one request', async (view) => {
   const at = await open(view, { at: 'settings=emojis' });
   const { page, row, done } = at;
@@ -1527,10 +1428,16 @@ check("Emojis: one's own pack is changed as a whole", async (view) => {
   await save.waitFor({ state: 'detached' });
   const pack = await held(page, OWN_PACK);
   assert.deepEqual(pack.pack, { display_name: 'Things I like', attribution: 'Drawn by me' });
-  assert.deepEqual(
-    Object.keys(pack.images).sort(),
-    ['blossom', 'camera', 'matcha', 'moonlight', 'music', 'my-kitty', 'sprout', 'sun']
-  );
+  assert.deepEqual(Object.keys(pack.images).sort(), [
+    'blossom',
+    'camera',
+    'matcha',
+    'moonlight',
+    'music',
+    'my-kitty',
+    'sprout',
+    'sun',
+  ]);
   await done();
 });
 
@@ -1630,7 +1537,9 @@ check('Developer tools: account data is read, changed and added', async (view) =
   const { page, row, settings, kept, done } = at;
   await settings.getByRole('switch', { name: 'Show hidden events' }).click();
   await eventually(async () => (await kept()).showHiddenEvents, true);
-  await settings.getByRole('textbox', { name: 'Find account data by its type' }).fill('emote_ROOMS');
+  await settings
+    .getByRole('textbox', { name: 'Find account data by its type' })
+    .fill('emote_ROOMS');
   await row('accountData').getByRole('button', { name: 'im.ponies.emote_rooms' }).click();
   const json = page.getByTestId('json-dialog');
   const content = json.getByRole('textbox', { name: 'Content' });
@@ -1678,37 +1587,7 @@ check('Developer tools: the token and the diagnostics are copied', async (view) 
 // What holds on every page.
 
 // The desktop app is never a phone's width: its window has a least size.
-/**
- * Buttons with words that stand side by side and differ by more than their
- * color, on the page and in what is open over it.
- */
-const unevenButtons = (page) =>
-  page.evaluate(() => {
-    const form = (button) => {
-      const { height } = button.getBoundingClientRect();
-      const words = [...button.querySelectorAll('*')].find((one) =>
-        [...one.childNodes].some((node) => node.nodeType === 3 && node.data.trim())
-      );
-      const text = getComputedStyle(words ?? button);
-      const { borderTopLeftRadius: corner } = getComputedStyle(button);
-      return `${Math.round(height * 10) / 10}px high, ${corner} corner, ${text.fontSize} text`;
-    };
-    const isPlain = (one) =>
-      one.tagName === 'BUTTON' && !one.hasAttribute('role') && one.innerText.trim();
-    return [...new Set([...document.querySelectorAll('button')].map((one) => one.parentElement))]
-      .flatMap((parent) => {
-        const lines = new Map();
-        [...parent.children].filter(isPlain).forEach((one) => {
-          const { top, height } = one.getBoundingClientRect();
-          const line = Math.round((top + height / 2) / 4);
-          lines.set(line, [...(lines.get(line) ?? []), one]);
-        });
-        return [...lines.values()];
-      })
-      .filter((buttons) => new Set(buttons.map(form)).size > 1)
-      .map((buttons) => buttons.map((one) => `${one.innerText.trim()}: ${form(one)}`));
-  });
-
+/** @type {[name: string, at: string, query: string, views?: string[]][]} */
 const PAGES = [
   ['menu', 'settings=menu', ''],
   ['notifications', 'settings=notifications', ''],
@@ -1727,64 +1606,6 @@ const PAGES = [
   ['storage', 'settings=storage', 'host=server'],
   ['browser', 'settings=app', 'host=server'],
 ];
-PAGES.forEach(([name, at, query, views]) =>
-  check(
-    `${name}: every control has a name, and nothing sticks out`,
-    async (view) => {
-      const { page, settings, done } = await open(view, { at, query });
-      await page.waitForTimeout(150);
-      const controls = (await settings.ariaSnapshot())
-        .split('\n')
-        .filter((line) => /^\s*- (button|switch|radio|textbox|link|menuitem\w*)\b/.test(line));
-      assert.ok(controls.length > 3, `only ${controls.length} controls: is it there?`);
-      const nameless = controls.filter((line) => !/^\s*- \w+\s+["/]/.test(line));
-      assert.deepEqual(nameless, []);
-      const wide = await page.evaluate(() => {
-        const scroller = document.querySelector('[data-testid="settings-page"]');
-        return [
-          document.documentElement.scrollWidth - window.innerWidth,
-          scroller ? scroller.scrollWidth - scroller.clientWidth : 0,
-        ];
-      });
-      assert.deepEqual(wide, [0, 0], 'wider than the window');
-      assert.deepEqual(await unevenButtons(page), [], 'uneven buttons side by side');
-      if (shots) {
-        const file = path.join(shots, `${name}.${view}.png`);
-        await page.screenshot({ path: file });
-        const more = await page.evaluate(() => {
-          const scroller = document.querySelector('[data-testid="settings-page"]');
-          return scroller ? scroller.scrollHeight - scroller.clientHeight : 0;
-        });
-        if (more > 0) {
-          const { width, height } = page.viewportSize();
-          await page.setViewportSize({ width, height: height + more });
-          await page.screenshot({ path: file.replace('.png', '.whole.png') });
-        }
-        await page.emulateMedia({ colorScheme: 'light' });
-        await page.waitForTimeout(100);
-        await page.screenshot({ path: file.replace('.png', '.light.png') });
-      }
-      await done();
-    },
-    views
-  )
-);
+PAGES.forEach(([name, at, query, views]) => checkPage(name, at, query, views));
 
-let failed = 0;
-const queue = checks.filter(({ name }) => !only || only.split('|').some((part) => name.includes(part)));
-const work = async () => {
-  for (let next = queue.shift(); next; next = queue.shift()) {
-    try {
-      await next.run(next.view);
-      console.log(`ok   ${next.name}`);
-    } catch (error) {
-      failed += 1;
-      console.log(`FAIL ${next.name}\n${error?.stack ?? error}`);
-    }
-  }
-};
-const total = queue.length;
-await Promise.all(Array.from({ length: 4 }, work));
-await browser.close();
-console.log(`${total - failed} of ${total} checks passed`);
-process.exit(failed ? 1 : 0);
+await run();

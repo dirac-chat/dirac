@@ -34,10 +34,7 @@ export function OwnRooms({ who }: { who: AccountSummary }) {
   const rooms = useRoomsOf(who.account, ids);
   const controller = useRoomNotificationSyncController();
   return (
-    <Section
-      title="Rooms with their own setting"
-      note="Set in each room: its menu, then Notifications."
-    >
+    <Section title="Rooms with their own setting">
       <JoinList controller={controller} copy={ROOM_NOTIFICATION_SYNC_COPY} />
       <Spot s="ownRooms">
         {rooms.map((room) => {
