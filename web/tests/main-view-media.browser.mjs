@@ -145,6 +145,46 @@ await mainViewSuite((check) => {
     }
   );
 
+  check(
+    'an encrypted picture that moves stands still for someone who asked for less motion',
+    { at, screen: { reducedMotion: 'reduce' } },
+    async (view) => {
+      const { page } = view;
+      const server = await mediaServer(page);
+      await view.message(TIDES).waitFor();
+      const { bytes, file } = sealed(MOVING, mxc('moves'));
+      server.has('moves', bytes, 'application/octet-stream');
+      const content = pictureContent('moves', { mimetype: 'image/gif', ...MOVING_INFO });
+      await say(view, message('moves', { ...content, url: undefined, file }));
+      await showsPictures(view, 'moves.png');
+      const tile = view.timeline.getByTitle('moves.png');
+      /** Whether what is seen there changes within a second. */
+      const moves = async (seen) => {
+        const first = await seen.screenshot();
+        for (let look = 0; look < 10; look += 1) {
+          await page.waitForTimeout(100);
+          if (!first.equals(await seen.screenshot())) return true;
+        }
+        return false;
+      };
+      await page.mouse.move(5, 5);
+      await page.waitForTimeout(300);
+      assert.equal(await moves(tile), false, 'in the message');
+      await tile.hover();
+      await page.waitForTimeout(300);
+      assert.equal(await moves(tile), true, 'under the pointer');
+      await page.mouse.move(5, 5);
+      await page.waitForTimeout(300);
+      assert.equal(await moves(tile), false, 'once the pointer has gone');
+      await tile.click();
+      const large = view.over.locator('img').first();
+      await large.waitFor();
+      await page.mouse.move(5, 5);
+      await page.waitForTimeout(300);
+      assert.equal(await moves(large), true, 'in the viewer');
+    }
+  );
+
   check('a picture that moves and a short film start by themselves', { at }, async (view) => {
     const { page } = view;
     const server = await mediaServer(page);

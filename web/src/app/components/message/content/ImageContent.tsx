@@ -54,6 +54,7 @@ import {
   useObjectUrl,
   useSwapWhenDecoded,
 } from '../../../utils/media/objectUrls';
+import { useStillPicture } from '../../../utils/media/firstFrame';
 import {
   InlinePreviewBox,
   InlinePreviewShape,
@@ -303,6 +304,7 @@ export const ImageContent = as<'div', ImageContentProps>(
     const shownUrls = useShownMediaUrls(mx);
     const useAuthentication = useMediaAuthentication();
     const [hovered, setHovered] = useState(false);
+    const [pointedAt, setPointedAt] = useState(false);
     const cachedPack = packMedia && !encInfo;
     const [packReady, setPackReady] = useState<string>();
     const packDisplay = useCachedMediaSrc(cachedPack ? url : undefined, {
@@ -872,10 +874,14 @@ export const ImageContent = as<'div', ImageContentProps>(
     ) {
       currentResolved = reducedShown.data;
     }
-    const objectSrc = useObjectUrl(currentResolved?.blob);
+    // Someone who asked for less motion sees it move under the pointer only.
+    const shownBlob = useStillPicture(currentResolved?.blob, reducedMotion && !pointedAt);
+    const drawingStill = !!currentResolved?.blob && !shownBlob;
+    const objectSrc = useObjectUrl(shownBlob);
     const resolvedSrc = objectSrc ?? currentResolved?.src;
     const requestInFlight =
-      !cachedPack && pendingKey === requestKey && srcState.status === AsyncStatus.Loading;
+      !cachedPack &&
+      (drawingStill || (pendingKey === requestKey && srcState.status === AsyncStatus.Loading));
 
     // A reduced picture is made for the tile as it was when it loaded. A tile
     // that has grown since (a wider window, a denser screen, a size that was
@@ -1141,7 +1147,9 @@ export const ImageContent = as<'div', ImageContentProps>(
       mimeType,
       mx,
     ]);
-    const viewerOriginalSrc = useObjectUrl(viewer ? viewerOriginalBlob : undefined);
+    const viewerOriginalSrc = useObjectUrl(
+      viewer ? viewerOriginalBlob ?? currentResolved?.blob : undefined
+    );
 
     return (
       <Box
@@ -1149,9 +1157,14 @@ export const ImageContent = as<'div', ImageContentProps>(
         // A tap sends mouse events too: what they brought up would stay on the
         // picture, and WebKit would take the first tap for it alone.
         onPointerEnter={(event) => {
-          if (event.pointerType !== 'touch') setHovered(true);
+          if (event.pointerType === 'touch') return;
+          setHovered(true);
+          setPointedAt(true);
         }}
-        onPointerLeave={() => setHovered(false)}
+        onPointerLeave={() => {
+          setHovered(false);
+          setPointedAt(false);
+        }}
         onFocus={() => setHovered(true)}
         onBlur={() => setHovered(false)}
         {...props}
