@@ -7,7 +7,7 @@
 import assert from 'node:assert/strict';
 import { chromium, firefox, webkit } from 'playwright-core';
 import { device, eventually, goOnUnverified } from './support/homeserver.mjs';
-import { openSettings, settingRow } from './support/openSettings.mjs';
+import { openSettings, settingRow, settingsOf } from './support/openSettings.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
@@ -175,7 +175,7 @@ const run = async () => {
   await people.getByRole('textbox').fill(noisy.userId);
   await people.getByRole('button', { name: 'Add and block' }).click();
   const flag = (what, on) =>
-    people
+    settingsOf(page)
       .locator(`[data-row="${noisy.userId}"]`)
       .locator(`[aria-pressed="${on}"]`)
       .and(page.getByRole('button', { name: new RegExp(`: ${what}$`) }));
