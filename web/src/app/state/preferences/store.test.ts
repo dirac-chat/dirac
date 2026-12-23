@@ -94,6 +94,31 @@ test('the first paint and an older version find the theme that shows', () => {
   assert.equal(settings.get('markdown'), false);
 });
 
+test('what the storage lost goes on showing for who is signed in, and for nobody after', () => {
+  [true, false].forEach((synced) => {
+    items.clear();
+    const settings = open(synced);
+    settings.someoneIsIn(true);
+    settings.set('zoom', 125);
+    settings.set('keywords', ['kettle']);
+    items.clear();
+    settings.reload();
+    assert.deepEqual([settings.get('zoom'), settings.get('keywords')], [125, ['kettle']]);
+    assert.equal(items.size, 0, 'nothing is written back by itself');
+    settings.someoneIsIn(false);
+    assert.deepEqual([settings.get('zoom'), settings.get('keywords')], [100, []]);
+
+    // The last sign-out may also be heard of before the storage is emptied.
+    settings.someoneIsIn(true);
+    settings.set('zoom', 125);
+    settings.someoneIsIn(false);
+    assert.equal(settings.get('zoom'), 125);
+    items.clear();
+    settings.reload();
+    assert.equal(settings.get('zoom'), 100);
+  });
+});
+
 test('after the last sign-out the look and the device s own stay, and no more', () => {
   const settings = open();
   settings.set('zoom', 125);
