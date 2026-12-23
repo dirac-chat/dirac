@@ -286,14 +286,32 @@ object DiracNotifications {
       }
       val withdrawn = gate(context).withdraw(gone)
       // A group goes with its last member.
-      val after = standing(context) ?: return@synchronized false
-      val summaries = after.filter { shown ->
-        val of = shown.notification.extras.getString(EXTRA_ACCOUNT)
-        shown.id == ID_SUMMARY && of != null && (account == null || of == account) &&
-          after.none { it.id != ID_SUMMARY && it.id != ID_TEST && it.id != ID_SIGN_IN && it.notification.extras.getString(EXTRA_ACCOUNT) == of }
-      }
-      gate(context).withdraw(summaries.map { it.tag to it.id }) && withdrawn
+      closeEmptyGroups(context) { account == null || it == account } && withdrawn
     }
+  }
+
+  /** Removes the summaries of the groups `of` picks by account whose last member went. */
+  private fun closeEmptyGroups(context: Context, of: (String) -> Boolean): Boolean {
+    val listed = standing(context) ?: return false
+    val summaries = listed.filter { shown ->
+      val account = shown.notification.extras.getString(EXTRA_ACCOUNT)
+      shown.id == ID_SUMMARY && account != null && of(account) &&
+        listed.none { it.id != ID_SUMMARY && it.id != ID_TEST && it.id != ID_SIGN_IN && it.notification.extras.getString(EXTRA_ACCOUNT) == account }
+    }
+    return gate(context).withdraw(summaries.map { it.tag to it.id })
+  }
+
+  /**
+   * Takes down what Android has no place for beside the notification of
+   * `account` about to be posted ([Crowd]), of what it lists now.
+   */
+  private fun makeRoom(context: Context, listed: List<Posted>, tag: String, id: Int, account: String) {
+    val goes = Crowd.goes(listed.map { Crowd.Shown(it.tag, it.id, it.postTime, it.id == ID_ROOM) }, tag, id)
+    if (goes.isEmpty()) return
+    gate(context).withdraw(goes)
+    // The one about to be posted is a member of its account's group, but for
+    // a sign-in, which has none.
+    closeEmptyGroups(context) { id == ID_SIGN_IN || it != account }
   }
 
   /**
@@ -713,7 +731,8 @@ object DiracNotifications {
     // The messages already shown for the room stay, newest last.
     // Unknown what the room's notification holds: built on nothing, it would
     // drop the messages it shows.
-    val previous = (standing(context) ?: return false).firstOrNull { it.tag == tag && it.id == ID_ROOM }
+    val listed = standing(context) ?: return false
+    val previous = listed.firstOrNull { it.tag == tag && it.id == ID_ROOM }
     val style = previous?.let { NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(it.notification) }
       ?: NotificationCompat.MessagingStyle(me)
     val senderPicture = NotificationArtwork.picture(request.optString("senderIcon"))
@@ -791,6 +810,7 @@ object DiracNotifications {
       .setSilent(replaces)
       .addExtras(extras(account, room, event, title))
       .build()
+    makeRoom(context, listed, tag, ID_ROOM, account)
     if (!send(context, tag, ID_ROOM, notification)) return false
     // The room's notification shows without its group's summary too.
     postSummary(context, account, accountName, channel, tag, title)
@@ -832,6 +852,7 @@ object DiracNotifications {
       .setAutoCancel(true)
       .addExtras(extras(account, null, null, "Invitations"))
       .build()
+    standing(context)?.let { makeRoom(context, it, tag, ID_INVITES, account) }
     if (!send(context, tag, ID_INVITES, notification)) return false
     postSummary(context, account, accountName, channel, tag, "Invitations")
     return true
@@ -871,6 +892,7 @@ object DiracNotifications {
       .setAutoCancel(true)
       .addExtras(extras(account, null, null, title))
     if (left > 0) builder.setTimeoutAfter(left)
+    standing(context)?.let { makeRoom(context, it, tag, ID_SIGN_IN, account) }
     return send(context, tag, ID_SIGN_IN, builder.build())
   }
 
