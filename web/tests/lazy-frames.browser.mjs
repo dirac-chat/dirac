@@ -88,6 +88,8 @@ try {
   chunks.settings.mode = 'fail';
   await button('Open settings').click();
   await page.getByText("Settings couldn't be loaded", { exact: true }).waitFor();
+  // The frame that waited gives its entry back first, then the failure takes one.
+  await page.waitForTimeout(400);
   await waitForDepth(1, 'settings after a failed load take Back');
   await back();
   await backInRoom('settings', 1, 'Back after a failed settings load');

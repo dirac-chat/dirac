@@ -35,7 +35,8 @@ use dirac_protocol::{
     search::{
         EmojiAliases, EmojiParams, ForgetRoomParams, IndexState, IndexUnavailable, MessageHit,
         MessageParams, PickRoomParams, ResetIndexParams, SearchFilter, SearchHit, SearchPage,
-        SearchParams, SearchStamp, SearchTotal, SetIndexingParams, SuggestParams, Suggestions,
+        SearchParams, SearchStamp, SearchTotal, SetIndexingParams, SuggestKind, SuggestParams,
+        Suggestions,
     },
 };
 use futures_util::StreamExt;
@@ -272,7 +273,7 @@ fn retry_at(now: u64, failures: u32, wait_ms: Option<u64>) -> u64 {
 
 /// Why a request to the index failed.
 #[derive(Debug)]
-enum IndexError {
+pub(super) enum IndexError {
     /// There is no index here.
     Unavailable(IndexUnavailable),
     Failed(String),
@@ -948,7 +949,7 @@ impl SearchIndex {
     }
 
     /// Answers one request.
-    async fn run(&self, op: Op) -> std::result::Result<Reply, IndexError> {
+    pub(super) async fn run(&self, op: Op) -> std::result::Result<Reply, IndexError> {
         #[cfg(test)]
         if let (Op::Remove { .. }, Some(why)) = (&op, *self.removals_fail.lock().unwrap()) {
             return Err(IndexError::Unavailable(why));
@@ -1094,7 +1095,7 @@ impl SearchIndex {
     }
 
     /// The cut what is read now is written under (`Op::Apply::seen`).
-    fn seen(&self) -> u64 {
+    pub(super) fn seen(&self) -> u64 {
         self.cuts.load(std::sync::atomic::Ordering::SeqCst)
     }
 
@@ -1233,7 +1234,7 @@ impl SearchIndex {
         true
     }
 
-    fn is_enabled(&self) -> bool {
+    pub(super) fn is_enabled(&self) -> bool {
         *self.enabled.borrow()
     }
 
@@ -1268,7 +1269,7 @@ impl SearchIndex {
     /// in with the rest too. `choice` is the account's choice to index what
     /// the sync brought was read under; `None` for history and for sealed
     /// events read again, which their epoch and cut fence.
-    async fn apply(
+    pub(super) async fn apply(
         &self,
         changes: Vec<Change>,
         heads: Vec<Head>,
@@ -1606,7 +1607,7 @@ impl SearchIndex {
     }
 }
 
-fn unexpected() -> BackendError {
+pub(super) fn unexpected() -> BackendError {
     BackendError::internal("the search index answered something else")
 }
 
@@ -1800,20 +1801,40 @@ impl Active {
         Ok(SearchTotal { count, stamp })
     }
 
-    pub(crate) async fn search_suggest(&self, params: SuggestParams) -> Result<Suggestions> {
+    pub(crate) async fn search_suggest(
+        self: &Arc<Self>,
+        params: SuggestParams,
+    ) -> Result<Suggestions> {
+        if params.kind != SuggestKind::Domains {
+            let (people, stamp) = self
+                .gate(&params.rooms, |rooms| self.people_lately(&params, rooms))
+                .await?;
+            return Ok(Suggestions {
+                items: people.iter().map(|one| one.user_id.clone()).collect(),
+                people: Some(people),
+                stamp,
+            });
+        }
         let (items, stamp) = self
             .gate(&params.rooms, |rooms| {
-                let mut params = params.clone();
-                params.rooms = rooms;
+                let asked = Op::Domains {
+                    rooms,
+                    query: params.query.clone(),
+                    limit: params.limit,
+                };
                 async move {
-                    match self.search.run(Op::Suggest(params)).await? {
+                    match self.search.run(asked).await? {
                         Reply::Strings(list) => Ok(list),
                         _ => Err(unexpected()),
                     }
                 }
             })
             .await?;
-        Ok(Suggestions { items, stamp })
+        Ok(Suggestions {
+            items,
+            people: None,
+            stamp,
+        })
     }
 
     pub(crate) async fn search_emoji(&self, params: EmojiParams) -> Result<EmojiAliases> {
@@ -6210,7 +6231,7 @@ mod tests {
     #[ignore = "a measurement"]
     async fn reads_through_the_gate_cost() {
         use dirac_index::model::{Body, Edit, Reaction};
-        use dirac_protocol::search::{SearchOrder, SuggestKind};
+        use dirac_protocol::search::SearchOrder;
         use matrix_sdk::ruma::RoomId;
         use serde_json::json;
 

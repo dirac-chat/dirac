@@ -35,7 +35,7 @@ import { useBlockedMentionsKnown } from './useBlockedMentions';
 import { isSignInRetired, onSignInsChanged } from '../state/signIns';
 
 const HISTORY_BATCH_SIZE = 100;
-/** How long the menu waits for the list of people blocked from mentioning. */
+/** How long the mentions wait for the list of people blocked from mentioning. */
 const BLOCKED_PATIENCE_MS = 2000;
 const NOBODY: string[] = [];
 // Adaptive auto-scan bounds: the batch grows through empty stretches but never
@@ -43,12 +43,21 @@ const NOBODY: string[] = [];
 // — halving, floored at HISTORY_BATCH_SIZE — after any batch slower than SCAN_SLOW_MS.
 const SCAN_MAX_BATCH = 1000;
 const SCAN_SLOW_MS = 4000;
-// The most of the loaded events looked through when the menu opens.
+// The most of the loaded events looked through when the list opens.
 const LOADED_LIMIT = 1000;
+// The newest of them looked through once something was said in the room, and
+// how long that waits for what is said right after.
+const NEWEST_LIMIT = 50;
+const SAID_SETTLE_MS = 400;
 
 type RoomMentionsState = {
   /** Where the mentions are, newest first; each is read with `readMention`. */
   mentions: FoundMention[];
+  /**
+   * Whether they are those of the list before (the other choice of names),
+   * shown until this one's own are there; they are not read again.
+   */
+  stale: boolean;
   loading: boolean;
   loadingMore: boolean;
   hasMore: boolean;
@@ -65,8 +74,11 @@ type RoomMentionsState = {
   oldestScannedTs?: number;
 };
 
+/** A mention that may not be shown for now: its room waits for a deletion, or the index. */
+export class WithheldMention extends Error {}
+
 /**
- * The scans of rooms, kept while the app runs so that opening the menu again
+ * The scans of rooms, kept while the app runs so that opening the list again
  * goes on from where it stopped: where mentions are and how far the scan got,
  * never what a message says. Keyed by account, room and kind of scan.
  */
@@ -126,26 +138,28 @@ onSignInsChanged(({ ended }) =>
 );
 
 type RoomMentionsControls = {
-  loadMore: (count?: number, extend?: boolean) => Promise<ScanStep>;
+  loadMore: (count?: number, extend?: boolean, newest?: boolean) => Promise<ScanStep>;
   /** True while "scan until a new mention is found" is running. */
   autoScanning: boolean;
-  startAutoScan: () => Promise<void>;
+  /** Looks through `most` messages at most, or without end. */
+  startAutoScan: (most?: number) => Promise<void>;
   stopAutoScan: () => void;
   /**
    * One mention as it reads now, or null once it no longer mentions the
-   * user; it then leaves the list.
+   * user; it then leaves the list. A new function when they are to be read
+   * again: a row goes on showing what it has until the answer, and when that
+   * is a failure, which says nothing of the message.
    */
   readMention: (eventId: string) => Promise<EventItem | null>;
-  /**
-   * Whether `read`, a read `readMention` gave for `eventId`, still stands:
-   * a card goes on showing it, while one dropped to be read again shows
-   * nothing until the new read answers.
-   */
-  readStands: (eventId: string, read: Promise<EventItem | null>) => boolean;
+  /** The mentions that came since the list was read, newest first, not in it yet. */
+  arrived: FoundMention[];
+  /** Puts them in. */
+  takeArrived: () => void;
 };
 
 const initialState = (live: boolean): RoomMentionsState => ({
   mentions: [],
+  stale: false,
   loading: true,
   loadingMore: false,
   hasMore: true,
@@ -168,15 +182,18 @@ const noStep: ScanStep = { moved: false, found: false, hasMore: true };
  * knows them when it looks. An encrypted room picked for indexing has them
  * read from the backend's search index instead, history included.
  *
- * Each card is read when it is shown, and read again when its message
- * changes while the menu is open: deleted or edited (`eventChanges`), its
- * sender ignored, or text removed from the index.
+ * Each is read when it is shown, and read again when its message changes
+ * while the list is open: deleted or edited (`eventChanges`), its sender
+ * ignored, or text removed from the index. `said` changes with each message
+ * in the room: this device is then asked for new mentions, which wait
+ * (`arrived`) so that nothing moves under the reader.
  */
 export function useRoomMentions(
   roomId: string,
   encrypted: boolean,
   includeNames: boolean,
-  displayName?: string
+  displayName?: string,
+  said?: string
 ): RoomMentionsState & RoomMentionsControls {
   const account = useAccount();
   const signIn = useSignIn();
@@ -211,12 +228,12 @@ export function useRoomMentions(
     },
     [command]
   );
-  // Decided at the first page of a menu session, and kept for it.
+  // Decided at the first page of a session of the list, and kept for it.
   const useIndexRef = useRef<boolean | undefined>(undefined);
   const indexSearchRef = useRef<IndexedMentionsState>(emptyIndexedMentions());
   const indexNamesRef = useRef<string[] | undefined>(undefined);
 
-  // The backend stops this menu's look at the history when it closes.
+  // The backend stops this list's look at the history when it closes.
   const scanName = useMemo(
     () => `mentions-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`,
     []
@@ -235,14 +252,14 @@ export function useRoomMentions(
   const scanRef = useRef<MentionScan>(undefined);
   // The user's room nickname (`''` for none; undefined until known): what
   // was scanned for another is not taken up again, and a new one while the
-  // menu is open starts the scan over. The nickname arriving after the menu
+  // list is open starts the scan over. The nickname arriving after the list
   // opened is the one being scanned for.
   const nameRef = useRef(displayName);
   nameRef.current = displayName;
   const forNameRef = useRef<string>(undefined);
   const [nameChanges, setNameChanges] = useState(0);
   // The people blocked from mentioning the user: what a range was looked
-  // through under is stamped on its scan (`MentionScan.blocked`). The menu
+  // through under is stamped on its scan (`MentionScan.blocked`). The list
   // starts once the list is known, or after a moment without it (then
   // nothing is stamped until it comes).
   const blockedKnown = useBlockedMentionsKnown();
@@ -282,9 +299,9 @@ export function useRoomMentions(
     },
     [key, includeNames]
   );
-  // The mentions among the events this device held when the menu opened.
+  // The mentions among the events this device held when the list opened.
   const loadedRef = useRef<FoundMention[]>([]);
-  // Each start of the menu's scan (a room, a kind of scan, a new nickname)
+  // Each start of the list's scan (a room, a kind of scan, a new nickname)
   // is a session of its own: a page asked for in an earlier one is neither
   // shown nor kept when it arrives.
   const sessionRef = useRef(0);
@@ -300,45 +317,18 @@ export function useRoomMentions(
   const stoppedRef = useRef(false);
   const [autoScanning, setAutoScanning] = useState(false);
 
-  // Cards read while the menu is open, by event; dropped to be read again.
+  // Rows read while the list is open, by event; dropped to be read again.
   const readsRef = useRef(new Map<string, Promise<EventItem | null>>());
-  // Who sent each card read, once it answered.
+  // Who sent each row read, once it answered.
   const sendersRef = useRef(new Map<string, string>());
   const [readVersion, setReadVersion] = useState(0);
-  // Reads a card goes on showing while it is read again (`readSoftly`):
-  // until the new read answers, and after it failed.
-  const softRef = useRef(new Map<string, Promise<EventItem | null>>());
-  /** Drops the reads of these cards: they show nothing until read again. */
+  const [arrived, setArrived] = useState<FoundMention[]>([]);
+  /** Reads these rows again; each shows what it has until then. */
   const readAgain = useCallback((eventIds: string[] | 'all') => {
-    if (eventIds === 'all') {
-      readsRef.current.clear();
-      softRef.current.clear();
-    } else {
-      eventIds.forEach((eventId) => {
-        readsRef.current.delete(eventId);
-        softRef.current.delete(eventId);
-      });
-    }
+    if (eventIds === 'all') readsRef.current.clear();
+    else eventIds.forEach((eventId) => readsRef.current.delete(eventId));
     setReadVersion((version) => version + 1);
   }, []);
-  /**
-   * Reads these cards again while each goes on showing what it has, until
-   * the new read answers; a failed read leaves it as it was.
-   */
-  const readSoftly = useCallback((eventIds: string[]) => {
-    eventIds.forEach((eventId) => {
-      const read = readsRef.current.get(eventId);
-      if (!read) return;
-      if (!softRef.current.has(eventId)) softRef.current.set(eventId, read);
-      readsRef.current.delete(eventId);
-    });
-    setReadVersion((version) => version + 1);
-  }, []);
-  const readStands = useCallback(
-    (eventId: string, read: Promise<EventItem | null>) =>
-      readsRef.current.get(eventId) === read || softRef.current.get(eventId) === read,
-    []
-  );
 
   const show = useCallback(
     (scan: MentionScan, extra: Partial<RoomMentionsState> = {}) => {
@@ -346,7 +336,7 @@ export function useRoomMentions(
       const changed = scan.changedIds;
       if (changed && changed.length > 0) {
         // A page said these may read differently (deleted or edited): those
-        // cards are read again, at once.
+        // rows are read again, at once.
         // eslint-disable-next-line no-param-reassign
         scan.changedIds = undefined;
         readAgain(changed);
@@ -354,6 +344,7 @@ export function useRoomMentions(
       setState((current) => ({
         ...current,
         mentions: withLoaded(scan.found, loadedRef.current),
+        stale: false,
         scannedMessageCount: scan.scanned,
         decryptionFailures: scan.decryptionFailures,
         oldestScannedTs: scan.oldestScannedTs,
@@ -430,10 +421,10 @@ export function useRoomMentions(
 
   /** A scan of the room's history from the homeserver. */
   const livePage = useCallback(
-    async (count: number, extend: boolean, session: number): Promise<ScanStep> => {
+    async (count: number, extend: boolean, newest: boolean, session: number): Promise<ScanStep> => {
       const ours = () => activeRef.current && sessionRef.current === session;
       // Work on a copy and put it in the cache after every page, so that a
-      // closed menu keeps what was scanned so far.
+      // closed list keeps what was scanned so far.
       const scan: MentionScan = { ...(scanRef.current ?? kept() ?? emptyScan()) };
       const before = new Set(scan.found.map((found) => found.eventId));
       const persist = (current: MentionScan) => {
@@ -447,6 +438,7 @@ export function useRoomMentions(
         {
           budget: count,
           extend,
+          newest,
           active: () => ours() && !stoppedRef.current,
           progress: (progressed) => {
             if (!ours()) return;
@@ -469,7 +461,7 @@ export function useRoomMentions(
   );
 
   const loadMore = useCallback(
-    (count: number = HISTORY_BATCH_SIZE, extend = true): Promise<ScanStep> => {
+    (count: number = HISTORY_BATCH_SIZE, extend = true, newest = true): Promise<ScanStep> => {
       // One scan at a time: a call while one of this session runs gets that
       // one's result; one of an earlier session is waited for, then the
       // scan starts on its own.
@@ -483,7 +475,9 @@ export function useRoomMentions(
           if (sessionRef.current !== session) return noStep;
           stoppedRef.current = false;
           useIndexRef.current ??= indexedRoomRef.current !== undefined;
-          return useIndexRef.current ? indexPage(count, session) : livePage(count, extend, session);
+          return useIndexRef.current
+            ? indexPage(count, session)
+            : livePage(count, extend, newest, session);
         })
         .catch((err): ScanStep => {
           if (sessionRef.current !== session) return noStep;
@@ -513,21 +507,22 @@ export function useRoomMentions(
       const read = command('room.mention', { roomId, eventId, names: includeNames }).then(
         ({ item, stamp, withheld }) => {
           if (withheld || !stampHolds(stamp, indexStateRef.current)) {
-            // Not to be shown now (the room was left, or waits for the index
-            // to apply a deletion), or read under what has changed since:
-            // shown as nothing, kept in the list, and read again when the
-            // index's state changes.
-            readsRef.current.delete(eventId);
-            softRef.current.delete(eventId);
-            return null;
+            // Not to be read now (the room waits for the index to apply a
+            // deletion), or read under what has changed since: kept in the
+            // list, and read again when the index's state changes.
+            throw new WithheldMention();
           }
           if (item) {
             sendersRef.current.set(eventId, item.sender);
             return item;
           }
           // No mention any more: it leaves the list, and what is kept.
-          softRef.current.delete(eventId);
           loadedRef.current = loadedRef.current.filter((found) => found.eventId !== eventId);
+          setArrived((waiting) =>
+            waiting.some((found) => found.eventId === eventId)
+              ? waiting.filter((found) => found.eventId !== eventId)
+              : waiting
+          );
           const scan = scanRef.current;
           if (scan) {
             forgetFound(scan, eventId);
@@ -538,16 +533,77 @@ export function useRoomMentions(
         }
       );
       readsRef.current.set(eventId, read);
-      read.catch(() => readsRef.current.delete(eventId));
+      read.catch(() => {
+        if (readsRef.current.get(eventId) === read) readsRef.current.delete(eventId);
+      });
       return read;
     },
-    // `readVersion` gives the cards a new function to read with when they
+    // `readVersion` gives the rows a new function to read with when they
     // are to read again.
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [command, roomId, includeNames, keep, show, readVersion]
   );
 
-  // A message found that was deleted or edited since the menu opened is
+  const takeArrived = useCallback(() => {
+    loadedRef.current = [...arrived, ...loadedRef.current];
+    setArrived([]);
+    show(scanRef.current ?? emptyScan());
+  }, [arrived, show]);
+
+  // Something was said in the room: what it says of the user waits above the
+  // list. An empty list takes it in at once.
+  const lookForArrivedRef = useRef<() => Promise<void>>(undefined);
+  lookForArrivedRef.current = async () => {
+    const session = sessionRef.current;
+    const { found } = await command('room.mentionsLoaded', {
+      roomId,
+      names: includeNames,
+      limit: NEWEST_LIMIT,
+    });
+    if (!activeRef.current || sessionRef.current !== session) return;
+    const listed = withLoaded(scanRef.current?.found ?? [], loadedRef.current);
+    const known = new Set(listed.map((mention) => mention.eventId));
+    const fresh = found.filter((mention) => !known.has(mention.eventId));
+    if (listed.length === 0) {
+      if (fresh.length === 0) return;
+      loadedRef.current = fresh;
+      show(scanRef.current ?? emptyScan());
+      return;
+    }
+    // One further down that the list has not come to yet is no news.
+    const news = fresh.filter((mention) => mention.ts >= listed[0].ts);
+    setArrived((waiting) => {
+      const had = new Set(waiting.map((mention) => mention.eventId));
+      const added = news.filter((mention) => !had.has(mention.eventId));
+      return added.length > 0 ? withLoaded(waiting, added) : waiting;
+    });
+  };
+  const saidRef = useRef(said);
+  const lookTimerRef = useRef<ReturnType<typeof setTimeout>>(undefined);
+  useEffect(() => {
+    if (saidRef.current === said) return;
+    saidRef.current = said;
+    // In a room where people talk without a pause it does not wait for one.
+    if (lookTimerRef.current !== undefined) return;
+    lookTimerRef.current = setTimeout(() => {
+      lookTimerRef.current = undefined;
+      lookForArrivedRef.current?.().catch(() => undefined);
+    }, SAID_SETTLE_MS);
+  }, [said]);
+  useEffect(
+    () => () => {
+      clearTimeout(lookTimerRef.current);
+      lookTimerRef.current = undefined;
+    },
+    []
+  );
+  // Each is read as it comes, and again when it changed: one that is gone
+  // before it was asked for is not counted, and the others show at once.
+  useEffect(() => {
+    arrived.forEach((mention) => readMention(mention.eventId).catch(() => undefined));
+  }, [arrived, readMention]);
+
+  // A message found that was deleted or edited since the list opened is
   // read again, wherever it is in the history; all are when some changes
   // were missed.
   const eventChanges = useStreamValue('eventChanges', { roomId }, account);
@@ -572,7 +628,7 @@ export function useRoomMentions(
     if (changed.length > 0) readAgain(changed);
   }, [eventChanges, readAgain]);
 
-  // Someone ignored or no longer ignored: every card is read again.
+  // Someone ignored or no longer ignored: every row is read again.
   const ignored = useIgnoredUsers();
   const ignoredKey = ignored.join('\n');
   const ignoredSeenRef = useRef(ignoredKey);
@@ -583,28 +639,34 @@ export function useRoomMentions(
   }, [ignoredKey, readAgain]);
 
   // What may be shown changed (a deletion, a room left or withheld, the
-  // index's session), or it is no longer known: every card is read again,
+  // index's session), or it is no longer known: every row is read again,
   // under the new stamp (`stampKey`). So are they when a withheld room is
-  // released, which shows its cards again.
+  // released, which shows its rows again.
   // A scan the backend refused while the room was withheld goes on then
   // too: a withheld room's scan says nothing, not even where its mentions
   // are.
   const stamp = `${stampKey(indexState)}/${indexState?.withheld}`;
   const stampSeenRef = useRef(stamp);
+  const stateKnownRef = useRef(indexState !== undefined);
   const failedRef = useRef(false);
   failedRef.current = state.error !== undefined;
   useEffect(() => {
     if (stampSeenRef.current === stamp) return;
     stampSeenRef.current = stamp;
     readAgain('all');
-    if (failedRef.current && useIndexRef.current === false) loadMore(HISTORY_BATCH_SIZE, false);
+    // The first word of the index says nothing of a scan that failed before it.
+    const known = stateKnownRef.current;
+    stateKnownRef.current = indexStateRef.current !== undefined;
+    if (known && failedRef.current && useIndexRef.current === false) {
+      loadMore(HISTORY_BATCH_SIZE, false);
+    }
   }, [stamp, readAgain, loadMore]);
 
   /**
    * Looks through the range already covered again, after someone was
    * unblocked: what they mentioned there was skipped. What it finds is added
    * in place, by event; nothing shown goes, and a failure leaves the list as
-   * it was (to be looked through again the next time the menu opens).
+   * it was (to be looked through again the next time the list opens).
    */
   const coverAgain = useCallback(
     async (session: number): Promise<ScanStep> => {
@@ -696,7 +758,7 @@ export function useRoomMentions(
         };
         mergeCovered(next, again.found);
         // What the second look found changed since is read again too, those
-        // cards alone (`show`).
+        // rows alone (`show`).
         if (again.changedIds?.length) {
           next.changedIds = [...(next.changedIds ?? []), ...again.changedIds];
         }
@@ -744,8 +806,8 @@ export function useRoomMentions(
     return run;
   }, [coverAgain]);
 
-  // Someone blocked or unblocked, here or on another device, while the menu
-  // is open: what is shown stays. The cards of those now blocked are read
+  // Someone blocked or unblocked, here or on another device, while the list
+  // is open: what is shown stays. The rows of those now blocked are read
   // again and leave the list (as are those not read yet); someone unblocked
   // has the range looked through again for what they mentioned.
   const blockedSeenRef = useRef(blockedKnown === undefined ? undefined : blockedSet);
@@ -754,7 +816,7 @@ export function useRoomMentions(
     if (blockedKnown === undefined || before === blockedSet) return;
     blockedSeenRef.current = blockedSet;
     if (before === undefined) {
-      // The list came after the menu started: what was looked through
+      // Who is blocked came after the scan started: what was looked through
       // meanwhile was looked through under it, and a range kept from an
       // earlier opening is looked through again if someone was unblocked since.
       const scan = scanRef.current;
@@ -774,7 +836,7 @@ export function useRoomMentions(
         const sender = sendersRef.current.get(eventId);
         return sender === undefined || now.has(sender);
       });
-      if (ids.length > 0) readSoftly(ids);
+      if (ids.length > 0) readAgain(ids);
       // The range kept now lacks what they mention: stamped so.
       const scan = scanRef.current;
       if (scan && useIndexRef.current === false) keep(scan);
@@ -782,7 +844,7 @@ export function useRoomMentions(
     if ([...before].some((user) => !blockedSet.has(user))) {
       lookAgain().catch(() => undefined);
     }
-  }, [blockedKnown, blockedSet, keep, readSoftly, lookAgain]);
+  }, [blockedKnown, blockedSet, keep, readAgain, lookAgain]);
 
   const stopAutoScan = useCallback(() => {
     stoppedRef.current = autoScanRef.current;
@@ -791,26 +853,30 @@ export function useRoomMentions(
   }, []);
 
   // Scan batch after batch until a new mention turns up, history is exhausted,
-  // a batch gets nowhere, or the user stops it. Turned on while a scan runs,
-  // it starts with the result of that scan.
-  const startAutoScan = useCallback(async () => {
-    if (autoScanRef.current) return;
-    stoppedRef.current = false;
-    autoScanRef.current = true;
-    setAutoScanning(true);
-    try {
-      await scanUntilFound(
-        (batch) => loadMore(batch),
-        () => autoScanRef.current && activeRef.current,
-        { smallest: HISTORY_BATCH_SIZE, largest: SCAN_MAX_BATCH, slowMs: SCAN_SLOW_MS }
-      );
-    } finally {
-      autoScanRef.current = false;
-      if (activeRef.current) setAutoScanning(false);
-    }
-  }, [loadMore]);
+  // a batch gets nowhere, `most` were looked at, or the user stops it. Turned
+  // on while a scan runs, it starts with the result of that scan.
+  const startAutoScan = useCallback(
+    async (most?: number) => {
+      if (autoScanRef.current) return;
+      stoppedRef.current = false;
+      autoScanRef.current = true;
+      setAutoScanning(true);
+      try {
+        await scanUntilFound(
+          // What arrives meanwhile is told by the room itself (`said`).
+          (batch, first) => loadMore(batch, true, first),
+          () => autoScanRef.current && activeRef.current,
+          { smallest: HISTORY_BATCH_SIZE, largest: SCAN_MAX_BATCH, slowMs: SCAN_SLOW_MS, most }
+        );
+      } finally {
+        autoScanRef.current = false;
+        if (activeRef.current) setAutoScanning(false);
+      }
+    },
+    [loadMore]
+  );
 
-  // Halt any in-flight auto-scan when the menu unmounts.
+  // Halt any in-flight auto-scan when the list unmounts.
   useEffect(
     () => () => {
       autoScanRef.current = false;
@@ -818,13 +884,20 @@ export function useRoomMentions(
     []
   );
 
+  // The list that was read, by what it was read for.
+  const settledRef = useRef<string>(undefined);
   useEffect(() => {
-    // Go on from what an earlier opening of the menu scanned: where its
+    // Go on from what an earlier opening of the list scanned: where its
     // mentions are, each read anew. Extend deeper history only on the first
     // open of this room (no cache yet). Reopens still scan what arrived
     // since and heal any gap, but skip the deep extend — so a normal reopen
     // stays quick and the scanned count does not creep up.
     if (!indexKnown || !blockedReady) return undefined;
+    // An index that was away for a moment (another tab took it over) changes
+    // nothing of a list already read: it stays, with all its pages.
+    const session = JSON.stringify([key, encrypted, nameChanges]);
+    if (settledRef.current === session) return undefined;
+    settledRef.current = undefined;
     sessionRef.current += 1;
     // A name the index cannot look up is scanned for, as v1.9.3 did.
     useIndexRef.current = undefined;
@@ -837,6 +910,7 @@ export function useRoomMentions(
     readsRef.current.clear();
     sendersRef.current.clear();
     loadedRef.current = [];
+    setArrived([]);
     autoScanRef.current = false;
     setAutoScanning(false);
     let cancelled = false;
@@ -848,17 +922,17 @@ export function useRoomMentions(
       if (cancelled) return;
       useIndexRef.current ??= indexedRoomRef.current !== undefined;
       const live = !useIndexRef.current;
-      setState(
-        cached
+      setState((before) => ({
+        ...initialState(encrypted && live),
+        ...(cached
           ? {
-              ...initialState(encrypted && live),
               mentions: cached.found,
               scannedMessageCount: cached.scanned,
               decryptionFailures: cached.decryptionFailures,
               oldestScannedTs: cached.oldestScannedTs,
             }
-          : initialState(encrypted && live)
-      );
+          : { mentions: before.mentions, stale: before.mentions.length > 0 }),
+      }));
       if (live) {
         // What the events this device holds say, at once and also offline;
         // then the homeserver is asked.
@@ -874,6 +948,7 @@ export function useRoomMentions(
         }
       }
       await loadMore(HISTORY_BATCH_SIZE, !cached);
+      if (!cancelled) settledRef.current = session;
       // Kept from an opening while someone since unblocked was blocked: the
       // range it covered is looked through again for what they mentioned.
       const listNow = blockedKeyRef.current;
@@ -895,16 +970,40 @@ export function useRoomMentions(
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [encrypted, key, indexKnown, blockedReady, nameChanges]);
 
+  // Followed while the list is open: once the index has all of the room's
+  // history, the list is read again for what came in below it.
+  const incomplete = indexedRoom ? indexedRoom.history !== 'complete' : state.incomplete;
+  const wasIncompleteRef = useRef(incomplete);
+  useEffect(() => {
+    const was = wasIncompleteRef.current;
+    wasIncompleteRef.current = incomplete;
+    if (was && !incomplete && indexedRoom && useIndexRef.current && settledRef.current) {
+      lookAgain().catch(() => undefined);
+    }
+  }, [incomplete, indexedRoom, lookAgain]);
+
   return useMemo(
     () => ({
       ...state,
+      incomplete,
       loadMore,
       autoScanning,
       startAutoScan,
       stopAutoScan,
       readMention,
-      readStands,
+      arrived,
+      takeArrived,
     }),
-    [state, loadMore, autoScanning, startAutoScan, stopAutoScan, readMention, readStands]
+    [
+      state,
+      incomplete,
+      loadMore,
+      autoScanning,
+      startAutoScan,
+      stopAutoScan,
+      readMention,
+      arrived,
+      takeArrived,
+    ]
   );
 }

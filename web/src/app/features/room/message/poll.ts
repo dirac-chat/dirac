@@ -42,6 +42,10 @@ export const nextSelection = (
   return [...Array.from(current), answerId];
 };
 
+/** Whether a choice of answers is the one the account made before. */
+export const sameAnswers = (answers: readonly string[], chosen: ReadonlySet<string>): boolean =>
+  answers.length === chosen.size && answers.every((id) => chosen.has(id));
+
 // The Matrix Rust SDK reads polls in the dialect they were proposed in
 // (MSC3381), which is also what other clients write. Votes and the closing
 // event are written in the same dialect, or the SDK would not count them.

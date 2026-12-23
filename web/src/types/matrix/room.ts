@@ -96,6 +96,8 @@ export type UnreadInfo = {
 export type Unread = {
   total: number;
   highlight: number;
+  /** How many of both are invites. */
+  invites?: number;
   /** For a space: the rooms in it that are unread. */
   from: Set<string> | null;
   /** Shown in the room's own row only, not in what lies around it. */

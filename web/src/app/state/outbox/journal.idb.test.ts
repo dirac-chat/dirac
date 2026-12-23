@@ -178,6 +178,86 @@ test('a file is written once, apart from its record, and deleted with it', async
   });
 });
 
+// A private window of WebKit keeps no files, and stops the whole database when
+// one is refused after another change of the same transaction.
+test('the files are written before anything else', async () => {
+  writes.length = 0;
+  const account = newAccount();
+  const tab = await openTab();
+  await withFiles(tab, account, 'first', ['one', 'two']);
+  assert.deepEqual(
+    writes.map(({ store }) => store),
+    ['files', 'files', 'submissions']
+  );
+  await tab.purgeJournal(account);
+});
+
+test('where the browser refuses files, their bytes are kept, and come back as files', async () => {
+  const account = newAccount();
+  const first = await openTab();
+  const { add } = IDBObjectStore.prototype;
+  let refused = 0;
+  IDBObjectStore.prototype.add = function refusing(this: IDBObjectStore, value, key) {
+    if (value instanceof Blob) {
+      refused += 1;
+      // As WebKit does, whose request fails, and the transaction with it.
+      const { transaction } = this;
+      const request = add.call(this, 'refused', key);
+      if (refused === 1) queueMicrotask(() => transaction.abort());
+      Object.defineProperty(transaction, 'error', {
+        configurable: true,
+        value: new DOMException('Error preparing Blob/File data', 'UnknownError'),
+      });
+      return request;
+    }
+    return add.call(this, value, key);
+  };
+  try {
+    await withFiles(first, account, 'refused', ['one', 'two']);
+    assert.ok(refused > 0);
+    const before = refused;
+    await withFiles(first, account, 'again', ['three']);
+    assert.equal(refused, before, 'a browser that refused once is not asked again');
+  } finally {
+    IDBObjectStore.prototype.add = add;
+  }
+  await first.releaseJournalRecords(account, () => false);
+  const second = await openTab();
+  const taken = await second.takeJournalRecords(account, DEVICE);
+  assert.deepEqual((await Promise.all(taken.map(contentsOf))).flat().sort(), [
+    'one',
+    'three',
+    'two',
+  ]);
+  await second.purgeJournal(account);
+});
+
+test('a database that stops answering is given up on, and asked anew the next time', async () => {
+  const account = newAccount();
+  const tab = await openTab();
+  const { transaction: begin } = IDBDatabase.prototype;
+  const later = globalThis.setTimeout;
+  IDBDatabase.prototype.transaction = function silent(this: IDBDatabase, ...args) {
+    const transaction = begin.apply(this, args);
+    ['oncomplete', 'onabort'].forEach((name) =>
+      Object.defineProperty(transaction, name, { set: () => undefined })
+    );
+    return transaction;
+  };
+  globalThis.setTimeout = ((run: () => void, ms?: number) =>
+    later(run, ms === 10_000 ? 50 : ms)) as typeof setTimeout;
+  try {
+    await assert.rejects(write(tab, account, 'unanswered'), /does not answer/);
+  } finally {
+    IDBDatabase.prototype.transaction = begin;
+    globalThis.setTimeout = later;
+  }
+  await write(tab, account, 'answered');
+  const taken = ids(await tab.takeJournalRecords(account, DEVICE));
+  assert.ok(taken.includes('answered'));
+  await tab.purgeJournal(account);
+});
+
 test('a file left without its record is deleted', async () => {
   const account = newAccount();
   const tab = await openTab();

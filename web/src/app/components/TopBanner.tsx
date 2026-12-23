@@ -1,6 +1,7 @@
-import React, { ReactNode } from 'react';
+import React, { ReactElement, ReactNode } from 'react';
 import { Box, Button, Line, Text } from 'folds';
 import { ContainerColor } from '../styles/ContainerColor.css';
+import { Announced } from './Announced';
 import * as css from './TopBanner.css';
 
 type TopBannerProps = {
@@ -34,6 +35,11 @@ export function TopBanner({ variant, children, 'data-testid': testId, action }: 
       <Line variant={variant} size="300" />
     </div>
   );
+}
+
+/** Where a banner comes and goes: it is there without one too, so that each is announced. */
+export function TopBannerPlace({ children }: { children: ReactElement | null }) {
+  return <Announced className={children ? css.TopBannerShown : undefined}>{children}</Announced>;
 }
 
 /**

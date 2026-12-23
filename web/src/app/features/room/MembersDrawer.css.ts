@@ -1,5 +1,5 @@
-import { style } from '@vanilla-extract/css';
-import { config, toRem } from 'folds';
+import { style, styleVariants } from '@vanilla-extract/css';
+import { color, config, toRem } from 'folds';
 
 export const MembersDrawer = style({
   width: toRem(266),
@@ -20,6 +20,15 @@ export const MemberDrawerContentBase = style({
 export const MemberDrawerContent = style({
   padding: `${config.space.S200} 0`,
 });
+
+/**
+ * How many were found, as strong as a chosen chip without being one. The
+ * element's name puts it over the chip's own color and under its hover.
+ */
+export const MembersFound = styleVariants(
+  { Success: color.Success.ContainerActive, Critical: color.Critical.ContainerActive },
+  (backgroundColor) => ({ selectors: { 'button&': { backgroundColor } } })
+);
 
 export const DrawerGroup = style({
   paddingLeft: config.space.S200,

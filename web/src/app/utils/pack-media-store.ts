@@ -142,6 +142,27 @@ type Metadata = { bytes: number; lastUsed: number; unreferenced?: true };
 let dbPromise: Promise<IDBDatabase> | undefined;
 let bypassUntil = 0;
 const transactions = new Set<IDBTransaction>();
+const aborted = new WeakSet<IDBTransaction>();
+
+/** Ends a transaction, unless it has just finished: then it can no longer be aborted. */
+const abortTransaction = (tx: IDBTransaction) => {
+  aborted.add(tx);
+  try {
+    tx.abort();
+  } catch {
+    // A browser may say so before it says that the transaction is complete.
+  }
+};
+
+/**
+ * Takes the answer to a request. WebKit still gives one of a transaction that
+ * was aborted, in which nothing more can be asked.
+ */
+const answered = <T>(request: IDBRequest<T>, take: (result: T) => void) => {
+  request.onsuccess = () => {
+    if (!request.transaction || !aborted.has(request.transaction)) take(request.result);
+  };
+};
 
 const openDb = (): Promise<IDBDatabase> => {
   // In the desktop app the webview's databases are files in the clear: the
@@ -235,23 +256,17 @@ const transact = async <T>(
     const tx = db.transaction([STORE_NAME, META, TOTAL], mode);
     transactions.add(tx);
     let value: T;
-    // A transaction that has just finished can no longer be aborted, and a
-    // browser may say so before it says that the transaction is complete.
-    const abort = () => {
-      try {
-        tx.abort();
-      } catch {
-        /* Already finished. */
-      }
-    };
-    const timer = setTimeout(() => {
-      bypassUntil = Date.now() + 30_000;
-      abort();
-    }, STORAGE_TIMEOUT);
     const finish = () => {
       clearTimeout(timer);
       transactions.delete(tx);
     };
+    const timer = setTimeout(() => {
+      bypassUntil = Date.now() + 30_000;
+      abortTransaction(tx);
+      // Said here, too: a browser may not say of every transaction that it ended.
+      finish();
+      reject(new Error('Pack storage does not answer'));
+    }, STORAGE_TIMEOUT);
     tx.oncomplete = () => {
       finish();
       resolve(value);
@@ -268,7 +283,7 @@ const transact = async <T>(
         value = next;
       });
     } catch (error) {
-      abort();
+      abortTransaction(tx);
     }
   });
 };
@@ -292,8 +307,8 @@ const writeBatch = (batch: Array<[string, PendingWrite]>) =>
     const meta = tx.objectStore(META);
     const totals = tx.objectStore(TOTAL);
     const totalRequest = totals.get('bytes');
-    totalRequest.onsuccess = () => {
-      let bytes = Number(totalRequest.result) || 0;
+    answered(totalRequest, (total) => {
+      let bytes = Number(total) || 0;
       let remaining = batch.length;
       const evict = () => {
         if (bytes <= MAX_TOTAL_BYTES) {
@@ -304,8 +319,7 @@ const writeBatch = (batch: Array<[string, PendingWrite]>) =>
         // evicted once no unreferenced entry remains.
         const pass = (unreferencedOnly: boolean) => {
           const scan = meta.index(LAST_USED_INDEX).openCursor();
-          scan.onsuccess = () => {
-            const cursor = scan.result;
+          answered(scan, (cursor) => {
             if (cursor && bytes > MAX_TOTAL_BYTES) {
               const value = cursor.value as Metadata;
               if (!unreferencedOnly || value.unreferenced) {
@@ -316,28 +330,30 @@ const writeBatch = (batch: Array<[string, PendingWrite]>) =>
               cursor.continue();
             } else if (bytes > MAX_TOTAL_BYTES && unreferencedOnly) pass(false);
             else totals.put(bytes, 'bytes');
-          };
+          });
         };
         pass(true);
       };
       batch.forEach(([key, entry]) => {
-        const previous = meta.get(key);
-        previous.onsuccess = () => {
+        answered(meta.get(key), (previous) => {
+          const stored = previous as Metadata | undefined;
           if (entry.generation === packMediaGeneration()) {
-            bytes += entry.blob.size - ((previous.result as Metadata | undefined)?.bytes ?? 0);
+            bytes += entry.blob.size - (stored?.bytes ?? 0);
             const record: Metadata = { bytes: entry.blob.size, lastUsed: Date.now() };
             // An entry already stored as referenced stays referenced: a reaction
             // that renders before its pack registers must not demote pack media.
-            const stored = previous.result as Metadata | undefined;
             if (entry.unreferenced && (!stored || stored.unreferenced)) record.unreferenced = true;
-            meta.put(record, key);
+            // The image before anything else is written: WebKit, where it keeps
+            // no files (a private window), ends the transaction properly only
+            // then. After another change it stops the whole database instead.
             media.put({ ...record, blob: entry.blob }, key);
+            meta.put(record, key);
           }
           remaining -= 1;
           if (remaining === 0) evict();
-        };
+        });
       });
-    };
+    });
   });
 
 const flush = (): Promise<void> => {
@@ -370,17 +386,16 @@ export const getPackMedia = async (key: string): Promise<Blob | undefined> => {
     const record = await transact<PackMediaRecord | undefined>(
       'readonly',
       (tx, result) => {
-        const request = tx.objectStore(STORE_NAME).get(key);
-        request.onsuccess = () => {
-          const stored = request.result as PackMediaRecord | undefined;
+        answered(tx.objectStore(STORE_NAME).get(key), (found) => {
+          const stored = found as PackMediaRecord | undefined;
           if (!stored) {
             result(undefined);
             return;
           }
-          const metadata = tx.objectStore(META).get(key);
-          metadata.onsuccess = () =>
-            result({ ...stored, lastUsed: metadata.result?.lastUsed ?? stored.lastUsed });
-        };
+          answered(tx.objectStore(META).get(key), (metadata) =>
+            result({ ...stored, lastUsed: metadata?.lastUsed ?? stored.lastUsed })
+          );
+        });
       },
       generation
     );
@@ -392,12 +407,11 @@ export const getPackMedia = async (key: string): Promise<Blob | undefined> => {
         'readwrite',
         (tx) => {
           const meta = tx.objectStore(META);
-          const request = meta.get(key);
-          request.onsuccess = () => {
-            const current = request.result as Metadata | undefined;
+          answered(meta.get(key), (metadata) => {
+            const current = metadata as Metadata | undefined;
             if (current && shouldRefreshLastUsed(current.lastUsed, Date.now()))
               meta.put({ ...current, lastUsed: Date.now() }, key);
-          };
+          });
         },
         generation
       ).catch(() => undefined);
@@ -441,12 +455,9 @@ const removeWhere = (select: (key: string, value: Metadata) => boolean, key?: st
     const media = tx.objectStore(STORE_NAME);
     const meta = tx.objectStore(META);
     const totals = tx.objectStore(TOTAL);
-    const total = totals.get('bytes');
-    total.onsuccess = () => {
-      let bytes = Number(total.result) || 0;
-      const scan = meta.openCursor(key);
-      scan.onsuccess = () => {
-        const cursor = scan.result;
+    answered(totals.get('bytes'), (total) => {
+      let bytes = Number(total) || 0;
+      answered(meta.openCursor(key), (cursor) => {
         if (!cursor) {
           totals.put(bytes, 'bytes');
           return;
@@ -458,8 +469,8 @@ const removeWhere = (select: (key: string, value: Metadata) => boolean, key?: st
           cursor.delete();
         }
         cursor.continue();
-      };
-    };
+      });
+    });
   });
 
 export const sweepPackMedia = async (
@@ -492,13 +503,7 @@ export const clearPackMediaStore = async (): Promise<void> => {
   pendingBytes = 0;
   clearTimeout(flushTimer);
   flushTimer = undefined;
-  transactions.forEach((tx) => {
-    try {
-      tx.abort();
-    } catch {
-      /* Already committed. */
-    }
-  });
+  transactions.forEach(abortTransaction);
   await flushing;
   await transact<void>('readwrite', (tx) => {
     tx.objectStore(STORE_NAME).clear();

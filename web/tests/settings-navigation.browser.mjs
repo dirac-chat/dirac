@@ -3,6 +3,7 @@ import path from 'node:path';
 import { setTimeout as paceTouch } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { openHarnessBrowser } from './support/harnessBrowser.mjs';
+import { fingerOn, inChromium } from './support/touch.mjs';
 import { build } from 'vite';
 import { compiledEmojiData } from '../emojiDataPlugin.mjs';
 import { vanillaExtractPlugin } from '@vanilla-extract/vite-plugin';
@@ -10,7 +11,7 @@ import { vanillaExtractPlugin } from '@vanilla-extract/vite-plugin';
 // When run standalone (no pre-warmed Vite server URL), build and serve static
 // assets through Playwright so a Vite reload cannot replace the document in the
 // middle of a history traversal. Under harness-suites.mjs Vite pre-bundles all
-// harness entries up front, and the Page.frameNavigated guard below still catches
+// harness entries up front, and the guard in `openHarness` below still catches
 // any unexpected reload.
 const useLiveServer = Boolean(process.env.SETTINGS_NAV_TEST_URL);
 let files = [];
@@ -59,21 +60,26 @@ const openHarness = async (/** @type {import('playwright-core').Page} */ page) =
       });
     });
   }
-  const session = await page.context().newCDPSession(page);
-  await session.send('Page.enable');
   let expectedDocument = false;
-  session.on('Page.frameNavigated', ({ frame }) => {
-    if (frame.parentId) return;
+  // Said once for each document: going back and forth within one makes none.
+  await page.addInitScript(() => {
+    if (window.parent === window && window.location.href !== 'about:blank')
+      console.debug('settings harness: a document');
+  });
+  const isDocument = (message) => message.text() === 'settings harness: a document';
+  page.on('console', (message) => {
+    if (!isDocument(message)) return;
     if (expectedDocument) {
       expectedDocument = false;
       return;
     }
-    rejectReplacement(new Error(`The settings harness document was replaced at ${frame.url}`));
+    rejectReplacement(new Error(`The settings harness document was replaced at ${page.url()}`));
   });
   return async (query = '') => {
     expectedDocument = true;
+    const committed = page.waitForEvent('console', isDocument);
     await page.goto(`${base}/tests/settings-navigation.html${query}`);
-    assert.equal(expectedDocument, false, 'the requested document must commit');
+    await committed;
   };
 };
 const run = async () => {
@@ -81,7 +87,7 @@ const run = async () => {
   const load = await openHarness(page);
   page.setDefaultTimeout(10000);
   page.on('pageerror', (error) => errors.push(error.message));
-  const cdp = await page.context().newCDPSession(page);
+  const touch = await fingerOn(page);
   // What the page did, for a wait that runs out: a failure in CI that does
   // not happen elsewhere then says where the page stood.
   await page.addInitScript(() => {
@@ -155,18 +161,12 @@ const run = async () => {
     );
   /** @param {'touchEnd' | 'touchCancel'} [end] */
   async function swipe(x1, y1, x2, y2, duration = 250, end = 'touchEnd') {
-    await cdp.send('Input.dispatchTouchEvent', {
-      type: 'touchStart',
-      touchPoints: [{ x: x1, y: y1 }],
-    });
+    await touch('touchStart', [x1, y1]);
     for (let i = 1; i <= 5; i += 1) {
       await paceTouch(duration / 5);
-      await cdp.send('Input.dispatchTouchEvent', {
-        type: 'touchMove',
-        touchPoints: [{ x: x1 + ((x2 - x1) * i) / 5, y: y1 + ((y2 - y1) * i) / 5 }],
-      });
+      await touch('touchMove', [x1 + ((x2 - x1) * i) / 5, y1 + ((y2 - y1) * i) / 5]);
     }
-    await cdp.send('Input.dispatchTouchEvent', { type: end, touchPoints: [] });
+    await touch(end);
   }
   await load();
   await page.getByRole('button', { name: 'Open settings', exact: true }).click();
@@ -208,22 +208,26 @@ const run = async () => {
   await swipe(70, 500, 285, 500, 250, 'touchCancel');
   await state('page');
   await position(0);
-  await page.getByTestId('page').evaluate((el) => {
-    el.addEventListener('scrollend', () => el.setAttribute('data-scroll-ended', ''), {
-      once: true,
+  // Up and down belongs to the page, which only Chromium's finger scrolls.
+  if (inChromium(page)) {
+    await page.getByTestId('page').evaluate((el) => {
+      el.addEventListener('scrollend', () => el.setAttribute('data-scroll-ended', ''), {
+        once: true,
+      });
     });
-  });
-  await swipe(180, 600, 185, 320);
+    await swipe(180, 600, 185, 320);
+    assert.ok(
+      await page.getByTestId('page').evaluate((el) => el.scrollTop > 300),
+      'vertical scrolling works'
+    );
+    await page.locator('[data-testid="page"][data-scroll-ended]').waitFor();
+    await page.getByTestId('page').evaluate((el) => {
+      el.scrollTop = 0;
+    });
+  } else await swipe(180, 600, 185, 320);
   await state('page');
-  assert.ok(
-    await page.getByTestId('page').evaluate((el) => el.scrollTop > 300),
-    'vertical scrolling works'
-  );
-  await page.locator('[data-testid="page"][data-scroll-ended]').waitFor();
-  await page.getByTestId('page').evaluate((el) => {
-    el.scrollTop = 0;
-  });
   for (const locator of [page.getByTestId('opt-out'), draft, page.getByRole('slider')]) {
+    await locator.scrollIntoViewIfNeeded();
     const rect = await locator.boundingBox();
     await swipe(
       rect.x + 15,
@@ -241,26 +245,17 @@ const run = async () => {
   const rect = await horizontal.boundingBox();
   await swipe(70, rect.y + 20, 250, rect.y + 20);
   await state('page');
-  assert.ok(
-    await horizontal.evaluate((el) => el.scrollLeft < 400),
-    'horizontal scroller consumes gesture'
-  );
-  await cdp.send('Input.dispatchTouchEvent', {
-    type: 'touchStart',
-    touchPoints: [{ x: 70, y: 500 }],
-  });
-  await cdp.send('Input.dispatchTouchEvent', {
-    type: 'touchMove',
-    touchPoints: [{ x: 180, y: 500 }],
-  });
-  await cdp.send('Input.dispatchTouchEvent', {
-    type: 'touchStart',
-    touchPoints: [
-      { x: 180, y: 500, id: 0 },
-      { x: 230, y: 550, id: 1 },
-    ],
-  });
-  await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  // Only Chromium's finger scrolls.
+  if (inChromium(page)) {
+    assert.ok(
+      await horizontal.evaluate((el) => el.scrollLeft < 400),
+      'horizontal scroller consumes gesture'
+    );
+  }
+  await touch('touchStart', [70, 500]);
+  await touch('touchMove', [180, 500]);
+  await touch('touchStart', [180, 500], [230, 550]);
+  await touch('touchEnd');
   await state('page');
   await position(0);
   await page.getByRole('button', { name: 'Open nested', exact: true }).click();
@@ -273,12 +268,12 @@ const run = async () => {
       ['touchmove', 285],
       ['touchend', 285],
     ])) {
-      const touch = new Touch({ identifier: 0, target: el, clientX: x, clientY: 500 });
+      const touch = window.makeTouch({ target: el, x, y: 500 });
       el.dispatchEvent(
         new TouchEvent(type, {
           bubbles: true,
           cancelable: true,
-          touches: type === 'touchend' ? [] : [touch],
+          touches: window.touchList(type === 'touchend' ? [] : [touch]),
         })
       );
     }
@@ -305,13 +300,13 @@ const run = async () => {
       const el = document.elementFromPoint(70, 500);
       if (!el) throw new Error('Nothing under the fling');
       const send = (type, x) => {
-        const touch = new Touch({ identifier: 0, target: el, clientX: x, clientY: 500 });
+        const touch = window.makeTouch({ target: el, x, y: 500 });
         el.dispatchEvent(
           new TouchEvent(type, {
             bubbles: true,
             cancelable: true,
-            touches: type === 'touchend' ? [] : [touch],
-            changedTouches: [touch],
+            touches: window.touchList(type === 'touchend' ? [] : [touch]),
+            changedTouches: window.touchList([touch]),
           })
         );
       };

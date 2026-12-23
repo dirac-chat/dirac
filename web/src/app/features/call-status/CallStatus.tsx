@@ -3,6 +3,7 @@ import { Box, color, Spinner, Text } from 'folds';
 import classNames from 'classnames';
 import { LiveChip } from './LiveChip';
 import * as css from './styles.css';
+import { Announced } from '../../components/Announced';
 import { CallRoomName } from './CallRoomName';
 import { CallControl } from './CallControl';
 import { ContainerColor } from '../../styles/ContainerColor.css';
@@ -52,16 +53,18 @@ export function CallStatus({ callEmbed }: CallStatusProps) {
         {!memberVisible && (!callErrorMessage || retrying) && (
           <Spinner variant="Secondary" size="200" />
         )}
-        {callErrorMessage && (
-          <Text
-            as="span"
-            style={{ color: retrying ? color.Warning.Main : color.Critical.Main }}
-            size="L400"
-            truncate
-          >
-            {callErrorMessage}
-          </Text>
-        )}
+        <Announced>
+          {callErrorMessage && (
+            <Text
+              as="span"
+              style={{ color: retrying ? color.Warning.Main : color.Critical.Main }}
+              size="L400"
+              truncate
+            >
+              {callErrorMessage}
+            </Text>
+          )}
+        </Announced>
         <Box grow="Yes" alignItems="Center" gap="Inherit">
           {!compact && (
             <>

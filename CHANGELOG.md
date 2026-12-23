@@ -4,6 +4,113 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+### Recent mentions and pinned messages
+
+- Recent mentions and pinned messages open beside the room, where the members and the search results are, instead of over the messages. The list stays while you go from one message to the next, and the one you opened is marked. The buttons above the room open and close it, and open search results come back as they were.
+- On a phone and in a narrow window, both are pages of their own. Back leads from a message to the list, at the same place.
+- Press anywhere on a mention or a pinned message to go to it. Links, pictures and files in it keep their own click, and the arrow keys and Enter work too.
+- A mention that comes while the list is open waits behind "1 new" at the top, so nothing moves while you read. Mentions you have not read have a red dot.
+- "Also messages with my name" adds messages that say your name without mentioning you, with the name marked.
+- "Search further back" looks through up to 2,500 older messages until it finds a mention, and you can stop it. The list says how far back it looked.
+- A message you pin or unpin shows so at once, also while your homeserver is slow or busy. If it refuses to unpin one, the message is back in the list, which says why and lets you try again.
+
+### Messages and pictures
+
+- A message you send no longer changes its place for a moment when others write in the room at the same time.
+- In the app on macOS and in Safari, scrolling up through a room keeps its place when older messages join above. The view could jump past a whole page of messages, or stop short.
+- A vote in a poll that could not be sent says so, with the reason, above the message box. Your choice stays on the poll as not counted yet, and you can send it again. Nothing showed that it was lost.
+- A poll that could not be ended says why, and asks again. The question closed as if the poll had ended.
+- A reaction or a pin that failed says why, and whether it was not given or not taken back.
+- A link or a quote that leads to a message that is gone says so, instead of only showing the newest messages.
+- A thread that cannot be opened says why while Dirac tries again.
+- A message's text or link that could not be copied says so.
+- A picture or file whose message names no address says that it cannot be downloaded. The button did nothing.
+- A picture, video or sticker whose message gives a size that makes no sense is shown in a square. Some had no height at all and could not be seen.
+- When your system is set to reduce motion, GIFs and short videos in messages no longer start by themselves. A GIF moves in the picture viewer, and a video when you press Watch.
+- The Download button of a file whose size is not known no longer says "0KB".
+- An audio message that cannot be loaded or played says so and offers Retry. Its Play button did nothing.
+- In the picture viewer, an enlarged picture moves exactly as far as your pointer or finger. It moved further the more it was enlarged, and stuck to the pointer after a right click.
+- In the picture viewer, a picture you zoom with two fingers follows them at once and stays under them. On an iPhone or iPad it trembled between two sizes. So did one zoomed quickly with a wheel or touchpad on a Mac, an iPhone or an iPad. It also no longer lags behind one finger or the mouse.
+- In the picture viewer, the next picture is shown whole and in the middle, instead of with the zoom and place of the one before.
+- In the picture viewer, zooming with a touchpad goes step by step instead of jumping to the end, and the zoom reaches 500% and comes back to exactly 100%.
+- In the picture viewer, a picture whose file is broken says that it could not be loaded, instead of showing an empty frame.
+- The details beside a picture in the viewer no longer say "Copied" when the browser refused to copy.
+- With automatic media loading off, the strip below a picture in the viewer names the other pictures of the room until you open them. It loaded them all.
+- The preview of a link to a video, on YouTube and elsewhere, has its full width at once. It grew when its picture arrived and moved the messages around it.
+- The pages of a PDF are sharp on phones and other fine screens, and very large pages no longer stay empty on some devices or take all memory.
+- A PDF that needs a password says so. It only said that it failed to load.
+- A page of a PDF that is damaged says so. The page before it stayed on the screen under the new number.
+- "Jump To Page" in a PDF without a number leaves the page as it is. It left an empty page "NaN".
+- A video whose file is broken says so and offers Retry, instead of an empty player.
+- An audio message or video you start pauses the one you were listening to. Both went on at once.
+- The slider of an audio message can be moved before you press Play, and the message starts there. It follows your finger at once while it plays.
+- A recorded audio message keeps the length its message gives, and its slider moves, also where the browser cannot tell how long the file is.
+- In a private window of Safari, files are sent, and so is every message written after one. Before, a file there held back itself and all that followed. What still waits when the page is loaded again goes out then, the file too.
+- In a private window of Safari, images can be added to an emoji or sticker pack. Their upload never came to an end.
+- When you go from one text file to another, or a message with code changes, the last lines always get their numbers and colors. Now and then they did not, and Dirac kept the processor busy until you left.
+- Notifications no longer give away what a message hides as a spoiler: the hidden part reads "Spoiler".
+- Pinning a message no longer marks newer messages in the room as read. A pin that Dirac had to send again at its next start could hide that something new had come.
+
+### Writing messages
+
+- What you type right after you click the message field is no longer lost while the room is still loading. Now and then the field took no letters until you clicked it again, or a selection or a moved cursor in it jumped back, mostly in Firefox, in Safari and in the iPad and iPhone app.
+- In Safari, the message box takes the cursor back after you pick an emoji. Now and then it did not.
+- In every browser, picking an emoji or choosing Reply puts the cursor into the message box. Rarely it did not, and you had to click the box before you could write.
+- In a browser, what you are writing in the open room is still there after you load the page again or close it. Only what waited in other rooms was.
+
+### Rooms and search
+
+- The filters of a message search list people by picture and name, those who wrote, were mentioned or reacted lately first, and find them by name as well as by user ID. Nobody moves in the list while you choose.
+- Rooms, sites, kinds of messages, reactions and dates of a message search are chosen in the same box as people. It opens beside the menu instead of over it, ticks what is chosen, and works with the arrow keys. Choose as many as you like: the search starts once the box closes.
+- The filters that are on show the picture of the person or room, or the emoji, and stand beside the filter they belong to.
+- "All filters…" in the menu of the search bar closes the menu.
+- In Safari, in the Mac app and on an iPad, a room, pin or space can be dragged again right after one was let go outside its list. That next drag did nothing.
+- In a space's lobby, the first spaces and rooms on the screen can always be dragged to another place. They often stayed where they were, in Safari almost always.
+- On a slow device, what you open from a menu stays open. It could close again at once, as if nothing had happened.
+
+### Phones and tablets
+
+- On an iPad or iPhone, a flick through a room's history runs on to its end, back and forward. When older or newer messages were added on the way, the view jumped away, at times past hundreds of messages at once.
+- On Android, new messages are there when you open Dirac. After notifications, Dirac fetches what is new for a few seconds in the background, also from muted rooms, so it opens on the latest messages and shows them without a connection too. It does so at most once a minute for each account and never holds up a notification. Nobody sees you as online for it.
+
+### Screen readers and the keyboard
+
+- Screen readers are told more: which room, space or choice is the open one, whether a section, menu or toolbar is open and whether a button is busy, what sets two buttons for one person or file apart, how many unread messages, mentions or invites a room, space or account has, and, once each, that a message failed to send, a download or a call failed, something went wrong in a dialog, the connection was lost or a search has results.
+- With the keyboard, pictures in messages and "Read more" in link previews open with Enter, and closing a menu with Escape goes back to where you were instead of to the top of the window.
+
+### When your homeserver is slow or refuses requests
+
+- The order and folders of your spaces, and the rooms you pin in your lists, are no longer lost when your homeserver refuses requests or cannot be reached and you close Dirac. What you move or pin there shows at once, and it is added to what you changed on another device meanwhile instead of replacing it.
+- When Dirac starts, your spaces stand in your own order from the first moment. They could show in another order for a blink.
+
+### Everything else
+
+- Verifying a device or a person by emoji no longer stops at "Getting ready to compare..." when both sides choose emoji at the same moment. It ended after a minute with "It took too long."
+- The questions Dirac asks by itself, such as whether to verify a new device, wait until you stop typing. They took the letters you were typing. When another device asks to be verified while you write, what you type still goes into your message.
+
+### Attaching files
+
+- When you attach several files and one of them is a folder or can no longer be read, the others are attached, and Dirac says which one is not. Before, none was, and nothing was said.
+- Files you paste or drop into a room that is still loading are attached once it is there. They were lost.
+- A message you send right after choosing a large picture goes out with it. The words could go alone, and the picture stayed behind.
+- The closed list of files above the message box no longer says "0%" beside a turning circle, as if your files were being uploaded. They are once you send them.
+- When a file is too large to be sent and the list of files is closed, sending opens it, so that you see why nothing goes out.
+- A file exactly as large as your homeserver allows can be sent.
+- When you reply with files and a command that writes, such as `/me` or `/shrug`, only the words are the reply. The files were a second reply to the same message.
+- The browser asks before it closes Dirac or loads it again while files wait to be sent. They were lost without a word.
+- When you cancel a message that is still being prepared, or remove one that failed, its files come back to the message box with its words and its reply, unless you have begun another message there. The files had to be chosen again.
+- When you send many pictures at once, each goes out as soon as it is ready. None did before all of them were, and Dirac hardly answered meanwhile.
+- Sending a picture that is much taller than it is wide, such as a long strip, no longer freezes Dirac, and every other picture is ready to be sent sooner.
+- Dirac no longer holds on to every video you sent until you close it.
+- Why a message could not be sent can be read to its end. A long reason ran out of its card, and on a narrow phone so did the button that cancels the message.
+- The browser no longer opens a file that you drop beside the room, on the list of rooms for example.
+
+### On a bad network
+
+- On a network that comes and goes, such as a plane's or a train's Wi-Fi, Dirac notices sooner that it is back while you look at the app. What you wrote meanwhile goes out right after messages come in again, where it could wait up to a minute longer.
+- The Wi-Fi of a plane or a hotel answers everything with its sign-in page until you signed in there. Dirac no longer takes that page for your homeserver's answer: no message, reaction or deletion is given up for it, and no picture is replaced by it. If the homeserver's certificate is refused on such a Wi-Fi, Dirac says that its sign-in page may be why.
+- A picture that cannot load without a connection says so and loads by itself once there is one, instead of asking you to press Retry.
+
 ### Calls
 
 - A microphone you muted while a call was still connecting stays muted when the call is tried again, by itself or with Retry. It came back on.

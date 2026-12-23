@@ -41,6 +41,11 @@ const row = (/** @type {Page} */ page, name) =>
 const rows = (/** @type {Page} */ page) => page.locator('button[data-room-id]');
 /** The dialog itself: what holds the search box and the rows. */
 const dialog = (/** @type {Page} */ page) => page.getByRole('textbox').locator('../../..');
+/** The dialog slides in as it opens, and is measured once it stands still. */
+const slidIn = (/** @type {Page} */ page) =>
+  page.evaluate(async () => {
+    await Promise.allSettled(document.getAnimations().map((each) => each.finished));
+  });
 
 /** A host that takes the pick decides itself when the search closes. */
 const picks = async () => {
@@ -265,6 +270,7 @@ const looks = async () => {
   for (const name of THEMES) {
     const page = await open({}, { theme: name });
     await rows(page).first().waitFor();
+    await slidIn(page);
     const on = await theme(page, 'Surface.OnContainer');
     const surface = await theme(page, 'Surface.Container');
     const line = await theme(page, 'Surface.ContainerLine');
@@ -444,6 +450,7 @@ const sizes = async () => {
   const page = await open({}, { width: 390, height: 780, theme: 'dark' });
   const title = page.getByText('Find Rooms', { exact: true }).last();
   await rows(page).first().waitFor();
+  await slidIn(page);
   const still = page.locator('[data-mobile-fullscreen]');
   await eventually(async () => (await box(still)).top, 0, 'it has slid in');
   await assertStyles('its title on a phone', title, {

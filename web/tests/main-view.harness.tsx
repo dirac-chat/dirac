@@ -30,12 +30,13 @@ import { queryClient } from '../src/app/state/queryClient';
 import { installTouchFocusGuard } from '../src/app/utils/touchFocusGuard';
 import { exposeMockBackend } from './support/mockBackend';
 import { CallControl, CallWorld, callControlOf } from './support/callWorld';
-import { World, WorldControl, controlOf } from './support/world';
+import { World, WorldControl, WorldStart, controlOf } from './support/world';
 
 declare global {
   interface Window {
     world: WorldControl;
     calls: CallControl;
+    worldStart?: WorldStart;
   }
 }
 
@@ -44,7 +45,7 @@ const config: ClientConfig = {
   hashRouter: { enabled: true, basename: '/' },
 };
 
-const world = new World();
+const world = new World(window.worldStart);
 exposeMockBackend(world.backend);
 window.world = controlOf(world);
 // `?calls` gives the homeserver a call server and the world a voice room;

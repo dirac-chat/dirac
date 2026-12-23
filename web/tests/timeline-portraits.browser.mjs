@@ -68,7 +68,7 @@ const run = async (page) => {
   const portrait = (text) =>
     message(text).locator(`button[data-user-id="${sender.userId}"] img[data-image-loaded="true"]`);
   const open = async (room, text) => {
-    await page.getByRole('link', { name: room, exact: true }).click();
+    await page.locator(`[data-room-id="${room}"]`).first().click();
     await message(text).waitFor(PATIENCE);
   };
   const pictureIs = (pixel, expected) => pixel?.every((channel, i) => channel === expected[i]);
@@ -85,7 +85,7 @@ const run = async (page) => {
     return lastPixel ?? null;
   };
 
-  await open(ACTIVE_ROOM, ACTIVE_MESSAGE);
+  await open(active, ACTIVE_MESSAGE);
   assert.deepEqual(await observePicture(ACTIVE_MESSAGE, ORIGINAL), ORIGINAL, 'original portrait');
   await page.reload();
   await message(ACTIVE_MESSAGE).waitFor(PATIENCE);
@@ -99,10 +99,10 @@ const run = async (page) => {
   await sender.setAvatar(newAvatar);
   const whileOpen = await observePicture(ACTIVE_MESSAGE, UPDATED);
 
-  await open(LATER_ROOM, LATER_MESSAGE);
+  await open(later, LATER_MESSAGE);
   const openedAfterUpdate = await observePicture(LATER_MESSAGE, UPDATED);
 
-  await open(ACTIVE_ROOM, ACTIVE_MESSAGE);
+  await open(active, ACTIVE_MESSAGE);
   await page.reload();
   await message(ACTIVE_MESSAGE).waitFor(PATIENCE);
   const reloaded = await observePicture(ACTIVE_MESSAGE, UPDATED);

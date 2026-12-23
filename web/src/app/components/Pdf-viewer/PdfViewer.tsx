@@ -66,7 +66,12 @@ export const PdfViewer = as<'div', PdfViewerProps>(
       pdfJSState.status === AsyncStatus.Loading || docState.status === AsyncStatus.Loading;
     const isError =
       pdfJSState.status === AsyncStatus.Error || docState.status === AsyncStatus.Error;
+    const locked =
+      docState.status === AsyncStatus.Error &&
+      docState.error instanceof Error &&
+      docState.error.name === 'PasswordException';
     const [pageNo, setPageNo] = useState(1);
+    const [pageFailed, setPageFailed] = useState(false);
     const [jumpAnchor, setJumpAnchor] = useState<RectCords>();
 
     useEffect(() => {
@@ -99,6 +104,7 @@ export const PdfViewer = as<'div', PdfViewerProps>(
       const doc = docState.data;
       if (pageNo < 1 || pageNo > doc.numPages) return undefined;
       let active = true;
+      setPageFailed(false);
       const render = renderPdfPage(doc, pageNo, { scale: zoom });
       render.promise
         .then((canvas) => {
@@ -114,7 +120,10 @@ export const PdfViewer = as<'div', PdfViewerProps>(
           });
         })
         .catch(() => {
-          // Render cancelled or document destroyed while switching pages/zoom/unmounting.
+          // Cancelled, or the document let go, for another page or zoom.
+          if (!active) return;
+          clearContainerCanvases(containerRef.current);
+          setPageFailed(true);
         });
       return () => {
         active = false;
@@ -137,6 +146,8 @@ export const PdfViewer = as<'div', PdfViewerProps>(
       const jumpInput = evt.currentTarget.jumpInput as HTMLInputElement;
       if (!jumpInput) return;
       const jumpTo = parseInt(jumpInput.value, 10);
+      // An empty field names no page: the one shown stays.
+      if (Number.isNaN(jumpTo)) return;
       setPageNo(Math.max(1, Math.min(docState.data.numPages, jumpTo)));
       setJumpAnchor(undefined);
     };
@@ -208,7 +219,8 @@ export const PdfViewer = as<'div', PdfViewerProps>(
         )}
         <Box direction="Column" grow="Yes" alignItems="Center" justifyContent="Center" gap="200">
           {isLoading && <Spinner variant="Secondary" size="600" />}
-          {isError && (
+          {locked && <Text>This PDF is locked with a password. Download it to open it.</Text>}
+          {isError && !locked && (
             <>
               <Text>Failed to load PDF</Text>
               <Button
@@ -232,7 +244,16 @@ export const PdfViewer = as<'div', PdfViewerProps>(
               visibility="Hover"
             >
               <Box>
-                <div className={css.PdfViewerContent} ref={containerRef} />
+                {pageFailed && (
+                  <Text style={{ margin: 'auto', padding: config.space.S700 }}>
+                    This page could not be shown.
+                  </Text>
+                )}
+                <div
+                  className={css.PdfViewerContent}
+                  style={pageFailed ? { display: 'none' } : undefined}
+                  ref={containerRef}
+                />
               </Box>
             </Scroll>
           )}

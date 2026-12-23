@@ -147,6 +147,7 @@ pub(super) fn live_updates(
     newest: Arc<std::sync::Mutex<Newest>>,
     told: Arc<std::sync::Mutex<Told>>,
     elsewhere: Arc<Elsewhere>,
+    background: tokio::sync::watch::Receiver<bool>,
 ) -> (
     tokio::sync::mpsc::UnboundedReceiver<Live>,
     matrix_sdk::event_handler::EventHandlerHandle,
@@ -158,10 +159,16 @@ pub(super) fn live_updates(
     let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
     let me = client.user_id().map(ToOwned::to_owned);
     let handle = client.add_event_handler(move |_: Raw<AnySyncTimelineEvent>| {
-        let live = super::session::announces(&states.get());
+        let taken = if *background.borrow() {
+            Taken::Briefly
+        } else if super::session::announces(&states.get()) {
+            Taken::Live
+        } else {
+            Taken::Silently
+        };
         take_sent_noting(
             &mut updates.lock().unwrap(),
-            live,
+            taken,
             &mut newest.lock().unwrap(),
             &mut told.lock().unwrap(),
             &sender,
@@ -193,11 +200,25 @@ pub(crate) struct Live {
 /// news then either.
 pub(crate) type Newest = HashMap<OwnedRoomId, OwnedEventId>;
 
+/// How a sync's events are taken in.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Taken {
+    /// They are news.
+    Live,
+    /// They happened while nothing ran: noted, and only those a push named
+    /// meanwhile are handed on.
+    Silently,
+    /// By a sync in the background: noted, and none handed on. Each push
+    /// tells its own there, or decided that it is not to be told.
+    Briefly,
+}
+
 /// Takes the rooms sent so far, leaves out of each the events up to the
 /// newest one an earlier sync brought (`newest`), and hands on those with
-/// timeline events left when `live`. Otherwise it notes the events as taken
-/// in silently, and hands on only those a push named meanwhile, which the
-/// push left for the sync to tell (`Told`).
+/// timeline events left when they are taken in `Live`. Otherwise it notes
+/// the events as taken in silently, and hands on only those a push named
+/// meanwhile, which the push left for the sync to tell (`Told`); none of a
+/// sync in the background.
 ///
 /// The redactions every sync brings are noted (`Told::redacted`) before
 /// anything of the same sync is announced, and handed on: what was told of
@@ -212,7 +233,7 @@ pub(crate) type Newest = HashMap<OwnedRoomId, OwnedEventId>;
 /// device (`elsewhere`) is known before anything of the sync is announced.
 fn take_sent_noting(
     updates: &mut broadcast::Receiver<RoomUpdates>,
-    live: bool,
+    taken: Taken,
     newest: &mut Newest,
     told: &mut Told,
     sender: &tokio::sync::mpsc::UnboundedSender<Live>,
@@ -245,7 +266,7 @@ fn take_sent_noting(
                             .iter()
                             .rposition(|event| event.event_id() == Some(&*id))
                     });
-                    let first_live = if live {
+                    let first_live = if taken == Taken::Live {
                         let from_sync = rooms.num_live.get(room_id).map_or(0, |&count| {
                             events
                                 .len()
@@ -266,7 +287,7 @@ fn take_sent_noting(
                         if history {
                             told.silent.insert(id);
                         }
-                        !history || awaited
+                        !history || (awaited && taken != Taken::Briefly)
                     });
                 }
                 if !removed.is_empty()
@@ -289,7 +310,8 @@ fn take_sent(
     told: &mut Told,
     sender: &tokio::sync::mpsc::UnboundedSender<Live>,
 ) {
-    take_sent_noting(updates, live, newest, told, sender, &mut |_| {});
+    let taken = if live { Taken::Live } else { Taken::Silently };
+    take_sent_noting(updates, taken, newest, told, sender, &mut |_| {});
 }
 
 /// Announces what the syncs after the first bring (`live_updates`), for as
@@ -651,9 +673,7 @@ pub(crate) async fn edited_deleted(
         // can say.
         Err(error)
             if indexed.is_some()
-                && error
-                    .as_client_api_error()
-                    .is_some_and(|error| matches!(error.status_code.as_u16(), 403 | 404)) =>
+                && crate::error::refused_with(error.as_client_api_error(), &[403, 404]) =>
         {
             Ok(false)
         }
@@ -2084,7 +2104,10 @@ mod tests {
     };
     use serde_json::json;
 
-    use super::{Newest, RoomId, Told, held_notification_was_read, is_mute, take_sent};
+    use super::{
+        Newest, RoomId, Taken, Told, held_notification_was_read, is_mute, take_sent,
+        take_sent_noting,
+    };
 
     /// A banner waiting to be shown whose event left the cache is shown only
     /// for what the homeserver gives now: not for someone the account ignored
@@ -3071,6 +3094,58 @@ mod tests {
                 .len(),
             2
         );
+    }
+
+    /// A sync in the background tells nothing, not even what a push named:
+    /// the push told it, or decided not to. A deletion it brings still
+    /// takes down what was told.
+    #[test]
+    fn a_sync_in_the_background_hands_on_deletions_only() {
+        let (updates, mut receiver) = tokio::sync::broadcast::channel(8);
+        let (sender, mut live) = tokio::sync::mpsc::unbounded_channel();
+        let newest = &mut Newest::new();
+        let mut told = Told::default();
+        told.awaited.insert(owned_event_id!("$pushed:example.org"));
+        updates.send(timeline(&["other", "pushed"])).unwrap();
+        let mut briefly = |receiver: &mut _, told: &mut _| {
+            take_sent_noting(receiver, Taken::Briefly, newest, told, &sender, &mut |_| {});
+        };
+        briefly(&mut receiver, &mut told);
+        assert!(live.try_recv().is_err());
+        // A push that comes for one of them later fetches it at once.
+        for id in ["$other:example.org", "$pushed:example.org"] {
+            assert!(told.silent.contains(&id.try_into().unwrap()));
+        }
+        assert!(
+            !told
+                .awaited
+                .contains(&owned_event_id!("$pushed:example.org"))
+        );
+
+        let mut deleting = timeline(&["deletion"]);
+        for update in deleting.joined.values_mut() {
+            let event = json!({
+                "type": "m.room.redaction", "event_id": "$deletion:example.org",
+                "sender": "@writer:example.org", "origin_server_ts": 2,
+                "redacts": "$pushed:example.org",
+                "content": { "redacts": "$pushed:example.org" },
+            });
+            update.timeline.events = vec![TimelineEvent::from_plaintext(
+                Raw::from_json_string(event.to_string()).unwrap(),
+            )];
+        }
+        updates.send(deleting).unwrap();
+        briefly(&mut receiver, &mut told);
+        let handed = live.try_recv().unwrap();
+        assert!(
+            handed
+                .rooms
+                .joined
+                .values()
+                .all(|update| update.timeline.events.is_empty())
+        );
+        assert_eq!(handed.removed.len(), 1);
+        assert_eq!(handed.removed[0].1.as_str(), "$pushed:example.org");
     }
 
     #[test]

@@ -285,6 +285,24 @@ internal object DiracPushWork {
         wakeService?.first?.stopSelf()
     }
 
+    /**
+     * Every push so far is handled: nothing left of the run is worth keeping
+     * the device awake for beyond what Android's work does, nor the wake
+     * service's notification. A push that comes now is woken for as ever.
+     */
+    @Synchronized
+    fun allHandled() = stopWake()
+
+    /** See [DiracBriefSync]. */
+    suspend fun syncBriefly(context: Context, tag: String, budgetMs: Long): Boolean {
+        val callback = CompletableDeferred<Boolean>()
+        val began = SystemClock.elapsedRealtime()
+        DiracBackend.syncBriefly(context, tag, PushDone { callback.complete(it) }, budgetMs)
+        return callback.await().also { done ->
+            debugPushLog(context) { "brief sync done=$done took_ms=${SystemClock.elapsedRealtime() - began}" }
+        }
+    }
+
     suspend fun handover(context: Context, item: DiracPendingPush, budgetMs: Long): Boolean {
         val newCallback = CompletableDeferred<Boolean>()
         val store = store(context)
@@ -346,6 +364,8 @@ class DiracPushWorker(context: Context, params: WorkerParameters) : CoroutineWor
             minOf(deadline, DiracPushWork.currentWakeDeadline() - 10_000) - SystemClock.elapsedRealtime()
 
         val run = DiracPushWork.workerStarted()
+        val syncs = DiracBriefSync({ tag, budgetMs -> DiracPushWork.syncBriefly(context, tag, budgetMs) },
+            DiracBackend::endBriefSyncs)
         var finished = false
         try {
             if (store.removedAtLoad > 0) Log.w(LOG_TAG, "broken_queue_lines_removed=${store.removedAtLoad}")
@@ -360,6 +380,7 @@ class DiracPushWorker(context: Context, params: WorkerParameters) : CoroutineWor
                     acknowledged = { item ->
                         DiracPushWork.forgetAcknowledged(item.key)
                         if (item.isEvent || item.isCatchUp) DiracReadLooks.told(context, item.payload.tag)
+                        syncs.handled(item)
                         debugPushLog(context) { "handled key=${item.key} result=true" }
                     },
                 ) { item, budgetMs ->
@@ -370,7 +391,13 @@ class DiracPushWorker(context: Context, params: WorkerParameters) : CoroutineWor
                 retired += drained.retired
                 failed += drained.failed
                 outOfTime = drained.outOfTime
-                if (outOfTime || store.ready(emptySet(), skipped).isEmpty()) break
+                if (outOfTime) break
+                if (store.ready(emptySet(), skipped).isNotEmpty()) continue
+                // Each push told what it had to: the accounts sync for the
+                // app's next opening, until another push comes.
+                if (syncs.hasNone) break
+                DiracPushWork.allHandled()
+                if (!syncs.run(store.arrivals, ::remaining)) break
             }
             if (failed > 0) debugPushLog(context) { "run failed_count=$failed queued=${store.size()}" }
             finished = true
@@ -380,6 +407,7 @@ class DiracPushWorker(context: Context, params: WorkerParameters) : CoroutineWor
             finished = true
             DiracPushWork.finishRun(context, run, null)
         } finally {
+            syncs.close()
             if (!finished) DiracPushWork.runStopped(run)
         }
     }

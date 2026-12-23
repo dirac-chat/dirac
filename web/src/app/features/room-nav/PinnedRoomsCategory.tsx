@@ -16,6 +16,7 @@ import {
 } from '@atlaskit/pragmatic-drag-and-drop/adapter/element-adapter';
 import { attachClosestEdge } from '@atlaskit/pragmatic-drag-and-drop-hitbox/closest-edge/attach-closest-edge';
 import { extractClosestEdge } from '@atlaskit/pragmatic-drag-and-drop-hitbox/closest-edge/extract-closest-edge';
+import type { ArrangedPlace } from '../../../backend/protocol.gen';
 import { NavCategory, NavCategoryHeader } from '../../components/nav';
 import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
 import { usePinnedRoomsActions } from '../../hooks/usePinnedRooms';
@@ -43,7 +44,6 @@ type ListDropData = {
 
 type DragSession = {
   roomId: string;
-  fullOrder: string[];
   visibleOrder: string[];
 };
 
@@ -53,7 +53,6 @@ type HoverState = {
 };
 
 type PinnedRoomsCategoryProps = {
-  allPinnedRoomIds: string[];
   roomIds: string[];
   visibleRoomIds: string[];
   selectedRoomId?: string;
@@ -65,16 +64,6 @@ type PinnedRoomsCategoryProps = {
   getNotificationMode: (roomId: string) => RoomNotificationMode | undefined;
   showAvatar?: (roomId: string) => boolean;
   direct?: (roomId: string) => boolean;
-};
-
-const replaceSubsetOrder = (
-  allRoomIds: string[],
-  subsetIds: Set<string>,
-  reorderedSubset: string[]
-): string[] => {
-  const queue = [...reorderedSubset];
-
-  return allRoomIds.map((roomId) => (subsetIds.has(roomId) ? (queue.shift() as string) : roomId));
 };
 
 const reorderListWithEdge = <T,>({
@@ -209,7 +198,6 @@ function PinnedRoomRow({
 }
 
 export function PinnedRoomsCategory({
-  allPinnedRoomIds,
   roomIds,
   visibleRoomIds,
   selectedRoomId,
@@ -223,19 +211,14 @@ export function PinnedRoomsCategory({
   direct,
 }: PinnedRoomsCategoryProps) {
   const rooms = useRooms();
-  const { setPinnedRooms } = usePinnedRoomsActions();
+  const { movePinnedRoom } = usePinnedRoomsActions();
   const [dragSession, setDragSession] = useState<DragSession>();
   const dragSessionRef = useRef<DragSession>(undefined);
   const [hoverState, setHoverState] = useState<HoverState>();
   const hoverStateRef = useRef<HoverState>(undefined);
   const listRef = useRef<HTMLDivElement>(null);
-  const [reorderState, reorderPinnedRooms] = useAsyncCallback<void, Error, [string[]]>(
-    useCallback(
-      async (nextPinnedRooms) => {
-        await setPinnedRooms(nextPinnedRooms);
-      },
-      [setPinnedRooms]
-    )
+  const [reorderState, moveRoom] = useAsyncCallback<void, Error, [string, ArrangedPlace]>(
+    movePinnedRoom
   );
 
   useEffect(() => {
@@ -344,20 +327,23 @@ export function PinnedRoomsCategory({
             return;
           }
 
-          const nextPinnedRooms = replaceSubsetOrder(
-            currentSession.fullOrder,
-            new Set(currentSession.visibleOrder),
-            nextVisibleOrder
-          );
-
-          reorderPinnedRooms(nextPinnedRooms).catch(() => undefined);
+          // Beside the row it shows next to: the list may hold others that
+          // do not show here.
+          const { roomId } = currentSession;
+          const index = nextVisibleOrder.indexOf(roomId);
+          moveRoom(
+            roomId,
+            index > 0
+              ? { t: 'after', other: nextVisibleOrder[index - 1] }
+              : { t: 'before', other: nextVisibleOrder[1] }
+          ).catch(() => undefined);
         },
       }),
       autoScrollForElements({
         element: scrollElement,
       })
     );
-  }, [reorderPinnedRooms, scrollRef]);
+  }, [moveRoom, scrollRef]);
 
   const handleDragStart = useCallback(
     (roomId: string) => {
@@ -365,12 +351,11 @@ export function PinnedRoomsCategory({
 
       setDragSession({
         roomId,
-        fullOrder: allPinnedRoomIds,
         visibleOrder: visibleRoomIds,
       });
       setHoverState(undefined);
     },
-    [allPinnedRoomIds, canReorder, visibleRoomIds]
+    [canReorder, visibleRoomIds]
   );
 
   const handleHoverChange = useCallback((hover?: HoverState) => {

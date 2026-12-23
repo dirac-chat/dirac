@@ -7,7 +7,13 @@ import { ModalFullScreen } from '../styles/Modal.css';
 import { Frame } from './FullScreenView.css';
 import { useModalHistoryClose } from '../hooks/useModalHistoryClose';
 import { setOverlayBackHandler } from '../pages/client/androidBack';
-import { DIALOG_FRAME_ATTRIBUTE, openedFrom, returnPlace } from '../utils/dialogFocus';
+import {
+  DIALOG_FRAME_ATTRIBUTE,
+  inTheMiddleOfWriting,
+  letWritingGoOn,
+  openedFrom,
+  returnPlace,
+} from '../utils/dialogFocus';
 import * as css from './PhonePage.css';
 
 export type PhonePageProps = {
@@ -49,6 +55,8 @@ export function PhonePage({
   // Before a field of the page asks for the focus.
   const beforeRef = useRef<Element | null | undefined>(undefined);
   if (beforeRef.current === undefined) beforeRef.current = document.activeElement;
+  /** Stops waiting for the user to pause in what they write (`letWritingGoOn`). */
+  const stopWaitingRef = useRef<() => void>(() => undefined);
   // The way back changes as the page goes through its phases.
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
@@ -86,10 +94,17 @@ export function PhonePage({
             if (!content) return;
             frameRef.current = content;
             openedFrom(content, beforeRef.current ?? null);
-            if (!content.contains(document.activeElement)) content.focus();
+            const takeFocus = () => {
+              stopWaitingRef.current();
+              stopWaitingRef.current = () => undefined;
+              if (!content.contains(document.activeElement)) content.focus();
+            };
+            if (above && inTheMiddleOfWriting()) stopWaitingRef.current = letWritingGoOn(takeFocus);
+            else takeFocus();
           }}
           onCloseAutoFocus={(event) => {
             event.preventDefault();
+            stopWaitingRef.current();
             returnPlace(frameRef.current, beforeRef.current ?? null)?.focus();
           }}
           onPointerDownOutside={(event) => event.preventDefault()}

@@ -8,12 +8,12 @@ use serde_json::{Value, json};
 
 use super::{
     super::{
-        auth::tests::{restarted, signed_in},
+        auth::tests::{restarted_in, signed_in},
         fake::{Log, Received},
     },
     *,
 };
-use crate::AccountBackend;
+use crate::{AccountBackend, push::BriefSync};
 
 const ROOM: &str = "!hall:example.org";
 const ME: &str = "@me:example.org";
@@ -149,7 +149,7 @@ struct Lab {
     active: Arc<Active>,
     dir: std::path::PathBuf,
     log: Log,
-    /// What the user started: it ends with the app.
+    /// What the user started.
     acts: Mutex<Vec<tokio::task::JoinHandle<()>>>,
 }
 
@@ -222,6 +222,10 @@ impl Lab {
 
     /// Started again, with what the first sync brings then.
     async fn restart_with(self, news: Option<Value>) -> Self {
+        self.restart_in(false, news).await
+    }
+
+    async fn restart_in(self, background: bool, news: Option<Value>) -> Self {
         let Self {
             server,
             account,
@@ -231,13 +235,16 @@ impl Lab {
             acts,
         } = self;
         account.shutdown().await;
+        // They end with their account, or two would write what is kept.
         for act in acts.into_inner().unwrap() {
-            act.abort();
-            let _ = act.await;
+            let ended = timeout(act, Duration::from_secs(5)).await;
+            ended
+                .expect("an act goes on after its account stopped")
+                .unwrap();
         }
         drop(active);
         *server.news.lock().unwrap() = news;
-        let (account, active) = restarted(account, &dir).await;
+        let (account, active) = restarted_in(account, &dir, background).await;
         Self {
             server,
             account,
@@ -246,6 +253,26 @@ impl Lab {
             log,
             acts: Mutex::default(),
         }
+    }
+
+    /// The brief sync after a push of `event`, which goes on until the
+    /// homeserver brings that.
+    fn brief_sync(&self, event: &str) -> tokio::task::JoinHandle<BriefSync> {
+        let room = self.room().room_id().to_owned();
+        self.active.briefly.named(room, event.try_into().unwrap());
+        let active = self.active.clone();
+        let deadline = Instant::now() + PATIENCE;
+        tokio::spawn(async move { active.sync_briefly(deadline).await })
+    }
+
+    /// The homeserver has a new message for the brief sync: once that runs,
+    /// or the last request of the sync before it, cut short, would have it.
+    async fn comes(&self, event: &str) {
+        eventually("the brief sync runs", || self.active.briefly.runs()).await;
+        let news = json!({ "rooms": { ROOM: {
+            "timeline": [message(event)], "limited": false, "num_live": 1,
+        } } });
+        *self.server.news.lock().unwrap() = Some(news);
     }
 
     async fn record(&self) -> Option<Vec<u8>> {
@@ -545,5 +572,148 @@ async fn an_unreadable_record_never_stops_a_start() {
     // Nothing else was asked of the homeserver for it.
     let log = lab.log.lock().unwrap().join("\n");
     assert!(!log.contains("/read_markers"));
+    lab.ends().await;
+}
+
+/// A push starts the app, with a read, the mark it cleared and a pin of the
+/// run before still to be sent. The brief sync after it sends none of them:
+/// it may end at any moment, and nobody is there. It leaves them kept, and
+/// the app that opens sends each once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_brief_sync_leaves_what_is_kept_to_the_open_app() {
+    use matrix_sdk_ui::room_list_service::State as ListState;
+    let writes = ["/read_markers", "/m.marked_unread", "/m.room.pinned_events"];
+    let lab = Lab::new(true).await;
+    lab.away(&writes);
+    lab.reads().await;
+    lab.starts(|active| async move {
+        let _ = active.set_pinned(pin("$two", true)).await;
+    })
+    .await;
+    eventually("the pin is kept", || {
+        let state = lab.active.kept.state.lock().unwrap();
+        state.acts.keys().any(|key| matches!(key, Key::Pin(..)))
+    })
+    .await;
+
+    let lab = lab.restart_in(true, None).await;
+    lab.server.is_back();
+    let kept = lab.record().await.expect("the three are kept");
+    let record = Record::decode(&kept).unwrap();
+    assert_eq!(
+        [record.reads.len(), record.clears.len(), record.pins.len()],
+        [1; 3]
+    );
+    let syncing = lab.brief_sync("$three");
+    // It brings the whole list, which is what the open app waits for.
+    let list = lab.active.sync.room_list_service();
+    eventually("the list runs", || {
+        matches!(list.state().get(), ListState::Running)
+    })
+    .await;
+    timeout(list.wait_until_all_rooms_fully_loaded(), PATIENCE)
+        .await
+        .expect("the whole list");
+    sleep(Duration::from_millis(500)).await;
+    assert_eq!(lab.server.taken(""), [], "sent from the background");
+    lab.comes("$three").await;
+    assert_eq!(syncing.await.unwrap(), BriefSync::Completed);
+    assert_eq!(lab.record().await, Some(kept), "it is kept as it was");
+    let shown = lab.active.pins.shown(lab.room().room_id(), Vec::new());
+    assert_eq!(shown, ["$two"]);
+
+    lab.account.set_background(false);
+    lab.nothing_left().await;
+    for write in writes {
+        assert_eq!(lab.server.taken(write).len(), 1, "{write}");
+    }
+    assert_eq!(
+        lab.server.taken("/read_markers")[0].1,
+        json!({ "m.fully_read": "$two", "m.read": "$two" })
+    );
+    assert_eq!(*lab.server.pins.lock().unwrap(), ["$two"]);
+    eventually("the new message alone is unread", || {
+        lab.unread() == Some(1)
+    })
+    .await;
+    // The pin comes back as an event of the user's own after that message,
+    // which nobody has seen.
+    let pins = json!({
+        "type": "m.room.pinned_events", "state_key": "", "event_id": "$pins", "sender": ME,
+        "origin_server_ts": 3_000, "content": { "pinned": ["$two"] },
+    });
+    let news = json!({ "rooms": { ROOM: {
+        "timeline": [pins], "limited": false, "num_live": 1,
+    } } });
+    *lab.server.news.lock().unwrap() = Some(news);
+    let (cache, _handles) = crate::util::room_event_cache(&lab.room()).await.unwrap();
+    let id: OwnedEventId = "$pins".try_into().unwrap();
+    while cache.find_event(&id).await.unwrap().is_none() {
+        sleep(Duration::from_millis(10)).await;
+    }
+    let until = Instant::now() + Duration::from_millis(500);
+    while Instant::now() < until {
+        assert_ne!(lab.unread(), Some(0), "the pin read the new message");
+        sleep(Duration::from_millis(10)).await;
+    }
+    drop((cache, _handles));
+    let lab = lab.restart().await;
+    sleep(Duration::from_millis(500)).await;
+    assert_eq!(lab.server.taken("").len(), 3, "once is enough");
+    lab.ends().await;
+}
+
+/// What is under way as the app leaves is saved at once, also with a brief
+/// sync right behind, which changes nothing of it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_is_under_way_is_saved_as_the_app_leaves_for_a_brief_sync() {
+    let lab = Lab::new(false).await;
+    lab.keep(Scope::All, "$two", false).await;
+    // Long before its time.
+    for entry in lab.active.kept.state.lock().unwrap().acts.values_mut() {
+        entry.due = Some(Instant::now() + Duration::from_secs(3600));
+    }
+    lab.account.set_background(true);
+    let syncing = lab.brief_sync("$three");
+    eventually("it is saved", || {
+        lab.active.kept.state.lock().unwrap().written.is_some()
+    })
+    .await;
+    assert!(!syncing.is_finished(), "saved before the brief sync ended");
+    let kept = lab.record().await.expect("it is kept");
+    assert_eq!(Record::decode(&kept).unwrap().reads[0].event, "$two");
+    lab.comes("$three").await;
+    assert_eq!(syncing.await.unwrap(), BriefSync::Completed);
+    assert_eq!(lab.record().await, Some(kept));
+    assert_eq!(lab.server.taken(""), []);
+
+    let lab = lab.restart().await;
+    lab.nothing_left().await;
+    assert_eq!(lab.server.taken("/read_markers").len(), 1);
+    lab.ends().await;
+}
+
+/// A read that is tried again and again goes through during a brief sync:
+/// it is sent once, and the next start has nothing left of it to send.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_read_taken_during_a_brief_sync_is_not_kept() {
+    let lab = Lab::new(false).await;
+    lab.away(&["/read_markers"]);
+    lab.reads().await;
+    lab.account.set_background(true);
+    let syncing = lab.brief_sync("$three");
+    eventually("the read is saved", || {
+        lab.active.kept.state.lock().unwrap().written.is_some()
+    })
+    .await;
+    lab.server.is_back();
+    lab.nothing_left().await;
+    assert!(!syncing.is_finished(), "taken before the brief sync ended");
+    lab.comes("$three").await;
+    assert_eq!(syncing.await.unwrap(), BriefSync::Completed);
+
+    let lab = lab.restart().await;
+    sleep(Duration::from_millis(500)).await;
+    assert_eq!(lab.server.taken("/read_markers").len(), 1);
     lab.ends().await;
 }

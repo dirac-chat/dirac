@@ -15,6 +15,7 @@ import {
 } from 'folds';
 import { Focus } from '../../../../backend/protocol.gen';
 import { useCommand } from '../../../../backend/hooks';
+import { Announced } from '../../../components/Announced';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
 
 export type MessageDeleteViewerProps = {
@@ -100,11 +101,13 @@ export const MessageDeleteViewer = as<'div', MessageDeleteViewerProps>(
               </Text>
             </Text>
             <Input id={`${id}reason`} name="reasonInput" variant="Background" />
-            {deleteState.status === AsyncStatus.Error && (
-              <Text style={{ color: color.Critical.Main }} size="T300">
-                Failed to delete message! Please try again.
-              </Text>
-            )}
+            <Announced>
+              {deleteState.status === AsyncStatus.Error && (
+                <Text style={{ color: color.Critical.Main }} size="T300">
+                  Failed to delete message! Please try again.
+                </Text>
+              )}
+            </Announced>
           </Box>
           <Button
             type="submit"

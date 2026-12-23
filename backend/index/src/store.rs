@@ -18,7 +18,7 @@ use dirac_protocol::{
     search::{
         EmojiAlias, EmojiParams, HasKind, HistoryState, IndexGap, IndexProgress, IndexState,
         IndexedRoom, MessageParams, ReactionCount, SearchFilter, SearchHit, SearchMatchDebug,
-        SearchOrder, SearchPage, SearchParams, SuggestKind, SuggestParams,
+        SearchOrder, SearchPage, SearchParams, SuggestKind,
     },
 };
 use rusqlite::{
@@ -28,7 +28,7 @@ use serde_json::json;
 
 use crate::{
     model::{
-        Body, Change, Choice, Edit, Head, Job, Message, MessageKind, Op, Progress,
+        Body, Change, Choice, Edit, Head, Job, LastActive, Message, MessageKind, Op, Progress,
         REFUSALS_BEFORE_RESTART, Reaction, Reply, Sealed,
     },
     text,
@@ -620,7 +620,12 @@ impl Index {
             }
             Op::Search(params) => Reply::Page(self.search(&params)?),
             Op::Count(filter) => Reply::Count(self.count(&filter)?),
-            Op::Suggest(params) => Reply::Strings(self.suggest(&params)?),
+            Op::Domains {
+                rooms,
+                query,
+                limit,
+            } => Reply::Strings(self.domains(&rooms, &query, limit)?),
+            Op::People { kind, rooms, limit } => Reply::People(self.people(kind, &rooms, limit)?),
             Op::Emoji { params, rooms } => Reply::Emoji(self.emoji(&params, &rooms)?),
             Op::Message(params) => Reply::Hit(self.message(&params)?),
             Op::Destroy => {
@@ -1888,57 +1893,62 @@ impl Index {
             .collect())
     }
 
-    fn suggest(&self, params: &SuggestParams) -> Result<Vec<String>> {
-        if params.rooms.is_empty() {
+    fn domains(&self, rooms: &[String], query: &str, limit: u32) -> Result<Vec<String>> {
+        if rooms.is_empty() {
             return Ok(Vec::new());
         }
-        let limit = params.limit.clamp(1, 200) as i64;
-        let query = params.query.trim();
-        let (column, sql) = match params.kind {
-            SuggestKind::Senders => (
-                "sender",
-                "SELECT sender FROM messages WHERE room_id IN ({rooms}) {like} \
-                 GROUP BY sender ORDER BY MAX(ts) DESC, sender LIMIT ?",
-            ),
-            SuggestKind::Mentioned => (
-                "x.user_id",
-                "SELECT x.user_id FROM mentions x JOIN messages m ON m.id = x.message \
-                 WHERE m.room_id IN ({rooms}) {like} \
-                 GROUP BY x.user_id ORDER BY MAX(m.ts) DESC, x.user_id LIMIT ?",
-            ),
-            SuggestKind::ReactionSenders => (
-                "sender",
-                "SELECT sender FROM reactions WHERE room_id IN ({rooms}) {like} \
-                 GROUP BY sender ORDER BY MAX(ts) DESC, sender LIMIT ?",
-            ),
-            SuggestKind::Domains => (
-                "d.domain",
-                "SELECT d.domain FROM domains d JOIN messages m ON m.id = d.message \
-                 WHERE m.room_id IN ({rooms}) {like} \
-                 GROUP BY d.domain ORDER BY COUNT(*) DESC, MAX(m.ts) DESC, d.domain LIMIT ?",
-            ),
-        };
-        let like = if query.is_empty() {
-            String::new()
-        } else {
-            format!("AND {column} LIKE ? ESCAPE '\\'")
-        };
-        let sql = sql
-            .replace("{rooms}", &placeholders(params.rooms.len()))
-            .replace("{like}", &like);
-        let mut bind: Vec<Value> = params.rooms.iter().cloned().map(Value::Text).collect();
-        if !query.is_empty() {
-            let query = if params.kind == SuggestKind::Domains {
-                query.to_lowercase()
-            } else {
-                query.to_owned()
-            };
-            bind.push(Value::Text(contains_pattern(&query)));
-        }
-        bind.push(Value::Integer(limit));
+        let query = query.trim().to_lowercase();
+        let sql = format!(
+            "SELECT d.domain FROM domains d JOIN messages m ON m.id = d.message \
+             WHERE m.room_id IN ({}) AND d.domain LIKE ? ESCAPE '\\' \
+             GROUP BY d.domain ORDER BY COUNT(*) DESC, MAX(m.ts) DESC, d.domain LIMIT ?",
+            placeholders(rooms.len())
+        );
+        let mut bind: Vec<Value> = rooms.iter().cloned().map(Value::Text).collect();
+        bind.push(Value::Text(contains_pattern(&query)));
+        bind.push(Value::Integer(limit.clamp(1, 200) as i64));
         let mut stmt = self.conn.prepare(&sql)?;
         stmt.query_map(params_from_iter(bind), |r| r.get(0))?
             .collect()
+    }
+
+    /// See [`Op::People`]. The room is that of the latest: SQLite takes a
+    /// bare column from the row `MAX` picked.
+    fn people(
+        &self,
+        kind: SuggestKind,
+        rooms: &[String],
+        limit: Option<u32>,
+    ) -> Result<Vec<LastActive>> {
+        let sql = match kind {
+            _ if rooms.is_empty() => return Ok(Vec::new()),
+            SuggestKind::Domains => return Ok(Vec::new()),
+            SuggestKind::Senders => {
+                "SELECT sender, room_id, MAX(ts) FROM messages WHERE room_id IN ({rooms}) \
+                 GROUP BY sender ORDER BY MAX(ts) DESC, sender LIMIT ?"
+            }
+            SuggestKind::Mentioned => {
+                "SELECT x.user_id, m.room_id, MAX(m.ts) FROM mentions x \
+                 JOIN messages m ON m.id = x.message WHERE m.room_id IN ({rooms}) \
+                 GROUP BY x.user_id ORDER BY MAX(m.ts) DESC, x.user_id LIMIT ?"
+            }
+            SuggestKind::ReactionSenders => {
+                "SELECT sender, room_id, MAX(ts) FROM reactions WHERE room_id IN ({rooms}) \
+                 GROUP BY sender ORDER BY MAX(ts) DESC, sender LIMIT ?"
+            }
+        };
+        let sql = sql.replace("{rooms}", &placeholders(rooms.len()));
+        let mut bind: Vec<Value> = rooms.iter().cloned().map(Value::Text).collect();
+        bind.push(Value::Integer(limit.map_or(-1, i64::from)));
+        let mut stmt = self.conn.prepare(&sql)?;
+        stmt.query_map(params_from_iter(bind), |r| {
+            Ok(LastActive {
+                user_id: r.get(0)?,
+                room_id: r.get(1)?,
+                ts: r.get::<_, i64>(2)? as u64,
+            })
+        })?
+        .collect()
     }
 
     /// The shortcodes matching `params` of what was reacted with in

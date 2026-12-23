@@ -16,6 +16,8 @@
 mod send_encryption;
 mod support;
 // Pushers and pushes.
+#[path = "live/brief_sync.rs"]
+mod brief_sync;
 #[path = "live/gaps.rs"]
 mod gaps;
 #[path = "live/push.rs"]
@@ -56,11 +58,25 @@ mod request_counts;
 #[path = "live/quiet_sends.rs"]
 mod quiet_sends;
 
+// Whether a message can be read when a request before it fails.
+#[path = "live/key_ahead.rs"]
+mod key_ahead;
+
+// Whether every message is counted.
+#[path = "live/counted.rs"]
+mod counted;
+
 #[path = "live/restarts.rs"]
 mod restarts;
 // What the homeserver did not take before Dirac was closed.
 #[path = "live/kept.rs"]
 mod kept;
+
+#[path = "live/offline.rs"]
+mod offline;
+
+#[path = "live/bad_network.rs"]
+mod bad_network;
 // Deleting an account on its homeserver.
 #[path = "live/deactivate.rs"]
 mod deactivate;
@@ -1426,6 +1442,7 @@ async fn two_accounts_talk_and_survive_a_restart() {
     )
     .await;
     users_verify_each_other(&mut ui, &alice, &bob).await;
+    users_compare_at_the_same_moment(&mut ui, &alice, &bob).await;
     a_spare_device_steps_aside(
         &mut ui,
         &homeserver,
@@ -1688,6 +1705,89 @@ async fn users_verify_each_other(ui: &mut Ui, alice: &str, bob: &str) {
     }
     ui.unsubscribe(alice_vouches);
     ui.unsubscribe(bob_vouches);
+}
+
+/// Two users who could both scan pick emoji at the same moment, in the room
+/// they verify each other in: the two starts, which cross, become one
+/// comparison, whoever asked, and it goes through.
+async fn users_compare_at_the_same_moment(ui: &mut Ui, alice: &str, bob: &str) {
+    let alice_flow = ui
+        .subscribe::<p::VerificationStream>(Some(alice), Empty {})
+        .await;
+    let bob_flow = ui
+        .subscribe::<p::VerificationStream>(Some(bob), Empty {})
+        .await;
+    for ((asker, asker_flow), (asked, asked_flow)) in [
+        ((alice, alice_flow), (bob, bob_flow)),
+        ((bob, bob_flow), (alice, alice_flow)),
+    ] {
+        ui.request::<p::VerificationRequestUser>(
+            Some(asker),
+            RequestUserVerificationParams {
+                user_id: asked.to_owned(),
+                can_scan: true,
+                replaces: None,
+            },
+        )
+        .await;
+        let flow_id = ui
+            .wait(asked_flow, "the request to arrive", |r| {
+                (r.value["phase"] == "requested" && r.value["incoming"] == true)
+                    .then(|| r.value["flowId"].as_str().map(str::to_owned))
+                    .flatten()
+            })
+            .await;
+        ui.request::<p::VerificationAccept>(
+            Some(asked),
+            AcceptVerificationParams {
+                flow_id: flow_id.clone(),
+                can_scan: true,
+            },
+        )
+        .await;
+        let sides = [(asker, asker_flow), (asked, asked_flow)];
+        for (_, flow) in sides {
+            ui.wait(flow, "both to pick how to verify", |r| {
+                (r.value["flowId"] == flow_id.as_str()
+                    && r.value["phase"] == "ready"
+                    && r.value["canScan"] == true)
+                    .then_some(())
+            })
+            .await;
+        }
+        let params = || VerificationParams {
+            flow_id: flow_id.clone(),
+        };
+        let starts = sides.map(|(of, _)| ui.start::<p::VerificationStartSas>(Some(of), params()));
+        for start in starts {
+            ui.answer::<p::VerificationStartSas>(start)
+                .await
+                .expect("neither pick fails");
+        }
+        let mut emojis = Vec::new();
+        for (_, flow) in sides {
+            let shown = ui
+                .wait(flow, "emoji on both sides", |r| {
+                    (r.value["phase"] == "compare").then(|| r.value["emojis"].clone())
+                })
+                .await;
+            emojis.push(shown);
+        }
+        assert_eq!(emojis[0].as_array().map(Vec::len), Some(7), "{emojis:?}");
+        assert_eq!(emojis[0], emojis[1]);
+        for (of, _) in sides {
+            ui.request::<p::VerificationConfirm>(Some(of), params())
+                .await;
+        }
+        for (_, flow) in sides {
+            ui.wait(flow, "both to be done", |r| {
+                (r.value["phase"] == "done").then_some(())
+            })
+            .await;
+        }
+    }
+    ui.unsubscribe(alice_flow);
+    ui.unsubscribe(bob_flow);
 }
 
 /// Alice asks Bob, who has a second device: that one answers, and the first
@@ -6716,7 +6816,26 @@ async fn a_new_device_is_verified_by_another() {
 
     // Both can scan, and the device that was asked picks emoji over the
     // codes: the one that asked compares too.
-    verify_by_emoji_instead((&mut second, second_flow), (&mut first, first_flow), &ivan).await;
+    // The asked device picks emoji alone, then both do at the same moment,
+    // whichever of them asked.
+    for both in [false, true, true] {
+        verify_by_emoji_instead(
+            (&mut second, second_flow),
+            (&mut first, first_flow),
+            &ivan,
+            both,
+        )
+        .await;
+    }
+    for _ in 0..2 {
+        verify_by_emoji_instead(
+            (&mut first, first_flow),
+            (&mut second, second_flow),
+            &ivan,
+            true,
+        )
+        .await;
+    }
 
     // A third device is verified by QR code: it asks and shows a code, which
     // the first scans. It is given the account's secrets, as by emoji.
@@ -7445,11 +7564,13 @@ async fn refuse_a_forged_qr_code(
 }
 
 /// Two devices of the account that can both scan verify each other, and the
-/// one that was asked picks emoji over the QR codes.
+/// one that was asked picks emoji over the QR codes, or `both` do at once:
+/// two starts that cross become one comparison, and neither pick fails.
 async fn verify_by_emoji_instead(
     (asker, asker_flow): (&mut Ui, u32),
     (asked, asked_flow): (&mut Ui, u32),
     ivan: &str,
+    both: bool,
 ) {
     asker
         .request::<p::VerificationRequest>(
@@ -7503,9 +7624,16 @@ async fn verify_by_emoji_instead(
     let flow = || VerificationParams {
         flow_id: flow_id.clone(),
     };
-    asked
-        .request::<p::VerificationStartSas>(Some(ivan), flow())
-        .await;
+    if both {
+        tokio::join!(
+            asked.request::<p::VerificationStartSas>(Some(ivan), flow()),
+            asker.request::<p::VerificationStartSas>(Some(ivan), flow()),
+        );
+    } else {
+        asked
+            .request::<p::VerificationStartSas>(Some(ivan), flow())
+            .await;
+    }
     let emojis = |r: &support::Replica| {
         (r.value["flowId"] == flow_id.as_str() && r.value["phase"] == "compare")
             .then(|| r.value["emojis"].clone())
@@ -26425,7 +26553,7 @@ fn index_page(query: &str) -> Option<u32> {
 
 /// The app stops, at moments the test does not choose, while the search
 /// index fetches the history of a large encrypted room from a homeserver
-/// that takes a while over each page, longer over every second one, so that
+/// that takes a while over each page, longer over a large one, so that
 /// pages of both sizes come, and starts again: a page of history is often
 /// on its way then. Each start keeps
 /// everything the index held of the room, and fetching goes on from where
@@ -26510,15 +26638,17 @@ async fn stopping_while_history_is_fetched_keeps_the_room_index() {
         futures_util::future::join_all((first..(first + 25).min(TOTAL + 1)).map(&send)).await;
     }
 
-    // A page that takes more than a second is followed by a short one.
-    let pages = std::sync::atomic::AtomicUsize::new(0);
+    // A page that takes more than a second is followed by a small one, and a
+    // quick one by a large one. How long one takes goes by its size, not by
+    // the count of pages: what a sync skipped comes in small pages only, and
+    // a stop can end what is known of the homeserver, so that every quick
+    // page could be followed by one of these, and a large one never come.
     let proxy = Proxy::start(&homeserver, move |request| {
-        if request.method == "GET"
-            && request.path.ends_with("/messages")
-            && index_page(request.query).is_some()
-        {
-            let page = pages.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            let held = if page.is_multiple_of(2) { 300 } else { 1100 };
+        let page = (request.method == "GET" && request.path.ends_with("/messages"))
+            .then(|| index_page(request.query))
+            .flatten();
+        if let Some(size) = page {
+            let held = if size == 100 { 300 } else { 1100 };
             Verdict::Hold(std::time::Duration::from_millis(held))
         } else {
             Verdict::Forward

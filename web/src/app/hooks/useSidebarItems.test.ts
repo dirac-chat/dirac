@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { InCinnySpacesContent, parseSidebarItems } from './useSidebarItems';
+import { InCinnySpacesContent, looseSpaces, parseSidebarItems } from './useSidebarItems';
 import type { Rooms } from '../state/rooms';
 
 const space = (roomId: string): [string, unknown] => [
@@ -38,4 +38,12 @@ test('entries of an unexpected kind are left out, and the others stay', () => {
   ['!b:x', 7, true, { 0: '!b:x' }].forEach((sidebar) =>
     assert.deepEqual(parse({ sidebar }), ['!a:x', '!b:x', '!c:x'])
   );
+});
+
+test('the spaces that no arrangement names are loose', () => {
+  const loose = (content: unknown) =>
+    looseSpaces(['!a:x', '!b:x', '!c:x'], content as InCinnySpacesContent);
+  assert.deepEqual(loose(undefined), ['!a:x', '!b:x', '!c:x']);
+  assert.deepEqual(loose({ sidebar: [null, 7, '!c:x', { id: 'f', content: ['!a:x'] }] }), ['!b:x']);
+  assert.deepEqual(loose({ shortcut: ['!b:x'] }), ['!a:x', '!c:x']);
 });

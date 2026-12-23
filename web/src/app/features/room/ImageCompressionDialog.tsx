@@ -145,7 +145,7 @@ export function ImageCompressionDialog({
   const failed = comp.status === 'failed';
   const optimized = ready && !comp.gainOk;
   // Same comparison as the upload card's size error.
-  const overLimit = comp.originalSize >= allowSize;
+  const overLimit = comp.originalSize > allowSize;
 
   // Enter takes the first answer, so that a pasted picture needs no mouse. A
   // failure changes the answers, and the first of them has the focus again.
@@ -346,12 +346,7 @@ export function ImageCompressionDialog({
         {failed ? (
           <Box direction="Column" gap="200">
             {!overLimit && (
-              <Button
-                ref={firstAnswerRef}
-                variant="Primary"
-                radii="300"
-                onClick={onDeclineOnce}
-              >
+              <Button ref={firstAnswerRef} variant="Primary" radii="300" onClick={onDeclineOnce}>
                 <Text size="B400">Keep it as it is</Text>
               </Button>
             )}

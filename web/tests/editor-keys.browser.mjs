@@ -512,23 +512,34 @@ await textEditorSuite((check) => {
     }
   });
 
-  check('Ctrl+Z takes back, Ctrl+Y and Ctrl+Shift+Z do again', {}, async (editor) => {
-    await editor.fill([['p', 'one']]);
-    await editor.press('Control+7');
-    await editor.has([['ol', 'one']]);
-    await editor.press('Control+z');
-    await editor.has([['p', 'one']]);
-    await editor.press('Control+y');
-    await editor.has([['ol', 'one']]);
-    await editor.press('Control+z');
-    await editor.press('Control+Shift+z');
-    await editor.has([['ol', 'one']]);
-    // What was sent does not come back.
-    await editor.press('Enter');
-    await editor.sent(1);
-    await editor.press('Control+z');
-    await editor.has([['p', '']]);
-  });
+  // Playwright's WebKit is Safari on a Mac to the editor, by its user agent,
+  // and there it is worked with a Mac's keys.
+  const mac = process.env.TEXT_EDITOR_TEST_BROWSER === 'webkit';
+  const mod = mac ? 'Meta' : 'Control';
+  check(
+    'Ctrl+Z takes back, Ctrl+Y and Ctrl+Shift+Z do again',
+    mac ? { platform: 'MacIntel' } : {},
+    async (editor) => {
+      await editor.fill([['p', 'one']]);
+      await editor.press(`${mod}+7`);
+      await editor.has([['ol', 'one']]);
+      await editor.press(`${mod}+z`);
+      await editor.has([['p', 'one']]);
+      if (!mac) {
+        await editor.press('Control+y');
+        await editor.has([['ol', 'one']]);
+        await editor.press('Control+z');
+        await editor.has([['p', 'one']]);
+      }
+      await editor.press(`${mod}+Shift+z`);
+      await editor.has([['ol', 'one']]);
+      // What was sent does not come back.
+      await editor.press('Enter');
+      await editor.sent(1);
+      await editor.press(`${mod}+z`);
+      await editor.has([['p', '']]);
+    }
+  );
 
   check('Tab leaves the box when nothing is suggested', {}, async (editor) => {
     await editor.fill([['ul', 'one']]);
@@ -566,9 +577,10 @@ await textEditorSuite((check) => {
       window.getSelection().selectAllChildren(field);
       return new Promise((resolve) => {
         setTimeout(() => {
-          field.dispatchEvent(
-            new ClipboardEvent('copy', { bubbles: true, cancelable: true, clipboardData })
-          );
+          const copy = new ClipboardEvent('copy', { bubbles: true, cancelable: true });
+          // Firefox gives an event it did not make itself data that nothing can be put in.
+          Object.defineProperty(copy, 'clipboardData', { value: clipboardData });
+          field.dispatchEvent(copy);
           resolve(
             Object.fromEntries(clipboardData.types.map((t) => [t, clipboardData.getData(t)]))
           );
@@ -581,35 +593,39 @@ await textEditorSuite((check) => {
     await editor.has([['p', '[mention @bram:example.org] [mention @bram:example.org] ']]);
   });
 
-  check('an input method keeps its keys until it is done', {}, async (editor) => {
-    const cdp = await editor.context.newCDPSession(editor.page);
-    const compose = (text) =>
-      cdp.send('Input.imeSetComposition', {
-        text,
-        selectionStart: text.length,
-        selectionEnd: text.length,
-      });
-    await editor.field.click();
-    await compose('に');
-    await compose('にほん');
-    // Enter takes a candidate, Escape gives it up, and Ctrl+B is not ours.
-    for (const press of [
-      { key: 'Enter', keyCode: 13, isComposing: true },
-      { key: 'Enter', keyCode: 229 },
-      { key: 'Process', keyCode: 229 },
-      { key: 'Escape', keyCode: 27, isComposing: true },
-      { key: 'b', keyCode: 66, ctrlKey: true, isComposing: true },
-    ]) {
-      assert.equal(await dispatch(editor, 'keydown', press), true, press.key);
+  check(
+    'an input method keeps its keys until it is done',
+    { chromium: 'an input method' },
+    async (editor) => {
+      const cdp = await editor.context.newCDPSession(editor.page);
+      const compose = (text) =>
+        cdp.send('Input.imeSetComposition', {
+          text,
+          selectionStart: text.length,
+          selectionEnd: text.length,
+        });
+      await editor.field.click();
+      await compose('に');
+      await compose('にほん');
+      // Enter takes a candidate, Escape gives it up, and Ctrl+B is not ours.
+      for (const press of [
+        { key: 'Enter', keyCode: 13, isComposing: true },
+        { key: 'Enter', keyCode: 229 },
+        { key: 'Process', keyCode: 229 },
+        { key: 'Escape', keyCode: 27, isComposing: true },
+        { key: 'b', keyCode: 66, ctrlKey: true, isComposing: true },
+      ]) {
+        assert.equal(await dispatch(editor, 'keydown', press), true, press.key);
+      }
+      assert.deepEqual(await editor.call('marks'), []);
+      await editor.sent(0);
+      await cdp.send('Input.insertText', { text: '日本' });
+      await editor.has([['p', '日本']]);
+      await editor.press('Enter');
+      assert.equal((await editor.sent(1))[0].body, '日本');
+      await cdp.detach();
     }
-    assert.deepEqual(await editor.call('marks'), []);
-    await editor.sent(0);
-    await cdp.send('Input.insertText', { text: '日本' });
-    await editor.has([['p', '日本']]);
-    await editor.press('Enter');
-    assert.equal((await editor.sent(1))[0].body, '日本');
-    await cdp.detach();
-  });
+  );
 
   check('an on-screen keyboard brings the suggestions too', { device: 'phone' }, async (editor) => {
     // Android's keyboards name no key: every press is 229 and "Unidentified".

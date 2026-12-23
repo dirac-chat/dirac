@@ -42,6 +42,7 @@ import {
 } from '../../../components/editor';
 import { useSetting } from '../../../state/hooks/settings';
 import { settingsAtom } from '../../../state/settings';
+import { Announced } from '../../../components/Announced';
 import { UseStateProvider } from '../../../components/UseStateProvider';
 import { EmojiBoard } from '../../../components/emoji-board';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
@@ -350,13 +351,15 @@ export const MessageEditor = as<'div', MessageEditorProps>(
                   >
                     <Text size="B300">Cancel</Text>
                   </Chip>
-                  {saveState.status === AsyncStatus.Error && (
-                    // The editor stays open on failure, so the text is safe —
-                    // this only makes the failure visible instead of silent.
-                    <Text size="T200" style={{ color: color.Critical.Main }}>
-                      Failed to save edit
-                    </Text>
-                  )}
+                  <Announced>
+                    {saveState.status === AsyncStatus.Error && (
+                      // The editor stays open on failure, so the text is safe —
+                      // this only makes the failure visible instead of silent.
+                      <Text size="T200" style={{ color: color.Critical.Main }}>
+                        Failed to save edit
+                      </Text>
+                    )}
+                  </Announced>
                 </Box>
                 <Box gap="Inherit">
                   <IconButton

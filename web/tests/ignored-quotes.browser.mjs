@@ -1,7 +1,7 @@
 // What the app shows of a user the account ignores where it quotes or
 // previews their messages, in the real app against a real homeserver: the
 // line above a reply to a message the room shows and to one it must fetch,
-// the pinned messages' cards, the room's thread list, Recent Mentions, the
+// the pinned messages, the room's thread list, Recent Mentions, the
 // Notifications page, a search result that answers them, and a banner. Once
 // the user is ignored none of these show their name or words (a reply to
 // them reads "Failed to load message", as v1.9.3 showed one when the
@@ -164,23 +164,23 @@ const run = async () => {
 
   const pins = async () => {
     await page.getByRole('button', { name: 'Pinned messages' }).click();
-    const menu = page.getByTestId('pin-menu');
+    const menu = page.getByRole('complementary', { name: 'Pinned Messages' });
     await menu.getByText('Carl answers the harbormaster long ago').waitFor(PATIENCE);
-    // The other card has read what it shows by then.
+    // The other row has read what it shows by then.
     await delay(2000);
     const shown = await text(menu);
-    // Escape closes the menu, with the focus still on the header's button.
+    // The list has the focus, and closes on Escape.
     await page.keyboard.press('Escape');
     await menu.waitFor({ state: 'detached', ...PATIENCE });
     return shown;
   };
   const mentions = async () => {
     await page.getByRole('button', { name: 'Recent mentions' }).click();
-    const menu = page.getByTestId('mentions-menu');
+    const menu = page.getByRole('complementary', { name: 'Recent Mentions' });
     await menu.waitFor(PATIENCE);
     await delay(3000);
     const shown = await text(menu);
-    // Escape closes the menu, with the focus still on the header's button.
+    // The list has the focus, and closes on Escape.
     await page.keyboard.press('Escape');
     await menu.waitFor({ state: 'detached', ...PATIENCE });
     return shown;
@@ -259,7 +259,7 @@ const run = async () => {
     );
     await showsNothingOf(`${when}: the timeline`, timeline);
     const pinned = await pins();
-    assert.ok(!LEAK.test(pinned), `${when}: the pinned cards show the ignored user: ${pinned}`);
+    assert.ok(!LEAK.test(pinned), `${when}: the pinned messages show the ignored user: ${pinned}`);
     const mentioned = await mentions();
     assert.ok(
       !LEAK.test(mentioned),

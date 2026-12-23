@@ -19,6 +19,7 @@ import { useSetting } from '../../../state/hooks/settings';
 import { settingsAtom } from '../../../state/settings';
 import { mDirectAtom } from '../../../state/mDirectList';
 import { decodeSearchParamValueArray } from '../../../pages/pathUtils';
+import { Announced } from '../../../components/Announced';
 import { DrawerOrModal } from '../../../components/drawer/DrawerOrModal';
 import { SettingsModal } from '../../../components/SettingsModal';
 import { PageHero, PageHeroEmpty, PageHeroSection } from '../../../components/page';
@@ -42,7 +43,7 @@ import {
   filterCount,
   readFilters,
 } from '../../message-search/filterValues';
-import { OrderButton, SearchPeopleContext } from '../../message-search/SearchFilters';
+import { OrderButton, SearchHostProvider, useHostingSearch } from '../../message-search/filters';
 import {
   stampKey,
   useEncryptedSearchAvailability,
@@ -63,6 +64,7 @@ import {
 } from '../../message-search/searchPlace';
 import type { IndexState } from '../../../../backend/protocol.gen';
 import { useIgnoredUsersKnown } from '../../../hooks/useIgnoredUsers';
+import { scrollWithRows } from '../../../utils/dom';
 import { mergeNewest, mergeTurns, runsOf, searchDecided } from './mergeSearch';
 import { ResultStore, StoreOrder, lastShownStore, showStore, storeFor } from './resultStore';
 import { useStoreRemovals } from './useStoreRemovals';
@@ -170,7 +172,7 @@ const holdPlace = (
   const hold = () => {
     const off = away();
     if (Math.abs(off) > 1) {
-      scroll.scrollTop += off;
+      scrollWithRows(scroll, off);
       still = 0;
     } else {
       still += 1;
@@ -196,8 +198,6 @@ type MergedSearchProps = {
   scope: string;
   /** What the scope is called among the filters: "Space" or "Home". */
   defaultRoomsFilterName: string;
-  /** The members of the room beside, for the pickers of people. */
-  people?: readonly string[];
   scrollRef: RefObject<HTMLDivElement | null>;
   /** Beside a room: closes the column. */
   onClose?: () => void;
@@ -294,7 +294,6 @@ export function MergedSearch({
   rooms,
   scope,
   defaultRoomsFilterName,
-  people = [],
   scrollRef,
   onClose,
   onFullPage,
@@ -810,7 +809,7 @@ export function MergedSearch({
       if (row) {
         const off =
           row.getBoundingClientRect().top - scroll.getBoundingClientRect().top - anchor.offset;
-        if (Math.abs(off) > 1) scroll.scrollTop += off;
+        if (Math.abs(off) > 1) scrollWithRows(scroll, off);
       }
     }
     if (!holding.current) {
@@ -928,6 +927,7 @@ export function MergedSearch({
       open.current?.(roomId, eventId, threadRootId),
     []
   );
+  const host = useHostingSearch();
   const nothingSearched = !encryptedOn && !publicOn;
   const nothingAsked = !term && !filtered;
   const shownFilters = pickedFilters(params);
@@ -987,16 +987,19 @@ export function MergedSearch({
             <Text size="H5" truncate>
               {term ? `Results for "${term}"` : 'Results'}
             </Text>
-            {(!nothingSearched || stale) && (
-              <SearchStatus
-                rows={shown.size}
-                more={shown.more || !shown.settled}
-                // A new query running over the one before that found
-                // nothing: "Searching…", not that one's "No results".
-                finalEmpty={saysNothing && !stale}
-                fetching={searching}
-              />
-            )}
+            {/* Announced once the search has ended, not at each count on the way. */}
+            <Announced aria-busy={searching}>
+              {(!nothingSearched || stale) && (
+                <SearchStatus
+                  rows={shown.size}
+                  more={shown.more || !shown.settled}
+                  // A new query running over the one before that found
+                  // nothing: "Searching…", not that one's "No results".
+                  finalEmpty={saysNothing && !stale}
+                  fetching={searching}
+                />
+              )}
+            </Announced>
           </Box>
           {(onFullPage || onClose) && (
             <Box shrink="No" alignItems="Center" gap="200" className={css.SearchHeaderButtons}>
@@ -1046,14 +1049,14 @@ export function MergedSearch({
           modalSize="500"
           modalFlexHeight
         >
-          <SearchPeopleContext.Provider value={people}>
-            <Box
-              direction="Column"
-              gap="300"
-              style={{ padding: config.space.S400 }}
-              data-testid="side-search-filters"
-            >
-              <Text size="H4">Search filters</Text>
+          <Box
+            direction="Column"
+            gap="300"
+            style={{ padding: config.space.S400 }}
+            data-testid="side-search-filters"
+          >
+            <Text size="H4">Search filters</Text>
+            <SearchHostProvider value={host}>
               <ColumnFilters
                 params={params}
                 onChange={changeSearch}
@@ -1067,13 +1070,13 @@ export function MergedSearch({
                 // The order has its own button above the list.
                 showOrder={false}
               />
-              <Box justifyContent="End">
-                <Button size="300" radii="300" onClick={() => setFiltersOpen(false)}>
-                  <Text size="B300">Done</Text>
-                </Button>
-              </Box>
+            </SearchHostProvider>
+            <Box justifyContent="End">
+              <Button size="300" radii="300" onClick={() => setFiltersOpen(false)}>
+                <Text size="B300">Done</Text>
+              </Button>
             </Box>
-          </SearchPeopleContext.Provider>
+          </Box>
         </DrawerOrModal>
       )}
       {/* Said whatever the scope: no encrypted room can be searched here. */}

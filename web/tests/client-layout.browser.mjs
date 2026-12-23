@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { openHarnessBrowser } from './support/harnessBrowser.mjs';
+import { fingerOn } from './support/touch.mjs';
 
 const browser = await openHarnessBrowser(process.env.CLIENT_LAYOUT_TEST_BROWSER ?? 'msedge');
 const base = process.env.CLIENT_LAYOUT_TEST_URL ?? 'http://127.0.0.1:8086';
@@ -30,21 +31,15 @@ try {
   await page.touchscreen.tap(365, 200);
   await state.filter({ hasText: 'closed' }).waitFor();
 
-  const cdp = await page.context().newCDPSession(page);
+  const touch = await fingerOn(page);
   async function swipe(from, to) {
     await page.waitForTimeout(350);
-    await cdp.send('Input.dispatchTouchEvent', {
-      type: 'touchStart',
-      touchPoints: [{ x: from, y: 300 }],
-    });
+    await touch('touchStart', [from, 300]);
     for (let i = 1; i <= 5; i += 1) {
       await page.waitForTimeout(40);
-      await cdp.send('Input.dispatchTouchEvent', {
-        type: 'touchMove',
-        touchPoints: [{ x: from + ((to - from) * i) / 5, y: 300 }],
-      });
+      await touch('touchMove', [from + ((to - from) * i) / 5, 300]);
     }
-    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    await touch('touchEnd');
   }
   await swipe(70, 285);
   await state.filter({ hasText: 'open' }).waitFor();

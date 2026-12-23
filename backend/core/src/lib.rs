@@ -620,6 +620,31 @@ impl Backend {
         }
     }
 
+    /// Has the account of `tag` sync for a moment, for a host whose app is
+    /// in the background and that handled all its pushes: what they told of
+    /// is there when the app opens. Takes `budget` at the most, and
+    /// [`push::BRIEF_SYNC_BUDGET`]; see `account::brief`.
+    #[cfg(not(target_family = "wasm"))]
+    pub async fn sync_briefly_within(
+        &self,
+        tag: String,
+        budget: std::time::Duration,
+    ) -> push::BriefSync {
+        let deadline = matrix_sdk::ruma::time::Instant::now() + budget.min(push::BRIEF_SYNC_BUDGET);
+        match self.inner.account_of_tag(&tag).await {
+            Ok(Some((account, sign_in))) => account.sync_briefly(&sign_in, deadline).await,
+            Ok(None) => push::BriefSync::UnknownAccount,
+            Err(_) => push::BriefSync::Failed,
+        }
+    }
+
+    /// Ends every account's brief sync under way: its host has no more time
+    /// for it, or a push came.
+    #[cfg(not(target_family = "wasm"))]
+    pub fn end_brief_syncs(&self) {
+        self.inner.end_brief_syncs();
+    }
+
     /// Waits until no account is restoring its stored session any more, and
     /// tells how many accounts there are and how many of them are signed in.
     /// A host that started the backend for one job (a push, without a
@@ -761,10 +786,22 @@ impl Inner {
         push: push::Push,
         deadline: matrix_sdk::ruma::time::Instant,
     ) -> push::PushOutcome {
+        // It is told first, whichever account it is for. One that only
+        // counts holds nothing up.
+        if push.event_id.is_some() {
+            self.end_brief_syncs();
+        }
         match self.account_of_tag(&push.tag).await {
             Ok(Some((account, sign_in))) => account.push(&sign_in, &push, deadline).await,
             Ok(None) => push::PushOutcome::UnknownAccount,
             Err(outcome) => outcome,
+        }
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn end_brief_syncs(&self) {
+        for account in self.accounts.lock().unwrap().values() {
+            account.end_brief_sync();
         }
     }
 

@@ -15,7 +15,7 @@ const live = { roomId: HARBOR, focus: { t: 'live' }, showHidden: false };
 
 const TIDES = 'High tide is at noon';
 const PIER = 'See you at the pier';
-const QUICK = ['thumbsup', 'heart', 'joy', 'tada'];
+const QUICK = ['thumbsup', 'heart', 'joy', 'tada'].map((name) => `React with ${name}`);
 
 /** The last message sent, without the ID the app made up for it. */
 const sent = async (view) => {
@@ -184,8 +184,8 @@ await mainViewSuite((check) => {
     // Who reacted, with each of them.
     await thumbs.click({ button: 'right' });
     await view.over.getByText('Reacted with :thumbsup:').waitFor();
+    await view.over.getByRole('tab', { name: '👍 3', selected: true }).waitFor();
     assert.deepEqual(await view.offered(), [
-      '👍\n3',
       'Close reactions',
       'Bram Tenfold',
       'Cleo Marsh',
@@ -241,7 +241,7 @@ await mainViewSuite((check) => {
     // A reaction the homeserver refuses says so.
     await view.world('refuse', 'timeline.react');
     await view.press(TIDES, 'React with joy');
-    await page.getByText('Failed to react to the message').waitFor();
+    await page.getByText('Your reaction was not sent: Not now.').waitFor();
     assert.equal(await view.timeline.getByRole('button', { name: /^😂 1/ }).count(), 0);
   });
 
@@ -354,6 +354,71 @@ await mainViewSuite((check) => {
     assert.equal((await view.asked('timeline.edit')).length, 1);
   });
 
+  // In a private window WebKit keeps no files on the device, where what is to
+  // be sent waits: it is sent from the page then.
+  check('a file is sent, and what is written after it', { at }, async (view) => {
+    const { page } = view;
+    const send = async (name) => {
+      const chooser = page.waitForEvent('filechooser');
+      await view.button('Attach').click();
+      await (
+        await chooser
+      ).setFiles({ name, mimeType: 'text/plain', buffer: Buffer.from('oak and elm') });
+      await page.getByText(name).first().waitFor();
+      await view.composer.click();
+      await page.keyboard.press('Enter');
+    };
+    await send('beams.txt');
+    await eventually(
+      async () => (await view.asked('timeline.sendAttachment')).map(({ filename }) => filename),
+      ['beams.txt']
+    );
+    await page.keyboard.type('That is all we have');
+    await page.keyboard.press('Enter');
+    await view.message('That is all we have').waitFor();
+    assert.equal((await sent(view)).content.body, 'That is all we have');
+    await send('planks.txt');
+    await eventually(
+      async () => (await view.asked('timeline.sendAttachment')).map(({ filename }) => filename),
+      ['beams.txt', 'planks.txt']
+    );
+    await view.timeline.getByText('planks.txt').first().waitFor();
+  });
+
+  // Without a question before the page goes: nothing is lost.
+  check('what waits to be sent is sent after a reload, its file too', { at }, async (view) => {
+    const { page } = view;
+    const questions = [];
+    page.on('dialog', (dialog) => {
+      questions.push(dialog.type());
+      dialog.accept();
+    });
+    await view.world('hold', 'timeline.sendAttachment');
+    const chooser = page.waitForEvent('filechooser');
+    await view.button('Attach').click();
+    await (
+      await chooser
+    ).setFiles({ name: 'beams.txt', mimeType: 'text/plain', buffer: Buffer.from('oak and elm') });
+    await page.getByText('beams.txt').first().waitFor();
+    await view.composer.click();
+    await page.keyboard.press('Enter');
+    await eventually(async () => (await view.asked('timeline.sendAttachment')).length, 1);
+    await page.keyboard.type('That is all we have');
+    await page.keyboard.press('Enter');
+    await page.waitForTimeout(300);
+    assert.deepEqual(await view.asked('timeline.send'), [], 'it waits for the file');
+
+    await page.reload();
+    await view.message('That is all we have').waitFor();
+    assert.deepEqual(questions, []);
+    const [file, ...more] = await view.asked('timeline.sendAttachment');
+    assert.deepEqual(more, []);
+    assert.equal(file.filename, 'beams.txt');
+    assert.equal(file.mimeType, 'text/plain');
+    const [bytes] = await page.evaluate(() => window.mockBackend.staged());
+    assert.equal(Buffer.from(bytes).toString(), 'oak and elm');
+  });
+
   check('an edit that is refused keeps its text to try again', { at }, async (view) => {
     const { page } = view;
     await view.press(PIER, 'Edit message');
@@ -426,7 +491,7 @@ await mainViewSuite((check) => {
       await view.askedFor('room.setPinned', tides(true), tides(false));
       await view.world('refuse', 'room.setPinned');
       await view.act(TIDES, 'Pin Message');
-      await page.getByText('Could not pin the message.').waitFor();
+      await page.getByText('The message was not pinned: Not now.').waitFor();
 
       await view.world('patch', HARBOR, '$pier', { receipts: [{ userId: BRAM, ts: 0 }] });
       await view.act(PIER, 'Read Receipts');

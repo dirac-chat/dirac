@@ -31,7 +31,12 @@ import {
   drawerAwareClickOutsideDeactivates,
 } from '../../components/drawer/focusTrap';
 import { NavItem, NavItemContent, NavItemOptions, NavLink } from '../../components/nav';
-import { UnreadBadge, UnreadBadgeCenter } from '../../components/unread-badge';
+import {
+  UnreadBadge,
+  UnreadBadgeCenter,
+  UnreadWords,
+  unreadWords,
+} from '../../components/unread-badge';
 import { RoomAvatar, RoomIcon } from '../../components/room-avatar';
 import { nameInitials } from '../../utils/common';
 import { useRoomUnread } from '../../state/hooks/unread';
@@ -456,7 +461,7 @@ function RoomNavRow({
   };
 
   const avatarNode = (
-    <Avatar size="200" radii="400">
+    <Avatar size="200" radii="400" aria-hidden>
       {showAvatar ? (
         <RoomAvatar
           roomId={room.roomId}
@@ -489,6 +494,8 @@ function RoomNavRow({
         <Text priority={unread ? '500' : '300'} as="span" size="Inherit" truncate>
           {room.name}
         </Text>
+        {/* Here, not on the count: that gives way to the buttons under the focus. */}
+        <UnreadWords>{unreadWords(unread)}</UnreadWords>
       </Box>
       {!optionsVisible && !hideRoomActivity && !unread && !selected && !!typing && (
         <Badge

@@ -4,6 +4,7 @@
 // sheets that take the place of the menus and columns of a wide window.
 import assert from 'node:assert/strict';
 import { eventually, mainViewSuite } from './support/mainView.mjs';
+import { fingerOn, swipeAlong } from './support/touch.mjs';
 
 const GARDEN = '!garden:example.org';
 const HARBOR = '!harbor:example.org';
@@ -14,33 +15,25 @@ const live = { roomId: HARBOR, focus: { t: 'live' }, showHidden: false };
 
 /** One finger on the screen, and the sheet that comes up from below. */
 class Finger {
-  constructor(view, cdp) {
+  constructor(view, touch) {
     this.view = view;
     this.page = view.page;
-    this.cdp = cdp;
+    /** Puts the finger down, moves it or lifts it. */
+    this.touch = touch;
     this.sheet = view.page.getByRole('dialog');
   }
 
   static async on(view) {
-    return new Finger(view, await view.context.newCDPSession(view.page));
-  }
-
-  touch(type, ...points) {
-    return this.cdp.send('Input.dispatchTouchEvent', {
-      type,
-      touchPoints: points.map(([x, y]) => ({ x, y })),
-    });
+    return new Finger(view, await fingerOn(view.page));
   }
 
   /** Moves from one point to another in a fifth of a second. */
   async swipe([fromX, fromY], [toX, toY]) {
-    await this.touch('touchStart', [fromX, fromY]);
-    for (let step = 1; step <= 10; step += 1) {
-      const part = step / 10;
-      await this.touch('touchMove', [fromX + (toX - fromX) * part, fromY + (toY - fromY) * part]);
-      await this.page.waitForTimeout(20);
-    }
-    await this.touch('touchEnd');
+    const points = Array.from({ length: 11 }, (_, step) => [
+      fromX + ((toX - fromX) * step) / 10,
+      fromY + ((toY - fromY) * step) / 10,
+    ]);
+    await swipeAlong(this.page, this.touch, points);
   }
 
   /** Rests on a message until its menu is there. */
@@ -161,10 +154,10 @@ await mainViewSuite((define) => {
     await finger.open('Harbor Plans', PIER);
     await finger.hold(PIER);
     assert.deepEqual(await finger.offered(), [
-      'thumbsup',
-      'heart',
-      'joy',
-      'tada',
+      'React with thumbsup',
+      'React with heart',
+      'React with joy',
+      'React with tada',
       'Add Reaction',
       'Reply',
       'Reply in Thread',
@@ -182,7 +175,7 @@ await mainViewSuite((define) => {
     await view.sees(view.message(PIER));
 
     await finger.hold(TIDES);
-    await finger.pick('heart');
+    await finger.pick('React with heart');
     await view.timeline.getByRole('button', { name: '❤️ 1', exact: true }).waitFor();
     await view.askedFor('timeline.react', {
       ...live,
@@ -313,16 +306,19 @@ await mainViewSuite((define) => {
     await more.tap();
     await finger.settled();
     await finger.sheet.getByRole('button', { name: /^Pinned Messages/ }).tap();
-    await finger.sheet.getByText('The dock survey is back').waitFor();
-    await finger.pick('Open');
     await finger.gone();
+    const pins = page.getByRole('complementary', { name: 'Pinned Messages' });
+    await view.sees(pins.getByText('The dock survey is back'));
+    await pins.getByText('The dock survey is back').tap();
     await view.sees(view.message('The dock survey is back'));
 
     await more.tap();
     await finger.pick('Recent Mentions');
-    await finger.sheet.getByText('Recent Mentions').waitFor();
-    await page.goBack();
     await finger.gone();
+    const mentions = page.getByRole('complementary', { name: 'Recent Mentions' });
+    await view.sees(mentions.getByText('No mentions in this room'));
+    await page.goBack();
+    await mentions.waitFor({ state: 'detached' });
     await view.sees(view.message('The dock survey is back'), 'still in the room');
   });
 
@@ -346,23 +342,27 @@ await mainViewSuite((define) => {
     await page.getByRole('link', { name: 'Garden Club', exact: true }).waitFor();
   });
 
-  check('a finger scrolls back, and a tap leads to the newest', {}, async (view, finger) => {
-    await finger.open('Trail Notes', 'Trail note 260');
-    await finger.swipe([200, 250], [200, 650]);
-    await finger.swipe([200, 250], [200, 650]);
-    await view.seesNot(view.message('Trail note 260'));
-    const latest = view.button('Jump to Latest');
-    await latest.waitFor();
-    // What arrives now moves nothing.
-    const before = await view.settled('Trail note');
-    await view.world('push', TRAIL, {
-      id: '$late',
-      sender: '@bram:example.org',
-      text: 'Late to the trail',
-    });
-    await view.message('Late to the trail').waitFor({ state: 'attached' });
-    assert.deepEqual(await view.settled('Trail note'), before);
-    await latest.tap();
-    await view.sees(view.message('Late to the trail'));
-  });
+  check(
+    'a finger scrolls back, and a tap leads to the newest',
+    { chromium: 'a finger that scrolls' },
+    async (view, finger) => {
+      await finger.open('Trail Notes', 'Trail note 260');
+      await finger.swipe([200, 250], [200, 650]);
+      await finger.swipe([200, 250], [200, 650]);
+      await view.seesNot(view.message('Trail note 260'));
+      const latest = view.button('Jump to Latest');
+      await latest.waitFor();
+      // What arrives now moves nothing.
+      const before = await view.settled('Trail note');
+      await view.world('push', TRAIL, {
+        id: '$late',
+        sender: '@bram:example.org',
+        text: 'Late to the trail',
+      });
+      await view.message('Late to the trail').waitFor({ state: 'attached' });
+      assert.deepEqual(await view.settled('Trail note'), before);
+      await latest.tap();
+      await view.sees(view.message('Late to the trail'));
+    }
+  );
 });

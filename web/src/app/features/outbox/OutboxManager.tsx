@@ -43,7 +43,12 @@ import {
   takeJournalRecords,
 } from '../../state/outbox/journal';
 import { MsgContent, buildOutboxSendContents } from '../../state/outbox/sends';
-import { roomUploadAtomFamily, TUploadItem } from '../../state/room/roomInputDrafts';
+import {
+  anyFilesWaiting,
+  roomUploadAtomFamily,
+  TUploadItem,
+} from '../../state/room/roomInputDrafts';
+import { reloadStage } from '../../state/updateCarry';
 import type { TUploadContent } from '../../utils/matrix';
 import { PreparedAttachment, prepareAttachment } from '../room/msgContent';
 import { usePushNotice } from '../../hooks/useNotice';
@@ -479,7 +484,6 @@ export function OutboxManager() {
       running.add(entry.id);
       try {
         let sends: MsgContent[];
-        let prepared: (PreparedAttachment | undefined)[] = [];
         if (entry.kind === 'text' && entry.text) {
           const { content, replyTo } = entry.text;
           sends = [
@@ -488,25 +492,26 @@ export function OutboxManager() {
               : content,
           ];
         } else {
-          // Files the backend has need no preparing; their place is kept.
-          prepared = await Promise.all(
-            entry.items.map((item, index) =>
-              index < entry.issued
-                ? undefined
-                : prepareAttachment(item, getOutboxThumbnailClient(entry.id))
-            )
-          );
+          // What goes on each file besides what the file says of itself.
           sends = buildOutboxSendContents(
             entry,
-            prepared.map((attachment) => attachment?.content ?? {}),
+            entry.items.map(() => ({})),
             ownUserId
           );
         }
         for (let index = entry.issued; index < sends.length; index += 1) {
           // Withdrawn meanwhile: what the backend has is in the timeline.
           if (disposed || !current(entry.id)) return;
+          // Each file in its turn: many at once would keep the page busy,
+          // and in memory, long before the first of them goes.
+          const item = entry.items[index];
+          const prepared =
+            // eslint-disable-next-line no-await-in-loop
+            item && (await prepareAttachment(item, getOutboxThumbnailClient(entry.id)));
+          if (disposed || !current(entry.id)) return;
+          const content = { ...prepared?.content, ...sends[index] };
           // eslint-disable-next-line no-await-in-loop
-          const handed = await issue(entry, sends[index], prepared[index], index);
+          const handed = await issue(entry, content, prepared, index);
           if (!handed) return;
           patchEntry(entry.id, { issued: index + 1 });
           const issued = index + 1;
@@ -707,7 +712,8 @@ export function OutboxManager() {
     document.addEventListener('visibilitychange', onVisible);
 
     const onBeforeUnload = (event: BeforeUnloadEvent) => {
-      if (!inHand()) return;
+      // An update's reload takes the files that wait to be sent along.
+      if (!inHand() && (reloadStage() || !anyFilesWaiting(store))) return;
       event.preventDefault();
       // Older browsers ask only when this is set.
       // eslint-disable-next-line no-param-reassign

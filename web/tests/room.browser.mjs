@@ -274,6 +274,8 @@ const run = async (page) => {
           (shortcode === undefined || event.content.shortcode === shortcode)
       )
     );
+  // An open menu, apart from the quick reactions on the message behind it.
+  const inMenu = page.locator('#portalContainer');
   await message('morning').hover();
   const quick = message('morning').getByRole('button', { name: 'React with tada', exact: true });
   await quick.waitFor(PATIENCE);
@@ -284,7 +286,7 @@ const run = async (page) => {
   await reactedWith(morning, '🎉');
   await message('hello there').hover();
   await message('hello there').getByRole('button', { name: 'Message options' }).click();
-  await page.getByRole('button', { name: 'tada', exact: true }).click();
+  await inMenu.getByRole('button', { name: 'React with tada', exact: true }).click();
   await message('hello there')
     .locator('[data-reaction-key="🎉"][aria-pressed="true"]')
     .waitFor(PATIENCE);
@@ -634,7 +636,7 @@ const run = async (page) => {
   await secondTile.getByRole('button', { name: 'Image options' }).click();
   const imageMenuLink = page.getByRole('button', { name: 'Copy Link', exact: true });
   await imageMenuLink.waitFor(PATIENCE);
-  await page.getByRole('button', { name: 'tada', exact: true }).click(PATIENCE);
+  await inMenu.getByRole('button', { name: 'React with tada', exact: true }).click(PATIENCE);
   await imageMenuLink.waitFor({ state: 'hidden', ...PATIENCE });
   await reactedWith(secondPicture, '🎉');
   await secondTile.getByRole('button', { name: 'Image options' }).click();
@@ -1159,22 +1161,21 @@ const run = async (page) => {
   const pinButton = page.getByRole('button', { name: 'Pinned messages' });
   await eventually(async () => (await pinButton.innerText()).includes('1'), PATIENCE);
   // Another device pins one from long ago. The list has both with what they
-  // say, and its Open button shows the old one where it stands in the room.
+  // say, and its arrow shows the old one where it stands in the room.
   await me.setState(archive, 'm.room.pinned_events', '', {
     pinned: [entryIds[HISTORY - 1], entryIds[19]],
   });
   await eventually(async () => (await pinButton.innerText()).includes('2'), PATIENCE);
   await pinButton.click();
-  const pins = page.getByTestId('pin-menu');
+  const pins = page.getByRole('complementary', { name: 'Pinned Messages' });
   await pins.getByText(`entry ${HISTORY}`, { exact: true }).waitFor(PATIENCE);
-  const oldPin = pins.locator(`[data-event-id="${entryIds[19]}"]`);
+  const oldPin = pins.locator(`[data-beside-row="${entryIds[19]}"]`);
   await oldPin.getByText('entry 20', { exact: true }).waitFor(PATIENCE);
-  await oldPin.getByRole('button', { name: 'Open', exact: true }).click();
+  await oldPin.getByRole('button', { name: /^Go to the message/ }).click();
   await onScreen('entry 20');
-  // From the list it is unpinned again.
-  await pinButton.click();
+  // From the list, which stays, it is unpinned again.
   await pins
-    .locator(`[data-event-id="${entryIds[19]}"]`)
+    .locator(`[data-beside-row="${entryIds[19]}"]`)
     .getByRole('button', { name: 'Unpin' })
     .click();
   await eventually(async () => {
@@ -1184,13 +1185,14 @@ const run = async (page) => {
     return pinned.length === 1 && pinned[0] === entryIds[HISTORY - 1];
   }, PATIENCE);
   await page.keyboard.press('Escape');
+  await pins.waitFor({ state: 'detached', ...PATIENCE });
   // With every entry pinned, more than the newest 128 the timeline loads at
   // once, the oldest pin still shows what it says.
   await me.setState(archive, 'm.room.pinned_events', '', { pinned: entryIds });
   await eventually(async () => (await pinButton.innerText()).includes(`${HISTORY}`), PATIENCE);
   await pinButton.click();
   await pins.getByText(`entry ${HISTORY}`, { exact: true }).waitFor(PATIENCE);
-  const firstPin = pins.locator(`[data-event-id="${entryIds[0]}"]`);
+  const firstPin = pins.locator(`[data-beside-row="${entryIds[0]}"]`);
   await eventually(
     async () => {
       await pins.evaluate((menu) => {
@@ -1203,7 +1205,7 @@ const run = async (page) => {
     },
     { timeout: 60_000, every: 400 }
   );
-  assert.equal(await pins.getByText('Failed to load message!').count(), 0);
+  assert.equal(await pins.getByText('This message could not be loaded.').count(), 0);
   // Two unpinned one right after the other are both gone, whatever sync has
   // brought back in between.
   await pins.evaluate((menu) => {
@@ -1213,7 +1215,7 @@ const run = async (page) => {
     });
   });
   const unpinOf = (index) =>
-    pins.locator(`[data-event-id="${entryIds[index]}"]`).getByRole('button', { name: 'Unpin' });
+    pins.locator(`[data-beside-row="${entryIds[index]}"]`).getByRole('button', { name: 'Unpin' });
   await unpinOf(HISTORY - 1).waitFor(PATIENCE);
   await unpinOf(HISTORY - 1).click();
   await unpinOf(HISTORY - 2).click();
@@ -1236,7 +1238,7 @@ const run = async (page) => {
         count: lastPins?.length,
         newest: lastPins?.includes(entryIds[HISTORY - 1]),
         second: lastPins?.includes(entryIds[HISTORY - 2]),
-        failed: await pins.getByRole('button', { name: 'Unpinning failed, try again' }).count(),
+        failed: await pins.getByText('was not unpinned').count(),
       })
     );
     throw error;
@@ -1245,6 +1247,8 @@ const run = async (page) => {
   // another then leaves it pinned.
   await eventually(async () => (await pinButton.innerText()).includes(`${HISTORY - 2}`), PATIENCE);
   await unpinOf(HISTORY - 1).waitFor({ state: 'detached', ...PATIENCE });
+  // They are gone at once; sync brings it so a moment later.
+  await page.waitForTimeout(2_000);
   await me.setState(archive, 'm.room.pinned_events', '', {
     pinned: [...(lastPins ?? []), entryIds[HISTORY - 1]],
   });
@@ -1264,7 +1268,7 @@ const run = async (page) => {
   // A room's notifications are set from its menu.
   await page.getByRole('button', { name: 'More options' }).click();
   await page.getByRole('button', { name: 'Notifications', exact: true }).click();
-  await page.getByRole('button', { name: 'Mute Room' }).click();
+  await page.getByRole('switch', { name: 'Mute Room' }).click();
   await eventually(() =>
     page.evaluate(
       (roomId) => Object.values(window.localStorage).some((value) => value.includes(roomId)),
@@ -1709,19 +1713,23 @@ const run = async (page) => {
   });
   await message(`ask ${localpart} about the keys`).waitFor(PATIENCE);
   await page.getByRole('button', { name: 'Recent mentions' }).click();
-  const mentions = page.getByTestId('mentions-menu');
-  const shoutCard = mentions.locator(`[data-event-id="${shout}"]`);
+  const mentions = page.getByRole('complementary', { name: 'Recent Mentions' });
+  const shoutCard = mentions.locator(`[data-beside-row="${shout}"]`);
   await shoutCard.getByText('the release is out', { exact: false }).waitFor(PATIENCE);
-  assert.equal(await mentions.locator(`[data-event-id="${ask}"]`).count(), 0);
-  await mentions.getByRole('tab', { name: '@mentions + names' }).click();
+  assert.equal(await mentions.locator(`[data-beside-row="${ask}"]`).count(), 0);
+  const nameSwitch = mentions.getByRole('switch', { name: 'Also messages with my name' });
+  await nameSwitch.click();
   await mentions
-    .locator(`[data-event-id="${ask}"]`)
+    .locator(`[data-beside-row="${ask}"]`)
     .getByText('about the keys', { exact: false })
     .waitFor(PATIENCE);
-  await mentions.getByRole('tab', { name: '@mentions', exact: true }).click();
-  await shoutCard.getByRole('button', { name: 'Open', exact: true }).click();
+  await nameSwitch.click();
+  await mentions.locator(`[data-beside-row="${ask}"]`).waitFor({ state: 'detached', ...PATIENCE });
+  await shoutCard.getByRole('button', { name: /^Go to the message/ }).click();
   await eventually(() => page.url().includes(encodeURIComponent(shout)), PATIENCE);
-  assert.equal(await mentions.count(), 0);
+  await shoutCard.waitFor(PATIENCE);
+  await mentions.getByRole('button', { name: 'Close', exact: true }).click();
+  await mentions.waitFor({ state: 'detached', ...PATIENCE });
 
   // A link the browser refuses to put on the clipboard is not copied in
   // silence: the user is told.

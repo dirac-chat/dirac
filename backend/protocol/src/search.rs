@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 #[cfg(feature = "ts")]
 use ts_rs::TS;
 
-use crate::Json;
+use crate::{Json, common::UserRef};
 
 /// What a search looks for. Every condition given must hold.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -175,6 +175,12 @@ pub struct SearchTotal {
 #[serde(rename_all = "camelCase")]
 pub struct Suggestions {
     pub items: Vec<String>,
+    /// For the kinds that list people: who each of `items` is, in the same
+    /// order, by the name and picture stored on this device for the room
+    /// they were last active in. Whoever is not known has only an ID.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub people: Option<Vec<UserRef>>,
     pub stamp: SearchStamp,
 }
 
@@ -252,7 +258,8 @@ pub struct ReactionCount {
     pub latest: u64,
 }
 
-/// What a suggestion lists.
+/// What a suggestion lists. People come from the index and, for the rooms
+/// it does not keep, from their latest messages stored on this device.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
@@ -273,7 +280,8 @@ pub enum SuggestKind {
 pub struct SuggestParams {
     pub kind: SuggestKind,
     pub rooms: Vec<String>,
-    /// Part of what to suggest, in any case.
+    /// Part of what to suggest, in any case; of people, part of their name
+    /// or ID, those where one begins with it first.
     #[serde(default)]
     pub query: String,
     /// 200 at most.

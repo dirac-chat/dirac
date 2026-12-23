@@ -235,6 +235,35 @@ async fn a_refusal_is_told_and_the_next_change_goes_without_it() {
     lab.ends().await;
 }
 
+/// The user sees what they ask for while the homeserver has not taken it,
+/// and the list as it was once it refuses.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_change_shows_at_once_and_until_it_is_refused() {
+    let lab = Lab::new(&["$1", "$2"]).await;
+    let room: OwnedRoomId = ROOM.try_into().unwrap();
+    let shown = || lab.active.pins.shown(&room, list(&["$1", "$2"]));
+    let mut news = lab.active.book.changes();
+    lab.server.hold(true);
+    *lab.server.refusals.lock().unwrap() = vec![502, 403];
+    let (unpinned, ()) = tokio::join!(lab.pins("$1", false), async {
+        while news.recv().await.unwrap() != room {}
+        assert_eq!(shown(), ["$2"], "not at once");
+        lab.server.hold(false);
+        while lab.server.refusals.lock().unwrap().len() == 2 {
+            sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(shown(), ["$2"], "back while it is tried again");
+    });
+    unpinned.unwrap_err();
+    assert_eq!(shown(), ["$1", "$2"]);
+    let told = tokio::time::timeout(Duration::from_secs(1), news.recv()).await;
+    assert_eq!(told.unwrap().unwrap(), room, "nothing looks again");
+
+    lab.pins("$3", true).await.unwrap();
+    assert_eq!(shown(), ["$1", "$2", "$3"]);
+    lab.ends().await;
+}
+
 /// An error of the homeserver's own that comes again each time ends it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_failure_that_does_not_pass_ends_a_change() {

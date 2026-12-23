@@ -193,13 +193,13 @@ impl Active {
 /// own order: a room's latest event is worked out only some time after the sync
 /// that brought it, and until then has the time of the one before. A room with
 /// no known activity comes last.
-fn recent_rooms(client: &Client) -> Vec<OwnedRoomId> {
+pub(super) fn recent_rooms(client: &Client, count: usize) -> Vec<OwnedRoomId> {
     let mut rooms = client.joined_rooms();
     rooms.retain(|room| !room.is_space());
     rooms.sort_by_key(|room| Reverse((room.recency_stamp(), room.latest_event_timestamp())));
     rooms
         .iter()
-        .take(RECENT_ROOMS)
+        .take(count)
         .map(|room| room.room_id().to_owned())
         .collect()
 }
@@ -229,7 +229,9 @@ pub(super) async fn warm_task(active: Arc<Active>) {
     let mut failed: Vec<(OwnedRoomId, bool)> = Vec::new();
     let mut wait = RETRY_WAITS.0;
     let mut retry_at = None;
-    let rooms = recent_rooms(&active.client);
+    // Only for someone who may open them, not for a sync in the background.
+    active.until_in_front().await;
+    let rooms = recent_rooms(&active.client, RECENT_ROOMS);
     {
         // All subscribed to in one go: each new subscription ends the sync
         // request under way.
@@ -266,6 +268,7 @@ pub(super) async fn warm_task(active: Arc<Active>) {
                 match matrix_sdk::timeout::timeout(updates.recv(), left).await {
                     Ok(update) if Instant::now() < at => update,
                     came => {
+                        active.until_in_front().await;
                         for (room_id, show_hidden) in std::mem::take(&mut failed) {
                             let joined = active
                                 .client
@@ -305,6 +308,9 @@ pub(super) async fn warm_task(active: Arc<Active>) {
             continue;
         }
         sleep(AFTER_GAP).await;
+        // A gap a sync in the background left is filled once the app is in
+        // front; what comes until then waits in `updates`.
+        active.until_in_front().await;
         for room_id in gapped {
             for show_hidden in active.timelines.live_of(&room_id).await {
                 active.after_foreground().await;
@@ -358,7 +364,7 @@ mod tests {
         let mut newest = vec![id(2), id(1), id(0)];
         newest.extend((3..many).rev().map(id));
         newest.truncate(RECENT_ROOMS);
-        assert_eq!(recent_rooms(&active.client), newest);
+        assert_eq!(recent_rooms(&active.client, RECENT_ROOMS), newest);
         account.shutdown().await;
         let _ = std::fs::remove_dir_all(dir);
     }

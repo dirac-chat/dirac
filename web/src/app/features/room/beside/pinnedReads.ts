@@ -7,7 +7,7 @@ export type PinnedRead<T> = {
 
 export type PinnedReader<T> = {
   read: (eventId: string) => PinnedRead<T>;
-  /** The menu closed: nothing waiting starts. */
+  /** The list closed: nothing waiting starts. */
   close: () => void;
 };
 
@@ -21,7 +21,7 @@ type Waiting<T> = {
 
 /**
  * Reads pinned events on their own for the rows the pinned timeline did not
- * load: each event once while the menu is open, at most `limit` at a time,
+ * load: each event once while the list is open, at most `limit` at a time,
  * and none for a row that left before its turn came.
  */
 export const pinnedReader = <T>(
