@@ -203,7 +203,7 @@ test('a difference that ends by itself ends the question', () => {
   const known = knows([ANN, says({ theme: 'light' })]);
   let you = heard(begin({ theme: { v: 'dark' } }, [ANN]), ANN, known);
   you = settle(you, known, answer('differs', ['theme']));
-  you = heard(you, ANN, knows([ANN, says({ theme: 'dark' })]));
+  // By one word: there may be no other for a long time.
   you = heard(you, ANN, knows([ANN, says({ theme: 'dark' })]));
   assert.deepEqual(states(you), ['together', 'together']);
   assert.deepEqual(show(you, 'theme'), ['dark']);
@@ -434,4 +434,25 @@ test('added servers are kept with the account, and go with the last one', () => 
   assert.deepEqual(show(read, 'exploreServers'), [['two.example']]);
   assert.deepEqual(read.waiting, ['exploreServer:one.example', 'exploreServer:two.example']);
   assert.deepEqual(show(accountsAre(read, []), 'exploreServers'), [[]]);
+});
+
+test('of two devices that gave at once, the one whose settings stand is asked no more', () => {
+  const own: Entries = { theme: { v: 'light', at: NOW - 5 }, clock24: { v: true, at: NOW - 5 } };
+  const none = knows([ANN, says({})]);
+  let you = settle(heard(begin(own, [ANN]), ANN, none), none, answer('given'));
+  // The other's came by first, but this one's were written last.
+  you = heard(you, ANN, knows([ANN, says({ theme: 'dark' }, {}, { state: 'undecided' })]));
+  assert.deepEqual(states(you), ['undecided', 'together']);
+  const mine = says({ theme: 'light', clock24: true });
+  // The backend may still hold the question: it is told first, once.
+  const held = knows([ANN, { ...mine, you: { ...mine.you, state: 'undecided' } }]);
+  const waits = heard(you, ANN, held);
+  assert.deepEqual(states(waits), ['starting', 'together']);
+  assert.deepEqual(asks(waits, held, NOW), [
+    { ask: 'choose', account: ANN, part: 'you', choice: 'together' },
+  ]);
+  you = heard(you, ANN, knows([ANN, mine]));
+  assert.deepEqual(states(you), ['together', 'together'], 'by this word alone');
+  assert.deepEqual(show(you, 'theme', 'clock24'), ['light', true]);
+  assert.deepEqual(offers(asks(you, knows([ANN, mine]), NOW)), []);
 });

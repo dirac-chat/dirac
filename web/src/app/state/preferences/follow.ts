@@ -314,12 +314,10 @@ const heardHalf = (you: You, name: HalfName, settings: AccountSettings): You => 
 
   if (half.state === 'undecided' || (half.state === 'together' && said.state === 'undecided')) {
     const differs = differences(you, name, settings);
-    const settled = differs.length === 0;
-    return withHalf(
-      you,
-      name,
-      settled ? { state: 'starting', how: 'join' } : { state: 'undecided', differs }
-    );
+    if (differs.length > 0) return withHalf(you, name, { state: 'undecided', differs });
+    // Nothing to ask any more: this word may be the last for a long time, so
+    // it is gone by at once, unless the backend is to be told first.
+    return heardHalf(withHalf(you, name, { state: 'starting', how: 'join' }), name, settings);
   }
   if (half.state === 'starting') {
     // The user decided, and the backend is told first (`asks`).
