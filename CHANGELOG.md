@@ -7,6 +7,12 @@ This file lists the user-visible changes in every Dirac release, with the newest
 ### Messages and pictures
 
 - A message you send no longer changes its place for a moment when others write in the room at the same time.
+### Rooms and search
+
+- The filters of a message search list people by picture and name, those who wrote, were mentioned or reacted lately first, and find them by name as well as by user ID. Nobody moves in the list while you choose.
+- Rooms, sites, kinds of messages, reactions and dates of a message search are chosen in the same box as people. It opens beside the menu instead of over it, ticks what is chosen, and works with the arrow keys. Choose as many as you like: the search starts once the box closes.
+- The filters that are on show the picture of the person or room, or the emoji, and stand beside the filter they belong to.
+- "All filters…" in the menu of the search bar closes the menu.
 
 ## [v2.0.0-alpha.18] - 2026-12-23
 

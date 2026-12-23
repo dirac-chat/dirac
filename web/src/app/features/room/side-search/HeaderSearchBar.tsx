@@ -25,7 +25,6 @@ import {
 } from 'folds';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { useRoomSummary, useRooms } from '../../../hooks/useRooms';
-import { memberName, useMemberLookup } from '../../../hooks/useMembers';
 import { SearchFieldText } from '../../message-search/searchField.css';
 import { aliasOrRoomId } from '../../../state/rooms';
 import {
@@ -44,6 +43,8 @@ import {
   stringifyReactionSearchParam,
   withParam,
 } from '../../message-search/filterValues';
+import { SearchHostProvider, useHostingSearch } from '../../message-search/filters/SearchHost';
+import { usePeopleNamed } from '../../message-search/filters/usePeopleNamed';
 import { SearchOrderBy, SearchOrderOldest } from '../../message-search/useMessageSearch';
 import { CURSOR_PARAM } from '../../message-search/searchPlace';
 import { takeEscape } from '../../../utils/escapeTaken';
@@ -109,9 +110,6 @@ export function HeaderSearchBar({ room, direct, autoFocus, onDone }: HeaderSearc
   const roomWidth = useRoomWidth();
   const { rooms: scopeRooms } = useSideSearchRooms();
   const globalRooms = useGlobalRooms();
-  const lookupMember = useMemberLookup(room.roomId);
-  // A person as the room calls them, for the chips.
-  const nameOf = (userId: string) => memberName(lookupMember(userId), userId);
   const open = params.get(SIDE_PARAM) === '1';
   const sent = open && params.has('mode');
 
@@ -178,6 +176,11 @@ export function HeaderSearchBar({ room, direct, autoFocus, onDone }: HeaderSearc
     return within.includes(room.roomId) ? within : [...within, room.roomId];
   }, [global, globalRooms, scopeRooms, room.roomId]);
   const filters = useMemo(() => readFilters(draft), [draft]);
+  // The rooms picked, this room alone among them, or all of the scope.
+  const searched = pickedRooms.length > 0 ? pickedRooms : roomList;
+  const personOf = usePeopleNamed(filters, searched);
+  const nameOf = (userId: string) => personOf(userId).name;
+  const host = useHostingSearch();
   const order = draft.get('order') ?? SearchOrderBy.Recent;
 
   const searchParamsOf = (scoped: URLSearchParams, withFilters = false): URLSearchParams => {
@@ -311,7 +314,6 @@ export function HeaderSearchBar({ room, direct, autoFocus, onDone }: HeaderSearc
   const onBlur = (event: FocusEvent) => {
     const next = event.relatedTarget as Node | null;
     if (next && (barRef.current?.contains(next) || popRef.current?.contains(next))) return;
-    if (next && (next as Element).closest?.('[data-search-picker]')) return;
     if (next && document.getElementById('portalContainer')?.contains(next)) return;
     setAnchor(undefined);
   };
@@ -358,9 +360,7 @@ export function HeaderSearchBar({ room, direct, autoFocus, onDone }: HeaderSearc
   }
   filters.hasTypes?.forEach((kind) =>
     chips.push({
-      label: `has: ${(HAS_OPTIONS.find((o) => o.key === kind)?.label ?? kind)
-        .replace(' Attachment', '')
-        .toLowerCase()}`,
+      label: `has: ${(HAS_OPTIONS.find((o) => o.key === kind)?.label ?? kind).toLowerCase()}`,
       remove: () => set('has', listParam(filters.hasTypes?.filter((k) => k !== kind))),
     })
   );
@@ -511,25 +511,27 @@ export function HeaderSearchBar({ room, direct, autoFocus, onDone }: HeaderSearc
         // stays, and opening the filters again loads them again.
         <LazyPartBoundary label="Search filters" onFailed={() => setAnchor(undefined)}>
           <Suspense fallback={null}>
-            <HeaderSearchBarMenu
-              anchor={anchor}
-              popRef={popRef}
-              roomId={room.roomId}
-              roomName={roomName}
-              everywhere={everywhere}
-              inSpace={!!space}
-              scope={scope}
-              roomList={roomList}
-              pickedRooms={pickedRooms}
-              filters={filters}
-              order={order}
-              timeZone={timeZone}
-              shortDate={shortDate}
-              onMenuKeyDown={onMenuKeyDown}
-              setScope={setScope}
-              set={set}
-              submit={submit}
-            />
+            <SearchHostProvider value={host}>
+              <HeaderSearchBarMenu
+                anchor={anchor}
+                popRef={popRef}
+                roomName={roomName}
+                everywhere={everywhere}
+                inSpace={!!space}
+                scope={scope}
+                roomList={roomList}
+                searched={searched}
+                pickedRooms={pickedRooms}
+                filters={filters}
+                order={order}
+                timeZone={timeZone}
+                shortDate={shortDate}
+                onMenuKeyDown={onMenuKeyDown}
+                setScope={setScope}
+                set={set}
+                submit={submit}
+              />
+            </SearchHostProvider>
           </Suspense>
         </LazyPartBoundary>
       )}

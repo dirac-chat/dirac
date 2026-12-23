@@ -10,8 +10,7 @@ import {
   RANK_NOTE,
   pickedFilters,
 } from '../room/side-search/MergedSearch';
-import { OrderButton } from './SearchFilters';
-import { FilterBoxProvider, useFilterBoxes } from './filterBoxes';
+import { OrderButton, SearchHostProvider, useHostingSearch } from './filters';
 import { DrawerOrModal } from '../../components/drawer/DrawerOrModal';
 import * as css from './MessageSearch.css';
 import { ColumnFilters } from '../room/side-search/ColumnFilters';
@@ -100,16 +99,15 @@ export function MessageSearch({
 
   const asked = !!term || filtered;
   const [filtersOpen, setFiltersOpen] = React.useState(false);
-  // The filters move between the page and their window only while none is
-  // being chosen: its box would close at the first choice, or the last undone.
-  const [choosing, boxOpened] = useFilterBoxes();
+  const host = useHostingSearch();
+  // The window of the filters stays while its last one is taken off.
   const [folded, setFolded] = React.useState(asked);
-  if (folded !== asked && !choosing && (asked || !filtersOpen)) setFolded(asked);
+  if (folded !== asked && (asked || !filtersOpen)) setFolded(asked);
   const rankNote = someEncrypted && someOther ? RANK_NOTE : undefined;
   const oldestNote = someOther ? HOMESERVER_NO_OLDEST : undefined;
   const filterChoices = (inWindow: boolean) => (
     <div className={css.FilterChoices}>
-      <FilterBoxProvider value={boxOpened}>
+      <SearchHostProvider value={host}>
         <ColumnFilters
           params={params}
           onChange={changeSearch}
@@ -121,7 +119,7 @@ export function MessageSearch({
           // The folded row above the results has the order's own button.
           showOrder={!inWindow}
         />
-      </FilterBoxProvider>
+      </SearchHostProvider>
     </div>
   );
 
