@@ -9,8 +9,8 @@ import { fileURLToPath } from 'node:url';
 const script = fileURLToPath(new URL('../src-tauri/linux/before-remove.sh', import.meta.url));
 
 test(
-  'removing the package removes the certificate of each user who has one, and an update does not',
-  { skip: process.platform === 'win32' },
+  'removing the package removes the certificate of each user who has one, in a session of its own, and an update does not',
+  { skip: process.platform !== 'linux' },
   (t) => {
     const dir = mkdtempSync(join(tmpdir(), 'dirac-before-remove-'));
     t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -22,7 +22,9 @@ test(
     const asked = join(dir, 'asked');
     const tool = (name, text) => writeFileSync(join(dir, name), `#!/bin/sh\n${text}\n`, { mode: 0o755 });
     tool('getent', homes.map((home, i) => `echo 'user${i}:x:${1000 + i}:${1000 + i}::${home}:/bin/sh'`).join('\n'));
-    tool('runuser', `echo "$@" >> '${asked}'\n[ "$2" = user1 ] && exit 1\nexit 0`);
+    // The sixth field of /proc/<pid>/stat is the session, named after the process that began it.
+    tool('runuser', `[ "$(cut -d ' ' -f 6 /proc/$$/stat)" = $$ ] && set -- "$@" own-session
+echo "$@" >> '${asked}'\n[ "$2" = user1 ] && exit 1\nexit 0`);
     const run = (argument) =>
       spawnSync('sh', [script, argument], { env: { PATH: `${dir}:${process.env.PATH}` } }).status;
 
@@ -37,7 +39,7 @@ test(
       assert.equal(lines.length, 2);
       lines.forEach((line, i) => {
         assert.ok(line.startsWith(`-u user${i} -- env -i HOME=${homes[i]} `), line);
-        assert.ok(line.endsWith('/usr/bin/Dirac --remove-browser-certificate'), line);
+        assert.ok(line.endsWith('/usr/bin/Dirac --remove-browser-certificate own-session'), line);
       });
     }
   }

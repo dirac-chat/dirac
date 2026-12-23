@@ -4,6 +4,7 @@
 # taken out of their browsers' list, by the app itself and as that user
 # (src/desktop.rs, REMOVE_CERTIFICATE). Nothing here fails the removal. The test
 # app's packages have no such script: rpm would not tell it whose it is.
+# Each of them runs in a session of its own.
 
 case "$1" in
   remove | 0) ;; # deb, rpm
@@ -12,7 +13,7 @@ esac
 
 getent passwd | while IFS=: read -r user _ uid _ _ home _; do
   [ -d "$home/.local/share/chat.dirac/browser-certificate" ] || continue
-  runuser -u "$user" -- env -i HOME="$home" PATH=/usr/bin:/bin \
+  setsid -w runuser -u "$user" -- env -i HOME="$home" PATH=/usr/bin:/bin \
     XDG_RUNTIME_DIR="/run/user/$uid" \
     DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus" \
     timeout 30 /usr/bin/Dirac --remove-browser-certificate < /dev/null > /dev/null 2>&1 || true
