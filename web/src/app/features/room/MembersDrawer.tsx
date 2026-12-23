@@ -1,8 +1,10 @@
 import React, {
   ChangeEventHandler,
   MouseEventHandler,
+  PointerEvent,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -68,6 +70,7 @@ import {
   memberSearchStrings,
   presenceSplitsMembers,
 } from './memberList';
+import { RowStart, rowsMoved } from './steadyRows';
 
 const FILTER_NAMES = MEMBER_FILTERS.map((filter) => filter.name);
 const ORDER_NAMES = MEMBER_ORDERS.map((order) => order.name);
@@ -210,6 +213,7 @@ function MemberList({
   const members = useMembers(roomId);
   const typing = useTypingUsers(roomId);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const rowsRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const [findingMember, setFindingMember] = useState(false);
   const scrollTopAnchorRef = useRef<HTMLDivElement>(null);
@@ -254,6 +258,7 @@ function MemberList({
   // moves the row once the list is let go.
   const [held, setHeld] = useState(false);
   const pointerInside = useRef(false);
+  const pointerY = useRef<number>(undefined);
   const scrolledAt = useRef(0);
   const releaseTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const releaseSoon = useCallback(() => {
@@ -271,7 +276,12 @@ function MemberList({
         pointerInside.current = true;
         setHeld(true);
       },
+      onPointerMove: (evt: PointerEvent) => {
+        // A finger is only there while it presses or scrolls.
+        pointerY.current = evt.pointerType === 'touch' ? undefined : evt.clientY;
+      },
       onPointerLeave: () => {
+        pointerY.current = undefined;
         pointerInside.current = false;
         releaseSoon();
       },
@@ -320,13 +330,65 @@ function MemberList({
     [shownMembers, creators, getPowerTag, groupOf, order]
   );
 
+  const [pageZoom] = useSetting(settingsAtom, 'pageZoom');
   const virtualizer = useVirtualizer({
     count: listItems.length,
     getScrollElement: () => scrollRef.current,
-    estimateSize: () => 40,
+    // As they are measured: a guess that is off moves those below it.
+    estimateSize: (index) => {
+      let height = 40;
+      if (isMemberListHeader(listItems[index])) height = index === 0 ? 32 : 44;
+      return (height * pageZoom) / 100;
+    },
     overscan: 10,
+    getItemKey: useCallback(
+      (index: number) => {
+        const item = listItems[index];
+        return !item || isMemberListHeader(item) ? index : item.userId;
+      },
+      [listItems]
+    ),
   });
   const virtualItems = virtualizer.getVirtualItems();
+
+  // Somebody who joins, leaves or gets a new name or role above what one
+  // looks at moves nobody there: a press would reach the next person. What
+  // the user picks themselves (a filter, an order, a name) shows as it is.
+  const picked = JSON.stringify([filterIndex, orderIndex, result?.query]);
+  const shownRows = useRef<{
+    picked: string;
+    items: typeof listItems;
+    rows: (RowStart & { end: number })[];
+  }>(undefined);
+  useLayoutEffect(() => {
+    const before = shownRows.current;
+    const scroller = scrollRef.current;
+    const list = rowsRef.current;
+    if (
+      before &&
+      before.items !== listItems &&
+      before.picked === picked &&
+      scroller &&
+      list &&
+      (pointerY.current !== undefined || scroller.scrollTop > 0)
+    ) {
+      const looksAt = pointerY.current ?? scroller.getBoundingClientRect().top;
+      const down = looksAt - list.getBoundingClientRect().top;
+      const at = before.rows.findIndex(({ end }) => end > down);
+      const moved = rowsMoved(before.rows, at, (key) => {
+        const index = listItems.findIndex(
+          (item) => !isMemberListHeader(item) && item.userId === key
+        );
+        return virtualizer.measurementsCache[index]?.start;
+      });
+      if (at >= 0 && moved !== 0) scroller.scrollTop += moved;
+    }
+    const rows = virtualItems.flatMap(({ index, start, end }) => {
+      const item = listItems[index];
+      return item && !isMemberListHeader(item) ? [{ key: item.userId, start, end }] : [];
+    });
+    shownRows.current = { picked, items: listItems, rows };
+  });
   // The rows on screen, not the ones rendered beyond it: the backend asks
   // about each row in view every second or so, as far as its pace allows.
   const { range } = virtualizer;
@@ -555,6 +617,7 @@ function MemberList({
 
           <Box className={css.MembersGroup} direction="Column" gap="100">
             <div
+              ref={rowsRef}
               style={{
                 position: 'relative',
                 height: virtualizer.getTotalSize(),

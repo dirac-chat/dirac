@@ -7,6 +7,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 ### The room's header, its members and its threads
 
 - The member list no longer says that nobody is there while a room's members are still being read.
+- When somebody joins, leaves or gets a new name or role while you point at the member list or have scrolled down in it, the others stay where they are. A click could reach the next person.
 
 ### Recent mentions and pinned messages
 

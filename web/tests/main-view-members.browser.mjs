@@ -11,6 +11,7 @@ const DOV = '@dov:example.org';
 const EDDA = '@edda:example.org';
 const ROBIN = '@robin:example.org';
 const HARBOR = '!harbor:example.org';
+const ATTIC = '!attic:example.org';
 const at = `/home/${HARBOR}`;
 const PIER = 'See you at the pier';
 const STAFF = ['Admin — 1', 'Ada Quill', 'Moderator — 1', 'Robin Vale'];
@@ -209,6 +210,62 @@ await mainViewSuite((check) => {
       await view.button('Close members').click();
       await page.getByText('5 Members').waitFor({ state: 'detached' });
       await view.sees(view.message('See you at the pier'));
+    }
+  );
+
+  check(
+    'whoever comes, goes or changes above moves nobody under the pointer',
+    { at: `/home/${ATTIC}` },
+    async (view) => {
+      const { page } = view;
+      await view.message('Boxes are upstairs').waitFor();
+      await view.world('crowd', ATTIC, 300);
+      await view.sees(row(view, 'Guest 0003'));
+      const change = (userId, fields) =>
+        view.world('changeMember', ATTIC, `@${userId}:example.org`, fields);
+      /** Changes others by turns, and looks each time who is under the pointer. */
+      const stays = async (name, changes) => {
+        const { x, y } = await view.atRest(row(view, name));
+        await page.mouse.move(x + 20, y + 10);
+        for (const [what, userId, fields] of changes) {
+          await change(userId, fields);
+          // Drawn, and measured anew.
+          await page.waitForTimeout(150);
+          const there = await row(view, name).boundingBox();
+          assert.ok(Math.abs(there.y - y) < 1, `${name} after ${what}: ${y} to ${there.y}`);
+        }
+      };
+      await stays('Guest 0003', [
+        ['a join above', 'aaa', { displayName: 'Aaa' }],
+        ['a role above', 'guest-0002', { powerLevel: 50 }],
+        ['a new name above', 'guest-0200', { displayName: 'Abe' }],
+        ['a leave above', 'aaa', { membership: 'left' }],
+        ['a join below', 'zoe', { displayName: 'Zoe' }],
+      ]);
+      await page.mouse.wheel(0, 4000);
+      await stays('Guest 0103', [
+        ['a join above', 'aaa', { membership: 'joined' }],
+        ['two leaves above', 'guest-0010', { membership: 'left' }],
+        ['a ban above', 'guest-0011', { membership: 'banned' }],
+        ['the next above', 'guest-0102', { membership: 'left' }],
+        ['a new name from below to above', 'guest-0110', { displayName: 'Ada' }],
+      ]);
+      // The one pressed is the one whose profile opens.
+      await row(view, 'Guest 0103').click();
+      await view.over.getByText('@guest-0103', { exact: true }).waitFor();
+      await page.keyboard.press('Escape');
+
+      // Read without the pointer over it, it stays as it is scrolled too.
+      await away(view);
+      const { y } = await view.atRest(row(view, 'Guest 0104'));
+      await change('guest-0020', { membership: 'left' });
+      await page.waitForTimeout(150);
+      assert.ok(Math.abs((await row(view, 'Guest 0104').boundingBox()).y - y) < 1, 'as scrolled');
+      // At its top one sees who joins there.
+      await view.button('Scroll to Top').click();
+      await away(view);
+      await change('aab', { displayName: 'Aab' });
+      await view.sees(row(view, 'Aab'));
     }
   );
 
