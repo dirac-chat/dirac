@@ -236,6 +236,28 @@ await check('/kick and /ban take servers that are addresses, whole and with thei
   assert.deepEqual(users(await made(from, 'room.ban')), [BOB]);
 });
 
+await check('/kick and /ban leave the user out of their own server, unless named', async () => {
+  // eslint-disable-next-line no-await-in-loop
+  for (const userId of [ME, ALICE, BOB])
+    await app('state', 'm.room.member', userId, { membership: 'join' });
+  for (const [name, method] of [
+    ['kick', 'room.kick'],
+    ['ban', 'room.ban'],
+  ]) {
+    // eslint-disable-next-line no-await-in-loop
+    let from = await run(name, 'example.org');
+    assert.deepEqual(
+      // eslint-disable-next-line no-await-in-loop
+      (await made(from, method, 2)).map(({ userId }) => userId),
+      [ALICE, BOB]
+    );
+    // eslint-disable-next-line no-await-in-loop
+    from = await run(name, ME);
+    // eslint-disable-next-line no-await-in-loop
+    assert.equal((await made(from, method))[0].userId, ME);
+  }
+});
+
 await check('a reason may hold words that start with a hyphen', async () => {
   const from = await run('ban', `${BOB} -r he said -no and left -t once`);
   const [banned] = await made(from, 'room.ban');
@@ -393,7 +415,7 @@ await check('a command names what it cannot take, and does the rest', async () =
     ['invite', '', 'room.invite', [], 'it needs a user ID'],
     ['disinvite', 'bob', 'room.kick', [], 'not a user ID: bob'],
     ['kick', `${ALICE} bob`, 'room.kick', [ALICE], 'not a user ID or a server name: bob'],
-    ['ban', 'far.example', 'room.ban', [], 'nobody here is from far.example'],
+    ['ban', 'far.example', 'room.ban', [], 'nobody else here is from far.example'],
     ['unban', 'bob', 'room.unban', [], 'not a user ID: bob'],
     ['ignore', 'bob', 'user.ignore', [], 'not a user ID: bob'],
     ['unignore', '', 'user.unignore', [], 'it needs a user ID'],

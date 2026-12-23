@@ -174,12 +174,13 @@ export const useCommands = (roomId: string): CommandRecord => {
       pushNotice(`${what}: ${error instanceof Error ? error.message : 'unknown error'}`, 'error');
 
     /**
-     * Runs a command for the users named, and for everybody in the room from
-     * the servers named; `everybody`, also for those who left or are banned.
+     * Runs a command for the users named, and for those in the room from the
+     * servers named: with `left`, also who left or is banned; with `self`,
+     * also this account.
      */
     const forMembers = (
       typed: string,
-      everybody: boolean,
+      { left, self }: { left?: boolean; self?: boolean },
       run: (users: string[]) => Promise<unknown>
     ) =>
       forWords(
@@ -188,11 +189,13 @@ export const useCommands = (roomId: string): CommandRecord => {
         (word) => isUserId(word) || isServerName(word),
         async (words) => {
           const servers = words.filter((word) => !isUserId(word));
-          const members = await serverMembers(servers, everybody);
+          const members = (await serverMembers(servers, !!left)).filter(
+            (userId) => self || userId !== account
+          );
           const users = [...new Set([...words.filter(isUserId), ...members])];
           if (users.length > 0) await run(users);
           const empty = servers.filter((server) => !members.some((id) => isOnServer(id, server)));
-          if (empty.length > 0) throw new Error(`nobody here is from ${empty.join(', ')}`);
+          if (empty.length > 0) throw new Error(`nobody else here is from ${empty.join(', ')}`);
         }
       );
 
@@ -340,7 +343,7 @@ export const useCommands = (roomId: string): CommandRecord => {
         exe: async (payload) => {
           const { content, flags } = readFlags(payload, ['r']);
           const reason = flags.r;
-          await forMembers(content, false, async (users) =>
+          await forMembers(content, {}, async (users) =>
             refused(
               users,
               await rateLimited(users, (userId) => command('room.kick', { roomId, userId, reason }))
@@ -354,7 +357,7 @@ export const useCommands = (roomId: string): CommandRecord => {
         exe: async (payload) => {
           const { content, flags } = readFlags(payload, ['r']);
           const reason = flags.r;
-          await forMembers(content, true, async (users) =>
+          await forMembers(content, { left: true }, async (users) =>
             refused(
               users,
               await rateLimited(users, (userId) => command('room.ban', { roomId, userId, reason }))
@@ -470,7 +473,7 @@ export const useCommands = (roomId: string): CommandRecord => {
           const ts = parseTimestampFlag(pastContent);
           if (!ts) throw new Error('it needs how far back, as in -past 2h');
 
-          await forMembers(content, true, async (users) => {
+          await forMembers(content, { left: true, self: true }, async (users) => {
             // The first event after the given time, and from there every page
             // of the room up to now.
             const start = (await raw(

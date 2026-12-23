@@ -50,6 +50,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - `/delete` says how many messages could not be deleted, and why.
 - Commands such as `/invite`, `/kick`, `/join` and `/delete` say what they cannot use or what is missing, instead of doing nothing.
 - Screen readers find the headings in a message.
+- `/kick` and `/ban` with the name of your own server leave you out.
 
 ## [v2.0.0-alpha.17] - 2026-12-22
 
