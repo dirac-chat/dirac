@@ -1285,6 +1285,37 @@ check(
 
 // What holds on every page.
 
+check(
+  'a storage another tab empties changes nothing that shows, and does not fill again',
+  async (view) => {
+    const { page, context, row, done } = await open(view, { at: 'settings=messages' });
+    const stored = () => page.evaluate(() => JSON.parse(localStorage.getItem('settings')));
+    await flip('joins')({ row });
+    const other = await context.newPage();
+    await other.goto(page.url());
+    const joins = other.locator('[data-setting="joins"]').getByRole('switch');
+    const markdown = other.locator('[data-setting="markdown"]').getByRole('switch');
+    await eventually(() => joins.getAttribute('aria-checked'), 'true');
+    // What comes after the clearing has come once this has.
+    await other.evaluate(() => {
+      window.addEventListener('storage', ({ key }) => {
+        if (key === 'after') document.body.dataset.heard = 'yes';
+      });
+    });
+    await page.evaluate(() => {
+      localStorage.clear();
+      localStorage.setItem('after', '1');
+    });
+    await other.locator('body[data-heard]').waitFor();
+    assert.equal(await joins.getAttribute('aria-checked'), 'true');
+    assert.equal(await stored(), null, 'nothing is written back by itself');
+    await markdown.click();
+    await eventually(stored, { isMarkdown: false });
+    assert.equal(await joins.getAttribute('aria-checked'), 'true');
+    await done();
+  }
+);
+
 // The desktop app is never a phone's width: its window has a least size.
 /** @type {[name: string, at: string, query: string, views?: string[]][]} */
 const PAGES = [
