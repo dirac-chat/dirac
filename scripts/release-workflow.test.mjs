@@ -495,6 +495,14 @@ test('Linux release bundles use Debian ordering before signing with the updater 
   assert.ok(testBuild.includes('bash scripts/set-deb-version.sh "$deb" "$TEST_VERSION"'));
 });
 
+test('every update is signed with its version, and the app installs no other', () => {
+  const signing = jobs(workflow('release')).get('desktop').match(/signer sign .*/g);
+  assert.ok(signing.length > 0);
+  for (const line of signing) assert.match(line, /^signer sign --app-version "\$(version|RELEASE_VERSION)" /);
+  const app = JSON.parse(readFileSync(new URL('../src-tauri/tauri.conf.json', import.meta.url), 'utf8'));
+  assert.equal(app.plugins.updater.requireSignedVersion, true);
+});
+
 test('desktop test builds are the test app with its updater off, on the release runners', async () => {
   const { desktopPlatforms } = await import('./test-build.mjs');
   const release = jobs(workflow('release')).get('desktop');
