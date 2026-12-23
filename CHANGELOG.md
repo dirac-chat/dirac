@@ -45,6 +45,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Where Dirac cannot read a room's own names for its power levels, it uses the usual ones.
 - Settings > About says where what you see comes from: "Messages, rooms and profiles come from the Matrix homeservers you connect to. They are run by others, and their rules apply."
 - On Linux, Open in Browser works only for the user of the computer who runs Dirac.
+- On a Dirac server, someone else's wrong tries at the sign-in secret no longer keep you from signing in.
 
 ## [v2.0.0-alpha.16] - 2026-12-22
 
