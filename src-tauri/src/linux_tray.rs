@@ -57,7 +57,7 @@ async fn host(bus: &zbus::Connection) -> Option<bool> {
         .await;
     match property {
         Ok(reply) => {
-            let value = reply.body().deserialize::<zbus::zvariant::OwnedValue>();
+            let value = reply.body().deserialize::<zbus::OwnedVariant>();
             Some(value.is_ok_and(|value| bool::try_from(value).unwrap_or(true)))
         }
         Err(zbus::Error::FDO(why)) => {
@@ -113,7 +113,7 @@ mod tests {
                 }
                 let told = match says {
                     Some(shown) => {
-                        let shown = zbus::zvariant::Value::from(shown);
+                        let shown = zbus::Variant::from(shown);
                         desktop.reply(&header, &(shown,)).await
                     }
                     None => {
