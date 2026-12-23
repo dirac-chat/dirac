@@ -150,6 +150,19 @@ const notificationFailed = (error: unknown) => {
   console.error('showing a notification failed:', error);
 };
 
+/**
+ * Shows a notification where the browser lets the page do it. Chrome on
+ * Android throws, whatever the person allowed: the sound goes on without it,
+ * and the next tab, which would be refused too, need not try.
+ */
+const showIfPossible = (show: () => void) => {
+  try {
+    show();
+  } catch (error) {
+    notificationFailed(error);
+  }
+};
+
 function InviteNotifications() {
   const audioRef = useRef<HTMLAudioElement>(null);
   const account = useAccount();
@@ -220,7 +233,7 @@ function InviteNotifications() {
 
     claimNotification(`invites:${account}:${invited}`, () => {
       if (!alive()) return;
-      if (showNotifications && mayNotify()) notify(fresh);
+      if (showNotifications && mayNotify()) showIfPossible(() => notify(fresh));
       if (notificationSound) playSound();
       return true;
     }).catch(notificationFailed);
@@ -703,8 +716,9 @@ function SignInNotifications({ shown }: { shown?: string }) {
       if (now.shown === account && document.hasFocus()) return true;
       if (now.notificationSound) audioRef.current?.play().catch(() => undefined);
       if (now.showNotifications && mayNotify()) {
+        const asked = now.verification;
         if (notifier() === 'app') showShellSignInNotification(account).catch(notificationFailed);
-        else tell(now.verification, now.verifiedHere === true);
+        else showIfPossible(() => tell(asked, now.verifiedHere === true));
       }
       return true;
     }).catch(notificationFailed);

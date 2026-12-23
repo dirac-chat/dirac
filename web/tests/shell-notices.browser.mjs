@@ -323,6 +323,27 @@ await mainViewSuite((define) => {
     assert.deepEqual(await heard(page), ['invite', 'invite', 'invite']);
   });
 
+  check(
+    'a browser that shows none still sounds, once',
+    { browser: { refuses: true } },
+    async (view) => {
+      const { page, context } = view;
+      const other = await context.newPage();
+      await other.goto(page.url());
+      const both = [page, other];
+      for (const tab of both) await away(view, tab);
+      const sounds = async () => (await Promise.all(both.map(heard))).flat().sort();
+      await Promise.all(both.map((tab) => shell(tab, 'invite', '!shed:example.org', 'Shed')));
+      await eventually(sounds, ['invite']);
+      await Promise.all(both.map((tab) => shell(tab, 'tell', RAIN)));
+      await eventually(sounds, ['invite', 'message']);
+      await Promise.all(both.map((tab) => tab.evaluate(() => window.world.verify(true))));
+      await page.waitForTimeout(SETTLED);
+      assert.deepEqual(await sounds(), ['invite', 'invite', 'message']);
+      await other.close();
+    }
+  );
+
   check('another device asks to be verified', {}, async (view) => {
     const { page } = view;
     await away(view);
