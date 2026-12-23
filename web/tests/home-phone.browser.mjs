@@ -103,7 +103,7 @@ try {
 
   const list = () => page.getByTestId('home-room-list');
   const row = (roomId) => list().locator(`[data-room-id="${roomId}"]`);
-  const notificationsPage = () => page.getByText('Notification Messages', { exact: true });
+  const notificationsPage = () => page.getByRole('heading', { name: 'Notifications', exact: true });
   const invitesTitle = () => page.locator('header').getByText('Invites', { exact: true });
   const back = async (target) => {
     await page.goBack({ waitUntil: 'commit' });
@@ -134,7 +134,7 @@ try {
   await eventuallyOnScreen(row(lounge), false);
   await page
     .locator('header')
-    .filter({ hasText: 'Notification Messages' })
+    .filter({ hasText: 'Notifications' })
     .getByRole('button')
     .first()
     .click();

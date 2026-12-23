@@ -127,10 +127,10 @@ const run = async (page) => {
   await row(openHouse).waitFor(PATIENCE);
 
   // An invite from someone the account shares a room with is counted on
-  // Home's Invites row and listed first; accepting it opens the room.
+  // Home's Invites row and stands first; accepting it opens the room.
   const invitation = await friend.createRoom({ name: 'Planning', preset: 'private_chat' });
   await friend.invite(invitation, me.userId);
-  // One from a stranger goes to the list of the others, and can be declined.
+  // One from a stranger stands under a heading of its own, and can be declined.
   const cold = await stranger.createRoom({ name: 'Cold call', preset: 'private_chat' });
   await stranger.invite(cold, me.userId);
 
@@ -140,15 +140,15 @@ const run = async (page) => {
     timeout: 60_000,
   });
   await invitesRow.click();
-  await page.getByText('Planning', { exact: true }).waitFor(PATIENCE);
-  assert.equal(await page.getByText('Cold call', { exact: true }).count(), 0);
-  await page.getByRole('button', { name: 'Accept', exact: true }).click();
+  const known = page.getByRole('region', { name: 'From people you know' });
+  const unknown = page.getByRole('region', { name: 'From people you share no room with' });
+  await known.getByText('Planning', { exact: true }).waitFor(PATIENCE);
+  await unknown.getByText('Cold call', { exact: true }).waitFor(PATIENCE);
+  await page.getByRole('button', { name: 'Accept: Planning', exact: true }).click();
   await title.getByText('Planning', { exact: true }).waitFor(PATIENCE);
 
   await invitesRow.click();
-  await page.getByText('Public', { exact: true }).first().click();
-  await page.getByText('Cold call', { exact: true }).waitFor(PATIENCE);
-  await page.getByRole('button', { name: 'Decline', exact: true }).click();
+  await page.getByRole('button', { name: 'Decline: Cold call', exact: true }).click();
   await page.getByText('Cold call', { exact: true }).waitFor({ state: 'detached', ...PATIENCE });
 
   // A direct chat is started with a user ID from People's "+" in Home (the

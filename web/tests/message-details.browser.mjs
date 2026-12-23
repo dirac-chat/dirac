@@ -699,8 +699,8 @@ const run = async () => {
       first >= 0 && !frames.slice(first).includes(false),
       `the row went and came back: ${frames.map((shown) => (shown ? 1 : 0)).join('')}`
     );
-    // Its Open goes to the message in its room, highlighted for a moment.
-    await listedIn(inboxList, called).getByText('Open', { exact: true }).click();
+    // A click on it goes to the message in its room, highlighted for a moment.
+    await listedIn(inboxList, called).getByText('keeper called').click();
     await highlightEnds(called, 'from Notifications');
     done.notificationJump = true;
   }
@@ -895,7 +895,7 @@ const run = async () => {
     await page.getByTestId('home-invites').click();
     return shows(page.getByText('Field notes', { exact: true }));
   }, PATIENCE);
-  await page.getByRole('button', { name: 'Accept', exact: true }).click();
+  await page.getByRole('button', { name: 'Accept: Field notes', exact: true }).click();
   await page.getByTestId('room-title').getByText('Field notes', { exact: true }).waitFor(PATIENCE);
   // Sent away without an answer, the question waits for another launch.
   await question(page).waitFor(PATIENCE);

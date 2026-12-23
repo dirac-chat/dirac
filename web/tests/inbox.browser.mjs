@@ -74,7 +74,7 @@ const proxy = await matrixProxy(
     if (url.searchParams.get('limit') !== '100') pageRequests.push(from);
     return listNotifications(from);
   },
-  (_method, url) => (url.pathname.endsWith('/sync') ? syncGate : undefined),
+  (_method, url) => (url.pathname.endsWith('/sync') ? syncGate : undefined)
 );
 
 const pauseSync = () => {
@@ -98,8 +98,8 @@ const readMarker = (me, roomId) =>
   me
     .get(
       `/user/${encodeURIComponent(me.userId)}/rooms/${encodeURIComponent(
-        roomId,
-      )}/account_data/m.fully_read`,
+        roomId
+      )}/account_data/m.fully_read`
     )
     .catch(() => undefined);
 
@@ -139,7 +139,7 @@ const checkGroupActions = async (me, friend) => {
   // notifications endpoint so that pagination has the same two pages even
   // on a homeserver that does not keep a notifications list.
   const messages = (await friend.latest(room, 30)).filter((event) =>
-    event.content?.['m.mentions']?.user_ids?.includes(me.userId),
+    event.content?.['m.mentions']?.user_ids?.includes(me.userId)
   );
   let lastCursor = 'older';
   listNotifications = async (from) => {
@@ -178,27 +178,36 @@ const checkGroupActions = async (me, friend) => {
     await row(fallback)
       .getByRole('button', { name: /The blue boat/ })
       .count(),
-    0,
+    0
   );
-  // One group spans more than the viewport. The next page starts while the
-  // group is visible and the user is still at the top.
+  // The next page is read as the end of the list comes near.
+  const filter = list.getByRole('group', { name: 'Which messages' });
+  const top = page.getByRole('button', { name: 'Scroll to Top' });
+  const toEnd = async () => {
+    const { width, height } = page.viewportSize() ?? { width: 1280, height: 720 };
+    await page.mouse.move(width - 200, height / 2);
+    await page.mouse.wheel(0, 10_000);
+  };
+  const toTop = async () => {
+    await top.click();
+    await top.waitFor({ state: 'hidden', ...PATIENCE });
+    assert.ok(await filter.evaluate((element) => element.getBoundingClientRect().top >= 0));
+  };
+  await toEnd();
   await eventually(() => pageRequests.includes('older'), PATIENCE);
-  const filter = list.getByText('Filter', { exact: true });
-  assert.ok(await filter.evaluate((element) => element.getBoundingClientRect().top >= 0));
+  await row(older).waitFor(PATIENCE);
   // The repeated token is used once. A different filter starts its own
   // list and stops when the second page returns an empty token.
   assert.deepEqual(pageRequests, ['', 'older']);
+  await toTop();
   lastCursor = '';
-  await list.getByText('Highlighted', { exact: true }).click();
+  await list.getByRole('button', { name: 'Mentions', exact: true }).click();
+  await eventually(() => pageRequests.length >= 3, PATIENCE);
+  await row(latestMain).waitFor(PATIENCE);
+  await toEnd();
   await eventually(() => pageRequests.length >= 4, PATIENCE);
-
-  await filter.hover();
-  await page.mouse.wheel(0, 10_000);
   await row(older).waitFor(PATIENCE);
-  const top = page.getByRole('button', { name: 'Scroll to Top' });
-  await top.click();
-  await top.waitFor({ state: 'hidden', ...PATIENCE });
-  assert.ok(await filter.evaluate((element) => element.getBoundingClientRect().top >= 0));
+  await toTop();
 
   assert.deepEqual(pageRequests, ['', 'older', '', 'older']);
 
@@ -218,10 +227,10 @@ const checkGroupActions = async (me, friend) => {
   await checkQuotedRoot(row(reply).getByRole('button', { name: 'Thread', exact: true }));
   await checkQuotedRoot(row(reply).getByRole('button', { name: /Which boat are we taking/ }));
 
-  await group.getByRole('button', { name: 'Mark as Read' }).click();
+  await group.getByRole('button', { name: /^Mark as read/ }).click();
   await eventually(async () => (await readMarker(me, room))?.event_id === mainTail, PATIENCE);
   await row(latestMain).waitFor({ state: 'detached', ...PATIENCE });
-  await row(reply).getByRole('button', { name: 'Open' }).click();
+  await row(reply).getByText('The blue boat', { exact: true }).click();
   await page
     .getByTestId('room-title')
     .getByText('Ferry updates', { exact: true })
@@ -272,7 +281,7 @@ const checkColdQuote = async (me, friend) => {
   await navRow(page, room).waitFor(PATIENCE);
 
   const browserDevice = (await me.get('/devices')).devices.find(
-    (entry) => entry.device_id !== me.deviceId,
+    (entry) => entry.device_id !== me.deviceId
   );
   assert.ok(browserDevice);
   await friend.put('/sendToDevice/m.room_key.withheld/ferry-key', {
@@ -305,7 +314,7 @@ const checkColdQuote = async (me, friend) => {
       'm.relates_to': { 'm.in_reply_to': { event_id: withheld } },
     });
     const events = (await friend.latest(room)).filter((candidate) =>
-      [reply, withheldReply].includes(candidate.event_id),
+      [reply, withheldReply].includes(candidate.event_id)
     );
     assert.equal(events.length, 2);
     listNotifications = () => ({
@@ -338,12 +347,12 @@ const markedUnread = (me, roomId) =>
   me
     .get(
       `/user/${encodeURIComponent(me.userId)}/rooms/${encodeURIComponent(
-        roomId,
-      )}/account_data/m.marked_unread`,
+        roomId
+      )}/account_data/m.marked_unread`
     )
     .catch(() => undefined);
 
-// Mark as Read for a group marks the room's own timeline read, as v1.9.3
+// Mark as read for a group marks the room's own timeline read, as v1.9.3
 // did: a reaction to a newer thread reply belongs to the thread, so the
 // markers land on the room's own latest event and the reply stays unread.
 // A manual unread mark set on another device stays.
@@ -394,12 +403,12 @@ const checkReadScope = async (me, friend, skipped) => {
   });
   await me.put(
     `/user/${encodeURIComponent(me.userId)}/rooms/${encodeURIComponent(
-      room,
+      room
     )}/account_data/m.marked_unread`,
-    { unread: true },
+    { unread: true }
   );
   const events = (await friend.latest(room, 10)).filter((event) =>
-    [notified, reply].includes(event.event_id),
+    [notified, reply].includes(event.event_id)
   );
   assert.equal(events.length, 2);
   listNotifications = () => ({
@@ -427,7 +436,7 @@ const checkReadScope = async (me, friend, skipped) => {
 
   const before = (await readMarker(me, room))?.event_id;
   if (skipped) resume = await holdSync();
-  await group.getByRole('button', { name: 'Mark as Read' }).click();
+  await group.getByRole('button', { name: /^Mark as read/ }).click();
   await eventually(async () => (await readMarker(me, room))?.event_id !== before, PATIENCE);
   const marker = (await readMarker(me, room))?.event_id;
   assert.equal(marker, later, `marker on ${marker}, not the room's own ${later} (${reaction})`);
@@ -484,11 +493,13 @@ const checkFreshQuote = async (me, friend) => {
       'm.relates_to': { rel_type: 'm.replace', event_id: edited },
     });
     await friend.put(
-      `/rooms/${encodeURIComponent(room)}/redact/${encodeURIComponent(deleted)}/fresh-${Date.now()}`,
-      {},
+      `/rooms/${encodeURIComponent(room)}/redact/${encodeURIComponent(
+        deleted
+      )}/fresh-${Date.now()}`,
+      {}
     );
     const events = (await friend.latest(room, 10)).filter((event) =>
-      replies.includes(event.event_id),
+      replies.includes(event.event_id)
     );
     assert.equal(events.length, 2);
     listNotifications = () => ({
@@ -548,7 +559,7 @@ const checkLocalReceipts = async (me, friend) => {
   await group.getByText('A local notification before a delayed sync').waitFor(PATIENCE);
 
   const resumeSync = pauseSync();
-  const markRead = group.getByRole('button', { name: 'Mark as Read' });
+  const markRead = group.getByRole('button', { name: /^Mark as read/ });
   try {
     await markRead.click();
     await eventually(async () => (await readMarker(me, room))?.event_id === first, PATIENCE);
@@ -571,11 +582,11 @@ const checkLocalReceipts = async (me, friend) => {
 
 /**
  * Someone the account shares a room with, whose membership there this
- * device never loaded, invites it: the invitation is filed under Primary,
- * as v1.9.3 filed it, from the homeserver's lookup of the rooms the two
- * share. A homeserver that offers no lookup leaves what the device holds,
- * which may or may not have the neighbor's membership (as v1.9.3's store
- * did): the card is under Primary or Public.
+ * device never loaded, invites it: the invitation stands among those from
+ * people the account knows, from the homeserver's lookup of the rooms the
+ * two share. A homeserver that offers no lookup leaves what the device
+ * holds, which may or may not have the neighbor's membership: the row
+ * stands there or among the others.
  */
 const checkSharedInviter = async (me, neighbor, friend) => {
   const { unstable_features: features = {} } = await (
@@ -592,30 +603,24 @@ const checkSharedInviter = async (me, neighbor, friend) => {
   const invitesItem = page.getByText('Invites', { exact: true }).first();
   await invitesItem.waitFor(PATIENCE);
   await invitesItem.click();
-  const card = page.getByText('Boathouse', { exact: true });
-  const none = page.getByText('No Invites', { exact: true });
-  await Promise.race([card.waitFor(PATIENCE), none.waitFor(PATIENCE)]);
-  const primary = offered || (await card.count()) > 0;
-  if (primary) {
-    await card.waitFor(PATIENCE);
-  } else {
-    await page.getByText('Public', { exact: true }).first().click();
-    await card.waitFor(PATIENCE);
-  }
+  const known = page
+    .getByRole('region', { name: 'From people you know' })
+    .getByText('Boathouse', { exact: true });
+  await (offered ? known : page.getByText('Boathouse', { exact: true })).waitFor(PATIENCE);
 
   // New invites, one from a sender the page has not looked up, are filed on
-  // their own: the card shown stays on screen while they are.
+  // their own: the row shown stays on screen while they are.
   const stopWatching = await watchKeptShown(page, { shownText: ['Boathouse'] });
   await neighbor.createRoom({ name: 'Signal tower', preset: 'private_chat', invite: [me.userId] });
   await friend.createRoom({ name: 'Lantern room', preset: 'private_chat', invite: [me.userId] });
-  if (primary) await page.getByText('Signal tower', { exact: true }).waitFor(PATIENCE);
-  await page.getByTestId('invites-sorting').waitFor({ state: 'detached', ...PATIENCE });
+  await page.getByText('Signal tower', { exact: true }).waitFor(PATIENCE);
+  await page.locator('[data-waiting]').waitFor({ state: 'detached', ...PATIENCE });
   await page.waitForTimeout(3000);
   const watched = await stopWatching();
   assert.deepEqual(watched.broken, [], `the invites left the screen (${watched.checks} checks)`);
 };
 
-// Opening the notifications says "No Notifications" only once that is the
+// Opening the notifications says "No new notifications" only once that is the
 // answer: while this device's own rows and the check of the homeserver's
 // rows are still on their way, the loading cards stand in. While a new
 // count is looked at, the page keeps what it showed until the new row is
@@ -636,7 +641,7 @@ const checkNoEmptyFlash = async (me, friend) => {
   listNotifications = async (from) => {
     if (from) return { body: { notifications: [] } };
     const events = (await friend.latest(room, 20)).filter((event) =>
-      event.content?.['m.mentions']?.user_ids?.includes(me.userId),
+      event.content?.['m.mentions']?.user_ids?.includes(me.userId)
     );
     return {
       body: {
@@ -665,11 +670,11 @@ const checkNoEmptyFlash = async (me, friend) => {
         const list = document.querySelector('[data-testid="inbox-notifications"]');
         if (list && Reflect.get(window, 'emptyFlashFrames') === frames) {
           frames.push({
-            empty: list.textContent.includes('No Notifications'),
+            empty: list.textContent.includes('No new notifications'),
             loading: !!list.querySelector('[data-testid="notifications-loading"]'),
             rows: list.querySelectorAll('[data-testid="search-result"]').length,
             target: !!list.querySelector(
-              `[data-event-id="${Reflect.get(window, 'emptyFlashTarget')}"]`,
+              `[data-event-id="${Reflect.get(window, 'emptyFlashTarget')}"]`
             ),
           });
         }
@@ -701,7 +706,7 @@ const checkNoEmptyFlash = async (me, friend) => {
       Reflect.get(window, 'switchPending')('notifications.local') &&
       Reflect.get(window, 'switchPending')('notifications.stillUnread'),
     undefined,
-    PATIENCE,
+    PATIENCE
   );
   // Long enough for the page list to have been taken in.
   await delay(1500);
@@ -715,15 +720,15 @@ const checkNoEmptyFlash = async (me, friend) => {
   await row(first).waitFor(PATIENCE);
   await delay(500);
   let seen = await frames();
-  assert.ok(!seen.some((f) => f.empty), `"No Notifications" before the answer: ${show(seen)}`);
+  assert.ok(!seen.some((f) => f.empty), `"No new notifications" before the answer: ${show(seen)}`);
 
   read.add(first);
-  await group.getByRole('button', { name: 'Mark as Read' }).click();
+  await group.getByRole('button', { name: /^Mark as read/ }).click();
   await row(first).waitFor({ state: 'detached', ...PATIENCE });
   await delay(1000);
 
   // A new mention while this device's rows are held: the page keeps what it
-  // showed (other rooms' rows, or "No Notifications" when there are none)
+  // showed (other rooms' rows, or "No new notifications" when there are none)
   // until the new row is there, without loading cards in between.
   await watch();
   await page.evaluate(() => Reflect.get(window, 'switchHold')('notifications.local'));
@@ -732,7 +737,7 @@ const checkNoEmptyFlash = async (me, friend) => {
   await page.waitForFunction(
     () => Reflect.get(window, 'switchPending')('notifications.local'),
     undefined,
-    PATIENCE,
+    PATIENCE
   );
   await delay(1000);
   await page.evaluate(() => Reflect.get(window, 'switchRelease')('notifications.local'));
@@ -742,17 +747,17 @@ const checkNoEmptyFlash = async (me, friend) => {
       await page.getByRole('button', { name: 'Refresh' }).click();
       return false;
     },
-    { ...PATIENCE, every: 3000 },
+    { ...PATIENCE, every: 3000 }
   );
   seen = await frames();
   const before = seen.slice(
     0,
-    seen.findIndex((f) => f.target),
+    seen.findIndex((f) => f.target)
   );
   const held = before.length > 0 ? letter(before[0]) : '?';
   assert.ok(
     (held === 'E' || held === 'R') && before.every((f) => letter(f) === held),
-    `the page did not keep what it showed until the new row: ${show(before)}`,
+    `the page did not keep what it showed until the new row: ${show(before)}`
   );
   await page.evaluate(() => Reflect.set(window, 'emptyFlashFrames', undefined));
 };
@@ -790,7 +795,7 @@ const checkRowsKept = async (me, friend) => {
     const events = latest.flatMap((roomEvents, index) =>
       roomEvents
         .filter((event) => event.content?.['m.mentions']?.user_ids?.includes(me.userId))
-        .map((event) => ({ roomId: index === 0 ? shed : tower, event })),
+        .map((event) => ({ roomId: index === 0 ? shed : tower, event }))
     );
     return {
       body: {
@@ -818,7 +823,7 @@ const checkRowsKept = async (me, friend) => {
       await page.getByRole('button', { name: 'Refresh' }).click();
       return false;
     },
-    { ...PATIENCE, every: 3000 },
+    { ...PATIENCE, every: 3000 }
   );
   await row(reply).getByText('The tide table is posted').waitFor(PATIENCE);
 
@@ -855,7 +860,7 @@ const checkRowsKept = async (me, friend) => {
         };
         requestAnimationFrame(tick);
       },
-      { ids: shown, quoting: reply },
+      { ids: shown, quoting: reply }
     );
 
     // Both checks held while the rooms change: a new message in the tower
@@ -880,12 +885,12 @@ const checkRowsKept = async (me, friend) => {
     });
     assert.ok(frames.length > 10, `too few frames: ${frames.length}`);
     const bad = frames.filter(
-      (f) => f.missing.length > 0 || f.replaced > 0 || !f.quote || Math.abs(f.moved ?? 99) > 1,
+      (f) => f.missing.length > 0 || f.replaced > 0 || !f.quote || Math.abs(f.moved ?? 99) > 1
     );
     assert.deepEqual(
       bad.slice(0, 5),
       [],
-      `${bad.length} of ${frames.length} frames lost, replaced or moved a shown row`,
+      `${bad.length} of ${frames.length} frames lost, replaced or moved a shown row`
     );
     assert.ok(frames.at(-1).rows > shown.length, 'the newer mention never came');
 
@@ -899,7 +904,7 @@ const checkRowsKept = async (me, friend) => {
       }
       return box;
     });
-    const header = page.getByText('Notification Messages', { exact: true });
+    const header = page.getByRole('heading', { name: 'Notifications', exact: true });
     const away = async () => {
       const box = await header.boundingBox();
       await page.mouse.move(box.x + 2, box.y + 2);
@@ -927,17 +932,12 @@ const checkRowsKept = async (me, friend) => {
         return seen.id === id && seen.scrollTop < 1;
       }, PATIENCE);
     const topOf = (id) =>
-      scroller.evaluate(
-        (box, eventId) => {
-          const node = box.querySelector(
-            `[data-testid="search-result"][data-event-id="${eventId}"]`,
-          );
-          return node
-            ? Math.round(node.getBoundingClientRect().top - box.getBoundingClientRect().top)
-            : null;
-        },
-        id,
-      );
+      scroller.evaluate((box, eventId) => {
+        const node = box.querySelector(`[data-testid="search-result"][data-event-id="${eventId}"]`);
+        return node
+          ? Math.round(node.getBoundingClientRect().top - box.getBoundingClientRect().top)
+          : null;
+      }, id);
     // The row under the reader stays where it was, and the newer row is
     // held above it.
     const heldFor = async (before, id, what) => {
@@ -947,7 +947,7 @@ const checkRowsKept = async (me, friend) => {
       const scrollTop = await scroller.evaluate((box) => box.scrollTop);
       assert.ok(
         top !== null && Math.abs(top - before.top) <= 1,
-        `${what}: the row under the reader moved (${JSON.stringify({ before, top, scrollTop })})`,
+        `${what}: the row under the reader moved (${JSON.stringify({ before, top, scrollTop })})`
       );
       assert.ok(scrollTop > 0, `${what}: the newer row was not held above`);
     };
@@ -973,12 +973,12 @@ const checkRowsKept = async (me, friend) => {
     if (touchable) {
       const touched = await firstInSight();
       await scroller.evaluate((box) =>
-        box.dispatchEvent(new TouchEvent('touchstart', { bubbles: true, touches: [] })),
+        box.dispatchEvent(new TouchEvent('touchstart', { bubbles: true, touches: [] }))
       );
       const underFinger = await mention(shed, 'Oars number 8 are drying');
       await heldFor(touched, underFinger, 'touch');
       await scroller.evaluate((box) =>
-        box.dispatchEvent(new TouchEvent('touchend', { bubbles: true, touches: [] })),
+        box.dispatchEvent(new TouchEvent('touchend', { bubbles: true, touches: [] }))
       );
       await showsAtTop(underFinger);
     }
@@ -1021,7 +1021,7 @@ const checkTwoAccounts = async (me, friend, second, secondAccount) => {
         await page.getByRole('button', { name: 'Refresh' }).click();
         return false;
       },
-      { ...PATIENCE, every: 3000 },
+      { ...PATIENCE, every: 3000 }
     );
   await openHomeNotifications(page);
   await listed(own);
@@ -1069,7 +1069,7 @@ const checkTwoAccounts = async (me, friend, second, secondAccount) => {
   assert.equal(
     frames.filter((shown) => !shown).length,
     0,
-    `the second account's row left the screen in ${frames.length} frames`,
+    `the second account's row left the screen in ${frames.length} frames`
   );
 
   // The first account's inbox has its own rows, none of the second's.
@@ -1123,7 +1123,7 @@ const checkIgnoredSender = async (me, other) => {
   const list = page.getByTestId('inbox-notifications');
   await list.waitFor(PATIENCE);
   const row = roomGroup(list, room).locator(
-    `[data-testid="search-result"][data-event-id="${said}"]`,
+    `[data-testid="search-result"][data-event-id="${said}"]`
   );
   await eventually(
     async () => {
@@ -1131,7 +1131,7 @@ const checkIgnoredSender = async (me, other) => {
       await page.getByRole('button', { name: 'Refresh' }).click();
       return false;
     },
-    { ...PATIENCE, every: 3000 },
+    { ...PATIENCE, every: 3000 }
   );
   const before = (await me.getAccountData('m.ignored_user_list').catch(() => null)) ?? {};
   await me.setAccountData('m.ignored_user_list', {
@@ -1188,7 +1188,7 @@ const checkEditedMention = async (me, friend) => {
       await page.getByRole('button', { name: 'Refresh' }).click();
       return false;
     },
-    { ...PATIENCE, every: 3000 },
+    { ...PATIENCE, every: 3000 }
   ).catch(() => {
     throw new Error('the edit that mentions the account is not listed');
   });
@@ -1223,7 +1223,7 @@ function installCommandAnswers() {
               asked.delete(down.id);
               const data = { t: 'res', id: down.id, ...answer };
               listener.call(this, new MessageEvent('message', { data }));
-            }),
+            })
         );
       },
     });
@@ -1273,7 +1273,7 @@ const checkFailedCheck = async (me, other) => {
         allowCustomHomeservers: false,
         hashRouter: { enabled: true, basename: '/' },
       },
-    }),
+    })
   );
   await context.addInitScript(installCommandAnswers);
   const tab = await context.newPage();
@@ -1295,7 +1295,7 @@ const checkFailedCheck = async (me, other) => {
     Reflect.set(window, 'failedCheckFrames', frames);
     const tick = () => {
       const list = document.querySelector('[data-testid="inbox-notifications"]');
-      if (list) frames.push(list.textContent.includes('No Notifications'));
+      if (list) frames.push(list.textContent.includes('No new notifications'));
       if (frames.length < 2000) requestAnimationFrame(tick);
     };
     requestAnimationFrame(tick);
@@ -1356,7 +1356,7 @@ const run = async () => {
         allowCustomHomeservers: false,
         hashRouter: { enabled: true, basename: '/' },
       },
-    }),
+    })
   );
   page = await context.newPage();
   page.on('pageerror', (error) => errors.push(error.message));
@@ -1394,19 +1394,19 @@ const run = async () => {
     assert.equal(await group.getByText('The ferry is late again').count(), 0);
 
     // Both ping by the default rules (every message in a direct chat is a
-    // mention), so "Highlighted" keeps both.
-    await list.getByText('Highlighted', { exact: true }).click();
+    // mention), so "Mentions" keeps both.
+    await list.getByRole('button', { name: 'Mentions', exact: true }).click();
     await eventually(
       async () => (await results.count()) === 1 && (await directResults.count()) === 1,
-      PATIENCE,
+      PATIENCE
     );
     await results.first().getByText('can you take the next one?', { exact: false }).waitFor();
 
     // A notification opens its room at the message.
-    await results.first().getByText('Open', { exact: true }).click();
+    await results.first().getByText('can you take the next one?', { exact: false }).click();
     await page.getByTestId('room-title').getByText('Harbor', { exact: true }).waitFor(PATIENCE);
     await eventually(
-      () => page.url().includes(encodeURIComponent(mention)) || page.url().includes(mention),
+      () => page.url().includes(encodeURIComponent(mention)) || page.url().includes(mention)
     );
   }
 
@@ -1434,7 +1434,9 @@ try {
     const text = page ? await page.evaluate(() => document.body.innerText).catch(() => '') : '';
     if (page) console.error(['URL', page.url()].join(': '));
     if (page && process.env.ROOM_TEST_SCREENSHOT) {
-      await page.screenshot({ path: `${process.env.ROOM_TEST_SCREENSHOT}-inbox-failure.png` }).catch(() => {});
+      await page
+        .screenshot({ path: `${process.env.ROOM_TEST_SCREENSHOT}-inbox-failure.png` })
+        .catch(() => {});
     }
     console.error(['PAGE', text.slice(0, 1500)].join(': '));
     const lines = consoleLines.filter((line) => !line.includes('externalized')).slice(-15);
@@ -1459,7 +1461,7 @@ try {
       ignoredSender: accounts.length > 3,
       failedCheck: accounts.length > 3,
       twoAccounts: accounts.length > 2,
-    }),
+    })
   );
 } finally {
   await browser.close();

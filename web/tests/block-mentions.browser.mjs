@@ -226,10 +226,10 @@ const run = async () => {
   }, PATIENCE);
   await page.keyboard.press('Escape');
 
-  //    d) Inbox (Highlighted): noisy's only-noisy-ping is NOT listed!
+  //    d) Notifications (Mentions): noisy's only-noisy-ping is NOT listed!
   await page.getByTestId('home-notifications').click();
   await page.getByTestId('inbox-notifications').waitFor(PATIENCE);
-  await page.getByRole('button', { name: 'Highlighted', exact: true }).click();
+  await page.getByRole('button', { name: 'Mentions', exact: true }).click();
   await page
     .getByTestId('notifications-loading')
     .waitFor({ state: 'detached', ...PATIENCE })
@@ -238,7 +238,7 @@ const run = async () => {
   const inboxText = await page.getByTestId('inbox-notifications').innerText();
   assert.ok(
     !inboxText.includes('only-noisy-ping'),
-    'blocked sender mention must not appear in Highlighted inbox'
+    'blocked sender mention must not appear among the mentions'
   );
 
   // 6) Reload the page: block MUST persist from account data!

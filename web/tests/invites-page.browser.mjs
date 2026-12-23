@@ -231,6 +231,47 @@ await mainViewSuite((check) => {
     await page.waitForTimeout(100);
   });
 
+  check('Block all ignores everyone who sent spam, and nobody else', {}, async (view) => {
+    const invite = (id, name, userId) =>
+      view.world('addRoom', {
+        roomId: `!${id}:example.org`,
+        name,
+        membership: 'invited',
+        inviter: { userId },
+      });
+    const wren = '@wren:example.org';
+    const odd = '@odd one:odd.example';
+    await open(view);
+    await invite('watch', 'Night Watch', '@ada:example.org');
+    await invite('museum', 'Torture Museum', wren);
+    await invite('tour', 'Torture Tour', wren);
+    await invite('tales', 'Torture Tales', odd);
+    await fold(view).click();
+
+    const block = view.button('Block all');
+    await view.world('refuse', 'user.ignore', 'Not now');
+    await block.click();
+    await pageOf(view).getByRole('alert').getByText('Not now').waitFor();
+    await view.world('allow', 'user.ignore');
+    await block.click();
+    await eventually(
+      async () => (await view.asked('user.ignore')).map(({ userIds }) => userIds.sort()),
+      [
+        [odd, wren],
+        [odd, wren],
+      ],
+      'both senders, each once, and not the sender of the other invitation'
+    );
+    // Nobody is left to block; the invitations stay until they are declined.
+    await block.waitFor({ state: 'detached' });
+    await pageOf(view).getByText('Torture Tales', { exact: true }).waitFor();
+    // More spam of someone already blocked brings nobody to block.
+    await invite('trial', 'Torture Trial', wren);
+    await pageOf(view).getByText('Torture Trial', { exact: true }).waitFor();
+    assert.equal(await block.count(), 0);
+    await view.button('Decline all spam').waitFor();
+  });
+
   check('one invitation of spam', {}, async (view) => {
     await open(view, SIGNALS);
     await fold(view).click();

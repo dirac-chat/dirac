@@ -148,16 +148,24 @@ try {
       at(`#/home/new-chat/?userId=${enc(stranger.userId)}`),
       () => page.locator('input[name="userIdInput"]'),
     ],
-    ['#/inbox/', at('#/home/notifications/'), () => page.getByText('Notification Messages')],
+    [
+      '#/inbox/',
+      at('#/home/notifications/'),
+      () => page.getByRole('heading', { name: 'Notifications', exact: true }),
+    ],
     [
       '#/inbox/notifications/?only=highlight',
       at('#/home/notifications/?only=highlight'),
-      () => page.getByText('Notification Messages'),
+      () => page.getByRole('heading', { name: 'Notifications', exact: true }),
     ],
     ['#/inbox/invites/', at('#/home/invites/'), () => page.getByText('Address Invite')],
     ['#/inbox/invites//', at('#/home/invites/'), () => page.getByText('Address Invite')],
     ['#/inbox/inv%69tes/', at('#/home/invites/'), () => page.getByText('Address Invite')],
-    ['#/%69nbox/', at('#/home/notifications/'), () => page.getByText('Notification Messages')],
+    [
+      '#/%69nbox/',
+      at('#/home/notifications/'),
+      () => page.getByRole('heading', { name: 'Notifications', exact: true }),
+    ],
     ['#/home/join/', at('#/home/'), () => list()],
     ['#/home/j%6Fin/', at('#/home/'), () => list()],
     // What creates something opens its box over the start page.
@@ -248,7 +256,7 @@ try {
       '#/inbox/?addAccount=1',
       at('#/home/notifications/?addAccount=1'),
       at('#/home/notifications/'),
-      () => page.getByText('Notification Messages'),
+      () => page.getByRole('heading', { name: 'Notifications', exact: true }),
     ],
   ];
   // eslint-disable-next-line no-restricted-syntax
@@ -301,7 +309,7 @@ try {
     [
       '#/inbox/?loginToken=forged-token-for-test',
       at('#/home/notifications/'),
-      () => page.getByText('Notification Messages'),
+      () => page.getByRole('heading', { name: 'Notifications', exact: true }),
     ],
   ];
   // eslint-disable-next-line no-restricted-syntax

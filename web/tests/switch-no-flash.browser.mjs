@@ -84,7 +84,7 @@ async function sample(page, label, action, expected = {}) {
             roomList: seen('[data-room-id], [data-testid="space-room-list"]'),
             call: seen('[aria-label="Join Call"]'),
             notificationsLoading: seen('[data-testid="notifications-loading"]'),
-            invitesSorting: seen('[data-testid="invites-sorting"]'),
+            invitesWaiting: seen('[data-testid="inbox-invites"] [data-waiting]'),
             newChatForm: seen('input[name="userIdInput"]'),
             settings: document.body.innerText.includes(legacyBuild ? 'Permissions' : 'Room Access'),
             sameComposer: oldComposer?.isConnected,
@@ -541,11 +541,11 @@ try {
       .getByTestId('home-room-list')
       .getByRole('link', { name: 'Notifications', exact: true });
     await sample(page, 'direct chat to notifications', () => notifications.click(), inHome);
-    await page.getByText('Notification Messages', { exact: true }).waitFor(wait);
+    await page.getByRole('heading', { name: 'Notifications', exact: true }).waitFor(wait);
     const invites = page.getByTestId('home-room-list').getByRole('link', { name: /^Invites/ });
     await sample(page, 'notifications to invites', () => invites.click(), {
       ...inHome,
-      invitesSorting: false,
+      invitesWaiting: false,
     });
     await page.getByText('Switch Invite', { exact: true }).waitFor(wait);
     await sample(page, 'invites to direct chat', () => chatRow.click(), inHome);

@@ -374,51 +374,6 @@ await mainViewSuite((check) => {
     await over.getByPlaceholder('#community:server').waitFor();
   });
 
-  check('Block All ignores everyone who sent spam, and nobody else', {}, async (view) => {
-    const { page } = view;
-    // The words in a room's name make its invite spam.
-    const invite = (id, name, userId) =>
-      view.world('addRoom', {
-        roomId: `!${id}:example.org`,
-        name,
-        membership: 'invited',
-        inviter: { userId },
-      });
-    const wren = '@wren:example.org';
-    const odd = '@odd one:odd.example';
-    await invite('watch', 'Night Watch', ADA);
-    await invite('museum', 'Torture Museum', wren);
-    await invite('tour', 'Torture Tour', wren);
-    await invite('tales', 'Torture Tales', odd);
-    await view.link('Invites 4').click();
-    await view.button('Spam 3').click();
-    await page.getByText('3 Spam Invites', { exact: true }).waitFor();
-
-    const block = view.button('Block All');
-    await view.world('refuse', 'user.ignore', 'Not now');
-    await block.click();
-    await eventually(async () => (await view.asked('user.ignore')).length, 1, 'asked once');
-    await eventually(() => block.isEnabled(), true, 'a refused one can be pressed again');
-    await view.world('allow', 'user.ignore');
-    await block.click();
-    await eventually(
-      async () => (await view.asked('user.ignore')).map(({ userIds }) => userIds.sort()),
-      [
-        [odd, wren],
-        [odd, wren],
-      ],
-      'both senders, each once, and not the sender of the other invite'
-    );
-    // Nobody is left to block; the invites stay until they are declined.
-    await block.waitFor({ state: 'detached' });
-    await page.getByText('3 Spam Invites', { exact: true }).waitFor();
-    // Another spam invite of someone already blocked brings nobody to block.
-    await invite('trial', 'Torture Trial', wren);
-    await page.getByText('4 Spam Invites', { exact: true }).waitFor();
-    assert.equal(await block.count(), 0);
-    await view.button('Decline All').waitFor();
-  });
-
   check('a room is found by its name', {}, async (view) => {
     const { page, over } = view;
     await view.button('Find a room').click();

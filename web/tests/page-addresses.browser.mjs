@@ -45,10 +45,10 @@ const PAGES = [
   ['/settings', 'settings'],
   ['/space-settings/', 'space-settings'],
   ['/home/search/', 'Message Search'],
-  ['/home/notifications/', 'Notification Messages'],
+  ['/home/notifications/', 'Notifications'],
   ['/home/invites/', 'Invites'],
   ['/home/new-chat/', 'Create Chat'],
-  ['/inbox/', 'Notification Messages'],
+  ['/inbox/', 'Notifications'],
   ['/inbox/invites/', 'Invites'],
   ['/direct/create/', 'Create Chat'],
   // The bare one leads on to the account's own server.
