@@ -21,6 +21,7 @@ import type {} from './pack-management.harness';
 import type {} from './pack-media.harness';
 import type {} from './received-pictures.harness';
 import type {} from './page-parts.harness';
+import type {} from './room-options.harness';
 import type {} from './search-settings.harness';
 import type {} from './shared-helpers.harness';
 import type {} from './shared-state.harness';
