@@ -8,10 +8,23 @@ import { openHarnessBrowser } from './support/harnessBrowser.mjs';
 
 const base = process.env.WHOLE_APP_TEST_URL ?? 'http://127.0.0.1:8099';
 const browser = await openHarnessBrowser(process.env.WHOLE_APP_TEST_BROWSER ?? 'msedge');
-const page = await browser.newPage({ viewport: { width: 1300, height: 900 } });
-page.setDefaultTimeout(8000);
 const errors = [];
-page.on('pageerror', (error) => errors.push(error.message));
+let page;
+let composer;
+
+/**
+ * Opens the client with nothing stored: it sends a message again that had no
+ * answer yet when its page closed, and that one would be the next check's.
+ */
+const open = async () => {
+  await page?.context().close();
+  page = await browser.newPage({ viewport: { width: 1300, height: 900 } });
+  page.setDefaultTimeout(8000);
+  page.on('pageerror', (error) => errors.push(error.message));
+  composer = page.getByRole('textbox').last();
+  await page.goto(`${base}/tests/whole-app.html`);
+  await composer.waitFor();
+};
 
 const ME = '@me:example.org';
 const app = (what, ...args) =>
@@ -25,7 +38,6 @@ const calls = (method) =>
         .map((call) => call.params),
     method
   );
-const composer = page.getByRole('textbox').last();
 
 /** Asks until there is an answer, and gives it. */
 const until = async (ask, what) => {
@@ -84,9 +96,7 @@ let checks = 0;
 const check = async (name, body) => {
   checks += 1;
   try {
-    await page.goto('about:blank');
-    await page.goto(`${base}/tests/whole-app.html`);
-    await composer.waitFor();
+    await open();
     await body();
   } catch (error) {
     failed.push(name);
