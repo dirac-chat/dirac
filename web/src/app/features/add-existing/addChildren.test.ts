@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { ChildContent } from '../lobby/spaceChildren';
+import { ChildContent } from '../space-rooms/spaceChildren';
 import { addChildren, AddChildrenIO } from './addChildren';
 
 const space = (

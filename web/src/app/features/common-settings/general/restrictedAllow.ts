@@ -1,6 +1,6 @@
 import { StateEvent } from '../../../../types/matrix/room';
 import { RoomPermissionsAPI } from '../../../hooks/useRoomPermissions';
-import { ChildContent, isListed } from '../../lobby/spaceChildren';
+import { ChildContent, isListed } from '../../space-rooms/spaceChildren';
 
 type AllowEntry = { type?: unknown; room_id?: unknown; [key: string]: unknown };
 
