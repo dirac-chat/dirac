@@ -1,0 +1,42 @@
+[package]
+name = "turn"
+version = "0.17.3"
+authors = ["Rain Liu <yliu@webrtc.rs>"]
+edition = "2021"
+description = "A pure Rust implementation of TURN"
+license = "MIT/Apache-2.0"
+documentation = "https://docs.rs/turn"
+homepage = "https://webrtc.rs"
+repository = "https://github.com/webrtc-rs/webrtc/tree/master/turn"
+
+[features]
+metrics = []
+
+[dependencies]
+util = { package = "webrtc-util", version = "0.17.1", default-features = false, features = ["conn", "vnet"] }
+stun = "0.17.0"
+tokio = { version = "1.32.0", features = [
+    "fs",
+    "io-util",
+    "io-std",
+    "macros",
+    "net",
+    "parking_lot",
+    "rt",
+    "rt-multi-thread",
+    "signal",
+    "sync",
+    "time",
+] }
+tokio-util = "0.7"
+futures = "0.3"
+async-trait = "0.1"
+log = "0.4"
+base64 = "0.22.1"
+rand = "0.9"
+precis-profiles = "0.1.13"
+subtle = "2"
+ring = "0.17.14"
+md-5 = "0.10"
+thiserror = "1"
+portable-atomic = "1.6"
