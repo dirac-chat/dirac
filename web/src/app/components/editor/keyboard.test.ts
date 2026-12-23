@@ -5,7 +5,7 @@ import { Descendant, Editor } from 'slate';
 import { caretAt, editorWith, line, outline } from '../../../../tests/support/slateEditor';
 import { BLOCK_HOTKEYS, INLINE_HOTKEYS, toggleKeyboardShortcut } from './keyboard';
 import { BlockType, MarkType } from './types';
-import { createEmoticonElement, isMarkActive, toggleMark } from './utils';
+import { createEmoticonElement, isMarkActive, toggleBlock, toggleMark } from './utils';
 
 /** A press such as `Ctrl+Shift+b`; says whether it was kept from the browser too. */
 const press = (editor: Editor, keys: string) => {
@@ -202,7 +202,19 @@ test('Backspace in an empty editor changes nothing', () => {
 });
 
 test('Backspace right after a piece in a line deletes what is before the caret', () => {
-  const editor = editorWith(line('Hi ', createEmoticonElement('🙂', 'smile')));
+  const smile = () => createEmoticonElement('🙂', 'smile');
+  const editor = editorWith(line('Hi ', smile()));
   assert.equal(press(editor, 'Backspace').taken, true);
   assert.deepEqual(editor.children, [line('Hi ')]);
+  // The line stays the kind it is, also when the piece is all there is in it.
+  [BlockType.Heading, BlockType.BlockQuote, BlockType.UnorderedList].forEach((format) => {
+    ['Hi ', ''].forEach((before) => {
+      const other = editorWith(line(before, smile()));
+      toggleBlock(other, format);
+      const [kind] = outline(other);
+      assert.equal(press(other, 'Backspace').taken, true);
+      assert.deepEqual(outline(other), [kind]);
+      assert.ok(!JSON.stringify(other.children).includes('smile'), kind);
+    });
+  });
 });

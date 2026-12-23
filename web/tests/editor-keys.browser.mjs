@@ -290,6 +290,30 @@ await textEditorSuite((check) => {
     }
   });
 
+  check('Backspace behind a piece deletes the piece in every kind of line', {}, async (editor) => {
+    const pieces = [
+      '[emoji 🌱]',
+      '[emoji mxc://example.org/hallwave]',
+      '[mention @ada:example.org]',
+    ];
+    for (const piece of pieces) {
+      for (const kind of ['p', 'h2', 'ol', 'ul', 'quote']) {
+        const single = kind === 'p' || kind === 'h2';
+        for (const at of single ? [0] : [0, 1, 2]) {
+          const lines = single ? ['one'] : [...THREE];
+          const without = [[kind, ...lines]];
+          lines[at] += piece;
+          const withPiece = [[kind, ...lines]];
+          await editor.fill(withPiece, single ? [0, 2] : [0, at, 2], 0);
+          await editor.press('Backspace');
+          await editor.has(without, `${piece} at the end of line ${at} of ${kind}`);
+          await editor.press('Control+z');
+          await editor.has(withPiece, 'one undo brings the piece back');
+        }
+      }
+    }
+  });
+
   check('Ctrl+Z takes back, Ctrl+Y and Ctrl+Shift+Z do again', {}, async (editor) => {
     await editor.fill([['p', 'one']]);
     await editor.press('Control+7');
