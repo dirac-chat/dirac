@@ -18,6 +18,8 @@ export function EmojiBoardTabs({
       <Badge
         style={styles}
         as="button"
+        type="button"
+        aria-pressed={tab === EmojiBoardTab.Sticker}
         variant="Secondary"
         fill={tab === EmojiBoardTab.Sticker ? 'Solid' : 'None'}
         size="500"
@@ -30,6 +32,8 @@ export function EmojiBoardTabs({
       <Badge
         style={styles}
         as="button"
+        type="button"
+        aria-pressed={tab === EmojiBoardTab.Emoji}
         variant="Secondary"
         fill={tab === EmojiBoardTab.Emoji ? 'Solid' : 'None'}
         size="500"

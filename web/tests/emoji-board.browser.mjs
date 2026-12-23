@@ -91,14 +91,14 @@ class Board {
   /** The names of the column's buttons, from top to bottom. */
   sidebar() {
     return this.page
-      .locator('button[aria-pressed]')
+      .locator('button[aria-pressed][aria-label]')
       .evaluateAll((buttons) => buttons.map((one) => one.getAttribute('aria-label')));
   }
 
   /** The column's button that is marked as where the board stands. */
   marked() {
     return this.page
-      .locator('button[aria-pressed="true"]')
+      .locator('button[aria-pressed="true"][aria-label]')
       .evaluateAll((buttons) => buttons.map((one) => one.getAttribute('aria-label')));
   }
 
@@ -485,6 +485,17 @@ check(
     ]);
   }
 );
+
+check('the tabs say which one is chosen', { open: { tabs: true } }, async (board, page) => {
+  const chosen = (pressed) =>
+    page
+      .getByRole('button', { name: /^(Sticker|Emoji)$/, pressed })
+      .evaluateAll((tabs) => tabs.map((tab) => tab.textContent));
+  assert.deepEqual([await chosen(true), await chosen(false)], [['Emoji'], ['Sticker']]);
+  await board.button('Sticker').click();
+  await eventually(() => chosen(true), ['Sticker']);
+  assert.deepEqual(await chosen(false), ['Emoji']);
+});
 
 check('without a host for them there are no tabs', {}, async (board) => {
   assert.equal(await board.button('Sticker').count(), 0);
