@@ -4,6 +4,10 @@
 //! (`account::blocked_mentions`), which anyone holding a list of IDs can
 //! match, and the SDK's request and event-handler diagnostics, and errors
 //! that carry a request's address, name it in full. Only the prefix stays.
+//!
+//! The address of a request that failed, which names the homeserver, the
+//! room or the person asked about and where the sync is, is left out too:
+//! the HTTP client ends its error with it.
 
 use std::{borrow::Cow, io};
 
@@ -12,8 +16,43 @@ const PREFIX: &str = "chat.dirac.blocked_mentions.v1.";
 /// What takes a digest's place.
 const HIDDEN: &str = "…";
 
-/// `line` with the digest after each occurrence of the prefix left out.
+/// What comes before a failed request's address in the HTTP client's error,
+/// as text and as `Debug` gives it, and what ends the address there.
+const ADDRESSES: [(&str, char); 2] = [("for url (", ')'), ("url: \"", '"')];
+
+/// `line` with the digest after each occurrence of the prefix, and the
+/// address of each request that failed, left out.
 pub fn redact(line: &str) -> Cow<'_, str> {
+    let mut line = without_digests(line);
+    for (before, end) in ADDRESSES {
+        if let Cow::Owned(shorter) = without_addresses(&line, before, end) {
+            line = Cow::Owned(shorter);
+        }
+    }
+    line
+}
+
+/// `line` with what stands between each `before` and the last `end` of the
+/// same word left out: an address has no spaces, and may hold an `end`.
+fn without_addresses<'a>(line: &'a str, before: &str, end: char) -> Cow<'a, str> {
+    if !line.contains(before) {
+        return Cow::Borrowed(line);
+    }
+    let mut out = String::with_capacity(line.len());
+    let mut rest = line;
+    while let Some(at) = rest.find(before) {
+        let after = at + before.len();
+        out.push_str(&rest[..after]);
+        out.push_str(HIDDEN);
+        rest = &rest[after..];
+        let word = rest.find(char::is_whitespace).unwrap_or(rest.len());
+        rest = &rest[rest[..word].rfind(end).unwrap_or(word)..];
+    }
+    out.push_str(rest);
+    Cow::Owned(out)
+}
+
+fn without_digests(line: &str) -> Cow<'_, str> {
     if !line.contains(PREFIX) {
         return Cow::Borrowed(line);
     }
@@ -73,9 +112,32 @@ mod tests {
         assert!(!written.contains(hash), "{written}");
         assert_eq!(
             written.matches("chat.dirac.blocked_mentions.v1.…").count(),
-            3
+            2
         );
-        assert!(written.ends_with("…?x=1)\n"));
+        assert!(written.ends_with("for url (…)\n"));
         assert_eq!(redact("nothing here"), "nothing here");
+    }
+
+    /// The log says why a request failed, not where it went.
+    #[tokio::test]
+    async fn the_address_of_a_failed_request_is_left_out() {
+        use matrix_sdk::reqwest;
+
+        let address = "http://127.0.0.1:1/rooms/!room(1):example.org/messages?from=t1";
+        let error = reqwest::get(address).await.unwrap_err();
+        for line in [
+            format!("INFO a request got no answer error={error}: refused\n"),
+            format!("WARN could not load error={error:?}\n"),
+        ] {
+            assert!(line.contains("example.org"), "{line}");
+            let written = redact(&line);
+            assert!(!written.contains("example.org"), "{written}");
+            assert!(!written.contains("from=t1"), "{written}");
+            assert!(written.contains('…'), "{written}");
+        }
+        let line = format!("INFO error={error}: refused\n");
+        assert!(redact(&line).ends_with("for url (…): refused\n"));
+        let twice = "for url (https://a.example/x) then for url (https://b.example/y)";
+        assert_eq!(redact(twice), "for url (…) then for url (…)");
     }
 }
