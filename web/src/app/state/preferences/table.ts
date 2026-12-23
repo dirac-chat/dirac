@@ -411,7 +411,7 @@ export const isSettingName = (name: string): name is SettingName =>
 /** The part of an account a setting is kept in; undefined for this device's own. */
 export const partOf = (name: SettingName): SettingsPart | undefined => {
   if (name === 'keywords') return 'accountPrivate';
-  if (name === 'exploreServers') return 'you';
+  if (name === 'exploreServers') return 'youPrivate';
   return name in SETTINGS ? SETTINGS[name as SettingKey].part : undefined;
 };
 

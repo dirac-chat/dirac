@@ -2007,9 +2007,14 @@ async fn erase_stored(
         host.remove(&super::unread::rules_key(slot))
             .await
             .context("removing the unread rules")?;
-        host.remove(&super::settings::record_key(slot))
-            .await
-            .context("removing the settings kept here")?;
+        for key in [
+            super::settings::record_key(slot),
+            super::settings::aside_key(slot),
+        ] {
+            host.remove(&key)
+                .await
+                .context("removing the settings kept here")?;
+        }
         host.remove(&super::presence::idle_key(slot))
             .await
             .context("removing the account's idle")?;
@@ -3857,7 +3862,8 @@ impl Inner {
         ));
         let book = Arc::new(super::ledger::Book::default());
         let settings =
-            super::settings::Settings::load(self.host.clone(), &self.slot, user_id.as_str()).await;
+            super::settings::Settings::load(self.host.clone(), &self.slot, user_id.as_str(), fresh)
+                .await;
         let active = Arc::new(Active {
             client: client.clone(),
             sync: sync.clone(),

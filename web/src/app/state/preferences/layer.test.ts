@@ -212,6 +212,15 @@ test('the first start offers what was chosen, and no screen changes for it', asy
   backends.forEach((backend) => assert.deepEqual(backend.asked, []));
 });
 
+test('an account the page has not taken in yet is on its careful side', async () => {
+  const device = newDevice();
+  const { layer, show, settle } = open(device, new Map([[ANN, new Backend()]]));
+  layer.accountsAre([ANN]);
+  await settle();
+  assert.deepEqual([show('activity', ANN), show('activity', WORK)], [true, false]);
+  assert.equal(show('levels.dm', WORK), show('levels.dm', ANN));
+});
+
 test('a change shows at once, is asked once, and nothing said before it takes it back', async () => {
   const device = newDevice();
   const ann = new Backend({ theme: 'dark', 'levels.dm': 'ignore' });
@@ -286,26 +295,26 @@ test('two tabs that change something at once both keep it', async () => {
   await b.settle();
   // Neither has heard of the other's change.
   a.layer.set('theme', 'dark');
-  b.layer.set('clock24', true);
+  b.layer.set('monochrome', true);
   a.layer.set('keywords', ['tea'], ANN);
   b.layer.set('keywords', ['tea', 'milk'], ANN);
   a.layer.set('exploreServers', ['one.example']);
   b.layer.set('exploreServers', ['one.example', 'two.example']);
   a.layer.reload();
-  assert.deepEqual([a.show('theme'), a.show('clock24')], ['dark', true]);
+  assert.deepEqual([a.show('theme'), a.show('monochrome')], ['dark', true]);
   assert.deepEqual(a.show('keywords', ANN), ['tea', 'milk']);
   assert.deepEqual(a.show('exploreServers'), ['one.example', 'two.example']);
   await a.settle();
   await b.settle();
   assert.deepEqual(ann.values, {
     theme: 'dark',
-    clock24: true,
+    monochrome: true,
     'keyword:tea': true,
     'keyword:milk': true,
     'exploreServer:one.example': true,
     'exploreServer:two.example': true,
   });
-  assert.deepEqual([b.show('theme'), b.show('clock24')], ['dark', true]);
+  assert.deepEqual([b.show('theme'), b.show('monochrome')], ['dark', true]);
 });
 
 test('an older version finds what shows, and what it changes counts, the private only toward care', async () => {
@@ -450,10 +459,10 @@ test('a storage that takes nothing loses nothing in this page', async () => {
   await settle();
   device.storage.refuses = true;
   layer.set('theme', 'dark');
-  layer.set('clock24', true);
-  assert.deepEqual([show('theme'), show('clock24')], ['dark', true]);
+  layer.set('monochrome', true);
+  assert.deepEqual([show('theme'), show('monochrome')], ['dark', true]);
   await settle();
-  assert.deepEqual(ann.values, { theme: 'dark', clock24: true });
+  assert.deepEqual(ann.values, { theme: 'dark', monochrome: true });
 });
 
 test('a record that cannot be read starts over, and one value of it goes alone', async () => {
@@ -461,7 +470,7 @@ test('a record that cannot be read starts over, and one value of it goes alone',
   const backends = new Map([[ANN, new Backend()]]);
   const first = open(device, backends);
   first.layer.accountsAre([ANN]);
-  first.layer.set('clock24', true);
+  first.layer.set('monochrome', true);
   first.layer.set('theme', 'dark');
   await first.settle();
   const whole = device.storage.getItem(YOU_KEY) as string;
@@ -472,10 +481,10 @@ test('a record that cannot be read starts over, and one value of it goes alone',
     device.storage.setItem(accountSettingsKey(ANN), account);
     const next = open(device, backends);
     next.layer.accountsAre([ANN]);
-    const before = [next.show('clock24'), next.show('theme')];
+    const before = [next.show('monochrome'), next.show('theme')];
     await next.settle();
     // The account has them all the same.
-    assert.deepEqual([next.show('clock24'), next.show('theme')], [true, 'dark'], you);
+    assert.deepEqual([next.show('monochrome'), next.show('theme')], [true, 'dark'], you);
     assert.equal(next.layer.state?.you.halves.you.state, 'together', you);
     return before;
   };
@@ -485,7 +494,10 @@ test('a record that cannot be read starts over, and one value of it goes alone',
     await start(damaged[index]);
   }
   const { you, gave } = JSON.parse(whole);
-  const without = { ...you, own: { ...you.own, theme: 5, clock24: { v: true }, other: { v: 1 } } };
+  const without = {
+    ...you,
+    own: { ...you.own, theme: 5, monochrome: { v: true }, other: { v: 1 } },
+  };
   assert.deepEqual(await start(JSON.stringify({ you: without, gave })), [true, 'system']);
   const lists = { ...you, waiting: 'theme', seen: [1, null] };
   assert.deepEqual(await start(JSON.stringify({ you: lists, gave: [] })), [true, 'dark']);

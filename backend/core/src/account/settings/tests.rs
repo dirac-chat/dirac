@@ -25,6 +25,10 @@ struct Home {
     refusals: VecDeque<(u16, Value)>,
     /// Every connection drops.
     away: bool,
+    /// The account's encryption keys, as `/keys/query` serves them; none
+    /// are taken while `without_keys`.
+    keys: Value,
+    without_keys: bool,
 }
 
 type Shared = Arc<Mutex<Home>>;
@@ -43,9 +47,66 @@ impl Home {
     }
 }
 
+/// Keeps and serves the keys of the account's one device and its identity.
+fn answer_keys(home: &mut Home, received: &fake::Received) -> Option<(u16, Value)> {
+    const ME: &str = "@me:example.org";
+    let (_, what) = received.path.split_once("/_matrix/client/v3/keys/")?;
+    let body = &received.body;
+    match what {
+        "upload" => {
+            if body["device_keys"].is_object() {
+                let device = body["device_keys"]["device_id"].as_str()?;
+                home.keys["device_keys"][ME][device] = body["device_keys"].clone();
+            }
+            let counts = json!({ "one_time_key_counts": { "signed_curve25519": 50 } });
+            Some((200, counts))
+        }
+        "device_signing/upload" if home.without_keys => {
+            Some((403, json!({ "errcode": "M_FORBIDDEN", "error": "no" })))
+        }
+        "device_signing/upload" => {
+            for (sent, served) in [
+                ("master_key", "master_keys"),
+                ("self_signing_key", "self_signing_keys"),
+                ("user_signing_key", "user_signing_keys"),
+            ] {
+                home.keys[served][ME] = body[sent].clone();
+            }
+            Some((200, json!({})))
+        }
+        "signatures/upload" => {
+            for (device, signed) in body[ME].as_object()? {
+                let known = &mut home.keys["device_keys"][ME][device];
+                if let Some(signatures) = signed["signatures"][ME].as_object()
+                    && known.is_object()
+                {
+                    for (key, signature) in signatures {
+                        known["signatures"][ME][key] = signature.clone();
+                    }
+                }
+            }
+            Some((200, json!({ "failures": {} })))
+        }
+        "query" => {
+            // Of an account without any it says so, as a homeserver does:
+            // the setup of the identity asks once, maybe before the device
+            // sent its keys.
+            let mut keys = home.keys.clone();
+            if !keys["device_keys"][ME].is_object() {
+                keys["device_keys"][ME] = json!({});
+            }
+            Some((200, keys))
+        }
+        _ => None,
+    }
+}
+
 fn answer(home: &Shared, received: &fake::Received) -> Option<(u16, Value)> {
     if home.lock().unwrap().away {
         return Some((0, Value::Null));
+    }
+    if let Some(answer) = answer_keys(&mut home.lock().unwrap(), received) {
+        return Some(answer);
     }
     if received
         .path
@@ -99,14 +160,19 @@ fn change(key: &str, value: Value) -> SetSettingsParams {
     }
 }
 
-async fn until(what: &str, mut is: impl FnMut() -> bool) {
+async fn until(what: &str, is: impl FnMut() -> bool) {
+    until_or_say(what, is, String::new).await;
+}
+
+/// `until`, with what is `known` when it never is.
+async fn until_or_say(what: &str, mut is: impl FnMut() -> bool, known: impl Fn() -> String) {
     for _ in 0..1500 {
         if is() {
             return;
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    panic!("never {what}");
+    panic!("never {what}: {}", known());
 }
 
 fn value(active: &Active, name: &str) -> Option<Value> {
@@ -132,7 +198,7 @@ async fn a_change_reaches_the_account_and_another_device_s_comes_back() {
         .await
         .unwrap();
     active
-        .set_settings(change("clock24", json!(true)))
+        .set_settings(change("monochrome", json!(true)))
         .await
         .unwrap();
     assert!(active.settings.shown.get().you.waiting);
@@ -144,17 +210,17 @@ async fn a_change_reaches_the_account_and_another_device_s_comes_back() {
     let theirs = {
         let mut home = home.lock().unwrap();
         assert_eq!(home.has("theme"), json!("dark"));
-        assert_eq!(home.has("clock24"), json!(true));
+        assert_eq!(home.has("monochrome"), json!(true));
         let mut theirs = home.events[PREFERENCES].1.clone();
         let time = theirs["s"]["theme"]["t"].as_u64().unwrap();
         theirs["s"]["theme"] = json!({ "v": "light", "t": time + 1 });
-        theirs["s"]["dateFormat"] = json!({ "v": "YYYY-MM-DD", "t": time + 1 });
+        theirs["s"]["messageLayout"] = json!({ "v": "compact", "t": time + 1 });
         home.put(PREFERENCES, theirs.clone());
         theirs
     };
     until("told", || value(&active, "theme") == Some(json!("light"))).await;
-    assert_eq!(value(&active, "dateFormat"), Some(json!("YYYY-MM-DD")));
-    assert_eq!(value(&active, "clock24"), Some(json!(true)));
+    assert_eq!(value(&active, "messageLayout"), Some(json!("compact")));
+    assert_eq!(value(&active, "monochrome"), Some(json!(true)));
     tokio::time::sleep(Duration::from_secs(3)).await;
     {
         let home = home.lock().unwrap();
@@ -192,7 +258,7 @@ async fn a_homeserver_that_asks_for_a_pause_gets_it() {
     // What the user does meanwhile waits as well.
     tokio::time::sleep(Duration::from_millis(500)).await;
     active
-        .set_settings(change("clock24", json!(true)))
+        .set_settings(change("monochrome", json!(true)))
         .await
         .unwrap();
     assert!(active.settings.shown.get().you.waiting);
@@ -203,7 +269,7 @@ async fn a_homeserver_that_asks_for_a_pause_gets_it() {
         let apart = home.asked[1].0 - home.asked[0].0;
         assert!(apart >= Duration::from_millis(6900), "{apart:?}");
         assert_eq!(home.has("theme"), json!("dark"));
-        assert_eq!(home.has("clock24"), json!(true));
+        assert_eq!(home.has("monochrome"), json!(true));
     }
     account.shutdown().await;
     drop((account, active));
@@ -230,7 +296,7 @@ async fn what_the_homeserver_refuses_is_said_and_not_repeated() {
     tokio::time::sleep(Duration::from_secs(6)).await;
     assert_eq!(home.lock().unwrap().asked.len(), 1);
     active
-        .set_settings(change("clock24", json!(true)))
+        .set_settings(change("monochrome", json!(true)))
         .await
         .unwrap();
     until("taken", || home.lock().unwrap().has("theme") == "dark").await;
@@ -260,13 +326,13 @@ async fn a_change_made_without_a_connection_outlives_the_app() {
     {
         let mut home = home.lock().unwrap();
         assert_eq!(home.events.get(PREFERENCES), None);
-        let theirs = json!({ "v": 1, "s": { "clock24": { "v": true, "t": 7 } } });
+        let theirs = json!({ "v": 1, "s": { "monochrome": { "v": true, "t": 7 } } });
         home.put(PREFERENCES, theirs);
         home.away = false;
     }
     until("written", || home.lock().unwrap().has("theme") == "dark").await;
-    assert_eq!(home.lock().unwrap().has("clock24"), json!(true));
-    assert_eq!(value(&active, "clock24"), Some(json!(true)));
+    assert_eq!(home.lock().unwrap().has("monochrome"), json!(true));
+    assert_eq!(value(&active, "monochrome"), Some(json!(true)));
     account.shutdown().await;
     drop((account, active));
     std::fs::remove_dir_all(dir).unwrap();
@@ -358,6 +424,331 @@ async fn a_record_that_cannot_be_read_does_not_stop_a_start() {
         until("back", || value(&active, "theme") == Some(json!("dark"))).await;
     }
     assert_eq!(home.lock().unwrap().asked.len(), 1, "nothing is written");
+    account.shutdown().await;
+    drop((account, active));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// The file that holds `text`, below `dir`.
+#[cfg(unix)]
+fn file_with(dir: &std::path::Path, text: &str) -> Option<std::path::PathBuf> {
+    std::fs::read_dir(dir).ok()?.flatten().find_map(|entry| {
+        let path = entry.path();
+        if path.is_dir() {
+            return file_with(&path, text);
+        }
+        let content = std::fs::read(&path).ok()?;
+        let found = String::from_utf8_lossy(&content).contains(text);
+        found.then_some(path)
+    })
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_record_the_storage_cannot_give_stays_and_is_read_later() {
+    use std::os::unix::fs::PermissionsExt;
+
+    use dirac_protocol::settings::{SettingsChoice, SettingsPart, SettingsState};
+
+    let home = Shared::default();
+    let of = home.clone();
+    let (account, active, dir, _) = tests::signed_in(move |received| answer(&of, received)).await;
+    known(&active).await;
+    active
+        .choose_settings(ChooseSettingsParams {
+            part: SettingsPart::Account,
+            choice: SettingsChoice::Apart,
+        })
+        .await
+        .unwrap();
+    let level = |value: &str| change("levels.dm", json!(value));
+    active.set_settings(level("ignore")).await.unwrap();
+    drop(active);
+    account.shutdown().await;
+    let file = file_with(&dir, "levels.dm").expect("the record");
+    let before = std::fs::read(&file).unwrap();
+    let mode = |mode| std::fs::set_permissions(&file, std::fs::Permissions::from_mode(mode));
+
+    mode(0o000).unwrap();
+    let (account, active) = tests::restarted(account, &dir).await;
+    known(&active).await;
+    // Nothing is known of what this device goes by: nothing is said, taken
+    // or written.
+    assert_eq!(
+        active.settings.current().account.kept,
+        SettingsKept::Unknown
+    );
+    assert!(active.set_settings(level("notifyLoud")).await.is_err());
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    mode(0o600).unwrap();
+    assert_eq!(std::fs::read(&file).unwrap(), before);
+    assert!(home.lock().unwrap().asked.is_empty());
+
+    // It is read as soon as that works, and says what it said.
+    let of = |active: &Active| {
+        let account = active.settings.current().account;
+        (account.state, account.values.get("levels.dm").cloned())
+    };
+    active
+        .set_settings(change("theme", json!("dark")))
+        .await
+        .unwrap();
+    assert_eq!(of(&active), (SettingsState::Apart, Some(json!("ignore"))));
+    until("written", || home.lock().unwrap().has("theme") == "dark").await;
+    drop(active);
+    account.shutdown().await;
+    let (account, active) = tests::restarted(account, &dir).await;
+    known(&active).await;
+    assert_eq!(of(&active), (SettingsState::Apart, Some(json!("ignore"))));
+    account.shutdown().await;
+    drop((account, active));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_record_with_words_of_a_newer_version_is_kept_aside() {
+    let home = Shared::default();
+    let of = home.clone();
+    let (account, active, dir, _) = tests::signed_in(move |received| answer(&of, received)).await;
+    known(&active).await;
+    active
+        .set_settings(change("theme", json!("dark")))
+        .await
+        .unwrap();
+    until("done", || !active.settings.shown.get().you.waiting).await;
+    let host = active.settings.host.clone();
+    drop(active);
+    account.shutdown().await;
+    let stored = host.load(&record_key("slot")).await.unwrap().unwrap();
+    assert_eq!(host.load(&aside_key("slot")).await.unwrap(), None);
+    let mut newer: Value = serde_json::from_str(&stored).unwrap();
+    newer["record"]["note"] = json!("somethingNewer");
+    let newer = newer.to_string();
+    host.save(&record_key("slot"), &newer).await.unwrap();
+    home.lock().unwrap().away = true;
+    let (account, active) = tests::restarted(account, &dir).await;
+    assert_eq!(value(&active, "theme"), Some(json!("dark")));
+    active
+        .set_settings(change("monochrome", json!(true)))
+        .await
+        .unwrap();
+    assert_eq!(host.load(&aside_key("slot")).await.unwrap(), Some(newer));
+    home.lock().unwrap().away = false;
+    let inner = account.inner.clone();
+    drop(active);
+    inner.logout(&inner.bind(None)).await.unwrap();
+    // It goes with the account.
+    for key in [record_key("slot"), aside_key("slot")] {
+        assert_eq!(host.load(&key).await.unwrap(), None);
+    }
+    account.shutdown().await;
+    drop((account, inner));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_this_device_goes_by_shows_until_the_user_is_asked() {
+    use dirac_protocol::settings::{OfferedSetting, SettingsChoice, SettingsPart, SettingsState};
+
+    let home = Shared::default();
+    let of = home.clone();
+    let (mut account, mut active, dir, _) =
+        tests::signed_in(move |received| answer(&of, received)).await;
+    known(&active).await;
+    let mine = OfferSettingsParams {
+        part: SettingsPart::You,
+        values: vec![OfferedSetting {
+            key: "theme".to_owned(),
+            value: json!("dark"),
+            chosen: true,
+            age: None,
+        }],
+        later: false,
+    };
+    active.offer_settings(mine).await.unwrap();
+    until("written", || home.lock().unwrap().has("theme") == "dark").await;
+    for _ in 0..5 {
+        until("done", || !active.settings.shown.get().you.waiting).await;
+        drop(active);
+        account.shutdown().await;
+        // Another device gave its settings a moment later, and they stand.
+        let other = json!({
+            "v": 1, "set": doc::set_name(doc::now() + 1000),
+            "s": { "messageLayout": { "v": "compact", "t": 0 } },
+        });
+        home.lock().unwrap().put(PREFERENCES, other);
+        (account, active) = tests::restarted(account, &dir).await;
+        let mut shown = active.settings.shown.subscribe_reset();
+        let asked = async {
+            while let Some(now) = shown.next().await {
+                if now.you.state == SettingsState::Undecided {
+                    return now.you;
+                }
+                assert!(now.you.state == SettingsState::Together);
+                assert_eq!(now.you.values.get("theme"), Some(&json!("dark")));
+            }
+            unreachable!("the settings are there as long as the account");
+        };
+        let asked = tokio::time::timeout(Duration::from_secs(30), asked).await;
+        assert_eq!(asked.unwrap().differs, ["theme"]);
+        // The user keeps the account's, chooses the theme again, and it goes on.
+        let (part, choice) = (SettingsPart::You, SettingsChoice::Together);
+        active
+            .choose_settings(ChooseSettingsParams { part, choice })
+            .await
+            .unwrap();
+        active
+            .set_settings(change("theme", json!("dark")))
+            .await
+            .unwrap();
+        until("written", || home.lock().unwrap().has("theme") == "dark").await;
+    }
+    account.shutdown().await;
+    drop((account, active));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_private_choice_is_encrypted_and_read_again() {
+    const PRIVATE: &str = "chat.dirac.private";
+    let home = Shared::default();
+    let of = home.clone();
+    let (account, active, dir, log) = tests::signed_in(move |received| answer(&of, received)).await;
+    known(&active).await;
+    let private = |active: &Active| active.settings.current().account_private;
+    active
+        .set_settings(change("activity", json!(false)))
+        .await
+        .unwrap();
+    active
+        .set_settings(change("keyword:kettle", json!(true)))
+        .await
+        .unwrap();
+    let event = |home: &Shared| {
+        let home = home.lock().unwrap();
+        home.events.get(PRIVATE).map(|(_, content)| content.clone())
+    };
+    let so_far = || format!("{:?}\n{}", private(&active), log.lock().unwrap().join("\n"));
+    until_or_say("written", || event(&home).is_some(), so_far).await;
+    until("done", || !private(&active).waiting).await;
+    let written = event(&home).unwrap();
+    let text = written.to_string();
+    assert!(
+        !text.contains("activity") && !text.contains("kettle"),
+        "{text}"
+    );
+    assert_eq!(home.lock().unwrap().events.get(PREFERENCES), None);
+    // It comes back with the sync and changes nothing.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let now = private(&active);
+    assert_eq!((now.locked, now.waiting, now.careful), (None, false, false));
+    assert_eq!(now.values["activity"], json!(false));
+
+    // The next start reads it without anything kept beside the session.
+    let host = active.settings.host.clone();
+    drop(active);
+    account.shutdown().await;
+    host.remove(&record_key("slot")).await.unwrap();
+    let (account, active) = tests::restarted(account, &dir).await;
+    until("read", || {
+        private(&active).values.get("activity") == Some(&json!(false))
+    })
+    .await;
+    assert_eq!(active.settings.current().keywords, ["kettle"]);
+
+    // Another account's event, and one put together by the homeserver, say
+    // nothing and take nothing.
+    let identity = written["key"].as_str().unwrap().to_owned();
+    for forged in [
+        json!({ "v": 1, "key": identity, "nonce": written["nonce"], "data": "AAAA" }),
+        json!({ "v": 1, "account": { "activity": { "v": true, "t": 9 } } }),
+    ] {
+        home.lock().unwrap().put(PRIVATE, forged);
+        until("noticed", || {
+            private(&active).locked == Some(SettingsLock::Damaged)
+        })
+        .await;
+        assert_eq!(private(&active).values["activity"], json!(false));
+        home.lock().unwrap().put(PRIVATE, written.clone());
+        until("well again", || private(&active).locked.is_none()).await;
+    }
+    assert_eq!(home.lock().unwrap().asked.len(), 1);
+    let log = log.lock().unwrap().clone();
+    assert!(
+        !log.iter()
+            .any(|line| line.contains("kettle") || line.contains("/v3/sync"))
+    );
+    account.shutdown().await;
+    drop((account, active));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_change_of_trust_does_not_stop_a_write_under_way() {
+    let home = Shared::default();
+    let of = home.clone();
+    let (account, active, dir, _) = tests::signed_in(move |received| answer(&of, received)).await;
+    known(&active).await;
+    let waiting = || active.settings.current().account_private.waiting;
+    let mut show = false;
+    // The change comes at every moment of the first milliseconds of a write.
+    for step in 0..150 {
+        active
+            .set_settings(change("activity", json!(show)))
+            .await
+            .unwrap();
+        show = !show;
+        let trusted = async {
+            tokio::time::sleep(Duration::from_micros(step % 50 * 100)).await;
+            active.served_own_keys_answers.set(1_000_000 + step);
+        };
+        tokio::join!(active.settings.flush(), trusted);
+        let which = || format!("change {step}");
+        until_or_say("written", || !waiting(), which).await;
+    }
+    assert_eq!(home.lock().unwrap().asked.len(), 150);
+    // Nor what else needs the keys.
+    let encryption = active.client.encryption();
+    let key = encryption.app_data_key("chat.dirac.private", seal::VERSION);
+    let key = tokio::time::timeout(Duration::from_secs(5), key).await;
+    let key = key.expect("nobody keeps it").unwrap();
+    assert!(key.expect("there is an identity").is_ok());
+    account.shutdown().await;
+    drop((account, active));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_private_choice_waits_here_for_an_identity() {
+    const PRIVATE: &str = "chat.dirac.private";
+    let home = Shared::default();
+    home.lock().unwrap().without_keys = true;
+    let of = home.clone();
+    let (account, active, dir, _) = tests::signed_in(move |received| answer(&of, received)).await;
+    known(&active).await;
+    active
+        .set_settings(change("activity", json!(false)))
+        .await
+        .unwrap();
+    let private = |active: &Active| active.settings.current().account_private;
+    until("said why", || private(&active).locked.is_some()).await;
+    assert_eq!(private(&active).values["activity"], json!(false));
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    assert!(private(&active).waiting);
+    assert_eq!(home.lock().unwrap().events.get(PRIVATE), None);
+
+    home.lock().unwrap().without_keys = false;
+    {
+        let _resetting = active.resetting.lock().await;
+        let encryption = active.client.encryption();
+        encryption.bootstrap_cross_signing(None).await.unwrap();
+    }
+    until("written", || {
+        home.lock().unwrap().events.contains_key(PRIVATE)
+    })
+    .await;
+    until("done", || !private(&active).waiting).await;
+    assert_eq!(private(&active).locked, None);
     account.shutdown().await;
     drop((account, active));
     std::fs::remove_dir_all(dir).unwrap();

@@ -4,6 +4,7 @@ import type { AccountSettings, SettingsOf } from '../../../backend/protocol.gen'
 import { readEncUrlPreview } from '../encUrlPreview';
 import { DeviceStore } from './deviceStore';
 import { Settings } from './store';
+import { SETTING_NAMES, carefulOf, definitionOf, isAccountSetting } from './table';
 
 const ANN = '@ann:example.org';
 
@@ -66,7 +67,7 @@ test('a page shows what it knew last from its first render on', () => {
   settings.set('theme', 'dark');
   assert.equal(settings.get('theme'), 'dark', 'also before the accounts are known');
   settings.layer?.accountsAre([ANN]);
-  settings.layer?.heard(ANN, says({ clock24: true, theme: 'dark' }, { 'levels.dm': 'ignore' }));
+  settings.layer?.heard(ANN, says({ monochrome: true, theme: 'dark' }, { 'levels.dm': 'ignore' }));
   settings = open();
   assert.deepEqual(
     [settings.get('theme'), settings.get('levels.dm', ANN), settings.get('levels.dm')],
@@ -74,7 +75,7 @@ test('a page shows what it knew last from its first render on', () => {
   );
   const kind = settings.get('compress.lossy');
   assert.equal(settings.get('compress.lossy'), kind, 'the same object each time');
-  settings.set('clock24', (on) => !on);
+  settings.set('monochrome', (on) => !on);
   assert.equal(settings.get('compress.lossy'), kind);
 });
 
@@ -140,4 +141,27 @@ test('after the last sign-out the look and the device s own stay, and no more', 
   assert.equal(old().pageZoom, 125);
   const next = open();
   assert.deepEqual([next.get('theme'), next.get('levels.dm')], ['dark', 'notifyLoud']);
+});
+
+test('it says of a private setting of the user that it is only careful, until one is chosen', () => {
+  const settings = open();
+  settings.layer?.accountsAre([ANN]);
+  const shut: AccountSettings = {
+    ...says(),
+    youPrivate: { ...part(), careful: true, locked: 'unverified' },
+  };
+  settings.layer?.heard(ANN, shut);
+  const info = () => {
+    const { careful, chosen, locked } = settings.info('askBeforeLinks');
+    return { careful, chosen, locked };
+  };
+  assert.deepEqual(info(), { careful: true, chosen: false, locked: 'unverified' });
+  assert.equal(settings.info('theme').careful, false, 'the others have no careful side');
+  settings.set('askBeforeLinks', false);
+  assert.deepEqual(info(), { careful: false, chosen: true, locked: 'unverified' });
+  // What shows without a choice is the careful side, so nothing else is to be done for it.
+  SETTING_NAMES.filter((name) => !isAccountSetting(name)).forEach((name) => {
+    const side = carefulOf(name);
+    if (side !== undefined) assert.equal(definitionOf(name).fallback(), side, name);
+  });
 });

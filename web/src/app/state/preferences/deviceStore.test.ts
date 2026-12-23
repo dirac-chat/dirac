@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { afterEach, test } from 'node:test';
 import { SETTINGS } from '../../../backend/protocol.gen';
 import { DeviceStore } from './deviceStore';
+import { forgetUnreadable } from './oldStore';
 import { type OldStore, SETTING_NAMES, definitionOf, isAccountSetting, partOf } from './table';
 import type { SettingName } from './values';
 
@@ -17,6 +18,10 @@ class MemoryStorage {
   setItem(key: string, value: string) {
     if (this.refuse) throw new Error('full');
     this.items.set(key, value);
+  }
+
+  removeItem(key: string) {
+    this.items.delete(key);
   }
 }
 
@@ -305,6 +310,10 @@ test('a store that cannot be read gives the defaults, and is kept aside at the f
     store.set('clock24', false);
     assert.deepEqual(kept(), { hour24Clock: false });
     assert.equal(storage.items.get('settingsUnreadable'), stored === '' ? undefined : stored);
+    // It may hold an account's keywords, and goes when one signs out.
+    forgetUnreadable();
+    assert.ok(!storage.items.has('settingsUnreadable'));
+    assert.deepEqual(kept(), { hour24Clock: false });
   });
 });
 

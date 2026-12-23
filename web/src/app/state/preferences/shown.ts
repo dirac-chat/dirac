@@ -5,7 +5,7 @@ import type {
   SettingsProblem,
 } from '../../../backend/protocol.gen';
 import { HALVES, type You, differsFrom, halfOf, keptOf, nameOf, others, shownOf } from './follow';
-import { type AccountKept, accountShown, wordKey } from './ofAccount';
+import { type AccountKept, accountShown, unknownAccount, wordKey } from './ofAccount';
 import { carefulOf, definitionOf, isAccountSetting, isSettingName, partOf } from './table';
 import type { SettingName } from './values';
 
@@ -73,9 +73,17 @@ type Shown = { value: unknown; chosen: boolean; careful: boolean };
 export const shownIn = (state: LayerState, name: SettingName, account?: string): Shown => {
   if (!isAccountSetting(name)) {
     const chosen = keptOf(state.you.own, name) !== null;
-    return { value: shownOf(state.you.own, name), chosen, careful: false };
+    // Their careful side is what shows without a choice anyway.
+    const part = carefulOf(name) === undefined ? undefined : partOf(name);
+    const said = part && state.known.get(state.you.follows ?? '')?.[part];
+    return {
+      value: shownOf(state.you.own, name),
+      chosen,
+      careful: !chosen && said?.careful === true,
+    };
   }
-  const kept = state.kept.get(account ?? state.you.follows ?? '');
+  // Of an account this page has not taken in yet nothing is known either.
+  const kept = state.kept.get(account ?? state.you.follows ?? '') ?? (account && unknownAccount());
   if (kept) return accountShown(kept, name);
   return { value: definitionOf(name).fallback(), chosen: false, careful: false };
 };

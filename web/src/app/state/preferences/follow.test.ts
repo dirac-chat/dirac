@@ -45,8 +45,8 @@ const says = (
   more: Partial<SettingsOf> = {},
   exploreServers: string[] = []
 ): AccountSettings => ({
-  you: part(you, { ...(exploreServers.length > 0 && { kept: 'something' }), ...more }),
-  youPrivate: part(youPrivate),
+  you: part(you, more),
+  youPrivate: part(youPrivate, exploreServers.length > 0 ? { kept: 'something' } : {}),
   account: part({}),
   accountPrivate: part({}),
   keywords: [],
@@ -97,14 +97,14 @@ test('a new account keeps the defaults, and nothing is written before a change',
   let you = heard(accountsAre(begin({}, []), [ANN]), ANN, known);
   assert.deepEqual(states(you), ['together', 'together']);
   assert.deepEqual(asks(you, known, NOW), []);
-  you = changed(you, 'clock24', true, NOW - 300);
-  assert.deepEqual(show(you, 'clock24'), [true]);
+  you = changed(you, 'monochrome', true, NOW - 300);
+  assert.deepEqual(show(you, 'monochrome'), [true]);
   assert.deepEqual(asks(you, known, NOW), [
     {
       ask: 'set',
       account: ANN,
-      names: ['clock24'],
-      changes: [{ key: 'clock24', value: true, age: 300 }],
+      names: ['monochrome'],
+      changes: [{ key: 'monochrome', value: true, age: 300 }],
     },
   ]);
   you = settle(you, known);
@@ -118,12 +118,12 @@ test('what another device changed shows, and what is on its way does not go back
   assert.equal(heard(you, ANN, known), before, 'nothing new changes nothing');
   you = changed(you, 'theme', 'light', NOW);
   // Said by the backend before it heard of the change.
-  you = heard(you, ANN, knows([ANN, says({ theme: 'dark', clock24: true })]));
-  assert.deepEqual(show(you, 'theme', 'clock24'), ['light', true]);
+  you = heard(you, ANN, knows([ANN, says({ theme: 'dark', monochrome: true })]));
+  assert.deepEqual(show(you, 'theme', 'monochrome'), ['light', true]);
   you = settle(you, known);
   known = knows([ANN, says({ theme: 'light' })]);
   you = heard(you, ANN, known);
-  assert.deepEqual(show(you, 'theme', 'clock24'), ['light', false]);
+  assert.deepEqual(show(you, 'theme', 'monochrome'), ['light', false]);
   // Changed again while the first change was being stored.
   const [first] = sets(asks(changed(you, 'theme', 'dark', NOW), known, NOW));
   you = changed(changed(you, 'theme', 'dark', NOW), 'theme', null, NOW + 5);
@@ -149,7 +149,7 @@ test('the first start of this version gives the account what was chosen', () => 
   assert.ok(offer.ask === 'offer' && offer.part === 'you');
   const one = (key: string) => offer.values.find((value) => value.key === key);
   assert.deepEqual(one('theme'), { key: 'theme', value: 'dark', chosen: true });
-  assert.deepEqual(one('clock24'), { key: 'clock24', value: false, chosen: false });
+  assert.deepEqual(one('monochrome'), { key: 'monochrome', value: false, chosen: false });
   assert.deepEqual(show(you, 'theme'), ['dark']);
   you = settle(you, known, answer('given'));
   assert.deepEqual(states(you), ['together', 'together']);
@@ -163,23 +163,23 @@ test('the first start of this version gives the account what was chosen', () => 
 });
 
 test('a device set up differently keeps its screen until the user chooses', () => {
-  let known = knows([ANN, says({ theme: 'light', clock24: true })]);
+  let known = knows([ANN, says({ theme: 'light', monochrome: true })]);
   let you = heard(begin({ theme: { v: 'dark' } }, [ANN]), ANN, known);
-  you = settle(you, known, answer('differs', ['clock24', 'theme']));
+  you = settle(you, known, answer('differs', ['monochrome', 'theme']));
   assert.deepEqual(states(you), ['undecided', 'together']);
-  assert.deepEqual([...(you.halves.you.differs ?? [])].sort(), ['clock24', 'theme']);
-  assert.deepEqual(show(you, 'theme', 'clock24'), ['dark', false]);
+  assert.deepEqual([...(you.halves.you.differs ?? [])].sort(), ['monochrome', 'theme']);
+  assert.deepEqual(show(you, 'theme', 'monochrome'), ['dark', false]);
   // Neither side's changes cross.
   you = changed(you, 'markdown', false, NOW);
-  known = knows([ANN, says({ theme: 'light', clock24: true, monochrome: true })]);
+  known = knows([ANN, says({ theme: 'light', monochrome: true, pictureNameColors: true })]);
   you = heard(you, ANN, known);
   assert.deepEqual(asks(you, known, NOW), []);
-  assert.deepEqual(show(you, 'markdown', 'monochrome'), [false, false]);
+  assert.deepEqual(show(you, 'markdown', 'pictureNameColors'), [false, false]);
 
   // The same as the others.
   const joined = heard(join(you), ANN, known);
   assert.deepEqual(states(joined), ['together', 'together']);
-  assert.deepEqual(show(joined, 'theme', 'clock24', 'markdown', 'monochrome'), [
+  assert.deepEqual(show(joined, 'theme', 'monochrome', 'markdown', 'pictureNameColors'), [
     'light',
     true,
     true,
@@ -191,7 +191,7 @@ test('a device set up differently keeps its screen until the user chooses', () =
   apart = changed(apart, 'theme', null, NOW);
   assert.deepEqual(states(apart), ['apart', 'apart']);
   assert.deepEqual(asks(apart, known, NOW), []);
-  assert.deepEqual(show(apart, 'theme', 'clock24'), ['system', false]);
+  assert.deepEqual(show(apart, 'theme', 'monochrome'), ['system', false]);
   // And together again, where the account has nothing: it gets these.
   const none = knows([ANN, says({})]);
   const back = heard(join(changed(apart, 'theme', 'dark', NOW)), ANN, none);
@@ -203,7 +203,7 @@ test('a difference that ends by itself ends the question', () => {
   const known = knows([ANN, says({ theme: 'light' })]);
   let you = heard(begin({ theme: { v: 'dark' } }, [ANN]), ANN, known);
   you = settle(you, known, answer('differs', ['theme']));
-  you = heard(you, ANN, knows([ANN, says({ theme: 'dark' })]));
+  // By one word: there may be no other for a long time.
   you = heard(you, ANN, knows([ANN, says({ theme: 'dark' })]));
   assert.deepEqual(states(you), ['together', 'together']);
   assert.deepEqual(show(you, 'theme'), ['dark']);
@@ -214,16 +214,16 @@ test('two devices that gave at the same moment: the first one is asked', () => {
   let you = heard(begin({ theme: { v: 'dark' } }, [ANN]), ANN, none);
   you = settle(settle(you, none, answer('given')), none);
   // The backend found another device's set in the place of this one's.
-  const theirs = knows([ANN, says({ clock24: true }, {}, { state: 'undecided' })]);
+  const theirs = knows([ANN, says({ monochrome: true }, {}, { state: 'undecided' })]);
   you = heard(you, ANN, theirs);
   assert.deepEqual(states(you), ['undecided', 'together']);
-  assert.deepEqual(show(you, 'theme', 'clock24'), ['dark', false]);
+  assert.deepEqual(show(you, 'theme', 'monochrome'), ['dark', false]);
   const joining = heard(join(you), ANN, theirs);
   assert.deepEqual(asks(joining, theirs, NOW), [
     { ask: 'choose', account: ANN, part: 'you', choice: 'together' },
   ]);
-  const joined = heard(joining, ANN, knows([ANN, says({ clock24: true })]));
-  assert.deepEqual(show(joined, 'theme', 'clock24'), ['system', true]);
+  const joined = heard(joining, ANN, knows([ANN, says({ monochrome: true })]));
+  assert.deepEqual(show(joined, 'theme', 'monochrome'), ['system', true]);
   assert.deepEqual(asks(keepApart(you), theirs, NOW), [
     { ask: 'choose', account: ANN, part: 'you', choice: 'apart' },
   ]);
@@ -254,16 +254,20 @@ test('with nothing chosen anywhere the account that has settings is followed', (
 test('the settings go to the next account with the next change, without their times', () => {
   let known = knows([ANN, says({ theme: 'dark' }, { askBeforeLinks: false })], [WORK, says({})]);
   let you = heard(accountsAre(begin({}, []), [ANN, WORK]), ANN, known);
-  you = changed(you, 'monochrome', true, NOW - 1000);
+  you = changed(you, 'pictureNameColors', true, NOW - 1000);
   you = settle(you, known);
   known = knows([WORK, says({})]);
   you = heard(accountsAre(you, [WORK]), WORK, known);
   assert.equal(you.follows, WORK);
   assert.deepEqual(states(you), ['together', 'together']);
-  assert.deepEqual(show(you, 'theme', 'monochrome', 'askBeforeLinks'), ['dark', true, false]);
+  assert.deepEqual(show(you, 'theme', 'pictureNameColors', 'askBeforeLinks'), [
+    'dark',
+    true,
+    false,
+  ]);
   assert.deepEqual(asks(you, known, NOW), [], 'only with the next change');
 
-  you = changed(you, 'clock24', true, NOW - 5);
+  you = changed(you, 'monochrome', true, NOW - 5);
   const list = asks(you, known, NOW);
   assert.equal(list.length, 1);
   const [offer] = offers(list);
@@ -272,8 +276,8 @@ test('the settings go to the next account with the next change, without their ti
   assert.deepEqual(
     chosen.sort((a, b) => (a.key < b.key ? -1 : 1)),
     [
-      { key: 'clock24', value: true, chosen: true, age: 5 },
-      { key: 'monochrome', value: true, chosen: true },
+      { key: 'monochrome', value: true, chosen: true, age: 5 },
+      { key: 'pictureNameColors', value: true, chosen: true },
       { key: 'theme', value: 'dark', chosen: true },
     ]
   );
@@ -313,29 +317,29 @@ test('after the last sign-out the look stays and is nobody s', () => {
   const none = knows([WORK, says({})]);
   let next = heard(accountsAre(you, [WORK]), WORK, none);
   assert.deepEqual(show(next, 'theme'), ['dark']);
-  next = changed(next, 'clock24', true, NOW);
+  next = changed(next, 'monochrome', true, NOW);
   const list = asks(next, none, NOW);
   assert.deepEqual(
     list.map((one) => (one.ask === 'set' ? one.names : one.ask)),
-    [['clock24']]
+    [['monochrome']]
   );
   next = settle(next, none);
-  next = heard(next, WORK, knows([WORK, says({ clock24: true })]));
-  assert.deepEqual(show(next, 'theme', 'clock24'), ['dark', true]);
+  next = heard(next, WORK, knows([WORK, says({ monochrome: true })]));
+  assert.deepEqual(show(next, 'theme', 'monochrome'), ['dark', true]);
   // Someone with settings: theirs.
-  const theirs = heard(accountsAre(you, [WORK]), WORK, knows([WORK, says({ clock24: true })]));
-  assert.deepEqual(show(theirs, 'theme', 'clock24'), ['system', true]);
+  const theirs = heard(accountsAre(you, [WORK]), WORK, knows([WORK, says({ monochrome: true })]));
+  assert.deepEqual(show(theirs, 'theme', 'monochrome'), ['system', true]);
 });
 
 test('kept in another account: its settings, or these where it has none', () => {
   const known = knows(
     [ANN, says({ theme: 'dark' })],
-    [WORK, says({ theme: 'light', clock24: true })]
+    [WORK, says({ theme: 'light', monochrome: true })]
   );
   const you = heard(accountsAre(begin({}, []), [ANN, WORK]), ANN, known);
   const moved = heard(follow(you, WORK), WORK, known);
   assert.equal(moved.follows, WORK);
-  assert.deepEqual(show(moved, 'theme', 'clock24'), ['light', true]);
+  assert.deepEqual(show(moved, 'theme', 'monochrome'), ['light', true]);
   const none = knows([ANN, says({ theme: 'dark' })], [WORK, says({})]);
   const given = heard(follow(you, WORK), WORK, none);
   assert.deepEqual(show(given, 'theme'), ['dark']);
@@ -402,8 +406,10 @@ test('added servers are given in their order, and differ as one setting', () => 
   const you = begin(own, [ANN]);
   assert.deepEqual(states(you), ['starting', 'starting']);
   const nothing = knows([ANN, says({})]);
-  const [offer] = offers(asks(heard(you, ANN, nothing), nothing, NOW));
-  assert.ok(offer.ask === 'offer');
+  const offer = offers(asks(heard(you, ANN, nothing), nothing, NOW)).find(
+    (one) => one.ask === 'offer' && one.part === 'youPrivate'
+  );
+  assert.ok(offer?.ask === 'offer');
   assert.deepEqual(
     offer.values.filter(({ chosen }) => chosen),
     ['exploreServer:two.example', 'exploreServer:one.example'].map((key) => ({
@@ -412,15 +418,15 @@ test('added servers are given in their order, and differ as one setting', () => 
       chosen: true,
     }))
   );
-  const given = offered(heard(you, ANN, nothing), ANN, 'you', answer('given'));
+  const given = offered(heard(you, ANN, nothing), ANN, 'youPrivate', answer('given'));
   assert.deepEqual(given.waiting, ['exploreServer:two.example', 'exploreServer:one.example']);
 
   const known = knows([ANN, lists('two.example', 'three.example')]);
   const differs = ['exploreServer:one.example', 'exploreServer:three.example'];
-  const asked = offered(heard(you, ANN, known), ANN, 'you', answer('differs', differs));
-  assert.deepEqual(asked.halves.you, { state: 'undecided', differs: ['exploreServers'] });
+  const asked = offered(heard(you, ANN, known), ANN, 'youPrivate', answer('differs', differs));
+  assert.deepEqual(asked.halves.youPrivate, { state: 'undecided', differs: ['exploreServers'] });
   assert.deepEqual(show(asked, 'exploreServers'), [['two.example', 'one.example']]);
-  assert.deepEqual(heard(asked, ANN, known).halves.you, asked.halves.you);
+  assert.deepEqual(heard(asked, ANN, known).halves.youPrivate, asked.halves.youPrivate);
   const joined = heard(join(asked), ANN, known);
   assert.deepEqual(show(joined, 'exploreServers'), [['two.example', 'three.example']]);
 });
@@ -434,4 +440,89 @@ test('added servers are kept with the account, and go with the last one', () => 
   assert.deepEqual(show(read, 'exploreServers'), [['two.example']]);
   assert.deepEqual(read.waiting, ['exploreServer:one.example', 'exploreServer:two.example']);
   assert.deepEqual(show(accountsAre(read, []), 'exploreServers'), [[]]);
+});
+
+test('of two devices that gave at once, the one whose settings stand is asked no more', () => {
+  const own: Entries = { theme: { v: 'light', at: NOW - 5 }, monochrome: { v: true, at: NOW - 5 } };
+  const none = knows([ANN, says({})]);
+  let you = settle(heard(begin(own, [ANN]), ANN, none), none, answer('given'));
+  // The other's came by first, but this one's were written last.
+  you = heard(you, ANN, knows([ANN, says({ theme: 'dark' }, {}, { state: 'undecided' })]));
+  assert.deepEqual(states(you), ['undecided', 'together']);
+  const mine = says({ theme: 'light', monochrome: true });
+  // The backend may still hold the question: it is told first, once.
+  const held = knows([ANN, { ...mine, you: { ...mine.you, state: 'undecided' } }]);
+  const waits = heard(you, ANN, held);
+  assert.deepEqual(states(waits), ['starting', 'together']);
+  assert.deepEqual(asks(waits, held, NOW), [
+    { ask: 'choose', account: ANN, part: 'you', choice: 'together' },
+  ]);
+  you = heard(you, ANN, knows([ANN, mine]));
+  assert.deepEqual(states(you), ['together', 'together'], 'by this word alone');
+  assert.deepEqual(show(you, 'theme', 'monochrome'), ['light', true]);
+  assert.deepEqual(offers(asks(you, knows([ANN, mine]), NOW)), []);
+});
+
+test('while the backend does not know whether to ask, nothing changes here', () => {
+  const mine = says({ theme: 'dark' }, { askBeforeLinks: false });
+  let you = heard(begin({}, [ANN]), ANN, knows([ANN, mine]));
+  const before = you;
+  const theirs = { monochrome: true };
+  const says_ = (state: SettingsOf['state']) => {
+    const said = says(theirs, {}, { state });
+    return knows([ANN, { ...said, youPrivate: { ...said.youPrivate, state } }]);
+  };
+  you = heard(you, ANN, says_('starting'));
+  assert.equal(you, before);
+  assert.deepEqual(asks(you, says_('starting'), NOW), []);
+  you = heard(you, ANN, says_('undecided'));
+  assert.deepEqual(states(you), ['undecided', 'undecided']);
+  assert.deepEqual(you.halves.you.differs, ['theme', 'monochrome']);
+  assert.deepEqual(show(you, 'theme', 'askBeforeLinks'), ['dark', false]);
+});
+
+test('added servers and the time zone are not handed to the next account', () => {
+  const ann = lists('home.ann.example');
+  ann.youPrivate.values = { timeZone: 'America/Chicago', clock24: true };
+  const start = heard(begin({}, [ANN, WORK]), ANN, knows([ANN, ann]));
+  let you = accountsAre(start, [WORK]);
+  const none = knows([WORK, says({})]);
+  you = heard(you, WORK, none);
+  // The time zone goes on showing here; the servers were the account's.
+  assert.deepEqual(show(you, 'timeZone', 'clock24', 'exploreServers'), [
+    'America/Chicago',
+    true,
+    [],
+  ]);
+  you = changed(you, 'askBeforeLinks', false, NOW);
+  const offered_ = (one: You, known: Known) =>
+    offers(asks(one, known, NOW)).flatMap((ask) => (ask.ask === 'offer' ? ask.values : []));
+  const handed = offered_(you, none);
+  assert.deepEqual(
+    handed
+      .filter(({ chosen }) => chosen)
+      .map(({ key }) => key)
+      .sort(),
+    ['askBeforeLinks', 'clock24']
+  );
+  assert.ok(!handed.some(({ key }) => key === 'timeZone' || key.startsWith('exploreServer')));
+  you = settle(you, none, answer('given'));
+  assert.deepEqual([...you.waiting].sort(), ['askBeforeLinks', 'clock24']);
+  you = settle(you, none);
+  you = heard(you, WORK, knows([WORK, says({}, { askBeforeLinks: false, clock24: true })]));
+  assert.deepEqual(show(you, 'timeZone'), ['America/Chicago']);
+  assert.deepEqual(states(you), ['together', 'together']);
+
+  // With settings of its own it is compared, and the time zone is no question.
+  const same = knows([WORK, says({}, { clock24: true })]);
+  const compared = heard(accountsAre(start, [WORK]), WORK, same);
+  assert.ok(!offered_(compared, same).some(({ key }) => key === 'timeZone'));
+  assert.deepEqual(states(settle(compared, same, answer('joined'))), ['together', 'together']);
+
+  // Chosen again here, or when the user says where the settings go, it goes too.
+  const chosen = changed(you, 'timeZone', 'America/Denver', NOW);
+  assert.deepEqual(chosen.waiting, ['timeZone']);
+  const moved = heard(follow(accountsAre(start, [WORK]), WORK), WORK, none);
+  const values = offered_(moved, none).filter((one) => one.chosen);
+  assert.deepEqual(values.map(({ key }) => key).sort(), ['clock24', 'timeZone']);
 });

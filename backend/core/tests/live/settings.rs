@@ -9,7 +9,10 @@ use super::tokio;
 use super::*;
 
 /// The account this test signs in as, which no other test uses (README).
-const SETTINGS_ACCOUNT: usize = 87;
+const SETTINGS_ACCOUNT: usize = 93;
+
+/// The account of the test of the encrypted ones, which no other uses.
+const PRIVATE_ACCOUNT: usize = 94;
 
 const PREFERENCES: &str = "chat.dirac.preferences";
 
@@ -112,6 +115,39 @@ impl Device {
             .await;
     }
 
+    /// Waits until the settings are as `wanted` says.
+    async fn until(&mut self, what: &str, wanted: impl Fn(&Value) -> bool) {
+        let what = format!("{what} on {}", self.dir.display());
+        self.ui
+            .wait(self.settings, &what, |settings| {
+                wanted(&settings.value).then_some(())
+            })
+            .await;
+    }
+
+    /// Resets the account's encryption identity here, as the user does.
+    async fn reset_identity(&mut self, password: &str) -> String {
+        let account = self.account.clone();
+        let (key, _) = answer_passwords::<p::CryptoResetIdentity>(
+            &mut self.ui,
+            &account,
+            ResetIdentityParams::default(),
+            &[password],
+        )
+        .await
+        .expect("the reset with the password");
+        keep_key(&mut self.ui, &account, &key).await;
+        key.recovery_key
+    }
+
+    async fn recover(&mut self, key: &str) {
+        let account = self.account.clone();
+        let key = key.to_owned();
+        self.ui
+            .request::<p::CryptoRecover>(Some(&account), RecoverParams { key })
+            .await;
+    }
+
     fn writes(&self) -> usize {
         self.proxy
             .count_all(&["PUT ", &format!("/account_data/{PREFERENCES}")])
@@ -133,7 +169,7 @@ async fn settings_follow_the_account_to_every_device() {
     };
     let me = accounts
         .get(SETTINGS_ACCOUNT)
-        .expect("this test needs the eighty-eighth account");
+        .expect("this test needs the ninety-fourth account");
     let mut a = Device::new("settings-a", &homeserver, me).await;
     let mut b = Device::new("settings-b", &homeserver, me).await;
     // An earlier run may have left something.
@@ -144,13 +180,13 @@ async fn settings_follow_the_account_to_every_device() {
     };
 
     // Two changes are one write, and the other device has them.
-    let clock = json!(first == "dark");
+    let gray = json!(first == "dark");
     a.set(&[("theme", json!(first))]).await;
-    a.set(&[("clock24", clock.clone())]).await;
-    a.has(&[("theme", json!(first)), ("clock24", clock.clone())])
+    a.set(&[("monochrome", gray.clone())]).await;
+    a.has(&[("theme", json!(first)), ("monochrome", gray.clone())])
         .await;
     assert_eq!(a.writes(), 1);
-    b.has(&[("theme", json!(first)), ("clock24", clock.clone())])
+    b.has(&[("theme", json!(first)), ("monochrome", gray.clone())])
         .await;
     assert_eq!(b.writes(), 0);
 
@@ -159,7 +195,7 @@ async fn settings_follow_the_account_to_every_device() {
     b.away.store(true, SeqCst);
     b.set(&[
         ("theme", json!("system")),
-        ("dateFormat", json!("DD/MM/YYYY")),
+        ("pictureRows", json!("wrapped")),
     ])
     .await;
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
@@ -169,9 +205,9 @@ async fn settings_follow_the_account_to_every_device() {
     b.away.store(false, SeqCst);
     let all = [
         ("theme", json!(second)),
-        ("dateFormat", json!("DD/MM/YYYY")),
+        ("pictureRows", json!("wrapped")),
         ("messageSpacing", json!("200")),
-        ("clock24", clock.clone()),
+        ("monochrome", gray.clone()),
     ];
     a.has(&all).await;
     b.has(&all).await;
@@ -179,24 +215,16 @@ async fn settings_follow_the_account_to_every_device() {
     // Both write in the same moment: whichever the homeserver keeps, both
     // changes are there in the end.
     let before = a.writes() + b.writes();
-    let (developer, markdown) = (json!(first == "dark"), json!(first != "dark"));
+    let (names, markdown) = (json!(first == "dark"), json!(first != "dark"));
     futures_util::join!(
-        async {
-            let one = ("exploreServer:one.example", json!(true));
-            a.set(&[("developerTools", developer.clone()), one]).await
-        },
-        async {
-            let two = ("exploreServer:two.example", json!(true));
-            b.set(&[("markdown", markdown.clone()), two]).await
-        }
+        async { a.set(&[("mentionNames", names.clone())]).await },
+        async { b.set(&[("markdown", markdown.clone())]).await }
     );
-    let both = [("developerTools", developer), ("markdown", markdown)];
+    let both = [("mentionNames", names), ("markdown", markdown)];
     a.has(&both).await;
     b.has(&both).await;
     let writes = a.writes() + b.writes() - before;
     assert!(writes <= 4, "{writes} writes for two changes");
-    let servers = ["one.example", "two.example"];
-    assert_eq!(a.servers(servers).await, b.servers(servers).await);
 
     // Entries from clocks that are wrong: a month ahead is changed all the
     // same, and a time nothing can have yet counts for nothing.
@@ -204,13 +232,13 @@ async fn settings_follow_the_account_to_every_device() {
     a.write_raw(json!({ "v": 1, "s": {
         "theme": { "v": first, "t": now() + month },
         "messageSpacing": { "v": "500", "t": 9_000_000_000_000_000_u64 },
-        "clock24": { "v": !clock.as_bool().unwrap(), "t": 5 },
+        "monochrome": { "v": !gray.as_bool().unwrap(), "t": 5 },
     } }))
     .await;
     let after = [
         ("theme", json!(first)),
         ("messageSpacing", json!("200")),
-        ("clock24", clock.clone()),
+        ("monochrome", gray.clone()),
     ];
     a.has(&after).await;
     b.has(&after).await;
@@ -223,7 +251,6 @@ async fn settings_follow_the_account_to_every_device() {
     let mut c = Device::new("settings-c", &homeserver, me).await;
     c.has(&[("theme", json!(second)), ("messageSpacing", json!("200"))])
         .await;
-    assert_eq!(c.servers(servers).await, a.servers(servers).await);
     let writes = a.writes() + b.writes() - before;
     // The first is the one that emptied it.
     assert!((2..=3).contains(&writes), "{writes} writes");
@@ -241,6 +268,143 @@ async fn settings_follow_the_account_to_every_device() {
     }
     let dirs = [a.dir.clone(), b.dir.clone(), c.dir.clone()];
     drop((a, b, c));
+    for dir in dirs {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+/// Whether nothing of the encrypted settings waits or is locked, and they
+/// say `wanted`.
+fn private_has(settings: &Value, wanted: &[(&str, bool)]) -> bool {
+    let part = &settings["accountPrivate"];
+    part["waiting"] == false
+        && part["locked"].is_null()
+        && wanted
+            .iter()
+            .all(|(key, value)| part["values"][*key] == *value)
+}
+
+/// The settings the homeserver must not read: it sees none of them, a device
+/// that is not verified neither, and every verified one has them, also after
+/// the identity was reset while it was away.
+#[tokio::test(flavor = "multi_thread")]
+async fn private_settings_follow_the_account_to_verified_devices() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    let me = accounts
+        .get(PRIVATE_ACCOUNT)
+        .expect("this test needs the ninety-fifth account");
+    let mut a = Device::new("private-settings-a", &homeserver, me).await;
+    let key = a.reset_identity(&me.password).await;
+    a.set(&[
+        ("activity", json!(false)),
+        ("askBeforeLinks", json!(false)),
+        ("keyword:kettle", json!(true)),
+        ("timeZone", json!("America/Chicago")),
+        ("exploreServer:one.example", json!(true)),
+    ])
+    .await;
+    a.until("the encrypted settings are written", |now| {
+        private_has(now, &[("activity", false)]) && now["youPrivate"]["waiting"] == false
+    })
+    .await;
+    let path = format!(
+        "/_matrix/client/v3/user/{}/account_data/chat.dirac.private",
+        a.account
+    );
+    let account = a.account.clone();
+    let event = raw_get(&mut a.ui, &account, path).await.to_string();
+    let secret = ["askBeforeLinks", "timeZone", "Chicago", "one.example"];
+    for word in secret.into_iter().chain(["activity", "keyword", "kettle"]) {
+        assert!(!event.contains(word), "{event}");
+    }
+
+    // A device that is not verified knows only that there is something: it
+    // is careful, and what is changed on it holds there.
+    let mut b = Device::new("private-settings-b", &homeserver, me).await;
+    b.until("why it cannot read them", |now| {
+        let part = &now["accountPrivate"];
+        part["locked"] == "unverified" && part["careful"] == true
+    })
+    .await;
+    let shown = b.ui.replica(b.settings).value.clone();
+    assert!(shown["accountPrivate"]["values"]["activity"].is_null());
+    assert_eq!(shown["keywords"], json!([]));
+    b.set(&[("encryptedPreviews", json!(true))]).await;
+    b.until("the change holds there", |now| {
+        let part = &now["accountPrivate"];
+        part["values"]["encryptedPreviews"] == true && part["waiting"] == true
+    })
+    .await;
+
+    // Verified, it has them all, and the account has its change.
+    b.recover(&key).await;
+    let all = [("activity", false), ("encryptedPreviews", true)];
+    b.until("it reads them", |now| {
+        private_has(now, &all)
+            && now["keywords"] == json!(["kettle"])
+            && now["youPrivate"]["values"]["askBeforeLinks"] == false
+            && now["youPrivate"]["values"]["timeZone"] == "America/Chicago"
+            && now["exploreServers"] == json!(["one.example"])
+    })
+    .await;
+    a.until("the first device has the change", |now| {
+        private_has(now, &all)
+    })
+    .await;
+
+    // Both add a server in the same moment: in the end both have both, in
+    // the same order.
+    futures_util::join!(
+        async { a.set(&[("exploreServer:two.example", json!(true))]).await },
+        async { b.set(&[("exploreServer:three.example", json!(true))]).await }
+    );
+    let servers = ["two.example", "three.example"];
+    assert_eq!(a.servers(servers).await, b.servers(servers).await);
+
+    // The identity is reset while the second device is away.
+    b.away.store(true, SeqCst);
+    let key = a.reset_identity(&me.password).await;
+    a.set(&[("keyword:teapot", json!(true))]).await;
+    a.until("they are written for the new identity", |now| {
+        private_has(now, &all) && now["keywords"] == json!(["kettle", "teapot"])
+    })
+    .await;
+    assert!(a.ui.replica(a.settings).value["accountPrivate"]["note"].is_null());
+    b.set(&[("activity", json!(true))]).await;
+    b.away.store(false, SeqCst);
+    b.until(
+        "it keeps what it knew, and cannot read the new ones",
+        |now| {
+            let part = &now["accountPrivate"];
+            !part["locked"].is_null()
+                && part["values"]["activity"] == true
+                && part["values"]["encryptedPreviews"] == true
+                && now["keywords"] == json!(["kettle"])
+        },
+    )
+    .await;
+    b.recover(&key).await;
+    let all = [("activity", true), ("encryptedPreviews", true)];
+    for device in [&mut b, &mut a] {
+        device
+            .until("both changes are everywhere", |now| {
+                private_has(now, &all) && now["keywords"] == json!(["kettle", "teapot"])
+            })
+            .await;
+    }
+
+    for device in [&a, &b] {
+        let proxy = &device.proxy;
+        assert_eq!(proxy.count("/_matrix/client/v3/sync"), 0);
+        let reads = proxy.count_all(&["GET ", "/account_data/chat.dirac.private"]);
+        // The one of this test.
+        assert_eq!(reads, usize::from(std::ptr::eq(device, &a)));
+    }
+    let dirs = [a.dir.clone(), b.dir.clone()];
+    drop((a, b));
     for dir in dirs {
         let _ = std::fs::remove_dir_all(dir);
     }

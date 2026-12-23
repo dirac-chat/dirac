@@ -41,11 +41,16 @@ unicode-segmentation = "1"
 # Hashes: of a download's parts (`account/download.rs`, native only), and of
 # the user ID that names a call membership record (`account/membership.rs`).
 sha2 = "0.11.1"
+# The settings an account keeps encrypted (`account/settings/seal.rs`), and a
+# host's store key (`store_key`, native only): the same cipher the SDK's
+# stores use.
+chacha20poly1305 = { version = "0.11.0", default-features = false, features = ["alloc"] }
+getrandom = "0.4"
+zeroize = "1.9.2"
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 matrix-sdk = { workspace = true, features = ["bundled-sqlite", "rustls-aws-lc-rs", "socks"] }
 tokio = { version = "1", default-features = false, features = ["fs", "net", "io-util", "process", "time", "rt", "rt-multi-thread"] }
-getrandom = "0.4"
 dirac-index = { workspace = true, features = ["bundled"] }
 matrix-sdk-ui = { workspace = true, features = ["rustls-aws-lc-rs"] }
 # Downloads decrypted a part at a time (`account/download.rs`): the versions
@@ -55,10 +60,7 @@ ctr = { version = "0.10.1", default-features = false }
 # To tell a refused certificate from other connection errors (`error.rs`):
 # the TLS library the SDK's HTTP client uses.
 rustls = { version = "0.23", default-features = false }
-# A host's store key (`store_key`): the same cipher the SDK's stores use.
-chacha20poly1305 = { version = "0.11.0", default-features = false, features = ["alloc"] }
 hmac = "0.13.0"
-zeroize = "1.9.2"
 # The media pre-fetch's bookkeeping (`prefetch::store`) and the conversion
 # of a data folder kept in the clear (`store_conversion`): the version the
 # search index and the SDK's stores use, so that one SQLite is linked.

@@ -17,6 +17,14 @@ fn entries(s: Value) -> Entries {
     doc.parts[&SettingsPart::You].clone()
 }
 
+/// The same of the user's encrypted part.
+fn yours(you: Value) -> Entries {
+    let doc = read(Kind::Private, json!({ "v": 1, "you": you }))
+        .unwrap()
+        .unwrap();
+    doc.parts[&SettingsPart::YouPrivate].clone()
+}
+
 fn private(account: Value) -> Entries {
     let doc = read(Kind::Private, json!({ "v": 1, "account": account }))
         .unwrap()
@@ -45,6 +53,7 @@ impl Dice {
 
 #[test]
 fn an_event_is_read_and_written_as_it_was() {
+    let set = set_name(NOW);
     let content = json!({
         "v": 1,
         "s": {
@@ -54,7 +63,7 @@ fn an_event_is_read_and_written_as_it_was() {
             "wallpaper": { "v": { "file": "x" }, "t": 7 },
             "messageLayout": { "v": "bubbles", "t": 8, "by": "hand" },
         },
-        "set": "a1b2c3",
+        "set": set,
         "seen": [1, 2],
     });
     let doc = read(Kind::Preferences, content.clone()).unwrap().unwrap();
@@ -71,7 +80,7 @@ fn an_event_is_read_and_written_as_it_was() {
         "v": 1,
         "you": { "askBeforeLinks": { "v": false, "t": 3 } },
         "account": { "keyword:tea": { "v": true, "t": 4 } },
-        "accountSet": "z9",
+        "accountSet": set,
     });
     let doc = read(Kind::Private, private.clone()).unwrap().unwrap();
     assert_eq!(doc.content(Kind::Private).unwrap(), private);
@@ -165,16 +174,18 @@ fn a_setting_counts_only_where_it_belongs() {
 fn an_entry_that_is_none_is_left_out_and_the_others_stay() {
     let found = entries(json!({
         "theme": "dark",
-        "clock24": { "v": true },
+        "linkPreviews": { "v": true },
         "markdown": { "t": 5 },
         "monochrome": { "v": true, "t": "5" },
-        "showDeleted": { "v": true, "t": -5 },
-        "timeZone": { "v": "x".repeat(MAX_TEXT + 1), "t": 5 },
+        "showMembership": { "v": true, "t": -5 },
+        "pictureRows": { "v": "x".repeat(MAX_TEXT + 1), "t": 5 },
         "compress.lossy": { "v": { "askAbove": 3.5 }, "t": 5 },
         "compress.animated": { "v": (0..600).collect::<Vec<u32>>(), "t": 5 },
-        "dateFormat": { "v": "D MMM", "t": 5 },
+        "messageLayout": { "v": "compact", "t": 5 },
+        // Of another part.
+        "timeZone": { "v": "America/Chicago", "t": 5 },
     }));
-    assert_eq!(found.keys().collect::<Vec<_>>(), ["dateFormat"]);
+    assert_eq!(found.keys().collect::<Vec<_>>(), ["messageLayout"]);
     let words = private(json!({
         "keyword:tea": { "v": true, "t": 5 },
         "keyword:": { "v": true, "t": 5 },
@@ -183,7 +194,7 @@ fn an_entry_that_is_none_is_left_out_and_the_others_stay() {
     }));
     assert_eq!(items(&words, KEYWORD), ["tea"]);
     // A server's name is one, and stands in the event of its part.
-    let servers = entries(json!({
+    let servers = yours(json!({
         "exploreServer:two.example": { "v": true, "t": 5 },
         "exploreServer:one.example:8448": { "v": true, "t": 6 },
         "exploreServer:gone.example": { "v": null, "t": 7 },
@@ -198,8 +209,8 @@ fn an_entry_that_is_none_is_left_out_and_the_others_stay() {
         ["two.example", "one.example:8448"]
     );
     assert!(values(&servers).is_empty());
-    let hidden = private(json!({ "exploreServer:two.example": { "v": true, "t": 5 } }));
-    assert!(hidden.is_empty());
+    let elsewhere = json!({ "exploreServer:two.example": { "v": true, "t": 5 } });
+    assert!(private(elsewhere.clone()).is_empty() && entries(elsewhere).is_empty());
 }
 
 #[test]
@@ -218,11 +229,11 @@ fn a_time_nothing_can_have_yet_is_void_and_a_change_still_wins() {
     // This device's own from when its clock was wrong keep their values.
     let mut own = Entries::from([
         ("theme".to_owned(), Entry::new(json!("dark"), last)),
-        ("clock24".to_owned(), Entry::new(json!(true), 5)),
+        ("monochrome".to_owned(), Entry::new(json!(true), 5)),
     ]);
     redate(&mut own, NOW);
     assert_eq!(own["theme"], Entry::new(json!("dark"), NOW));
-    assert_eq!(own["clock24"].time, 5);
+    assert_eq!(own["monochrome"].time, 5);
 }
 
 #[test]
@@ -249,7 +260,7 @@ fn a_change_to_a_value_one_has_seen_wins_whatever_the_clock_says() {
         "nothing changed"
     );
     assert!(
-        !change(&mut known, "clock24", Value::Null, NOW),
+        !change(&mut known, "monochrome", Value::Null, NOW),
         "it was the default"
     );
     assert!(change(&mut known, "theme", Value::Null, NOW + 50));
@@ -259,7 +270,7 @@ fn a_change_to_a_value_one_has_seen_wins_whatever_the_clock_says() {
 #[test]
 fn different_changes_both_stay_and_of_one_the_later() {
     let ours =
-        entries(json!({ "theme": { "v": "dark", "t": 9 }, "clock24": { "v": true, "t": 3 } }));
+        entries(json!({ "theme": { "v": "dark", "t": 9 }, "monochrome": { "v": true, "t": 3 } }));
     let theirs =
         entries(json!({ "theme": { "v": "light", "t": 8 }, "markdown": { "v": false, "t": 1 } }));
     let both = merged(&ours, &theirs);
@@ -267,7 +278,7 @@ fn different_changes_both_stay_and_of_one_the_later() {
         values(&both),
         [
             ("theme".to_owned(), json!("dark")),
-            ("clock24".to_owned(), json!(true)),
+            ("monochrome".to_owned(), json!(true)),
             ("markdown".to_owned(), json!(false)),
         ]
         .into()
@@ -296,9 +307,9 @@ fn at_the_same_time_the_careful_value_wins() {
 fn devices_agree_in_whatever_order_things_arrive() {
     let names = [
         "theme",
-        "clock24",
+        "monochrome",
         "wallpaper",
-        "dateFormat",
+        "messageLayout",
         "compress.lossy",
         "markdown",
         "zebra",
@@ -365,12 +376,12 @@ fn a_default_differs_from_a_choice_and_not_from_nothing() {
     };
     let theirs = entries(json!({
         "theme": { "v": "dark", "t": 5 },
-        "clock24": { "v": null, "t": 5 },
+        "monochrome": { "v": null, "t": 5 },
         "markdown": { "v": false, "t": 5 },
     }));
     let mine = OwnEntries::from([
         ("theme".to_owned(), own(json!("dark"), 0, true)),
-        ("clock24".to_owned(), own(json!(false), 0, false)),
+        ("monochrome".to_owned(), own(json!(false), 0, false)),
         ("markdown".to_owned(), own(json!(false), 0, true)),
         ("monochrome".to_owned(), own(json!(false), 0, false)),
     ]);
@@ -399,4 +410,26 @@ fn an_event_that_would_be_too_large_is_not_written() {
         ..Doc::default()
     };
     assert!(doc.content(Kind::Private).is_none());
+}
+
+#[test]
+fn of_two_sets_the_one_written_later_has_the_greater_name() {
+    let names = [0, 7, 35, 36, NOW, NOW + 1, NOW + AHEAD_MS].map(set_name);
+    assert!(names.is_sorted(), "{names:?}");
+    for name in &names {
+        assert!(name.len() == 16 && is_set_name(name, NOW), "{name}");
+    }
+    assert_ne!(set_name(NOW), set_name(NOW));
+    // One that would stand for ever, and what is none.
+    for name in [
+        &set_name(NOW + AHEAD_MS + 1),
+        "zzzzzzzzzzzzzzzz",
+        "a1b2c3",
+        "",
+        "0é",
+    ] {
+        assert!(!is_set_name(name, NOW), "{name}");
+        let doc = read(Kind::Preferences, json!({ "v": 1, "s": {}, "set": name }));
+        assert!(doc.unwrap().unwrap().sets.is_empty());
+    }
 }

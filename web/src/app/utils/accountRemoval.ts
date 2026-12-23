@@ -23,6 +23,7 @@ import { forgetNotificationDeliveries } from '../notifications/delivery';
 import { forgetHistoryShares } from '../state/historyShare';
 import { forgetNameHues } from './nameHueStore';
 import { settings } from '../state/preferences';
+import { forgetUnreadable } from '../state/preferences/oldStore';
 import { takeAccountStorage } from '../state/accountStorage';
 import { dropAccountQueries } from '../state/accountQueries';
 import { forgetMovedTexts } from '../state/room/movedTexts';
@@ -64,6 +65,8 @@ const forgetPageData = (retired: Retired, accountGone: boolean) => {
   forgetAccountMessages(account);
   // Its answer about link previews in encrypted rooms.
   forgetEncUrlPreview(account);
+  // Settings that could not be read, which may hold its keywords.
+  forgetUnreadable();
   // Which events it was told about.
   forgetNotificationDeliveries(account);
   // What came of its invites' history keys.
