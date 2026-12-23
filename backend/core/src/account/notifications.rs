@@ -551,10 +551,12 @@ pub(super) async fn announce_read(active: &Arc<Active>, room: &Room, events: &[T
         }
         // Its key can come a moment later, as in `announce`; the device may
         // hold no copy of the event in its cache.
-        let (active, room, raw) = (active.clone(), room.clone(), event.raw().clone());
+        let (active, room, sealed) = (active.clone(), room.clone(), event.clone());
         spawn(async move {
             for _ in 0..KEY_WAIT_TRIES {
-                if let Ok(event) = room.decrypt_event(raw.cast_ref_unchecked(), None).await
+                if let Ok(event) = room
+                    .decrypt_event(sealed.raw().cast_ref_unchecked(), None)
+                    .await
                     && !is_sealed(&event)
                 {
                     announce_readable(&active, &room, &event).await;
@@ -562,6 +564,8 @@ pub(super) async fn announce_read(active: &Arc<Active>, room: &Room, events: &[T
                 }
                 sleep(KEY_WAIT_STEP).await;
             }
+            // Later than that, or never: told without its text, as there.
+            active.tell_sealed(&room, &sealed).await;
         });
     }
 }
@@ -2616,6 +2620,59 @@ mod tests {
 
         account.shutdown().await;
         drop((account, active, room, cache_handles));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A message read from the homeserver after a join, whose key stays away
+    /// for longer than it is waited for, is told without its text, as one a
+    /// sync brings is.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_message_read_after_a_join_whose_key_stays_away_is_told() {
+        use std::time::Duration;
+
+        use dirac_protocol::notifications::{MessageLevel, UnreadRules};
+
+        const ROOM: &str = "!vault:example.org";
+        let event = json!({
+            "event_id": "$sealed", "sender": "@writer:example.org", "origin_server_ts": 2,
+            "room_id": ROOM, "type": "m.room.encrypted",
+            "content": {
+                "algorithm": "m.megolm.v1.aes-sha2", "ciphertext": "AwgAEnAkpGmu",
+                "session_id": "a session this device has no key of",
+                "sender_key": "key", "device_id": "WRITER",
+            },
+        });
+        let held = event.clone();
+        let (account, active, dir, _) = crate::account::auth::tests::signed_in(move |request| {
+            if request.method == "POST" && request.path.contains("/join") {
+                return Some((200, json!({ "room_id": ROOM })));
+            }
+            if request.path.contains("/state/m.room.encryption") {
+                return Some((200, json!({ "algorithm": "m.megolm.v1.aes-sha2" })));
+            }
+            (request.path.contains("/event/")).then(|| (200, held.clone()))
+        })
+        .await;
+        let room_id = RoomId::parse(ROOM).unwrap();
+        let room = active.client.join_room_by_id(&room_id).await.unwrap();
+        room.request_encryption_state().await.unwrap();
+        let mut rules = UnreadRules::default();
+        rules.defaults.encrypted_room = MessageLevel::NotifySilent;
+        account.inner.set_unread_rules(rules).await.unwrap();
+
+        let mut feed = active.notifications.subscribe();
+        let sealed =
+            TimelineEvent::from_plaintext(Raw::from_json_string(event.to_string()).unwrap());
+        super::announce_read(&active, &room, &[sealed]).await;
+        let told = tokio::time::timeout(Duration::from_secs(20), feed.recv())
+            .await
+            .expect("a message without its key was not told")
+            .unwrap();
+        assert_eq!(told.event_id, "$sealed");
+        assert_eq!(told.text, "Encrypted message");
+
+        account.shutdown().await;
+        drop((account, active, room));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

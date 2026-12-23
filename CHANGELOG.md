@@ -10,6 +10,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - An encrypted message that is damaged says so. It said that its key had not arrived yet, which no key could change.
 - Recent mentions in an encrypted room say how many messages could not be decrypted, and so may mention you without being listed. The list said that there were no mentions.
 - Setting up recovery in a window that had not heard yet that it was set up in another window or on another device no longer replaces the Recovery Key you saved there. It says that recovery is already set up.
+- A message sent just after you joined an encrypted room notifies you even when its key takes longer than a few seconds to arrive. There was no notification at all.
 
 ## [v2.0.0-alpha.19] - 2026-12-23
 
