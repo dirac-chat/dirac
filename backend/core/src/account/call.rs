@@ -396,7 +396,7 @@ impl Watch {
             };
             tokio::select! {
                 updated = self.members.recv() => return match updated {
-                    Ok(RoomMembersUpdate::Partial(_)) => News::Member,
+                    Ok(RoomMembersUpdate::Partial { .. }) => News::Member,
                     Ok(RoomMembersUpdate::FullReload) | Err(RecvError::Lagged(_)) => News::Listed,
                     // The room holds the sender.
                     Err(RecvError::Closed) => std::future::pending().await,

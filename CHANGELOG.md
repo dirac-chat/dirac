@@ -14,6 +14,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ### Messages and pictures
 
+- A message you send no longer changes its place for a moment when others write in the room at the same time.
 - Videos you send no longer get a black preview because their first picture was not ready yet, and very wide or narrow videos get a preview too.
 - In a room you may not write in, a message no longer offers Reply and Reply in Thread, which did nothing there.
 - The emoji picker no longer runs out of the window the first time you open it.

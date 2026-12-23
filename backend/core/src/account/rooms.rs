@@ -111,6 +111,19 @@ pub(crate) fn body_from_raw(event: &Value) -> EventBody {
     }
 }
 
+/// When something last came to the room, for the lists sorted by that. An
+/// invite counts by when it was seen: a chat just accepted with nothing in it
+/// yet is among the newest.
+fn recency_ts(room: &Room) -> Option<u64> {
+    let ts = room
+        .latest_event_timestamp()
+        .or_else(|| match room.latest_event() {
+            LatestEventValue::RemoteInvite { timestamp, .. } => Some(timestamp),
+            _ => None,
+        })?;
+    Some(ts.0.into())
+}
+
 fn latest(room: &Room) -> Option<EventSummary> {
     match room.latest_event() {
         LatestEventValue::None => None,
@@ -286,7 +299,7 @@ pub(crate) async fn summarize(
         tombstoned: room.is_tombstoned(),
         successor: room.successor_room().map(|s| s.room_id.to_string()),
         join_rule: room.join_rule().map(|rule| rule.as_str().to_owned()),
-        recency_ts: room.latest_event_timestamp().map(|ts| ts.0.into()),
+        recency_ts: recency_ts(room),
         latest: latest(room),
         unread: ledger::as_unread(rules, room, &book.shown(room, rules).await),
         notification_mode,
