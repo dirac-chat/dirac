@@ -8,7 +8,7 @@ Run these from `web/`, with the Node.js version in `.nvmrc`. The client in a bro
 
 ```sh
 npm ci              # install dependencies
-npm start           # Vite dev server on http://localhost:8080
+npm start           # Vite dev server on http://localhost:8080 (npm start -- --host: also from other devices)
 npm run build       # production build in dist/
 npm test            # unit tests (src/**/*.test.ts)
 npm run typecheck   # TypeScript check

@@ -12,6 +12,7 @@ import { withLegacyJwt } from './element-call/inject.mjs';
 import { effectiveHeaders } from './deploymentHeaders.mjs';
 import { PROTOCOL_VERSION } from './src/backend/protocol.gen.ts';
 import { compiledEmojiData } from './emojiDataPlugin.mjs';
+import { perfDumpEndpoint } from './perfDumpEndpoint.mjs';
 import { touchHover } from './touchHover.mjs';
 import { licenses } from './licenses/plugin.mjs';
 
@@ -165,48 +166,6 @@ function webBuildMetadata() {
   };
 }
 
-// Dev/preview only: accepts `__diracPerf.save(label)` uploads from the in-app perf
-// probe and writes them to perf/dumps/. The dump format carries no message content.
-function perfDumpEndpoint() {
-  const handler = (req, res, next) => {
-    if (!req.url?.startsWith('/__perf/dump')) {
-      next();
-      return;
-    }
-    if (req.method !== 'POST') {
-      res.writeHead(405);
-      res.end();
-      return;
-    }
-    const chunks = [];
-    req.on('data', (c) => chunks.push(c));
-    req.on('end', () => {
-      const label = (new URL(req.url, 'http://x').searchParams.get('label') || 'dump').replace(
-        /[^a-zA-Z0-9_-]/g,
-        '_'
-      );
-      const dir = path.resolve('perf/dumps');
-      fs.mkdirSync(dir, { recursive: true });
-      const file = path.join(
-        dir,
-        `${new Date().toISOString().replace(/[:.]/g, '-')}-${label}.json`
-      );
-      fs.writeFileSync(file, Buffer.concat(chunks));
-      res.setHeader('Content-Type', 'application/json');
-      res.end(JSON.stringify({ file: path.relative(path.resolve(), file) }));
-    });
-  };
-  return {
-    name: 'vite-plugin-perf-dump',
-    configureServer(server) {
-      server.middlewares.use(handler);
-    },
-    configurePreviewServer(server) {
-      server.middlewares.use(handler);
-    },
-  };
-}
-
 // Tauri sets TAURI_ENV_PLATFORM for the commands it runs to build the
 // desktop and mobile apps, which run the backend natively: their bundle
 // leaves out the web host's workers and WebAssembly.
@@ -269,10 +228,11 @@ export default defineConfig(({ mode }) => ({
   },
   server: {
     port: 8080,
-    host: true,
+    // For this computer alone; `npm start -- --host` serves the network too. A phone that
+    // runs the app in dev mode reaches it at the address the Tauri CLI gives.
+    host: process.env.TAURI_DEV_HOST || '127.0.0.1',
     fs: {
-      // Allow serving files from one level up to the project root
-      allow: ['..'],
+      allow: ['.'],
     },
   },
   preview: {
