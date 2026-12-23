@@ -442,6 +442,33 @@ check('the tabs start each other anew', { open: { tabs: true } }, async (board, 
   assert.equal(await board.preview(), ':slight_smile:');
 });
 
+check(
+  'what is typed right before another tab is chosen is not searched there',
+  { open: { tabs: true } },
+  async (board, page) => {
+    await board.search.fill('grinning');
+    await page.evaluate(() => window.emojiBoard.props({ tab: 'Sticker' }));
+    await eventually(() => board.sidebar(), [OWN, 'Tea Club', 'Stamps', 'House']);
+    await page.evaluate(() => window.emojiBoard.watchHead());
+    await board.quiet();
+    assert.equal(await board.search.inputValue(), '');
+    assert.deepEqual(await page.evaluate(() => window.emojiBoard.heads()), [`${OWN} 2`]);
+    // What is typed on the new tab is, and what it found goes with the tab.
+    await board.search.fill('no such sticker');
+    await board.finds();
+    await page.evaluate(() => {
+      window.emojiBoard.watchHead();
+      window.emojiBoard.props({ tab: 'Emoji' });
+    });
+    await eventually(async () => (await board.sidebar())[0], 'Recent');
+    await board.quiet();
+    assert.deepEqual(await page.evaluate(() => window.emojiBoard.heads()), [
+      'No Results found 0',
+      'Recent 0',
+    ]);
+  }
+);
+
 check('without a host for them there are no tabs', {}, async (board) => {
   assert.equal(await board.button('Sticker').count(), 0);
   assert.equal(await board.button('Emoji').count(), 0);

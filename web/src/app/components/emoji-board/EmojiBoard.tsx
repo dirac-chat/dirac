@@ -426,6 +426,8 @@ export function EmojiBoard({
   const handleOnChange: ChangeEventHandler<HTMLInputElement> = useDebounce(
     useCallback(
       (evt) => {
+        // The box of a tab that was left meanwhile: its text went with it.
+        if (!evt.target.isConnected) return;
         const term = evt.target.value;
         if (term) search(term);
         else resetSearch();
