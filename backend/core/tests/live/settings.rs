@@ -9,10 +9,10 @@ use super::tokio;
 use super::*;
 
 /// The account this test signs in as, which no other test uses (README).
-const SETTINGS_ACCOUNT: usize = 93;
+const SETTINGS_ACCOUNT: usize = 95;
 
 /// The account of the test of the encrypted ones, which no other uses.
-const PRIVATE_ACCOUNT: usize = 94;
+const PRIVATE_ACCOUNT: usize = 96;
 
 const PREFERENCES: &str = "chat.dirac.preferences";
 

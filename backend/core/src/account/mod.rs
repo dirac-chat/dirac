@@ -1964,6 +1964,10 @@ impl Inner {
                 while let Some(update) = updates.next().await {
                     // The upload got on, though its request was not woken.
                     beat.got_on();
+                    // Nothing of it is on its way before it is tried again.
+                    if update.total == 0 {
+                        continue;
+                    }
                     let data = UploadProgress {
                         progress: name.clone(),
                         current: update.current as u64,

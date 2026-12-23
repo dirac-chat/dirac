@@ -131,3 +131,5 @@ tokio-rustls = { version = "0.26", default-features = false }
 # An HTTP/2 homeserver whose link stalls, or that refuses streams
 # (`transport.rs`).
 h2 = { version = "0.4", default-features = false }
+# The packets of a simulated network (`tests/support/link.rs`).
+socket2 = { version = "0.6", features = ["all"] }

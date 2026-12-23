@@ -1,5 +1,6 @@
 /* eslint-disable no-await-in-loop, max-classes-per-file */
-import type { MediaClient } from './mediaClient';
+import { fetchNative, type MediaClient } from './mediaClient';
+import { abortWhenStill } from './mediaPatience';
 import {
   buildMediaCacheKey,
   getCachedMedia,
@@ -61,10 +62,10 @@ const validate = (blob: Blob, original: boolean, animated: boolean): Promise<voi
 // Bound the actual transfer, including chunked responses without Content-Length.
 const fetchAvatar = async (url: string, token: string | null | undefined, original: boolean) => {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 30_000);
+  const still = abortWhenStill(controller, url, 30_000);
   const maxBytes = (original ? 64 : 2) * 1024 * 1024;
   try {
-    const response = await fetch(url, {
+    const response = await fetchNative(url, {
       headers: token ? { Authorization: `Bearer ${token}` } : {},
       signal: controller.signal,
     });
@@ -82,6 +83,7 @@ const fetchAvatar = async (url: string, token: string | null | undefined, origin
         // eslint-disable-next-line no-await-in-loop
         const result = await reader.read();
         if (result.done) break;
+        still.moved();
         bytes += result.value.byteLength;
         if (bytes > maxBytes) throw new AvatarLoadError('Avatar is too large');
         chunks.push(new Uint8Array(result.value).buffer);
@@ -91,7 +93,7 @@ const fetchAvatar = async (url: string, token: string | null | undefined, origin
     }
     return new Blob(chunks, { type: response.headers.get('content-type')?.split(';')[0] ?? '' });
   } finally {
-    clearTimeout(timer);
+    still.end();
     controller.abort();
   }
 };

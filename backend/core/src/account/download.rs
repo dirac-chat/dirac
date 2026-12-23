@@ -67,15 +67,23 @@ pub struct MediaDownload {
     received: u64,
     idle: Duration,
     decrypt: Option<Decrypt>,
-    /// The most it may hold and the moment it must be complete by, for a
-    /// linked file ([`MediaDownload::linked`]).
+    /// The most it may hold and how long it may take, for a linked file
+    /// ([`MediaDownload::linked`]).
     bounds: Option<Bounds>,
 }
 
 #[derive(Clone, Copy)]
 struct Bounds {
     limit: u64,
+    /// The moment it must be complete by, later by what came of it at
+    /// [`LINKED_PACE`].
     deadline: tokio::time::Instant,
+}
+
+impl Bounds {
+    fn deadline(&self, received: u64) -> tokio::time::Instant {
+        self.deadline + Duration::from_millis(received.saturating_mul(1000) / LINKED_PACE)
+    }
 }
 
 /// The most a linked picture may hold: 50 MiB, Synapse's default upload
@@ -84,8 +92,12 @@ struct Bounds {
 /// bounds them), so this is the one picture size the app knows.
 pub(crate) const LINKED_LIMIT: u64 = 50 * 1024 * 1024;
 
-/// How long a linked picture may take in all, its answer included.
+/// How long a linked picture may take, its answer included, however slowly it
+/// comes. One that comes no slower than [`LINKED_PACE`] may take longer.
 pub(crate) const LINKED_DEADLINE: Duration = Duration::from_secs(5 * 60);
+
+/// The bytes a second a slow network still carries, as on a plane.
+const LINKED_PACE: u64 = 2_000;
 
 /// Where the bytes of a download come from.
 enum Body {
@@ -271,8 +283,8 @@ impl MediaDownload {
     /// ([`crate::transport::linked_client`]), from where `asked` allows
     /// (see [`crate::transport::linked_destination`]), redirects included,
     /// with no credentials in the address and no `Referer`. It may hold at
-    /// most [`LINKED_LIMIT`] bytes and must be complete within
-    /// [`LINKED_DEADLINE`].
+    /// most [`LINKED_LIMIT`] bytes, and must be complete within
+    /// [`LINKED_DEADLINE`] unless it keeps coming at [`LINKED_PACE`].
     pub(crate) async fn linked(
         url: &str,
         proxy: Option<String>,
@@ -375,7 +387,7 @@ impl MediaDownload {
                 Body::Homeserver(response) => match self.bounds {
                     Some(bounds) => {
                         match tokio::time::timeout_at(
-                            bounds.deadline,
+                            bounds.deadline(self.received),
                             next_chunk(response, self.idle),
                         )
                         .await
@@ -1613,6 +1625,18 @@ mod tests {
             .unwrap_err();
         assert_eq!(error.code, ErrorCode::Network);
         assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[tokio::test]
+    async fn a_linked_file_may_take_longer_while_it_comes_fast_enough() {
+        // A kilobyte every 15 ms, 450 ms in all.
+        let unsaid = "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n";
+        let url = website(unsaid, vec![7; 1024], 30, Duration::from_millis(15)).await;
+        let started = std::time::Instant::now();
+        let deadline = Duration::from_millis(100);
+        let whole = read_linked(url, u64::MAX, deadline).await.unwrap();
+        assert_eq!(whole.len(), 30 * 1024);
+        assert!(started.elapsed() > deadline * 2);
     }
 
     #[tokio::test]

@@ -1,5 +1,6 @@
 /* eslint-disable no-use-before-define, no-nested-ternary, no-await-in-loop, max-classes-per-file */
-import { MediaClient } from './mediaClient';
+import { fetchNative, MediaClient } from './mediaClient';
+import { abortWhenStill } from './mediaPatience';
 import { cacheMedia, getCachedMedia } from '../media-cache';
 import { packMediaGeneration, subscribePackMedia } from './packMediaRegistry';
 import { PackMediaTooLargeError, validatePackMedia, packBlobDimensions } from './validatePackMedia';
@@ -14,7 +15,11 @@ export { PackMediaTooLargeError };
 
 // Metadata is absent from reactions and many inline emoji. Bound automatic
 // original probes by bytes received, including servers without Content-Length.
-export const readPackMediaBody = async (response: Response, maxBytes: number): Promise<Blob> => {
+export const readPackMediaBody = async (
+  response: Response,
+  maxBytes: number,
+  moved?: () => void
+): Promise<Blob> => {
   if (Number(response.headers.get('Content-Length')) > maxBytes) {
     await response.body?.cancel();
     throw new PackMediaTooLargeError('Original exceeds automatic preview budget');
@@ -27,6 +32,7 @@ export const readPackMediaBody = async (response: Response, maxBytes: number): P
     for (;;) {
       const { value, done } = await reader.read();
       if (done) break;
+      moved?.();
       size += value.byteLength;
       if (size > maxBytes)
         throw new PackMediaTooLargeError('Original exceeds automatic preview budget');
@@ -83,11 +89,11 @@ export const transferPackMedia = (
   }
   if (!entry) {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), original ? 30_000 : 5_000);
+    const still = abortWhenStill(controller, url, original ? 30_000 : 15_000);
     const promise = (async () => {
       const cached = getCachedMedia('pack', key);
       if (cached) return cached;
-      const response = await fetch(url, {
+      const response = await fetchNative(url, {
         headers: token ? { Authorization: `Bearer ${token}` } : {},
         signal: controller.signal,
       });
@@ -105,9 +111,7 @@ export const transferPackMedia = (
           retryAfter
         );
       }
-      const blob = Number.isFinite(maxBytes)
-        ? await readPackMediaBody(response, maxBytes)
-        : await response.blob();
+      const blob = await readPackMediaBody(response, maxBytes, still.moved);
       controller.signal.throwIfAborted();
       let animated = false;
       if (automatic) {
@@ -129,7 +133,7 @@ export const transferPackMedia = (
     const current = entry;
     transfers.set(transferKey, entry);
     const finish = () => {
-      clearTimeout(timer);
+      still.end();
       if (transfers.get(transferKey) === current) transfers.delete(transferKey);
     };
     promise.then(finish, finish);
