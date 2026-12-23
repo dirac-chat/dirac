@@ -106,6 +106,25 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - A report that your homeserver refuses keeps the reason you typed. It was gone, and had to be typed again.
 - After midnight, the messages of the day before and the line above them say "Yesterday" by themselves. They stayed as if they were of today.
 
+### The room's header, its members and its threads
+
+- The list of a room's members stays still while you point at it or have scrolled down in it: whoever joins, leaves or gets a new name or role moves nobody there from their place.
+- While a room's members are still being read, the member list waits for them instead of saying that nobody is there, and a profile offers to invite or ban somebody once Dirac knows whether they are in the room.
+- A double click on Invite, Unban or another button of a profile does that one thing. The button that takes its place counts from half a second later.
+- When you change somebody's role, or the permissions of a room or space, it goes onto what your homeserver has at that moment. If Dirac cannot read that, it changes nothing and says so.
+- If a role could not be given, the profile says why right under the role.
+- The member list's filter also lists those who asked to join.
+- Escape closes the field that finds a member and lists everyone again. The room is not marked as read for it, and the keyboard stays at the button that opens the field.
+- Finding a member lists everyone found, also in a room of more than 1,000 people.
+- After you kick or ban somebody with the keyboard and close their profile, the member after them has the focus.
+- A screen reader tells who in the member list is online, away, offline or typing, and what the filter and order buttons are for. The room's name, the member count and the roles are headings, and a profile and a room's topic open as dialogs with the name of the person or the room.
+- Names and topics written from right to left run that way in a room's header, its topic, the member list and a profile: their punctuation stands at their end, and one too long for its place shows how it begins.
+- Threads last written in at the same moment keep their places in the list.
+- Back leaves a thread at once, also when you pressed it in the list more than once.
+- "Back to the room" in a thread puts the keyboard in the room's message box.
+- A thread names its room by the address where the room has no name, as the room's own header does.
+- A screen reader says "1 more filter", not "1 more filters", in the search bar.
+
 ### Everything else
 
 - Turning a tablet, or making the window narrower or wider, no longer starts the room list and the open page over when Dirac changes between its phone layout and the one with everything side by side: where you had scrolled to and what you were typing stay.
@@ -169,23 +188,6 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - The menu key, or Shift+F10, opens the menu of the message you went to with Tab. It opened the browser's menu, and the menu key moved to the message box.
 
 ## [v2.0.0-alpha.19] - 2026-12-23
-### The room's header, its members and its threads
-
-- The member list no longer says that nobody is there while a room's members are still being read.
-- When somebody joins, leaves or gets a new name or role while you point at the member list or have scrolled down in it, the others stay where they are. A click could reach the next person.
-- The profile of somebody in a room offers to invite, kick or ban them once Dirac knows whether they are in the room. In a room still loading its members, "Invite" stood where "Kick" came a moment later.
-- A double click on "Invite" in somebody's profile invites them. The second click took the invitation back. The same goes for the other buttons there, which can change places as somebody comes or goes.
-- Escape closes the field that finds a member, and no longer marks the room as read instead. Everyone is listed again, also when you had just typed, and the keyboard stays at the button that opens it.
-- Once you have kicked or banned somebody with the keyboard and close their profile, the member after them has the focus, not the first of the list.
-- A screen reader tells who in the member list is active, busy, away or typing. The room's name, the member count and the roles are headings, and somebody's profile and a room's topic open as dialogs with a name.
-- Names and topics written from right to left run that way in a room's header, its topic, the member list and a profile: their punctuation stands at their end, and one too long shows how it begins.
-- Finding a member lists everyone found in a big room. It stopped at 1,000, and could leave out the one who fit best.
-- Threads last written in at the same moment keep their places in the list. They could change places by themselves.
-- Back leaves a thread at once, also when you pressed it in the list more than once.
-- "Back to the room" in a thread puts the keyboard in the room's message box.
-- A thread names its room by the address where the room has no name, as the room's own header does.
-- When somebody or a room gets a new picture, the one before stays until the new one has loaded. It gave way to a letter or an icon for that time.
-- A screen reader says "1 more filter", not "1 more filters", in the search bar.
 
 ### Recent mentions and pinned messages
 
