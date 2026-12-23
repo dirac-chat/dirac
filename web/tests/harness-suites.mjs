@@ -55,6 +55,7 @@ const SUITES = {
   'main-view-pins': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'main-view-dialogs': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'main-view-members': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
+  'main-view-threads': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'composer-drafts': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'composer-files': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'composer-looks': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
