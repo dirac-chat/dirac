@@ -264,7 +264,14 @@ const checkReceivedDocuments = async (page, friend, roomId, message) => {
   });
   const svgFile = message(fileName);
   await svgFile.waitFor(PATIENCE);
-  assert.equal(await svgFile.getByRole('button', { name: 'Open File' }).count(), 0);
+  // Opened, it shows its source: text, and nothing of it drawn.
+  await svgFile.getByRole('button', { name: 'Open File' }).click(PATIENCE);
+  const svgSource = page.locator('pre').filter({ hasText: 'Vector fixture' });
+  await svgSource.waitFor(PATIENCE);
+  assert.equal(await svgSource.textContent(), svg.toString());
+  assert.equal(await svgSource.locator('svg, img, object, iframe').count(), 0);
+  await page.keyboard.press('Escape');
+  await svgSource.waitFor({ state: 'detached', ...PATIENCE });
   await save(svgFile.getByRole('button', { name: /^Download / }), svg);
 
   const html = Buffer.from('<p>Plain text viewer fixture</p>');
