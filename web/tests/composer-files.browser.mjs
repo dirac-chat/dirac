@@ -2,6 +2,9 @@
 // backend: chosen, pasted or dropped, how they stand on the board above it,
 // what can be done to them there, and what of them is sent.
 import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { TRAIL, composerSuite, eventually, picture, words } from './support/composer.mjs';
 
 /** A picture that no format makes small: about three bytes a pixel. */
@@ -154,6 +157,39 @@ composerSuite((check) => {
     ]);
     assert.equal(await view.over.getByText('Drop Files in "Attic"').count(), 0);
     assert.equal(await composer.board.count(), 0);
+  });
+
+  check('a folder or a lost file takes no other file along', {}, async (composer) => {
+    const { page } = composer;
+    await composer.open('Attic');
+    const place = mkdtempSync(join(tmpdir(), 'dirac-files-'));
+    const plans = join(place, 'plans');
+    const beams = join(place, 'beams.txt');
+    const nails = join(place, 'nails.txt');
+    const gone = join(place, 'gone.txt');
+    mkdirSync(plans);
+    writeFileSync(beams, 'oak');
+    writeFileSync(nails, 'iron');
+    writeFileSync(gone, 'short-lived');
+    const refused = (names) =>
+      page.getByText(`Not attached, as it is a folder or cannot be read: ${names}`);
+    await composer.dropFromDisk([beams, plans]);
+    await composer.has('beams.txt');
+    await refused('plans').waitFor();
+    // Deleted between being chosen and being read.
+    await composer.holdReading();
+    await composer.attach(gone, nails);
+    unlinkSync(gone);
+    await composer.letRead();
+    await composer.has('beams.txt', 'nails.txt');
+    await refused('gone.txt').waitFor();
+    // Nothing but a folder leaves the board as it is.
+    await composer.dropFromDisk([plans]);
+    await refused('plans').first().waitFor();
+    await composer.has('beams.txt', 'nails.txt');
+    await composer.send();
+    await eventually(async () => (await composer.files()).map(({ text }) => text), ['oak', 'iron']);
+    rmSync(place, { recursive: true });
   });
 
   check('a room to read only takes no files', {}, async (composer, view) => {

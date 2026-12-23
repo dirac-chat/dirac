@@ -111,6 +111,7 @@ import { buildStickerSend } from '../../state/outbox/sends';
 import { RoomOutboxTray } from '../outbox';
 import { textToDraft } from '../share/stageShare';
 import { previewOfRawEvent } from '../../components/message/eventPreviewText';
+import { getFileName } from '../../utils/fileName';
 import { useMediaConfig } from '../../hooks/useMediaConfig';
 import { RoomInputAddButton } from './RoomInputAddButton';
 import { CommandAutocomplete } from './CommandAutocomplete';
@@ -457,17 +458,28 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
     });
 
     const handleFiles = useCallback(
-      async (files: File[]) => {
+      async (files: File[], folders: string[] = []) => {
         if (!canSend) return;
         setUploadBoard(true);
-        const fileItems = await buildUploadItems(files);
+        const built = await buildUploadItems(files);
+        const fileItems = built.filter((item) => item !== undefined);
         fileItems.forEach((item) => uploadDraftsRef.current.set(item.id, draftId));
         setSelectedFiles({
           type: 'PUT',
           item: fileItems,
         });
+        const refused = [
+          ...folders,
+          ...files.filter((_, index) => !built[index]).map((file) => getFileName(file)),
+        ];
+        if (refused.length > 0) {
+          pushNotice(
+            `Not attached, as it is a folder or cannot be read: ${refused.join(', ')}`,
+            'error'
+          );
+        }
       },
-      [canSend, draftId, setSelectedFiles, buildUploadItems]
+      [canSend, draftId, setSelectedFiles, buildUploadItems, pushNotice]
     );
     // Files handed to this draft from outside (a share) are taken in as if
     // they were picked here, once the room lets the account send.
@@ -487,11 +499,13 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
         if (!carried.length) return;
         setUploadBoard(true);
         const built = await buildUploadItems(carried.map(({ file }) => file));
-        const fileItems = built.map((item, index) =>
-          carried[index]?.spoiler
-            ? { ...item, metadata: { ...item.metadata, markedAsSpoiler: true } }
-            : item
-        );
+        const fileItems = built
+          .map((item, index) =>
+            item && carried[index]?.spoiler
+              ? { ...item, metadata: { ...item.metadata, markedAsSpoiler: true } }
+              : item
+          )
+          .filter((item) => item !== undefined);
         fileItems.forEach((item) => uploadDraftsRef.current.set(item.id, draftId));
         setSelectedFiles({ type: 'PUT', item: fileItems });
       });

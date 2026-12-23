@@ -85,6 +85,10 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - `/delete` deletes only what people sent, such as messages, stickers, polls and reactions. The name, topic and permissions they set for the room stay, unless you name their type with `-t`.
 - Calls work through a Dirac server and in the desktop app's browser tabs also where a homeserver's call server is under a path of its address, such as `example.org/livekit/sfu`.
 
+### Attaching files
+
+- When you attach several files and one of them is a folder or can no longer be read, the others are attached, and Dirac says which one is not. Before, none was, and nothing was said.
+
 ### Writing messages
 
 - Backspace at the start of a line in a list, a quote or a code block, and of a line right after one or after a heading, joins it to the line above. It deleted the words of that line.
