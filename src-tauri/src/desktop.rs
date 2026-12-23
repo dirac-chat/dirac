@@ -1456,10 +1456,24 @@ pub fn surface_main_window(app: &AppHandle) -> tauri::Result<()> {
         app.show()?;
     }
 
+    // The screens may have changed while it was in the tray.
+    #[cfg(windows)]
+    if !window.is_visible().unwrap_or(true) {
+        place_main_window(app);
+    }
     window.show()?;
     let _ = window.unminimize();
     window.set_focus()?;
     update_tray_toggle_visibility_label(app, true)
+}
+
+/// Keeps the main window, about to be shown, on a screen that is there.
+#[cfg(windows)]
+pub fn place_main_window(app: &AppHandle) {
+    let placed = main_window(app).and_then(|window| crate::placement::bring_within_reach(&window));
+    if let Err(err) = placed {
+        eprintln!("the window may be off the screen: {err}");
+    }
 }
 
 fn hide_main_window(app: &AppHandle, state: &DesktopState) -> tauri::Result<()> {

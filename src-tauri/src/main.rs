@@ -19,6 +19,8 @@ mod menu;
 #[cfg(desktop)]
 mod message_box;
 #[cfg(desktop)]
+mod placement;
+#[cfg(desktop)]
 mod shell_notifications;
 #[cfg(desktop)]
 mod store;
@@ -240,6 +242,9 @@ fn main() {
 
     let app = builder
         .setup(move |app| {
+            // The window has its kept place by now, and is not shown yet.
+            #[cfg(windows)]
+            desktop::place_main_window(app.handle());
             #[cfg(desktop)]
             appearance::setup(app);
             #[cfg(desktop)]
