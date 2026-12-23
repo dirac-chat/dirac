@@ -80,6 +80,8 @@ const oldSettings = (device: DeviceStore): OldSettings => ({
 export class Settings {
   private hears = false;
 
+  private nobodyIsIn = false;
+
   private layerChanges = 0;
 
   /** What was worked out of the layer's state, until that changes. */
@@ -199,9 +201,18 @@ export class Settings {
     return () => stops.forEach((stop) => stop());
   }
 
+  /**
+   * Whether anyone is signed in on this device. What the storage lost goes on
+   * showing for them; the next one starts without it.
+   */
+  someoneIsIn(someone: boolean): void {
+    this.nobodyIsIn = !someone;
+    if (this.nobodyIsIn) this.device.forget();
+  }
+
   /** Reads the page's storage again. */
   reload(): void {
-    this.device.reload();
+    this.readDevice();
     this.layer?.reload();
     this.layer?.oldChanged();
   }
@@ -215,7 +226,7 @@ export class Settings {
     if (this.layer?.state) {
       this.device.keepOwn();
       this.layer.begin();
-    } else this.device.reload();
+    } else this.device.forget();
   }
 
   /**
@@ -260,6 +271,11 @@ export class Settings {
     return value;
   }
 
+  private readDevice(): void {
+    if (this.nobodyIsIn) this.device.forget();
+    else this.device.reload();
+  }
+
   /** From the first that wants to know on. */
   private hearOtherTabs(): void {
     if (this.hears) return;
@@ -270,7 +286,7 @@ export class Settings {
       // No key: another tab emptied the storage.
       if (key === null) this.reload();
       else if (key === OLD_STORE_KEY) {
-        this.device.reload();
+        this.readDevice();
         this.layer?.oldChanged();
       } else if (isLayerKey(key)) this.layer?.reload();
     });

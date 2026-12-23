@@ -55,8 +55,9 @@ export type MirrorLocalStore<TLocal> = {
 
 export type AccountDataMirrorConfig<TLocal> = {
   /**
-   * Feature key. Names the joined marker (`<feature>SyncJoined<userId>`) and
-   * the feature's entry in the startup join prompt queue.
+   * Feature key. Names the joined marker (`<feature>SyncJoined<userId>`), the
+   * record of an unsent change (`<feature>SyncWaiting<userId>`) and the
+   * feature's entry in the startup join prompt queue.
    */
   feature: string;
   userId: string;
@@ -84,6 +85,13 @@ export type AccountDataMirrorConfig<TLocal> = {
     local: TLocal,
     remote: TLocal | undefined
   ) => Promise<void>;
+  /**
+   * What this device changed between `base` and `local`, made to `remote`:
+   * everything else is as the account has it now.
+   */
+  merge: (base: TLocal, local: TLocal, remote: TLocal) => TLocal;
+  /** A picture as it was stored on this device, without what cannot be one. */
+  restore: (stored: unknown) => TLocal;
   equals: (a: TLocal, b: TLocal) => boolean;
   isEmpty: (local: TLocal) => boolean;
   /** Item count for the prompts' copy. */
@@ -122,6 +130,15 @@ export type SyncController = {
 export const syncJoinedKey = (feature: string, userId: string): string =>
   `${feature}SyncJoined${userId}`;
 
+export const syncWaitingKey = (feature: string, userId: string): string =>
+  `${feature}SyncWaiting${userId}`;
+
+/** A change the account may not have yet: the picture before it, and with it. */
+type Unsent<TLocal> = { base: TLocal; local: TLocal };
+
+/** How long after a failed push the next one: doubling, up to the second. */
+const RETRY_MS: [least: number, most: number] = [5_000, 60 * 60_000];
+
 /**
  * How long a lost picture waits to be taken from the account again. An account
  * that another tab removes from the device loses its keys one by one, the
@@ -153,21 +170,29 @@ type AccountDataMirrorOptions = {
  *   device stored can lag the previous session's writes (our own included),
  *   and adopting that stale snapshot deletes fresh local state for the few
  *   seconds until the sync catches up.
- * - **Dirty flag.** A local write before the gate opens marks local dirty; the
- *   at-ready reconcile then pushes instead of adopting.
+ * - **Unsent changes.** A local change is recorded on the device, as the
+ *   picture before it and the one with it, until the account has it. Whatever the
+ *   account says meanwhile, in this run or a later one, is adopted with that
+ *   change made to it, and the result is pushed: neither this device's change
+ *   nor another device's is lost.
+ * - **Dirty flag.** The same for a device that has not joined yet, for this
+ *   run alone: a local write before the gate opens is pushed by the at-ready
+ *   reconcile, if that decides that this device follows the account.
  * - **Echo suppression** by whole-picture equality on both sides: adopting
  *   leaves local equal to remote so the push that follows the local write is
  *   skipped, and our own push echoes back an event whose adoption is a no-op.
  * - **Lost storage** is no choice of the user's and is never pushed. A picture
- *   lost on its own is taken from the account again; once the joined marker is
- *   gone too, as after clearing the site's data, nothing moves either way until
- *   the next reconcile.
- * - **Offline push failure** leaves local applied and retries on the next
- *   local change, or on the next start with no remote event.
+ *   lost on its own is taken from the account again, with the unsent changes
+ *   whose record is still there; once the joined marker is gone too, as after
+ *   clearing the site's data, nothing moves either way until the next reconcile,
+ *   and what was unsent is given up.
+ * - **Offline push failure** leaves local applied and retries once the
+ *   account is reached again (`retry`), after a while, on the next change and
+ *   at the next start.
  *
- * What is new: the core never merges on its own. Every transition into sync
- * goes through `join()`, called by a prompt or short-circuited when there is
- * nothing to lose.
+ * What is new: the core never merges two devices' pictures on its own. Every
+ * transition into sync goes through `join()`, called by a prompt or
+ * short-circuited when there is nothing to lose.
  */
 export class AccountDataMirror<TLocal> {
   private readonly source: AccountDataSource;
@@ -183,6 +208,27 @@ export class AccountDataMirror<TLocal> {
   private serverTruthReady: boolean;
 
   private localDirty = false;
+
+  /** Local is being written from the account: that is no change of the user's. */
+  private adopting = false;
+
+  /** The picture as this tab last had it, to tell what a change changed. */
+  private shown: TLocal;
+
+  /** The unsent change, where the storage is full. */
+  private unsentHere: Unsent<TLocal> | undefined;
+
+  /** Counts the pushes: the latest one holds every change made here. */
+  private pushes = 0;
+
+  /** The latest push is under way. */
+  private pushing = false;
+
+  private disposed = false;
+
+  private retryTimer: ReturnType<typeof setTimeout> | undefined;
+
+  private failures = 0;
 
   /** Whether the marker was there in this run: gone since, the storage was cleared. */
   private wasJoined: boolean;
@@ -218,11 +264,12 @@ export class AccountDataMirror<TLocal> {
     this.onReadyChange = options.onReadyChange;
     this.syncEnabled = options.syncEnabled;
     this.serverTruthReady = source.ready();
+    this.shown = config.local.read();
     this.wasJoined = this.isJoined();
     // The UI is live on what the device stored before the first sync, so the
     // user can be hiding things before this gate opens. Remember what they
     // started from.
-    if (!this.serverTruthReady) this.preGateBaseline = config.local.read();
+    if (!this.serverTruthReady) this.preGateBaseline = this.shown;
     // Optimistic: with the switch on, the device is assumed to be a device
     // that has been syncing all along until the reconcile says otherwise. The
     // alternative (starting at `pending-join`) would flash the startup prompt
@@ -246,6 +293,14 @@ export class AccountDataMirror<TLocal> {
     this.unsubscribeSource();
     this.stopLocalSubscription();
     this.settleLost();
+    this.disposed = true;
+    clearTimeout(this.retryTimer);
+  }
+
+  /** The account can be reached again: what waits is sent now. */
+  retry(): void {
+    this.failures = 0;
+    this.sendUnsent();
   }
 
   /**
@@ -296,6 +351,8 @@ export class AccountDataMirror<TLocal> {
    */
   async join(keep: 'remote' | 'local'): Promise<void> {
     const remote = this.config.readRemote(this.source, this.isJoined());
+    // The choice is between whole pictures.
+    this.forgetUnsent();
 
     if (keep === 'local') {
       await this.config.pushRemote(this.source, this.config.local.read(), remote);
@@ -334,6 +391,7 @@ export class AccountDataMirror<TLocal> {
     this.syncEnabled = false;
     this.stopLocalSubscription();
     this.localDirty = false;
+    this.forgetUnsent();
     this.settleLost();
     if (keep === 'none') this.config.local.write(this.config.empty);
     this.setStatus('off');
@@ -364,12 +422,12 @@ export class AccountDataMirror<TLocal> {
     if (!this.isJoined()) return;
     const remote = this.config.readRemote(this.source, this.isJoined());
     if (remote === undefined) return;
-    this.adopt(remote);
+    if (this.unsent() === undefined) this.adopt(remote);
+    else this.sendUnsent();
   };
 
   private handleLocalChange = (lost = false) => {
-    if (!this.syncEnabled) return;
-    if (this.wasJoined && !this.isJoined()) return;
+    if (!this.syncEnabled || this.adopting || this.isCleared()) return;
     if (lost) {
       this.localDirty = false;
       this.localLost = true;
@@ -378,13 +436,29 @@ export class AccountDataMirror<TLocal> {
     }
     // Not even with a change the user makes to it: the rest is missing.
     if (this.localLost) return;
+    const { shown } = this;
+    const now = this.config.local.read();
+    this.shown = now;
+    const unsent = this.unsent();
+    // This tab may show less than the record has: it is behind another tab,
+    // or started without the picture. Only what was changed now is new.
+    const local = unsent ? this.config.merge(shown, now, unsent.local) : now;
     if (!this.serverTruthReady) {
-      this.localDirty = true;
-      // A device that has not joined yet holds the write back instead: the
+      // What the account has now is not known yet, so nothing is pushed. A
+      // device that has not joined does not record the change either: the
       // startup table (and possibly the join prompt) still has to decide which
-      // side wins, and pushing here would answer that question for the user.
-      if (!this.isJoined()) return;
-    } else if (this.currentStatus !== 'synced') return;
+      // side wins.
+      if (this.isJoined()) {
+        this.adopt(local);
+        this.record(unsent ? unsent.base : this.preGateBaseline);
+      } else {
+        this.localDirty = true;
+      }
+      return;
+    }
+    if (this.currentStatus !== 'synced') return;
+    this.adopt(local);
+    this.record(unsent ? unsent.base : this.config.readRemote(this.source, this.isJoined()));
     this.push();
   };
 
@@ -393,6 +467,10 @@ export class AccountDataMirror<TLocal> {
     // The reconcile at the gate adopts what the account has.
     if (!this.serverTruthReady || !this.syncEnabled || !this.isJoined()) return;
     this.settleLost();
+    if (this.unsent() !== undefined) {
+      this.sendUnsent();
+      return;
+    }
     const remote = this.config.readRemote(this.source, true);
     if (remote !== undefined) this.adopt(remote);
   };
@@ -405,6 +483,7 @@ export class AccountDataMirror<TLocal> {
 
   private startLocalSubscription(): void {
     if (this.unsubscribeLocal) return;
+    this.shown = this.config.local.read();
     this.unsubscribeLocal = this.config.local.subscribe(this.handleLocalChange);
   }
 
@@ -419,6 +498,11 @@ export class AccountDataMirror<TLocal> {
     this.onStatusChange?.(status);
   }
 
+  /** Whether the storage was cleared in this run: nothing moves until a reconcile. */
+  private isCleared(): boolean {
+    return this.wasJoined && !this.isJoined();
+  }
+
   private isJoined(): boolean {
     return localStorage.getItem(syncJoinedKey(this.config.feature, this.config.userId)) !== null;
   }
@@ -428,32 +512,125 @@ export class AccountDataMirror<TLocal> {
     this.wasJoined = true;
   }
 
+  /**
+   * The change the account may not have yet. In the storage, which every tab
+   * of this device shares, and whole: what a tab shows may be behind what
+   * another has just recorded, and must not be taken for a change.
+   */
+  private unsent(): Unsent<TLocal> | undefined {
+    const key = syncWaitingKey(this.config.feature, this.config.userId);
+    try {
+      const stored = localStorage.getItem(key);
+      if (stored === null) return this.unsentHere;
+      const { base, local } = JSON.parse(stored);
+      if (base === undefined || local === undefined) return this.unsentHere;
+      return { base: this.config.restore(base), local: this.config.restore(local) };
+    } catch {
+      return this.unsentHere;
+    }
+  }
+
+  /** What this device shows is `base` with changes the account may not have. */
+  private record(base: TLocal = this.config.empty): void {
+    const unsent = { base, local: this.config.local.read() };
+    try {
+      const key = syncWaitingKey(this.config.feature, this.config.userId);
+      localStorage.setItem(key, JSON.stringify(unsent));
+      this.unsentHere = undefined;
+    } catch {
+      this.unsentHere = unsent;
+    }
+  }
+
+  private forgetUnsent(): void {
+    clearTimeout(this.retryTimer);
+    this.failures = 0;
+    this.unsentHere = undefined;
+    localStorage.removeItem(syncWaitingKey(this.config.feature, this.config.userId));
+  }
+
+  /** Makes this device's unsent change to what the account has now, and pushes that. */
+  private sendUnsent(): void {
+    if (!this.serverTruthReady || !this.syncEnabled || this.currentStatus !== 'synced') return;
+    // What was lost settles first (`recoverLost`).
+    if (this.localLost || this.isCleared()) return;
+    const unsent = this.unsent();
+    if (unsent === undefined) return;
+    const remote = this.config.readRemote(this.source, this.isJoined());
+    this.adopt(
+      remote === undefined ? unsent.local : this.config.merge(unsent.base, unsent.local, remote)
+    );
+    this.record(remote);
+    // One that is under way looks at what changed meanwhile once it is done.
+    if (!this.pushing) this.push();
+  }
+
   private adopt(remote: TLocal): void {
-    if (this.config.equals(this.config.local.read(), remote)) return;
-    this.config.local.write(remote);
+    if (!this.config.equals(this.config.local.read(), remote)) {
+      this.adopting = true;
+      try {
+        this.config.local.write(remote);
+      } finally {
+        this.adopting = false;
+      }
+    }
+    this.shown = this.config.local.read();
   }
 
   private push(): void {
+    // What is shown now is not what the user has.
+    if (this.localLost || this.isCleared()) return;
     const local = this.config.local.read();
     const remote = this.config.readRemote(this.source, this.isJoined());
-    if (remote !== undefined && this.config.equals(local, remote)) return;
-    this.config.pushRemote(this.source, local, remote).catch(() => {
-      // Offline/transient failure: the picture stays locally applied; the next
-      // local change (or the next session start with no remote event) retries.
-    });
+    if (remote !== undefined && this.config.equals(local, remote)) {
+      this.forgetUnsent();
+      return;
+    }
+    this.pushes += 1;
+    this.pushing = true;
+    const push = this.pushes;
+    const done = (sent: boolean) => {
+      if (push !== this.pushes) return;
+      this.pushing = false;
+      if (!sent) {
+        this.retryLater();
+        return;
+      }
+      const unsent = this.unsent();
+      if (unsent === undefined) return;
+      if (this.config.equals(unsent.local, local)) this.forgetUnsent();
+      // Another device's change was taken in meanwhile. What the source shows
+      // may be older than this push, so it is not merged a second time. A
+      // change another tab recorded is that tab's to push.
+      else if (!this.config.equals(this.config.local.read(), local)) this.push();
+    };
+    this.config.pushRemote(this.source, local, remote).then(
+      () => done(true),
+      () => done(false)
+    );
+  }
+
+  /** The picture stays locally applied, and the change is on record. */
+  private retryLater(): void {
+    clearTimeout(this.retryTimer);
+    if (this.disposed) return;
+    const [least, most] = RETRY_MS;
+    const wait = Math.min(least * 2 ** this.failures, most);
+    this.failures += 1;
+    this.retryTimer = setTimeout(() => this.sendUnsent(), wait);
   }
 
   /**
    * The startup decision table, run once server truth is confirmed and again
    * whenever sync is (re-)enabled after that:
    *
-   * | Remote  | Joined marker | Local                     | Action                    |
-   * |---------|---------------|---------------------------|---------------------------|
-   * | absent  | any           | empty                     | nothing; set marker       |
-   * | absent  | any           | non-empty                 | push (seeds); set marker  |
-   * | present | set           | any                       | adopt (dirty → push)      |
-   * | present | unset         | empty, or equal to remote | adopt; set marker         |
-   * | present | unset         | non-empty and differs     | `pending-join`            |
+   * | Remote  | Joined marker | Local                     | Action                       |
+   * |---------|---------------|---------------------------|------------------------------|
+   * | absent  | any           | empty                     | nothing; set marker          |
+   * | absent  | any           | non-empty                 | push (seeds); set marker     |
+   * | present | set           | any                       | adopt (unsent → merge, push) |
+   * | present | unset         | empty, or equal to remote | adopt; set marker            |
+   * | present | unset         | non-empty and differs     | `pending-join`               |
    *
    * The "equal → set marker" row is what introduces the marker retroactively:
    * a device that has been syncing all along has local equal to remote and is
@@ -462,46 +639,54 @@ export class AccountDataMirror<TLocal> {
    * opened — because the UI is live during the pre-gate window: a hide made in
    * those first seconds would otherwise make local differ from remote and
    * raise a prompt whose default answer would then discard it. With the
-   * baseline the write is treated as it always was, as a raced local write
-   * that wins: dirty → push.
+   * baseline the write is what the user changed since: it is made to what the
+   * account has.
    */
   private reconcile(): void {
     if (!this.serverTruthReady || !this.syncEnabled) return;
     this.settleLost();
+    // What waited before the storage was cleared went with it.
+    if (!this.isJoined()) this.forgetUnsent();
 
     const remote = this.config.readRemote(this.source, this.isJoined());
     const local = this.config.local.read();
 
     if (remote === undefined) {
-      if (!this.config.isEmpty(local)) this.push();
       this.localDirty = false;
       this.setJoined();
       this.setStatus('synced');
+      if (this.unsent() !== undefined) this.sendUnsent();
+      else if (!this.config.isEmpty(local)) {
+        this.record();
+        this.push();
+      }
       return;
     }
 
     if (this.isJoined()) {
-      if (this.localDirty) {
-        this.localDirty = false;
-        this.push();
-      } else {
-        this.adopt(remote);
-      }
       this.setStatus('synced');
+      // What `join` left to push: this device's picture, or the first one.
+      if (this.localDirty) this.record(remote);
+      this.localDirty = false;
+      if (this.unsent() === undefined) this.adopt(remote);
+      else this.sendUnsent();
       return;
     }
 
     const baseline = this.preGateBaseline ?? local;
     if (this.config.isEmpty(baseline) || this.config.equals(baseline, remote)) {
-      // Dirty → push also covers a brand-new device whose only local entries
-      // were made in the pre-gate window: they replace the account's picture
-      // rather than being discarded. Deliberate — same "raced local write
-      // wins" rule as the marker-set row, and the shipped behavior.
-      if (this.localDirty) this.push();
-      else this.adopt(remote);
+      const changed = this.localDirty;
       this.localDirty = false;
       this.setJoined();
       this.setStatus('synced');
+      // Also a brand-new device whose only local entries were made in the
+      // pre-gate window: they join what the account has.
+      if (changed) {
+        this.record(baseline);
+        this.sendUnsent();
+      } else {
+        this.adopt(remote);
+      }
       return;
     }
 

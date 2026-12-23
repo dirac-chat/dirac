@@ -27,6 +27,7 @@ import { SpaceTabs } from '../src/app/pages/client/sidebar/SpaceTabs';
 import { RoomNavItem } from '../src/app/features/room-nav/RoomNavItem';
 import { allRoomsAtom } from '../src/app/state/room-list/roomList';
 import { Settings, settingsAtom } from '../src/app/state/settings';
+import { settings as keptSettings } from '../src/app/state/preferences/store';
 import { useStreamStatus } from '../src/backend/hooks';
 import type { MediaClient } from '../src/app/utils/media/mediaClient';
 import { StateEvent } from '../src/types/matrix/room';
@@ -531,6 +532,8 @@ const api = {
     Object.entries(options.stored ?? {}).forEach(([key, value]) =>
       localStorage.setItem(key, value)
     );
+    // As at a start, whatever the mount before had chosen.
+    keptSettings.device.forget();
     world = new World(options);
     exposeMockBackend(world.backend);
     const store = createStore();

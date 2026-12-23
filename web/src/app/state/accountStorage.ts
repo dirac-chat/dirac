@@ -1,4 +1,4 @@
-import { syncJoinedKey } from './accountDataMirror';
+import { syncJoinedKey, syncWaitingKey } from './accountDataMirror';
 import { HIDDEN_MEDIA_SYNC_FEATURE } from './hiddenMediaSync';
 import { ROOM_NOTIFICATION_SYNC_FEATURE } from './roomNotificationSync';
 
@@ -42,10 +42,13 @@ export const accountStorageKeys = (account: string): string[] =>
     'settingsOf',
   ]
     .map((prefix) => `${prefix}${account}`)
-    .concat([
-      syncJoinedKey(HIDDEN_MEDIA_SYNC_FEATURE, account),
-      syncJoinedKey(ROOM_NOTIFICATION_SYNC_FEATURE, account),
-    ]);
+    .concat(
+      [HIDDEN_MEDIA_SYNC_FEATURE, ROOM_NOTIFICATION_SYNC_FEATURE].flatMap((feature) => [
+        // The marker last: without it nothing is written for the account.
+        syncWaitingKey(feature, account),
+        syncJoinedKey(feature, account),
+      ])
+    );
 
 const browserStorage = (): KeyStorage | undefined => {
   try {

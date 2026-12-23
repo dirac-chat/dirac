@@ -358,9 +358,12 @@ export class AccountsLayer {
     const gave = { ...this.gave, ...gives };
     const youChanged = !sameValue(before?.you, next.you) || Object.keys(gives).length > 0;
     this.gave = gave;
-    if (youChanged || copy) this.write(YOU_KEY, { you: next.you, gave } satisfies StoredYou);
+    // What was lost goes back whole, or another tab would find half of it.
+    const lost = before !== undefined && this.read(YOU_KEY) === null;
+    if (youChanged || copy || lost)
+      this.write(YOU_KEY, { you: next.you, gave } satisfies StoredYou);
     next.kept.forEach((kept, account) => {
-      if (before?.kept.get(account) !== kept) this.write(accountSettingsKey(account), kept);
+      if (lost || before?.kept.get(account) !== kept) this.write(accountSettingsKey(account), kept);
     });
     before?.kept.forEach((_, account) => {
       if (!next.kept.has(account)) this.remove(accountSettingsKey(account));
@@ -412,11 +415,9 @@ export class AccountsLayer {
   private load(): void {
     const stored = parsed(this.read(YOU_KEY));
     const you = follow.readYou(stored.you);
-    if (!you) {
-      this.state = undefined;
-      this.gave = {};
-      return;
-    }
+    // Nothing yet, or lost: this page goes on with what it has, and stores it
+    // with the next change.
+    if (!you) return;
     const accounts = Array.from(this.state?.kept.keys() ?? []);
     const { gave } = stored;
     this.gave = typeof gave === 'object' && gave !== null ? { ...gave } : {};

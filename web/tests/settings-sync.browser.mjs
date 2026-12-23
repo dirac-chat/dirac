@@ -164,7 +164,7 @@ const stateIs = async (page, state, what) => {
 /** What an account keeps, or nothing. */
 const keptBy = (who) =>
   who.getAccountData(PREFERENCES).then(
-    ({ set }) => Object.fromEntries(Object.entries(set ?? {}).map(([name, { v }]) => [name, v])),
+    ({ s }) => Object.fromEntries(Object.entries(s ?? {}).map(([name, { v }]) => [name, v])),
     () => undefined
   );
 const keeps = async (who, wanted, what) => {
@@ -190,10 +190,10 @@ const oneAccount = async (me) => {
   await first.page.reload();
   await first.page.getByTestId('account-tab').waitFor(PATIENCE);
   await keeps(me, chosen, 'the account has what the first device had chosen');
-  const { set } = await me.getAccountData(PREFERENCES);
-  assert.deepEqual(Object.keys(set).sort(), Object.keys(chosen).sort(), 'and only that');
+  const { s: entries } = await me.getAccountData(PREFERENCES);
+  assert.deepEqual(Object.keys(entries).sort(), Object.keys(chosen).sort(), 'and only that');
   assert.ok(
-    Object.values(set).every(({ t }) => t === 0),
+    Object.values(entries).every(({ t }) => t === 0),
     'without a time'
   );
   await shows(first.page, chosen, 'the first device goes on as it was');

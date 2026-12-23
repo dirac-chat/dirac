@@ -21,6 +21,12 @@ export class DeviceStore {
   /** Changes the storage refused: they hold in this page, and go with the next. */
   private readonly unstored = new Map<SettingName, unknown>();
 
+  /**
+   * What was chosen before the storage was lost. It goes on showing in this
+   * page, and is neither said to be chosen nor written back.
+   */
+  private readonly lost = new Map<SettingName, unknown>();
+
   /** Counts what changed, for `../settings`. */
   changes = 0;
 
@@ -76,8 +82,20 @@ export class DeviceStore {
     return () => own.delete(listener);
   }
 
-  /** Reads the page's storage again: another tab changed it, or it was cleared. */
+  /**
+   * Reads the page's storage again: another tab changed it. Nobody chose the
+   * defaults by leaving nothing there, or nothing that can be read.
+   */
   reload(): void {
+    const { old, unreadable } = readOldStore();
+    if (unreadable) this.holdOn();
+    this.unstored.clear();
+    this.take(old);
+  }
+
+  /** Goes by what is stored alone. */
+  forget(): void {
+    this.lost.clear();
     this.unstored.clear();
     this.take(readOldStore().old);
   }
@@ -87,7 +105,7 @@ export class DeviceStore {
     const own = SETTING_NAMES.filter((name) => isDeviceSetting(name) && this.says(name)).map(
       (name) => [name, this.get(name)]
     );
-    this.reload();
+    this.forget();
     if (own.length > 0) this.setAll(Object.fromEntries(own));
   }
 
@@ -102,7 +120,16 @@ export class DeviceStore {
     this.write(new Map(this.unstored));
   }
 
+  /** The storage lost what was chosen: it goes on showing. */
+  private holdOn(): void {
+    SETTING_NAMES.filter((name) => this.says(name)).forEach((name) =>
+      this.lost.set(name, this.get(name))
+    );
+  }
+
   private write(changes: Map<SettingName, unknown>): void {
+    // Nobody tells of a storage that was cleared by this page or the browser.
+    if (readOldStore().unreadable) this.holdOn();
     const { old, stored } = changeOldStore(
       (before) =>
         Array.from(changes).reduce(
@@ -116,10 +143,11 @@ export class DeviceStore {
     this.take(old);
   }
 
-  /** The value the old store has, or the default. */
+  /** The value the old store has, or had before it was lost, or the default. */
   private read<K extends SettingName>(name: K): SettingValue<K> {
     const definition = definitionOf(name);
-    return definition.check(definition.fromOld(this.old)) ?? definition.fallback();
+    const lost = this.lost.get(name) as SettingValue<K> | undefined;
+    return definition.check(definition.fromOld(this.old)) ?? lost ?? definition.fallback();
   }
 
   private take(old: OldStore): void {

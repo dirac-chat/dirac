@@ -252,11 +252,13 @@ A push writes the account data event first, and only if the three controls diffe
 ### Reconcile rules
 
 - **Server-truth gate.** Nothing is adopted or pushed until the first live sync. A sync served from the local cache does not open the gate. The switch cannot be turned on before the gate opens.
-- **Local changes before the gate** mark the device dirty. The reconcile then pushes instead of adopting.
-- **Remote change** while synced: the device adopts the whole account picture. A change to either `chat.dirac.room_notifications` or `m.push_rules` triggers this.
+- **Unsent changes.** From a local change until the account has it, the device keeps a record of it, the picture before the change and the one with it, in the local storage key `roomNotificationsSyncWaiting<userId>`. The record outlasts a restart. While it is there the device does not simply adopt the account: it takes the account's picture, makes its own change to it (each control of each room that was changed) and pushes the result. Changes other devices made meanwhile are kept.
+- **Local changes before the gate** are recorded the same way and pushed once it opens. On a device that has not joined, they are pushed only if the reconcile joins it without asking.
+- **Remote change** while synced: the device adopts the whole account picture, with its unsent changes made to it. A change to either `chat.dirac.room_notifications` or `m.push_rules` triggers this.
 - **Local change** while synced: the device pushes.
 - Both are skipped when the two pictures are already equal. This is what stops echoes.
-- **Failed push**: the change stays applied locally and is retried on the next local change.
+- **Lost storage** (another tab or the user removed what this device stored) is no change and is never pushed. While the joined marker is there, the account's picture is taken again after a second, with the unsent changes whose record is still there made to it. Once the marker is gone too, nothing is adopted or pushed until the next start or until sync is turned on, and unsent changes are given up.
+- **Failed push**: the change stays applied and recorded. It is retried after 5 seconds, then after twice as long each time, up to an hour; when the homeserver is reached again; on the next local or remote change; and at the next start.
 
 The account is "never seeded" when it has no `chat.dirac.room_notifications` event and no mute rule, and this device has not joined sync. After the device has joined, an account with neither is read as seeded and empty.
 
@@ -266,8 +268,8 @@ A device has joined once the local storage key `roomNotificationsSyncJoined<user
 |---|---|---|---|
 | never seeded | any | empty | nothing; set marker |
 | never seeded | any | non-empty | push local; set marker |
-| has a picture | set | any | adopt the account; push instead if dirty |
-| has a picture | unset | empty, or equal to the account | adopt (push instead if dirty); set marker |
+| has a picture | set | any | adopt the account; with unsent changes, make them to it and push |
+| has a picture | unset | empty, or equal to the account | adopt; with changes made before the gate opened, make them to it and push; set marker |
 | has a picture | unset | non-empty and different | pending join: ask the user |
 
 While a join is pending the device behaves exactly as if sync were off. The per-room menu shows "Applies to this device only" under Mute Room when sync is off or pending.
@@ -289,12 +291,12 @@ The account wins by default, but never silently. The switch never changes on its
 - The choice applies to the account as it is when the button is pressed.
 - Dismissing the startup prompt lasts for the session. It returns on the next launch and the device stays unsynced meanwhile.
 - First-run prompts never stack. The order is media auto-load, then sync join, then encrypted link previews.
-- Hidden-media lists (`chat.dirac.hidden_media`) sync by the same rules and prompts. When both wait for a join, room notifications are asked first.
+- Hidden-media lists (`chat.dirac.hidden_media`) sync by the same rules and prompts; of an unsent change, each user and room added or taken out is kept. When both wait for a join, room notifications are asked first.
 
 ## Edge cases
 
 - Overrides for rooms the user has left or forgotten stay in the map.
 - An override for a room the device does not know yet applies when the room appears.
-- Two devices changing overrides at the same time: the last writer wins. The account data event is always written as a whole map.
-- A push that fails and is not retried before the app restarts is lost. On the next start the device adopts the account.
+- Two devices changing overrides at the same moment: the last writer wins. The account data event is always written as a whole map.
+- Turning sync off, or choosing a side in the join prompt, ends the record of an unsent change.
 - A muted room's stored selections for the other controls are kept on the account while it is muted.
