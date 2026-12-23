@@ -4,6 +4,45 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+### Messages and pictures
+
+- Videos you send no longer get a black preview because their first picture was not ready yet, and very wide or narrow videos get a preview too.
+- In a room you may not write in, a message no longer offers Reply and Reply in Thread, which did nothing there.
+- The emoji picker no longer runs out of the window the first time you open it.
+- A link to a room that you undo and redo in the message box still says which servers can find the room.
+- The line of an event Dirac has no words for says "sent an" before a vowel.
+- An audio message no longer shows "0:60", or "NaN:NaN" when its length is unknown, and sizes just below a megabyte or gigabyte are written as one.
+- Messages dated far beyond any calendar no longer have a date line between each two of them.
+- Where the browser refuses Dirac the clipboard, or a page has none, copied text keeps its line breaks and its full length, and the focus stays where it was.
+
+### Dialogs
+
+- A dialog now takes the keyboard as soon as it opens: you can type in its field right away, for example a reason after you choose Delete. Before, what you typed went to the message box behind it, and Enter sent it to the room. When the dialog closes, you go on writing where you were.
+- In a dialog that deletes, leaves, signs out or does something else that cannot be undone, no answer is preselected, so a key pressed by habit does nothing.
+- Escape closes every dialog. In a field you have typed in, the first Escape leaves the field and keeps your text; the next one closes the dialog.
+
+### Rooms and search
+
+- A pinned room dragged to another place stays there when you let go. Before, it could vanish from the list, and its new place was not saved, until you moved the mouse again. Let go outside the list, it returns to where it was. A space dragged a long way in a lobby no longer keeps all rooms folded after you let go.
+- Invite Member at the beginning of a room is disabled when you may not invite, as in the room's menu.
+- In the room switcher (Ctrl+K), pressing the up arrow before anything is listed no longer leaves the results without a chosen room.
+- Typing only spaces in the member filter or the emoji search shows the whole list instead of nothing.
+- Names with the Turkish letters İ and ı are found with a plain i, and the other way round.
+- A name made of nothing but accents can no longer make a search stall.
+- A date that does not exist, such as February 31, is refused in the search filters instead of being taken for another day.
+- A flag, a family or a letter with an accent in front of a name is shown whole in an avatar without a picture, and spaces before a name no longer leave it blank.
+- Block All in the spam invites also blocks senders with a space in their user ID.
+- Commands that take server names, such as `/kick` and `/ban`, also take `localhost` and IP addresses.
+
+### Everything else
+
+- A page lists every library, font and sound Dirac includes, with its license: open `/licenses.html` on the web client or your Dirac server. You can filter it by name.
+- With Dirac open in several tabs or windows, one no longer undoes what another stored while it did not show it, such as a section closed in a space's lobby or a folder opened on the rail.
+- When the browser loses what it stored for Dirac while a tab is open, the people and rooms whose media you hide and your room notification settings are no longer emptied in your account, and so on all your devices.
+- When a homeserver asks you to wait before you create another chat, room or space, Dirac says for how many seconds instead of "0 minutes".
+- In the developer tools, the cursor goes to the mistake in the JSON in every browser.
+- Lists in Developer Tools stay on screen when reading them again fails. The error shows beside them instead of in their place.
+
 ## [v2.0.0-alpha.17] - 2026-12-22
 
 ### Code
