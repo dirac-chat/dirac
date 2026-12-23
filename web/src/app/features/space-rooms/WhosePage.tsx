@@ -1,0 +1,33 @@
+import React from 'react';
+import { Text } from 'folds';
+import { useAccount } from '../../../backend/hooks';
+import { nameOf as accountName } from '../../pages/client/sidebar/AccountRail';
+import { AccountFace } from '../preferences/faces';
+import { useSettingsAccounts } from '../preferences/useSettingsAccounts';
+import * as frame from '../preferences/frame.css';
+import * as css from './page.css';
+
+/** Whose account the page is for; nothing where there is only one. */
+export function WhosePage({ phone }: { phone: boolean }) {
+  const account = useAccount();
+  const accounts = useSettingsAccounts();
+  const own = accounts.find((one) => one.account === account);
+  if (!own || accounts.length < 2) return null;
+  const name = accountName(own);
+  return (
+    <span
+      className={frame.Whose}
+      style={phone ? { padding: '0 5px' } : undefined}
+      title={own.account}
+    >
+      <AccountFace who={own} size={20} round={6} />
+      {phone ? (
+        <span className={css.Spoken}>{name}</span>
+      ) : (
+        <Text as="span" size="T300" truncate>
+          {name}
+        </Text>
+      )}
+    </span>
+  );
+}

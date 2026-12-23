@@ -13,6 +13,7 @@ import { spaceSettingsAtom } from '../spaceSettings';
 import { spaceInviteAtom } from '../spaceInvite';
 import { createRoomModalAtom } from '../createRoomModal';
 import { createSpaceModalAtom } from '../createSpaceModal';
+import { createBoxAtom } from '../createBox';
 
 /**
  * The requests that open a dialog for the account on the screen. They are
@@ -25,6 +26,7 @@ const retireAccountRequests = (store: ReturnType<typeof useStore>) => {
   store.set(spaceInviteAtom, undefined);
   store.set(createRoomModalAtom, undefined);
   store.set(createSpaceModalAtom, undefined);
+  store.set(createBoxAtom, undefined);
 };
 
 const sameSet = (a: Set<string>, b: Set<string>): boolean =>

@@ -2,8 +2,7 @@ import React, { ReactNode, useRef, useState } from 'react';
 import classNames from 'classnames';
 import { Icon, Icons, RectCords, Text, config } from 'folds';
 import { AddExistingModal } from '../add-existing';
-import { useOpenCreateRoomModal } from '../../state/hooks/createRoomModal';
-import { useOpenCreateSpaceModal } from '../../state/hooks/createSpaceModal';
+import { useOpenCreateBox } from '../../state/createBox';
 import { Act } from '../preferences/controls';
 import { Problem, reasonOf, useAct } from '../preferences/useAct';
 import * as rows from '../preferences/rows.css';
@@ -26,8 +25,7 @@ import * as css from './page.css';
 
 /** What can be put into a group, made new or taken from the account's rooms. */
 export function AddMenu({ spaceId, name }: { spaceId: string; name: string }) {
-  const createRoom = useOpenCreateRoomModal();
-  const createSpace = useOpenCreateSpaceModal();
+  const create = useOpenCreateBox();
   const button = useRef<HTMLSpanElement>(null);
   const [cords, setCords] = useState<RectCords>();
   const [existing, setExisting] = useState<'room' | 'space'>();
@@ -49,7 +47,7 @@ export function AddMenu({ spaceId, name }: { spaceId: string; name: string }) {
       </span>
       <OptionMenu label={label} cords={cords} onClose={() => setCords(undefined)}>
         <OptionGroup>
-          <Option icon={Icons.Plus} onClick={then(() => createRoom(spaceId))}>
+          <Option icon={Icons.Plus} onClick={then(() => create({ kind: 'room', spaceId }))}>
             New room
           </Option>
           <Option icon={Icons.Hash} onClick={then(() => setExisting('room'))}>
@@ -58,7 +56,7 @@ export function AddMenu({ spaceId, name }: { spaceId: string; name: string }) {
         </OptionGroup>
         <OptionLine />
         <OptionGroup>
-          <Option icon={Icons.SpacePlus} onClick={then(() => createSpace(spaceId))}>
+          <Option icon={Icons.SpacePlus} onClick={then(() => create({ kind: 'space', spaceId }))}>
             New space
           </Option>
           <Option icon={Icons.Space} onClick={then(() => setExisting('space'))}>

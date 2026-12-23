@@ -83,6 +83,8 @@ export type SpaceWorldOptions = {
   /** Who can join the space. */
   joinRule?: string;
   empty?: boolean;
+  /** The version the homeserver gives new rooms. */
+  version?: string;
 };
 
 export class SpaceWorld {
@@ -113,8 +115,22 @@ export class SpaceWorld {
 
   private heldWrites: Array<() => void> = [];
 
+  /** Addresses that belong to a room already. */
+  readonly taken = new Set([`#books:${SERVER}`]);
+
+  /** Rooms made here reach the list of rooms only with `arrive`. */
+  holdArrival = false;
+
+  private arriving: Array<() => void> = [];
+
+  /** Rooms made that the app has not heard of yet. */
+  private unheard = new Set<string>();
+
+  private readonly version: string;
+
   constructor(options: SpaceWorldOptions = {}) {
     this.backend = new MockBackend({ account: MIKA });
+    this.version = options.version ?? '12';
     const { backend } = this;
     const others = ACCOUNTS.filter(({ account }) => account !== MIKA);
     const own = ACCOUNTS.filter(({ account }) => account === MIKA);
@@ -265,6 +281,11 @@ export class SpaceWorld {
         'general',
         {
           name: 'General',
+          heroes: [
+            { userId: `@finn:${SERVER}`, displayName: 'Finn', avatarUrl: finn },
+            { userId: `@iris:${SERVER}`, displayName: 'Iris Vale', avatarUrl: iris },
+            { userId: '@ada:lumen.example', displayName: 'Ada Brook', avatarUrl: ada },
+          ],
           topic: 'Everyday talk. Be kind, stay curious.',
           joinedCount: 187,
           joinRule: 'restricted',
@@ -481,6 +502,51 @@ export class SpaceWorld {
     waiting.forEach((go) => go());
   }
 
+  arrive() {
+    const waiting = this.arriving;
+    this.arriving = [];
+    waiting.forEach((go) => go());
+  }
+
+  /** Makes a room as a homeserver does, out of the body of `POST /createRoom`. */
+  private make(request: Content): string {
+    const made = [...this.rooms.keys()].filter((id) => id.startsWith('!made')).length + 1;
+    const roomId = room(`made${made}`);
+    const creation = (request.creation_content ?? {}) as Content;
+    const initial = (request.initial_state ?? []) as {
+      type: string;
+      state_key?: string;
+      content: Content;
+    }[];
+    const rule = initial.find(({ type }) => type === 'm.room.join_rules')?.content.join_rule;
+    this.put(
+      roomId,
+      {
+        name: request.name as string,
+        topic: request.topic as string | undefined,
+        joinedCount: 1,
+        joinRule: rule as string,
+        ...(creation.type ? { roomType: creation.type as string } : {}),
+        ...(creation.type === 'm.space' ? { isSpace: true } : {}),
+      },
+      { levels: { events: { 'm.room.power_levels': 100 }, users_default: 0, state_default: 50 } }
+    );
+    const kept = this.rooms.get(roomId);
+    initial.forEach(({ type, state_key: key, content }) =>
+      kept?.state.set(stateId(type, key ?? ''), content)
+    );
+    const arrive = () => {
+      this.unheard.delete(roomId);
+      if (kept) this.summaries.upsert(kept.summary);
+      this.spaces.reset(this.nodes());
+    };
+    this.unheard.add(roomId);
+    if (this.holdArrival) this.arriving.push(arrive);
+    // Later than the answer, as over a real connection.
+    else window.setTimeout(arrive, 30);
+    return roomId;
+  }
+
   private describe(roomId: string) {
     const { summary, told } = this.rooms.get(roomId) ?? {};
     if (!summary || (!told && summary.membership !== 'joined')) return undefined;
@@ -534,6 +600,28 @@ export class SpaceWorld {
         }
         return content as JsonValue;
       }
+      if (parts[parts.length - 1] === 'capabilities') {
+        const available = {
+          7: 'stable',
+          9: 'stable',
+          11: 'stable',
+          12: 'stable',
+          next: 'unstable',
+        };
+        return {
+          capabilities: { 'm.room_versions': { default: this.version, available } },
+        } as JsonValue;
+      }
+      if (path.endsWith('/media/config')) return { 'm.upload.size': 50_000_000 };
+      if (parts[4] === 'directory' && parts[5] === 'room') {
+        if (this.failing.directory) throw backendError('network', this.failing.directory);
+        if (this.taken.has(parts[6])) return { room_id: room('somewhere'), servers: [SERVER] };
+        throw backendError('matrix', 'Room alias not found.', {
+          status: 404,
+          errcode: 'M_NOT_FOUND',
+          error: 'Room alias not found.',
+        } as never);
+      }
       throw backendError('bad_request', `no answer for ${method} ${path}`);
     });
     backend.handle('room.setState', async ({ roomId, type, stateKey, content }) => {
@@ -542,10 +630,32 @@ export class SpaceWorld {
           this.heldWrites.push(resolve);
         });
       }
+      // As the backend does before it has heard of a room from the homeserver.
+      if (this.unheard.has(roomId)) throw backendError('not_found', `no room ${roomId}`);
       const why = this.failing[type];
       if (why) throw backendError('matrix', why, { status: 403, errcode: 'M_FORBIDDEN' } as never);
       this.setState(roomId, type, stateKey ?? '', content as Content);
       return { eventId: '$written' } as never;
+    });
+    backend.handle('media.upload', () => {
+      if (this.failing.upload) throw backendError('network', this.failing.upload);
+      return { url: `mxc://${SERVER}/new-picture` };
+    });
+    backend.handle('room.create', async ({ request }) => {
+      if (this.holdWrites) {
+        await new Promise<void>((resolve) => {
+          this.heldWrites.push(resolve);
+        });
+      }
+      if (this.failing.create === 'limit') {
+        throw backendError('matrix', 'Too many requests', {
+          status: 429,
+          errcode: 'M_LIMIT_EXCEEDED',
+          retryAfterMs: 90_000,
+        } as never);
+      }
+      if (this.failing.create) throw backendError('matrix', this.failing.create);
+      return { roomId: this.make(request as Content) };
     });
     backend.handle('room.join', async ({ idOrAlias }) => {
       if (this.failing.join) {

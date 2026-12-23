@@ -263,7 +263,7 @@ check(
     assert.equal(await field.inputValue(), '');
     await eventually(() => rows(LOCAL), [], 'folded again');
     await field.fill('nothing like this');
-    await main.getByText('No room like that here').waitFor();
+    await main.getByText('No rooms found').waitFor();
     await main.getByRole('button', { name: 'Clear the search' }).click();
     const filter = main
       .getByRole(phone ? 'button' : 'radio', { name: 'Not joined 7' })
@@ -301,7 +301,10 @@ check('few rooms have no field; no rooms offer to make one, to those who may', a
   await member.done();
   const admin = await open(view, 'empty=1&admin=1', { wait: false });
   await admin.main.getByRole('button', { name: 'Create a room' }).click();
-  assert.equal(await admin.world(() => window.spacePage.asked.room.spaceId), SPACE);
+  assert.deepEqual(await admin.world(() => window.spacePage.asked.create), {
+    kind: 'room',
+    spaceId: SPACE,
+  });
   await admin.done();
 });
 
@@ -422,7 +425,10 @@ check('the menus offer what the account may do, and nothing else', async (view) 
     'Existing space',
   ]);
   await admin.page.getByRole('menuitem', { name: 'New space' }).click();
-  assert.deepEqual(await admin.world(() => window.spacePage.asked.space), { spaceId: LOCAL });
+  assert.deepEqual(await admin.world(() => window.spacePage.asked.create), {
+    kind: 'space',
+    spaceId: LOCAL,
+  });
   await admin.done();
 });
 
