@@ -170,6 +170,8 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - When a new order of your accounts made on the rail cannot be saved, a notice says so. The accounts only went back to where they were.
 - The same goes for a new order of the spaces and folders on the rail, and for Remove from Sidebar.
 - A space or folder you just moved on the rail stays where you put it while the move is saved. When something else changed in that moment, the old order could show again briefly.
+- A space dropped with the mouse on the middle of another in an open folder goes above or below it, where the line shows, as with a finger. No line showed, both disappeared for a moment, and the space came back at the end of the folder.
+- Your picture or a space on the rail no longer opens a room there that you have left meanwhile. An empty "Join" page for it showed.
 
 ### Screen readers and the keyboard
 

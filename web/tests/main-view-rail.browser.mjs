@@ -365,9 +365,7 @@ await mainViewSuite((check) => {
       const { page } = view;
       const own = async () => without(await listedTiles(view), 'Second Floor', 'West Wing');
       await tile(view, 'Two').waitFor();
-      // Two folders and a space: the space goes in, a folder makes none with a space.
-      await drag(view, 'One', 'Cedar', 'middle');
-      await eventually(own, ['Cedar', 'One', 'Two']);
+      // Two folders and a space, which goes into one of them.
       await drag(view, 'Cedar', 'Two', 'middle');
       await eventually(own, ['One', 'Two']);
       await drag(view, 'Two', 'One', 'middle');
@@ -382,6 +380,145 @@ await mainViewSuite((check) => {
       await eventually(own, ['Close folder', 'Cedar', 'Alder', 'Dogwood', 'Birch']);
       await page.reload();
       await eventually(async () => (await own())[0], 'Close folder', 'open after a reload');
+    }
+  );
+
+  const twoFolders = {
+    world: [
+      ...grove,
+      [
+        'setAccountData',
+        'in.cinny.spaces',
+        {
+          sidebar: [
+            idOf('Alder'),
+            { id: 'one', name: 'One', content: [idOf('Birch')] },
+            { id: 'two', name: 'Two', content: [idOf('Cedar'), idOf('Dogwood')] },
+          ],
+        },
+        null,
+        ROBIN,
+      ],
+    ],
+  };
+
+  check('a folder dropped on a space makes a new one with it', twoFolders, async (view) => {
+    const own = async () => without(await listedTiles(view), 'Second Floor', 'West Wing');
+    await tile(view, 'Two').waitFor();
+    await drag(view, 'Two', 'Alder', 'middle');
+    await eventually(own, ['Alder, Cedar, Dogwood', 'One']);
+    // Only what lies under the pointer is meant: between two tiles nothing is.
+    await view.world('setAccountData', 'in.cinny.spaces', { sidebar: [] }, null, ROBIN);
+    await eventually(own, TREES);
+    const { x, y } = await tile(view, 'Cedar').boundingBox();
+    await drag(view, 'Alder', 'Cedar', 'above', () => view.page.mouse.move(x + 21, y - 6));
+    await view.page.waitForTimeout(200);
+    assert.deepEqual(await own(), TREES);
+  });
+
+  check(
+    'an open folder is dropped beside at its edges, and its spaces out of it',
+    twoFolders,
+    async (view) => {
+      const { page } = view;
+      const { mouse } = page;
+      const own = async () => without(await listedTiles(view), 'Second Floor', 'West Wing');
+      const frame = page.locator('[data-folder-id="two"][data-state="Open"]');
+      const toEdge = (down) => async () => {
+        const { x, y, width, height } = await frame.boundingBox();
+        await mouse.move(x + width / 2, down ? y + height - 2 : y - 2);
+        await page.waitForTimeout(80);
+        const shows = down ? 'data-drop-below' : 'data-drop-above';
+        assert.equal(await frame.getAttribute(shows), 'true', shows);
+      };
+      await tile(view, 'Two').click();
+      await eventually(own, ['Alder', 'One', 'Close folder', 'Cedar', 'Dogwood']);
+      await page.waitForTimeout(300);
+      await drag(view, 'Alder', 'One', 'above', toEdge(true));
+      await eventually(own, ['One', 'Close folder', 'Cedar', 'Dogwood', 'Alder']);
+      await drag(view, 'Dogwood', 'One', 'below', toEdge(false));
+      await eventually(own, ['One', 'Dogwood', 'Close folder', 'Cedar', 'Alder']);
+      // The button that closes it is no place to drop on.
+      const { x, y } = await view.button('Close folder').boundingBox();
+      await drag(view, 'Alder', 'Dogwood', 'middle', () => mouse.move(x + 10, y + 16));
+      await page.waitForTimeout(200);
+      assert.deepEqual(await own(), ['One', 'Dogwood', 'Close folder', 'Cedar', 'Alder']);
+    }
+  );
+
+  check(
+    'the keyboard moves a space into an open folder, through it and out again',
+    twoFolders,
+    async (view) => {
+      const { page } = view;
+      const own = async () => without(await listedTiles(view), 'Second Floor', 'West Wing');
+      await tile(view, 'Two').click();
+      await tile(view, 'Dogwood').waitFor();
+      await tile(view, 'Alder').focus();
+      for (const now of [
+        ['One', 'Alder', 'Close folder', 'Cedar', 'Dogwood'],
+        ['One', 'Close folder', 'Cedar', 'Alder', 'Dogwood'],
+        ['One', 'Close folder', 'Cedar', 'Dogwood', 'Alder'],
+      ]) {
+        await page.keyboard.press('Alt+ArrowDown');
+        await eventually(own, now);
+        await eventually(() => page.evaluate(() => document.activeElement?.ariaLabel), 'Alder');
+      }
+    }
+  );
+
+  check(
+    'the people to invite to a space are asked for over its menu',
+    { world: threeAccounts },
+    async (view) => {
+      const { page, over } = view;
+      const invite = over.getByRole('button', { name: 'Invite', exact: true }).first();
+      await choose(view, 'Makers Guild', 'Invite');
+      const box = page.getByRole('dialog');
+      await box.waitFor();
+      assert.equal(await invite.getAttribute('aria-pressed'), 'true');
+      await page.keyboard.press('Escape');
+      await box.waitFor({ state: 'detached' });
+      await view.sees(invite, 'the menu it was asked from');
+      await page.keyboard.press('Escape');
+      await invite.waitFor({ state: 'detached' });
+    }
+  );
+
+  check(
+    'the menu of the open account leaves its direct chats when it marks as read',
+    {
+      world: [
+        ['unread', '!ledger:example.org', { messages: 4 }],
+        ['unread', '!ada:example.org', { messages: 1200 }],
+      ],
+    },
+    async (view) => {
+      const home = tile(view, 'Robin Vale: Home');
+      await eventually(async () => (await home.innerText()).split('\n').at(-1), '1.2K');
+      await choose(view, 'Robin Vale: Home', 'Mark as Read');
+      await eventually(async () => (await view.asked('rooms.markRead')).length, 1);
+      const [{ roomIds }] = await view.asked('rooms.markRead');
+      assert.ok(roomIds.includes('!ledger:example.org'));
+      assert.ok(!roomIds.includes('!ada:example.org'));
+    }
+  );
+
+  check(
+    'a tile opens its place, not a room there that was left meanwhile',
+    { world: threeAccounts },
+    async (view) => {
+      const { page } = view;
+      await tile(view, 'Makers Guild').click();
+      await view.row('Looms').click();
+      await view.sees(view.title, 'the room');
+      await tile(view, 'Robin Vale: Home').click();
+      await view.row('Attic').click();
+      await tile(view, 'Makers Guild').click();
+      await eventually(() => page.evaluate(() => window.location.hash.includes('looms')), true);
+      await view.world('forget', '!attic:example.org');
+      await tile(view, 'Robin Vale: Home').click();
+      await eventually(() => page.evaluate(() => window.location.hash), '#/home/');
     }
   );
 
