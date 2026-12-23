@@ -249,10 +249,26 @@ const run = async (page, restore) => {
       .first()
       .click();
   const profile = page.getByTestId('user-profile');
-  /** Waits until a banner is drawn, and says how wide the homeserver gave it. */
-  const drawnBanner = async () => {
-    await profile.locator('[data-testid="profile-banner"][data-drawn="true"]').waitFor(PATIENCE);
-    return profile.getByTestId('profile-banner').evaluate((image) => image.naturalWidth);
+  const bannerSource = () =>
+    page.evaluate(
+      () => document.querySelector('[data-testid="profile-banner"]')?.getAttribute('src') ?? null
+    );
+  /**
+   * Waits until a banner other than `before` is drawn, and says how wide the
+   * homeserver gave it. The one before stays under it until then.
+   */
+  const drawnBanner = async (before = null) => {
+    const banner = await page.waitForFunction(
+      (old) => {
+        const all = document.querySelectorAll('[data-testid="profile-banner"]');
+        const [only] = all;
+        const done = all.length === 1 && only.getAttribute('data-drawn') === 'true';
+        return done && only.getAttribute('src') !== old ? only : null;
+      },
+      before,
+      PATIENCE
+    );
+    return banner.evaluate((image) => /** @type {HTMLImageElement} */ (image).naturalWidth);
   };
 
   // One's own banner is set on one's own card: first where there is none,
@@ -263,6 +279,7 @@ const run = async (page, restore) => {
     return [kept[ACCEPTED], kept[UNSTABLE]];
   };
   const setBanner = async (button, color) => {
+    const before = await bannerSource();
     const chooser = page.waitForEvent('filechooser');
     await profile.getByRole('button', { name: button, exact: true }).click(PATIENCE);
     const buffer = drawnPicture(1200, 900, () => color);
@@ -270,7 +287,7 @@ const run = async (page, restore) => {
     const box = page.getByTestId('banner-box');
     await box.getByRole('button', { name: 'Save', exact: true }).click(PATIENCE);
     await box.waitFor({ state: 'detached', ...PATIENCE });
-    assert.equal(await drawnBanner(), 1200);
+    assert.equal(await drawnBanner(before), 1200);
   };
   await setBanner('Add banner', [40, 60, 200]);
   const [none, first] = await banners();

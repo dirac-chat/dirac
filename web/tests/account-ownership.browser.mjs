@@ -401,6 +401,8 @@ const run = async (context, page) => {
       "the first account's room settings opened as the second account"
     );
     await page.setViewportSize({ width: 1280, height: 900 });
+    // The list of Home stands beside the page once the wide layout is drawn.
+    await page.getByRole('link', { name: 'Message Search', exact: true }).waitFor(PATIENCE);
   });
 
   await step('page notification click', async () => {
