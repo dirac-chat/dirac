@@ -5,18 +5,20 @@
 //! it answers tabs with ([`AppBridge::command`]); the page asks
 //! `POST /_dirac/app/<command>` with the command's arguments as JSON and gets
 //! its answer as JSON, and hears the app's notices (what the window hears as
-//! events) on `GET /_dirac/app/notices`. A Dirac server has no app: it
-//! answers neither.
+//! events) on `GET /_dirac/app/notices?view=<name>`, where the name is one the
+//! page made for itself: while it listens, the app knows that this tab is
+//! open. A Dirac server has no app: it answers neither.
 
 use std::{
     collections::HashMap,
     pin::Pin,
-    sync::{Arc, RwLock},
+    sync::{Arc, Mutex, PoisonError, RwLock},
+    time::{Duration, Instant},
 };
 
 use axum::{
     body::Body,
-    extract::{Extension, Path, State},
+    extract::{Extension, Path, Query, State},
     http::{HeaderValue, Response, StatusCode, header},
 };
 use futures_util::StreamExt;
@@ -41,11 +43,66 @@ const ARGUMENTS_LIMIT: usize = 16 << 20;
 /// How many notices a tab that reads slowly may fall behind before it
 /// misses some (it then loads again what it holds).
 const NOTICES_BEHIND: usize = 256;
+/// How long a tab whose connection ended still counts as open: a browser
+/// opens it again a few seconds after it broke.
+const COMES_BACK_WITHIN: Duration = Duration::from_secs(10);
+/// How long the name a page makes for itself may be.
+const VIEW_LIMIT: usize = 64;
+
+/// A tab that listens, or did until a moment ago.
+#[derive(Default)]
+struct Presence {
+    connections: usize,
+    left: Option<Instant>,
+}
+
+type Views = Arc<Mutex<HashMap<String, Presence>>>;
+
+/// Counts a tab as open until it is dropped with the tab's connection.
+struct Present(Views, String);
+
+impl Present {
+    fn new(views: &Views, view: String) -> Self {
+        let mut all = views.lock().unwrap_or_else(PoisonError::into_inner);
+        all.retain(|_, one| one.is_open());
+        all.entry(view.clone()).or_default().connections += 1;
+        Self(views.clone(), view)
+    }
+}
+
+impl Drop for Present {
+    fn drop(&mut self) {
+        let mut all = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(one) = all.get_mut(&self.1) {
+            one.connections -= 1;
+            one.left = Some(Instant::now());
+        }
+    }
+}
+
+impl Presence {
+    fn is_open(&self) -> bool {
+        self.connections > 0
+            || self
+                .left
+                .is_some_and(|left| left.elapsed() < COMES_BACK_WITHIN)
+    }
+}
+
+/// Whether `view` can be the name of a tab.
+pub fn is_view_name(view: &str) -> bool {
+    !view.is_empty()
+        && view.len() <= VIEW_LIMIT
+        && view
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+}
 
 /// The commands and notices the app shares with its tabs.
 pub struct AppBridge {
     commands: RwLock<HashMap<String, Command>>,
     notices: tokio::sync::broadcast::Sender<Arc<str>>,
+    views: Views,
 }
 
 impl Default for AppBridge {
@@ -53,6 +110,7 @@ impl Default for AppBridge {
         Self {
             commands: RwLock::new(HashMap::new()),
             notices: tokio::sync::broadcast::Sender::new(NOTICES_BEHIND),
+            views: Views::default(),
         }
     }
 }
@@ -70,6 +128,15 @@ impl AppBridge {
     pub fn notice(&self, event: &str, payload: serde_json::Value) {
         let notice = serde_json::json!({ "event": event, "payload": payload }).to_string();
         let _ = self.notices.send(Arc::from(notice));
+    }
+
+    /// Whether the tab of this name is open.
+    pub fn is_open(&self, view: &str) -> bool {
+        self.views
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(view)
+            .is_some_and(Presence::is_open)
     }
 
     fn find(&self, name: &str) -> Option<Command> {
@@ -129,28 +196,41 @@ pub(crate) async fn command(
     }
 }
 
+#[derive(serde::Deserialize)]
+pub(crate) struct Listening {
+    view: Option<String>,
+}
+
 /// `GET /_dirac/app/notices`: the app's notices, as server-sent events,
 /// from now on.
-pub(crate) async fn notices(State(server): State<Arc<Server>>) -> Response<Body> {
+pub(crate) async fn notices(
+    State(server): State<Arc<Server>>,
+    Query(Listening { view }): Query<Listening>,
+) -> Response<Body> {
     let Some(bridge) = server.app_bridge() else {
         return crate::web::status(StatusCode::NOT_FOUND, "not found");
     };
+    let present = view
+        .filter(|view| is_view_name(view))
+        .map(|view| Present::new(&bridge.views, view));
     let receiver = bridge.notices.subscribe();
     // A first line at once, so that the page knows it is heard from now on.
     let opened = futures_util::stream::once(async {
         Ok::<_, std::io::Error>(axum::body::Bytes::from_static(b": open\n\n"))
     });
-    let stream = futures_util::stream::unfold(receiver, |mut receiver| async move {
-        match receiver.recv().await {
-            Ok(notice) => Some((format!("data: {notice}\n\n"), receiver)),
-            // It fell behind: it is told so, and loads again.
-            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                Some(("event: behind\ndata: {}\n\n".to_owned(), receiver))
+    let stream =
+        futures_util::stream::unfold((receiver, present), |(mut receiver, present)| async move {
+            match receiver.recv().await {
+                Ok(notice) => Some((format!("data: {notice}\n\n"), (receiver, present))),
+                // It fell behind: it is told so, and loads again.
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => Some((
+                    "event: behind\ndata: {}\n\n".to_owned(),
+                    (receiver, present),
+                )),
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => None,
             }
-            Err(tokio::sync::broadcast::error::RecvError::Closed) => None,
-        }
-    })
-    .map(|line| Ok::<_, std::io::Error>(axum::body::Bytes::from(line)));
+        })
+        .map(|line| Ok::<_, std::io::Error>(axum::body::Bytes::from(line)));
     let mut response = Response::new(Body::from_stream(opened.chain(stream)));
     let headers = response.headers_mut();
     headers.insert(
@@ -159,4 +239,36 @@ pub(crate) async fn notices(State(server): State<Arc<Server>>) -> Response<Body>
     );
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     response
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_tab_is_open_while_it_listens_and_a_moment_after() {
+        let bridge = AppBridge::default();
+        assert!(!bridge.is_open("one"));
+        let first = Present::new(&bridge.views, "one".to_owned());
+        let again = Present::new(&bridge.views, "one".to_owned());
+        assert!(bridge.is_open("one"));
+        assert!(!bridge.is_open("two"));
+        drop(first);
+        drop(again);
+        assert!(bridge.is_open("one"), "its connection only broke");
+        bridge.views.lock().unwrap().get_mut("one").unwrap().left =
+            Instant::now().checked_sub(COMES_BACK_WITHIN);
+        assert!(!bridge.is_open("one"));
+        // And is forgotten with the next one that comes.
+        let _other = Present::new(&bridge.views, "two".to_owned());
+        assert_eq!(bridge.views.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_tab_s_name_is_a_plain_word() {
+        assert!(is_view_name("7f3c0b1e-4a6e-4d43-9d9c-2a1b5c3d0b6f"));
+        for name in ["", "a b", "a/b", "ä", &"a".repeat(65)] {
+            assert!(!is_view_name(name), "{name}");
+        }
+    }
 }
