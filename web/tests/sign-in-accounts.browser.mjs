@@ -1,0 +1,379 @@
+// Further accounts and other ways in, in the whole app on homeservers the page
+// plays: Add Account over the open client, the same account twice, single
+// sign-on in the page, in a window of its own and in the system's browser, a
+// QR code, and signing in again once a session has ended.
+import assert from 'node:assert/strict';
+import { PASSWORD, ROBIN, WREN, eventually, refusal, signInSuite } from './support/signIn.mjs';
+
+const ONE = { id: 'one', name: 'Lantern' };
+const servers = { 'example.org': { sso: [ONE] }, 'other.example': {} };
+const HARBOR = '/home/!harbor:example.org';
+const adding = `${HARBOR}?addAccount=1`;
+const withRobin = { servers, signedIn: [ROBIN] };
+
+const dialog = (view) => view.page.getByTestId('add-account');
+const closed = (view) => dialog(view).waitFor({ state: 'detached' });
+const title = (view) => view.page.getByTestId('room-title');
+
+/** The accounts signed in, whatever login is still open. */
+const signedIn = async (view) =>
+  (await view.play('listed')).filter((one) => !one.startsWith('pending:')).sort();
+
+const pick = (page, who) => page.getByRole('link', { name: `Continue as ${who}` }).click();
+
+/** Starts single sign-on in its window. */
+const signOnWindow = async (view) => {
+  const [popup] = await Promise.all([
+    view.context.waitForEvent('page'),
+    dialog(view).getByRole('button', { name: 'Continue with Lantern' }).click(),
+  ]);
+  await popup.getByRole('heading', { name: 'Provider' }).waitFor();
+  return popup;
+};
+
+/** The page's clock goes on by so many minutes at once. */
+const later = (page, minutes) =>
+  page.evaluate((ms) => {
+    const now = Date.now.bind(Date);
+    Date.now = () => now() + ms;
+  }, minutes * 60_000);
+
+await signInSuite((check) => {
+  check(
+    'a second account is added while the first runs',
+    { at: HARBOR, start: withRobin },
+    async (view) => {
+      const { page } = view;
+      const draft = page.locator('[data-editable-name="RoomInput"]');
+      await draft.click();
+      await page.keyboard.type('Half a thought');
+      await view.link('Add Account').click();
+      await dialog(view).waitFor();
+      await eventually(() => view.at(), `${adding}&addAccountServer=example.org`);
+      // Left again: the page is as it was.
+      await view.username.fill('wren');
+      // The first Escape only leaves the field that was typed in.
+      await page.keyboard.press('Escape');
+      assert.equal(await view.username.inputValue(), 'wren');
+      await page.keyboard.press('Escape');
+      await closed(view);
+      await eventually(() => view.at(), HARBOR);
+      assert.equal((await draft.innerText()).trim(), 'Half a thought');
+      await page.goForward();
+      await page.waitForTimeout(300);
+      assert.equal(await dialog(view).count(), 0, 'what was given up does not open again');
+      await view.open(adding);
+      await view.logIn('wren', 'horse');
+      await eventually(() => view.alerts(), ['Invalid Username or Password.']);
+      await view.logIn('wren');
+      await closed(view);
+      await eventually(() => signedIn(view), [ROBIN, WREN]);
+      await eventually(() => view.at(), '/home/');
+      await view.inside();
+    }
+  );
+
+  check(
+    'an account that is signed in already is gone to, not added again',
+    { at: adding, start: { servers, signedIn: [ROBIN, WREN] } },
+    async (view) => {
+      const { page } = view;
+      await dialog(view).waitFor();
+      await view.logIn('robin');
+      await closed(view);
+      await view.text(`${ROBIN} is already signed in.`).waitFor();
+      await view.button('OK').click();
+      await eventually(() => view.at(), HARBOR);
+      assert.deepEqual(await signedIn(view), [ROBIN, WREN]);
+      await view.open(adding);
+      await view.logIn('wren');
+      await closed(view);
+      await view.text(`Switched to ${WREN}, which was already signed in.`).waitFor();
+      await page.keyboard.press('Escape');
+      await eventually(() => view.at(), '/home/');
+      assert.deepEqual(await signedIn(view), [ROBIN, WREN]);
+    }
+  );
+
+  check(
+    'a login that is given up signs nobody in, however late it is answered',
+    { at: HARBOR, start: withRobin },
+    async (view) => {
+      const { page } = view;
+      await title(view).waitFor();
+      const ways = {
+        Cancel: () => view.button('Cancel').press('Enter'),
+        Escape: () => page.keyboard.press('Escape'),
+        Back: () => page.goBack(),
+      };
+      for (const [what, leave] of Object.entries(ways)) {
+        await view.open(adding);
+        await dialog(view).waitFor();
+        await view.username.waitFor();
+        await view.play('hold', 'auth.loginPassword');
+        await view.logIn('wren');
+        await page.getByRole('status', { name: 'Signing in' }).waitFor();
+        await leave();
+        await closed(view);
+        await view.play('release', 'auth.loginPassword');
+        await page.waitForTimeout(300);
+        await eventually(() => signedIn(view), [ROBIN], what);
+        await eventually(() => view.at(), HARBOR, what);
+      }
+      const removed = await view.asked('accounts.remove');
+      assert.deepEqual(
+        removed.map(({ reason }) => reason),
+        removed.map(() => 'abandonedLogin')
+      );
+    }
+  );
+
+  check(
+    'the pages of the dialog, and Back from each',
+    { at: HARBOR, start: withRobin },
+    async (view) => {
+      const { page } = view;
+      await title(view).waitFor();
+      await view.open(adding);
+      await view.link('Register').click();
+      await view.confirm.waitFor();
+      await view.username.fill('fern');
+      await view.link('Login').click();
+      await view.link('Forgot password?').click();
+      await view.button('Reset Password').waitFor();
+      await page.goBack();
+      await view.button('Login').waitFor();
+      await page.goBack();
+      await view.confirm.waitFor();
+      await view.username.fill('fern');
+      await view.password.fill('long enough');
+      await view.confirm.fill('long enough');
+      await view.button('Register').click();
+      await closed(view);
+      await eventually(() => signedIn(view), ['@fern:example.org', ROBIN]);
+      await eventually(() => view.at(), '/home/');
+      await page.goBack();
+      await title(view).filter({ hasText: 'Harbor Plans' }).waitFor();
+      assert.equal(await dialog(view).count(), 0);
+    }
+  );
+
+  check(
+    'a reload with the dialog open keeps it, and the accounts',
+    { at: adding, start: withRobin },
+    async (view) => {
+      await dialog(view).waitFor();
+      await view.username.waitFor();
+      await view.play('hold', 'auth.loginPassword');
+      await view.logIn('wren');
+      await view.page.getByRole('status', { name: 'Signing in' }).waitFor();
+      await view.page.reload();
+      await dialog(view).waitFor();
+      await view.logIn('wren');
+      await closed(view);
+      await eventually(() => signedIn(view), [ROBIN, WREN]);
+    }
+  );
+
+  check(
+    'single sign-on in a window of its own leaves the page as it is',
+    { at: adding, start: withRobin },
+    async (view) => {
+      const { page } = view;
+      const popup = await signOnWindow(view);
+      await view.username.fill('still here');
+      await pick(popup, 'Wren');
+      await closed(view);
+      await eventually(() => signedIn(view), [ROBIN, WREN]);
+      await eventually(() => popup.isClosed(), true);
+      assert.equal(/token/i.test(page.url()), false);
+      const [asked] = await view.asked('auth.loginToken');
+      assert.equal(asked.token, 'token-wren');
+    }
+  );
+
+  check(
+    'single sign-on through the page itself comes back signed in',
+    { at: HARBOR, start: { servers } },
+    async (view) => {
+      const { page } = view;
+      const start = view.button('Continue with Lantern');
+      await start.click();
+      await page.getByRole('heading', { name: 'Provider' }).waitFor();
+      const back = new URL(new URL(page.url()).searchParams.get('redirectUrl'));
+      assert.equal(back.origin, view.base);
+      await pick(page, 'Robin');
+      await title(view).filter({ hasText: 'Harbor Plans' }).waitFor();
+      assert.equal(await view.at(), HARBOR);
+      assert.equal(/token/i.test(page.url()), false);
+      assert.deepEqual(await signedIn(view), [ROBIN]);
+      await page.reload();
+      await title(view).filter({ hasText: 'Harbor Plans' }).waitFor();
+    }
+  );
+
+  check(
+    'what a sign-on is refused for is said, and it can be begun again',
+    { start: { servers } },
+    async (view) => {
+      const { page } = view;
+      const said = {
+        Gone: 'This account has been deactivated.',
+        nobody: 'Invalid login token.',
+      };
+      for (const [who, words] of Object.entries(said)) {
+        await view.button('Continue with Lantern').click();
+        await pick(page, who);
+        await page.getByText(words).waitFor();
+        assert.equal(await view.at().then((at) => at.startsWith('/login/example.org')), true);
+        await view.username.waitFor();
+      }
+      // One that this tab did not begin signs nobody in.
+      await page.goto('about:blank');
+      await page.goto(
+        `${view.base}/?loginToken=token-robin#/login/example.org?ssoAttempt=somebody-elses`
+      );
+      await page
+        .getByText(
+          'This sign-in was not started in this tab, or it ended. Start it again to sign in here.'
+        )
+        .waitFor();
+      assert.equal(/token-/.test(page.url()), false);
+      assert.deepEqual(await view.asked('auth.loginToken'), []);
+      await view.button('Continue with Lantern').click();
+      await pick(page, 'Robin');
+      await view.inside();
+    }
+  );
+
+  check(
+    'in the app the system’s browser signs on, and the page stays',
+    { start: { servers, capabilities: ['ssoLoopback'] } },
+    async (view) => {
+      const { page } = view;
+      const start = view.button('Continue with Lantern');
+      await view.play('refuse', 'auth.loginSso', { code: 'cancelled', message: 'Given up' });
+      await start.click();
+      await page.getByText('The sign-in in the browser did not finish. Try again.').waitFor();
+      await view.play('allow', 'auth.loginSso');
+      await view.play('hold', 'auth.loginSso');
+      await start.click();
+      await page.getByTestId('sso-in-browser').waitFor();
+      assert.equal(await view.at(), '/login/example.org');
+      await view.play('release', 'auth.loginSso');
+      await view.inside();
+      assert.deepEqual(await signedIn(view), [ROBIN]);
+    }
+  );
+
+  check(
+    'a QR code signs in, and can be left',
+    { start: { servers: { 'example.org': { qrLogin: { show: true } } } } },
+    async (view) => {
+      const open = view.button('Sign In with QR Code');
+      await view.play('hold', 'auth.loginQr');
+      await open.click();
+      await view.page.getByTestId('qr-sign-in').waitFor();
+      await view.page.keyboard.press('Escape');
+      await view.page.getByTestId('qr-sign-in').waitFor({ state: 'detached' });
+      await eventually(async () => (await view.asked('auth.qrCancel')).length, 1);
+      await open.click();
+      await view.page.getByTestId('qr-sign-in').waitFor();
+      await view.play('release', 'auth.loginQr');
+      await view.inside();
+      assert.deepEqual(await signedIn(view), [ROBIN]);
+    }
+  );
+
+  check(
+    'a session that ended is signed in to again, in its place',
+    { at: HARBOR, start: { servers, signedIn: [ROBIN], ended: { [ROBIN]: 'loggedOut' } } },
+    async (view) => {
+      const { page } = view;
+      await page
+        .getByText(`The session of ${ROBIN} has ended. Log in again to continue.`)
+        .waitFor();
+      await view.button('Log in again').click();
+      await dialog(view).waitFor();
+      assert.equal(await view.username.inputValue(), 'robin');
+      // Nothing of the account goes before somebody signed in.
+      await page.keyboard.press('Escape');
+      await closed(view);
+      await view.button('Log in again').click();
+      await view.logIn('wren');
+      await eventually(async () => (await view.alerts()).length, 1);
+      assert.deepEqual(await signedIn(view), [ROBIN]);
+      await view.logIn('robin');
+      await closed(view);
+      await title(view).filter({ hasText: 'Harbor Plans' }).waitFor();
+      assert.deepEqual(await signedIn(view), [ROBIN]);
+      assert.deepEqual(
+        await view
+          .asked('accounts.remove')
+          .then((all) => all.every(({ reason }) => reason === 'abandonedLogin')),
+        true
+      );
+    }
+  );
+
+  check(
+    'a session that expired says so, and may be removed instead',
+    { at: HARBOR, start: { servers, signedIn: [ROBIN], ended: { [ROBIN]: 'softLogout' } } },
+    async (view) => {
+      await view.page
+        .getByText(`The session of ${ROBIN} has expired. Log in again to continue.`)
+        .waitFor();
+      await view.play('refuse', 'accounts.remove', { code: 'network', message: 'No answer.' });
+      await view.button('Remove from This Device').click();
+      await view.page.getByText("Couldn't sign it out of this device: No answer.").waitFor();
+      await view.play('allow', 'accounts.remove');
+      await view.button('Remove from This Device').click();
+      await view.username.waitFor();
+      assert.match(await view.at(), /^\/login\/example\.org/);
+      assert.deepEqual(await signedIn(view), []);
+    }
+  );
+
+  check(
+    'on a phone the dialog is a page, and Back leaves it',
+    { at: HARBOR, phone: true, start: withRobin },
+    async (view) => {
+      const { page } = view;
+      await title(view).waitFor();
+      await view.open(adding);
+      await dialog(view).waitFor();
+      const box = await view.page.getByTestId('add-account').boundingBox();
+      assert.ok(box.x >= 0 && box.x + box.width <= 390, JSON.stringify(box));
+      await view.link('Register').click();
+      await view.confirm.waitFor();
+      await page.goBack();
+      await view.button('Login').waitFor();
+      await page.goBack();
+      await closed(view);
+      await eventually(() => view.at(), HARBOR);
+      await view.open(adding);
+      await view.username.fill('wren');
+      await view.password.fill(PASSWORD);
+      await view.button('Login').tap();
+      await closed(view);
+      await eventually(() => signedIn(view), [ROBIN, WREN]);
+    }
+  );
+
+  check(
+    'the limit of a homeserver is said in the dialog too',
+    { at: adding, start: withRobin },
+    async (view) => {
+      await view.play(
+        'refuse',
+        'auth.loginPassword',
+        refusal('M_LIMIT_EXCEEDED', 429, 'Slow down', { retryAfterMs: 9000 })
+      );
+      await view.logIn('wren');
+      await eventually(
+        () => view.alerts(),
+        ['Too many attempts to log in. Try again in 9 seconds.']
+      );
+    }
+  );
+});

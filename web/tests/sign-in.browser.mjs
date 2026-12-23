@@ -1,0 +1,445 @@
+// The sign-in page of the whole app, on homeservers the page plays: what each
+// offers, choosing one while its answers are late or fail, the password form
+// with everything it can be refused for, the history, a reload, a browser
+// that stores nothing, the keyboard alone, and what fields are to a password
+// manager and a phone's keyboard.
+import assert from 'node:assert/strict';
+import { PASSWORD, ROBIN, eventually, refusal, signInSuite } from './support/signIn.mjs';
+
+const ONE = { id: 'one', name: 'Lantern' };
+const servers = {
+  'example.org': {},
+  'other.example': {},
+  'both.example': { sso: [ONE] },
+};
+
+/** What every sign-in page has around what it offers. */
+const FRAME = ['[Homeserver]', 'Choose homeserver', 'Terms of Use', 'Powered by Matrix'];
+/** What the page offers of its own: fields, buttons and links, from top to bottom. */
+const ways = async (view) => {
+  const all = await view.page.evaluate(() =>
+    Array.from(document.querySelectorAll('main input, main button, main a'), (one) =>
+      one instanceof HTMLInputElement
+        ? `[${one.labels?.[0]?.innerText ?? one.ariaLabel}]`
+        : one.ariaLabel ?? one.innerText.trim()
+    )
+  );
+  return all.filter((one) => !FRAME.includes(one));
+};
+const FORM = [
+  '[Username]',
+  'Username help',
+  'Forgot password?',
+  '[Password]',
+  'Show password',
+  'Login',
+];
+
+/** What a field holds. */
+const typed = async (view) => [await view.username.inputValue(), await view.password.inputValue()];
+
+const noStorage = () => {
+  for (const name of ['localStorage', 'sessionStorage']) {
+    Object.defineProperty(window, name, {
+      get() {
+        throw new DOMException('The operation is insecure.', 'SecurityError');
+      },
+    });
+  }
+};
+
+await signInSuite((check) => {
+  check(
+    'each way a homeserver offers is there, alone and together',
+    {
+      start: {
+        servers: {
+          'example.org': {},
+          'one.example': { password: false, sso: [ONE] },
+          'plain.example': { password: false, sso: [] },
+          'three.example': {
+            password: false,
+            sso: [ONE, { id: 'two', name: 'Beacon' }, { id: 'three', name: 'Ember' }],
+          },
+          'code.example': { password: false, qrLogin: { show: true } },
+          'all.example': { sso: [ONE], qrLogin: { show: true } },
+          'none.example': { password: false },
+          'old.example': { slidingSync: false },
+        },
+      },
+    },
+    async (view) => {
+      const register = 'Register';
+      const cases = {
+        'example.org': [...FORM, register],
+        'one.example': ['Continue with Lantern', register],
+        'plain.example': ['Continue with SSO', register],
+        'three.example': [
+          'Continue with Lantern',
+          'Continue with Beacon',
+          'Continue with Ember',
+          register,
+        ],
+        'code.example': ['Sign In with QR Code', register],
+        'all.example': [...FORM, 'Continue with Lantern', 'Sign In with QR Code', register],
+        'none.example': [register],
+        'old.example': [],
+      };
+      for (const [server, expected] of Object.entries(cases)) {
+        await view.server.fill(server);
+        await view.server.press('Enter');
+        await eventually(() => ways(view), expected, server);
+      }
+      await view
+        .text(
+          'The homeserver "old.example" does not offer simplified sliding sync, which this app requires.'
+        )
+        .waitFor();
+      await view.open('/login/none.example');
+      await view
+        .text(
+          'This client does not support login on "none.example" homeserver. Password and SSO based login method not found.'
+        )
+        .waitFor();
+    }
+  );
+
+  check('what a login is refused for is said, and what was typed stays', {}, async (view) => {
+    await view.logIn('robin', 'horse');
+    await eventually(() => view.alerts(), ['Invalid Username or Password.']);
+    assert.deepEqual(await typed(view), ['robin', 'horse']);
+    const cases = [
+      [
+        refusal('M_LIMIT_EXCEEDED', 429, 'Too many requests', { retryAfterMs: 42_000 }),
+        'Too many attempts to log in. Try again in 42 seconds.',
+      ],
+      [
+        refusal('M_LIMIT_EXCEEDED', 429, 'Too many requests', { retryAfterMs: 200_000 }),
+        'Too many attempts to log in. Try again in 4 minutes.',
+      ],
+      [
+        refusal('M_LIMIT_EXCEEDED', 429, 'Too many requests'),
+        'Too many attempts to log in. Try again later.',
+      ],
+      [
+        refusal('M_UNKNOWN', 400, 'Bad request'),
+        'Failed to login. Part of your request data is invalid.',
+      ],
+      [
+        { code: 'network', message: 'The homeserver did not answer.' },
+        'Failed to login. The homeserver did not answer.',
+      ],
+      [
+        { code: 'conflict', message: '@robin:example.org is being removed.' },
+        '@robin:example.org is being removed.',
+      ],
+      [
+        { code: 'redirected', message: '' },
+        'The server redirected the sign-in to another address.',
+      ],
+      [{ code: 'insecure', message: '' }, 'This server does not use a secure connection.'],
+    ];
+    for (const [refused, said] of cases) {
+      await view.play('refuse', 'auth.loginPassword', refused);
+      await view.button('Login').click();
+      await eventually(() => view.alerts(), [said]);
+      assert.deepEqual(await typed(view), ['robin', 'horse'], String(said));
+    }
+    await view.play('allow', 'auth.loginPassword');
+    await view.logIn('gone');
+    await eventually(() => view.alerts(), ['This account has been deactivated.']);
+    await view.logIn();
+    await view.inside();
+    assert.equal(await view.at(), '/home/');
+    assert.deepEqual(await view.play('listed'), [ROBIN]);
+  });
+
+  check('a login goes where its Matrix ID belongs', { start: { servers } }, async (view) => {
+    for (const user of [' robin ', ROBIN, 'robin@example.org']) {
+      await view.logIn(user, 'horse');
+      await view.page.getByRole('alert').waitFor();
+    }
+    const asked = await view.asked('auth.loginPassword');
+    assert.deepEqual(
+      asked.map(({ user, server }) => [user, server]),
+      ['robin', ROBIN, 'robin@example.org'].map((user) => [user, 'example.org'])
+    );
+    // One of another homeserver goes there, not to the one that is picked.
+    await view.logIn('@robin:other.example', 'horse');
+    await eventually(
+      async () => (await view.asked('auth.loginPassword')).at(-1).server,
+      'other.example'
+    );
+    await view.logIn('@robin:nowhere.example', 'horse');
+    await eventually(() => view.alerts(), ['Failed to find your Matrix ID server.']);
+    assert.equal((await view.asked('auth.loginPassword')).length, 4);
+    await view.logIn('@robin:example.org');
+    await view.inside();
+  });
+
+  check(
+    'nothing is sent to a homeserver that is not the one shown',
+    { start: { servers } },
+    async (view) => {
+      await view.username.fill('robin');
+      await view.password.fill(PASSWORD);
+      await view.play('hold', 'auth.discover both.example');
+      await view.server.fill('both.example');
+      // Before it is looked up, and while it is.
+      for (const wait of [0, 900]) {
+        await view.page.waitForTimeout(wait);
+        await view.password.press('Enter');
+        await view.button('Login').click({ force: true });
+        await view.link('Register').click({ force: true });
+      }
+      await view.page.getByRole('status', { name: 'Looking for homeserver' }).waitFor();
+      assert.deepEqual(await view.asked('auth.loginPassword'), []);
+      assert.equal(await view.at(), '/login/both.example');
+      // What is typed meanwhile stays when the answer comes.
+      await view.username.fill('robin2');
+      // Another is picked before it answered: the late answer changes nothing.
+      await view.server.fill('other.example');
+      await view.server.press('Enter');
+      await eventually(() => view.at(), '/login/other.example');
+      await eventually(() => view.button('Login').isEnabled(), true);
+      await view.play('release', 'auth.discover both.example');
+      await view.page.waitForTimeout(200);
+      assert.equal(await view.button('Continue with Lantern').count(), 0);
+      assert.deepEqual(await typed(view), ['robin2', PASSWORD]);
+      await view.button('Login').click();
+      await eventually(
+        async () => (await view.asked('auth.loginPassword')).map(({ server }) => server),
+        ['other.example']
+      );
+    }
+  );
+
+  check(
+    'only the homeservers of the list, where no other may be typed',
+    { at: '/login/elsewhere.example', start: { servers, others: false } },
+    async (view) => {
+      const { over } = view;
+      await eventually(() => view.at(), '/login/example.org');
+      await view.username.waitFor();
+      assert.equal(await view.server.evaluate((field) => field.readOnly), true);
+      await view.server.click();
+      await over.getByRole('button', { name: 'other.example', exact: true }).click();
+      await eventually(() => view.at(), '/login/other.example');
+      await view.logIn('@robin:elsewhere.example', PASSWORD);
+      await eventually(
+        () => view.alerts(),
+        ['Login with custom server not allowed by your client instance.']
+      );
+      assert.deepEqual(await view.asked('auth.loginPassword'), []);
+    }
+  );
+
+  check('a login goes on while its answer is late', { start: { servers } }, async (view) => {
+    const { page } = view;
+    await view.play('hold', 'auth.loginPassword');
+    await view.username.fill('robin');
+    await view.password.fill(PASSWORD);
+    await view.password.press('Enter');
+    await page.getByRole('status', { name: 'Signing in' }).waitFor();
+    assert.equal(await view.button('Login').isEnabled(), false);
+    // However often it is pressed, it is sent once.
+    await page.keyboard.press('Enter');
+    await view.button('Login').click({ force: true });
+    await page.waitForTimeout(100);
+    assert.equal((await view.asked('auth.loginPassword')).length, 1);
+    await view.play('release', 'auth.loginPassword');
+    await view.inside();
+    assert.deepEqual(await view.play('listed'), [ROBIN]);
+  });
+
+  check(
+    'Back and Forward go through the pages, and out of the app once signed in',
+    { start: { servers } },
+    async (view) => {
+      const { page } = view;
+      await view.username.waitFor();
+      await view.link('Register').click();
+      await view.confirm.waitFor();
+      await view.link('Login').click();
+      await view.button('Login').waitFor();
+      await view.link('Forgot password?').click();
+      await view.button('Reset Password').waitFor();
+      await page.goBack();
+      await eventually(() => view.at(), '/login/example.org');
+      await page.goBack();
+      await eventually(() => view.at(), '/register/example.org');
+      await view.confirm.waitFor();
+      await page.goForward();
+      await eventually(() => view.at(), '/login/example.org');
+      await view.server.fill('both.example');
+      await view.server.press('Enter');
+      await view.button('Continue with Lantern').waitFor();
+      await view.username.fill('robin');
+      await page.goBack();
+      await eventually(() => view.at(), '/login/example.org');
+      await eventually(() => view.server.inputValue(), 'example.org');
+      assert.equal(await view.username.inputValue(), 'robin');
+      await page.goForward();
+      await view.button('Continue with Lantern').waitFor();
+      assert.equal(await view.username.inputValue(), 'robin');
+      await page.goBack();
+      await eventually(() => view.at(), '/login/example.org');
+      await eventually(() => view.button('Continue with Lantern').count(), 0);
+      await view.logIn();
+      await view.inside();
+      await eventually(() => view.at(), '/home/');
+      await page.goBack();
+      await eventually(() => page.url(), 'about:blank');
+      await page.goForward();
+      await view.inside();
+      assert.equal(await view.at(), '/home/');
+    }
+  );
+
+  check(
+    'the page one asked for opens after signing in, also after a reload',
+    { at: '/home/!harbor:example.org' },
+    async (view) => {
+      await eventually(() => view.at(), '/login/example.org');
+      await view.username.waitFor();
+      await view.page.reload();
+      await view.logIn();
+      await view.page.getByTestId('room-title').filter({ hasText: 'Harbor Plans' }).waitFor();
+      assert.equal(await view.at(), '/home/!harbor:example.org');
+      await view.page.reload();
+      await view.page.getByTestId('room-title').filter({ hasText: 'Harbor Plans' }).waitFor();
+    }
+  );
+
+  check(
+    'a reload in the middle begins anew at the same page',
+    { start: { servers } },
+    async (view) => {
+      const { page } = view;
+      await view.server.fill('both.example');
+      await view.server.press('Enter');
+      await view.button('Continue with Lantern').waitFor();
+      await view.play('hold', 'auth.loginPassword');
+      await view.logIn();
+      await page.getByRole('status', { name: 'Signing in' }).waitFor();
+      await page.reload();
+      await view.button('Continue with Lantern').waitFor();
+      assert.equal(await view.at(), '/login/both.example');
+      await view.logIn();
+      await view.inside();
+    }
+  );
+
+  check('the keyboard alone signs in', { start: { servers } }, async (view) => {
+    const { page, over } = view;
+    const { keyboard } = page;
+    await view.username.waitFor();
+    const passed = [];
+    for (let step = 0; step < 9; step += 1) {
+      await keyboard.press('Tab');
+      passed.push(await view.focused());
+    }
+    assert.deepEqual(passed, [
+      'Homeserver',
+      'Choose homeserver',
+      'Username',
+      'Username help',
+      'Forgot password?',
+      'Password',
+      'Show password',
+      'Login',
+      'Register',
+    ]);
+    // The hint opens and goes, and the focus is where it was.
+    await view.button('Username help').focus();
+    await keyboard.press('Enter');
+    await over.getByText('user123@example.org').waitFor();
+    await keyboard.press('Escape');
+    await over.getByText('user123@example.org').waitFor({ state: 'detached' });
+    await eventually(() => view.focused(), 'Username help');
+    // Enter with a field left out goes to that field.
+    await view.username.focus();
+    await keyboard.type('robin');
+    await keyboard.press('Enter');
+    await eventually(() => view.focused(), 'Password');
+    await keyboard.type(PASSWORD);
+    await keyboard.press('Tab');
+    await keyboard.press('Enter');
+    assert.equal(await view.password.getAttribute('type'), 'text');
+    await view.button('Hide password').press('Enter');
+    assert.equal(await view.password.getAttribute('type'), 'password');
+    assert.deepEqual(await typed(view), ['robin', PASSWORD]);
+    await view.password.press('Enter');
+    await view.inside();
+  });
+
+  check('the page tells a screen reader what it is and what goes on', {}, async (view) => {
+    const { page } = view;
+    await view.username.waitFor();
+    assert.equal(await page.getByRole('heading', { level: 1 }).innerText(), 'Sign in');
+    assert.equal(await page.getByRole('main').count(), 1);
+    await view.play('hold', 'auth.discover');
+    await view.server.press('Enter');
+    await page.getByRole('status', { name: 'Looking for homeserver' }).waitFor();
+    await view.play('release', 'auth.discover');
+    await page.getByRole('status').waitFor({ state: 'detached' });
+    // Every control has a name.
+    const nameless = await page.evaluate(() =>
+      Array.from(document.querySelectorAll('input, button, a'))
+        .filter(
+          (one) =>
+            !one.ariaLabel &&
+            !one.innerText?.trim() &&
+            !(one instanceof HTMLInputElement && one.labels?.length)
+        )
+        .map((one) => one.outerHTML.slice(0, 120))
+    );
+    assert.deepEqual(nameless, []);
+  });
+
+  for (const colorScheme of ['light', 'dark']) {
+    check(
+      `everything fits at every width, in the ${colorScheme} theme`,
+      {
+        screen: { colorScheme },
+        start: { servers: { 'example.org': { sso: [ONE], qrLogin: { show: true } } } },
+      },
+      async (view) => {
+        const { page } = view;
+        const outside = () =>
+          page.evaluate(() => {
+            const width = document.documentElement.clientWidth;
+            const all = Array.from(document.querySelectorAll('main input, main button, main a'));
+            return all
+              .filter((one) => {
+                const { left, right } = one.getBoundingClientRect();
+                return left < 0 || right > width || one.scrollWidth > one.clientWidth + 1;
+              })
+              .map((one) => one.ariaLabel ?? one.innerText)
+              .concat(document.documentElement.scrollWidth > width ? ['the page'] : []);
+          });
+        for (const path of ['login', 'register', 'reset-password']) {
+          await view.open(`/${path}/example.org`);
+          await view.page.locator('main form').waitFor();
+          for (const width of [320, 390, 600, 768, 1024, 1920]) {
+            await page.setViewportSize({ width, height: 700 });
+            await page.waitForTimeout(30);
+            assert.deepEqual(await outside(), [], `${path} at ${width}`);
+            // The last control can be reached.
+            await view.page.locator('main a, main button').last().scrollIntoViewIfNeeded();
+          }
+        }
+        const background = await page.evaluate(() => {
+          let at = document.querySelector('main');
+          while (at && getComputedStyle(at).backgroundColor === 'rgba(0, 0, 0, 0)') {
+            at = at.parentElement;
+          }
+          return getComputedStyle(at ?? document.body)
+            .backgroundColor.match(/\d+/g)
+            .map(Number);
+        });
+        assert.equal(background[0] > 128, colorScheme === 'light', String(background));
+      }
+    );
+  }
+});
