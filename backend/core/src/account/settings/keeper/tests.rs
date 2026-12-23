@@ -1099,6 +1099,45 @@ fn a_reset_goes_to_the_careful_side_of_what_was_never_read() {
 }
 
 #[test]
+fn a_reset_before_the_first_answer_counts_once_the_event_comes() {
+    let event = sealed(json!({}));
+    let outdated = Some(SettingsLock::OtherIdentity);
+    let note = |phone: &Phone| phone.keeper.shown().part(HAS).note;
+    for restarts in [false, true] {
+        let mut phone = Phone::new();
+        phone.keeper.key(Ok(()));
+        phone.keeper.identity_reset(T0);
+        assert_eq!(note(&phone), None, "nobody knows of an event yet");
+        if restarts {
+            phone = phone.restart(T0);
+            phone.keeper.key(Ok(()));
+        }
+        private(&mut phone, Some(&event), outdated, T0);
+        assert_eq!(note(&phone), Some(SettingsNote::CarefulAfterReset));
+        assert_eq!(phone.due(T0), Some(WRITE_AFTER));
+        let mut server = Server::default();
+        phone.run(&mut server, T0 + 2 * SECOND);
+        let wrote: Value = serde_json::from_str(&server.events[&Kind::Private]).unwrap();
+        assert_eq!(wrote["account"]["activity"], json!({ "v": false, "t": 0 }));
+        // Once.
+        phone.keeper.choose(HAS, SettingsChoice::Noted, T0 + MINUTE);
+        private(&mut phone, Some(&event), outdated, T0 + MINUTE);
+        assert_eq!(note(&phone), None);
+    }
+    // The account has none, or one written under the new key: nothing to do,
+    // also when one that cannot be read comes later.
+    for first in [None, Some(event.as_str())] {
+        let mut phone = Phone::new();
+        phone.keeper.key(Ok(()));
+        phone.keeper.identity_reset(T0);
+        private(&mut phone, first, None, T0);
+        assert_eq!(phone.due(T0), None);
+        private(&mut phone, Some("{}"), outdated, T0 + MINUTE);
+        assert_eq!(note(&phone), None);
+    }
+}
+
+#[test]
 fn a_new_device_that_finds_nothing_says_so_once_where_others_could_have_written() {
     for (others, event) in [(true, false), (false, false), (true, true)] {
         let mut phone = Phone::new();

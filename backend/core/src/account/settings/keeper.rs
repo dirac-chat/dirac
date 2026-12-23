@@ -86,6 +86,10 @@ pub(super) struct Record {
     /// settings before is not said yet.
     #[serde(default)]
     new_here: bool,
+    /// The encryption identity was reset here before it was known what the
+    /// account has: `identity_reset` is due once the private event comes.
+    #[serde(default)]
+    reset: bool,
 }
 
 /// How much of the account's encrypted settings this device ever saw.
@@ -288,8 +292,12 @@ impl Keeper {
     /// its careful side, where any choice of a device that comes back wins.
     pub fn identity_reset(&mut self, now: u64) {
         let kind = Kind::Private;
-        let shut = self.remote.get(&kind).is_some_and(|remote| remote.shut);
-        if !shut {
+        let Some(remote) = self.remote.get(&kind) else {
+            self.record.reset = !self.answered;
+            return;
+        };
+        self.record.reset = false;
+        if !remote.shut {
             return;
         }
         if self.keep_careful() {
@@ -373,6 +381,9 @@ impl Keeper {
             }
             self.record.known.entry(kind).or_default().rest = doc.rest;
         }
+        if kind == Kind::Private && self.record.reset {
+            self.identity_reset(now);
+        }
         self.settle(now);
     }
 
@@ -416,6 +427,7 @@ impl Keeper {
     /// This run's first sync is in: an event that did not come is not there.
     pub fn answered(&mut self, now: u64) {
         self.answered = true;
+        self.record.reset = false;
         self.settle(now);
     }
 
