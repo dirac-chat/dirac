@@ -193,7 +193,7 @@ function RecoveryRow({ encryption, show }: RowProps) {
           Set up
         </Act>
       )}
-      {verified !== undefined && !session?.resetProgress && (
+      {verified !== undefined && (
         <Opens label="Recovery key" shown="Change" minWidth={280} disabled={checking}>
           {(close) => (
             <>

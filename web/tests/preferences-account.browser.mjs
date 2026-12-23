@@ -530,6 +530,11 @@ check('Devices: verification says how it stands and what to do', async (view) =>
     { verificationError: false, verified: true, recovery: 'enabled' },
     'This device is verified'
   );
+  // While another window resets the identity, a reset can be asked for here
+  // too: it waits for the other one.
+  await says({ resetProgress: 'checking', resetId: 7 }, /Checking the reset with your homeserver/);
+  await row('recovery').getByRole('button', { name: 'Recovery key: Change' }).click();
+  await page.getByRole('menuitemradio', { name: /^Reset your identity/ }).waitFor();
   await done();
 });
 
