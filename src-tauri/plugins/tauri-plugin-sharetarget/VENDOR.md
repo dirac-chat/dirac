@@ -22,6 +22,9 @@ changes that are specific to dirac and that we want under our own build:
   multi-file shares (`EXTRA_STREAM` as a `Uri` list).
 - **Per-item metadata.** Each shared stream is resolved to `{ uri, name, mime }`
   via the ContentResolver, returned as an `items` array (was a single `stream`).
+- **Any text.** Upstream read the shared text as a plain string only, which
+  Android answers with nothing for text with formatting or a list of texts;
+  `ShareText.kt` takes the words of each. Unit tests in `android/src/test`.
 - **Only other apps' content.** A stream is read with the app's own rights,
   so only another app's content is read (`ShareCheck.kt`): a `file://`
   address is refused, and so is a `content://` address whose provider is the

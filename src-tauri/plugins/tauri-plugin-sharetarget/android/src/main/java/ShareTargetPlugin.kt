@@ -301,8 +301,9 @@ class ShareTargetPlugin(private val activity: Activity) : Plugin(activity) {
         // instead of resurfacing them under a later share gesture.
         payload.put("receivedAt", receivedAt)
 
-        val text = intent.getStringExtra(Intent.EXTRA_TEXT)
-        if (!text.isNullOrEmpty()) {
+        @Suppress("DEPRECATION")
+        val text = ShareText.of(intent.extras?.get(Intent.EXTRA_TEXT))
+        if (text != null) {
             payload.put("text", text)
         }
 
@@ -330,7 +331,7 @@ class ShareTargetPlugin(private val activity: Activity) : Plugin(activity) {
         payload.put("refused", refused)
 
         Log.i(TAG, "enqueue share: action=$action items=${items.length()} refused=${notRead.size} hasText=${text != null}")
-        if (items.length() == 0 && text.isNullOrEmpty() && notRead.isEmpty()) return false
+        if (items.length() == 0 && text == null && notRead.isEmpty()) return false
 
         streams.replace(ids)
         synchronized(shareQueue) { shareQueue.add(payload) }

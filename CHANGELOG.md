@@ -4,6 +4,10 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+### Android
+
+- Text with formatting that another app shares to Dirac arrives, as its words, and so do several texts shared at once. Nothing happened before.
+
 ## [v2.0.0-alpha.19] - 2026-12-23
 
 ### Recent mentions and pinned messages
