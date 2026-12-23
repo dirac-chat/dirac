@@ -74,6 +74,7 @@ import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
 import { FullScreenView } from '../../components/FullScreenView';
 import { DialogErrorBoundary } from '../../components/error-boundary';
 import { navigateAfterModalHistory, useModalHistoryClose } from '../../hooks/useModalHistoryClose';
+import { shownHeight } from '../../styles/shownHeight';
 
 enum SearchRoomType {
   Rooms = '#',
@@ -646,7 +647,10 @@ export function Search({
         >
           <Modal
             size="400"
-            style={{ maxHeight: `min(${toRem(maxHeight)}, 90vh)`, borderRadius: config.radii.R500 }}
+            style={{
+              maxHeight: `min(${toRem(maxHeight)}, ${shownHeight(90)})`,
+              borderRadius: config.radii.R500,
+            }}
           >
             <SearchContent
               requestClose={requestClose}

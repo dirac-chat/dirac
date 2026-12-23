@@ -6,6 +6,8 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ### Phones and tablets
 
+- On an iPad or iPhone, the message field stands above the keyboard, and the page no longer jumps with every key you type. With a keyboard attached to an iPad, Dirac keeps its full height, and the message field stands above the system's bar.
+- On an iPad or iPhone, a long message, the suggestions while you type and the search stay above the keyboard instead of reaching behind it.
 - On a phone or tablet, what you choose in a sheet from the bottom stays when it changes the page behind it: a date or the order of a message search was lost as the sheet closed. After it, one press of Back is enough again.
 - On a phone, the filter "In rooms" of a message search lists your rooms. It could stay empty.
 - On the page of a message search, you can choose several people, sites or kinds of messages one after the other. The list closed after the first.

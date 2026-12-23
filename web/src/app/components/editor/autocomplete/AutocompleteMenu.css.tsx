@@ -1,5 +1,6 @@
 import { style } from '@vanilla-extract/css';
 import { DefaultReset, config } from 'folds';
+import { shownHeight } from '../../../styles/shownHeight';
 
 export const AutocompleteMenuBase = style([
   DefaultReset,
@@ -22,7 +23,7 @@ export const AutocompleteMenuContainer = style([
 export const AutocompleteMenu = style([
   DefaultReset,
   {
-    maxHeight: '30vh',
+    maxHeight: shownHeight(30),
     height: '100%',
     display: 'flex',
     flexDirection: 'column',

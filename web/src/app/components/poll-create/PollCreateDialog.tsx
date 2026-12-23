@@ -44,6 +44,7 @@ import {
 } from './pollPermission';
 import { pollAnswerIds } from './pollAnswers';
 import { pollEditEvent, pollStartEvent, readPollStart } from '../../utils/pollContent';
+import { shownHeight } from '../../styles/shownHeight';
 
 const MIN_OPTIONS = 2;
 const MAX_OPTIONS = 20;
@@ -368,7 +369,7 @@ export function PollCreateDialog({
           flexDirection: 'column',
           minHeight: 0,
           overflowY: 'auto',
-          ...(fullScreen ? { flex: '1 1 0' } : { maxHeight: '60vh' }),
+          ...(fullScreen ? { flex: '1 1 0' } : { maxHeight: shownHeight(60) }),
         }}
       >
         <Box direction="Column" gap="400" style={{ padding: config.space.S400 }}>
@@ -564,7 +565,7 @@ export function PollCreateDialog({
     <Overlay open backdrop={<OverlayBackdrop />}>
       <OverlayCenter>
         <DialogTrap requestClose={onClose}>
-          <Modal variant="Surface" size="400" flexHeight style={{ maxHeight: '90vh' }}>
+          <Modal variant="Surface" size="400" flexHeight style={{ maxHeight: shownHeight(90) }}>
             {content}
           </Modal>
         </DialogTrap>

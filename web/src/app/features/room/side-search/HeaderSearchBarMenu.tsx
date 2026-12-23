@@ -166,7 +166,7 @@ export function HeaderSearchBarMenu({
           onKeyDown={onMenuKeyDown}
           style={{
             width: toRem(296),
-            maxHeight: `calc(100vh - ${popTop + 12}px)`,
+            maxHeight: `calc(100vh - var(--keyboard-cover, 0px) - ${popTop + 12}px)`,
             overflowY: 'auto',
             padding: config.space.S100,
           }}
