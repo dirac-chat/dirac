@@ -52,6 +52,8 @@ export function UploadBoardHeader({
 
   const isSuccess = uploads.every((upload) => upload.status === UploadStatus.Success);
   const isError = uploads.some((upload) => upload.status === UploadStatus.Error);
+  // Most files are uploaded only once they are sent, so there may be nothing to wait for.
+  const isLoading = uploads.some((upload) => upload.status === UploadStatus.Loading);
   const progress = uploads.reduce(
     (acc, upload) => {
       acc.total += upload.file.size;
@@ -101,7 +103,7 @@ export function UploadBoardHeader({
             <Text size="L400">Upload Failed</Text>
           </Badge>
         )}
-        {!isSuccess && !isError && !open && (
+        {isLoading && !isError && !open && (
           <>
             <Badge variant="Secondary" fill="Solid" radii="Pill">
               <Text size="L400">{Math.round(percent(0, progress.total, progress.loaded))}%</Text>

@@ -229,6 +229,8 @@ composerSuite((check) => {
     await view.button('Files').click();
     await eventually(() => composer.staged(), []);
     await composer.board.getByRole('button', { name: 'Send' }).waitFor();
+    // Nothing is uploaded before it is sent, so nothing says how far it is.
+    assert.match(await composer.board.innerText(), /^Files\s+Send$/);
     await composer.attach(words('c.txt'));
     await composer.has('a.txt', 'b.txt', 'c.txt');
     await view.button('Files').click();
