@@ -178,6 +178,48 @@ await signInSuite((check) => {
   });
 
   check(
+    'a homeserver is chosen by typing, by Enter and from the list',
+    { start: { servers } },
+    async (view) => {
+      const { page, over } = view;
+      await view.username.fill('robin');
+      await view.password.fill(PASSWORD);
+      // Typed: looked up once the typing stops.
+      await view.server.fill('');
+      await view.server.pressSequentially('both.example', { delay: 20 });
+      await view.button('Continue with Lantern').waitFor();
+      assert.equal(await view.at(), '/login/both.example');
+      assert.deepEqual(
+        (await view.asked('auth.discover')).map(({ server }) => server),
+        ['example.org', 'both.example']
+      );
+      assert.deepEqual(await typed(view), ['robin', PASSWORD]);
+      // Enter: at once, whatever stands around it.
+      await view.server.fill(' other.example/ ');
+      await view.server.press('Enter');
+      await eventually(() => view.at(), '/login/other.example');
+      await eventually(() => view.server.inputValue(), 'other.example');
+      // The list, by the keyboard.
+      await view.button('Choose homeserver').focus();
+      await page.keyboard.press('Enter');
+      await over.getByText('Homeserver List').waitFor();
+      await page.keyboard.press('ArrowDown');
+      await eventually(() => view.focused(), 'example.org');
+      await page.keyboard.press('ArrowDown');
+      await eventually(() => view.focused(), 'other.example');
+      await page.keyboard.press('Escape');
+      await over.getByText('Homeserver List').waitFor({ state: 'detached' });
+      await eventually(() => view.focused(), 'Choose homeserver');
+      await view.button('Choose homeserver').click();
+      await over.getByRole('button', { name: 'example.org', exact: true }).click();
+      await eventually(() => view.at(), '/login/example.org');
+      assert.deepEqual(await typed(view), ['robin', PASSWORD]);
+      await view.button('Login').click();
+      await view.inside();
+    }
+  );
+
+  check(
     'nothing is sent to a homeserver that is not the one shown',
     { start: { servers } },
     async (view) => {

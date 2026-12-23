@@ -118,6 +118,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - When single sign-on cannot start, Dirac says why. The button did nothing.
 - When a homeserver cannot be found or reached on the sign-in page, Try Again asks it again.
 - When a homeserver limits registration for a while, or does not say how to register, Try Again asks it again.
+- A homeserver typed with a slash at its end is shown without it.
 
 ## [v2.0.0-alpha.18] - 2026-12-23
 

@@ -98,7 +98,7 @@ export function ServerPicker({
   const handleServerChange: ChangeEventHandler<HTMLInputElement> = (evt) => {
     cancelTyping();
     reportEdited();
-    const inputServer = evt.target.value.trim();
+    const inputServer = asPicked(evt.target.value);
     if (!inputServer) return;
     typingTimer.current = window.setTimeout(() => {
       typingTimer.current = undefined;
@@ -113,7 +113,7 @@ export function ServerPicker({
     }
     if (evt.key === 'Enter') {
       evt.preventDefault();
-      const inputServer = evt.currentTarget.value.trim();
+      const inputServer = asPicked(evt.currentTarget.value);
       if (inputServer) pick(inputServer);
     }
   };
