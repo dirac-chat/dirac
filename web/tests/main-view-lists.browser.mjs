@@ -103,6 +103,7 @@ const thousands = [
   ],
 ];
 
+const ATTIC = '!attic:example.org';
 const WING = '!wing:example.net';
 const FLOOR = '!floor:example.net';
 
@@ -382,6 +383,30 @@ await mainViewSuite((check) => {
     await eventually(() => view.listed(), [LOBBY, SEARCH, 'ROOMS', 'Looms']);
     await tileOf(view, 'Dyes').waitFor();
   });
+
+  check(
+    'a closed section of pinned rooms keeps those with something unread',
+    { world: [['setAccountData', 'chat.dirac.pinned_rooms', { room_ids: [ATTIC, LOOMS] }]] },
+    async (view) => {
+      for (const [place, name, roomId] of [
+        ['Robin Vale: Home', 'Attic', ATTIC],
+        ['Makers Guild', 'Looms', LOOMS],
+      ]) {
+        await tileOf(view, place).click();
+        await view.button('Pinned').click();
+        const pinned = async () => {
+          const listed = await view.listed();
+          return listed.slice(listed.indexOf('PINNED') + 1).slice(0, 1);
+        };
+        const next = place === 'Makers Guild' ? 'ROOMS' : 'PEOPLE';
+        await eventually(pinned, [next], place);
+        await view.world('unread', roomId, { messages: 2 });
+        await eventually(pinned, [`${name} 2`], place);
+        await view.world('unread', roomId, {});
+        await eventually(pinned, [next], place);
+      }
+    }
+  );
 
   check('counts come, go and are muted while one looks', {}, async (view) => {
     const { page } = view;

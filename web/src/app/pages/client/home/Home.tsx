@@ -578,10 +578,13 @@ export function Home() {
 
   const visiblePinnedRooms = useMemo(() => {
     if (closedCategories.has(PINNED_CATEGORY_ID)) {
-      return sortedPinnedRooms.filter((roomId) => roomId === selectedRoomId);
+      return sortedPinnedRooms.filter(
+        (roomId) =>
+          roomId === selectedRoomId || shouldShowRoomWhenSectionCollapsed(roomToUnread.get(roomId))
+      );
     }
     return sortedPinnedRooms;
-  }, [closedCategories, sortedPinnedRooms, selectedRoomId]);
+  }, [closedCategories, sortedPinnedRooms, selectedRoomId, roomToUnread]);
 
   const visibleMutedRooms = useMemo(() => {
     if (closedCategories.has(MUTED_CATEGORY_ID)) {

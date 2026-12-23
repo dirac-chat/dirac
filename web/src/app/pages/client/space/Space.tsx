@@ -427,10 +427,13 @@ export function Space() {
   );
   const visiblePinnedRooms = useMemo(() => {
     if (closedCategories.has(pinnedCategoryId)) {
-      return pinnedSpaceRooms.filter((roomId) => roomId === selectedRoomId);
+      return pinnedSpaceRooms.filter(
+        (roomId) =>
+          roomId === selectedRoomId || shouldShowRoomWhenSectionCollapsed(roomToUnread.get(roomId))
+      );
     }
     return pinnedSpaceRooms;
-  }, [closedCategories, pinnedCategoryId, pinnedSpaceRooms, selectedRoomId]);
+  }, [closedCategories, pinnedCategoryId, pinnedSpaceRooms, selectedRoomId, roomToUnread]);
   const visibleUnpinnedHierarchy = useMemo(
     () => visibleHierarchy.filter((item) => item.space || !pinnedRooms.has(item.roomId)),
     [visibleHierarchy, pinnedRooms]
