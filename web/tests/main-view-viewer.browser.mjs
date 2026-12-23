@@ -1,0 +1,140 @@
+// The picture viewer over the whole app on the mock backend: looking closer,
+// moving, going from picture to picture and back to the message. The pictures
+// are made in `support/mediaFiles.mjs`; where they stand is read as an eye
+// would, in pixels of the window.
+
+import assert from 'node:assert/strict';
+import { eventually, mainViewSuite } from './support/mainView.mjs';
+import { mediaServer, message, picture, pictureContent, say } from './support/mediaFiles.mjs';
+
+const at = '/home/!harbor:example.org';
+const TIDES = 'High tide is at noon';
+
+/** Puts pictures of these sizes into the room, side by side, and opens one. */
+const viewerOn = async (view, pictures, first = Object.keys(pictures)[0]) => {
+  const { page, over } = view;
+  const server = await mediaServer(page);
+  await view.message(TIDES).waitFor();
+  const messages = Object.entries(pictures).map(([name, [w, h]]) => {
+    if (w > 0) server.has(name, picture(w, h));
+    return message(name, pictureContent(name, { w: w || 300, h: h || 300, size: 1000 }));
+  });
+  await say(view, ...messages);
+  const inMessage = view.timeline.getByTitle(`${first}.png`);
+  await inMessage.click();
+  // The large one, not its small copy in the strip below.
+  const large = over.locator('img').first();
+  const button = (label) => over.getByRole('button', { name: label, exact: true });
+  await large.waitFor();
+  const place = async () => {
+    const { x, y, width, height } = await large.boundingBox();
+    // Its middle, and its width.
+    return [Math.round(x + width / 2), Math.round(y + height / 2), width];
+  };
+  /** Waits until the picture has stopped moving, and says where it is. */
+  const settled = async () => {
+    let last = await place();
+    for (let still = 0; still < 3; ) {
+      // eslint-disable-next-line no-await-in-loop
+      await page.waitForTimeout(40);
+      // eslint-disable-next-line no-await-in-loop
+      const next = await place();
+      still = next.join() === last.join() ? still + 1 : 0;
+      last = next;
+    }
+    return last;
+  };
+  /** Waits until this picture is the one shown. */
+  const shows = async (name) =>
+    eventually(
+      () => large.evaluate((one) => (one.complete && one.naturalWidth > 0 ? one.alt : '')),
+      `${name}.png`
+    );
+  await shows(first);
+  return {
+    server,
+    inMessage,
+    large,
+    button,
+    settled,
+    shows,
+    zoom: (percent) => over.getByText(`${percent}%`, { exact: true }).waitFor(),
+  };
+};
+
+await mainViewSuite((check) => {
+  check('an enlarged picture moves as far as the pointer', { at }, async (view) => {
+    const { page } = view;
+    const { large, button, settled, zoom } = await viewerOn(view, { one: [1200, 800] });
+    const [x, y, width] = await settled();
+    await large.dblclick();
+    await zoom(200);
+    const enlarged = await settled();
+    assert.deepEqual(enlarged.slice(0, 2), [x, y]);
+    assert.equal(Math.round((enlarged[2] / width) * 100), 200);
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + 60, y - 40, { steps: 6 });
+    await page.mouse.up();
+    assert.deepEqual((await settled()).slice(0, 2), [x + 60, y - 40]);
+    // Let go, it stays.
+    await page.mouse.move(x - 100, y + 100, { steps: 4 });
+    assert.deepEqual((await settled()).slice(0, 2), [x + 60, y - 40]);
+    // The other buttons of the mouse hold nothing.
+    await page.mouse.down({ button: 'right' });
+    await page.mouse.move(x, y, { steps: 4 });
+    await page.mouse.up({ button: 'right' });
+    assert.deepEqual((await settled()).slice(0, 2), [x + 60, y - 40]);
+    // At its own size it stands in the middle again, and stays there.
+    await large.dblclick();
+    await zoom(100);
+    assert.deepEqual((await settled()).slice(0, 3), [x, y, width]);
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + 60, y, { steps: 4 });
+    await page.mouse.up();
+    assert.deepEqual((await settled()).slice(0, 2), [x, y]);
+    assert.equal(await button('Next image').isDisabled(), true, 'the only picture');
+  });
+
+  check('the zoom goes by steps, up to five times and back', { at }, async (view) => {
+    const { page } = view;
+    const { button, settled, zoom } = await viewerOn(view, { one: [1200, 800] });
+    const [x, y] = await settled();
+    for (let press = 0; press < 25; press += 1) await button('Zoom In').click();
+    await zoom(500);
+    for (let press = 0; press < 20; press += 1) await button('Zoom Out').click();
+    await zoom(100);
+    const [, , width] = await settled();
+    // A notch of the wheel is a step.
+    await page.mouse.move(x, y);
+    await page.mouse.wheel(0, -100);
+    await zoom(120);
+    await page.mouse.wheel(0, 100);
+    await zoom(100);
+    // A touchpad tells of every little way: as far together, one step.
+    for (let part = 0; part < 20; part += 1) await page.mouse.wheel(0, -4);
+    await zoom(120);
+    await button('Zoom Out').click();
+    await zoom(100);
+    assert.equal((await settled())[2], width);
+  });
+
+  check('the next picture is shown whole', { at }, async (view) => {
+    const { page } = view;
+    const { large, settled, shows, zoom } = await viewerOn(view, {
+      one: [1200, 800],
+      two: [900, 600],
+    });
+    const [x, y] = await settled();
+    await large.dblclick();
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + 90, y + 90, { steps: 4 });
+    await page.mouse.up();
+    await page.keyboard.press('ArrowRight');
+    await shows('two');
+    await zoom(100);
+    assert.deepEqual((await settled()).slice(0, 2), [x, y]);
+  });
+});
