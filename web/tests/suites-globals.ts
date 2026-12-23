@@ -136,6 +136,9 @@ declare global {
     logout: any;
     lookedUp: any;
     lookup: any;
+    /** The parts of the page the settings-layout suite follows, and where they are now. */
+    layoutParts: Record<string, HTMLElement | null>;
+    layoutNow: () => any;
     /** The call-layers suite's stand-in for Element Call: when it loaded, and the presses it took. */
     loadedAt: number;
     presses: number;

@@ -49,7 +49,7 @@ const nameless = async (page) => {
 /** What the arrow of a drop-down is drawn with. */
 const ARROW = Icons.ChevronBottom(false).props.d;
 /** Buttons with the same arrow that say what they do: they open a part of the page. */
-const OPENERS = ['Expand', 'Advanced Options'];
+const OPENERS = ['Expand', 'Advanced'];
 
 /** The visible drop-downs named only by the value they show, as their HTML. */
 const namedByValue = (page) =>
@@ -150,7 +150,7 @@ const SCENES = [
   ...surfaces.map((scene) => ({ url: 'mobile-surfaces.html?mobile=false', ...scene })),
   {
     url: 'mobile-surfaces.html?mobile=false',
-    press: ['create-room', 'Advanced Options'],
+    press: ['create-room', 'Advanced'],
     names: ['Close'],
   },
   {

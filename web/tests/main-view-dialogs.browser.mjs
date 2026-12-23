@@ -187,7 +187,7 @@ await mainViewSuite((check) => {
       },
       'Leave Room': {
         open: fromHeader(view, 'Leave Room'),
-        shows: 'Are you sure you want to leave this room?',
+        shows: 'Leave Harbor Plans?',
         start: ITSELF,
       },
       topic: {
@@ -296,42 +296,29 @@ await mainViewSuite((check) => {
       .getByRole('button', { name: /^Makers Guild/ })
       .first()
       .click();
-    await view.link('Lobby').click();
-    const lobby = page.getByTestId('space-lobby');
+    await view.link('Browse Rooms').click();
     const add = (item) => async () => {
-      await lobby.getByRole('button', { name: 'Add Room', exact: true }).first().click();
-      await view.choose(item);
+      await view.button('Add to Makers Guild').click();
+      await page.getByRole('menuitem', { name: item, exact: true }).click();
     };
-    await worked(view, 'New Chat Room', {
-      open: add('Chat Room'),
-      shows: 'New Chat Room',
+    const back = 'button: Add to Makers Guild';
+    await worked(view, 'New room', {
+      open: add('New room'),
+      shows: 'Create a room',
       start: 'field: Name',
-      back: 'button: Add Room',
+      back,
     });
-    await worked(view, 'Add Existing', {
-      open: add('Existing Room'),
+    await worked(view, 'Existing room', {
+      open: add('Existing room'),
       shows: 'Add Existing',
       start: 'field: Search',
-      back: 'button: Add Room',
+      back,
     });
-    await worked(view, 'New Space', {
-      open: async () => {
-        await lobby.getByRole('button', { name: 'Add Space', exact: true }).click();
-        await view.choose('New Space');
-      },
-      shows: 'New Space',
+    await worked(view, 'New space', {
+      open: add('New space'),
+      shows: 'Create a space',
       start: 'field: Name',
-      back: 'button: Add Space',
-    });
-  });
-
-  check('the dialog to add a server starts at its field', { at: '/explore/' }, async (view) => {
-    await view.button('Add Server').first().waitFor();
-    await worked(view, 'Add Server', {
-      open: () => view.button('Add Server').first().click(),
-      shows: 'Server Name',
-      start: 'field: Server Name',
-      back: 'button: Add Server',
+      back,
     });
   });
 
@@ -371,7 +358,7 @@ await mainViewSuite((check) => {
     await eventually(() => focused(view), 'the message box');
     await view.button('More options').first().click();
     await sheet.getByRole('button', { name: 'Leave Room', exact: true }).click();
-    await sheet.getByText('Are you sure you want to leave this room?').waitFor();
+    await sheet.getByText('Leave Harbor Plans?').last().waitFor();
     await eventually(() => focused(view), ITSELF);
     await page.keyboard.type('xyz');
     await page.keyboard.press('Enter');

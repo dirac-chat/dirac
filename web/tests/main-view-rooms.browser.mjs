@@ -336,7 +336,7 @@ await mainViewSuite((check) => {
     await view.actOn('Notices', 'Leave Room');
     await view.world('refuse', 'room.leave', 'Not today');
     await view.choose('Leave');
-    await over.getByText('Failed to leave room! Not today').waitFor();
+    await over.getByRole('alert').getByText('Not today').waitFor();
     await view.world('allow', 'room.leave');
     await view.choose('Leave');
     await view.askedFor('room.leave', { roomId: NOTICES }, { roomId: NOTICES });

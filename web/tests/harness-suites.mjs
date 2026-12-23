@@ -53,6 +53,7 @@ const SUITES = {
   'profile-card': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   christmas: { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'settings-ways': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
+  'settings-layout': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'icon-button-names': {
     prefix: 'ICON_NAMES',
     html: [
