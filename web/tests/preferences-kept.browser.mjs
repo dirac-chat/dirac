@@ -284,5 +284,25 @@ check(
   }
 );
 
+check('a room of another account changes, and its levels stay the account’s own', async (view) => {
+  const room = encodeURIComponent('!briefs:lumen.example');
+  const account = encodeURIComponent(STUDIO);
+  const { page, settings, done } = await open(view, {
+    at: `settings=mine-notifications&settingsRoom=${room}&settingsAccount=${account}`,
+    accounts: { [STUDIO]: { 'levels.dm': 'notifySilent' } },
+  });
+  await settings.getByRole('switch', { name: 'Let @room notify you' }).click();
+  const rules = () =>
+    page.evaluate((id) => {
+      const calls = window.mockBackend.calls().filter((call) => call.account === id);
+      const last = calls.filter((call) => call.method === 'notifications.setRules').at(-1);
+      if (!last) return undefined;
+      const { fromSettings, rooms } = /** @type {any} */ (last.params);
+      return [fromSettings, rooms[0].suppressAtRoom];
+    }, STUDIO);
+  await eventually(rules, [true, true]);
+  await done();
+});
+
 suite.checkPage('kept-app', 'settings=app', '');
 await run();

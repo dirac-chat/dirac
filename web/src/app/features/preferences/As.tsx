@@ -13,6 +13,7 @@ import {
   useRoomNotificationOverridesAtom,
 } from '../../state/hooks/roomNotificationOverrides';
 import { RoomNotificationSync } from '../../state/hooks/roomNotificationSync';
+import { settings as allSettings } from '../../state/preferences';
 import { makeRoomNotificationOverridesAtom } from '../../state/roomNotificationOverrides';
 import { MessageKeysProvider } from '../recovery/MessageKeysProvider';
 
@@ -26,19 +27,19 @@ export function As({ who, children }: { who: AccountSummary; children: ReactNode
 /** Hands the account's backend its rules again once a room's own setting changed here. */
 function RoomRules() {
   const command = useCommand();
+  const account = useAccount();
   const settings = useGlobalNotificationSettings();
   const roomOverrides = useAtomValue(useRoomNotificationOverridesAtom());
   const handed = useRef(roomOverrides);
   useEffect(() => {
     if (handed.current === roomOverrides) return;
     handed.current = roomOverrides;
-    command('notifications.setRules', unreadRulesOf({ ...settings, roomOverrides })).catch(
-      (error) => {
-        // eslint-disable-next-line no-console
-        console.warn('could not hand the unread rules to the backend', error);
-      }
-    );
-  }, [command, settings, roomOverrides]);
+    const rules = unreadRulesOf({ ...settings, roomOverrides }, allSettings.keptBy(account));
+    command('notifications.setRules', rules).catch((error) => {
+      // eslint-disable-next-line no-console
+      console.warn('could not hand the unread rules to the backend', error);
+    });
+  }, [command, account, settings, roomOverrides]);
   return null;
 }
 
