@@ -1,10 +1,12 @@
 import React, { PointerEvent, useEffect, useRef, useState } from 'react';
-import { Icon, Icons, Text } from 'folds';
+import { Avatar, Icon, Icons, Text } from 'folds';
 import type { AccountSummary } from '../../../backend/protocol.gen';
-import { useAvatarMedia } from '../../hooks/useAvatarMedia';
+import { nameInitials } from '../../utils/common';
+import { getMxIdLocalPart } from '../../utils/matrix';
 import { Act } from '../act';
 import { useInDrawer } from '../drawer/Drawer';
 import { DrawerOrModal } from '../drawer/DrawerOrModal';
+import { UserAvatar } from '../user-avatar';
 import { OpenPicture, drawCut, openPicture } from './bannerFile';
 import { Cut, MAX_ZOOM, START, moved, rectOf, settled } from './cut';
 import { BannerUpload, useSaveBanner } from './useSaveBanner';
@@ -29,14 +31,15 @@ type Point = { x: number; y: number };
 /** The picture below the frame, held by a pointer or two, or by the keys. */
 function Stage({
   picture,
-  person,
+  account,
   cut,
   fixed,
   onCut,
 }: {
   /** Undefined until it is read. */
   picture: OpenPicture | undefined;
-  person: string | undefined;
+  /** Whose picture will stand on the banner. */
+  account: AccountSummary;
   cut: Cut;
   /** Whether it cannot be moved now. */
   fixed: boolean;
@@ -44,7 +47,6 @@ function Stage({
 }) {
   const stage = useRef<HTMLDivElement>(null);
   const fingers = useRef(new Map<number, Point>());
-  const { src: face } = useAvatarMedia(person, { size: 84, eager: true });
   const size = picture?.size;
   const zoomBy = (factor: number) => {
     if (size && !fixed) onCut((now) => settled(size, { ...now, zoom: now.zoom * factor }));
@@ -138,11 +140,18 @@ function Stage({
         />
       )}
       <div className={css.Frame} data-testid="banner-frame">
-        {face && (
-          <div className={css.Person}>
-            <img className={css.Fill} src={face} alt="" draggable={false} />
-          </div>
-        )}
+        <Avatar className={css.Person}>
+          <UserAvatar
+            userId={account.account}
+            src={account.avatarUrl}
+            alt=""
+            renderFallback={() => (
+              <span className={css.Initial}>
+                {nameInitials(account.displayName ?? getMxIdLocalPart(account.account))}
+              </span>
+            )}
+          />
+        </Avatar>
       </div>
     </div>
   );
@@ -157,11 +166,7 @@ type BannerBoxProps = {
   onClose: () => void;
 };
 
-function Box({
-  account,
-  file,
-  onClose,
-}: BannerBoxProps) {
+function Box({ account, file, onClose }: BannerBoxProps) {
   const [picture, setPicture] = useState<OpenPicture>();
   const [cut, setCut] = useState(START);
   const [step, setStep] = useState<string>();
@@ -216,7 +221,7 @@ function Box({
       <h2 className={css.Title}>Banner</h2>
       <Stage
         picture={picture}
-        person={account.avatarUrl}
+        account={account}
         cut={cut}
         fixed={busy || !!picture?.moving}
         onCut={change}
