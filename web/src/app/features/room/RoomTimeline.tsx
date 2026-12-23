@@ -134,11 +134,13 @@ import {
   dividerAfter,
   dividerAtMarker,
   dividerKey,
+  earlierTexts,
   openingDivider,
   owedDivider,
   isKeyOf,
   sameDivider,
   groupImages,
+  hasEarlierTexts,
   isShown,
   reachedStart,
   readMarkerIndex,
@@ -413,24 +415,6 @@ const keptOf = (account: string, item: EventItem) =>
   item.body.t === 'redacted' && item.eventId ? getCachedMessage(account, item.eventId) : undefined;
 
 /**
- * What an edited message said before, oldest first: the texts that differ
- * from what it says now, each once.
- */
-const previousBodies = (item: EventItem): string[] => {
-  if (item.body.t !== 'message' || item.body.eventType !== 'm.room.message') return [];
-  const current = asObject(item.body.content).body;
-  if (typeof current !== 'string') return [];
-  const bodies: string[] = [];
-  item.previousContents.forEach((content) => {
-    const { body } = asObject(content);
-    if (typeof body !== 'string' || body === current) return;
-    const shown = plainBodyOf(asObject(content)) ?? body;
-    if (!bodies.includes(shown)) bodies.push(shown);
-  });
-  return bodies;
-};
-
-/**
  * Keeps the text of a message this device showed, as it was sent before any
  * edit, so that it can be shown again after the message is deleted.
  */
@@ -504,7 +488,7 @@ const renderMessageBody = (
   if (body.t === 'message') {
     const content = asObject(body.content);
     const getContent = <T,>() => content as T;
-    const earlier = hiddenContentVisible ? previousBodies(item) : [];
+    const earlier = hiddenContentVisible ? earlierTexts(item) : [];
     return (
       <>
         {earlier.map((text) => (
@@ -786,8 +770,7 @@ function TimelineRowInner({
     const showReply = !!item.inReplyTo;
     keepText(ctx.account, item);
     const kept = keptOf(ctx.account, item);
-    const canToggleHiddenContent =
-      !!(kept?.body || kept?.msgtype) || previousBodies(item).length > 0;
+    const canToggleHiddenContent = !!(kept?.body || kept?.msgtype) || hasEarlierTexts(item);
     return (
       <Message
         data-item-id={item.id}

@@ -354,6 +354,28 @@ await mainViewSuite((check) => {
     assert.equal((await view.asked('timeline.edit')).length, 1);
   });
 
+  check('a message edited many times is drawn as fast as another', { at }, async (view) => {
+    await view.message(PIER).waitFor();
+    const longest = await view.page.evaluate(async (roomId) => {
+      const formatted = `<span data-mx-spoiler>rain</span>${'<b>low</b> tide '.repeat(3000)}`;
+      const said = (at) => ({ msgtype: 'm.text', body: `v${at}`, formatted_body: formatted });
+      const previousContents = Array.from({ length: 400 }, (_, at) => said(at));
+      let last = performance.now();
+      window.world.patch(roomId, '$pier', { edited: true, previousContents });
+      const until = last + 1500;
+      let most = 0;
+      while (performance.now() < until) {
+        await new Promise((resolve) => {
+          requestAnimationFrame(() => setTimeout(resolve));
+        });
+        most = Math.max(most, performance.now() - last);
+        last = performance.now();
+      }
+      return most;
+    }, HARBOR);
+    assert.ok(longest < 1200, `${longest} ms`);
+  });
+
   // In a private window WebKit keeps no files on the device, where what is to
   // be sent waits: it is sent from the page then.
   check('a file is sent, and what is written after it', { at }, async (view) => {

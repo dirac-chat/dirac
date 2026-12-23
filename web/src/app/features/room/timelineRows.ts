@@ -1,4 +1,5 @@
 import { EventItem, JsonValue, TimelineItem } from '../../../backend/protocol.gen';
+import { plainBodyOf } from '../../utils/room';
 import { TimeZone, inSameDay, minuteDifference } from '../../utils/time';
 import { unsentState } from './message/sendStatus';
 
@@ -174,6 +175,36 @@ export const sentContent = (item: EventItem): JsonValue | undefined => {
   if (item.body.t !== 'message') return undefined;
   if (item.previousContents.length > 0) return item.previousContents[0];
   return item.edited ? undefined : item.body.content;
+};
+
+type EventContent = Record<string, unknown>;
+const contentOf = (value: JsonValue): EventContent =>
+  value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+
+/** The contents an edited message had before in which its text was another one, oldest first. */
+const otherContents = (item: EventItem): EventContent[] => {
+  if (item.body.t !== 'message' || item.body.eventType !== 'm.room.message') return [];
+  const { body: current } = contentOf(item.body.content);
+  if (typeof current !== 'string') return [];
+  return item.previousContents
+    .map(contentOf)
+    .filter(({ body }) => typeof body === 'string' && body !== current);
+};
+
+/** Whether an edited message said something else before. */
+export const hasEarlierTexts = (item: EventItem): boolean => otherContents(item).length > 0;
+
+const earlierTextsOf = new WeakMap<EventItem, string[]>();
+/**
+ * What an edited message said before, oldest first: the texts that differ
+ * from what it says now, each once.
+ */
+export const earlierTexts = (item: EventItem): string[] => {
+  const known = earlierTextsOf.get(item);
+  if (known) return known;
+  const texts = [...new Set(otherContents(item).map((content) => plainBodyOf(content) ?? ''))];
+  earlierTextsOf.set(item, texts);
+  return texts;
 };
 
 export const isMessageRow = (item: EventItem): boolean => {

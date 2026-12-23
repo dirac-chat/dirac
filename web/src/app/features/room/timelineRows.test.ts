@@ -1,13 +1,15 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { EventBody, EventItem, TimelineItem } from '../../../backend/protocol.gen';
+import { EventBody, EventItem, JsonValue, TimelineItem } from '../../../backend/protocol.gen';
 import {
   ImageRole,
   buildRows,
   dividerAfter,
   dividerAtMarker,
   dividerKey,
+  earlierTexts,
   groupImages,
+  hasEarlierTexts,
   openingDivider,
   owedDivider,
   sameDivider,
@@ -378,6 +380,45 @@ test('a message is kept as it was sent, never as an edit made later', () => {
   // Edited, but what it said first is not known yet: nothing to keep.
   assert.equal(sentContent(item({ edited: true })), undefined);
   assert.equal(sentContent(item({ body: { t: 'redacted' } })), undefined);
+});
+
+test('what an edited message said before is read once it is asked for', () => {
+  let reads = 0;
+  const said = (body: unknown, formatted?: string) =>
+    ({
+      msgtype: 'm.text',
+      body,
+      get formatted_body() {
+        reads += 1;
+        return formatted;
+      },
+    } as JsonValue);
+  const made = event('@friend:test', 1) as EventItem & { kind: 'event' };
+  const item = (previousContents: JsonValue[], fields: Partial<EventItem> = {}): EventItem => ({
+    ...made,
+    body: { t: 'message', eventType: 'm.room.message', content: { body: 'version three' } },
+    edited: true,
+    previousContents,
+    ...fields,
+  });
+  const secret = 'the end: <span data-mx-spoiler>rain</span>';
+  const edited = item([said('one'), said('one'), said('two rain', secret), said('version three')]);
+  assert.equal(hasEarlierTexts(edited), true);
+  assert.equal(reads, 0, 'its formatted text is left alone');
+  assert.deepEqual(earlierTexts(edited), ['one', 'the end: [Spoiler]']);
+  const once = reads;
+  assert.deepEqual(earlierTexts(edited), ['one', 'the end: [Spoiler]']);
+  assert.equal(reads, once);
+
+  const same = [
+    item([said('version three')]),
+    item([said(5), null, 'text', []]),
+    item([said('one')], { body: { t: 'redacted' } }),
+  ];
+  same.forEach((one) => {
+    assert.equal(hasEarlierTexts(one), false);
+    assert.deepEqual(earlierTexts(one), []);
+  });
 });
 
 test('the end of a poll shows once, with the poll, when it is the end that counts', () => {
