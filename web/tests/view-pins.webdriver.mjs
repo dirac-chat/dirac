@@ -105,14 +105,14 @@ const collapseInWindow = async () => {
     what: "the second account's group in the window",
   });
   const open = await js(
-    `return document.querySelector(arguments[0] + ' [aria-expanded="true"]') ? true : null`,
+    `return document.querySelector(arguments[0] + ' [data-testid="account-toggle"][aria-expanded="true"]') ? true : null`,
     group
   );
   if (open) await click(`${group} [data-testid="account-toggle"]`);
   await eventually(
     () =>
       js(
-        `return !!document.querySelector(arguments[0] + ' [aria-expanded="false"]') || null`,
+        `return !!document.querySelector(arguments[0] + ' [data-testid="account-toggle"][aria-expanded="false"]') || null`,
         group
       ),
     { ...PATIENCE, what: 'the group to collapse in the window' }
@@ -120,9 +120,14 @@ const collapseInWindow = async () => {
 };
 const collapseInTab = async (page) => {
   await page.locator(group).waitFor(PATIENCE);
-  if ((await page.locator(`${group} [aria-expanded="true"]`).count()) > 0)
+  if (
+    (await page.locator(`${group} [data-testid="account-toggle"][aria-expanded="true"]`).count()) >
+    0
+  )
     await page.locator(`${group} [data-testid="account-toggle"]`).click();
-  await page.locator(`${group} [aria-expanded="false"]`).waitFor(PATIENCE);
+  await page
+    .locator(`${group} [data-testid="account-toggle"][aria-expanded="false"]`)
+    .waitFor(PATIENCE);
 };
 
 const pinInTab = async (page, entry) => {
