@@ -14,6 +14,8 @@ import { ImageContent } from '../src/app/components/message/content/ImageContent
 import { Image } from '../src/app/components/media';
 import { PackMedia } from '../src/app/components/PackMedia';
 import { UserAvatar } from '../src/app/components/user-avatar';
+import { PowerIcon } from '../src/app/components/power';
+import { powerTagIconSrc } from '../src/app/utils/powerTagIcon';
 import { HiddenMediaProvider } from '../src/app/state/hooks/hiddenMedia';
 import { makeHiddenMediaAtom } from '../src/app/state/hiddenMedia';
 import { ScreenSizeProvider, getScreenSize } from '../src/app/hooks/useScreenSize';
@@ -101,6 +103,16 @@ const api = {
         <Avatar size="400">
           <UserAvatar userId="@them:example.org" src={src} renderFallback={() => 'T'} />
         </Avatar>
+      </div>
+    );
+  },
+  /** The icon of a power tag whose content names `key` as it. */
+  tagIcon(key: string) {
+    shown += 1;
+    const icon = powerTagIconSrc((mxc) => (mxc && media.mxcUrlToHttp(mxc)) || undefined, { key });
+    mount(
+      <div key={shown} data-testid="view">
+        {icon && <PowerIcon size="500" iconSrc={icon} name="Tag" />}
       </div>
     );
   },

@@ -27,6 +27,7 @@ import {
   packOptimizationLabel,
 } from './PackUpload';
 import { PackUploadSession } from '../../utils/media/uploadPackMedia';
+import { localAvatar } from '../../utils/media/avatarSource';
 import { useSetting } from '../../state/hooks/settings';
 import { settingsAtom } from '../../state/settings';
 import { PackMetaReader } from '../../plugins/custom-emoji';
@@ -51,7 +52,7 @@ function ImagePackAvatar({ url, name }: ImagePackAvatarProps) {
         style={{ width: '100%', height: '100%', objectFit: 'contain' }}
       />
     );
-  else if (url) content = <AvatarImage src={url} alt={name ?? 'Unknown'} />;
+  else if (localAvatar(url)) content = <AvatarImage src={url} alt={name ?? 'Unknown'} />;
   return (
     <Avatar size="500" className={ContainerColor({ variant: 'Secondary' })}>
       {content}

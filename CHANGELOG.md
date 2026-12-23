@@ -4,6 +4,10 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+### Security
+
+- Avatars and the icons of power levels come from your homeserver only. One that names another website shows as initials, or not at all.
+
 ## [v2.0.0-alpha.16] - 2026-12-22
 
 ### Security

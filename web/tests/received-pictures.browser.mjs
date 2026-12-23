@@ -128,6 +128,36 @@ try {
   await page.evaluate(() => window.receivedPictureTests.avatar('mxc://fixture/png'));
   await until('a picture as an avatar', ({ pictures }) => pictures[0] === 48);
 
+  // Avatars and the icons of power tags come from the homeserver's media only:
+  // for any other address the letter, or nothing, shows and nothing is asked.
+  const elsewhere = [];
+  await page.route(
+    ({ pathname }) => pathname.startsWith('/not-media/'),
+    async (route) => {
+      elsewhere.push(route.request().url());
+      await route.fulfill({ contentType: 'image/png', body: png });
+    }
+  );
+  for (const address of [
+    'https://elsewhere.test/not-media/a.png',
+    '//elsewhere.test/not-media/b.png',
+    '/not-media/c.png',
+  ]) {
+    await page.evaluate((src) => window.receivedPictureTests.avatar(src), address);
+    await page.waitForTimeout(400);
+    const avatar = await seen();
+    assert.deepEqual(avatar.pictures, [], `an avatar at ${address}`);
+    assert.match(avatar.text, /T/);
+    await page.evaluate((key) => window.receivedPictureTests.tagIcon(key), address);
+    await page.waitForTimeout(200);
+    assert.deepEqual((await seen()).pictures, [], `an icon at ${address}`);
+  }
+  assert.deepEqual(elsewhere, []);
+  await page.evaluate(() => window.receivedPictureTests.tagIcon('mxc://fixture/png'));
+  await until('a picture as an icon', ({ pictures }) => pictures[0] === 48);
+  await page.evaluate(() => window.receivedPictureTests.tagIcon('🌻'));
+  await until('an emoji as an icon', ({ text }) => text.includes('🌻'));
+
   assert.deepEqual(
     await page.evaluate(() => window.receivedPictureTests.documents()),
     [],
