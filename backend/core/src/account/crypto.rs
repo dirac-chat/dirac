@@ -1328,6 +1328,25 @@ impl Active {
         if self.own_device_verified().await != Some(true) {
             return Err(unverified_recovery());
         }
+        // Set up meanwhile in another window or on another device, which the
+        // page may not have heard of yet: the user was shown the key there,
+        // and a second one would put it out of use without a word. Asked of
+        // the homeserver, whatever this device knew.
+        if self
+            .client
+            .encryption()
+            .secret_storage()
+            .is_enabled()
+            .await
+            .context("reading the account's recovery")?
+        {
+            return Err(BackendError::new(
+                ErrorCode::Conflict,
+                "Recovery is already set up for your account, and the Recovery Key you were shown \
+                 then stays in use. If you did not save it, choose Change Recovery Key in the \
+                 settings under Devices.",
+            ));
+        }
         if self.backup_turned_off().await? {
             return self.recovery_without_backup(params.passphrase, None).await;
         }
@@ -2416,6 +2435,109 @@ mod tests {
                     .iter()
                     .any(|endpoint| request.contains(endpoint))
             })
+            .cloned()
+            .collect();
+        assert!(written.is_empty(), "nothing was written: {written:?}");
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Adds the signatures of `signed` to those `kept` has.
+    fn add_signatures(kept: &mut serde_json::Value, signed: &serde_json::Value) {
+        for (user, signatures) in signed["signatures"].as_object().into_iter().flatten() {
+            for (id, signature) in signatures.as_object().into_iter().flatten() {
+                kept["signatures"][user][id] = signature.clone();
+            }
+        }
+    }
+
+    /// Recovery another window or device set up is never set up over: the
+    /// user was shown its key there. The page may not have heard of it yet,
+    /// so the homeserver says.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn recovery_set_up_elsewhere_is_not_set_up_again() {
+        use std::{
+            sync::{Arc, Mutex},
+            time::Duration,
+        };
+
+        use serde_json::json;
+
+        const ME: &str = "@me:example.org";
+        // The account's keys, as the homeserver has them.
+        let keys = Arc::new(Mutex::new(json!({
+            "device_keys": { ME: {} }, "failures": {},
+        })));
+        let (account, active, dir, log) = crate::account::auth::tests::signed_in(move |received| {
+            let mut keys = keys.lock().unwrap();
+            let body = &received.body;
+            let path = received.path.as_str();
+            Some(match (received.method.as_str(), path) {
+                ("POST", "/_matrix/client/v3/keys/upload") => {
+                    if let Some(id) = body["device_keys"]["device_id"].as_str() {
+                        keys["device_keys"][ME][id] = body["device_keys"].clone();
+                    }
+                    (
+                        200,
+                        json!({ "one_time_key_counts": { "signed_curve25519": 50 } }),
+                    )
+                }
+                ("POST", "/_matrix/client/v3/keys/device_signing/upload") => {
+                    for (name, sent) in [
+                        ("master_keys", "master_key"),
+                        ("self_signing_keys", "self_signing_key"),
+                        ("user_signing_keys", "user_signing_key"),
+                    ] {
+                        keys[name][ME] = body[sent].clone();
+                    }
+                    (200, json!({}))
+                }
+                ("POST", "/_matrix/client/v3/keys/signatures/upload") => {
+                    for (id, signed) in body[ME].as_object().into_iter().flatten() {
+                        if signed["device_id"].is_string() {
+                            add_signatures(&mut keys["device_keys"][ME][id], signed);
+                        } else {
+                            add_signatures(&mut keys["master_keys"][ME], signed);
+                        }
+                    }
+                    (200, json!({ "failures": {} }))
+                }
+                ("POST", "/_matrix/client/v3/keys/query") => (200, keys.clone()),
+                ("GET", _) if path.ends_with("/account_data/m.secret_storage.default_key") => {
+                    (200, json!({ "key": "set-up-elsewhere" }))
+                }
+                ("GET", _)
+                    if path.contains("/account_data/") || path.contains("/room_keys/version") =>
+                {
+                    (404, json!({ "errcode": "M_NOT_FOUND", "error": "none" }))
+                }
+                ("PUT", _) if path.contains("/account_data/") => (200, json!({})),
+                ("POST", "/_matrix/client/v3/room_keys/version") => {
+                    (200, json!({ "version": "1" }))
+                }
+                _ => return None,
+            })
+        })
+        .await;
+        tokio::time::timeout(IDENTITY_TEST_TIMEOUT, async {
+            while active.own_device_verified().await != Some(true) {
+                active.ask_own_keys().await;
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("the device is verified by the identity it set up");
+
+        let error = active
+            .enable_recovery(dirac_protocol::crypto::EnableRecoveryParams::default())
+            .await
+            .expect_err("a second key was made");
+        assert_eq!(error.code, ErrorCode::Conflict, "{error:?}");
+        let written: Vec<String> = log
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|request| request.starts_with("PUT ") && request.contains("m.secret_storage"))
             .cloned()
             .collect();
         assert!(written.is_empty(), "nothing was written: {written:?}");
