@@ -432,7 +432,7 @@ impl Server {
     }
 
     /// How a request reached the server, given its peer and headers.
-    pub fn reached(&self, peer: https::Peer, headers: &http::HeaderMap) -> Reached {
+    pub fn reached(&self, peer: &https::Peer, headers: &http::HeaderMap) -> Reached {
         let peer_ip = config::canonical(peer.address.ip());
         let proxied = self
             .config
@@ -545,7 +545,7 @@ async fn transport(
     {
         request.headers_mut().insert(header::HOST, host);
     }
-    let reached = server.reached(peer, request.headers());
+    let reached = server.reached(&peer, request.headers());
     // The desktop app's tabs: this machine alone, naming this listener by a
     // loopback name (a name of another site rebound to 127.0.0.1 is not).
     if server.tabs().is_some()
@@ -634,6 +634,9 @@ async fn guard(
             "sign in to the Dirac server first",
         );
     };
+    if let Some(ConnectInfo(peer)) = request.extensions().get::<ConnectInfo<https::Peer>>() {
+        peer.stays();
+    }
     let reads = matches!(*request.method(), Method::GET | Method::HEAD);
     let upgrade = request.headers().contains_key(header::UPGRADE);
     if (!reads || upgrade) && !server.same_origin(&reached, request.headers()) {
@@ -769,8 +772,10 @@ pub async fn serve_tabs(
         .into_make_service_with_connect_info::<https::Peer>();
     let closing = server.closing.clone();
     let tabs = server.clone();
-    let listener =
-        https::BothListener::new(listener, move || tabs.tabs().and_then(|t| t.offered()))?;
+    let newcomers = tabs.tabs().map(|t| t.newcomers.clone()).unwrap_or_default();
+    let listener = https::BothListener::new(listener, newcomers, move || {
+        tabs.tabs().and_then(|t| t.offered())
+    })?;
     let stop = async move {
         stop.await;
         closing.send_replace(true);
@@ -822,6 +827,89 @@ mod tests {
         host.media_cleared("@a:example.org");
         assert_eq!(server.media.kept_of("@a:example.org"), 0);
         assert_eq!(server.media.kept_of("@b:example.org"), 1);
+        backend.shutdown().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The tabs' listener has room for the browser whatever else is connected:
+    /// a connection that brings no request of a browser that is let in ends
+    /// after its time, and one that did stays as long as the browser keeps it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_connection_stays_once_a_browser_that_is_let_in_uses_it() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let dir = std::env::temp_dir().join(format!("dirac-{}", dirac_core::util::random_id()));
+        let host = Arc::new(DirHost::new(dir.join("data"), "Dirac test"));
+        let backend = Backend::start(host.clone()).await.unwrap();
+        let assets: web::Assets =
+            Arc::new(|path| (path == "index.html").then(|| b"<html><head></head></html>".to_vec()));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = Server::for_tabs(
+            backend.clone(),
+            host,
+            &dir.join("tabs"),
+            address.port(),
+            assets,
+        )
+        .unwrap();
+        let tabs = server.tabs().unwrap();
+        let named = format!("Host: {}:{}\r\n", tabs.name(), address.port());
+        let cookie = format!(
+            "Cookie: {}={}\r\n",
+            tabs.cookie_name(false),
+            server.auth.new_session()
+        );
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        tokio::spawn(serve_tabs(server.clone(), listener, async move {
+            let _ = stopped.await;
+        }));
+        let connect = async |begins: &str| {
+            let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
+            stream.write_all(begins.as_bytes()).await.unwrap();
+            stream
+        };
+        let ask = async |stream: &mut tokio::net::TcpStream, path: &str, more: &str| {
+            let request = format!("GET {path} HTTP/1.1\r\n{named}{more}\r\n");
+            stream.write_all(request.as_bytes()).await.unwrap();
+            let mut answer = vec![0; 4096];
+            let read = tokio::time::timeout(Duration::from_secs(5), stream.read(&mut answer));
+            let read = read.await.expect("an answer in time").unwrap();
+            String::from_utf8_lossy(&answer[..read]).into_owned()
+        };
+
+        let mut kept = connect("").await;
+        let answer = ask(&mut kept, "/_dirac/session", &cookie).await;
+        assert!(answer.starts_with("HTTP/1.1 204"), "{answer}");
+        let mut unknown = connect("").await;
+        let answer = ask(&mut unknown, "/_dirac/session", "").await;
+        assert!(answer.starts_with("HTTP/1.1 401"), "{answer}");
+
+        let mut others = vec![unknown];
+        for n in 0..300 {
+            // Nothing at all, the start of a request, the start of TLS.
+            others.push(connect(["", "GET / HTTP/1.1\r\n", "\u{16}"][n % 3]).await);
+        }
+        // A new connection is answered at once beside them.
+        let mut browser = connect("").await;
+        let answer = ask(&mut browser, "/_dirac/session", &cookie).await;
+        assert!(answer.starts_with("HTTP/1.1 204"), "{answer}");
+        // They end by themselves (here after one second, or when they are
+        // too many).
+        let ended = async {
+            for other in &mut others {
+                let mut rest = Vec::new();
+                let _ = other.read_to_end(&mut rest).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(5), ended)
+            .await
+            .expect("every connection without a browser ends");
+        // The browser's are still there.
+        for stream in [&mut kept, &mut browser] {
+            let answer = ask(stream, "/_dirac/session", &cookie).await;
+            assert!(answer.starts_with("HTTP/1.1 204"), "{answer}");
+        }
+        let _ = stop.send(());
         backend.shutdown().await;
         let _ = std::fs::remove_dir_all(dir);
     }

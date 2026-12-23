@@ -52,7 +52,7 @@ use std::{
 
 use crate::{
     auth::{hash, random_token, same, write_private},
-    https::Offer,
+    https::{Newcomers, Offer},
 };
 
 /// How long the token in an opening address may wait to be used. Only the
@@ -124,6 +124,8 @@ pub struct Tabs {
     /// What is done before a page over HTTP asks for HTTPS.
     before_asking: OnceLock<BeforeAsking>,
     departed: Mutex<VecDeque<Departed>>,
+    /// The new connections of its listeners, together.
+    pub(crate) newcomers: Newcomers,
 }
 
 /// See [`Tabs::before_asking`].
@@ -157,6 +159,7 @@ impl Tabs {
             trusted: Mutex::new(None),
             before_asking: OnceLock::new(),
             departed: Mutex::new(VecDeque::new()),
+            newcomers: Newcomers::default(),
         }
     }
 

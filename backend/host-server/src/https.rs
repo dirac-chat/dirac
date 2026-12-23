@@ -19,13 +19,20 @@
 //! before it moves to HTTPS (`tabs.js`).
 
 use std::{
+    collections::VecDeque,
     net::SocketAddr,
-    sync::Arc,
+    pin::Pin,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    task::{Context, Poll},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use axum::{extract::connect_info::Connected, serve::IncomingStream};
 use tokio::{
+    io::{AsyncRead, AsyncWrite, ReadBuf},
     net::{TcpListener, TcpStream},
     sync::mpsc,
 };
@@ -39,11 +46,23 @@ use tokio_rustls::{
     },
     server::TlsStream,
 };
-use tokio_util::either::Either;
+use tokio_util::{
+    either::Either,
+    sync::{CancellationToken, WaitForCancellationFutureOwned},
+};
 use zeroize::Zeroizing;
 
 /// How long a TLS handshake may take.
 const HANDSHAKE_WITHIN: Duration = Duration::from_secs(10);
+/// How long a connection may take to begin, and then to bring a request of a
+/// browser that is let in ([`Newcomers`]).
+const BEGIN_WITHIN: Duration = if cfg!(test) {
+    Duration::from_secs(1)
+} else {
+    Duration::from_secs(10)
+};
+/// How many connections may be at that at once.
+const NEWCOMERS: usize = 64;
 /// What the first byte of a TLS connection is: a handshake record.
 const TLS_HANDSHAKE: u8 = 0x16;
 
@@ -184,10 +203,21 @@ impl ResolvesServerCert for OnlyFor {
 }
 
 /// Who is at the other end of a connection, and whether it is TLS here.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct Peer {
     pub address: SocketAddr,
     pub tls: bool,
+    /// Its place among the tabs' new connections.
+    newcomer: Option<Arc<Newcomer>>,
+}
+
+impl Peer {
+    /// Notes that a browser that is let in uses the connection.
+    pub(crate) fn stays(&self) {
+        if let Some(newcomer) = &self.newcomer {
+            newcomer.stays();
+        }
+    }
 }
 
 impl Connected<IncomingStream<'_, TcpListener>> for Peer {
@@ -195,22 +225,168 @@ impl Connected<IncomingStream<'_, TcpListener>> for Peer {
         Self {
             address: *stream.remote_addr(),
             tls: false,
+            newcomer: None,
         }
     }
 }
 
 impl Connected<IncomingStream<'_, BothListener>> for Peer {
     fn connect_info(stream: IncomingStream<'_, BothListener>) -> Self {
-        *stream.remote_addr()
+        stream.remote_addr().clone()
+    }
+}
+
+/// The connections that have not brought a request of a browser that is let
+/// in yet, oldest first. Each has [`BEGIN_WITHIN`] for it, and with
+/// [`NEWCOMERS`] of them the oldest gives way to the next. A browser asks at
+/// once on nearly every connection it opens, and opens another when one it
+/// kept in reserve is closed.
+#[derive(Clone, Debug, Default)]
+pub struct Newcomers(Arc<Mutex<Waiting>>);
+
+#[derive(Debug, Default)]
+struct Waiting {
+    next: u64,
+    connections: VecDeque<(u64, CancellationToken)>,
+}
+
+#[derive(Debug)]
+struct Newcomer {
+    id: u64,
+    among: Newcomers,
+    /// Closes the connection.
+    end: CancellationToken,
+    stays: AtomicBool,
+}
+
+impl Newcomers {
+    fn come(&self) -> Arc<Newcomer> {
+        let end = CancellationToken::new();
+        let mut waiting = self.0.lock().unwrap();
+        if waiting.connections.len() >= NEWCOMERS
+            && let Some((_, oldest)) = waiting.connections.pop_front()
+        {
+            oldest.cancel();
+        }
+        let id = waiting.next;
+        waiting.next += 1;
+        waiting.connections.push_back((id, end.clone()));
+        Arc::new(Newcomer {
+            id,
+            among: self.clone(),
+            end,
+            stays: AtomicBool::new(false),
+        })
+    }
+}
+
+impl Newcomer {
+    /// Takes it out of the list, if it is there still.
+    fn leave(&self) -> bool {
+        let mut waiting = self.among.0.lock().unwrap();
+        let at = waiting
+            .connections
+            .iter()
+            .position(|(id, _)| *id == self.id);
+        at.and_then(|at| waiting.connections.remove(at)).is_some()
+    }
+
+    fn stays(&self) {
+        if !self.stays.load(Ordering::Relaxed) && self.leave() {
+            self.stays.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// Closes the connection unless it stays.
+    fn give_up(&self) {
+        if self.leave() {
+            self.end.cancel();
+        }
     }
 }
 
 type Stream = Either<TcpStream, Box<TlsStream<TcpStream>>>;
 
+/// A connection that ends when its [`Newcomer`] does.
+pub struct Connection {
+    stream: Stream,
+    newcomer: Arc<Newcomer>,
+    ended: Pin<Box<WaitForCancellationFutureOwned>>,
+}
+
+impl Connection {
+    fn new(stream: Stream, newcomer: Arc<Newcomer>) -> Self {
+        Self {
+            stream,
+            ended: Box::pin(newcomer.end.clone().cancelled_owned()),
+            newcomer,
+        }
+    }
+
+    fn stream(
+        self: Pin<&mut Self>,
+        context: &mut Context<'_>,
+    ) -> std::io::Result<Pin<&mut Stream>> {
+        let this = self.get_mut();
+        if !this.newcomer.stays.load(Ordering::Relaxed)
+            && this.ended.as_mut().poll(context).is_ready()
+        {
+            return Err(std::io::ErrorKind::TimedOut.into());
+        }
+        Ok(Pin::new(&mut this.stream))
+    }
+}
+
+impl Drop for Connection {
+    fn drop(&mut self) {
+        self.newcomer.leave();
+    }
+}
+
+impl AsyncRead for Connection {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        context: &mut Context<'_>,
+        into: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        self.stream(context)?.poll_read(context, into)
+    }
+}
+
+impl AsyncWrite for Connection {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        context: &mut Context<'_>,
+        bytes: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        self.stream(context)?.poll_write(context, bytes)
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        self.stream(context)?.poll_flush(context)
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        self.stream(context)?.poll_shutdown(context)
+    }
+
+    fn poll_write_vectored(
+        self: Pin<&mut Self>,
+        context: &mut Context<'_>,
+        slices: &[std::io::IoSlice<'_>],
+    ) -> Poll<std::io::Result<usize>> {
+        self.stream(context)?.poll_write_vectored(context, slices)
+    }
+
+    fn is_write_vectored(&self) -> bool {
+        self.stream.is_write_vectored()
+    }
+}
+
 /// A listener whose connections are plain HTTP or TLS, as each begins.
 pub struct BothListener {
     local: SocketAddr,
-    ready: mpsc::Receiver<(Stream, Peer)>,
+    ready: mpsc::Receiver<(Connection, Peer)>,
     accepting: tokio::task::JoinHandle<()>,
 }
 
@@ -222,9 +398,11 @@ impl Drop for BothListener {
 
 impl BothListener {
     /// On `listener`, answering TLS with what `offer` gives for each
-    /// connection: without an offer, TLS is not answered.
+    /// connection: without an offer, TLS is not answered. Its new
+    /// connections are among `newcomers`.
     pub fn new(
         mut listener: TcpListener,
+        newcomers: Newcomers,
         offer: impl Fn() -> Option<Offer> + Send + Sync + 'static,
     ) -> std::io::Result<Self> {
         let local = listener.local_addr()?;
@@ -235,16 +413,27 @@ impl BothListener {
                 // Axum's own, which waits out what keeps it from accepting.
                 let (stream, address) = axum::serve::Listener::accept(&mut listener).await;
                 let (ready, offer) = (ready.clone(), offer.clone());
+                let newcomer = newcomers.come();
                 // On its own: a browser opens connections it may never use.
                 tokio::spawn(async move {
                     let begun = tokio::select! {
                         begun = begin(stream, offer.as_ref()) => begun,
+                        () = newcomer.end.cancelled() => None,
                         () = ready.closed() => None,
                     };
-                    if let Some(stream) = begun {
-                        let tls = matches!(stream, Either::Right(_));
-                        let _ = ready.send((stream, Peer { address, tls })).await;
-                    }
+                    let Some(stream) = begun else {
+                        newcomer.leave();
+                        return;
+                    };
+                    let peer = Peer {
+                        address,
+                        tls: matches!(stream, Either::Right(_)),
+                        newcomer: Some(newcomer.clone()),
+                    };
+                    let connection = Connection::new(stream, newcomer.clone());
+                    let _ = ready.send((connection, peer)).await;
+                    tokio::time::sleep(BEGIN_WITHIN).await;
+                    newcomer.give_up();
                 });
             }
         });
@@ -260,7 +449,8 @@ impl BothListener {
 async fn begin(stream: TcpStream, offer: &(impl Fn() -> Option<Offer> + ?Sized)) -> Option<Stream> {
     let _ = stream.set_nodelay(true);
     let mut first = [0u8; 1];
-    if stream.peek(&mut first).await.ok()? == 0 {
+    let peeked = tokio::time::timeout(BEGIN_WITHIN, stream.peek(&mut first)).await;
+    if peeked.ok()?.ok()? == 0 {
         return None;
     }
     if first[0] != TLS_HANDSHAKE {
@@ -279,7 +469,7 @@ async fn begin(stream: TcpStream, offer: &(impl Fn() -> Option<Offer> + ?Sized))
 }
 
 impl axum::serve::Listener for BothListener {
-    type Io = Stream;
+    type Io = Connection;
     type Addr = Peer;
 
     async fn accept(&mut self) -> (Self::Io, Self::Addr) {
@@ -294,6 +484,7 @@ impl axum::serve::Listener for BothListener {
         Ok(Peer {
             address: self.local,
             tls: false,
+            newcomer: None,
         })
     }
 }
