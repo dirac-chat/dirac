@@ -11,6 +11,26 @@ import { fingerOn } from './support/touch.mjs';
 const at = '/home/!harbor:example.org';
 const TIDES = 'High tide is at noon';
 
+/** Says that the picture is about where it should be, and as wide. */
+const near = (seen, wanted, what) =>
+  seen.forEach((value, index) =>
+    assert.ok(Math.abs(value - wanted[index]) < 1.5, `${what}: ${seen} instead of ${wanted}`)
+  );
+
+/**
+ * Tells `on` what WebKit tells of a pinch on a touchpad, made up: no other
+ * browser tells it, and no test can move a touchpad's fingers. Says whether
+ * the browser was kept from zooming the page.
+ */
+const tellPinch = (on, type, scale, point) =>
+  on.evaluate(
+    (one, event) =>
+      !one.dispatchEvent(
+        Object.assign(new Event(event.type, { bubbles: true, cancelable: true }), event.told)
+      ),
+    { type, told: { scale, clientX: point[0], clientY: point[1] } }
+  );
+
 /** Puts pictures of these sizes into the room, side by side, and opens one. */
 const viewerOn = async (view, pictures, first = Object.keys(pictures)[0]) => {
   const { page } = view;
@@ -47,6 +67,19 @@ const viewerOn = async (view, pictures, first = Object.keys(pictures)[0]) => {
     }
     return last;
   };
+  /** The same two frames from now: what follows a hand does not come after it. */
+  const now = () =>
+    large.evaluate(
+      (one) =>
+        new Promise((resolve) => {
+          requestAnimationFrame(() =>
+            requestAnimationFrame(() => {
+              const box = one.getBoundingClientRect();
+              resolve([box.x + box.width / 2, box.y + box.height / 2, box.width]);
+            })
+          );
+        })
+    );
   /** Waits until this picture is the one shown. */
   const shows = async (name) =>
     eventually(
@@ -60,6 +93,7 @@ const viewerOn = async (view, pictures, first = Object.keys(pictures)[0]) => {
     large,
     button,
     settled,
+    now,
     shows,
     zoom: (percent) =>
       over
@@ -335,29 +369,12 @@ await mainViewSuite((check) => {
 
   check('two fingers hold the picture where they are', { at, phone: true }, async (view) => {
     const { page } = view;
-    const { large, settled, shows, zoom } = await viewerOn(view, {
+    const { settled, now, shows, zoom } = await viewerOn(view, {
       one: [1200, 800],
       two: [900, 600],
     });
     const touch = await fingerOn(page);
     const [x, y, width] = await settled();
-    // Two frames after the fingers moved: the picture does not come after them.
-    const now = () =>
-      large.evaluate(
-        (one) =>
-          new Promise((resolve) => {
-            requestAnimationFrame(() =>
-              requestAnimationFrame(() => {
-                const box = one.getBoundingClientRect();
-                resolve([box.x + box.width / 2, box.y + box.height / 2, box.width]);
-              })
-            );
-          })
-      );
-    const near = (seen, wanted, what) =>
-      seen.forEach((value, index) =>
-        assert.ok(Math.abs(value - wanted[index]) < 1.5, `${what}: ${seen} instead of ${wanted}`)
-      );
     /** Where the picture is once the point `from` of it is at `to`, `times` as large. */
     const held = (seen, from, to, times) => [
       to[0] + (seen[0] - from[0]) * times,
@@ -401,6 +418,55 @@ await mainViewSuite((check) => {
     await zoom(100);
     near(await settled(), start, 'whole again');
     await shows('one');
+  });
+
+  check('a pinch on a touchpad goes about the pointer', { at }, async (view) => {
+    const { page } = view;
+    const { large, settled, now, zoom } = await viewerOn(view, { one: [1200, 800] });
+    const [x, y, width] = await settled();
+    const pointer = [x + 120, y - 60];
+    const about = (times) => [x - 120 * (times - 1), y + 60 * (times - 1), width * times];
+    assert.ok(await tellPinch(large, 'gesturestart', 1, pointer), 'the page is not zoomed');
+    for (const scale of [1.2, 1.5, 2.1, 1.7]) {
+      assert.ok(await tellPinch(large, 'gesturechange', scale, pointer), 'the page is not zoomed');
+      near(await now(), about(scale), `${scale} times`);
+    }
+    await tellPinch(large, 'gestureend', 1.7, pointer);
+    near(await settled(), about(1.7), 'let go, it stays');
+    // The next pinch goes on from there, up to five times, and back.
+    await tellPinch(large, 'gesturestart', 1, pointer);
+    await tellPinch(large, 'gesturechange', 9, pointer);
+    await zoom(500);
+    await tellPinch(large, 'gesturechange', 1 / 1.7, pointer);
+    await tellPinch(large, 'gestureend', 1 / 1.7, pointer);
+    await zoom(100);
+    near(await settled(), [x, y, width], 'whole again');
+
+    // Beside the picture's own part of the window it is the browser's.
+    const elsewhere = page.locator('body');
+    assert.equal(await tellPinch(elsewhere, 'gesturestart', 1, pointer), false);
+    assert.equal(await tellPinch(elsewhere, 'gesturechange', 2, pointer), false);
+    assert.equal(await tellPinch(elsewhere, 'gestureend', 2, pointer), false);
+    near(await settled(), [x, y, width], 'left alone');
+  });
+
+  // Fingers on glass are told as touches, and the same once more in this way.
+  check('a pinch told beside the touches counts once', { at, phone: true }, async (view) => {
+    const { page } = view;
+    const { large, settled, now } = await viewerOn(view, { one: [1200, 800] });
+    const [x, y, width] = await settled();
+    const touch = await fingerOn(page);
+    await touch('touchStart', [x - 40, y], [x + 40, y]);
+    assert.ok(
+      await tellPinch(large, 'gesturestart', 1, [x, y]),
+      'the page is not zoomed by fingers either'
+    );
+    await touch('touchMove', [x - 60, y], [x + 60, y]);
+    await tellPinch(large, 'gesturechange', 3, [x, y]);
+    near(await now(), [x, y, width * 1.5], 'as far as the fingers');
+    await touch('touchEnd');
+    await tellPinch(large, 'gestureend', 3, [x, y]);
+    near(await settled(), [x, y, width * 1.5], 'and so it stays');
   });
 
   check('what the picture is, beside it, and copying it', { at }, async (view) => {

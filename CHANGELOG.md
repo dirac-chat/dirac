@@ -104,6 +104,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - An audio message that cannot be loaded or played says so and offers Retry. Its Play button did nothing.
 - In the picture viewer, an enlarged picture moves exactly as far as your pointer or finger. It moved further the more it was enlarged, and stuck to the pointer after a right click.
 - In the picture viewer, a picture you zoom with two fingers follows them at once and stays under them. On an iPhone or iPad it trembled between two sizes. So did one zoomed quickly with a wheel or touchpad on a Mac, an iPhone or an iPad. It also no longer lags behind one finger or the mouse.
+- In the picture viewer, a pinch on a touchpad zooms smoothly and about the pointer in the app on macOS and in Safari. The app went in steps about the middle, and Safari zoomed the whole page.
 - In the picture viewer, the next picture is shown whole and in the middle, instead of with the zoom and place of the one before.
 - In the picture viewer, zooming with a touchpad goes step by step instead of jumping to the end, and the zoom reaches 500% and comes back to exactly 100%.
 - In the picture viewer, a picture whose file is broken says that it could not be loaded, instead of showing an empty frame.
