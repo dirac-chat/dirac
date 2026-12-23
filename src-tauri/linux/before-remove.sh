@@ -12,7 +12,8 @@ esac
 
 getent passwd | while IFS=: read -r user _ uid _ _ home _; do
   [ -d "$home/.local/share/chat.dirac/browser-certificate" ] || continue
-  runuser -u "$user" -- env -i HOME="$home" PATH=/usr/bin:/bin \
+  # In a session of its own, so without the terminal the removal runs in.
+  setsid -w runuser -u "$user" -- env -i HOME="$home" PATH=/usr/bin:/bin \
     XDG_RUNTIME_DIR="/run/user/$uid" \
     DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus" \
     timeout 30 /usr/bin/Dirac --remove-browser-certificate < /dev/null > /dev/null 2>&1 || true
