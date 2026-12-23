@@ -6,18 +6,18 @@ type Row = { item: { id: string } };
  * Keeps the focus in the timeline when what had it leaves the page: the row
  * of a deleted message, or one the user scrolled far away from. It goes to
  * the row that took its place, or, far from there, to the first one in view
- * (`firstId`), so that the keys that scroll and Tab go on from what is seen.
+ * (`firstInView`), so that the keys that scroll and Tab go on from what is seen.
  * Not from an editor: whoever closes that says where the focus goes.
  */
 export const useFocusStays = (
   contentRef: RefObject<HTMLElement | null>,
   rows: ReadonlyArray<Row>,
-  firstId: () => string | undefined
+  firstInView: () => HTMLElement | undefined
 ) => {
   const focusedRef = useRef<{ element: HTMLElement; id: string }>(undefined);
   const beforeRef = useRef(rows);
-  const firstIdRef = useRef(firstId);
-  firstIdRef.current = firstId;
+  const firstRef = useRef(firstInView);
+  firstRef.current = firstInView;
 
   useEffect(() => {
     const content = contentRef.current;
@@ -63,8 +63,7 @@ export const useFocusStays = (
     const near = [...before.slice(at), ...before.slice(0, Math.max(0, at)).reverse()]
       .map(({ item }) => elementOf(item.id))
       .find((element) => element !== null);
-    const first = firstIdRef.current();
-    const next = near && inView(near) ? near : first && elementOf(first);
+    const next = near && inView(near) ? near : firstRef.current();
     if (next) next.focus({ preventScroll: true });
   }, [contentRef, rows]);
 };

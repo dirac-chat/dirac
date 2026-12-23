@@ -44,7 +44,7 @@ export const rows = (view) =>
       .map((row) => {
         const { top, bottom } = row.getBoundingClientRect();
         return {
-          id: row.dataset.itemId,
+          id: row.dataset.messageId ?? row.dataset.itemId,
           top: Math.round(top - frame.top),
           bottom: Math.round(bottom - frame.top),
         };
@@ -108,15 +108,22 @@ export const goToNote = (view, number) =>
 /** Marks what is drawn now, for `drawnAnew`. */
 export const markDrawn = (view, selector) =>
   view.timeline.evaluate((timeline, wanted) => {
+    const nameOf = (element) => {
+      const row = element.closest('[data-item-id]');
+      return `${element.tagName} of ${row?.dataset.messageId ?? row?.dataset.itemId}`;
+    };
+    const before = new Set();
     timeline.querySelectorAll(wanted).forEach((element) => {
       element.drawnBefore = true;
+      before.add(nameOf(element));
     });
     window.drawn = [];
     window.drawnObserver?.disconnect();
     // Told of every change: what goes and comes back within one frame counts too.
     window.drawnObserver = new MutationObserver(() => {
       timeline.querySelectorAll(wanted).forEach((element) => {
-        if (!element.drawnBefore) window.drawn.push(element.outerHTML.slice(0, 120));
+        const name = nameOf(element);
+        if (!element.drawnBefore && before.has(name)) window.drawn.push(name);
       });
     });
     window.drawnObserver.observe(timeline, { childList: true, subtree: true });

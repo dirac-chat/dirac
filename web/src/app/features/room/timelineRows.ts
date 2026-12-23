@@ -1,6 +1,7 @@
 import { EventItem, JsonValue, TimelineItem } from '../../../backend/protocol.gen';
 import { TimeZone, inSameDay, minuteDifference } from '../../utils/time';
 import { unsentState } from './message/sendStatus';
+import { hasKey } from './rowKeys';
 
 /** One event as the timeline shows it, with what goes above it. */
 export type TimelineRow = {
@@ -445,12 +446,12 @@ export const rowForEvent = (
 export const withRows = (
   { start, end }: { start: number; end: number },
   rows: ReadonlyArray<TimelineRow>,
-  itemIds: ReadonlyArray<string>
+  keys: ReadonlyArray<string>
 ): { start: number; end: number } =>
-  itemIds.reduce(
-    (span, id) => {
+  keys.reduce(
+    (span, key) => {
       const index = rows.findIndex(({ item, images }) =>
-        (images ?? [item]).some((shown) => shown.id === id)
+        (images ?? [item]).some((shown) => hasKey(shown, key))
       );
       if (index < 0) return span;
       return { start: Math.min(span.start, index), end: Math.max(span.end, index + 1) };

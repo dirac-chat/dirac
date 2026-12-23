@@ -2025,6 +2025,21 @@ export class World {
       .forEach(({ fixture }) => fixture.resume());
   }
 
+  /**
+   * The backend starts over: a room's timelines come again with the same
+   * events, whose items it counts anew from `first`. The IDs can be those
+   * that other events had before.
+   */
+  startOver(roomId: string, first: number) {
+    const room = this.room(roomId);
+    room.events = room.events.map((event, index) => ({ ...event, id: `${first + index}` }));
+    this.interrupt(roomId);
+    this.timelines
+      .filter(({ params }) => params.roomId === roomId)
+      .forEach((open) => open.fixture.apply({ op: 'reset', values: this.itemsOf(open) }));
+    this.resume(roomId);
+  }
+
   /** Says how much went up of the file being uploaded at once. */
   uploaded(current: number, total: number) {
     const [last] = this.backend.callsOf('timeline.sendAttachment').slice(-1);
@@ -2103,6 +2118,7 @@ export type WorldControl = Pick<
   | 'interrupt'
   | 'withhold'
   | 'resume'
+  | 'startOver'
   | 'uploaded'
   | 'attachments'
   | 'eventsOf'
@@ -2165,6 +2181,7 @@ export const controlOf = (world: World): WorldControl => ({
   interrupt: world.interrupt.bind(world),
   withhold: world.withhold.bind(world),
   resume: world.resume.bind(world),
+  startOver: world.startOver.bind(world),
   uploaded: world.uploaded.bind(world),
   attachments: world.attachments.bind(world),
   eventsOf: world.eventsOf.bind(world),

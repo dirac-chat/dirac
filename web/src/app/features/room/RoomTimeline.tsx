@@ -148,6 +148,7 @@ import {
   withRows,
 } from './timelineRows';
 import { OwnReads, onlyOwnSince } from './ownReads';
+import { RowKeys, RowRef, hasKey, itemKey, rowElement, rowRefOf } from './rowKeys';
 import { useFocusStays } from './useFocusStays';
 import { usePlayingRow } from './usePlayingRow';
 import { PollView } from './message/PollView';
@@ -1291,6 +1292,7 @@ export function RoomTimeline({
   // Following: the view stays at the newest message as the room grows.
   const [following, setFollowing] = useState(live);
   const followingRef = useRef(live);
+  // Its ends are named by `itemKey`: made again, a timeline has other item IDs.
   type RowWindow = { params: typeof params; first: string; last: string; toEnd: boolean };
   const [rowWindow, setRowWindow] = useState<RowWindow>();
   // While following, the rows the window took above the newest ones because
@@ -1344,7 +1346,7 @@ export function RoomTimeline({
   const rangeRowsRef = useRef(allRows);
   const range = useMemo<ItemRange>(() => {
     const count = allRows.length;
-    const indexOf = (id: string) => allRows.findIndex((row) => row.item.id === id);
+    const indexOf = (key: string) => allRows.findIndex((row) => hasKey(row.item, key));
     const own = rowWindow?.params === params ? rowWindow : undefined;
     let next: ItemRange;
     if (live && following) {
@@ -1363,10 +1365,10 @@ export function RoomTimeline({
         let index = indexOf(end);
         if (index >= 0) return index;
         const before = rangeRowsRef.current;
-        let at = before.findIndex((row) => row.item.id === end);
+        let at = before.findIndex((row) => hasKey(row.item, end));
         while (index < 0 && at >= 0 && at + step >= 0 && at + step < before.length) {
           at += step;
-          index = indexOf(before[at].item.id);
+          index = indexOf(itemKey(before[at].item));
         }
         return index;
       };
@@ -1409,8 +1411,8 @@ export function RoomTimeline({
       const held = withRows({ start, end }, all, heldIdsRef.current);
       const wanted: RowWindow = {
         params,
-        first: all[held.start].item.id,
-        last: all[held.end - 1].item.id,
+        first: itemKey(all[held.start].item),
+        last: itemKey(all[held.end - 1].item),
         toEnd: held.end === all.length,
       };
       // The same window again changes nothing.
@@ -1491,7 +1493,7 @@ export function RoomTimeline({
   // The row at the top of the view and where it sits, kept so the view can be
   // put back after rows were added above it or changed their height; and the
   // others in view, should that one leave the timeline.
-  type Anchor = { id: string } & RowPlace;
+  type Anchor = RowRef & RowPlace;
   const anchorRef = useRef<Anchor & { others: Anchor[] }>(undefined);
   const positionedRef = useRef(false);
   // The same, for what waits for the view to be placed: a room held back
@@ -1499,7 +1501,7 @@ export function RoomTimeline({
   // rendered, and what asked for older events meanwhile was not heard.
   const [positioned, setPositioned] = useState(false);
   const placedLinkRef = useRef<string>(undefined);
-  const eventAnchorRef = useRef<{ id: string; scrollTop: number } & RowPlace>(undefined);
+  const eventAnchorRef = useRef<Anchor & { scrollTop: number }>(undefined);
   // The message a jump went to, highlighted for a moment. Each jump is a new
   // value, so that its highlight lasts its own full time.
   const [highlight, setHighlight] = useState<{ id: string; until: number }>();
@@ -1612,9 +1614,7 @@ export function RoomTimeline({
     const content = contentRef.current;
     if (!scroll || !content) return;
     if (place.late && anchorRef.current) {
-      const kept = content.querySelector<HTMLElement>(
-        `[data-item-id="${CSS.escape(anchorRef.current.id)}"]`
-      );
+      const kept = rowElement(content, anchorRef.current);
       if (kept) {
         anchorRef.current.laid = place.of(kept).laid;
         return;
@@ -1644,7 +1644,7 @@ export function RoomTimeline({
     for (let index = found; index < elements.length; index += 1) {
       const element = elements[index];
       if (index > found && element.getBoundingClientRect().top >= bottom) break;
-      anchors.push({ id: element.dataset.itemId ?? '', ...place.of(element) });
+      anchors.push({ ...rowRefOf(element), ...place.of(element) });
     }
     // The first whole row holds: one cut off above it can get a reaction, an
     // edit or a picture and must not push all the others. Not where the one
@@ -1664,8 +1664,7 @@ export function RoomTimeline({
       if (!(place.fromBottom && place.moving)) pinToBottom(scroll);
       return;
     }
-    const elementOf = (row: Anchor) =>
-      content.querySelector<HTMLElement>(`[data-item-id="${CSS.escape(row.id)}"]`);
+    const elementOf = (row: Anchor) => rowElement(content, row);
     if (eventAnchorRef.current && !elementOf(eventAnchorRef.current)) {
       eventAnchorRef.current = undefined;
     }
@@ -2074,7 +2073,7 @@ export function RoomTimeline({
     place.halt();
     scroll.scrollTop += box.top - viewport.top - top;
     eventAnchorRef.current = {
-      id,
+      ...rowRefOf(element),
       ...place.of(element),
       scrollTop: scroll.scrollTop,
     };
@@ -2299,7 +2298,15 @@ export function RoomTimeline({
     place.settle();
   }, [place, rows, allRows.length, range.end]);
   // Once the view is back in its place.
-  useFocusStays(contentRef, rows, () => anchorRef.current?.id);
+  useFocusStays(
+    contentRef,
+    rows,
+    () =>
+      (contentRef.current &&
+        anchorRef.current &&
+        rowElement(contentRef.current, anchorRef.current)) ??
+      undefined
+  );
 
   // The handoff captures only the already positioned viewport. Keyed
   // teardown cancels this room's listeners, timers and pending UI actions.
@@ -2548,12 +2555,12 @@ export function RoomTimeline({
       if (items[index].kind === 'event') newest = items[index];
     }
     const before = newestItemRef.current;
-    newestItemRef.current = newest?.id;
-    if (!newest || before === undefined || before === newest.id) return;
+    newestItemRef.current = newest && dividerKey(newest);
+    if (!newest || before === undefined || isKeyOf(newest, before)) return;
     const inUse = document.visibilityState === 'visible' && document.hasFocus();
     if (inUse && followingRef.current) return;
     if (visitDivider !== null && (inUse || !visit.readSinceDivider)) return;
-    const from = items.findIndex((entry) => entry.kind === 'event' && entry.id === before);
+    const from = items.findIndex((entry) => entry.kind === 'event' && isKeyOf(entry, before));
     // The newest item before is gone: the timeline was replaced, not added to.
     if (from < 0) return;
     const options = { showHidden, hideMembershipEvents, hideNickAvatarEvents };
@@ -3256,9 +3263,8 @@ export function RoomTimeline({
       onUpdateReload(() => {
         const anchor = anchorRef.current;
         if (inThread || eventId || followingRef.current || !anchor) return undefined;
-        const item = itemsRef.current.find((entry) => entry.id === anchor.id);
-        if (item?.kind !== 'event' || !item.eventId) return undefined;
-        return { position: { account, roomId, eventId: item.eventId, top: anchor.top } };
+        if (!anchor.eventId) return undefined;
+        return { position: { account, roomId, eventId: anchor.eventId, top: anchor.top } };
       }),
     [account, roomId, inThread, eventId]
   );
@@ -3413,6 +3419,7 @@ export function RoomTimeline({
     />
   );
 
+  const [rowKeys] = useState(() => new RowKeys());
   const renderRow = (row: TimelineRow) => {
     const { item } = row;
     const type = 'eventType' in item.body ? item.body.eventType : item.body.t;
@@ -3443,7 +3450,7 @@ export function RoomTimeline({
     ) : null;
 
     return (
-      <React.Fragment key={`${showHidden}:${item.id}`}>
+      <React.Fragment key={`${showHidden}:${rowKeys.of(item)}`}>
         {row.gapBefore && item.eventId && renderGap(gapIdOf(item.eventId, false))}
         {newDividerJSX}
         {dayDividerJSX}

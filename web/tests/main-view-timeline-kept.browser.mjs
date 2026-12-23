@@ -4,7 +4,17 @@
 import assert from 'node:assert/strict';
 import { eventually, mainViewSuite } from './support/mainView.mjs';
 import { message, mxc, picture, pictureContent, say, sound } from './support/mediaFiles.mjs';
-import { drawnAnew, HARBOR, markDrawn, ME, restingRows, TRAIL } from './support/timeline.mjs';
+import {
+  drawnAnew,
+  goToNote,
+  HARBOR,
+  LAYOUTS,
+  markDrawn,
+  ME,
+  restingRows,
+  TRAIL,
+  words,
+} from './support/timeline.mjs';
 
 const pictures = { one: picture(300, 200), two: picture(300, 200), three: picture(300, 200) };
 const shot = (name) => message(name, pictureContent(name, { w: 300, h: 200 }));
@@ -31,6 +41,30 @@ await mainViewSuite((check) => {
     // Alone again, its menu is that of its message.
     await shown('one').click({ button: 'right' });
     await view.over.getByRole('button', { name: 'Reply', exact: true }).waitFor();
+  });
+
+  LAYOUTS.forEach(([on, screen]) => {
+    check(
+      `the messages stay as they are when the backend starts over${on}`,
+      { screen, pictures },
+      async (view) => {
+        const shotIn = message('one', pictureContent('one', { w: 300, h: 200 }));
+        await view.world('push', TRAIL, shotIn, { ...shotIn, id: '$said', body: words('A pier') });
+        await view.openRoom('Trail Notes');
+        await view.sees(view.timeline.getByAltText('one.png'));
+        await view.world('startOver', TRAIL, 1);
+        await goToNote(view, 240);
+        const places = async () =>
+          (await restingRows(view)).map(({ top, bottom }) => `${top} ${bottom}`);
+        const before = [await places(), await view.settled('Trail note')];
+        await markDrawn(view, '[data-item-id], img[alt="one.png"]');
+        await view.world('startOver', TRAIL, 8);
+        const again = view.timeline.locator('[data-message-id="$note-240"]');
+        await eventually(() => again.getAttribute('data-item-id'), '247');
+        assert.deepEqual([await places(), await view.settled('Trail note')], before);
+        assert.deepEqual(await drawnAnew(view), []);
+      }
+    );
   });
 
   check('the focus goes on in the message box when an edit is taken away', {}, async (view) => {

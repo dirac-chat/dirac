@@ -52,6 +52,7 @@ import * as css from './CompactedImageGroup.css';
 import { MessageMenuItemText } from './styles.css';
 import { MediaShownForProvider } from '../../../hooks/useMediaShownFor';
 import { useHeldWhile } from '../../../hooks/useHeldWhile';
+import { RowKeys } from '../rowKeys';
 import { canEditMessage } from './messageEdit';
 import { unsentState } from './sendStatus';
 
@@ -497,10 +498,11 @@ export function CompactedImageGroup({
     element.style.display = 'contents';
     return element;
   });
+  const [keys] = useState(() => new RowKeys());
   const alone = items.length === 1;
   const tile = (item: EventItem) => (
     <CompactedImageTile
-      key={item.id}
+      key={keys.of(item)}
       item={item}
       head={item === items[0]}
       alone={alone}
