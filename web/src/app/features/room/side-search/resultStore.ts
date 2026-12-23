@@ -77,9 +77,10 @@ export class ResultStore {
   /**
    * Every result merged so far: an answer merged again (a search's pages
    * are merged on every render) brings nothing new, and never puts back
-   * what a later answer or a reread updated.
+   * what a later answer or a reread updated. By room: one joined again
+   * begins anew.
    */
-  readonly #merged = new WeakSet<ResultItem>();
+  readonly #merged = new Map<string, WeakSet<ResultItem>>();
 
   /**
    * Messages deleted and rooms left: answers read before the deletion or
@@ -182,8 +183,10 @@ export class ResultStore {
     rows.forEach((incoming) => {
       const key = rowKey(incoming.item);
       if (this.#deleted.has(key) || this.#left.has(incoming.roomId)) return;
-      if (this.#merged.has(incoming.item)) return;
-      this.#merged.add(incoming.item);
+      const merged = this.#merged.get(incoming.roomId) ?? new WeakSet<ResultItem>();
+      if (merged.has(incoming.item)) return;
+      merged.add(incoming.item);
+      this.#merged.set(incoming.roomId, merged);
       const held = this.#entries.get(key);
       if (held) {
         held.row = { ...held.row, item: incoming.item };
@@ -279,6 +282,17 @@ export class ResultStore {
       this.#ordered.splice(this.#ordered.indexOf(entry), 1);
     });
     this.#changed(true);
+  }
+
+  /** Rooms left before that are joined now: what is found in them shows again. */
+  rejoin(joined: (roomId: string) => boolean): void {
+    const back = [...this.#left].filter(joined);
+    if (back.length === 0) return;
+    back.forEach((roomId) => {
+      this.#left.delete(roomId);
+      this.#merged.delete(roomId);
+    });
+    this.#changed(false);
   }
 
   /** Where a new entry goes: after every entry its order puts before it. */

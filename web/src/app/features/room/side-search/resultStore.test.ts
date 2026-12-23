@@ -143,6 +143,20 @@ test('only a deletion and a room left take rows out', () => {
   assert.deepEqual(ids(store), ['$2']);
 });
 
+test('a room joined again brings its rows again, but none deleted', () => {
+  const store = new ResultStore('q', 'newest');
+  const rows = [row('!a', '$3', 3), row('!b', '$2', 2), row('!a', '$1', 1)];
+  store.merge(rows);
+  store.redact('$3');
+  store.leaveRoom('!a');
+  store.rejoin(() => false);
+  store.merge(rows);
+  assert.deepEqual(ids(store), ['$2']);
+  store.rejoin((roomId) => roomId === '!a');
+  store.merge(rows);
+  assert.deepEqual(ids(store), ['$2', '$1']);
+});
+
 test('the store offers no way to empty or replace its rows', () => {
   const methods = Object.getOwnPropertyNames(ResultStore.prototype).filter(
     (name) => name !== 'constructor'

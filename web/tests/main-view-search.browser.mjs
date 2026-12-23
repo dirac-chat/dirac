@@ -253,6 +253,16 @@ await mainViewSuite((check) => {
     assert.deepEqual((await watched(view)).gone, []);
   });
 
+  check('a room left and joined again has its results again', { at }, async (view) => {
+    await search(view, 'the', 'All of Home');
+    await row(view, '$seeds').waitFor();
+    const before = await shown(view);
+    await view.world('change', GARDEN, { membership: 'left' });
+    await row(view, '$seeds').waitFor({ state: 'detached' });
+    await view.world('change', GARDEN, { membership: 'joined' });
+    await eventually(() => shown(view), before);
+  });
+
   check('encrypted rooms and others are one list, the newest first', { at }, async (view) => {
     await encrypt(view, GARDEN);
     await search(view, 'the', 'All of Home');

@@ -52,6 +52,7 @@ export const useStoreRemovals = (
       (roomId) => roomStore.get(roomId)?.membership,
       (roomId) => own[unlisted.indexOf(roomId)]?.summary.membership
     ).forEach((roomId) => store.leaveRoom(roomId));
+    store.rejoin((roomId) => roomStore.get(roomId)?.membership === 'joined');
   });
 
   const refreshRef = useRef(refresh);
