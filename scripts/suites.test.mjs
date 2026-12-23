@@ -128,12 +128,14 @@ test('the report is read from the folders of the jobs and ends with whether all 
   const run = (matrix) =>
     spawnSync(process.execPath, [script, 'summary', dir], {
       encoding: 'utf8',
-      env: { ...process.env, SUITES_MATRIX: JSON.stringify({ include: matrix }) },
+      env: { ...process.env, SUITES_MATRIX: JSON.stringify({ include: matrix }), GITHUB_STEP_SUMMARY: join(dir, 'page.md') },
     });
   writeFileSync(join(dir, 'suites-webkit-1/results.json'), JSON.stringify({ ...JOB, planned: ['good'], runs: [{ suite: 'good', seconds: 4 }] }));
   const passed = run([JOB]);
   assert.equal(passed.status, 0, passed.stderr);
   assert.match(passed.stdout, /^## All suites passed$/m);
+  assert.match(passed.stdout, /"good": 4/);
+  assert.match(readFileSync(join(dir, 'page.md'), 'utf8'), /^## All suites passed$/m);
   const missing = run([JOB, OTHER]);
   assert.equal(missing.status, 1);
   assert.match(missing.stdout, /webkit, part 2 of 2: no result/);

@@ -263,4 +263,4 @@ jobs:
         shell: bash
         env:
           SUITES_MATRIX: ${{ needs.plan.outputs.matrix }}
-        run: node scripts/suites.mjs summary results | tee -a "$GITHUB_STEP_SUMMARY"
+        run: node scripts/suites.mjs summary results

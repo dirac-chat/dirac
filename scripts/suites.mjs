@@ -5,11 +5,12 @@
 //   node scripts/suites.mjs plan <commit>            # SUITES_KIND, SUITES_BROWSERS, SUITES_NAMES, SUITES_REPEAT
 //   node scripts/suites.mjs summary <results folder> # SUITES_MATRIX
 //
-// `plan` prints the workflow's outputs, `summary` a report in Markdown; it
-// ends with 1 when a suite failed or a job has no result.
+// `plan` prints the workflow's outputs, `summary` a report in Markdown, which it
+// also adds to the run's page, and then how long each suite took; it ends with 1
+// when a suite failed or a job has no result.
 
 import { execFileSync } from 'node:child_process';
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { namesIn, secondsOf } from '../web/tests/support/suiteParts.mjs';
@@ -159,8 +160,9 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       .map((file) => JSON.parse(readFileSync(file, 'utf8')));
     const { text, times, passed } = summary(JSON.parse(process.env.SUITES_MATRIX).include, results);
     console.log(text);
+    if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${text}\n`);
     // For web/tests/harness-times.json or live-times.json; not part of the report.
-    console.error(`::group::Seconds of each suite\n${JSON.stringify(times, null, 2)}\n::endgroup::`);
+    console.log(`::group::Seconds of each suite\n${JSON.stringify(times, null, 2)}\n::endgroup::`);
     if (!passed) process.exitCode = 1;
   } else {
     console.error('Usage: suites.mjs plan <commit> | summary <results folder>');

@@ -26,7 +26,7 @@ import { readArguments, runSuites, stop, web } from './support/suiteRunner.mjs';
  * long one may run (15), `accounts` how many it gets (4), `browser` the only
  * one it is for.
  *
- * Not here: the calls (they need LiveKit and its JWT service), what a Dirac
+ * Not here: the calls and `web-update` (they need LiveKit and its JWT service), what a Dirac
  * server serves (`server*`, `prefetch`, `preview-videos`), `qr-sign-in` (a
  * homeserver that offers it), what compares with an older version
  * (`dm-from-v193`, `long-timeline`) and what only measures
@@ -101,7 +101,6 @@ const SUITES = {
   'room-settings': {},
   'notification-late-key': {},
   'back-button': {},
-  'web-update': { minutes: 30, serve: 'dist' },
   'beside-room': {},
   'thread-gap': {},
   'swipe-reply': {},
