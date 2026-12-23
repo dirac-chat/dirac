@@ -1463,8 +1463,10 @@ export function RoomTimeline({
     return place.attach(scrollRef.current, contentRef.current);
   }, [place]);
   // The row at the top of the view and where it sits, kept so the view can be
-  // put back after rows were added above it or changed their height.
-  const anchorRef = useRef<{ id: string } & RowPlace>(undefined);
+  // put back after rows were added above it or changed their height; and the
+  // others in view, should that one leave the timeline.
+  type Anchor = { id: string } & RowPlace;
+  const anchorRef = useRef<Anchor & { others: Anchor[] }>(undefined);
   const positionedRef = useRef(false);
   // The same, for what waits for the view to be placed: a room held back
   // while its count is decided (`holdOpening`) is placed later than it
@@ -1592,7 +1594,7 @@ export function RoomTimeline({
         return;
       }
     }
-    const { top, height } = scroll.getBoundingClientRect();
+    const { top, bottom, height } = scroll.getBoundingClientRect();
     const elements = content.querySelectorAll<HTMLElement>('[data-item-id]');
     // The rows are in order, so the first one that reaches into the view is
     // found by halving.
@@ -1612,15 +1614,18 @@ export function RoomTimeline({
       anchorRef.current = undefined;
       return;
     }
+    const anchors: Anchor[] = [];
+    for (let index = found; index < elements.length; index += 1) {
+      const element = elements[index];
+      if (index > found && element.getBoundingClientRect().top >= bottom) break;
+      anchors.push({ id: element.dataset.itemId ?? '', ...place.of(element) });
+    }
     // The first whole row holds: one cut off above it can get a reaction, an
     // edit or a picture and must not push all the others. Not where the one
     // cut off fills the view, and is what is read.
-    let whole = found;
-    while (whole < elements.length && elements[whole].getBoundingClientRect().top < top) whole += 1;
-    const next = elements[whole]?.getBoundingClientRect().top ?? Infinity;
-    const element = elements[next - top < height / 2 ? whole : found];
-    const id = element.getAttribute('data-item-id');
-    anchorRef.current = id ? { id, ...place.of(element) } : undefined;
+    const whole = anchors.findIndex((anchor) => anchor.top >= 0 && anchor.top < height / 2);
+    const [anchor, ...others] = [...anchors.slice(Math.max(0, whole)), ...anchors.slice(0, whole)];
+    anchorRef.current = { ...anchor, others };
   }, [place]);
 
   const restorePosition = useCallback(() => {
@@ -1633,10 +1638,15 @@ export function RoomTimeline({
       if (!(place.fromBottom && place.moving)) pinToBottom(scroll);
       return;
     }
+    const elementOf = (row: Anchor) =>
+      content.querySelector<HTMLElement>(`[data-item-id="${CSS.escape(row.id)}"]`);
+    if (eventAnchorRef.current && !elementOf(eventAnchorRef.current)) {
+      eventAnchorRef.current = undefined;
+    }
     const eventAnchor = eventAnchorRef.current;
-    const anchor = eventAnchor ?? anchorRef.current;
-    if (!anchor) return;
-    const element = content.querySelector<HTMLElement>(`[data-item-id="${CSS.escape(anchor.id)}"]`);
+    const top = anchorRef.current;
+    const anchor = eventAnchor ?? (top && [top, ...top.others].find(elementOf));
+    const element = anchor && elementOf(anchor);
     if (!element) return;
     // A resize can make the original offset fall below the viewport.
     const desiredTop = eventAnchor

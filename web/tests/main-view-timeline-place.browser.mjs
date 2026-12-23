@@ -37,6 +37,45 @@ await mainViewSuite((check) => {
     );
 
     check(
+      `a message deleted at the top leaves those below in place${on}`,
+      { screen },
+      async (view) => {
+        const before = await readTrail(view, 30);
+        const [{ id: cut }, { id: first }, , { id: fourth }] = before;
+        // The first whole one: what is cut off above it comes down.
+        await view.world('remove', TRAIL, first);
+        await stayed(view, before, 'the first whole one', cut);
+        const now = await restingRows(view);
+        await view.world('remove', TRAIL, now[0].id);
+        await stayed(view, now, 'the one cut off', now[0].id);
+        // Further down, the gap closes from below.
+        const until = before.findIndex(({ id }) => id === fourth);
+        const below = before.slice(until + 1).map(({ id }) => id);
+        const last = await restingRows(view);
+        await view.world('remove', TRAIL, fourth);
+        await stayed(view, last, 'one in the middle', ...below);
+      }
+    );
+
+    check(
+      `many messages deleted at once leave what is left in place${on}`,
+      { screen },
+      async (view) => {
+        const before = await readTrail(view, 30);
+        const kept = before.at(-3);
+        const events = await view.world('eventsOf', TRAIL);
+        const gone = events.findIndex(({ id }) => id === kept.id);
+        await view.world('history', TRAIL, [...events.slice(0, gone - 30), ...events.slice(gone)]);
+        await view
+          .message(events[gone - 1].body.content.body)
+          .first()
+          .waitFor({ state: 'detached' });
+        const after = await restingRows(view);
+        assert.equal(after.find(({ id }) => id === kept.id)?.top, kept.top);
+      }
+    );
+
+    check(
       `a long message being read stays as it grows at its end${on}`,
       { screen },
       async (view) => {
