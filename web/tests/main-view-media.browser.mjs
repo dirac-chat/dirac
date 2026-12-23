@@ -162,14 +162,18 @@ await mainViewSuite((check) => {
       await say(view, message('moves', { ...content, url: undefined, file }));
       await showsPictures(view, 'moves.png');
       const tile = view.timeline.getByTitle('moves.png');
-      /** Whether what is seen there changes within a second. */
+      /** Whether what is seen there never stays the same for a second. */
       const moves = async (seen) => {
-        const first = await seen.screenshot();
-        for (let look = 0; look < 10; look += 1) {
+        let last = await seen.screenshot();
+        let same = 0;
+        for (let look = 0; look < 40; look += 1) {
           await page.waitForTimeout(100);
-          if (!first.equals(await seen.screenshot())) return true;
+          const now = await seen.screenshot();
+          same = now.equals(last) ? same + 1 : 0;
+          if (same === 10) return false;
+          last = now;
         }
-        return false;
+        return true;
       };
       await page.mouse.move(5, 5);
       await page.waitForTimeout(300);
