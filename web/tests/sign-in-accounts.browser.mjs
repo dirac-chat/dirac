@@ -496,6 +496,31 @@ await signInSuite((check) => {
   );
 
   check(
+    'a sign-on signs in at the homeserver it was started for',
+    { start: { servers } },
+    async (view) => {
+      const { page } = view;
+      const message =
+        'This sign-in was started at another homeserver. Start it again to sign in here.';
+      await view.button('Continue with Lantern').click();
+      await page.getByRole('heading', { name: 'Provider' }).waitFor();
+      const back = new URL(new URL(page.url()).searchParams.get('redirectUrl'));
+      back.searchParams.set('loginToken', 'token-robin');
+      back.hash = back.hash.replace('example.org', 'other.example');
+      await page.goto(back.toString());
+      await page.getByText(message).waitFor();
+      assert.equal(await view.at().then((at) => at.startsWith('/login/other.example')), true);
+      assert.equal(/token-/.test(page.url()), false);
+      assert.deepEqual(await view.asked('auth.loginToken'), []);
+      await view.open('/login/example.org');
+      await view.button('Continue with Lantern').click();
+      await pick(page, 'Robin');
+      await view.inside();
+      assert.deepEqual(await signedIn(view), [ROBIN]);
+    }
+  );
+
+  check(
     'in the app the system’s browser signs on, and the page stays',
     { start: { servers, capabilities: ['ssoLoopback'] } },
     async (view) => {

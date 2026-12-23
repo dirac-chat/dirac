@@ -1,6 +1,5 @@
 import { Avatar, Box, Button, Text, color } from 'folds';
 import React, { useEffect, useRef, useState } from 'react';
-import { noteSsoDeparture } from './authHistory';
 import { CanceledSignIn } from './canceledSignIn';
 import { LoginFailure } from './login/loginUtil';
 import { ProviderIcon } from './ProviderIcon';
@@ -110,7 +109,6 @@ export function SSOLogin({
       if (window_.current === opened) opened.location.href = url;
       return;
     }
-    noteSsoDeparture(attempt);
     window.location.assign(url);
   };
 

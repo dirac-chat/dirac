@@ -8,6 +8,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 - When you add an account by single sign-on, you can take as long as you need on the sign-in page. After ten minutes the sign-in was refused.
 - When you go back from a single sign-on page and then forward to it again, you can still finish the sign-in there. It was refused.
+- A single sign-on signs you in only at the homeserver you started it for. When the page it comes back to is for another one, Dirac says so.
 - When single sign-on cannot start, Dirac says why. The button did nothing.
 - When a homeserver cannot be found or reached on the sign-in page, Try Again asks it again.
 - When a homeserver limits registration for a while, or does not say how to register, Try Again asks it again.

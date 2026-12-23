@@ -64,9 +64,9 @@ test('a persisted signed-in page does not reload', (t) => {
 
 test('Back from the provider leaves the sign-on awaited: Forward leads to it again', (t) => {
   tab(t);
-  noteSsoDeparture('left');
+  noteSsoDeparture('left', 'example.org');
   revalidateRestoredSso(restored);
-  assert.equal(ssoDeparture(), 'left');
+  assert.deepEqual(ssoDeparture(), { attempt: 'left', server: 'example.org' });
   // Signed in some other way: it is over.
   finishSsoDeparture();
   assert.equal(ssoDeparture(), undefined);
@@ -74,7 +74,7 @@ test('Back from the provider leaves the sign-on awaited: Forward leads to it aga
 
 test('password login works after Back from SSO and leaves a provider forward entry', (t) => {
   const window = tab(t);
-  noteSsoDeparture('left');
+  noteSsoDeparture('left', 'example.org');
   window.history.length += 1;
   revalidateRestoredSso(restored);
   finishSsoDeparture();
@@ -124,7 +124,7 @@ test('a completed sign-in rewind opens the client once and cancels the fallback'
 test('the completed SSO attempt revalidates its own auth entry and restores its event link once', (t) => {
   const window = tab(t);
   const event = '/home/room/!talk:example.org/$event/';
-  noteSsoDeparture('original');
+  noteSsoDeparture('original', 'example.org');
   const departure = window.history.state;
   window.history.state = {};
   finishSsoDeparture('original', event);
@@ -140,7 +140,7 @@ test('the completed SSO attempt revalidates its own auth entry and restores its 
 
 test('an unrelated token cannot use a previous SSO departure', (t) => {
   const window = tab(t);
-  noteSsoDeparture('one');
+  noteSsoDeparture('one', 'example.org');
   finishSsoDeparture('another', '/home/');
   revalidateRestoredSso(restored);
   assert.equal(window.reloaded(), 0);
@@ -149,7 +149,7 @@ test('an unrelated token cannot use a previous SSO departure', (t) => {
 
 test('sign-out removes any completed SSO return path from the previous session', (t) => {
   const window = tab(t);
-  noteSsoDeparture('original');
+  noteSsoDeparture('original', 'example.org');
   finishSsoDeparture('original', '/home/');
   clearSsoHistory();
   revalidateRestoredSso(restored);

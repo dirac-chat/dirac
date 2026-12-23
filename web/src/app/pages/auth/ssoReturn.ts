@@ -1,5 +1,5 @@
 import type { HashRouterConfig } from '../../hooks/useClientConfig';
-import { ssoDeparture } from './authHistory';
+import { SsoDeparture, ssoDeparture } from './authHistory';
 
 /**
  * A login token the homeserver sent the browser back with. It is taken out
@@ -9,7 +9,7 @@ import { ssoDeparture } from './authHistory';
  * for the single sign-on this tab left that page for. Add Account signs on
  * in a window of its own and never takes a token from the app's address.
  */
-type SsoReturn = { token: string; attempt: string };
+type SsoReturn = SsoDeparture & { token: string };
 
 let returned: SsoReturn | undefined;
 let refused = false;
@@ -42,8 +42,9 @@ export const captureSsoReturn = (hashRouter?: HashRouterConfig): void => {
     url.hash = `${routePath}${query ? `?${query}` : ''}`;
   }
   window.history.replaceState(window.history.state, '', url.toString());
-  if (!forAddAccount && attempt !== undefined && attempt === ssoDeparture()) {
-    returned = { token, attempt };
+  const departure = ssoDeparture();
+  if (!forAddAccount && departure && attempt === departure.attempt) {
+    returned = { ...departure, token };
   } else {
     refused = true;
   }

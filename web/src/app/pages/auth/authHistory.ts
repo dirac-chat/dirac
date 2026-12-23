@@ -78,33 +78,38 @@ const writeSso = (key: string, value?: string): void => {
   }
 };
 
+/** The single sign-on a tab left the sign-in page for: its ID, and the homeserver it is for. */
+export type SsoDeparture = { attempt: string; server: string };
+
 /** Marks the current auth entry and the callback that belongs to it. */
-export const noteSsoDeparture = (attempt: string): void => {
+export const noteSsoDeparture = (attempt: string, server: string): void => {
   window.history.replaceState({ ...currentState(), [SSO_ATTEMPT]: attempt }, '');
-  writeSso(SSO_DEPARTURE, attempt);
+  writeSso(SSO_DEPARTURE, JSON.stringify({ attempt, server }));
 };
 
 type CompletedSso = { attempt: string; path?: string };
 
-const completedSso = (): CompletedSso | undefined => {
-  const saved = readSso(SSO_COMPLETED);
+const parsedSso = <T>(key: string): T | undefined => {
+  const saved = readSso(key);
   if (!saved) return undefined;
   try {
-    return JSON.parse(saved) as CompletedSso;
+    return JSON.parse(saved) as T;
   } catch {
     return undefined;
   }
 };
 
+const completedSso = (): CompletedSso | undefined => parsedSso(SSO_COMPLETED);
+
+/** The single sign-on this tab left the sign-in page for, if it did. */
+export const ssoDeparture = (): SsoDeparture | undefined => parsedSso(SSO_DEPARTURE);
+
 export const finishSsoDeparture = (attempt?: string, path?: string): void => {
-  if (attempt && attempt === readSso(SSO_DEPARTURE)) {
+  if (attempt && attempt === ssoDeparture()?.attempt) {
     writeSso(SSO_COMPLETED, JSON.stringify({ attempt, path }));
   }
   writeSso(SSO_DEPARTURE);
 };
-
-/** The single sign-on this tab left the sign-in page for, if it did. */
-export const ssoDeparture = (): string | undefined => readSso(SSO_DEPARTURE) ?? undefined;
 
 /** Session teardown invalidates any callback or restored auth route. */
 export const clearSsoHistory = (): void => {
