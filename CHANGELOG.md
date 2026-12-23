@@ -51,6 +51,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - On a Dirac server, someone else's wrong tries at the sign-in secret no longer keep you from signing in.
 - On a Mac with several users, each of them can have Dirac open at the same time.
 - `/acl` works in a room that has no server rules yet. Before, homeservers refused it, as it left no server allowed. It now changes only what you name, and says why when a change would let no server in or would shut out your own.
+- `/kick` and `/ban` say so, and for whom, when the homeserver refuses them. Before, nothing was said.
 
 ## [v2.0.0-alpha.16] - 2026-12-22
 

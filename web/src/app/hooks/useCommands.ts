@@ -227,6 +227,15 @@ export const useCommands = (roomId: string): CommandRecord => {
     const fail = (what: string, error: unknown) =>
       pushNotice(`${what}: ${error instanceof Error ? error.message : 'unknown error'}`, 'error');
 
+    /** Says for whom of the users a command failed, and why, if for any. */
+    const refused = (userIds: string[], failures: { item: string; error: unknown }[]) => {
+      if (failures.length === 0) return;
+      const { error } = failures[0];
+      const why = error instanceof Error ? error.message : 'unknown error';
+      const whom = failures.map(({ item }) => item).join(', ');
+      throw new Error(userIds.length > 1 ? `${why} (${whom})` : why);
+    };
+
     const record: CommandRecord = {
       [Command.Me]: {
         name: Command.Me,
@@ -357,7 +366,10 @@ export const useCommands = (roomId: string): CommandRecord => {
           (await serverMembers(parseServers(content), false)).forEach((user) => {
             if (!users.includes(user)) users.push(user);
           });
-          await rateLimited(users, (userId) => command('room.kick', { roomId, userId, reason }));
+          refused(
+            users,
+            await rateLimited(users, (userId) => command('room.kick', { roomId, userId, reason }))
+          );
         },
       },
       [Command.Ban]: {
@@ -370,7 +382,10 @@ export const useCommands = (roomId: string): CommandRecord => {
           (await serverMembers(parseServers(content), true)).forEach((user) => {
             if (!users.includes(user)) users.push(user);
           });
-          await rateLimited(users, (userId) => command('room.ban', { roomId, userId, reason }));
+          refused(
+            users,
+            await rateLimited(users, (userId) => command('room.ban', { roomId, userId, reason }))
+          );
         },
       },
       [Command.UnBan]: {
