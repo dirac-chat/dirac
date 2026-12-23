@@ -24,6 +24,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Lines that start with `-` make a bulleted list. They went out as a numbered one.
 - A numbered list you type goes on after 9, and keeps its numbers when you edit it.
 - Editing a message keeps what another app wrote a spoiler is about.
+- A room you open without a connection gets its New Messages line once you are back online, also when you looked at it for more than a few seconds before.
 
 ### Dialogs
 

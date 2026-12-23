@@ -2071,10 +2071,11 @@ export function RoomTimeline({
 
   const [painted, setPainted] = useState(false);
   useEffect(() => {
-    if (!painted || counted || !synced) return undefined;
+    // Without a connection nothing counts the room: the wait starts with it.
+    if (!painted || counted || !synced || !syncCounting) return undefined;
     const timer = window.setTimeout(() => setCounted(true), COUNT_WAIT_MS);
     return () => window.clearTimeout(timer);
-  }, [painted, counted, synced]);
+  }, [painted, counted, synced, syncCounting]);
   const paintedRef = useRef(false);
   const paintFrameRef = useRef<number>(undefined);
   const onPaintedRef = useRef(onPainted);

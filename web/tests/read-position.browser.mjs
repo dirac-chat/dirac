@@ -749,7 +749,9 @@ try {
         .getByText('Reconnecting', { exact: true })
         .waitFor(PATIENCE);
       await showsLine('Reconnecting unread');
-      await pause(SETTLE);
+      // Longer than a room in front of the user waits for its count: nothing
+      // counts it without a connection, and it is not read until then.
+      await pause(6000);
       assert.deepEqual(await lines(), [], 'a line on a provisional nothing');
     } finally {
       await page.context().setOffline(false);
