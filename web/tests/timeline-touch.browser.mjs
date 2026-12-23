@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { openHarnessBrowser } from './support/harnessBrowser.mjs';
 import { readFile } from 'node:fs/promises';
+import { stopClock } from './support/clock.mjs';
 import { fingerOn, inChromium, touchesIn } from './support/touch.mjs';
 
 const browser = await openHarnessBrowser(process.env.TOUCH_TEST_BROWSER ?? 'msedge');
@@ -23,7 +24,7 @@ await page.goto(
 await page.waitForFunction(() => window.timelineTests);
 await page.clock.install();
 // Time stands still between the steps: how long a slow machine takes over one is no part of a touch.
-await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 1000);
+await stopClock(page);
 const advance = (ms = 550) => page.clock.runFor(ms);
 const counts = () => page.evaluate(() => window.timelineTests.counts());
 const reset = async () => {
