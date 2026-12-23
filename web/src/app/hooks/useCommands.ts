@@ -1,5 +1,6 @@
 import { useMemo, useRef } from 'react';
-import { isRoomAlias, isRoomId, isServerName, isUserId } from '../utils/matrix';
+import { getMxIdServer, isRoomAlias, isRoomId, isServerName, isUserId } from '../utils/matrix';
+import { ServerRules, changeServerRules } from '../utils/serverAcl';
 import { useRoomNavigate } from './useRoomNavigate';
 import { usePushNotice } from './useNotice';
 import { StateEvent } from '../../types/matrix/room';
@@ -155,12 +156,6 @@ export type CommandRecord = Record<Command, CommandContent>;
 type MemberEvent = MemberStateEvent;
 
 type DirectContent = Record<string, string[]>;
-
-type ServerAclContent = {
-  allow?: string[];
-  allow_ip_literals?: boolean;
-  deny?: string[];
-};
 
 const DIRECT = 'm.direct';
 
@@ -555,34 +550,19 @@ export const useCommands = (roomId: string): CommandRecord => {
           const removeAllowList = removeAllowFlag ? splitWithSpace(removeAllowFlag) : [];
           const removeDenyList = removeDenyFlag ? splitWithSpace(removeDenyFlag) : [];
 
-          const serverAcl = await getState<ServerAclContent>(StateEvent.RoomServerAcl);
-
-          const aclContent: ServerAclContent = {
-            allow: serverAcl?.allow ? [...serverAcl.allow] : [],
-            allow_ip_literals: serverAcl?.allow_ip_literals,
-            deny: serverAcl?.deny ? [...serverAcl.deny] : [],
-          };
-
-          allowList.forEach((servername) => {
-            if (!Array.isArray(aclContent.allow) || aclContent.allow.includes(servername)) return;
-            aclContent.allow.push(servername);
-          });
-          denyList.forEach((servername) => {
-            if (!Array.isArray(aclContent.deny) || aclContent.deny.includes(servername)) return;
-            aclContent.deny.push(servername);
-          });
-
-          aclContent.allow = aclContent.allow?.filter(
-            (servername) => !removeAllowList.includes(servername)
+          await setState(
+            StateEvent.RoomServerAcl,
+            changeServerRules(
+              await getState<ServerRules>(StateEvent.RoomServerAcl),
+              {
+                allow: allowList,
+                deny: denyList,
+                removeAllow: removeAllowList,
+                removeDeny: removeDenyList,
+              },
+              getMxIdServer(account) ?? account
+            )
           );
-          aclContent.deny = aclContent.deny?.filter(
-            (servername) => !removeDenyList.includes(servername)
-          );
-
-          aclContent.allow?.sort();
-          aclContent.deny?.sort();
-
-          await setState(StateEvent.RoomServerAcl, aclContent);
         },
       },
       [Command.Poll]: {
