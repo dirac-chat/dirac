@@ -163,6 +163,24 @@ await signInSuite((check) => {
     }
   );
 
+  check(
+    'a page closed too early can be opened again',
+    { at, start: asks([[CAPTCHA]]) },
+    async (view) => {
+      await fill(view);
+      await register(view);
+      const [page] = await Promise.all([
+        view.context.waitForEvent('page'),
+        view.button('Open the Page').click(),
+      ]);
+      await page.close();
+      await view.button('Continue').click();
+      await step(view).getByText('That page is not through yet').waitFor();
+      await throughItsPage(view, CAPTCHA, 'Open the Page Again');
+      await view.inside();
+    }
+  );
+
   const stages = {
     'the token': [TOKEN, 'Registration Token', 'Unknown registration token'],
     'the email': [EMAIL, 'Email', 'Verification Request Sent'],

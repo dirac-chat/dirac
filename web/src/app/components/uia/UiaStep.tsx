@@ -211,11 +211,22 @@ function FallbackStep({ question, url, action }: FallbackStepProps) {
         </Text>
       )}
       {opened ? (
-        <BusyButton
-          question={question}
-          label="Continue"
-          onClick={() => question.answer({ stage: 'fallback' })}
-        />
+        <>
+          <BusyButton
+            question={question}
+            label="Continue"
+            onClick={() => question.answer({ stage: 'fallback' })}
+          />
+          {/* Closed too early, it is opened anew. */}
+          <Button
+            variant="Secondary"
+            fill="Soft"
+            disabled={question.busy || inApp || proxy.state !== 'known'}
+            onClick={open}
+          >
+            <Text size="B400">Open the Page Again</Text>
+          </Button>
+        </>
       ) : (
         <Button
           variant="Primary"
