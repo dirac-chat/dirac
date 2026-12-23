@@ -295,6 +295,8 @@ export class World {
   private readonly muted = new Set<string>();
 
   /** The profiles the homeserver has, for those that are more than a name. */
+  private readonly levelsThere = new Map<string, JsonValue>();
+
   private readonly profiles = new Map<string, JsonValue>();
 
   /** With which code the homeserver refuses to keep a change of a profile. */
@@ -1463,6 +1465,11 @@ export class World {
         return { visibility: 'private' };
       }
       if (/\/rooms\/[^/]+\/aliases$/.test(path)) return { aliases: [] };
+      const levels = /\/rooms\/([^/]+)\/state\/m\.room\.power_levels\/?$/.exec(path);
+      if (method === 'GET' && levels) {
+        const roomId = decodeURIComponent(levels[1]);
+        return this.levelsThere.get(roomId) ?? this.room(roomId).details.powerLevels;
+      }
       if (path === '/_matrix/client/v3/thirdparty/protocols') return {};
       if (path.includes('/media/preview_url')) {
         return {
@@ -1758,12 +1765,18 @@ export class World {
     }
   }
 
+  /** The homeserver has these power levels of a room, and the app has not heard of it. */
+  setLevelsThere(roomId: string, powerLevels: JsonValue) {
+    this.levelsThere.set(roomId, powerLevels);
+  }
+
   /** The room's power levels change, and with them those of its members. */
   setPowers(roomId: string, powerLevels: JsonValue) {
     const { users = {}, users_default: usual = 0 } = powerLevels as {
       users?: Record<string, number>;
       users_default?: number;
     };
+    this.levelsThere.delete(roomId);
     const room = this.room(roomId);
     const changed: Member[] = [];
     room.members = room.members.map((one) => {
@@ -2171,6 +2184,7 @@ export type WorldControl = Pick<
   | 'setVouch'
   | 'changeMember'
   | 'setPowers'
+  | 'setLevelsThere'
   | 'crowd'
   | 'interruptMembers'
   | 'resumeMembers'
@@ -2244,6 +2258,7 @@ export const controlOf = (world: World): WorldControl => ({
   setVouch: world.setVouch.bind(world),
   changeMember: world.changeMember.bind(world),
   setPowers: world.setPowers.bind(world),
+  setLevelsThere: world.setLevelsThere.bind(world),
   crowd: world.crowd.bind(world),
   interruptMembers: world.interruptMembers.bind(world),
   resumeMembers: world.resumeMembers.bind(world),

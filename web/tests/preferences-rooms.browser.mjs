@@ -893,6 +893,26 @@ check('Permissions: a refusal says why, and the choices wait', async (view) => {
   await done();
 });
 
+check('Permissions: nothing is changed that could not be read', async (view) => {
+  const at_ = await open(view, { at: at(ASTRO, 'permissions') });
+  const { page, settings, done } = at_;
+  await pick(at_, 'Ban', 'Admins');
+  const apply = bar(settings).getByRole('button', { name: 'Apply' });
+  // An answer that is no event at all is not one without anything in it.
+  await inWorld(page, `world.rooms.garbled = true`);
+  await apply.click();
+  await bar(settings)
+    .getByRole('alert')
+    .getByText(/^Nothing was changed, as what is set now could not be read: /)
+    .waitFor();
+  assert.deepEqual(await setBy(page, LEVELS), []);
+  await inWorld(page, `world.rooms.garbled = false`);
+  await apply.click();
+  await bar(settings).waitFor({ state: 'detached' });
+  assert.equal((await state(page, ASTRO, LEVELS)).ban, 100);
+  await done();
+});
+
 // Roles.
 
 const TAGS = 'in.cinny.room.power_level_tags';

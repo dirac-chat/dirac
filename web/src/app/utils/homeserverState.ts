@@ -1,5 +1,6 @@
 import { BackendError } from '../../backend/client';
 import { ErrorCode } from '../cs-errorcode';
+import { reasonOf } from './reasonOf';
 
 export type StateContent = Record<string, unknown>;
 
@@ -51,6 +52,20 @@ export const homeserverStateReader =
       throw error;
     }
   };
+
+/**
+ * What `read` gives, for a change that starts from it: one that could not be
+ * read is not taken for one that is not there.
+ */
+export const readToChange = async <T>(read: Promise<T>): Promise<T> => {
+  try {
+    return await read;
+  } catch (error) {
+    throw new Error(
+      `Nothing was changed, as what is set now could not be read: ${reasonOf(error)}`
+    );
+  }
+};
 
 /** Whether a read was refused because the account may not see the room. */
 export const isForbidden = (error: unknown): boolean =>

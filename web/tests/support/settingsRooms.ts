@@ -36,6 +36,9 @@ const contentOf = (value: JsonValue | undefined): Content =>
   value && typeof value === 'object' && !Array.isArray(value) ? (value as Content) : {};
 
 export class SettingsRooms {
+  /** Whether the homeserver answers a read of a state event with nothing usable. */
+  garbled = false;
+
   private readonly rooms = new Map<string, InventedRoom & { account: string }>();
 
   private readonly streams = new Map<string, KeyedFixture<'roomState'>[]>();
@@ -233,6 +236,7 @@ export class SettingsRooms {
     }
     if (method === 'GET' && rest.startsWith('state/')) {
       const [, type, stateKey = ''] = rest.split('/').map(decodeURIComponent);
+      if (this.garbled) return null;
       const content = this.state(roomId, type, stateKey);
       if (content === undefined) throw notFound();
       return content;

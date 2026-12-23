@@ -41,6 +41,14 @@ export const privilegedCreators = (
   return new Set(details.creators);
 };
 
+/**
+ * The creators whose power is named in the room's power levels. Where they
+ * stand above every level they may not be.
+ */
+export const namedCreators = (
+  details: Pick<RoomDetails, 'version' | 'creators'> | undefined
+): readonly string[] => (privilegedCreators(details).size > 0 ? [] : details?.creators ?? []);
+
 /** `privilegedCreators`, kept the same set while the room's creators stay the same. */
 export const usePrivilegedCreators = (details: RoomDetails | undefined): Set<string> => {
   const version = details?.version;

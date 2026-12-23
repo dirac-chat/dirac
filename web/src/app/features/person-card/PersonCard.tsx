@@ -23,7 +23,7 @@ import { useProfile } from '../../hooks/useProfile';
 import { readPowerLevel } from '../../hooks/usePowerLevels';
 import { getPowerLevelTag, getPowers } from '../../hooks/usePowerLevelTags';
 import { useGetPowerTag, usePowerTags } from '../../hooks/usePowerTags';
-import { useOwnPermissions } from '../../hooks/useRoomDetails';
+import { namedCreators, useOwnPermissions } from '../../hooks/useRoomDetails';
 import { useRoomList } from '../../hooks/useRooms';
 import { profileBadge, useUserPresence } from '../../hooks/useUserPresence';
 import { getExploreServerPath, getHomeNewChatPath, withSearchParam } from '../../pages/pathUtils';
@@ -38,6 +38,7 @@ import {
 import { nameInitials } from '../../utils/common';
 import { openExternalUrl } from '../../utils/desktop';
 import { copyToClipboard, selectFile } from '../../utils/dom';
+import { homeserverStateReader, readToChange } from '../../utils/homeserverState';
 import { getMxIdLocalPart, getMxIdServer } from '../../utils/matrix';
 import { personOf } from '../../utils/profilePerson';
 import { bannerOf, hasProfileFields, maySetBanner } from '../places/profileBanner';
@@ -242,20 +243,13 @@ export function PersonCard({
 
   const unblock = () => command('user.unignore', { userIds: [userId] });
   const setRole = async (to: number) => {
-    // The levels as the room has them: those of its details have defaults
-    // written into them, which would be written into the room.
-    const [event] = await command('room.getState', {
-      roomId,
-      type: 'm.room.power_levels',
-      stateKey: '',
-      complete: true,
-    });
-    const content = withRole(
-      (event as { content?: unknown } | undefined)?.content,
-      userId,
-      to,
-      details?.creators ?? []
+    // The levels as the homeserver has them at this moment: those of the
+    // room's details have defaults written into them, and what this device has
+    // can be behind, or missing.
+    const levels = await readToChange(
+      homeserverStateReader(command)(roomId, 'm.room.power_levels', '')
     );
+    const content = withRole(levels, userId, to, namedCreators(details));
     await command('room.setState', {
       roomId,
       type: 'm.room.power_levels',

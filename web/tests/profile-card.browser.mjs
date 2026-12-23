@@ -402,6 +402,36 @@ await mainViewSuite((check) => {
     assert.equal((await levels()).length, 1);
   });
 
+  check('a role goes onto the levels the homeserver has at that moment', { at }, async (view) => {
+    const LEVELS = 'm.room.power_levels';
+    const written = async () =>
+      (await view.asked('room.setState'))
+        .filter(({ type }) => type === LEVELS)
+        .map(({ content }) => content);
+    const give = async (from, to) => {
+      await inCard(view, `Role: ${from}`).click();
+      await view.page.getByRole('menuitemradio').getByText(to).click();
+    };
+    await view.world('setPowers', HARBOR, { users: { [ADA]: 100, [ROBIN]: 100 } });
+    await open(view, 'Dov Ashby');
+    // Not read, they are not taken for none.
+    await view.world('refuse', 'raw.request', 'Bad gateway');
+    await give('Member', 'Moderator');
+    await card(view)
+      .getByRole('alert')
+      .getByText('Nothing was changed, as what is set now could not be read: Bad gateway')
+      .waitFor();
+    assert.deepEqual(await written(), []);
+    // Somebody else changed them, and the app has not heard of it yet.
+    await view.world('allow', 'raw.request');
+    const there = { ban: 100, users: { [ADA]: 100, [ROBIN]: 100, [BRAM]: 50 } };
+    await view.world('setLevelsThere', HARBOR, there);
+    await give('Member', 'Moderator');
+    await inCard(view, 'Role: Moderator').waitFor();
+    assert.deepEqual(await written(), [{ ban: 100, users: { ...there.users, [DOV]: 50 } }]);
+    assert.equal(await card(view).getByRole('alert').count(), 0);
+  });
+
   check('someone who is not in the room is shown by their profile', { at }, async (view) => {
     await view.world('setProfile', GUEST, { displayname: 'Greta Holm' });
     const content = {
