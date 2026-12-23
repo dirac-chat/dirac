@@ -12,6 +12,7 @@ type SettingTileProps = {
   before?: ReactNode;
   after?: ReactNode;
   children?: ReactNode;
+  /** Gives `after` a line of its own below the text at any width. */
   stackActions?: boolean;
 };
 /**
@@ -28,33 +29,26 @@ export function SettingTile({
   stackActions,
 }: SettingTileProps) {
   const id = useId();
-  const titleId = givenTitleId ?? `${id}title`;
-  const descriptionId = `${id}description`;
-  const hasTitle = !!title;
-  const hasDescription = !!description;
-  const row = useMemo(
-    () => ({
-      titleId: hasTitle ? titleId : undefined,
-      descriptionId: hasDescription ? descriptionId : undefined,
-    }),
-    [hasTitle, titleId, hasDescription, descriptionId]
-  );
+  const titleId = title ? givenTitleId ?? `${id}title` : undefined;
+  const descriptionId = description ? `${id}description` : undefined;
+  const names = useMemo(() => ({ titleId, descriptionId }), [titleId, descriptionId]);
 
   return (
-    <SettingRowContext.Provider value={row}>
+    <SettingRowContext.Provider value={names}>
       <Box
-        className={stackActions ? undefined : css.SettingTileRow}
         alignItems={stackActions ? 'Start' : 'Center'}
         gap="300"
-        style={stackActions ? { flexWrap: 'wrap' } : undefined}
+        wrap={stackActions ? 'Wrap' : undefined}
+        className={stackActions ? undefined : css.SettingTileRow}
       >
         {before && <Box shrink="No">{before}</Box>}
         <Box
-          className={stackActions ? undefined : css.SettingTileText}
           grow="Yes"
+          basis={stackActions ? 'No' : undefined}
           direction="Column"
           gap="100"
-          style={stackActions ? { flexBasis: 0, minWidth: 0 } : undefined}
+          className={stackActions ? undefined : css.SettingTileText}
+          style={{ minWidth: 0 }}
         >
           {title && (
             <Text id={titleId} className={BreakWord} size="T300">
@@ -70,9 +64,9 @@ export function SettingTile({
         </Box>
         {after && (
           <Box
-            className={stackActions ? undefined : css.SettingTileAfter}
             shrink="No"
-            style={stackActions ? { flexBasis: '100%', minWidth: 0 } : undefined}
+            className={css.SettingTileAfter}
+            style={{ flexBasis: stackActions ? '100%' : undefined }}
           >
             {after}
           </Box>

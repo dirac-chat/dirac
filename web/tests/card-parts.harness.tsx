@@ -190,7 +190,7 @@ function Cards() {
         <div data-testid="cutout-body" style={{ height: 30, background: 'rgb(1, 2, 3)' }} />
       </CutoutCard>
       {(['Background', 'Surface', 'Success', 'Critical'] as const).map((variant) => (
-        <CutoutCard key={variant} data-testid={`cutout-${variant}`} variant={variant}>
+        <CutoutCard as="section" key={variant} data-testid={`cutout-${variant}`} variant={variant}>
           Card
         </CutoutCard>
       ))}
@@ -360,6 +360,7 @@ function ScrollTop() {
     >
       {state.shown && (
         <ScrollTopContainer
+          as="nav"
           ref={refs.scrollTop}
           className="own"
           data-testid="scroll-top"
@@ -438,6 +439,7 @@ function Helpers() {
           Row
         </VirtualTile>
         <VirtualTile
+          as="section"
           data-testid="tile-moved"
           virtualItem={{ key: 'b', index: 5, start: 90, end: 120, size: 30, lane: 0 }}
           style={{ top: 130 }}

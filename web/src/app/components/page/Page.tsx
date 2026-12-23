@@ -1,110 +1,125 @@
 import React, { ComponentProps, MutableRefObject, ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import { Box, Header, Line, Scroll, Text, as, color } from 'folds';
 import classNames from 'classnames';
-import { ContainerColor } from '../../styles/ContainerColor.css';
-import * as css from './style.css';
-import { Garland } from '../../styles/christmas.css';
-import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
+import { Box, Line, Scroll, Text, as, color } from 'folds';
 import { useAndroidSafeAreaBackground } from '../../hooks/useAndroidSafeAreaBackground';
+import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
 import { useMobileNavPortal } from '../../pages/client/ClientLayout';
 import { mobileNavWrapper } from '../../pages/client/MobileLayout.css';
+import { Garland } from '../../styles/christmas.css';
+import { ContainerColor } from '../../styles/ContainerColor.css';
 import { PanelErrorBoundary } from '../error-boundary';
+import * as css from './style.css';
 
-type ClientDrawerLayoutProps = {
+type PageNavProps = {
+  size?: '400' | '300';
   children: ReactNode;
 };
-export function PageNav({ size, children }: ClientDrawerLayoutProps & css.PageNavVariants) {
+/** The column of a list; on a phone the layer it stands in sets its width. */
+export function PageNav({ size, children }: PageNavProps) {
   return (
-    <Box className={css.PageNav({ size })} shrink="No">
-      <Box grow="Yes" direction="Column">
-        {children}
-      </Box>
+    <Box direction="Column" shrink="No" className={size === '300' ? css.narrowNav : css.nav}>
+      {children}
     </Box>
   );
 }
 
-/**
- * A phone's list in the layer behind the page, beside the rail. The
- * mobileNavWrapper makes PageNav fill the available width (overriding its
- * desktop fixed-width class). Nothing in the layouts without that layer.
- */
-export function PhoneNav({ children }: { children: ReactNode }) {
-  const target = useMobileNavPortal();
-  if (!target) return null;
-  return createPortal(
-    <div className={classNames(mobileNavWrapper, ContainerColor({ variant: 'Background' }))}>
+/** A list, in the place the client layout has for it at every width. */
+function ListInPlace({ children }: { children: ReactNode }) {
+  const phone = useScreenSizeContext() === ScreenSize.Mobile;
+  const place = useMobileNavPortal();
+
+  const list = (
+    <Box
+      className={classNames(ContainerColor({ variant: 'Background' }), phone && mobileNavWrapper)}
+    >
       <PanelErrorBoundary label="Navigation" fallbackContainer={PageNav}>
         {children}
       </PanelErrorBoundary>
-    </div>,
-    target
+    </Box>
   );
+  return place ? createPortal(list, place) : list;
+}
+
+/** A list behind a page that has none beside it on a wide window: on a phone alone. */
+export function PhoneNav({ children }: { children: ReactNode }) {
+  const phone = useScreenSizeContext() === ScreenSize.Mobile;
+  return phone ? <ListInPlace>{children}</ListInPlace> : null;
 }
 
 type PageRootProps = {
   nav: ReactNode;
   children: ReactNode;
-  mobileNavPortal?: boolean;
 };
-
-export function PageRoot({ nav, children, mobileNavPortal = true }: PageRootProps) {
-  const screenSize = useScreenSizeContext();
-  const mobileNavPortalTarget = useMobileNavPortal();
-  const isMobile = screenSize === ScreenSize.Mobile;
-  const navContent = (
-    <PanelErrorBoundary label="Navigation" fallbackContainer={PageNav}>
-      {nav}
-    </PanelErrorBoundary>
-  );
-  const pageContent = <PanelErrorBoundary label="This page">{children}</PanelErrorBoundary>;
-
-  if (isMobile) {
-    // On mobile: portal the nav (channel list) into the nav layer
-    // and render only the room content here in the content layer.
-    // If the portal target isn't mounted yet, render nav inline as fallback.
-    return (
-      <>
-        {mobileNavPortal && mobileNavPortalTarget ? <PhoneNav>{nav}</PhoneNav> : navContent}
-        <Box grow="Yes" className={ContainerColor({ variant: 'Background' })}>
-          {pageContent}
-        </Box>
-      </>
-    );
-  }
+/**
+ * A list and the page opened from it: side by side, or the page over the list
+ * on a phone. The list always stands in the client layout's place for it, and
+ * the page here, so that neither starts over when the window crosses the
+ * width of a phone.
+ */
+export function PageRoot({ nav, children }: PageRootProps) {
+  const phone = useScreenSizeContext() === ScreenSize.Mobile;
 
   return (
-    <Box grow="Yes" className={ContainerColor({ variant: 'Background' })}>
-      {navContent}
-      <Line variant="Background" size="300" direction="Vertical" />
-      {pageContent}
-    </Box>
+    <>
+      <ListInPlace>{nav}</ListInPlace>
+      <Box grow="Yes" className={ContainerColor({ variant: 'Background' })}>
+        {!phone && <Line variant="Background" size="300" direction="Vertical" />}
+        <PanelErrorBoundary label="This page">{children}</PanelErrorBoundary>
+      </Box>
+    </>
   );
 }
 
-export const PageNavHeader = as<'header', css.PageNavHeaderVariants>(
-  ({ className, outlined, ...props }, ref) => (
-    <Header
-      className={classNames(css.PageNavHeader({ outlined }), Garland, className)}
-      variant="Background"
-      size="600"
-      {...props}
-      ref={ref}
-    />
-  )
-);
+type HeaderProps = ComponentProps<'header'> & {
+  /** Whether a line and a shadow set it off from what scrolls under it. */
+  outlined?: boolean;
+};
 
-export function PageNavContent({
-  scrollRef,
-  children,
-  ...props
-}: {
+function Header({ outlined = true, className, ...props }: HeaderProps) {
+  return (
+    <header
+      className={classNames(css.header, outlined && css.outlinedHeader, className)}
+      {...props}
+    />
+  );
+}
+
+export function PageNavHeader({ className, ...props }: HeaderProps) {
+  return <Header className={classNames(css.navHeader, Garland, className)} {...props} />;
+}
+
+type PageHeaderProps = HeaderProps & {
+  /** The same room at both sides, for a header that starts with a button. */
+  balance?: boolean;
+};
+export function PageHeader({ balance, outlined = true, className, ...props }: PageHeaderProps) {
+  return (
+    <Header
+      outlined={outlined}
+      className={classNames(
+        balance ? css.balancedPageHeader : css.pageHeader,
+        outlined && Garland,
+        className
+      )}
+      {...props}
+    />
+  );
+}
+
+type PageNavContentProps = {
   children: ReactNode;
+  /** Given the element that scrolls. */
   scrollRef?: MutableRefObject<HTMLDivElement | null>;
   'data-testid'?: string;
-}) {
+};
+export function PageNavContent({
+  children,
+  scrollRef,
+  'data-testid': testId,
+}: PageNavContentProps) {
   return (
-    <Box grow="Yes" direction="Column">
+    <Box grow="Yes">
       <Scroll
         ref={scrollRef}
         variant="Background"
@@ -113,7 +128,7 @@ export function PageNavContent({
         hideTrack
         visibility="Hover"
       >
-        <div className={css.PageNavContent} {...props}>
+        <div className={css.navContent} data-testid={testId}>
           {children}
         </div>
       </Scroll>
@@ -128,79 +143,47 @@ export const Page = as<'div'>(({ className, ...props }, ref) => {
     <Box
       grow="Yes"
       direction="Column"
-      className={classNames(ContainerColor({ variant: 'Surface' }), css.Column, className)}
+      className={classNames(ContainerColor({ variant: 'Surface' }), css.column, className)}
       {...props}
       ref={ref}
     />
   );
 });
 
-export const PageHeader = as<'div', css.PageHeaderVariants>(
-  ({ className, outlined, balance, ...props }, ref) => (
-    <Header
-      as="header"
-      size="600"
-      className={classNames(
-        css.PageHeader({ balance, outlined }),
-        outlined !== false && Garland,
-        className
-      )}
-      {...props}
-      ref={ref}
-    />
-  )
-);
-
-export const PageContent = as<'div'>(({ className, ...props }, ref) => (
-  <div className={classNames(css.PageContent, className)} {...props} ref={ref} />
+export const PageContent = as<'div'>(({ as: AsContent = 'div', className, ...props }, ref) => (
+  <AsContent className={classNames(css.content, className)} {...props} ref={ref} />
 ));
 
-export function PageHeroEmpty({ children }: { children: ReactNode }) {
-  return (
-    <Box
-      className={classNames(ContainerColor({ variant: 'SurfaceVariant' }), css.PageHeroEmpty)}
-      direction="Column"
-      alignItems="Center"
-      justifyContent="Center"
-      gap="200"
-    >
-      {children}
-    </Box>
-  );
-}
+export const PageContentCenter = as<'div'>(({ as: AsCenter = 'div', className, ...props }, ref) => (
+  <AsCenter className={classNames(css.contentCenter, className)} {...props} ref={ref} />
+));
 
 export const PageHeroSection = as<'div', ComponentProps<typeof Box>>(
   ({ className, ...props }, ref) => (
     <Box
       direction="Column"
-      className={classNames(css.PageHeroSection, className)}
+      className={classNames(css.heroSection, className)}
       {...props}
       ref={ref}
     />
   )
 );
 
-export function PageHero({
-  icon,
-  title,
-  subTitle,
-  children,
-}: {
+type PageHeroProps = {
   icon: ReactNode;
   title: ReactNode;
   subTitle: ReactNode;
   children?: ReactNode;
-}) {
+};
+export function PageHero({ icon, title, subTitle, children }: PageHeroProps) {
   return (
     <Box direction="Column" gap="400">
-      <Box direction="Column" alignItems="Center" gap="200">
-        {icon}
-      </Box>
-      <Box as="h2" direction="Column" gap="200" alignItems="Center">
-        <Text align="Center" size="H2">
+      <Box justifyContent="Center">{icon}</Box>
+      <Box as="h2" direction="Column" gap="200">
+        <Text as="span" size="H2" align="Center">
           {title}
         </Text>
-        <Text align="Center" priority="400">
+        <Text as="span" size="T400" priority="400" align="Center">
           {subTitle}
         </Text>
       </Box>
@@ -209,6 +192,16 @@ export function PageHero({
   );
 }
 
-export const PageContentCenter = as<'div'>(({ className, ...props }, ref) => (
-  <div className={classNames(css.PageContentCenter, className)} {...props} ref={ref} />
-));
+export function PageHeroEmpty({ children }: { children: ReactNode }) {
+  return (
+    <Box
+      direction="Column"
+      alignItems="Center"
+      justifyContent="Center"
+      gap="200"
+      className={classNames(ContainerColor({ variant: 'SurfaceVariant' }), css.heroEmpty)}
+    >
+      {children}
+    </Box>
+  );
+}

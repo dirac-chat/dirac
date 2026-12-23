@@ -1,82 +1,20 @@
-import { createVar } from '@vanilla-extract/css';
-import { RecipeVariants, recipe } from '@vanilla-extract/recipes';
+import { createVar, style, styleVariants } from '@vanilla-extract/css';
 import { config } from 'folds';
 
-const outlinedWidth = createVar('0');
-const radii = createVar(config.radii.R400);
-export const SequenceCard = recipe({
-  base: {
-    vars: {
-      [outlinedWidth]: '0',
-    },
-    borderStyle: 'solid',
-    borderWidth: outlinedWidth,
-    borderBottomWidth: 0,
-    selectors: {
-      '&:first-child, :not(&) + &': {
-        borderTopLeftRadius: [radii],
-        borderTopRightRadius: [radii],
-      },
-      '&:last-child, &:not(:has(+&))': {
-        borderBottomLeftRadius: [radii],
-        borderBottomRightRadius: [radii],
-        borderBottomWidth: outlinedWidth,
-      },
-      [`&[data-first-child="true"]`]: {
-        borderTopLeftRadius: [radii],
-        borderTopRightRadius: [radii],
-      },
-      [`&[data-first-child="false"]`]: {
-        borderTopLeftRadius: 0,
-        borderTopRightRadius: 0,
-      },
-      [`&[data-last-child="true"]`]: {
-        borderBottomLeftRadius: [radii],
-        borderBottomRightRadius: [radii],
-      },
-      [`&[data-last-child="false"]`]: {
-        borderBottomLeftRadius: 0,
-        borderBottomRightRadius: 0,
-      },
+const radius = createVar();
 
-      'button&': {
-        cursor: 'pointer',
-      },
-    },
-  },
-  variants: {
-    radii: {
-      '0': {
-        vars: {
-          [radii]: config.radii.R0,
-        },
-      },
-      '300': {
-        vars: {
-          [radii]: config.radii.R300,
-        },
-      },
-      '400': {
-        vars: {
-          [radii]: config.radii.R400,
-        },
-      },
-      '500': {
-        vars: {
-          [radii]: config.radii.R500,
-        },
-      },
-    },
-    outlined: {
-      true: {
-        vars: {
-          [outlinedWidth]: config.borderWidth.B300,
-        },
-      },
-    },
-  },
-  defaultVariants: {
-    radii: '400',
+export const radii = styleVariants({
+  '0': { vars: { [radius]: config.radii.R0 } },
+  '400': { vars: { [radius]: config.radii.R400 } },
+  '500': { vars: { [radius]: config.radii.R500 } },
+});
+
+// Cards directly after one another are one run: only its outer corners are round.
+// The browser suites find a card by this name.
+export const SequenceCard = style({
+  selectors: {
+    '&:not(& + &)': { borderTopLeftRadius: radius, borderTopRightRadius: radius },
+    '&:not(:has(+ &))': { borderBottomLeftRadius: radius, borderBottomRightRadius: radius },
+    'button&': { cursor: 'pointer' },
   },
 });
-export type SequenceCardVariants = RecipeVariants<typeof SequenceCard>;

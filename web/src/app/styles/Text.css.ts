@@ -1,19 +1,16 @@
 import { style } from '@vanilla-extract/css';
 
-export const BreakWord = style({
-  wordBreak: 'break-word',
-});
+/** Breaks a word that is longer than its column, however narrow a flex row makes it. */
+export const BreakWord = style({ overflowWrap: 'anywhere' });
 
-export const LineClamp2 = style({
-  display: '-webkit-box',
-  WebkitLineClamp: 2,
-  WebkitBoxOrient: 'vertical',
-  overflow: 'hidden',
-});
+/** The first lines of a text, with an ellipsis where the rest is cut off. */
+const firstLines = (count: number) =>
+  style({
+    display: '-webkit-box',
+    WebkitBoxOrient: 'vertical',
+    WebkitLineClamp: count,
+    overflow: 'hidden',
+  });
 
-export const LineClamp3 = style({
-  display: '-webkit-box',
-  WebkitLineClamp: 3,
-  WebkitBoxOrient: 'vertical',
-  overflow: 'hidden',
-});
+export const LineClamp2 = firstLines(2);
+export const LineClamp3 = firstLines(3);

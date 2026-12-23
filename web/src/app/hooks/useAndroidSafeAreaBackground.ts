@@ -4,22 +4,32 @@ import { isAndroid } from '../utils/user-agent';
 
 const SAFE_AREA_BACKGROUND_PROPERTY = '--app-android-safe-area-background';
 
-/** Colors the strips under the system bars; `undefined` leaves them as they are. */
+/** What is shown now and wants a color of its own, the latest last. */
+let wanted: { background: string }[] = [];
+
+const apply = () => {
+  const { style } = document.body;
+  const latest = wanted[wanted.length - 1];
+  if (latest) style.setProperty(SAFE_AREA_BACKGROUND_PROPERTY, latest.background);
+  else style.removeProperty(SAFE_AREA_BACKGROUND_PROPERTY);
+};
+
+/**
+ * Colors the strips under Android's system bars; `undefined` leaves them as
+ * they are. The latest color wins; when it goes, that of what is still shown
+ * is back, in whatever order they go.
+ */
 export const useAndroidSafeAreaBackground = (background: string | undefined) => {
   useEffect(() => {
     if (background === undefined || !isAndroid()) return undefined;
 
-    const { style } = document.body;
-    const previousBackground = style.getPropertyValue(SAFE_AREA_BACKGROUND_PROPERTY);
-    style.setProperty(SAFE_AREA_BACKGROUND_PROPERTY, background);
+    const mine = { background };
+    wanted.push(mine);
+    apply();
 
     return () => {
-      if (previousBackground) {
-        style.setProperty(SAFE_AREA_BACKGROUND_PROPERTY, previousBackground);
-        return;
-      }
-
-      style.removeProperty(SAFE_AREA_BACKGROUND_PROPERTY);
+      wanted = wanted.filter((one) => one !== mine);
+      apply();
     };
   }, [background]);
 };

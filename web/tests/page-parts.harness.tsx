@@ -1,13 +1,22 @@
 // The parts every page is built from, in the app's own layout and with its
 // stylesheets in the app's order. `?view=` is what the page shows (`frame`,
-// `parts`, `base` or `modals`), `?theme=` is `dark` or `light`; the layout
-// follows the width of the window, and the platform the user agent, as in the
-// app.
+// `routed`, `parts`, `base` or `modals`), `?theme=` is `dark` or `light`; the
+// layout follows the width of the window, and the platform the user agent, as
+// in the app. `?filled` gives the list and the page of the frame a text field
+// each, and the page enough to scroll.
 
-import React, { ReactNode, RefObject, createRef, useEffect, useRef, useState } from 'react';
+import React, {
+  ReactNode,
+  RefObject,
+  createRef,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { createRoot } from 'react-dom/client';
 import { Provider } from 'jotai';
-import { MemoryRouter, useNavigate } from 'react-router-dom';
+import { MemoryRouter, RouterProvider, createHashRouter, useNavigate } from 'react-router-dom';
 import { Box, Modal, Scroll, Text, configClass, varsClass } from 'folds';
 import '@fontsource/inter/variable.css';
 import 'folds/dist/style.css';
@@ -26,7 +35,12 @@ import {
   PageNavHeader,
   PageRoot,
 } from '../src/app/components/page';
-import { ScreenSizeProvider, useScreenSize } from '../src/app/hooks/useScreenSize';
+import {
+  ScreenSize,
+  ScreenSizeProvider,
+  useScreenSize,
+  useScreenSizeContext,
+} from '../src/app/hooks/useScreenSize';
 import { ThemeKind, getTheme } from '../src/app/hooks/useTheme';
 import { ClientLayout } from '../src/app/pages/client/ClientLayout';
 import { ModalFullScreen, ModalWide } from '../src/app/styles/Modal.css';
@@ -93,6 +107,8 @@ function Mark({ scrollRef }: { scrollRef: RefObject<HTMLElement | null> }) {
   return null;
 }
 
+const filled = params.has('filled');
+
 function Frame() {
   const [broken, setBroken] = useState<Part>();
   const [pageShown, setPageShown] = useState(true);
@@ -112,6 +128,7 @@ function Frame() {
             <PageNavHeader data-testid="nav-header" outlined={false}>
               <Text size="H4">Rooms</Text>
             </PageNavHeader>
+            {filled && <input aria-label="Filter" style={{ height: 30, flexShrink: 0 }} />}
             <PageNavContent scrollRef={scrollRef} data-testid="nav-content">
               {Array.from({ length: Number(params.get('rooms') ?? 40) }, (_, index) => (
                 <div key={index} data-testid="room" style={{ height: 38 }}>
@@ -130,7 +147,7 @@ function Frame() {
               <Text size="H3">Lobby</Text>
             </PageHeader>
             <Box grow="Yes">
-              <Scroll hideTrack visibility="Hover">
+              <Scroll hideTrack visibility="Hover" data-testid="page-scroll">
                 <PageContent ref={refs.PageContent} data-testid="page-content">
                   <PageContentCenter ref={refs.PageContentCenter} data-testid="page-center">
                     <PageHeroSection ref={refs.PageHeroSection} data-testid="page-hero-section">
@@ -142,15 +159,39 @@ function Frame() {
                         <div data-testid="hero-children">Form</div>
                       </PageHero>
                     </PageHeroSection>
+                    {filled && <div data-testid="page-rows" style={{ height: 3000 }} />}
                   </PageContentCenter>
                 </PageContent>
               </Scroll>
             </Box>
+            {filled && <input aria-label="Message" style={{ height: 40, flexShrink: 0 }} />}
           </Page>
         )}
       </PageRoot>
     </ClientLayout>
   );
+}
+
+/**
+ * The frame in a router that is made anew for a phone, as the app does
+ * (`AppRouter`): an index page has no page of its own there.
+ */
+function Routed() {
+  const phone = useScreenSizeContext() === ScreenSize.Mobile;
+  const router = useMemo(
+    () =>
+      createHashRouter([
+        {
+          path: '/home',
+          loader: () => null,
+          element: <Frame />,
+          children: [...(phone ? [] : [{ index: true }]), { path: ':room', loader: () => null }],
+        },
+      ]),
+    [phone]
+  );
+  useEffect(() => () => router.dispose(), [router]);
+  return <RouterProvider router={router} />;
 }
 
 function Shown({ id, children }: { id: string; children: ReactNode }) {
@@ -185,6 +226,15 @@ function Parts() {
       <PageHeroSection style={{ paddingTop: 0 }} data-testid="section-own">
         Text
       </PageHeroSection>
+      <Page as="main" data-testid="as-main">
+        <PageContent as="section" data-testid="as-section">
+          <PageContentCenter as="article" data-testid="as-article">
+            <PageHeroSection as="form" data-testid="as-form">
+              Text
+            </PageHeroSection>
+          </PageContentCenter>
+        </PageContent>
+      </Page>
       <Shown id="hero-empty">
         <PageHeroEmpty>
           <Text data-testid="empty-first">Nothing here</Text>
@@ -256,20 +306,26 @@ const views: Record<string, () => ReactNode> = {
 };
 
 function Harness() {
-  const View = views[params.get('view') ?? 'frame'];
+  const view = params.get('view') ?? 'frame';
+  const View = views[view];
   return (
     <ScreenSizeProvider value={useScreenSize()}>
-      <View />
+      {view === 'routed' ? (
+        <Routed />
+      ) : (
+        <MemoryRouter initialEntries={['/home/test-room']}>
+          <View />
+        </MemoryRouter>
+      )}
     </ScreenSizeProvider>
   );
 }
 
+if (params.get('view') === 'routed') window.location.hash = '#/home/test-room';
 createRoot(document.getElementById('root') as HTMLElement).render(
   <Provider>
-    <MemoryRouter initialEntries={['/home/test-room']}>
-      <MockBackendProvider backend={backend}>
-        <Harness />
-      </MockBackendProvider>
-    </MemoryRouter>
+    <MockBackendProvider backend={backend}>
+      <Harness />
+    </MockBackendProvider>
   </Provider>
 );
