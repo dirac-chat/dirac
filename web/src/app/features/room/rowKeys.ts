@@ -39,6 +39,41 @@ export class RowKeys {
   /** The item each of their events is known by. */
   private readonly echoOf = new Map<string, string>();
 
+  /** The row each picture of a group is in. */
+  private readonly groupOf = new Map<string, string>();
+
+  /**
+   * The keys of these rows, no two the same. A group of pictures keeps its
+   * own when its first picture is gone, or all but one.
+   */
+  ofRows(rows: ReadonlyArray<{ item: Keyed; images?: ReadonlyArray<Keyed> }>): string[] {
+    const taken = new Set<string>();
+    const free = (wanted: string): string => {
+      let key = wanted;
+      while (taken.has(key)) key += ' again';
+      taken.add(key);
+      return key;
+    };
+    // Groups choose first, then a picture left alone by its group: one that
+    // left can still have a row, which says that it was deleted.
+    const ofGroups = rows.map(({ images }) => {
+      if (!images) return undefined;
+      const own = images.map((image) => this.of(image));
+      const known = own.map((key) => this.groupOf.get(key)).find((key) => key && !taken.has(key));
+      const key = free(known ?? own[0]);
+      this.groupOf.forEach((group, image) => {
+        if (group === key) this.groupOf.delete(image);
+      });
+      own.forEach((image) => this.groupOf.set(image, key));
+      return key;
+    });
+    const ofPictures = rows.map(({ item }, index) => {
+      const known = ofGroups[index] === undefined && this.groupOf.get(this.of(item));
+      return known && !taken.has(known) ? free(known) : ofGroups[index];
+    });
+    return rows.map(({ item }, index) => ofPictures[index] ?? free(this.of(item)));
+  }
+
   of({ id, eventId }: Keyed): string {
     if (!eventId) {
       this.echoes.add(id);

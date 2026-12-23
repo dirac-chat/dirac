@@ -3425,7 +3425,8 @@ export function RoomTimeline({
   );
 
   const [rowKeys] = useState(() => new RowKeys());
-  const renderRow = (row: TimelineRow) => {
+  const keysOfRows = rowKeys.ofRows(rows);
+  const renderRow = (row: TimelineRow, index: number) => {
     const { item } = row;
     const type = 'eventType' in item.body ? item.body.eventType : item.body.t;
     const newDividerJSX = row.newDivider ? (
@@ -3455,7 +3456,7 @@ export function RoomTimeline({
     ) : null;
 
     return (
-      <React.Fragment key={`${showHidden}:${rowKeys.of(item)}`}>
+      <React.Fragment key={`${showHidden}:${keysOfRows[index]}`}>
         {row.gapBefore && item.eventId && renderGap(gapIdOf(item.eventId, false))}
         {newDividerJSX}
         {dayDividerJSX}

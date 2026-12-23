@@ -38,8 +38,21 @@ await mainViewSuite((check) => {
     await eventually(() => shown('two').count(), 0);
     await view.sees(shown('one'));
     assert.deepEqual(await drawnAnew(view), []);
+    // The first one leaves the others.
+    await say(view, { ...shot('two'), id: '$again' }, shot('three'));
+    await shown('three').waitFor({ state: 'attached' });
+    await view.sees(shown('two'));
+    await markDrawn(view, 'img[alt="two.png"], img[alt="three.png"]');
+    const newest = shown('three').locator('visible=true');
+    await view.world('patch', HARBOR, '$one', { body: { t: 'redacted' } });
+    await eventually(() => shown('one').count(), 0);
+    await view.world('remove', HARBOR, '$again');
+    await eventually(() => shown('two').count(), 0);
+    await view.sees(newest);
+    const again = (await drawnAnew(view)).map((name) => name.split(' ')[0]);
+    assert.deepEqual(again, []);
     // Alone again, its menu is that of its message.
-    await shown('one').click({ button: 'right' });
+    await newest.click({ button: 'right' });
     await view.over.getByRole('button', { name: 'Reply', exact: true }).waitFor();
   });
 

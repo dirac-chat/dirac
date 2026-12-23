@@ -447,6 +447,13 @@ function CompactedImageTile({
   );
 }
 
+/** An element that takes no part in the layout itself. */
+const holder = (): HTMLElement => {
+  const element = document.createElement('div');
+  element.style.display = 'contents';
+  return element;
+};
+
 /** Where `node`, which holds a picture, is in the page. */
 function PicturePlace({ node }: { node: HTMLElement }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -460,8 +467,8 @@ function PicturePlace({ node }: { node: HTMLElement }) {
  * Pictures one sender sent one after another, side by side in one message:
  * a strip that scrolls sideways, or rows when `wrap` is set.
  *
- * The first one is drawn into an element of its own that goes along when the
- * second one joins it, or the last one leaves: it is not drawn again.
+ * Each is drawn into an element of its own that goes along when others join
+ * or leave, and the first one is another: it is not drawn again.
  */
 export function CompactedImageGroup({
   items,
@@ -493,34 +500,41 @@ export function CompactedImageGroup({
     });
   }, [highlightedId, wrap]);
 
-  const [node] = useState(() => {
-    const element = document.createElement('div');
-    element.style.display = 'contents';
-    return element;
-  });
   const [keys] = useState(() => new RowKeys());
+  const [nodes] = useState(() => new Map<string, HTMLElement>());
+  const nodeOf = (key: string): HTMLElement => {
+    const node = nodes.get(key) ?? holder();
+    nodes.set(key, node);
+    return node;
+  };
   const alone = items.length === 1;
-  const tile = (item: EventItem) => (
-    <CompactedImageTile
-      key={keys.of(item)}
-      item={item}
-      head={item === items[0]}
-      alone={alone}
-      highlight={item.id === highlightedId}
-      tileRef={setTileRef(item.id)}
-      {...actions}
-    />
-  );
+  const places = items.map((item) => {
+    const key = keys.of(item);
+    return <PicturePlace key={key} node={nodeOf(key)} />;
+  });
 
   return (
     <>
-      {createPortal(tile(items[0]), node)}
+      {items.map((item, index) => {
+        const key = keys.of(item);
+        return createPortal(
+          <CompactedImageTile
+            item={item}
+            head={index === 0}
+            alone={alone}
+            highlight={item.id === highlightedId}
+            tileRef={setTileRef(item.id)}
+            {...actions}
+          />,
+          nodeOf(key),
+          key
+        );
+      })}
       {alone ? (
-        <PicturePlace node={node} />
+        places
       ) : (
         <UrlPreviewHolder className={css.GroupRoot} wrap={wrap} data-testid="image-group">
-          <PicturePlace node={node} />
-          {items.slice(1).map(tile)}
+          {places}
         </UrlPreviewHolder>
       )}
     </>
