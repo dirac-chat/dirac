@@ -537,7 +537,7 @@ await mainViewSuite((check) => {
 
   check(
     'a banner under the other name is replaced too',
-    { at, start: fields, pictures },
+    { at, start: { ...fields, ownPicture: 'mxc://example.org/blue' }, pictures },
     async (view) => {
       await view.world('setProfile', ROBIN, {
         displayname: 'Robin Vale',
@@ -546,6 +546,8 @@ await mainViewSuite((check) => {
       await open(view, 'Robin Vale');
       await bannerIs(view, RED);
       await choose(view, 'Change banner', PLACED_PHOTO);
+      // One's picture stands where it will cover the banner.
+      await box(view).locator('img[data-image-loaded]').waitFor();
       await inBox(view, 'Save').click();
       await box(view).waitFor({ state: 'detached' });
       assert.deepEqual(

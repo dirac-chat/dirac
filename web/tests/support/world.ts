@@ -116,6 +116,8 @@ const person = (userId: string, fields: Partial<Member> = {}): Member =>
 export type WorldStart = {
   /** What the homeserver says of what it can. */
   capabilities?: JsonValue;
+  /** The account's own picture. */
+  ownPicture?: string;
   /** Another account that is logged in here. */
   otherAccount?: { userId: string; displayName: string };
 };
@@ -498,13 +500,16 @@ export class World {
     const { backend } = this;
     const accounts = backend.fixture('accounts', {}, null);
     if (accounts) accounts.upsert({ ...accounts.all()[0], signIn: 'sign-in-1' });
-    const other = typeof window === 'undefined' ? undefined : window.worldStart?.otherAccount;
+    const { otherAccount: other, ownPicture } =
+      (typeof window === 'undefined' ? undefined : window.worldStart) ?? {};
+    if (accounts && ownPicture) accounts.upsert({ ...accounts.all()[0], avatarUrl: ownPicture });
     if (accounts && other) {
       accounts.upsert({
         ...accounts.all()[0],
         account: other.userId,
         userId: other.userId,
         displayName: other.displayName,
+        avatarUrl: undefined,
         slot: 'slot-2',
         signIn: 'sign-in-2',
         order: 1,
