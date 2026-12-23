@@ -1682,7 +1682,9 @@ const run = async () => {
      window.__TAURI_INTERNALS__.invoke('set_sends_in_hand', { pending: false }).then(done, done);`
   );
 
-  // A reload attaches the page again; the session and the lists are there.
+  // A reload attaches the page again; the session and the lists are there. It
+  // would open the settings again too, so they are left first.
+  await appSettings.close();
   await reload();
   await waitFor(`[data-room-id="${talk}"]`);
   await eventually(() => js("return document.body.innerText.includes('Talk')"), {
