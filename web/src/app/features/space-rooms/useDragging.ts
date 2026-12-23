@@ -44,6 +44,7 @@ export const useDragging = ({
       const startY = evt.clientY;
       const startScroll = area.scrollTop;
       let y = startY;
+      let x = evt.clientX;
       let target: Move | undefined;
       let frame = 0;
 
@@ -89,10 +90,12 @@ export const useDragging = ({
           stop.current?.();
           return;
         }
-        const { top, bottom } = area.getBoundingClientRect();
+        const { top, bottom, left, right } = area.getBoundingClientRect();
         area.scrollTop += edgeScroll(y, top, bottom);
         lifted.style.transform = `translateY(${y - startY + area.scrollTop - startScroll}px)`;
-        const found = find();
+        // Beside the page there is no place: let go there, it goes back.
+        const beside = x < left || x > right || y < top || y > bottom;
+        const found = beside ? undefined : find();
         target = found && {
           roomId: found.roomId,
           from: found.from,
@@ -122,9 +125,11 @@ export const useDragging = ({
       const mine = (then: (of: globalThis.PointerEvent) => void) => (of: globalThis.PointerEvent) =>
         of.pointerId === pointerId && then(of);
       const follow = mine((moved) => {
+        x = moved.clientX;
         y = moved.clientY;
       });
       const drop = mine((up) => {
+        x = up.clientX;
         y = up.clientY;
         cancelAnimationFrame(frame);
         draw();

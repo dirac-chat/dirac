@@ -693,6 +693,60 @@ check('dragging by the grip, also into another group; Escape gives it up', async
   await at.done();
 });
 
+check(
+  'what is dragged far out of sight can be let go beside the page, and goes back',
+  async (view) => {
+    const at = await open(view, 'admin=1&more=80');
+    const { page, rows } = at;
+    await arrange(at);
+    const before = await rows();
+    const from = at.row('trips');
+    const grip = await from.locator('[data-grip]').boundingBox();
+    const area = await at.main.locator('[data-page-scroll]').boundingBox();
+    const x = grip.x + grip.width / 2;
+    const scrolled = () => at.main.locator('[data-page-scroll]').evaluate((one) => one.scrollTop);
+    const line = at.main.locator('[data-drop-line]');
+    const held = at.main.locator('[data-dragged="true"]');
+    /** Picks the room up and holds it at the lower edge until its place is long gone. */
+    const carry = async () => {
+      await page.mouse.move(x, grip.y + grip.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(x, area.y + area.height - 8, { steps: 6 });
+      await eventually(async () => (await scrolled()) > 3 * area.height, true, 'the page scrolls');
+      assert.equal(await held.count(), 1, 'its row is still there, and held');
+      assert.equal(await line.isVisible(), true);
+    };
+    const backAsItWas = async (what) => {
+      await held.waitFor({ state: 'detached' });
+      assert.equal(await line.isVisible(), false, what);
+      assert.deepEqual(await rows(), before, what);
+      assert.deepEqual(await at.calls('room.setState'), [], `${what}: nothing is written`);
+      await at.main.locator('[data-page-scroll]').evaluate((one) => {
+        one.scrollTop = 0;
+      });
+    };
+
+    await carry();
+    await page.mouse.move(x, area.y - 20);
+    await line.waitFor({ state: 'hidden' });
+    await page.mouse.up();
+    await backAsItWas('let go beside the page');
+
+    await carry();
+    await page.keyboard.press('Escape');
+    // At once, while the button is still down.
+    await backAsItWas('Escape');
+    await page.mouse.up();
+
+    // Let go over a place, it goes there without another movement.
+    await carry();
+    await page.mouse.up();
+    await eventually(async () => (await at.calls('room.setState')).length > 0, true, 'written');
+    assert.ok((await rows()).indexOf('trips') > before.indexOf('trips') + 20);
+    await at.done();
+  }
+);
+
 check('a group moves among the groups', async (view) => {
   const at = await open(view, 'admin=1');
   await arrange(at);
