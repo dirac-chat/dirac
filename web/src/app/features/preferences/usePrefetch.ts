@@ -1,0 +1,55 @@
+import { useCallback, useState } from 'react';
+import type { PrefetchSettings, PrefetchState } from '../../../backend/protocol.gen';
+import { useBackend } from '../../../backend/hooks';
+import { useHostCapability } from '../../components/BackendLoader';
+import { useKeptRead } from '../../hooks/useKeptRead';
+
+export type Prefetch = {
+  /** Whether this kind of app fetches pictures ahead at all. */
+  offered: boolean;
+  /** What is chosen and kept now; none until the first answer. */
+  state?: PrefetchState;
+  /** Why the last read or change failed. */
+  problem?: string;
+  change: (patch: Partial<PrefetchSettings>) => void;
+  /** Deletes what was fetched ahead; settles once that is done. */
+  clear: () => Promise<void>;
+};
+
+const reason = (error: unknown): string => (error instanceof Error ? error.message : String(error));
+
+/** Fetching pictures ahead, as the app on this device does it for all accounts. */
+export const usePrefetch = (): Prefetch => {
+  const offered = useHostCapability('mediaPrefetch');
+  const backend = useBackend();
+  // The view the pictures read too (`usePrefetchMakesThumbnails`).
+  const { data, error, refetch } = useKeptRead<PrefetchState>({
+    view: ['prefetch-state'],
+    revision: 'settings',
+    read: useCallback(() => backend.request('prefetch.state', {}), [backend]),
+    enabled: offered,
+  });
+  // A choice shows at once, and until the app answers with it.
+  const [chosen, setChosen] = useState<PrefetchSettings>();
+  const [failed, setFailed] = useState<string>();
+  const now = data && chosen ? { ...data, settings: chosen } : data;
+
+  const change = (patch: Partial<PrefetchSettings>) => {
+    if (!now) return;
+    const next = { ...now.settings, ...patch };
+    setChosen(next);
+    setFailed(undefined);
+    backend
+      .request('prefetch.setSettings', next)
+      .then(refetch)
+      .catch((err: unknown) => setFailed(reason(err)))
+      // A later choice is on its way and shows until its own answer.
+      .finally(() => setChosen((latest) => (latest === next ? undefined : latest)));
+  };
+  const clear = async () => {
+    await backend.request('prefetch.clear', {});
+    await refetch();
+  };
+  const problem = failed ?? (error ? reason(error) : undefined);
+  return { offered, state: now, problem, change, clear };
+};

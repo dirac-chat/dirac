@@ -23,6 +23,7 @@ import { hasEarlierRoute } from '../../hooks/useModalHistoryClose';
 import { setClientBackHandler } from './androidBack';
 import { getHomePath } from '../pathUtils';
 import { useAndroidSafeAreaBackground } from '../../hooks/useAndroidSafeAreaBackground';
+import { usePageCovered } from '../../utils/pageCover';
 import * as css from './MobileLayout.css';
 import * as wideCss from './WideLayout.css';
 
@@ -37,6 +38,12 @@ export const useMobileNavPortal = () => useContext(MobileNavPortalContext);
 
 type ClientLayoutProps = {
   nav: ReactNode;
+  /**
+   * What can stand over the page in the window itself: the settings. One
+   * element at every width too, so that a window that grows or shrinks past a
+   * phone's keeps what is open and written in them.
+   */
+  over?: ReactNode;
   children: ReactNode;
   /**
    * The running call's frame (`CallFrame`), which lies over the page: part of
@@ -72,10 +79,11 @@ function useClientBack(phone: boolean, isIndexRoute: boolean) {
  * of a running call is among them, and a frame that is moved in the document
  * loads again, which would drop the call.
  */
-export function ClientLayout({ nav, children, call }: ClientLayoutProps) {
+export function ClientLayout({ nav, over, children, call }: ClientLayoutProps) {
   const phone = useScreenSizeContext() === ScreenSize.Mobile;
   const isNavOpen = useMobileNavOpenValue() && phone;
   const setNavOpen = useSetMobileNavOpen();
+  const covered = usePageCovered();
   const [pageNavPortal, setPageNavPortal] = useState<HTMLElement | null>(null);
 
   // Auto-open/close nav based on route
@@ -154,7 +162,8 @@ export function ClientLayout({ nav, children, call }: ClientLayoutProps) {
             of the keyboard. */}
         <div
           className={phone ? css.mobileNavLayer : classNames(css.wideRail, wideCss.wideRail)}
-          inert={phone && !isNavOpen}
+          inert={phone && (!isNavOpen || covered)}
+          data-covered={phone && covered}
         >
           <Box shrink="No" className={phone ? css.mobileRail : undefined} data-testid="client-rail">
             {nav}
@@ -167,6 +176,8 @@ export function ClientLayout({ nav, children, call }: ClientLayoutProps) {
           ref={phone ? contentRef : undefined}
           className={phone ? css.mobileContentLayer : css.widePage}
           data-testid={phone ? 'client-content' : undefined}
+          inert={covered}
+          data-covered={covered}
         >
           <Box grow="Yes" direction={phone ? 'Column' : undefined} inert={isNavOpen}>
             {children}
@@ -189,6 +200,7 @@ export function ClientLayout({ nav, children, call }: ClientLayoutProps) {
             />
           )}
         </div>
+        {over}
       </div>
     </MobileNavPortalContext.Provider>
   );

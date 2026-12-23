@@ -1,0 +1,701 @@
+// The settings: their frame (address, menu, search, Back, Escape, focus) and
+// every setting on their pages, by what the user sees and what is kept or
+// asked, in a wide window, on a tablet and on a phone.
+//
+// PREFERENCES_ONLY runs the checks whose name has it; PREFERENCES_SHOTS is a
+// directory to leave a picture of every page in.
+import assert from 'node:assert/strict';
+import path from 'node:path';
+import { openHarnessBrowser } from './support/harnessBrowser.mjs';
+
+const origin = process.env.PREFERENCES_TEST_URL ?? 'http://127.0.0.1:8098';
+const browser = await openHarnessBrowser(process.env.PREFERENCES_TEST_BROWSER ?? 'msedge');
+const only = process.env.PREFERENCES_ONLY;
+const shots = process.env.PREFERENCES_SHOTS;
+
+const VIEWS = {
+  wide: { viewport: { width: 1440, height: 900 } },
+  tablet: { viewport: { width: 1100, height: 780 }, hasTouch: true, isMobile: true },
+  phone: { viewport: { width: 412, height: 892 }, hasTouch: true, isMobile: true },
+};
+const ROOM = '/home/!room:harbor.example';
+
+/** Opens the harness: `at` is what the address says of the settings. */
+const open = async (view, { at = '', query = '', ...options } = {}) => {
+  const context = await browser.newContext({
+    ...VIEWS[view],
+    colorScheme: 'dark',
+    deviceScaleFactor: shots ? 1.5 : 1,
+    reducedMotion: 'reduce',
+    locale: 'en-US',
+    timezoneId: 'UTC',
+    ...options,
+  });
+  const page = await context.newPage();
+  const problems = [];
+  page.on('pageerror', (error) => problems.push(String(error)));
+  await page.goto(`${origin}/tests/preferences.html?${query}#${ROOM}${at && `?${at}`}`);
+  await page.getByTestId(at ? 'settings' : 'room').waitFor();
+  const settings = page.getByTestId('settings');
+  return {
+    page,
+    context,
+    settings,
+    phone: view === 'phone',
+    kept: () => page.evaluate(() => window.preferences.settings()),
+    address: () => page.evaluate(() => window.location.hash.split('?')[1] ?? ''),
+    heading: (name) => settings.getByRole('heading', { level: 1, name, exact: true }),
+    row: (id) => settings.locator(`[data-setting="${id}"]`),
+    done: async () => {
+      const unhandled = await page.evaluate(() => window.mockBackend.unhandled());
+      await context.close();
+      assert.deepEqual(problems, [], 'errors on the page');
+      assert.deepEqual(unhandled, [], 'asked the backend for something unknown');
+    },
+  };
+};
+
+const eventually = async (read, wanted, what) => {
+  let last;
+  for (let tries = 0; tries < 60; tries += 1) {
+    last = await read();
+    try {
+      assert.deepEqual(last, wanted);
+      return;
+    } catch {
+      await new Promise((resolve) => {
+        setTimeout(resolve, 50);
+      });
+    }
+  }
+  assert.deepEqual(last, wanted, what);
+};
+
+const checks = [];
+/** A check in each of the views named, or in all three. */
+const check = (name, run, views = Object.keys(VIEWS)) =>
+  views.forEach((view) => checks.push({ name: `${name} (${view})`, view, run }));
+
+// The frame.
+
+check('the room under the settings stays as it was', async (view) => {
+  const { page, settings, address, done } = await open(view);
+  const scroll = page.getByTestId('room-scroll');
+  await scroll.evaluate((element) => {
+    element.scrollTop = 700;
+    element.dataset.same = 'yes';
+  });
+  await page.getByLabel('Message').fill('half a sentence');
+  if (view === 'phone') await page.goto(`${origin}/tests/preferences.html#${ROOM}?settings=menu`);
+  else await page.getByRole('button', { name: 'Settings' }).click();
+  await settings.waitFor();
+  assert.match(await address(), /settings=menu/);
+  assert.equal(await page.evaluate(() => window.preferences.covered()), true);
+  assert.equal(await scroll.isVisible(), false);
+  // No key goes to what is under them.
+  await page.keyboard.type('x');
+  await page.goBack();
+  await settings.waitFor({ state: 'detached' });
+  assert.equal(await page.evaluate(() => window.preferences.covered()), false);
+  assert.equal(await scroll.evaluate((element) => element.scrollTop), 700);
+  assert.equal(await scroll.getAttribute('data-same'), 'yes');
+  assert.equal(await page.getByLabel('Message').inputValue(), 'half a sentence');
+  assert.equal(await address(), '');
+  await done();
+});
+
+check(
+  'Escape and the cross leave, and the focus comes back',
+  async (view) => {
+    const { page, settings, address, done } = await open(view);
+    const gear = page.getByRole('button', { name: 'Settings' });
+    for (const leave of [
+      () => page.keyboard.press('Escape'),
+      () => settings.getByRole('button', { name: 'Close settings' }).click(),
+      () => gear.click(),
+    ]) {
+      await gear.focus();
+      await page.keyboard.press('Enter');
+      await settings.waitFor();
+      await settings.getByRole('button', { name: 'Media', exact: true }).click();
+      await eventually(address, 'settings=media');
+      await leave();
+      await settings.waitFor({ state: 'detached' });
+      assert.equal(await address(), '');
+      await eventually(
+        () => page.evaluate(() => document.activeElement?.getAttribute('aria-label')),
+        'Settings',
+        'the focus is back on the gear'
+      );
+    }
+    await done();
+  },
+  ['wide', 'tablet']
+);
+
+check(
+  'Back leaves from any page chosen in the menu',
+  async (view) => {
+    const { page, settings, heading, done } = await open(view);
+    await page.getByRole('button', { name: 'Settings' }).click();
+    for (const name of ['Appearance', 'Messages', 'Media']) {
+      await settings.getByRole('button', { name, exact: true }).click();
+      await heading(name).waitFor();
+    }
+    await page.goBack();
+    await settings.waitFor({ state: 'detached' });
+    await done();
+  },
+  ['wide', 'tablet']
+);
+
+check(
+  'on a phone Back goes from a page to the menu and from there out',
+  async (view) => {
+    const { page, settings, heading, address, done } = await open(view);
+    await page.evaluate(() => {
+      document.querySelector('[aria-label="Settings"]').click();
+    });
+    const media = settings.getByRole('button', { name: 'Media', exact: true });
+    await media.click();
+    await heading('Media').waitFor();
+    await eventually(() => page.evaluate(() => document.activeElement?.textContent), 'Media');
+    await settings.getByRole('button', { name: 'All settings' }).click();
+    await eventually(address, 'settings=menu');
+    await media.click();
+    await eventually(address, 'settings=media');
+    await page.goBack();
+    await eventually(address, 'settings=menu');
+    await page.goBack();
+    await settings.waitFor({ state: 'detached' });
+    await done();
+  },
+  ['phone']
+);
+
+check('a page opened by its address alone can be left', async (view) => {
+  const { page, settings, heading, address, phone, done } = await open(view, {
+    at: 'thread=$t1&settings=appearance&settingsAt=zoom',
+  });
+  await heading('Appearance').waitFor();
+  if (phone) {
+    await settings.getByRole('button', { name: 'All settings' }).click();
+    await settings.getByRole('button', { name: 'Close settings' }).click();
+  } else await page.keyboard.press('Escape');
+  await settings.waitFor({ state: 'detached' });
+  assert.equal(await address(), 'thread=%24t1');
+  await done();
+});
+
+check('a reload stays on the page', async (view) => {
+  const { page, settings, heading, done } = await open(view, { at: 'settings=messages' });
+  await heading('Messages').waitFor();
+  await page.reload();
+  await heading('Messages').waitFor();
+  assert.equal(await settings.count(), 1);
+  await done();
+});
+
+check('a link offers the way back, to where the page was', async (view) => {
+  const { page, settings, heading, address, row, done } = await open(view, {
+    at: 'settings=media',
+  });
+  await settings.getByRole('button', { name: /Fetch pictures as they arrive/ }).click();
+  await heading('Storage').waitFor();
+  await settings.getByRole('button', { name: 'Back to Media' }).click();
+  await heading('Media').waitFor();
+  await row('autoLoad').waitFor();
+  assert.equal(await address(), 'settings=media');
+  // The same with the link followed in another tab, where there is no page before it.
+  await page.goto('about:blank');
+  await page.goto(
+    `${origin}/tests/preferences.html#${ROOM}?settings=storage&settingsFrom=settings%3Dmedia`
+  );
+  await settings.getByRole('button', { name: 'Back to Media' }).click();
+  await heading('Media').waitFor();
+  await done();
+});
+
+check(
+  'the rail leads out of the settings',
+  async (view) => {
+    const { page, settings, done } = await open(view, { at: 'settings=media' });
+    await page.getByRole('link', { name: 'Home' }).click();
+    await settings.waitFor({ state: 'detached' });
+    await done();
+  },
+  ['wide', 'tablet']
+);
+
+check('a setting is found by its words and marked on its page', async (view) => {
+  const { page, settings, heading, row, address, phone, done } = await open(view, {
+    at: 'settings=menu',
+    query: 'host=desktop',
+  });
+  const find = settings.getByLabel('Find a setting');
+  await find.fill('warn before');
+  const results = settings.locator('[data-result]');
+  await eventually(() => results.count(), 1);
+  assert.match(await results.innerText(), /Ask before opening a link\s+Messages · Links/);
+  await find.fill('proxy');
+  await results.first().waitFor();
+  await find.press('Enter');
+  await heading('Desktop App').waitFor();
+  await eventually(() => row('proxy').getAttribute('data-found'), 'true');
+  await eventually(
+    () =>
+      row('proxy').evaluate((element) => {
+        const box = element.getBoundingClientRect();
+        return box.top > 0 && box.bottom < window.innerHeight;
+      }),
+    true,
+    'the row is in view'
+  );
+  assert.match(await address(), /settingsAt=proxy/);
+  if (!phone) {
+    // Escape clears the words first, then leaves.
+    await find.focus();
+    await page.keyboard.press('Escape');
+    assert.equal(await find.inputValue(), '');
+    await find.fill('zzz');
+    await settings.getByText('No setting is called that.', { exact: false }).waitFor();
+    await find.fill('size');
+    await page.keyboard.press('ArrowDown');
+    await page.keyboard.press('ArrowDown');
+    assert.equal(
+      await page.evaluate(
+        () => document.activeElement === document.querySelectorAll('[data-result]')[1]
+      ),
+      true,
+      'the arrows go through the results'
+    );
+    await page.keyboard.press('ArrowUp');
+    await page.keyboard.press('ArrowUp');
+    await eventually(() => find.evaluate((element) => element === document.activeElement), true);
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('Escape');
+    await settings.waitFor({ state: 'detached' });
+  }
+  await done();
+});
+
+check('Escape closes an open menu before it leaves', async (view) => {
+  const { page, settings, row, done } = await open(view, { at: 'settings=appearance' });
+  await row('dates').getByRole('button').click();
+  const menu = page.getByRole('menu', { name: 'Dates' });
+  await menu.waitFor();
+  await page.keyboard.press('Escape');
+  await menu.waitFor({ state: 'detached' });
+  assert.equal(await settings.count(), 1);
+  await done();
+});
+
+check('with several accounts the menu changes whose pages show', async (view) => {
+  const { settings, address, done } = await open(view, { at: 'settings=menu' });
+  const whose = settings.getByRole('radiogroup', { name: 'Settings of' });
+  assert.equal(await whose.getByRole('radio').count(), 3);
+  // In the rail's order, starting with the account open in the app.
+  assert.equal(
+    await whose.getByRole('radio', { checked: true }).getAttribute('aria-label'),
+    'Mika Arai, @mika:harbor.example'
+  );
+  assert.equal(await whose.getByRole('radio').first().getAttribute('aria-checked'), 'true');
+  await whose.getByRole('radio', { name: /nightowl/ }).click();
+  await eventually(
+    address,
+    `settings=menu&settingsAccount=${encodeURIComponent('@nightowl:sky.example')}`
+  );
+  await settings.getByText('@nightowl:sky.example').waitFor();
+  await settings.getByRole('heading', { name: 'All accounts' }).waitFor();
+  await done();
+});
+
+check('with one account nothing tells accounts apart', async (view) => {
+  const { settings, done } = await open(view, { at: 'settings=menu', query: 'accounts=1' });
+  await settings.getByRole('heading', { name: 'App', exact: true }).waitFor();
+  assert.equal(await settings.getByRole('radio').count(), 0);
+  assert.equal(await settings.getByText('All accounts').count(), 0);
+  await done();
+});
+
+// Every setting: what is done, and what is kept then.
+
+/** Chooses `name` in the menu a row's button opens. */
+const pick = async ({ page, row }, id, name) => {
+  await row(id).getByRole('button').first().click();
+  await page.getByRole('menuitemradio', { name }).click();
+  await page.getByRole('menu').waitFor({ state: 'detached' });
+};
+const radio =
+  (id, name) =>
+  ({ row }) =>
+    row(id).getByRole('radio', { name, exact: true }).click();
+const flip =
+  (id) =>
+  ({ row }) =>
+    row(id).getByRole('switch').click();
+
+const settingChecks = (name, at, query, steps, views) =>
+  check(
+    name,
+    async (view) => {
+      const at_ = await open(view, { at, query });
+      for (const [what, act, wanted] of steps) {
+        await act(at_);
+        await eventually(
+          async () => {
+            const kept = await at_.kept();
+            return Object.fromEntries(Object.keys(wanted).map((key) => [key, kept[key] ?? null]));
+          },
+          wanted,
+          what
+        );
+      }
+      await at_.done();
+    },
+    views
+  );
+
+settingChecks('Appearance', 'settings=appearance', '', [
+  ['dark', radio('theme', 'Dark'), { useSystemTheme: false, themeId: 'dark-theme' }],
+  ['light', radio('theme', 'Light'), { useSystemTheme: false, themeId: 'light-theme' }],
+  ['system', radio('theme', 'System'), { useSystemTheme: true }],
+  ['monochrome', flip('monochrome'), { monochromeMode: true }],
+  ['compact', radio('layout', 'Compact'), { messageLayout: 1 }],
+  ['modern', radio('layout', 'Modern'), { messageLayout: 0 }],
+  [
+    'more space',
+    ({ row }) => row('spacing').getByRole('button', { name: /more/ }).click(),
+    { messageSpacing: '500' },
+  ],
+  [
+    'no more than that',
+    ({ row }) => row('spacing').getByRole('button', { name: /more/ }).click({ force: true }),
+    { messageSpacing: '500' },
+  ],
+  ['name colors', flip('nameColors'), { pictureNameColors: true }],
+  ['24 hours', ({ row }) => row('clock').getByRole('radio').nth(1).click(), { hour24Clock: true }],
+  [
+    'dates',
+    async (at) => {
+      await at.row('dates').getByRole('button').first().click();
+      await at.page.getByRole('menuitemradio').nth(4).click();
+    },
+    { dateFormatString: 'YYYY-MM-DD' },
+  ],
+  [
+    'a pattern of one’s own',
+    async (at) => {
+      await pick(at, 'dates', 'Your own pattern');
+      const field = at.row('dates').getByRole('textbox', { name: 'Your own pattern' });
+      assert.equal(await field.inputValue(), 'YYYY-MM-DD');
+      await field.fill('[day] D');
+      await at
+        .row('dates')
+        .getByText(/^Shows as day \d+$/)
+        .waitFor();
+      await at.row('dates').getByRole('button', { name: 'Save' }).click();
+    },
+    { dateFormatString: '[day] D' },
+  ],
+  [
+    'a time zone',
+    async (at) => {
+      await at.row('timeZone').getByRole('button').click();
+      await at.page.getByRole('textbox', { name: 'City or offset' }).fill('kathm');
+      await at.page.getByRole('menuitemradio', { name: /Kathmandu/ }).click();
+      await at.row('timeZone').getByText('UTC+05:45').waitFor();
+    },
+    { timeZone: 'Asia/Kathmandu' },
+  ],
+  ['the system’s zone again', (at) => pick(at, 'timeZone', /Same as the system/), { timeZone: '' }],
+  [
+    'smaller',
+    ({ row }) => row('zoom').getByRole('button', { name: /less/ }).click(),
+    { pageZoom: 90 },
+  ],
+]);
+
+settingChecks('Messages', 'settings=messages', 'host=desktop', [
+  ['Enter breaks the line', radio('enterKey', 'Starts a new line'), { enterForNewline: true }],
+  ['Enter sends', radio('enterKey', 'Sends'), { enterForNewline: false }],
+  ['Markdown', flip('markdown'), { isMarkdown: false }],
+  ['joins', flip('joins'), { hideMembershipEvents: true }],
+  ['profiles', flip('profileChanges'), { hideNickAvatarEvents: false }],
+  ['deleted', flip('deleted'), { showRedactedContent: true }],
+  ['previews', flip('previews'), { urlPreview: false }],
+  ['ask before links', flip('askLinks'), { confirmExternalLinks: false }],
+]);
+
+settingChecks('Media', 'settings=media', '', [
+  [
+    'never load',
+    radio('autoLoad', 'Never'),
+    { mediaAutoLoad: 'never', mediaAutoLoadDecided: true },
+  ],
+  ['thumbnails', flip('thumbnails'), { timelineImageThumbnails: false }],
+  ['fill the frame', radio('fit', 'Fill the frame'), { shrinkTimelineImages: false }],
+  [
+    'several lines',
+    radio('grouped', 'Several lines'),
+    { compactImageAttachmentMessages: true, wrapCompactImageAttachmentMessages: true },
+  ],
+  ['apart', radio('grouped', 'Apart'), { compactImageAttachmentMessages: false }],
+  [
+    'one line',
+    radio('grouped', 'One line'),
+    { compactImageAttachmentMessages: true, wrapCompactImageAttachmentMessages: false },
+  ],
+]);
+settingChecks(
+  'Media under a pointer',
+  'settings=media',
+  '',
+  [['swap the fit', flip('fitHover'), { hoverSwapTimelineImageFit: false }]],
+  ['wide']
+);
+
+check('shrinking large pictures', async (view) => {
+  const at = await open(view, { at: 'settings=media' });
+  const { row, settings, kept, done } = at;
+  const compression = async () => (await kept()).imageCompression;
+  await row('compressQuality').getByRole('radio', { name: 'Smaller' }).click();
+  await row('compressKinds').getByRole('button', { name: 'Change the sizes' }).click();
+  await row('compressKinds')
+    .getByRole('button', { name: /^Photos/ })
+    .click();
+  await at.page.getByRole('menuitemradio', { name: 'Always from 8 MB' }).click();
+  await row('compressHuge').getByRole('switch').click();
+  await eventually(async () => {
+    const { quality, resolutionRedFlag, categories } = await compression();
+    return [quality, resolutionRedFlag, categories.lossy];
+  }, ['smaller', false, { enabled: true, askAboveMib: 8, autoAboveMib: 8 }]);
+  await settings.getByRole('button', { name: 'Reset quality and sizes' }).click();
+  await eventually(async () => {
+    const { quality, resolutionRedFlag, categories } = await compression();
+    return [quality, resolutionRedFlag, categories.lossy];
+  }, ['balanced', true, { enabled: true, askAboveMib: 4, autoAboveMib: null }]);
+  assert.equal(await settings.getByRole('button', { name: 'Reset quality and sizes' }).count(), 0);
+  await row('compress').getByRole('switch').click();
+  await row('compressQuality').waitFor({ state: 'detached' });
+  assert.equal((await compression()).enabled, false);
+  await done();
+});
+
+check(
+  'numbers of one’s own from before stay a choice',
+  async (view) => {
+    const at = await open(view);
+    await at.page.evaluate(() => {
+      const now = window.preferences.settings();
+      const { categories } = now.imageCompression;
+      const lossy = { enabled: true, askAboveMib: 5, autoAboveMib: 12 };
+      localStorage.setItem(
+        'settings',
+        JSON.stringify({
+          ...now,
+          pageZoom: 95,
+          imageCompression: { ...now.imageCompression, categories: { ...categories, lossy } },
+        })
+      );
+    });
+    await at.page.reload();
+    await at.page.goto(
+      `${origin}/tests/preferences.html#${ROOM}?settings=media&settingsAt=compressKinds`
+    );
+    await at.row('compressKinds').getByRole('button', { name: 'Change the sizes' }).click();
+    await at
+      .row('compressKinds')
+      .getByRole('button', { name: 'Photos: Ask from 5 MB, always from 12 MB' })
+      .waitFor();
+    await at.done();
+  },
+  ['wide']
+);
+
+const desktopApp = (page) =>
+  page.evaluate(() => ({
+    settings: window.desktopApp.settings,
+    tabs: window.desktopApp.tabs,
+    calls: window.desktopApp.calls.map((call) => call.name),
+  }));
+
+check('the desktop app’s own settings', async (view) => {
+  const at = await open(view, { at: 'settings=app', query: 'host=desktop' });
+  const { page, settings, row, kept, done } = at;
+  await flip('tray')(at);
+  await eventually(async () => (await desktopApp(page)).settings.closeToTrayEnabled, false);
+  await flip('noCalls')(at);
+  await eventually(async () => (await desktopApp(page)).settings.callsDisabled, true);
+
+  await row('browserTabs').getByRole('button').click();
+  await eventually(async () => (await desktopApp(page)).calls.includes('browser_tabs_open'), true);
+  await settings.getByText('Over HTTPS, on port 43917.', { exact: false }).waitFor();
+  await settings.getByRole('button', { name: /^Sign out all tabs/ }).click();
+  await eventually(async () => (await desktopApp(page)).tabs.enabled, false);
+  await settings.getByText('Browser tabs are on').waitFor({ state: 'detached' });
+
+  // The proxy: nothing is kept until there is an address, and it needs a restart.
+  await row('proxy').getByRole('radio', { name: 'Use one' }).click();
+  const field = row('proxy').getByRole('textbox', { name: 'Address of the proxy' });
+  await field.fill('nonsense');
+  await page.evaluate(() => {
+    window.desktopApp.failing.set_proxy_url = 'That is no address of a proxy.';
+  });
+  await row('proxy').getByRole('button', { name: 'Save' }).click();
+  await row('proxy').getByRole('alert').getByText('That is no address of a proxy.').waitFor();
+  assert.equal(await field.inputValue(), 'nonsense');
+  assert.equal((await desktopApp(page)).settings.proxyUrl, null);
+  await page.evaluate(() => {
+    window.desktopApp.failing = {};
+  });
+  await field.fill('socks5h://127.0.0.1:9050');
+  await field.press('Enter');
+  await eventually(
+    async () => (await desktopApp(page)).settings.proxyUrl,
+    'socks5h://127.0.0.1:9050'
+  );
+  await settings.getByRole('button', { name: 'Restart now' }).click();
+  await eventually(async () => (await desktopApp(page)).calls.includes('restart_app'), true);
+  await row('proxy').getByRole('radio', { name: 'None' }).click();
+  await eventually(async () => (await desktopApp(page)).settings.proxyUrl, null);
+  await settings.getByRole('button', { name: 'Restart now' }).waitFor({ state: 'detached' });
+
+  await flip('askWhere')(at);
+  await row('askWhere').getByText('They go to your downloads folder.').waitFor();
+  await pick(at, 'uniqueNames', /Every file/);
+  await eventually(async () => {
+    const { downloadSaveMode, downloadFilenameSuffix } = await kept();
+    return [downloadSaveMode, downloadFilenameSuffix];
+  }, ['default', 'all']);
+  await done();
+});
+
+check(
+  'a change of the desktop app shows by itself',
+  async (view) => {
+    const { page, row, settings, done } = await open(view, {
+      at: 'settings=app',
+      query: 'host=desktop',
+    });
+    const tray = row('tray').getByRole('switch');
+    await eventually(() => tray.getAttribute('aria-checked'), 'true');
+    await page.evaluate(() => {
+      document.querySelector('[data-setting="tray"]').dataset.same = 'yes';
+      window.desktopApp.change({ closeToTrayEnabled: false });
+      window.desktopApp.changeTabs({
+        listening: false,
+        problem: 'Port 43917 is taken.',
+        https: 'declined',
+      });
+    });
+    await eventually(() => tray.getAttribute('aria-checked'), 'false');
+    assert.equal(await row('tray').getAttribute('data-same'), 'yes');
+    await settings.getByText('Port 43917 is taken.').waitFor();
+    await settings.getByRole('button', { name: 'Turn on HTTPS' }).click();
+    await eventually(async () => (await desktopApp(page)).tabs.https, 'on');
+    await done();
+  },
+  ['wide']
+);
+
+check(
+  'a browser signs out of its Dirac server',
+  async (view) => {
+    const { page, settings, heading, row, done } = await open(view, {
+      at: 'settings=app',
+      query: 'host=server',
+    });
+    await heading('This Browser').waitFor();
+    assert.equal(await settings.getByText('Browser tabs').count(), 0);
+    const posted = page.waitForRequest((request) => request.url().endsWith('/_dirac/signout'));
+    await page.route('**/_dirac/signout', (route) => route.fulfill({ status: 204 }));
+    await row('signOutServer').getByRole('button', { name: 'Sign out' }).click();
+    assert.equal((await posted).method(), 'POST');
+    await done();
+  },
+  ['wide', 'phone']
+);
+
+check(
+  'Android offers Wi-Fi only, and nothing of the desktop',
+  async (view) => {
+    const at = await open(view, { at: 'settings=media', query: 'app=android' });
+    await radio('autoLoad', 'On Wi-Fi')(at);
+    await eventually(async () => (await at.kept()).mediaAutoLoad, 'unmetered');
+    await at.done();
+    const menu = await open(view, { at: 'settings=menu', query: 'app=android' });
+    await menu.settings.getByRole('button', { name: 'Android App' }).waitFor();
+    await menu.settings.getByLabel('Find a setting').fill('tray');
+    await menu.settings.getByText('No setting is called that.', { exact: false }).waitFor();
+    await menu.done();
+  },
+  ['phone']
+);
+
+// What holds on every page.
+
+const PAGES = [
+  ['menu', 'settings=menu', ''],
+  ['appearance', 'settings=appearance', ''],
+  ['messages', 'settings=messages', 'host=desktop'],
+  ['media', 'settings=media', ''],
+  ['desktop-app', 'settings=app', 'host=desktop'],
+  ['browser', 'settings=app', 'host=server'],
+];
+PAGES.forEach(([name, at, query]) =>
+  check(`${name}: every control has a name, and nothing sticks out`, async (view) => {
+    const { page, settings, done } = await open(view, { at, query });
+    await page.waitForTimeout(150);
+    const nameless = (await settings.ariaSnapshot())
+      .split('\n')
+      .filter((line) =>
+        /^\s*- (button|switch|radio|textbox|link|menuitem\w*)(?!\s+["/])/.test(line)
+      );
+    assert.deepEqual(nameless, []);
+    const wide = await page.evaluate(() => {
+      const scroller = document.querySelector('[data-testid="settings-page"]');
+      return [
+        document.documentElement.scrollWidth - window.innerWidth,
+        scroller ? scroller.scrollWidth - scroller.clientWidth : 0,
+      ];
+    });
+    assert.deepEqual(wide, [0, 0], 'wider than the window');
+    if (shots) {
+      const file = path.join(shots, `${name}.${view}.png`);
+      await page.screenshot({ path: file });
+      const more = await page.evaluate(() => {
+        const scroller = document.querySelector('[data-testid="settings-page"]');
+        return scroller ? scroller.scrollHeight - scroller.clientHeight : 0;
+      });
+      if (more > 0) {
+        const { width, height } = page.viewportSize();
+        await page.setViewportSize({ width, height: height + more });
+        await page.screenshot({ path: file.replace('.png', '.whole.png') });
+      }
+      await page.emulateMedia({ colorScheme: 'light' });
+      await page.waitForTimeout(100);
+      await page.screenshot({ path: file.replace('.png', '.light.png') });
+    }
+    await done();
+  })
+);
+
+let failed = 0;
+const queue = checks.filter(({ name }) => !only || name.includes(only));
+const work = async () => {
+  for (let next = queue.shift(); next; next = queue.shift()) {
+    try {
+      await next.run(next.view);
+      console.log(`ok   ${next.name}`);
+    } catch (error) {
+      failed += 1;
+      console.log(`FAIL ${next.name}\n${error?.stack ?? error}`);
+    }
+  }
+};
+const total = queue.length;
+await Promise.all(Array.from({ length: 4 }, work));
+await browser.close();
+console.log(`${total - failed} of ${total} checks passed`);
+process.exit(failed ? 1 : 0);

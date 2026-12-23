@@ -1,0 +1,41 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { PAGES, SETTINGS, SettingId, findSettings, isPage, settingInfo } from './catalogue';
+
+const found = (query: string, platform: 'desktop' | 'web' = 'desktop', developer = false) =>
+  findSettings(query, platform, developer).map(({ id }) => id);
+
+test('every setting is on a page there is', () => {
+  Object.values(SETTINGS).forEach(({ page }) => assert.ok(isPage(page), page));
+  assert.equal(new Set(PAGES.map(({ id }) => id)).size, PAGES.length);
+});
+
+test('a setting is found by its name, its section and what it was called before', () => {
+  assert.equal(found('dark')[0], 'theme');
+  assert.equal(found('proxy')[0], 'proxy');
+  assert.ok(found('url preview').includes('previews'));
+  assert.ok(found('pre-fetch').includes('prefetch'));
+  assert.ok(found('24-hour').includes('clock'));
+  assert.deepEqual(found('zzz'), []);
+  assert.deepEqual(found('  '), []);
+});
+
+test('every word has to be found', () => {
+  assert.ok(found('enter key').includes('enterKey'));
+  assert.ok(!found('enter zebra').includes('enterKey'));
+});
+
+test('only what this kind of app has is found, and the developer page only while it shows', () => {
+  assert.ok(found('tray').includes('tray'));
+  assert.ok(!found('tray', 'web').includes('tray'));
+  assert.ok(!found('access token').includes('token'));
+  assert.ok(found('access token', 'desktop', true).includes('token'));
+});
+
+test('every setting is found by its own title', () => {
+  (Object.keys(SETTINGS) as SettingId[]).forEach((id) => {
+    const [platform] = settingInfo(id).on ?? ['desktop' as const];
+    const ids = findSettings(SETTINGS[id].title, platform, true).map((one) => one.id);
+    assert.ok(ids.includes(id), `${id} is not found by "${SETTINGS[id].title}"`);
+  });
+});

@@ -35,6 +35,7 @@ import {
 } from 'folds';
 import { Opts as LinkifyOpts } from 'linkifyjs';
 import { scrollToBottom } from '../../utils/dom';
+import { onPageCover } from '../../utils/pageCover';
 import {
   DefaultPlaceholder,
   CompactPlaceholder,
@@ -2711,8 +2712,12 @@ export function RoomTimeline({
       if (covered.timer !== undefined) markReadCheckRef.current();
     });
     if (portal) observer.observe(portal, { childList: true });
+    const stopCover = onPageCover(() => {
+      if (covered.timer !== undefined) markReadCheckRef.current();
+    });
     return () => {
       observer.disconnect();
+      stopCover();
       if (lookFrameRef.current !== undefined) cancelAnimationFrame(lookFrameRef.current);
       lookFrameRef.current = undefined;
       window.clearTimeout(covered.timer);

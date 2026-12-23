@@ -1,0 +1,528 @@
+import React, { KeyboardEvent, ReactNode, useId, useMemo, useRef, useState } from 'react';
+import { FocusTrap } from 'focus-trap-react';
+import {
+  Box,
+  Button,
+  Icon,
+  IconSrc,
+  Icons,
+  Input,
+  Menu,
+  MenuItem,
+  RectCords,
+  Scroll,
+  Spinner,
+  Text,
+  config,
+  toRem,
+} from 'folds';
+import { PopOut } from '../../components/popout';
+import { stopPropagation } from '../../utils/keyboard';
+import { useEditable } from './editable';
+import * as css from './controls.css';
+
+export type Option<T extends string = string> = {
+  value: T;
+  label: string;
+  note?: string;
+  /** A color shown before it, as a role's. */
+  dot?: string;
+};
+
+const labelOf = <T extends string>(options: Option<T>[], value: T) =>
+  options.find((option) => option.value === value)?.label ?? value;
+
+export function PlainValue({ children }: { children: ReactNode }) {
+  return (
+    <Text as="span" size="T300" className={css.Plain}>
+      {children}
+    </Text>
+  );
+}
+
+const STEPS: Record<string, number> = {
+  ArrowRight: 1,
+  ArrowDown: 1,
+  ArrowLeft: -1,
+  ArrowUp: -1,
+};
+
+/** The arrow keys move through a group of choices and choose, as in any radio group. */
+const onRadioKeys = (evt: KeyboardEvent<HTMLElement>) => {
+  const step = STEPS[evt.key];
+  if (!step || evt.altKey || evt.ctrlKey || evt.metaKey) return;
+  const radios = Array.from(
+    evt.currentTarget.querySelectorAll<HTMLElement>('[role="radio"]:not(:disabled)')
+  );
+  const at = radios.indexOf(document.activeElement as HTMLElement);
+  if (at < 0) return;
+  evt.preventDefault();
+  const next = radios[(at + step + radios.length) % radios.length];
+  next.focus();
+  next.click();
+};
+
+/** Choices of which one holds: the arrow keys move through them. */
+export function RadioGroup({
+  label,
+  className,
+  children,
+}: {
+  label: string;
+  className?: string;
+  children: ReactNode;
+}) {
+  return (
+    <div
+      role="radiogroup"
+      tabIndex={-1}
+      aria-label={label}
+      className={className}
+      onKeyDown={onRadioKeys}
+    >
+      {children}
+    </div>
+  );
+}
+
+/** One stop of the Tab key for a whole group: the choice made, or its first. */
+export const radioTab = (checked: boolean, noneChecked = false, index = 0): 0 | -1 =>
+  checked || (noneChecked && index === 0) ? 0 : -1;
+
+/** Two to four choices side by side. */
+export function Segments<T extends string>({
+  label,
+  value,
+  options,
+  onChange,
+}: {
+  label: string;
+  value: T;
+  options: Option<T>[];
+  onChange: (value: T) => void;
+}) {
+  const editable = useEditable();
+  if (!editable) return <PlainValue>{labelOf(options, value)}</PlainValue>;
+  const none = !options.some((option) => option.value === value);
+  return (
+    <RadioGroup label={label} className={css.Segments}>
+      {options.map((option, index) => (
+        <button
+          key={option.value}
+          type="button"
+          role="radio"
+          aria-checked={option.value === value}
+          tabIndex={radioTab(option.value === value, none, index)}
+          className={css.Segment}
+          onClick={() => option.value !== value && onChange(option.value)}
+        >
+          <Text as="span" size="T300" style={{ fontWeight: config.fontWeight.W500 }}>
+            {option.label}
+          </Text>
+        </button>
+      ))}
+    </RadioGroup>
+  );
+}
+
+export function RoleDot({ of }: { of?: string }) {
+  return of ? <span className={css.RoleDot} style={{ backgroundColor: of }} /> : null;
+}
+
+/** A button that shows what is chosen and opens a menu under it; a sheet on a phone. */
+export function Opens({
+  label,
+  shown,
+  dot,
+  disabled,
+  minWidth = 180,
+  children,
+}: {
+  label: string;
+  shown: string;
+  dot?: string;
+  disabled?: boolean;
+  minWidth?: number;
+  children: (close: () => void) => ReactNode;
+}) {
+  const [cords, setCords] = useState<RectCords>();
+  const close = () => setCords(undefined);
+  return (
+    <>
+      <Button
+        size="300"
+        variant="Secondary"
+        fill="Soft"
+        radii="400"
+        disabled={disabled}
+        aria-label={`${label}: ${shown}`}
+        aria-haspopup="menu"
+        aria-expanded={!!cords}
+        before={dot ? <RoleDot of={dot} /> : undefined}
+        after={<Icon size="50" src={Icons.ChevronBottom} />}
+        onClick={(evt) => setCords(evt.currentTarget.getBoundingClientRect())}
+      >
+        <Text size="T300" truncate>
+          {shown}
+        </Text>
+      </Button>
+      <PopOut
+        anchor={cords}
+        offset={5}
+        position="Bottom"
+        align="End"
+        content={
+          <FocusTrap
+            focusTrapOptions={{
+              initialFocus: false,
+              onDeactivate: close,
+              clickOutsideDeactivates: true,
+              escapeDeactivates: stopPropagation,
+              isKeyForward: (evt: globalThis.KeyboardEvent) => evt.key === 'ArrowDown',
+              isKeyBackward: (evt: globalThis.KeyboardEvent) => evt.key === 'ArrowUp',
+            }}
+          >
+            <Menu
+              role="menu"
+              aria-label={label}
+              style={{ minWidth: toRem(minWidth), maxWidth: toRem(320) }}
+            >
+              {children(close)}
+            </Menu>
+          </FocusTrap>
+        }
+      />
+    </>
+  );
+}
+
+export function Choice({
+  option,
+  chosen,
+  onChoose,
+}: {
+  option: Option;
+  chosen: boolean;
+  onChoose: () => void;
+}) {
+  return (
+    <MenuItem
+      size={option.note ? undefined : '300'}
+      variant="Surface"
+      radii="300"
+      role="menuitemradio"
+      aria-checked={chosen}
+      style={option.note ? { height: 'auto', padding: `${toRem(6)} ${toRem(8)}` } : undefined}
+      before={option.dot ? <RoleDot of={option.dot} /> : undefined}
+      after={chosen ? <Icon size="100" src={Icons.Check} /> : undefined}
+      onClick={onChoose}
+    >
+      <Box grow="Yes" direction="Column">
+        <Text as="span" size="T300">
+          {option.label}
+        </Text>
+        {option.note && (
+          <Text as="span" size="T200" priority="300">
+            {option.note}
+          </Text>
+        )}
+      </Box>
+    </MenuItem>
+  );
+}
+
+type PickProps<T extends string> = {
+  label: string;
+  value: T;
+  options: Option<T>[];
+  onChange: (value: T) => void;
+  disabled?: boolean;
+  /** What the button shows when the value is none of the choices. */
+  shown?: string;
+};
+
+/** More choices than fit side by side. */
+export function Pick<T extends string>({
+  label,
+  value,
+  options,
+  onChange,
+  disabled,
+  shown,
+}: PickProps<T>) {
+  const editable = useEditable();
+  const now = options.find((option) => option.value === value);
+  const words = shown ?? now?.label ?? value;
+  if (!editable) {
+    return (
+      <Box alignItems="Center" gap="200">
+        <RoleDot of={now?.dot} />
+        <PlainValue>{words}</PlainValue>
+      </Box>
+    );
+  }
+  return (
+    <Opens label={label} shown={words} dot={now?.dot} disabled={disabled}>
+      {(close) => (
+        <Box direction="Column" style={{ padding: config.space.S100 }}>
+          {options.map((option) => (
+            <Choice
+              key={option.value}
+              option={option}
+              chosen={option.value === value}
+              onChoose={() => {
+                close();
+                onChange(option.value);
+              }}
+            />
+          ))}
+        </Box>
+      )}
+    </Opens>
+  );
+}
+
+/** A choice from a list too long to read through: it is typed for. */
+export function PickFromMany<T extends string>({
+  label,
+  value,
+  options,
+  onChange,
+  shown,
+  placeholder,
+  find,
+}: Omit<PickProps<T>, 'disabled'> & {
+  placeholder: string;
+  /** Whether an option is one of those the typed words ask for. */
+  find: (option: Option<T>, query: string) => boolean;
+}) {
+  const [query, setQuery] = useState('');
+  const found = useMemo(
+    () => (query.trim() ? options.filter((option) => find(option, query)) : options),
+    [options, query, find]
+  );
+  const chosen = useRef<HTMLDivElement>(null);
+  const choose = (next: T, close: () => void) => {
+    close();
+    setQuery('');
+    onChange(next);
+  };
+  return (
+    <Opens label={label} shown={shown ?? labelOf(options, value)} minWidth={280}>
+      {(close) => (
+        <Box direction="Column">
+          <div className={css.ManyFind}>
+            <Input
+              autoFocus
+              size="300"
+              radii="300"
+              variant="SurfaceVariant"
+              value={query}
+              placeholder={placeholder}
+              aria-label={placeholder}
+              before={<Icon size="50" src={Icons.Search} />}
+              onChange={(evt: React.ChangeEvent<HTMLInputElement>) => setQuery(evt.target.value)}
+              onKeyDown={(evt) => {
+                if (evt.key === 'Enter' && query.trim() && found[0]) choose(found[0].value, close);
+              }}
+            />
+          </div>
+          <Scroll
+            size="300"
+            hideTrack
+            style={{ maxHeight: toRem(320) }}
+            ref={(node) => {
+              // The one chosen is in view when the list opens.
+              if (node && chosen.current) {
+                node.scrollTo({ top: chosen.current.offsetTop - node.clientHeight / 2 });
+                chosen.current = null;
+              }
+            }}
+          >
+            <Box direction="Column" style={{ padding: config.space.S100 }}>
+              {found.map((option) => (
+                <div key={option.value} ref={option.value === value ? chosen : undefined}>
+                  <Choice
+                    option={option}
+                    chosen={option.value === value}
+                    onChoose={() => choose(option.value, close)}
+                  />
+                </div>
+              ))}
+              {found.length === 0 && (
+                <Text size="T300" priority="300" style={{ padding: config.space.S200 }}>
+                  Nothing is called that.
+                </Text>
+              )}
+            </Box>
+          </Scroll>
+        </Box>
+      )}
+    </Opens>
+  );
+}
+
+/** A value that goes up and down by steps. */
+export function Stepper({
+  label,
+  shown,
+  less,
+  more,
+}: {
+  label: string;
+  shown: string;
+  /** Absent at the lowest step. */
+  less?: () => void;
+  /** Absent at the highest step. */
+  more?: () => void;
+}) {
+  // A button at its end keeps the focus: `disabled` would drop it.
+  const button = (name: string, icon: IconSrc, act?: () => void) => (
+    <button
+      type="button"
+      className={css.Segment}
+      aria-disabled={!act}
+      aria-label={`${label}: ${name}`}
+      onClick={act}
+    >
+      <Icon src={icon} size="50" />
+    </button>
+  );
+  return (
+    <div className={css.Stepper} role="group" aria-label={label}>
+      {button('less', Icons.Minus, less)}
+      <Text as="span" size="T300" className={css.StepValue} aria-live="polite">
+        {shown}
+      </Text>
+      {button('more', Icons.Plus, more)}
+    </div>
+  );
+}
+
+export function Act({
+  children,
+  icon,
+  tone = 'Secondary',
+  busy,
+  disabled,
+  label,
+  submit,
+  onClick,
+}: {
+  children: ReactNode;
+  icon?: IconSrc;
+  tone?: 'Primary' | 'Secondary' | 'Critical';
+  busy?: boolean;
+  disabled?: boolean;
+  /** Its name for a screen reader, where its words alone do not say what it acts on. */
+  label?: string;
+  /** Sends the form it stands in. */
+  submit?: boolean;
+  onClick?: () => void;
+}) {
+  const before = icon ? <Icon src={icon} size="100" /> : undefined;
+  const fill = tone === 'Primary' ? 'Solid' : 'Soft';
+  return (
+    <Button
+      type={submit ? 'submit' : 'button'}
+      size="300"
+      radii="400"
+      variant={tone}
+      fill={fill}
+      before={busy ? <Spinner size="100" variant={tone} fill={fill} /> : before}
+      aria-label={label}
+      aria-busy={busy || undefined}
+      aria-disabled={busy || undefined}
+      disabled={disabled}
+      onClick={busy ? undefined : onClick}
+    >
+      <Text size="B300">{children}</Text>
+    </Button>
+  );
+}
+
+/**
+ * Text that is kept once the user says so: Save shows while it differs from
+ * what is kept, Enter saves, Escape puts back what is kept.
+ */
+export function TextValue({
+  label,
+  value,
+  placeholder,
+  save = 'Save',
+  note,
+  problem,
+  busy,
+  onSave,
+  onChange,
+}: {
+  label: string;
+  /** What is kept now. */
+  value: string;
+  placeholder?: string;
+  save?: string;
+  note?: ReactNode;
+  /** Why the last save, or what is typed, does not do. */
+  problem?: string;
+  busy?: boolean;
+  onSave: (value: string) => void;
+  onChange?: (value: string) => void;
+}) {
+  const [typed, setTyped] = useState<string>();
+  const noteId = useId();
+  const shown = typed ?? value;
+  const type = (next: string | undefined) => {
+    setTyped(next);
+    onChange?.(next ?? value);
+  };
+  const changed = shown.trim() !== value;
+  return (
+    <form
+      className={css.TextValue}
+      onSubmit={(evt) => {
+        evt.preventDefault();
+        if (changed && !busy) onSave(shown.trim());
+      }}
+    >
+      <div className={css.Field}>
+        <Input
+          variant="Secondary"
+          size="400"
+          radii="400"
+          aria-label={label}
+          aria-describedby={note || problem ? noteId : undefined}
+          aria-invalid={!!problem || undefined}
+          autoCapitalize="off"
+          autoComplete="off"
+          spellCheck={false}
+          placeholder={placeholder}
+          value={shown}
+          readOnly={busy}
+          onChange={(evt: React.ChangeEvent<HTMLInputElement>) => type(evt.target.value)}
+          onKeyDown={(evt) => {
+            if (evt.key !== 'Escape' || !changed) return;
+            evt.stopPropagation();
+            type(undefined);
+          }}
+        />
+      </div>
+      {changed && (
+        <Button type="submit" size="400" radii="400" variant="Primary" aria-disabled={busy}>
+          {busy && <Spinner size="200" variant="Primary" fill="Solid" />}
+          <Text size="B400">{save}</Text>
+        </Button>
+      )}
+      {(note || problem) && (
+        <Text
+          id={noteId}
+          size="T200"
+          priority={problem ? undefined : '300'}
+          className={problem ? css.Problem : css.TextNote}
+          role={problem ? 'alert' : undefined}
+        >
+          {problem ?? note}
+        </Text>
+      )}
+    </form>
+  );
+}

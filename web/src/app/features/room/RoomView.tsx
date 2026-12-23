@@ -20,6 +20,7 @@ import { RoomViewFollowing, RoomViewFollowingPlaceholder } from './RoomViewFollo
 import { Page } from '../../components/page';
 import { useMarkAsRead } from '../../hooks/useMarkAsRead';
 import { editableActiveElement, overlayOpen, sheetOpen } from '../../utils/dom';
+import { pageCovered } from '../../utils/pageCover';
 import { escapeTaken as escapeUsed } from '../../utils/escapeTaken';
 import { settingsAtom } from '../../state/settings';
 import { useSetting } from '../../state/hooks/settings';
@@ -279,7 +280,7 @@ export function RoomView({
           markAsRead(roomId).then((failed) => failed.length === 0 && visit.dismiss?.(acted));
         } else view.markOnPaint = true;
       }
-      if (!roomInputRef.current || editableActiveElement()) return;
+      if (!roomInputRef.current || editableActiveElement() || pageCovered()) return;
       const portalContainer = document.getElementById('portalContainer');
       if (portalContainer && portalContainer.children.length > 0) return;
       if (sheetOpen()) return;

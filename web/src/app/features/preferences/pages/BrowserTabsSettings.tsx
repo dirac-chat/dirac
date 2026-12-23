@@ -1,0 +1,81 @@
+import React, { useEffect, useState } from 'react';
+import { Icons } from 'folds';
+import { backendRuns } from '../../../host/ways';
+import {
+  BrowserTabsStatus,
+  followBrowserTabs,
+  openInBrowser,
+  setBrowserTabsEnabled,
+  turnOnBrowserHttps,
+} from '../../../utils/desktop';
+import { Act } from '../controls';
+import { Row, Section, StateIcon } from '../rows';
+import { Problem, useAct } from '../useAct';
+
+function TabsState({ status }: { status: BrowserTabsStatus }) {
+  const [out, https] = [useAct(), useAct()];
+  const secure = status.https === 'on' ? 'Over HTTPS, on' : 'On';
+  const asks = status.https === 'unasked' || status.https === 'declined';
+  // This page may be one of the tabs itself.
+  const isTab = backendRuns() === 'server';
+  return (
+    <>
+      <Row
+        before={<StateIcon good={status.listening} />}
+        title={status.listening ? 'Browser tabs are on' : 'Browser tabs cannot connect'}
+        note={
+          status.listening
+            ? `${secure} port ${status.port}. Only this computer can connect.`
+            : status.problem ?? 'Dirac is not listening for them.'
+        }
+        under={out.problem && <Problem>{out.problem}</Problem>}
+      >
+        <Act
+          tone="Critical"
+          busy={out.busy}
+          label={isTab ? 'Sign out all tabs, this one too' : 'Sign out all tabs'}
+          onClick={() => out.run(() => setBrowserTabsEnabled(false))}
+        >
+          Sign out tabs
+        </Act>
+      </Row>
+      {asks && (
+        <Row
+          title="Use HTTPS"
+          note="Your system asks whether to trust a certificate that Dirac makes for this computer alone."
+          under={https.problem && <Problem>{https.problem}</Problem>}
+        >
+          <Act
+            busy={https.busy}
+            label="Turn on HTTPS"
+            onClick={() => https.run(turnOnBrowserHttps)}
+          >
+            Turn on
+          </Act>
+        </Row>
+      )}
+    </>
+  );
+}
+
+/** The desktop app in tabs of the web browser. */
+export function BrowserTabsSettings() {
+  const [status, setStatus] = useState<BrowserTabsStatus>();
+  const opening = useAct();
+  useEffect(() => followBrowserTabs(setStatus), []);
+  return (
+    <Section title="Browser tabs">
+      <Row s="browserTabs" under={opening.problem && <Problem>{opening.problem}</Problem>}>
+        <Act
+          icon={Icons.External}
+          busy={opening.busy}
+          label="Open Dirac in your browser"
+          onClick={() => opening.run(() => openInBrowser())}
+        >
+          Open
+        </Act>
+      </Row>
+      {status?.enabled && <TabsState status={status} />}
+    </Section>
+  );
+}

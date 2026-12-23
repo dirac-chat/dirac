@@ -1,5 +1,6 @@
 import { hostFileUrl } from '../../backend/hostFile';
 import { jsonMistake } from './jsonMistake';
+import { pageCovered } from './pageCover';
 
 // Events, focus and what lies over the page
 
@@ -28,13 +29,16 @@ const isTooltip = (element: Element): boolean =>
     element.firstElementChild?.getAttribute('role') === 'tooltip');
 
 /** Whether a dialog, a menu or a sheet is open: an Escape is theirs then. */
-export const overlayOpen = (): boolean => {
+export const dialogOpen = (): boolean => {
   const overlays = Array.from(document.getElementById('portalContainer')?.children ?? []);
   return (
     overlays.some((overlay) => !isTooltip(overlay)) ||
     document.querySelector('[data-vaul-drawer][data-state="open"]') !== null
   );
 };
+
+/** Whether something open over the client's page takes an Escape: a dialog, or the settings. */
+export const overlayOpen = (): boolean => pageCovered() || dialogOpen();
 
 // Scrolling, in layout offsets: the list and its child must have the same
 // offset parent.
