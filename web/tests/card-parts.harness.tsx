@@ -241,6 +241,18 @@ function Tiles() {
           after={<div data-testid="tile-stack-after" style={{ height: 24, flexGrow: 1 }} />}
         />
       )}
+      {shown(
+        'tile-short',
+        <SettingTile title="Few" after={<Control id="tile-short-after" width={220} />} />
+      )}
+      {shown(
+        'tile-small',
+        <SettingTile
+          title="Many"
+          description={WORDS}
+          after={<Control id="tile-small-after" width={120} />}
+        />
+      )}
       {shown('tile-bare', <SettingTile>Only children</SettingTile>)}
       {shown('tile-long', <SettingTile title={LONG.repeat(2)} description={`${LONG}${LONG}x`} />)}
       {shown(
@@ -323,14 +335,26 @@ function Avatars() {
   );
 }
 
+function TopButton() {
+  note('button', 'rendered');
+  return (
+    <button type="button" style={{ width: 32, height: 32 }}>
+      Top
+    </button>
+  );
+}
+
 function ScrollTop() {
-  const state = useView({ shown: true, listener: 'first', noScroller: false, tick: 0 });
+  const state = useView({ shown: true, listener: 'first', away: false });
   const scrollRef = useRef<HTMLDivElement>(null);
   const anchorRef = useRef<HTMLDivElement>(null);
   const { listener } = state;
   const onVisibilityChange = useCallback((onTop: boolean) => note(listener, onTop), [listener]);
   return (
-    <Box style={{ position: 'relative', width: 400, height: 300 }}>
+    <Box
+      style={{ position: 'relative', width: 400, height: 300, top: state.away ? 5000 : 0 }}
+      shrink="No"
+    >
       {state.shown && (
         <ScrollTopContainer
           ref={refs.scrollTop}
@@ -340,9 +364,7 @@ function ScrollTop() {
           anchorRef={anchorRef}
           onVisibilityChange={onVisibilityChange}
         >
-          <button type="button" style={{ width: 32, height: 32 }}>
-            Top
-          </button>
+          <TopButton />
         </ScrollTopContainer>
       )}
       <Scroll ref={scrollRef} data-testid="scroller">

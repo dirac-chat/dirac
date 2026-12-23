@@ -250,6 +250,15 @@ const tiles = async () => {
       assert.equal(words.width, room - 220 - 12, `the text gives way ${what}`);
     }
 
+    // The text has a claim to most of the width, whatever its length.
+    if (phone && room < 400) {
+      const few = await box(text('Few'));
+      assert.ok((await at('tile-short-after')).top > few.bottom, `below few words ${what}`);
+      const many = await box(text('Many'));
+      assert.equal((await at('tile-small-after')).right, right, `beside many words ${what}`);
+      assert.equal(many.width, room - 120 - 12, `beside many words ${what}`);
+    }
+
     // Asked to stack, the control has a line of its own at any width.
     const stack = await at('tile-stack');
     const own = await at('tile-stack-after');
@@ -476,7 +485,15 @@ const scrollTop = async () => {
   await told('first', 1);
   assert.deepEqual(await seen(page, 'first'), [true], 'it starts at the top');
   assert.equal(await button.count(), 0);
+  assert.deepEqual(await seen(page, 'button'), [], 'it does not flash at the start');
   assert.equal((await page.evaluate(() => window.cardParts.refs())).scrollTop, undefined);
+  // A list that is itself out of the window's sight is still at its top.
+  await change(page, { away: true });
+  await page.evaluate(
+    () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+  );
+  assert.equal(await button.count(), 0);
+  await change(page, { away: false });
 
   // A part of the anchor in sight is still the top.
   await scrollTo(60);
@@ -539,6 +556,7 @@ const helpers = async () => {
     ['clamp-short', 20],
   ])) {
     assert.equal((await at(id)).height, height, id);
+    await assertStyles(id, page.getByTestId(id), { overflowX: 'hidden', overflowY: 'hidden' });
   }
   assert.equal(
     await page.getByTestId('clamp-2').evaluate((el) => el.scrollHeight > el.clientHeight),
