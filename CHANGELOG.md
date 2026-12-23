@@ -42,6 +42,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - A page of a PDF that is damaged says so. The page before it stayed on the screen under the new number.
 - "Jump To Page" in a PDF without a number leaves the page as it is. It left an empty page "NaN".
 - A video whose file is broken says so and offers Retry, instead of an empty player.
+- A text file or PDF that cannot be opened says so below its button. The button only turned red, and a hint said why if you moved the pointer away and back. The button also keeps the focus of the keyboard, so Enter tries again.
 - An audio message or video you start pauses the one you were listening to. Both went on at once.
 - The slider of an audio message can be moved before you press Play, and the message starts there. It follows your finger at once while it plays.
 - A recorded audio message keeps the length its message gives, and its slider moves, also where the browser cannot tell how long the file is.

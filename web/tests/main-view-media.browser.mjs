@@ -356,11 +356,14 @@ await mainViewSuite((check) => {
     await over.getByText('<b>No picture</b>').waitFor();
     await view.page.keyboard.press('Escape');
     await over.getByText('Low tide at six.').waitFor({ state: 'detached' });
-    await open('lost').click();
-    await open('lost').hover();
-    await over.getByText('Failed to load file!').waitFor();
+    // Why nothing opened stands there whatever the pointer does, and a screen reader says it.
+    await open('lost').press('Enter');
+    const why = rowOf(view, 'lost').getByRole('status').getByText('Failed to load file!');
+    await why.waitFor();
     server.has('lost', Buffer.from('Found again.'), 'text/plain');
-    await open('lost').click();
+    // The button still has the focus: the same key tries again.
+    await view.page.keyboard.press('Enter');
     await over.getByText('Found again.').waitFor();
+    await why.waitFor({ state: 'detached' });
   });
 });
