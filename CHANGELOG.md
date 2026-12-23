@@ -4,8 +4,6 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
-- Until the end of 26 December, Dirac has a Christmas theme: press the little tree in the lower left corner to turn it on or off.
-
 ### Code
 
 - Code shows with its colors from the first moment you see it, however long it is, in messages and in opened files, also on phones and in rooms with many code blocks. Long code blocks have their colors again.
