@@ -1,4 +1,4 @@
-import React from "react";
+import React, { ReactNode, isValidElement } from "react";
 import classNames from "classnames";
 import * as css from "./Spinner.css";
 import { as } from "../as";
@@ -32,3 +32,7 @@ export const Spinner = as<"span", css.SpinnerVariants>(
     </AsSpinner>
   )
 );
+
+/** `aria-busy` of a control that shows it is busy with a spinner at one of its sides. */
+export const busyWith = (...sides: ReactNode[]): true | undefined =>
+  sides.some((side) => isValidElement(side) && side.type === Spinner) || undefined;
