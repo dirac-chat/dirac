@@ -88,6 +88,8 @@ type SearchResultGroupProps = {
   items: ResultItem[];
   onOpen: (roomId: string, eventId: string, threadRootId?: string) => void;
   headerAction?: ReactNode;
+  /** Goes on from the group above, of the same room, which is not named again. */
+  follows?: boolean;
   /** The room named in a small line, as in a list that mixes rooms row by row. */
   compactHeader?: boolean;
   /**
@@ -282,6 +284,7 @@ function SearchResultGroupView({
   items,
   onOpen,
   headerAction,
+  follows,
   compactHeader,
   narrow,
   showReplyContext,
@@ -500,37 +503,39 @@ function SearchResultGroupView({
 
   return (
     <Box direction="Column" gap="200" data-testid="search-result-group" data-room-id={room.roomId}>
-      <Header size="300" style={compactHeader ? { minHeight: 0 } : undefined}>
-        <Box gap="200" grow="Yes" alignItems="Center">
-          <Avatar
-            size="200"
-            radii="300"
-            style={compactHeader ? { width: toRem(18), height: toRem(18) } : undefined}
-          >
-            <RoomAvatar
-              roomId={room.roomId}
-              src={mediaUrl(roomAvatarMxc(room, direct), 96)}
-              alt={room.name}
-              renderFallback={() => (
-                <RoomIcon
-                  size="50"
-                  joinRule={room.joinRule ?? 'restricted'}
-                  roomType={room.roomType}
-                  filled
-                />
-              )}
-            />
-          </Avatar>
-          <Text
-            size={compactHeader ? 'L400' : 'H4'}
-            priority={compactHeader ? '300' : undefined}
-            truncate
-          >
-            {room.name}
-          </Text>
-        </Box>
-        {headerAction && <Box shrink="No">{headerAction}</Box>}
-      </Header>
+      {!follows && (
+        <Header size="300" style={compactHeader ? { minHeight: 0 } : undefined}>
+          <Box gap="200" grow="Yes" alignItems="Center">
+            <Avatar
+              size="200"
+              radii="300"
+              style={compactHeader ? { width: toRem(18), height: toRem(18) } : undefined}
+            >
+              <RoomAvatar
+                roomId={room.roomId}
+                src={mediaUrl(roomAvatarMxc(room, direct), 96)}
+                alt={room.name}
+                renderFallback={() => (
+                  <RoomIcon
+                    size="50"
+                    joinRule={room.joinRule ?? 'restricted'}
+                    roomType={room.roomType}
+                    filled
+                  />
+                )}
+              />
+            </Avatar>
+            <Text
+              size={compactHeader ? 'L400' : 'H4'}
+              priority={compactHeader ? '300' : undefined}
+              truncate
+            >
+              {room.name}
+            </Text>
+          </Box>
+          {headerAction && <Box shrink="No">{headerAction}</Box>}
+        </Header>
+      )}
       <Box direction="Column" gap="100">
         {items.map((item) => {
           const { event } = item;

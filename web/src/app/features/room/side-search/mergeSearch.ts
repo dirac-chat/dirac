@@ -3,7 +3,6 @@
 // first, a page at a time; the list shows a row only once nothing still
 // unloaded on either side can be newer, so rows shown never move.
 import type { ResultGroup, ResultItem } from '../../message-search/useMessageSearch';
-import type { StoredRow } from './resultStore';
 import type { IndexState } from '../../../../backend/protocol.gen';
 
 export type MergeRow = {
@@ -115,34 +114,6 @@ export const mergeTurns = (sides: MergeSide[]): Merged => {
     }
   }
   return { rows, next, more: sides.some((side) => side.hasMore) };
-};
-
-/** Rows of one room in a row, under one heading, keyed to stay the same element. */
-export type Run = { key: string; roomId: string; rows: StoredRow[] };
-
-/**
- * Rows of one room in a row, as the result groups show them. Each run keeps
- * its key while rows join it at either end: `keys` remembers, per row, the
- * run it was drawn in, and a run takes the key of its first row that has
- * one not yet taken (else its own first row's), so that React draws it in
- * the same element and none of its rows is mounted again.
- */
-export const runsOf = (rows: readonly StoredRow[], keys: Map<string, string>): Run[] => {
-  const runs: Run[] = [];
-  rows.forEach((row) => {
-    const last = runs[runs.length - 1];
-    if (last && last.roomId === row.roomId) last.rows.push(row);
-    else runs.push({ key: '', roomId: row.roomId, rows: [row] });
-  });
-  const taken = new Set<string>();
-  runs.forEach((run) => {
-    const kept = run.rows.map((row) => keys.get(row.key)).find((key) => key && !taken.has(key));
-    const key = kept ?? `${run.roomId}:${run.rows[0].key}`;
-    taken.add(key);
-    Object.assign(run, { key });
-    run.rows.forEach((row) => keys.set(row.key, key));
-  });
-  return runs;
 };
 
 /**

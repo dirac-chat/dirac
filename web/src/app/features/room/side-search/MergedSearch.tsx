@@ -65,7 +65,7 @@ import {
 import type { IndexState } from '../../../../backend/protocol.gen';
 import { useIgnoredUsersKnown } from '../../../hooks/useIgnoredUsers';
 import { scrollWithRows } from '../../../utils/dom';
-import { mergeNewest, mergeTurns, runsOf, searchDecided } from './mergeSearch';
+import { mergeNewest, mergeTurns, searchDecided } from './mergeSearch';
 import { ResultStore, StoreOrder, lastShownStore, showStore, storeFor } from './resultStore';
 import { useStoreRemovals } from './useStoreRemovals';
 import { ColumnFilters } from './ColumnFilters';
@@ -879,29 +879,17 @@ export function MergedSearch({
     []
   );
 
-  // The list as runs of rows of one room, each run keeping its element.
-  // Which run each row was drawn in: kept per store.
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  const runKeys = useMemo(() => new Map<string, string>(), [shown]);
+  // Every row has an element of its own beside the others', so that none is
+  // drawn anew when a row of another room comes in between two of one room.
+  // It gets its result as the same list each time, and is drawn again only
+  // for itself.
   const shownRows = shown.rows;
-  // A group whose rows did not change keeps its list of them, so that it is
-  // not drawn again when rows come in elsewhere.
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  const runItems = useMemo(() => new Map<string, ResultItem[]>(), [shown]);
-  const runs = useMemo(
-    () =>
-      runsOf(shownRows, runKeys).map((run) => {
-        const items = run.rows.map((r) => r.item);
-        const had = runItems.get(run.key);
-        const kept =
-          had && had.length === items.length && had.every((item, i) => item === items[i])
-            ? had
-            : items;
-        runItems.set(run.key, kept);
-        return { ...run, items: kept };
-      }),
-    [shownRows, runKeys, runItems]
-  );
+  const itemLists = useRef(new WeakMap<ResultItem, ResultItem[]>());
+  const listOf = (item: ResultItem): ResultItem[] => {
+    const items = itemLists.current.get(item) ?? [item];
+    itemLists.current.set(item, items);
+    return items;
+  };
   // A result opened: the room at it, and the list's place kept for the way
   // back. One function for every group, so that none is drawn again for it.
   const open = useRef<(roomId: string, eventId: string, threadRootId?: string) => void>(undefined);
@@ -1151,31 +1139,35 @@ export function MergedSearch({
       )}
       <Box
         direction="Column"
-        gap="300"
         data-testid="search-results"
         aria-busy={stale}
         style={stale ? { opacity: 0.55 } : undefined}
       >
-        {runs.map((run) => {
-          const room = roomStore.get(run.roomId) ?? shown.roomOf(run.roomId);
+        {shownRows.map(({ key, roomId, item }, index) => {
+          const room = roomStore.get(roomId) ?? shown.roomOf(roomId);
           if (!room) return null;
+          const follows = shownRows[index - 1]?.roomId === roomId;
+          let space: string | undefined = follows ? config.space.S100 : config.space.S300;
+          if (index === 0) space = undefined;
           return (
-            <SearchResultGroup
-              key={run.key}
-              room={room}
-              direct={mDirects.has(run.roomId)}
-              highlights={shown.highlights}
-              searchTerm={shownQuery.term}
-              items={run.items}
-              onOpen={onOpen}
-              debugFilter={shownQuery.debugFilter}
-              showReplyContext
-              compactHeader={!asPage}
-              narrow={!asPage}
-              legacyUsernameColor={mDirects.has(run.roomId)}
-              hour24Clock={hour24Clock}
-              dateFormatString={dateFormatString}
-            />
+            <div key={key} style={{ paddingTop: space }}>
+              <SearchResultGroup
+                room={room}
+                follows={follows}
+                direct={mDirects.has(roomId)}
+                highlights={shown.highlights}
+                searchTerm={shownQuery.term}
+                items={listOf(item)}
+                onOpen={onOpen}
+                debugFilter={shownQuery.debugFilter}
+                showReplyContext
+                compactHeader={!asPage}
+                narrow={!asPage}
+                legacyUsernameColor={mDirects.has(roomId)}
+                hour24Clock={hour24Clock}
+                dateFormatString={dateFormatString}
+              />
+            </div>
           );
         })}
       </Box>

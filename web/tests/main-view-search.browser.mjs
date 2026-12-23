@@ -255,6 +255,51 @@ await mainViewSuite((check) => {
     assert.deepEqual(await watched(view), { gone: [], empty: 0 });
   });
 
+  check('results that come in between leave those shown as they are', { at }, async (view) => {
+    const { page } = view;
+    const now = await page.evaluate(() => window.world.now);
+    await view.world('history', HARBOR, [
+      ...Array.from({ length: 30 }, (_, index) => ({
+        id: `$quay-${index}`,
+        sender: ADA,
+        text: `Quay note ${index}`,
+        ts: now - (30 - index) * 2.3 * 3_600_000,
+      })),
+    ]);
+    await encrypt(view, TRAIL);
+    await view.world('hold', 'raw.request');
+    await search(view, 'note', 'All of Home');
+    await row(view, '$note-252').waitFor();
+    assert.equal((await shown(view)).filter((id) => id.startsWith('quay')).length, 0);
+    await row(view, '$note-252').getByRole('button', { name: 'Open' }).focus();
+    await page.evaluate(() => {
+      window.parts = new Set(
+        document.querySelectorAll('[data-testid="search-result"], [data-testid="search-result"] *')
+      );
+    });
+
+    // The homeserver answers late: its results take their places among them.
+    await view.world('release', 'raw.request');
+    await row(view, '$quay-29').waitFor();
+    const list = await shown(view);
+    const between = list.slice(0, list.indexOf('note-252'));
+    assert.ok(between.some((id) => id.startsWith('quay')));
+    assert.deepEqual(
+      list.filter((id) => id.startsWith('note')),
+      notes(260, 261 - list.filter((id) => id.startsWith('note')).length)
+    );
+    const [gone, focused] = await page.evaluate(() => [
+      [...window.parts].filter((part) => !part.isConnected).length,
+      document.activeElement.closest('[data-event-id]:not(button)')?.getAttribute('data-event-id'),
+    ]);
+    assert.equal(gone, 0, 'parts of results drawn anew');
+    assert.equal(focused, '$note-252');
+    // Each room is named once above its results in a row.
+    const changes = list.filter((id, index) => id[0] !== list[index - 1]?.[0]).length;
+    const named = column(view).getByText(/^(Trail Notes|Harbor Plans)$/);
+    assert.equal(await named.count(), changes);
+  });
+
   check('a result in another room and back: the same list, at its place', { at }, async (view) => {
     const { page } = view;
     await search(view, 'the', 'Every room');

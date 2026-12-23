@@ -189,7 +189,7 @@ const run = async () => {
   await search('lantern', harbor);
   const results = groupOf(harbor).getByTestId('search-result');
   await eventually(async () => (await results.count()) === 2);
-  assert.equal(await groups.count(), 1);
+  assert.equal(await groups.count(), await groupOf(harbor).count());
   await groupOf(harbor).getByText('Harbor log', { exact: true }).waitFor();
   // Each result names its sender and marks what matched.
   const own = groupOf(harbor).locator(`[data-testid="search-result"][data-event-id="${mine}"]`);

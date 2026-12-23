@@ -91,6 +91,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Rooms, sites, kinds of messages, reactions and dates of a message search are chosen in the same box as people. It opens beside the menu instead of over it, ticks what is chosen, and works with the arrow keys. Choose as many as you like: the search starts once the box closes.
 - The filters that are on show the picture of the person or room, or the emoji, and stand beside the filter they belong to.
 - "All filters…" in the menu of the search bar closes the menu.
+- Search results on the screen stay as they are when results of another room come in between them: pictures no longer load again, and the keyboard keeps its place.
 - In Safari, in the Mac app and on an iPad, a room, pin or space can be dragged again right after one was let go outside its list. That next drag did nothing.
 - In a space's lobby, the first spaces and rooms on the screen can always be dragged to another place. They often stayed where they were, in Safari almost always.
 - On a slow device, what you open from a menu stays open. It could close again at once, as if nothing had happened.
