@@ -707,6 +707,104 @@ check(
   }
 );
 
+/** A pack of emoji with these names. */
+const pack = (/** @type {string[]} */ names) => ({
+  images: Object.fromEntries(names.map((name) => [name, { url: `mxc://example.org/${name}` }])),
+});
+const numbered = (/** @type {string} */ name, count) =>
+  Array.from({ length: count }, (_, index) => `${name}_${String(index + 1).padStart(2, '0')}`);
+
+check(
+  'a change of a pack leaves the board where it is scrolled to',
+  { open: false },
+  async (board, page) => {
+    const club = (key, names) =>
+      page.evaluate(
+        ([stateKey, content]) =>
+          window.emojiBoard.setRoomPack('!club:example.org', stateKey, content),
+        /** @type {[string, any]} */ ([key, pack(names)])
+      );
+    const own = (names) =>
+      page.evaluate((content) => window.emojiBoard.setOwnPack(content), pack(names));
+    const wheel = async (by) => {
+      await page.mouse.move(150, 300);
+      await page.mouse.wheel(0, by);
+      await board.quiet();
+    };
+    /** The top item in sight: its group, its shortcode and how far down it stands. */
+    const top = () =>
+      page.evaluate(() => {
+        const items = Array.from(document.querySelectorAll('[data-group-id] button'));
+        let view = items[0].parentElement;
+        while (!/auto|scroll/.test(getComputedStyle(view).overflowY)) view = view.parentElement;
+        const edge = view.getBoundingClientRect().top;
+        const first = items.find((item) => item.getBoundingClientRect().bottom > edge);
+        return [
+          first.closest('[data-group-id]').getAttribute('data-group-id'),
+          first.getAttribute('data-emoji-shortcode'),
+          Math.round(first.getBoundingClientRect().top - edge),
+        ];
+      });
+    const stays = async (what, change) => {
+      const before = await top();
+      await change();
+      await board.quiet();
+      const [group, shortcode] = before;
+      const now = await page.evaluate(([id, name]) => {
+        const item = document.querySelector(
+          `[data-group-id="${id}"] [data-emoji-shortcode="${name}"]`
+        );
+        let view = item?.parentElement;
+        if (!view) return undefined;
+        while (!/auto|scroll/.test(getComputedStyle(view).overflowY)) view = view.parentElement;
+        return Math.round(item.getBoundingClientRect().top - view.getBoundingClientRect().top);
+      }, /** @type {string[]} */ ([group, shortcode]));
+      assert.equal(now, before[2], `${what}: ${shortcode}`);
+    };
+
+    await own(numbered('own', 70));
+    await board.show();
+    // At its top it stays at its top, whatever comes there.
+    await club('first', numbered('first', 3));
+    await board.quiet();
+    assert.equal(await board.offset('Recent'), 8);
+
+    // Within a pack, which gets a row more and a row less before what is in sight.
+    await wheel(400);
+    assert.match(/** @type {string} */ ((await top())[1]), /^own_/);
+    await stays('emoji before it', () => own([...numbered('a', 8), ...numbered('own', 70)]));
+    await stays('fewer before it', () => own(numbered('own', 70)));
+
+    // Far below the packs: one comes, grows, changes its name and goes.
+    await wheel(1500);
+    assert.equal((await top())[0], 'People');
+    await stays('a pack that comes', () => club('new', numbered('new', 30)));
+    await stays('a pack that grows', () => own(numbered('own', 90)));
+    await stays('a pack that shrinks', () => own(numbered('own', 10)));
+    await stays('a pack that grows by thousands', () => own(numbered('own', 2000)));
+    await stays('and shrinks by them', () => own(numbered('own', 10)));
+    await stays('a pack that goes', () => club('new', []));
+    await stays('the emoji used most', () =>
+      page.evaluate(() => window.emojiBoard.setRecent([], ['🎉']))
+    );
+    assert.deepEqual(await board.marked(), ['Smileys & People']);
+
+    // Below what a search found, which changes with the pack.
+    await own([]);
+    await board.search.fill('chimney');
+    await board.finds('chimney');
+    await wheel(1500);
+    await stays('more that is found', () => own(numbered('chimney', 30)));
+    await eventually(async () => (await board.found())?.length, 31);
+    await stays('less that is found', () => own([]));
+    // At the top of what was found it stays there.
+    await wheel(-9000);
+    await own(numbered('chimney', 30));
+    await board.quiet();
+    assert.equal(await board.offset('Search Results'), 0);
+  }
+);
+
 check('a change of a pack takes nothing off the screen', {}, async (board, page) => {
   await board.search.fill('a');
   await eventually(async () => (await board.found())?.length, 100);
