@@ -799,11 +799,13 @@ pub async fn serve(
     let served = tokio::select! {
         served = serving => served,
         never = server.forget_left_files() => never,
+        never = server.auth.keep(auth::SAVE_AGAIN_EVERY) => never,
         () = late => {
             tracing::info!("the server stops with answers still under way");
             Ok(())
         }
     };
+    server.auth.save_again();
     server.shutdown().await;
     served
 }
@@ -828,9 +830,12 @@ pub async fn serve_tabs(
         closing.send_replace(true);
     };
     let serving = axum::serve(listener, app).with_graceful_shutdown(stop);
+    // The sessions are not written once more at the end, as `serve` does:
+    // the tabs may be off for good, and their folder gone.
     tokio::select! {
         served = serving => served,
         never = server.forget_left_files() => never,
+        never = server.auth.keep(auth::SAVE_AGAIN_EVERY) => never,
     }
 }
 

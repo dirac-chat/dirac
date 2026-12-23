@@ -15,7 +15,10 @@ use std::{
     collections::{HashMap, VecDeque},
     net::IpAddr,
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -31,6 +34,8 @@ pub const COOKIE_LIFETIME: Duration = Duration::from_secs(400 * 24 * 60 * 60);
 pub const REFRESH_EVERY: u64 = 24 * 60 * 60;
 /// Wrong guesses from one address before it is locked out.
 const FREE_FAILURES: u32 = 5;
+/// How often sessions the disk did not take are written again.
+pub(crate) const SAVE_AGAIN_EVERY: Duration = Duration::from_secs(30);
 /// The first lockout, doubled at every further wrong guess, up to [`MOST_LOCKOUT`].
 const FIRST_LOCKOUT: Duration = Duration::from_secs(60);
 const MOST_LOCKOUT: Duration = Duration::from_secs(60 * 60);
@@ -208,6 +213,8 @@ pub struct Auth {
     secret_tag: String,
     file: PathBuf,
     sessions: Mutex<HashMap<String, Stored>>,
+    /// Whether `file` is behind `sessions`: the last write failed.
+    unsaved: AtomicBool,
     guesses: Mutex<Guesses>,
 }
 
@@ -240,11 +247,14 @@ impl Auth {
             secret_tag,
             file,
             sessions: Mutex::new(sessions),
+            unsaved: AtomicBool::new(false),
             guesses: Mutex::new(Guesses::default()),
         }
     }
 
-    fn save(&self, sessions: &HashMap<String, Stored>) {
+    /// Writes the sessions down. What could not be written is tried again
+    /// ([`Self::keep`]).
+    fn save(&self, sessions: &HashMap<String, Stored>) -> std::io::Result<()> {
         let file = SessionsFile {
             secret: self.secret_tag.clone(),
             sessions: sessions.clone(),
@@ -253,8 +263,24 @@ impl Auth {
         let temp = self.file.with_extension("tmp");
         let written =
             write_private(&temp, &text, false).and_then(|()| std::fs::rename(&temp, &self.file));
-        if let Err(error) = written {
-            tracing::warn!(%error, "could not keep the sessions");
+        self.unsaved.store(written.is_err(), Ordering::SeqCst);
+        written.inspect_err(|error| tracing::warn!(%error, "could not keep the sessions"))
+    }
+
+    /// Writes the sessions down if the last time failed.
+    pub fn save_again(&self) {
+        let sessions = self.sessions.lock().unwrap();
+        if self.unsaved.load(Ordering::SeqCst) && self.save(&sessions).is_ok() {
+            tracing::info!("the sessions are kept again");
+        }
+    }
+
+    /// Writes down, looking `every` so often for as long as it is polled,
+    /// what could not be written before.
+    pub(crate) async fn keep(&self, every: Duration) -> ! {
+        loop {
+            tokio::time::sleep(every).await;
+            self.save_again();
         }
     }
 
@@ -323,7 +349,8 @@ impl Auth {
                 refreshed: time,
             },
         );
-        self.save(&sessions);
+        // It stands, and is written again if need be.
+        let _ = self.save(&sessions);
         token
     }
 
@@ -331,7 +358,7 @@ impl Auth {
     pub fn sign_out_all(&self) {
         let mut sessions = self.sessions.lock().unwrap();
         sessions.clear();
-        self.save(&sessions);
+        let _ = self.save(&sessions);
     }
 
     /// Whether a cookie value is a live session.
@@ -355,7 +382,7 @@ impl Auth {
         let refresh = time >= session.refreshed.saturating_add(REFRESH_EVERY);
         if time >= session.last_used.saturating_add(REFRESH_EVERY) {
             session.last_used = time;
-            self.save(&sessions);
+            let _ = self.save(&sessions);
         }
         Some(Live { refresh })
     }
@@ -365,15 +392,18 @@ impl Auth {
         let mut sessions = self.sessions.lock().unwrap();
         if let Some(session) = sessions.get_mut(&hex(&hash(token))) {
             session.refreshed = now();
-            self.save(&sessions);
+            let _ = self.save(&sessions);
         }
     }
 
-    /// Ends the session of a cookie value.
-    pub fn sign_out(&self, token: &str) {
+    /// Ends the session of a cookie value, at once. An error says that the
+    /// disk did not take it yet: a server that starts again before it did
+    /// knows the session still.
+    pub fn sign_out(&self, token: &str) -> std::io::Result<()> {
         let mut sessions = self.sessions.lock().unwrap();
-        if sessions.remove(&hex(&hash(token))).is_some() {
-            self.save(&sessions);
+        match sessions.remove(&hex(&hash(token))) {
+            Some(_) => self.save(&sessions),
+            None => Ok(()),
         }
     }
 
@@ -474,11 +504,39 @@ mod tests {
         assert!(!auth.check("forged"));
         let again = Auth::new("first secret, long enough", file.clone());
         assert!(again.check(&token));
-        again.sign_out(&token);
+        again.sign_out(&token).unwrap();
         assert!(!again.check(&token));
         let token = again.sign_in(ip, "first secret, long enough").unwrap();
         let replaced = Auth::new("another secret, long enough", file);
         assert!(!replaced.check(&token));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Whatever the disk did not take, a sign-in as well as a sign-out, is
+    /// written once it does, while the server runs.
+    #[tokio::test]
+    async fn sessions_the_disk_did_not_take_are_written_later() {
+        let dir = dir();
+        let file = dir.join("sessions.json");
+        let secret = "a secret, long enough here";
+        let auth = Auth::new(secret, file.clone());
+        let leaves = auth.new_session();
+        let in_the_way = dir.join("sessions.tmp");
+        std::fs::create_dir(&in_the_way).unwrap();
+        assert!(auth.sign_out(&leaves).is_err());
+        assert!(!auth.check(&leaves), "it is out at once");
+        let comes = auth.new_session();
+        let look = async || {
+            let keeping = auth.keep(Duration::from_millis(5));
+            let _ = tokio::time::timeout(Duration::from_millis(200), keeping).await;
+        };
+        look().await;
+        assert!(Auth::new(secret, file.clone()).check(&leaves), "not yet");
+        std::fs::remove_dir(&in_the_way).unwrap();
+        look().await;
+        let restarted = Auth::new(secret, file);
+        assert!(!restarted.check(&leaves));
+        assert!(restarted.check(&comes));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

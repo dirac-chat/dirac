@@ -13,6 +13,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - A Dirac server whose very first start was cut off, by a full disk or a crash, starts the next time. So do the desktop app's browser tabs.
 - A Dirac server knows a browser by the last address its proxy gives, also when the proxy adds a line of its own, as HAProxy does. The server's README says what a proxy has to do.
 - Signing out of a Dirac server closes every tab of that browser, also one that is just connecting.
+- When the disk of a Dirac server is full as you sign out, the server says that it could not write that down yet, and does so once it can. The same goes for a sign-in, which then lasts across a restart.
 
 ### Everything else
 

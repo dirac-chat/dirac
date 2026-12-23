@@ -12,6 +12,7 @@ use std::{
 use dirac_core::{Backend, host::native::DirHost};
 use dirac_host_server::{
     Config, Server,
+    auth::Auth,
     config::{Calls, Net},
     serve, serve_tabs,
     web::Assets,
@@ -302,6 +303,48 @@ async fn the_apps_notices_end_as_their_browser_signs_out() {
     bridge.notice("test", serde_json::json!({}));
     assert!(next(&mut stays).await.is_some());
     running.stop(Duration::from_secs(10)).await.unwrap();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A full disk, as a browser signs out: the browser is out at once and
+/// hears that this is not kept yet, and it is kept once the disk takes it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_sign_out_the_disk_did_not_take_is_said_and_kept_later() {
+    let dir = temp("not-kept");
+    let running = Running::start(&dir, false).await;
+    let client = reqwest::Client::builder()
+        .resolve(&running.name(), running.addr)
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    // What the sessions are written to first cannot be written.
+    let in_the_way = dir.join("tabs/sessions.tmp");
+    std::fs::create_dir(&in_the_way).unwrap();
+    let signed_out = client
+        .post(format!("{}/_dirac/signout", running.origin()))
+        .header("cookie", &running.cookie)
+        .header("origin", running.origin())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(signed_out.status(), 500);
+    assert!(signed_out.headers().contains_key("set-cookie"));
+    let said = signed_out.text().await.unwrap();
+    assert!(said.contains("signed out"), "{said}");
+    let again = client
+        .get(format!("{}/_dirac/session", running.origin()))
+        .header("cookie", &running.cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(again.status(), 401);
+    let sessions = dir.join("tabs/sessions.json");
+    let (_, token) = running.cookie.split_once('=').unwrap();
+    let key = Auth::session_key(token);
+    assert!(std::fs::read_to_string(&sessions).unwrap().contains(&key));
+    std::fs::remove_dir(&in_the_way).unwrap();
+    running.stop(Duration::from_secs(10)).await.unwrap();
+    assert!(!std::fs::read_to_string(&sessions).unwrap().contains(&key));
     let _ = std::fs::remove_dir_all(dir);
 }
 

@@ -197,14 +197,30 @@ pub(crate) async fn sign_out(
         .extensions()
         .get::<Reached>()
         .is_some_and(|r| r.https);
+    let mut kept = Ok(());
     if let Some(Session(token)) = request.extensions().get::<Session>() {
-        server.auth.sign_out(token);
+        kept = server.auth.sign_out(token);
         // Nobody may be listening.
         let told = server
             .signed_out
             .send(auth::Auth::session_key(token))
             .unwrap_or(0);
         tracing::info!(sockets = told, "a browser signed out");
+    }
+    if let Err(error) = kept {
+        let message = format!(
+            "This browser is signed out. The server could not write that down yet ({error}), and tries again until it can: look after its disk before you restart it."
+        );
+        let status = StatusCode::INTERNAL_SERVER_ERROR;
+        let mut said = if server.tabs().is_some() {
+            tabs_page(status, &server.mark, Some(&message))
+        } else {
+            page(status, &server.mark, Some(&message))
+        };
+        if let Ok(cookie) = server.set_cookie(None, https).parse() {
+            said.headers_mut().insert(header::SET_COOKIE, cookie);
+        }
+        return said;
     }
     see_other("/_dirac/signin")
         .header(header::SET_COOKIE, server.set_cookie(None, https))
