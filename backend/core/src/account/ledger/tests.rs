@@ -4735,6 +4735,51 @@ async fn a_count_takes_in_the_notifications_told_before_it() {
     assert_eq!(lab.count().await.told, later);
 }
 
+/// A room marked unread that the user read before a close, with a homeserver
+/// that did not take it: its row shows no mark from the start on, also before
+/// the room's record is read and before the room is counted.
+#[tokio::test]
+async fn a_mark_cleared_before_a_close_does_not_show_before_the_room_is_counted() {
+    let mut lab = Lab::on_disk("cleared", owned_room_id!("!cleared:example.org")).await;
+    let one = lab.message("$one");
+    lab.sync(vec![one], (0, 0)).await;
+    lab.sync_with(vec![], (0, 0), None, Some(lab.receipt("$one", None)))
+        .await;
+    lab.marked(&[true]).await;
+    lab.restart_unrestored().await;
+    let room = lab.room();
+    assert!(room.is_marked_unread());
+    let shown = async |lab: &Lab| {
+        let counting = lab.book.shown(&lab.room(), &lab.rules).await;
+        let unread = super::as_unread(&lab.rules, &lab.room(), &counting);
+        assert_eq!(unread.dot, unread.marked_unread);
+        (unread.marked_unread, unread.provisional)
+    };
+    assert_eq!(shown(&lab).await, (true, true), "as the homeserver has it");
+
+    // Taken up from the acts kept, which the lists hear of.
+    let mut changes = lab.book.changes();
+    let clear = lab.book.mark_here(&room, false).unwrap();
+    assert_eq!(changes.try_recv().as_ref(), Ok(&lab.room_id));
+    assert_eq!(shown(&lab).await, (false, true), "no record read");
+    // There is none of this room, and without a connection it stays so.
+    lab.book.restore(&lab.client, &lab.rules).await;
+    assert!(lab.book.published(&lab.room_id).is_none());
+    assert_eq!(shown(&lab).await, (false, true), "no record, not connected");
+
+    // A sync came, and the next one is being taken in.
+    lab.sync(vec![], (0, 0)).await;
+    assert_eq!(shown(&lab).await, (false, true), "not counted");
+    let held = lab.client.applying_sync().await;
+    assert_eq!(shown(&lab).await, (false, true), "a sync is taken in");
+    held.commit();
+
+    lab.count().await;
+    assert!(!shown(&lab).await.0, "counted");
+    drop(clear);
+    assert!(shown(&lab).await.0, "refused");
+}
+
 /// The user's unread mark shows as they set or clear it, with the homeserver
 /// still to answer, and goes by the homeserver's word once that is in.
 #[tokio::test]
