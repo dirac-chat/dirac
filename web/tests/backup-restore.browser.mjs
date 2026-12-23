@@ -235,6 +235,7 @@ const run = async () => {
   await eventually(async () => whole.length > 0, PATIENCE);
   // The page of the settings is still the one open.
   await second.reload();
+  await settingRow(second, 'verified').waitFor(PATIENCE);
   await openDevices(second, PATIENCE);
   const verified = settingRow(second, 'verified');
   await verified.getByText('Message keys are still loading', { exact: false }).waitFor(PATIENCE);
