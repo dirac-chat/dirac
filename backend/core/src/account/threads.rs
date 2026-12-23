@@ -62,7 +62,7 @@ use super::{
 };
 use crate::{
     conn::Emitter,
-    error::{Context, Result},
+    error::{Context, Result, still_at_work},
     util::{KeyedDiffer, in_own_task, raw_value, room_event_cache},
 };
 use listing::{Listing, More, PageOf};
@@ -727,7 +727,7 @@ impl Again {
         let now = Instant::now();
         // The homeserver may still be at work on what it did not answer in
         // time: not asked again before as long has passed.
-        let earliest = now + failed.ran;
+        let earliest = now + still_at_work(failed.ran);
         self.0.push(Waiting {
             job: failed.job.clone(),
             times: failed.times,
@@ -3070,6 +3070,20 @@ mod tests {
         again.touched();
         let due = tokio::time::timeout(Duration::from_secs(5), again.due()).await;
         assert!(matches!(due.as_deref(), Ok([(Job::List(_), 9)])), "{due:?}");
+
+        // Asked as the computer went to sleep, and failed as it woke, all
+        // night later by some clocks.
+        let slept = Failed {
+            ran: Duration::from_secs(8 * 60 * 60),
+            ..failed(Job::List(first()), 1, 502, json!({}))
+        };
+        let mut again = Again::default();
+        assert!(again.take(&slept));
+        assert!(
+            wait(&again) <= Duration::from_secs(60),
+            "{:?}",
+            wait(&again)
+        );
 
         // Touched again and again while the way is still broken: each early
         // try fails, and the wait after them stays the first one's.

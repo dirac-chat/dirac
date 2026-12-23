@@ -237,7 +237,7 @@ impl Active {
             let messages = room.messages(options).await;
             let now = Instant::now();
             let took = match &messages {
-                Ok(_) => now.saturating_duration_since(asked),
+                Ok(_) => crate::error::still_at_work(now.saturating_duration_since(asked)),
                 Err(_) => Duration::ZERO,
             };
             *next = Some(now + took.max(SCAN_PAUSE));

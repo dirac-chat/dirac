@@ -238,14 +238,25 @@ pub(crate) const RESENDS: [std::time::Duration; 2] = [
     std::time::Duration::from_millis(20),
 ];
 
+/// How long the homeserver is taken to be at work at most on a request that
+/// got no answer: the longest any of them is waited for.
+const AT_WORK: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// How long the homeserver may still be at work on a request that got no
+/// answer after `ran`: as long as it ran. Not the hours a computer slept with
+/// the request under way, which its clock counts on Windows and in browsers.
+pub(crate) fn still_at_work(ran: std::time::Duration) -> std::time::Duration {
+    ran.min(AT_WORK)
+}
+
 /// How long to wait before a request that dropped after `ran` is sent again,
-/// where `pause` is the one of [`RESENDS`]: at least as long as it ran, as the
-/// homeserver may still be at work on it.
+/// where `pause` is the one of [`RESENDS`]: at least as long as the homeserver
+/// may still be at work on it ([`still_at_work`]).
 pub(crate) fn resend_pause(
     pause: std::time::Duration,
     ran: std::time::Duration,
 ) -> std::time::Duration {
-    pause.max(ran)
+    pause.max(still_at_work(ran))
 }
 
 /// Whether what failed with `error` may work later with nothing changed but

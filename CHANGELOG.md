@@ -4,6 +4,10 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+### Rooms and members
+
+- On Windows and in a browser, a list of threads or members, or the place you have read to, no longer stays behind for hours after your computer woke from sleep. What was loading as it fell asleep was tried again only after a pause as long as the sleep.
+
 ## [v2.0.0-alpha.19] - 2026-12-23
 
 ### Recent mentions and pinned messages

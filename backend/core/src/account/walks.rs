@@ -1,10 +1,11 @@
 //! Reads of a room's history, or of the homeserver's record of
 //! notifications, that the app makes by itself, page by page: one of a kind
 //! at a time for each room, and after one that failed or was given up, none
-//! for at least as long as its last page had run. A homeserver goes on with a
-//! request nobody waits for any more, so asking again at once would have it do
-//! the same work twice at a time. What the user asks for (an earlier page, a
-//! jump, a look for mentions) waits for none of them.
+//! for at least as long as its last page had run, a minute at most. A
+//! homeserver goes on with a request nobody waits for any more, so asking
+//! again at once would have it do the same work twice at a time. What the user
+//! asks for (an earlier page, a jump, a look for mentions) waits for none of
+//! them.
 
 use std::{
     collections::HashMap,
@@ -19,7 +20,7 @@ use matrix_sdk::{
     sleep::sleep,
 };
 
-use crate::error::{passing_sdk, resend_pause};
+use crate::error::{passing_sdk, resend_pause, still_at_work};
 
 /// How long a page waits out a homeserver that refuses requests for a while.
 const REFUSAL_PATIENCE: Duration = Duration::from_secs(20);
@@ -132,7 +133,8 @@ impl Walk {
 impl Drop for Walk {
     fn drop(&mut self) {
         let now = Instant::now();
-        *self.until = (!self.finished).then(|| now + now.saturating_duration_since(self.asked));
+        let ran = now.saturating_duration_since(self.asked);
+        *self.until = (!self.finished).then(|| now + still_at_work(ran));
     }
 }
 
@@ -197,6 +199,27 @@ mod tests {
         drop(walk);
         sleep(Duration::from_millis(100)).await;
         assert!(Walk::try_of_history(me, room).await.is_some());
+    }
+
+    /// A page under way as the computer went to sleep fails as it wakes. On
+    /// some systems the clock says then that it ran all the while: the next
+    /// walk does not wait for as long.
+    #[tokio::test]
+    async fn the_time_asleep_is_no_pause() {
+        let (me, room) = (
+            user_id!("@me:walks.example"),
+            room_id!("!attic:walks.example"),
+        );
+        let mut walk = Walk::try_of_order(me, room).await.expect("the first");
+        // As if asked for before that. No further back: some clocks begin as
+        // the computer starts.
+        walk.asked -= Duration::from_secs(10 * 60);
+        drop(walk);
+        let until = *turn(me, Read::Order(room.to_owned())).lock().await;
+        let pause = until
+            .expect("a pause")
+            .saturating_duration_since(Instant::now());
+        assert!(pause <= Duration::from_secs(60), "{pause:?}");
     }
 
     /// Judging a notification reads the room's history for up to 20 seconds,

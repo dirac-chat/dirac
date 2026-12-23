@@ -233,12 +233,14 @@ impl MembersFetched {
         }
     }
 
-    /// One asked at `asked` that ended now.
+    /// One asked at `asked` that ended now. It ran for no longer than a list
+    /// that lacks members waits for the next: the clock may count the hours a
+    /// computer slept with it under way.
     fn since(asked: Instant, failed: bool) -> Self {
         let at = Instant::now();
         Self {
             at,
-            ran: at.saturating_duration_since(asked),
+            ran: at.saturating_duration_since(asked).min(MEMBERS_LACKING),
             failed,
             skipped: false,
         }
@@ -2776,7 +2778,8 @@ impl Active {
                 drop(gate);
                 // The list may fall behind again at once, or not come at all:
                 // the homeserver rests for as long as it worked on this one.
-                let mut rest = Instant::now().saturating_duration_since(started);
+                let ran = Instant::now().saturating_duration_since(started);
+                let mut rest = crate::error::still_at_work(ran);
                 if let Err(error) = prepared {
                     tracing::debug!(room = %room.room_id(), %error, "could not keep the room ready to encrypt");
                     rest = rest.max(KEEP_READY_RETRY);
@@ -3694,6 +3697,11 @@ mod member_list_tests {
         assert_eq!(after(1, true, call), MEMBERS_FAILED);
         assert_eq!(after(1, true, MembersFor::Caller), MEMBERS_KEY_FAILED);
         assert_eq!(after(1, false, MembersFor::Caller), MEMBERS_LACKING);
+
+        // Failed as the computer woke, having run all the while by its clock.
+        let asleep = Duration::from_secs(10 * 60);
+        let slept = MembersFetched::since(Instant::now() - asleep, true);
+        assert_eq!(slept.next(MembersFor::Lacking) - slept.at, MEMBERS_LACKING);
     }
 
     fn member_event(user: &str, name: &str, membership: &str, ts: u64) -> Value {
