@@ -65,6 +65,8 @@ import { useTypingNotice } from '../../hooks/useTypingNotice';
 import { usePrepareToEncrypt } from '../../hooks/usePrepareToEncrypt';
 import { useEscapeWhile } from '../../hooks/useEscapeWhile';
 import { takeEscape } from '../../utils/escapeTaken';
+import { overlayOpen } from '../../utils/dom';
+import { pointerInput } from '../../utils/pointerInput';
 import { useFilePicker } from '../../hooks/useFilePicker';
 import { useFilePasteHandler } from '../../hooks/useFilePasteHandler';
 import { isEditorLocked, lockEditor } from '../../components/editor/lock';
@@ -1339,6 +1341,12 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
         requestAnimationFrame(() => ReactEditor.focus(editor));
         return;
       }
+      // With a mouse or trackpad no keyboard comes to the screen.
+      if (pointerInput() === 'mouse') {
+        unmountEmojiBoard();
+        requestAnimationFrame(() => ReactEditor.focus(editor));
+        return;
+      }
       // Raise the keyboard first, but keep the panel up until it actually
       // arrives (the effect below unmounts on keyboardHeight > 0). Fallback in
       // case focus can't raise the keyboard (then just collapse the panel).
@@ -1352,6 +1360,20 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
     useEffect(() => {
       if (closingEmojiRef.current && keyboardHeight > 0) unmountEmojiBoard();
     }, [keyboardHeight, unmountEmojiBoard]);
+
+    // Escape on an attached keyboard closes the inline board, as it does the
+    // desktop's, and does not read the room.
+    useEffect(() => {
+      if (!inlineEmoji || emojiBoardTab === undefined) return undefined;
+      const onKeyDown = (evt: KeyboardEvent) => {
+        if (!isKeyHotkey('escape', evt) || evt.isComposing || overlayOpen()) return;
+        takeEscape(evt);
+        unmountEmojiBoard();
+        requestAnimationFrame(() => ReactEditor.focus(editor));
+      };
+      window.addEventListener('keydown', onKeyDown, true);
+      return () => window.removeEventListener('keydown', onKeyDown, true);
+    }, [editor, emojiBoardTab, inlineEmoji, unmountEmojiBoard]);
 
     // Clear any pending fallback timer on unmount.
     useEffect(() => () => window.clearTimeout(closeFallbackRef.current), []);
