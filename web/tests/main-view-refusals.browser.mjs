@@ -59,8 +59,10 @@ await mainViewSuite((check) => {
 
   check('a link to a message that is gone says so and shows the newest', {}, async (view) => {
     const { page } = view;
-    await page.goto(`${page.url().split('#')[0]}#${at}/$gone`);
-    await page.reload();
+    // From another page: the app that is open would answer first, and go on from there.
+    const app = page.url().split('#')[0];
+    await page.goto('about:blank');
+    await page.goto(`${app}#${at}/$gone`);
     await page.getByText(NOT_FOUND, { exact: true }).waitFor();
     await view.sees(view.message('See you at the pier'));
 
