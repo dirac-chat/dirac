@@ -94,6 +94,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - When a file is too large to be sent and the list of files is closed, sending opens it, so that you see why nothing goes out.
 - A file exactly as large as your homeserver allows can be sent.
 - When you reply with files and a command that writes, such as `/me` or `/shrug`, only the words are the reply. The files were a second reply to the same message.
+- The browser asks before it closes Dirac or loads it again while files wait to be sent. They were lost without a word.
 
 ### Writing messages
 

@@ -119,6 +119,15 @@ export const roomIdToHandedFilesAtomFamily = atomFamily<string, PrimitiveAtom<Fi
   atom<File[]>([])
 );
 
+/** Whether files wait in any draft to be sent. Unlike its words they are only in memory. */
+export const anyFilesWaiting = (store: ReturnType<typeof createStore>): boolean =>
+  Array.from(roomIdToUploadItemsAtomFamily.getParams()).some(
+    (key) => store.get(roomIdToUploadItemsAtomFamily(key)).length > 0
+  ) ||
+  Array.from(roomIdToHandedFilesAtomFamily.getParams()).some(
+    (key) => store.get(roomIdToHandedFilesAtomFamily(key)).length > 0
+  );
+
 export const roomUploadAtomFamily = createUploadAtomFamily();
 
 export type RoomIdToMsgAction =
