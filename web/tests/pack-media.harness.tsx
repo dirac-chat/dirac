@@ -52,6 +52,8 @@ const store = createStore();
 const drawerRef = React.createRef<HTMLDivElement>();
 const drawerPreview = atom<any>(undefined);
 let uploads: { size: number; type: string; url: string }[] = [];
+/** The files of `uploads`, as the homeserver gives them back. */
+let uploadedFiles: Blob[] = [];
 let applied: { draft: PackContent; base: PackContent }[] = [];
 let packs = 0;
 let uploadFailure = false;
@@ -92,6 +94,7 @@ backend.handle('media.upload', async ({ file, mimeType, progress }) => {
   if (uploadFailure) throw backendError('network', 'Simulated upload failure');
   const url = `mxc://uploaded/${uploads.length}`;
   uploads.push({ size: staged.size, type: mimeType, url });
+  uploadedFiles.push(staged);
   return { url };
 });
 backend.handle('raw.request', async ({ method, path }) => {
@@ -223,6 +226,13 @@ const api = {
   },
   abortedUploads: () => abortedUploads,
   uploads: () => uploads,
+  uploadedBytes: async (index: number) =>
+    Array.from(new Uint8Array(await uploadedFiles[index].arrayBuffer())),
+  /** Nothing of the pictures is kept here any more, as in a browser that stores no files. */
+  forget: async () => {
+    clearMediaCache();
+    await clearPackMediaStore();
+  },
   applied: () => applied,
   failUploads: (value: boolean) => {
     uploadFailure = value;
@@ -230,6 +240,7 @@ const api = {
   reset: async () => {
     root.render(null);
     uploads = [];
+    uploadedFiles = [];
     applied = [];
     uploadFailure = false;
     uploadHold?.resolve();

@@ -28,12 +28,20 @@ await page.route('**/__media/**', async (route) => {
   });
   const thumbnail = new URL(request.url()).searchParams.get('width');
   const animated = animatedResponses && !(thumbnail && stillThumbnails);
+  // What the page uploaded comes back as it was.
+  const uploaded = /\/__media\/uploaded\/(\d+)/.exec(request.url())?.[1];
   if (refuseAll) await route.fulfill({ status: refuseAll, body: 'Refused' });
   else if (failThumbnail && thumbnail) await route.fulfill({ status: 404, body: 'No thumbnail' });
   else if (failOriginal && !thumbnail) await route.fulfill({ status: 404, body: 'No original' });
   else if (corruptThumbnail && thumbnail)
     await route.fulfill({ contentType: 'image/png', body: 'broken' });
-  else
+  else if (uploaded) {
+    const { type } = (await run('uploads'))[uploaded];
+    await route.fulfill({
+      contentType: type,
+      body: Buffer.from(await run('uploadedBytes', Number(uploaded))),
+    });
+  } else
     await route.fulfill({
       contentType: animated ? 'image/gif' : 'image/png',
       body: animated ? animation : graphic,
@@ -125,6 +133,13 @@ try {
   const count = (await run('uploads')).length;
   await save.waitFor({ state: 'detached' });
   await shrinkAll.click();
+  await page.getByText('None could be made smaller.').waitFor();
+  assert.equal((await run('uploads')).length, count);
+  // Nor from the file the homeserver has, where the browser kept none.
+  await run('forget');
+  requests = [];
+  await shrinkAll.click();
+  await eventually(() => requests.some(({ url }) => url.includes('/uploaded/')));
   await page.getByText('None could be made smaller.').waitFor();
   assert.equal((await run('uploads')).length, count);
   await run('reset');
