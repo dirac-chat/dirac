@@ -167,7 +167,7 @@ check('the page says what the space is and lists its rooms, joined or not', asyn
   assert.deepEqual(await rows(LOCAL), ['harbor', 'north']);
   await group(SPACE).getByRole('heading', { name: 'Rooms 11' }).waitFor();
   await group(LOCAL).getByRole('heading', { name: 'Local groups 2' }).waitFor();
-  assert.equal(await row('astro').locator('[data-testid="unread-badge"]').innerText(), '2');
+  await eventually(() => row('astro').locator('[data-testid="unread-badge"]').innerText(), '2');
   assert.equal(await row('news').locator('[data-testid="unread-badge"]').innerText(), '');
   await row('talk').getByText('3 talking').waitFor();
   await row('gear').getByText('Suggested').waitFor();

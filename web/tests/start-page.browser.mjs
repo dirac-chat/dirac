@@ -322,6 +322,8 @@ await mainViewSuite((check) => {
       await view.sees(view.message('See you at the pier'));
       await view.world('setRoomListLoaded', false);
       await forgetAll(view);
+      // What was told before the rooms went has been heard too.
+      await view.row('Harbor Plans').waitFor({ state: 'detached' });
       await go(view, '/home/');
       await start(view).waitFor();
       await page.waitForTimeout(400);
