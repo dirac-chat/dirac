@@ -104,6 +104,13 @@ jobs:
           cargo clippy -p dirac-host-web --target wasm32-unknown-unknown -- -D warnings
           # SQLite in it is compiled from C, with the runner's clang.
           cargo clippy -p dirac-index-web --target wasm32-unknown-unknown -- -D warnings
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+      - name: The list of licenses is current
+        # The crates of every app, read again; the script tests compare what
+        # needs no Rust.
+        run: node ../scripts/licenses.mjs check
       - name: The UI's generated types are current
         run: |
           cargo run -p dirac-protocol --bin gen_ts -- "$RUNNER_TEMP/protocol.gen.ts"

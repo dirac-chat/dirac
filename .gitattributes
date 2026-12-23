@@ -1,3 +1,5 @@
 # Tauri plugin builds regenerate these with LF on every build; keep the
 # checkout in LF so autocrlf doesn't flag them as modified afterward.
 src-tauri/plugins/*/permissions/** text eol=lf
+# Written by npm run licenses.
+web/licenses/gathered.json text eol=lf linguist-generated

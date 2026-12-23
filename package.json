@@ -16,6 +16,7 @@
     "android:setup": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/setup-android.ps1",
     "set-version": "node scripts/set-version.mjs",
     "changelog": "node scripts/changelog.mjs",
+    "licenses": "node scripts/licenses.mjs",
     "release:prepare": "node scripts/release.mjs prepare",
     "release:check": "node scripts/release.mjs check",
     "test": "node --test \"scripts/*.test.mjs\" \"gateway/*/*.test.mjs\""
