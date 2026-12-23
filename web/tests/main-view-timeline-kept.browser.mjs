@@ -107,13 +107,7 @@ await mainViewSuite((check) => {
   });
 
   /** Scrolls up over more messages than the page holds at a time. */
-  const scrollFar = async (view) => {
-    await eventually(async () => {
-      await view.wheel(-1500);
-      return view.inSight(view.message('Trail note 40'));
-    }, true);
-    await restingRows(view);
-  };
+  const scrollFar = (view) => goToNote(view, 40);
 
   check('an edit goes on wherever one scrolls meanwhile', {}, async (view) => {
     await view.world('push', TRAIL, { id: '$mine', sender: ME, text: 'My own note' });
