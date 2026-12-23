@@ -75,6 +75,10 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 - In Safari, in the Mac app and on an iPad, a room, pin or space can be dragged again right after one was let go outside its list. That next drag did nothing.
 
+### Writing messages
+
+- In Safari, the message box takes the cursor back after you pick an emoji. Now and then it did not.
+
 ## [v2.0.0-alpha.18] - 2026-12-23
 
 ### Phones and tablets

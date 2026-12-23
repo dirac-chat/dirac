@@ -1,0 +1,28 @@
+diff --git a/node_modules/slate-dom/dist/index.es.js b/node_modules/slate-dom/dist/index.es.js
+index 846966d..77e6ed5 100644
+--- a/node_modules/slate-dom/dist/index.es.js
++++ b/node_modules/slate-dom/dist/index.es.js
+@@ -623,7 +623,22 @@ const DOMEditor = {
+     const el = DOMEditor.toDOMNode(editor, editor);
+     const root = DOMEditor.findDocumentOrShadowRoot(editor);
+     if (root.activeElement !== el) {
+-      const domRange = editor.selection && root instanceof Document ? DOMEditor.toDOMRange(editor, editor.selection) : null;
++      let domRange = null;
++      try {
++        domRange = editor.selection && root instanceof Document ? DOMEditor.toDOMRange(editor, editor.selection) : null;
++      } catch (error) {
++        // Dirac patch: the changes are applied, but not drawn yet (WebKit can
++        // take longer than the wait above). Thrown here, the editor was left
++        // without the focus. After the last wait it gets the focus alone.
++        if (options.retries > 1) {
++          setTimeout(() => {
++            DOMEditor.focus(editor, {
++              retries: options.retries - 1
++            });
++          }, 10);
++          return;
++        }
++      }
+       // Create a new selection in the top of the document if missing
+       if (!editor.selection) {
+         Transforms.select(editor, Editor.start(editor, []));
