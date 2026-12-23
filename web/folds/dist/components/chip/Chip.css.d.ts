@@ -1,5 +1,6 @@
 import { ComplexStyleRule } from "@vanilla-extract/css";
 import { RecipeVariants } from "@vanilla-extract/recipes";
+declare const UIBeforeAfterSpace: `var(--${string})`;
 export declare const Chip: import("@vanilla-extract/recipes").RuntimeFn<{
     variant: {
         Background: ComplexStyleRule;
@@ -14,24 +15,24 @@ export declare const Chip: import("@vanilla-extract/recipes").RuntimeFn<{
     size: {
         "400": {
             vars: {
-                [x: string]: `var(--${string})` | `var(--${string}, ${string})` | `var(--${string}, ${number})`;
+                [UIBeforeAfterSpace]: `var(--${string})`;
             };
             height: string;
-            padding: `0 var(--${string})` | `0 var(--${string}, ${string})` | `0 var(--${string}, ${number})`;
-            gap: `var(--${string})` | `var(--${string}, ${string})` | `var(--${string}, ${number})`;
+            padding: `0 var(--${string})`;
+            gap: `var(--${string})`;
         };
         "500": {
             vars: {
-                [x: string]: `var(--${string})` | `var(--${string}, ${string})` | `var(--${string}, ${number})`;
+                [UIBeforeAfterSpace]: `var(--${string})`;
             };
             height: string;
-            padding: `0 var(--${string})` | `0 var(--${string}, ${string})` | `0 var(--${string}, ${number})`;
-            gap: `var(--${string})` | `var(--${string}, ${string})` | `var(--${string}, ${number})`;
+            padding: `0 var(--${string})`;
+            gap: `var(--${string})`;
         };
     };
     fill: {
         Soft: {
-            backgroundColor: `var(--${string})` | `var(--${string}, ${string})` | `var(--${string}, ${number})`;
+            backgroundColor: `var(--${string})`;
         };
         None: {
             backgroundColor: "transparent";
@@ -39,7 +40,7 @@ export declare const Chip: import("@vanilla-extract/recipes").RuntimeFn<{
     };
     outlined: {
         true: {
-            border: `var(--${string}) solid var(--${string})` | `var(--${string}) solid var(--${string}, ${string})` | `var(--${string}) solid var(--${string}, ${number})` | `var(--${string}, ${string}) solid var(--${string})` | `var(--${string}, ${string}) solid var(--${string}, ${string})` | `var(--${string}, ${string}) solid var(--${string}, ${number})` | `var(--${string}, ${number}) solid var(--${string})` | `var(--${string}, ${number}) solid var(--${string}, ${string})` | `var(--${string}, ${number}) solid var(--${string}, ${number})`;
+            border: `var(--${string}) solid var(--${string})`;
         };
     };
     radii: {
@@ -51,4 +52,5 @@ export declare const Chip: import("@vanilla-extract/recipes").RuntimeFn<{
         Pill: string;
     };
 }>;
-export declare type ChipVariants = RecipeVariants<typeof Chip>;
+export type ChipVariants = RecipeVariants<typeof Chip>;
+export {};

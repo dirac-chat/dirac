@@ -27,7 +27,7 @@ export declare const IconButton: import("@vanilla-extract/recipes").RuntimeFn<{
     };
     fill: {
         Soft: {
-            backgroundColor: `var(--${string})` | `var(--${string}, ${string})` | `var(--${string}, ${number})`;
+            backgroundColor: `var(--${string})`;
         };
         None: {
             backgroundColor: "transparent";
@@ -35,7 +35,7 @@ export declare const IconButton: import("@vanilla-extract/recipes").RuntimeFn<{
     };
     outlined: {
         true: {
-            boxShadow: `inset 0 0 0 var(--${string}) var(--${string})` | `inset 0 0 0 var(--${string}) var(--${string}, ${string})` | `inset 0 0 0 var(--${string}) var(--${string}, ${number})` | `inset 0 0 0 var(--${string}, ${string}) var(--${string})` | `inset 0 0 0 var(--${string}, ${string}) var(--${string}, ${string})` | `inset 0 0 0 var(--${string}, ${string}) var(--${string}, ${number})` | `inset 0 0 0 var(--${string}, ${number}) var(--${string})` | `inset 0 0 0 var(--${string}, ${number}) var(--${string}, ${string})` | `inset 0 0 0 var(--${string}, ${number}) var(--${string}, ${number})`;
+            boxShadow: `inset 0 0 0 var(--${string}) var(--${string})`;
         };
     };
     radii: {
@@ -47,4 +47,4 @@ export declare const IconButton: import("@vanilla-extract/recipes").RuntimeFn<{
         Pill: string;
     };
 }>;
-export declare type IconButtonVariants = RecipeVariants<typeof IconButton>;
+export type IconButtonVariants = RecipeVariants<typeof IconButton>;

@@ -1,24 +1,25 @@
 import { RecipeVariants } from "@vanilla-extract/recipes";
+declare const avatarSize: `var(--${string})`;
 export declare const Avatar: import("@vanilla-extract/recipes").RuntimeFn<{
     size: {
         "200": {
             vars: {
-                [x: string]: string;
+                [avatarSize]: string;
             };
         };
         "300": {
             vars: {
-                [x: string]: string;
+                [avatarSize]: string;
             };
         };
         "400": {
             vars: {
-                [x: string]: string;
+                [avatarSize]: string;
             };
         };
         "500": {
             vars: {
-                [x: string]: string;
+                [avatarSize]: string;
             };
         };
     };
@@ -31,6 +32,7 @@ export declare const Avatar: import("@vanilla-extract/recipes").RuntimeFn<{
         Pill: string;
     };
 }>;
-export declare type AvatarVariants = RecipeVariants<typeof Avatar>;
+export type AvatarVariants = RecipeVariants<typeof Avatar>;
 export declare const AvatarImage: string;
 export declare const AvatarFallback: string;
+export {};

@@ -1,5 +1,7 @@
 import { ComplexStyleRule } from "@vanilla-extract/css";
 import { RecipeVariants } from "@vanilla-extract/recipes";
+declare const SpinnerOuterColor: `var(--${string})`;
+declare const SpinnerInnerColor: `var(--${string})`;
 export declare const Spinner: import("@vanilla-extract/recipes").RuntimeFn<{
     size: {
         Inherit: string;
@@ -21,17 +23,20 @@ export declare const Spinner: import("@vanilla-extract/recipes").RuntimeFn<{
     fill: {
         Solid: {
             vars: {
-                [x: string]: `var(--${string})` | `var(--${string}, ${string})` | `var(--${string}, ${number})`;
+                [SpinnerOuterColor]: `var(--${string})`;
+                [SpinnerInnerColor]: `var(--${string})`;
             };
         };
         Soft: {
             vars: {
-                [x: string]: `var(--${string})` | `var(--${string}, ${string})` | `var(--${string}, ${number})`;
+                [SpinnerOuterColor]: `var(--${string})`;
+                [SpinnerInnerColor]: `var(--${string})`;
             };
         };
     };
 }>;
-export declare type SpinnerVariants = RecipeVariants<typeof Spinner>;
+export type SpinnerVariants = RecipeVariants<typeof Spinner>;
 export declare const SpinnerSvg: string;
 export declare const SpinnerOuter: string;
 export declare const SpinnerInner: string;
+export {};

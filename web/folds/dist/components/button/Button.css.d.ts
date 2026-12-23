@@ -1,30 +1,33 @@
 import { ComplexStyleRule } from "@vanilla-extract/css";
 import { RecipeVariants } from "@vanilla-extract/recipes";
+declare const Hover: `var(--${string})`;
+declare const Active: `var(--${string})`;
+declare const UIBeforeAfterSpace: `var(--${string})`;
 export declare const Button: import("@vanilla-extract/recipes").RuntimeFn<{
     size: {
         "300": {
             vars: {
-                [x: string]: `var(--${string})` | `var(--${string}, ${string})` | `var(--${string}, ${number})`;
+                [UIBeforeAfterSpace]: `var(--${string})`;
             };
             height: string;
-            gap: `var(--${string})` | `var(--${string}, ${string})` | `var(--${string}, ${number})`;
-            padding: `0 var(--${string})` | `0 var(--${string}, ${string})` | `0 var(--${string}, ${number})`;
+            gap: `var(--${string})`;
+            padding: `0 var(--${string})`;
         };
         "400": {
             vars: {
-                [x: string]: `var(--${string})` | `var(--${string}, ${string})` | `var(--${string}, ${number})`;
+                [UIBeforeAfterSpace]: `var(--${string})`;
             };
             height: string;
-            gap: `var(--${string})` | `var(--${string}, ${string})` | `var(--${string}, ${number})`;
-            padding: `0 var(--${string})` | `0 var(--${string}, ${string})` | `0 var(--${string}, ${number})`;
+            gap: `var(--${string})`;
+            padding: `0 var(--${string})`;
         };
         "500": {
             vars: {
-                [x: string]: `var(--${string})` | `var(--${string}, ${string})` | `var(--${string}, ${number})`;
+                [UIBeforeAfterSpace]: `var(--${string})`;
             };
             height: string;
-            gap: `var(--${string})` | `var(--${string}, ${string})` | `var(--${string}, ${number})`;
-            padding: `0 var(--${string})` | `0 var(--${string}, ${string})` | `0 var(--${string}, ${number})`;
+            gap: `var(--${string})`;
+            padding: `0 var(--${string})`;
         };
     };
     variant: {
@@ -37,32 +40,35 @@ export declare const Button: import("@vanilla-extract/recipes").RuntimeFn<{
     fill: {
         Solid: {
             vars: {
-                [x: string]: `var(--${string})` | `var(--${string}, ${string})` | `var(--${string}, ${number})`;
+                [Hover]: `var(--${string})`;
+                [Active]: `var(--${string})`;
             };
-            backgroundColor: `var(--${string})` | `var(--${string}, ${string})` | `var(--${string}, ${number})`;
-            color: `var(--${string})` | `var(--${string}, ${string})` | `var(--${string}, ${number})`;
-            borderColor: `var(--${string})` | `var(--${string}, ${string})` | `var(--${string}, ${number})`;
+            backgroundColor: `var(--${string})`;
+            color: `var(--${string})`;
+            borderColor: `var(--${string})`;
         };
         Soft: {
             vars: {
-                [x: string]: `var(--${string})` | `var(--${string}, ${string})` | `var(--${string}, ${number})`;
+                [Hover]: `var(--${string})`;
+                [Active]: `var(--${string})`;
             };
-            backgroundColor: `var(--${string})` | `var(--${string}, ${string})` | `var(--${string}, ${number})`;
-            color: `var(--${string})` | `var(--${string}, ${string})` | `var(--${string}, ${number})`;
-            borderColor: `var(--${string})` | `var(--${string}, ${string})` | `var(--${string}, ${number})`;
+            backgroundColor: `var(--${string})`;
+            color: `var(--${string})`;
+            borderColor: `var(--${string})`;
         };
         None: {
             vars: {
-                [x: string]: `var(--${string})` | `var(--${string}, ${string})` | `var(--${string}, ${number})`;
+                [Hover]: `var(--${string})`;
+                [Active]: `var(--${string})`;
             };
             backgroundColor: "inherit";
-            color: `var(--${string})` | `var(--${string}, ${string})` | `var(--${string}, ${number})`;
-            borderColor: `var(--${string})` | `var(--${string}, ${string})` | `var(--${string}, ${number})`;
+            color: `var(--${string})`;
+            borderColor: `var(--${string})`;
         };
     };
     outlined: {
         true: {
-            borderWidth: `var(--${string})` | `var(--${string}, ${string})` | `var(--${string}, ${number})`;
+            borderWidth: `var(--${string})`;
         };
     };
     radii: {
@@ -74,4 +80,5 @@ export declare const Button: import("@vanilla-extract/recipes").RuntimeFn<{
         Pill: string;
     };
 }>;
-export declare type ButtonVariants = RecipeVariants<typeof Button>;
+export type ButtonVariants = RecipeVariants<typeof Button>;
+export {};
