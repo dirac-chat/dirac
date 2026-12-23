@@ -84,6 +84,31 @@ test('the place of a mistake in JSON is read from the message where it names one
   assert.equal(place(''), undefined);
 });
 
+test('a very flat or a very narrow video has a thumbnail a pixel wide', () => {
+  assert.deepEqual(getThumbnailDimensions(4000, 2), [400, 1]);
+  assert.deepEqual(getThumbnailDimensions(2, 4000), [1, 300]);
+  // Whole numbers stay whole, whatever they are divided by.
+  for (let height = 1; height <= 300; height += 1) {
+    assert.deepEqual(getThumbnailDimensions(400 * 7, height * 7), [400, height]);
+  }
+});
+
+test('the place of a mistake is found in the text where the message names none', () => {
+  const place = (text: string) => {
+    try {
+      JSON.parse(text.trim());
+    } catch (error) {
+      return syntaxErrorPosition(error as SyntaxError, text);
+    }
+    return assert.fail('no mistake');
+  };
+  assert.equal(place('{"a": x}'), 6);
+  assert.equal(place('  {"a": x}'), 8);
+  assert.equal(place('{"a": 1'), 7);
+  // The app's own error about a text that is JSON, but no object.
+  assert.equal(syntaxErrorPosition(new SyntaxError('must be a JSON object'), '[]'), undefined);
+});
+
 test('a click is a place without a size', () => {
   const event = { clientX: 12, clientY: 34, pageX: 100, pageY: 200 } as MouseEvent;
   assert.deepEqual(getMouseEventCords(event), { x: 12, y: 34, width: 0, height: 0 });

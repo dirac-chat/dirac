@@ -85,6 +85,22 @@ test('the names may depend on the query', () => {
   assert.deepEqual(Array.from(asked), ['bo']);
 });
 
+test('of two matches inside a word the earlier comes first, then the shorter text', () => {
+  assert.deepEqual(order('ann', ['xxannxxxx', 'xxann', 'xannxxxxxxxx', 'xxxann']), [
+    'xannxxxxxxxx',
+    'xxann',
+    'xxannxxxx',
+    'xxxann',
+  ]);
+});
+
+test('hostile names take no longer than others of their length', () => {
+  const size = 64 * 1024;
+  const start = performance.now();
+  order('aaaa', ['a'.repeat(size), 'a '.repeat(size), '_aaaa'.repeat(size), '.'.repeat(size)]);
+  assert.ok(performance.now() - start < 500);
+});
+
 test('signs in a query stand for themselves', () => {
   ['.', '*', '(', '[a', '\\', '+1', 'c++', '$', '^', '|', '{2}', '-'].forEach((query) => {
     const ordered = order(query, ['abc', `ab${query}`, query]);

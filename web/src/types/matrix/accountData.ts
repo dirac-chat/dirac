@@ -1,28 +1,23 @@
+/**
+ * Where an account keeps things on its homeserver. What was saved under a
+ * name is lost to the app when the name changes.
+ */
 export enum AccountDataEvent {
   PushRules = 'm.push_rules',
   Direct = 'm.direct',
-  IgnoredUserList = 'm.ignored_user_list',
 
+  // Shared with other clients
   CinnySpaces = 'in.cinny.spaces',
+  PoniesUserEmotes = 'im.ponies.user_emotes',
+  PoniesEmoteRooms = 'im.ponies.emote_rooms',
 
   DiracPinnedRooms = 'chat.dirac.pinned_rooms',
   DiracPinnedSpaces = 'chat.dirac.pinned_spaces',
   DiracHiddenMedia = 'chat.dirac.hidden_media',
   DiracRoomNotifications = 'chat.dirac.room_notifications',
-
-  ElementRecentEmoji = 'io.element.recent_emoji',
-
-  PoniesUserEmotes = 'im.ponies.user_emotes',
-  PoniesEmoteRooms = 'im.ponies.emote_rooms',
-
-  SecretStorageDefaultKey = 'm.secret_storage.default_key',
-
-  CrossSigningMaster = 'm.cross_signing.master',
-  CrossSigningSelf = 'm.cross_signing.self',
-  CrossSigningUser = 'm.cross_signing.user',
-  MegolmBackupV1 = 'm.megolm_backup.v1',
 }
 
+/** The rooms of the direct chats with each person, by user ID. */
 export type MDirectContent = Record<string, string[]>;
 
 export type DiracPinnedRoomsContent = {
@@ -30,61 +25,29 @@ export type DiracPinnedRoomsContent = {
 };
 
 export type DiracPinnedSpacesContent = {
-  // The spaces kept on the rail while the account's group is collapsed.
   room_ids?: string[];
 };
 
 export type DiracHiddenMediaContent = {
-  // Senders whose media renders blurred by default (per-user media filter).
+  /** People whose pictures and videos are blurred until asked for. */
   user_ids?: string[];
-  // Rooms where media is not auto-loaded at all (per-room auto-load switch).
+  /** Rooms that load no media by themselves. */
   room_ids?: string[];
 };
 
-// One room's dirac-only notification overrides, snake_case on the wire to
-// match `user_ids` / `room_ids`. `Mute Room` is deliberately absent: it travels
-// as the standard Matrix override push rule instead, so there is exactly one
-// source of truth for mute and no way for the two channels to disagree.
+/**
+ * What one room does otherwise than the account's defaults. The levels are
+ * plain texts, since a newer version may write ones this one does not know.
+ * A muted room is not among these: that is a push rule.
+ */
 export type DiracRoomNotificationOverrideContent = {
-  // RegularNotificationLevel, unvalidated: an unknown level from a newer
-  // client is sanitized back to "Default" on adopt rather than trusted here.
   regular?: string;
-  // SpecialNotificationLevel, same.
   special?: string;
-  // Only ever `true`; omitted when off.
+  /** Only ever `true`, or missing. */
   suppress_at_room?: boolean;
 };
 
 export type DiracRoomNotificationsContent = {
-  // Keyed by room ID. An absent room means every control is "Default".
+  /** By room ID; a room that is missing follows the defaults. */
   rooms?: Record<string, DiracRoomNotificationOverrideContent>;
-};
-
-export type SecretStorageDefaultKeyContent = {
-  key: string;
-};
-
-export type SecretStoragePassphraseContent = {
-  algorithm: string;
-  salt: string;
-  iterations: number;
-  bits?: number;
-};
-
-export type SecretStorageKeyContent = {
-  name?: string;
-  algorithm: string;
-  iv?: string;
-  mac?: string;
-  passphrase?: SecretStoragePassphraseContent;
-};
-
-export type SecretContent = {
-  iv: string;
-  ciphertext: string;
-  mac: string;
-};
-
-export type SecretAccountData = {
-  encrypted: Record<string, SecretContent>;
 };

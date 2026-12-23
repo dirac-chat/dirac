@@ -1,156 +1,147 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
-  MatchHandler,
-  KeptSearch,
   AsyncSearchHandler,
   AsyncSearchOption,
+  KeptSearch,
   MatchQueryOption,
   NormalizeOption,
-  normalize,
   matchQuery,
+  normalize,
 } from '../utils/AsyncSearch';
-import { sanitizeForRegex } from '../utils/regex';
 
 export type UseAsyncSearchOptions = AsyncSearchOption & {
   matchOptions?: MatchQueryOption;
   normalizeOptions?: NormalizeOption;
 };
 
+/** The text, or the texts, an item is found by. */
 export type SearchItemStrGetter<TSearchItem extends object | string | number> = (
   searchItem: TSearchItem,
   query: string
 ) => string | string[];
 
-export type UseAsyncSearchResult<TSearchItem extends object | string | number> = {
+type UseAsyncSearchResult<TSearchItem extends object | string | number> = {
+  /** The query as it was compared (`normalize`). */
   query: string;
   items: TSearchItem[];
 };
 
-type ScopedResult<TSearchItem extends object | string | number> =
-  UseAsyncSearchResult<TSearchItem> & { scope: unknown };
-
-export type SearchResetHandler = () => void;
-
-const performMatch = (
-  target: string | string[],
+/** The first of an item's texts that matches the query, as it was compared. */
+const matchingText = <TSearchItem extends object | string | number>(
+  item: TSearchItem,
   query: string,
+  getItemStr: SearchItemStrGetter<TSearchItem>,
   options?: UseAsyncSearchOptions
 ): string | undefined => {
-  if (Array.isArray(target)) {
-    const matchTarget = target.find((i) =>
-      matchQuery(normalize(i, options?.normalizeOptions), query, options?.matchOptions)
-    );
-    return matchTarget ? normalize(matchTarget, options?.normalizeOptions) : undefined;
+  const texts = getItemStr(item, query);
+  const list = Array.isArray(texts) ? texts : [texts];
+  for (let i = 0; i < list.length; i += 1) {
+    const text = normalize(list[i], options?.normalizeOptions);
+    if (matchQuery(text, query, options?.matchOptions)) return text;
   }
-
-  const normalizedTargetStr = normalize(target, options?.normalizeOptions);
-  const matches = matchQuery(normalizedTargetStr, query, options?.matchOptions);
-  return matches ? normalizedTargetStr : undefined;
+  return undefined;
 };
 
+/** How well the query is found in a text, the best last. */
+enum Closeness {
+  None,
+  Inside,
+  WordStart,
+  WholeWord,
+}
+
+// An underscore ends a word: it does in the names of emoji.
+const isWordCharacter = (character: string | undefined): boolean =>
+  character !== undefined && /[a-z0-9]/i.test(character);
+
+const closenessOf = (text: string, query: string): Closeness => {
+  const startsWord = isWordCharacter(query[0]);
+  const endsWord = isWordCharacter(query[query.length - 1]);
+  let best = Closeness.Inside;
+  if (!startsWord) return best;
+  for (let at = text.indexOf(query); at !== -1; at = text.indexOf(query, at + 1)) {
+    if (!isWordCharacter(text[at - 1])) {
+      if (endsWord && !isWordCharacter(text[at + query.length])) return Closeness.WholeWord;
+      best = Closeness.WordStart;
+    }
+  }
+  return best;
+};
+
+/**
+ * The items, those closest to the query first: the query as a whole word,
+ * then at the start of one, both the shorter text first, then inside one,
+ * the earlier in the text first. Items that do not match come last, and
+ * equal ones keep their order. The query must be normalized already.
+ */
 export const orderSearchItems = <TSearchItem extends object | string | number>(
   query: string,
   items: TSearchItem[],
   getItemStr: SearchItemStrGetter<TSearchItem>,
   options?: UseAsyncSearchOptions
 ): TSearchItem[] => {
-  const orderedItems: TSearchItem[] = Array.from(items);
-
-  // we will consider "_" as word boundary char.
-  // because in more use-cases it is used. (like: emojishortcode)
-  const boundaryRegex = new RegExp(`(\\b|_)${sanitizeForRegex(query)}`);
-  const perfectBoundaryRegex = new RegExp(`(\\b|_)${sanitizeForRegex(query)}(\\b|_)`);
-
-  orderedItems.sort((i1, i2) => {
-    const str1 = performMatch(getItemStr(i1, query), query, options);
-    const str2 = performMatch(getItemStr(i2, query), query, options);
-
-    if (str1 === undefined && str2 === undefined) return 0;
-    if (str1 === undefined) return 1;
-    if (str2 === undefined) return -1;
-
-    let points1 = 0;
-    let points2 = 0;
-
-    // short string should score more
-    const pointsToSmallStr = (points: number) => {
-      if (str1.length < str2.length) points1 += points;
-      else if (str2.length < str1.length) points2 += points;
-    };
-    pointsToSmallStr(1);
-
-    // closes query match should score more
-    const indexIn1 = str1.indexOf(query);
-    const indexIn2 = str2.indexOf(query);
-    if (indexIn1 < indexIn2) points1 += 2;
-    else if (indexIn2 < indexIn1) points2 += 2;
-    else pointsToSmallStr(2);
-
-    // query match word start on boundary should score more
-    const boundaryIn1 = str1.match(boundaryRegex);
-    const boundaryIn2 = str2.match(boundaryRegex);
-    if (boundaryIn1 && boundaryIn2) pointsToSmallStr(4);
-    else if (boundaryIn1) points1 += 4;
-    else if (boundaryIn2) points2 += 4;
-
-    // query match word start and end on boundary should score more
-    const perfectBoundaryIn1 = str1.match(perfectBoundaryRegex);
-    const perfectBoundaryIn2 = str2.match(perfectBoundaryRegex);
-    if (perfectBoundaryIn1 && perfectBoundaryIn2) pointsToSmallStr(8);
-    else if (perfectBoundaryIn1) points1 += 8;
-    else if (perfectBoundaryIn2) points2 += 8;
-
-    return points2 - points1;
+  const ranked = items.map((item, index) => {
+    const text = matchingText(item, query, getItemStr, options);
+    if (text === undefined) return { item, index, closeness: Closeness.None, order: [0, 0] };
+    const closeness = closenessOf(text, query);
+    const place = text.indexOf(query);
+    const order = closeness === Closeness.Inside ? [place, text.length] : [text.length, place];
+    return { item, index, closeness, order };
   });
-
-  return orderedItems;
+  ranked.sort(
+    (a, b) =>
+      b.closeness - a.closeness ||
+      a.order[0] - b.order[0] ||
+      a.order[1] - b.order[1] ||
+      a.index - b.index
+  );
+  return ranked.map(({ item }) => item);
 };
 
 /**
- * A list filter. The result is kept per query: when `list` (or how it is
- * matched) changes, the same query runs over the new list and its complete
- * result replaces the old one in one step (`KeptSearch`). The result is
- * never cleared nor shown in part because the data changed; only the reset
- * handler, the user's own act, clears it.
+ * Searches a list for what is typed: the result, which is undefined until
+ * something is asked for, and the functions that ask and that clear it. When
+ * the list, the getter, the options or the scope change, the same query runs
+ * again, and the result stays until the new one is whole. They must be the
+ * same objects from one render to the next, or the search never ends.
  *
- * `scope` names which list the user chose, where they can choose (a kind of
- * room, say): a result of another scope is never returned, from the render
- * the scope changes in, while the new scope's result is on its way.
+ * A result is only given for the scope it was searched in (such as rooms or
+ * spaces): what was found in another is never shown.
  */
 export const useAsyncSearch = <TSearchItem extends object | string | number>(
   list: TSearchItem[],
   getItemStr: SearchItemStrGetter<TSearchItem>,
   options?: UseAsyncSearchOptions,
   scope?: unknown
-): [UseAsyncSearchResult<TSearchItem> | undefined, AsyncSearchHandler, SearchResetHandler] => {
-  const [result, setResult] = useState<ScopedResult<TSearchItem>>();
-  const [kept] = useState(() => new KeptSearch<TSearchItem, ScopedResult<TSearchItem>>(setResult));
+): [UseAsyncSearchResult<TSearchItem> | undefined, AsyncSearchHandler, () => void] => {
+  type Found = { scope: unknown; result: UseAsyncSearchResult<TSearchItem> };
+  const [found, setFound] = useState<Found>();
+  const [kept] = useState(() => new KeptSearch<TSearchItem, Found>(setFound));
+  const normalizeOptions = options?.normalizeOptions;
 
   useEffect(() => {
-    const handleMatch: MatchHandler<TSearchItem> = (item, query) =>
-      typeof performMatch(getItemStr(item, query), query, options) === 'string';
     kept.source(
       list,
-      handleMatch,
+      (item, query) => matchingText(item, query, getItemStr, options) !== undefined,
       (items, query) => ({
-        query,
-        items: orderSearchItems(query, items, getItemStr, options),
         scope,
+        result: { query, items: orderSearchItems(query, items, getItemStr, options) },
       }),
       options
     );
-  }, [kept, list, options, getItemStr, scope]);
+    return () => kept.stop();
+  }, [kept, list, getItemStr, options, scope]);
 
-  useEffect(() => () => kept.stop(), [kept]);
-
-  const normalizeOptions = options?.normalizeOptions;
-  const searchHandler: AsyncSearchHandler = useCallback(
-    (query) => kept.search(normalize(query, normalizeOptions)),
+  const reset = useCallback(() => kept.reset(), [kept]);
+  const search: AsyncSearchHandler = useCallback(
+    (query) => {
+      const text = normalize(query, normalizeOptions);
+      // Nothing but blanks asks for nothing.
+      if (text === '') kept.reset();
+      else kept.search(text);
+    },
     [kept, normalizeOptions]
   );
 
-  const resetHandler: SearchResetHandler = useCallback(() => kept.reset(), [kept]);
-
-  const shown = result && Object.is(result.scope, scope) ? result : undefined;
-  return [shown, searchHandler, resetHandler];
+  return [found && Object.is(found.scope, scope) ? found.result : undefined, search, reset];
 };

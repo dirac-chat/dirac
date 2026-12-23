@@ -1,69 +1,74 @@
 import { EncryptedAttachmentInfo, decryptAttachment } from 'browser-encrypt-attachment';
+import { BackendError } from '../../backend/client';
+import type { IImageInfo, IVideoInfo } from '../../types/matrix/common';
 import {
   MEDIA_TOO_LARGE,
-  MediaTooLargeError,
   MediaClient,
+  MediaTooLargeError,
   fetchNative,
   isNativeMediaSrc,
   nativeDecryptingSrc,
   nativeDecryptingThumbnailSrc,
   nativeWithin,
-  servedType,
   readWithin,
+  servedType,
 } from './media/mediaClient';
-import { IImageInfo, IVideoInfo } from '../../types/matrix/common';
-import { BackendError } from '../../backend/client';
+import { isServerName as isHost } from './serverName';
 
 export { MediaTooLargeError };
 
-const DOMAIN_REGEX = /\b(?:[a-zA-Z0-9-]+\.)+[a-zA-Z]{2,}\b/;
+/**
+ * Whether a text names a server, as the commands about people take it: its
+ * last part is of letters, such as "org", so that neither an IP address nor
+ * "localhost" is one. It may have a `*` or `?`, as in a room's server list.
+ */
+export const isServerName = (serverName: string): boolean => {
+  const name = serverName.replace(/[*?]/g, 'x');
+  if (!isHost(name)) return false;
+  const [host] = name.split(':', 1);
+  const labels = host.split('.').filter(Boolean);
+  // The letters of other scripts are written as "xn--" and more.
+  return labels.length > 1 && /^(?:[a-z]{2,}|xn--[a-z0-9-]+)$/i.test(labels[labels.length - 1]);
+};
 
-export const isServerName = (serverName: string): boolean => DOMAIN_REGEX.test(serverName);
+/** The name and the server of an ID; undefined for what is no such ID. */
+const partsOf = (id: string): { localPart: string; server: string } | undefined => {
+  if (!/^[@$+#]/.test(id) || /\s/.test(id)) return undefined;
+  const colon = id.indexOf(':');
+  const localPart = id.slice(1, colon);
+  const server = id.slice(colon + 1);
+  return colon !== -1 && localPart && server ? { localPart, server } : undefined;
+};
 
-const matchMxId = (id: string): RegExpMatchArray | null => id.match(/^([@$+#])([^\s:]+):(\S+)$/);
+export const getMxIdLocalPart = (userId: string): string | undefined => partsOf(userId)?.localPart;
 
-const validMxId = (id: string): boolean => !!matchMxId(id);
+/** The server of an ID, with its port. */
+export const getMxIdServer = (userId: string): string | undefined => partsOf(userId)?.server;
 
-export const getMxIdServer = (userId: string): string | undefined => matchMxId(userId)?.[3];
+export const isUserId = (id: string): boolean => id.startsWith('@') && !!partsOf(id);
 
-export const getMxIdLocalPart = (userId: string): string | undefined => matchMxId(userId)?.[2];
+export const isRoomAlias = (id: string): boolean => id.startsWith('#') && !!partsOf(id);
 
-export const isUserId = (id: string): boolean => validMxId(id) && id.startsWith('@');
-
+/** Rooms of newer versions have no server in their ID. */
 export const isRoomId = (id: string): boolean => id.startsWith('!');
 
-export const isRoomAlias = (id: string): boolean => validMxId(id) && id.startsWith('#');
-
-export const getImageInfo = (img: HTMLImageElement, fileOrBlob: File | Blob): IImageInfo => {
-  const info: IImageInfo = {};
-  info.w = img.width;
-  info.h = img.height;
-  info.mimetype = fileOrBlob.type;
-  info.size = fileOrBlob.size;
-  return info;
-};
-
-export const getVideoInfo = (video: HTMLVideoElement, fileOrBlob: File | Blob): IVideoInfo => {
-  const info: IVideoInfo = {};
-  info.duration = Number.isNaN(video.duration) ? undefined : Math.floor(video.duration * 1000);
-  info.w = video.videoWidth;
-  info.h = video.videoHeight;
-  info.mimetype = fileOrBlob.type;
-  info.size = fileOrBlob.size;
-  return info;
-};
-
-export const decryptFile = async (
-  dataBuffer: ArrayBuffer,
-  type: string,
-  encInfo: EncryptedAttachmentInfo
-): Promise<Blob> => {
-  const dataArray = await decryptAttachment(dataBuffer, encInfo);
-  const blob = new Blob([dataArray], { type });
-  return blob;
-};
-
 export type TUploadContent = File | Blob;
+
+export const getImageInfo = (img: HTMLImageElement, fileOrBlob: File | Blob): IImageInfo => ({
+  w: img.width,
+  h: img.height,
+  mimetype: fileOrBlob.type,
+  size: fileOrBlob.size,
+});
+
+export const getVideoInfo = (video: HTMLVideoElement, fileOrBlob: File | Blob): IVideoInfo => ({
+  w: video.videoWidth,
+  h: video.videoHeight,
+  mimetype: fileOrBlob.type,
+  size: fileOrBlob.size,
+  // A recording may not say how long it is.
+  duration: Number.isFinite(video.duration) ? Math.floor(video.duration * 1000) : undefined,
+});
 
 export const mxcUrlToHttp = (
   mx: Pick<MediaClient, 'mxcUrlToHttp'>,
@@ -85,46 +90,45 @@ export const mxcUrlToHttp = (
     useAuthentication
   );
 
-/** Whether `src` is an address of the site at `baseUrl`. */
 export const isSameOrigin = (src: string, baseUrl: string): boolean => {
   try {
-    return new URL(src).origin === new URL(baseUrl).origin;
+    const { origin } = new URL(src);
+    // Addresses without an origin of their own all say "null".
+    return origin !== 'null' && origin === new URL(baseUrl).origin;
   } catch {
     return false;
   }
 };
 
-// The access token must only ever ride on requests to our own homeserver. Some
-// media URLs (X/Twitter preview photos, remote og:image links) point at
-// third-party hosts; a bearer header there would leak the token and trip a
-// CORS preflight those hosts reject. Returns the token only for same-origin
-// (homeserver) URLs.
+/** The access token for a request to the homeserver, and for no other. */
 export const tokenForSameOrigin = (
   src: string,
   baseUrl: string,
   token: string | null | undefined
 ): string | null | undefined => (isSameOrigin(src, baseUrl) ? token : undefined);
 
-/**
- * A file, read whole; with `maxBytes`, read no further than that, and a
- * larger one refused as {@link MediaTooLargeError} (a preview is skipped
- * rather than read whole).
- */
+const requestInit = (accessToken?: string | null, signal?: AbortSignal): RequestInit => ({
+  headers: accessToken ? { Authorization: `Bearer ${accessToken}` } : undefined,
+  signal,
+});
+
+const refused = (response: Response): Error =>
+  new Error(`Media download failed: ${response.status}`);
+
+/** A file, of which no more than `maxBytes` is read. */
 export const downloadMedia = async (
   src: string,
   accessToken?: string | null,
   signal?: AbortSignal,
   maxBytes?: number
 ): Promise<Blob> => {
-  const headers: Record<string, string> = {};
-  if (accessToken) {
-    headers.Authorization = `Bearer ${accessToken}`;
-  }
-  const url = maxBytes === undefined ? src : nativeWithin(src, maxBytes);
-  const res = await fetchNative(url, { method: 'GET', headers, signal });
-  if (res.status === MEDIA_TOO_LARGE && isNativeMediaSrc(src)) throw new MediaTooLargeError();
-  if (!res.ok) throw new Error(`Media download failed: ${res.status}`);
-  return maxBytes === undefined ? res.blob() : readWithin(res, maxBytes);
+  const response = await fetchNative(
+    maxBytes === undefined ? src : nativeWithin(src, maxBytes),
+    requestInit(accessToken, signal)
+  );
+  if (response.status === MEDIA_TOO_LARGE && isNativeMediaSrc(src)) throw new MediaTooLargeError();
+  if (!response.ok) throw refused(response);
+  return maxBytes === undefined ? response.blob() : readWithin(response, maxBytes);
 };
 
 export const downloadEncryptedMedia = async (
@@ -133,16 +137,20 @@ export const downloadEncryptedMedia = async (
   accessToken?: string | null,
   maxBytes?: number
 ): Promise<Blob> => {
-  const encryptedContent = await downloadMedia(src, accessToken, undefined, maxBytes);
-  const decryptedContent = await decryptContent(await encryptedContent.arrayBuffer());
-
-  return decryptedContent;
+  const encrypted = await downloadMedia(src, accessToken, undefined, maxBytes);
+  return decryptContent(await encrypted.arrayBuffer());
 };
 
+/** Decrypts a file; one that was changed on its way rejects. */
+export const decryptFile = async (
+  dataBuffer: ArrayBuffer,
+  type: string,
+  encInfo: EncryptedAttachmentInfo
+): Promise<Blob> => new Blob([await decryptAttachment(dataBuffer, encInfo)], { type });
+
 /**
- * An encrypted file, decrypted, typed as `type`. In the desktop and mobile
- * apps the backend decrypts it (`src` is its download address); in a browser
- * the page downloads the ciphertext and decrypts it.
+ * An encrypted file, decrypted: by the page in a browser, and by the backend
+ * in the apps, which needs no token for it.
  */
 export const downloadDecryptedMedia = async (
   src: string,
@@ -151,158 +159,122 @@ export const downloadDecryptedMedia = async (
   accessToken?: string | null,
   maxBytes?: number
 ): Promise<Blob> => {
-  const file = nativeDecryptingSrc(src, encInfo);
-  const thumbnail = file ? undefined : nativeDecryptingThumbnailSrc(src, encInfo);
-  const native = file ?? thumbnail;
-  if (native) {
-    const decrypted = await downloadMedia(native, undefined, undefined, maxBytes);
-    return decrypted.slice(0, decrypted.size, servedType(type, decrypted.type, !!thumbnail));
+  const thumbnailSrc = nativeDecryptingThumbnailSrc(src, encInfo);
+  const decryptedSrc = thumbnailSrc ?? nativeDecryptingSrc(src, encInfo);
+  if (decryptedSrc) {
+    const blob = await downloadMedia(decryptedSrc, null, undefined, maxBytes);
+    return blob.slice(0, blob.size, servedType(type, blob.type, thumbnailSrc !== undefined));
   }
   return downloadEncryptedMedia(
     src,
-    (buf) => decryptFile(buf, type, encInfo),
+    (buffer) => decryptFile(buffer, type, encInfo),
     accessToken,
     maxBytes
   );
 };
 
-export type DownloadProgress = {
-  received: number;
-  // Undefined when the server omits Content-Length — callers should treat this
-  // as an indeterminate download (animated bar rather than a percentage).
-  total?: number;
-};
+/** How many bytes have come, of how many if the server says so. */
+export type DownloadProgress = { received: number; total?: number };
 
-export type DownloadMediaOptions = {
+type DownloadMediaOptions = {
   accessToken?: string | null;
   signal?: AbortSignal;
   onProgress?: (progress: DownloadProgress) => void;
-  // Drop-in replacement for the global fetch. Native builds pass the Tauri HTTP
-  // client here to download cross-origin URLs the webview's CORS policy blocks.
   fetchImpl?: (src: string, init?: RequestInit) => Promise<Response>;
 };
 
-// Like downloadMedia, but streams the response body so callers can report
-// progress and abort mid-flight. Falls back to a single blob read when the
-// runtime can't stream (no ReadableStream body).
 export const downloadMediaWithProgress = async (
   src: string,
-  { accessToken, signal, onProgress, fetchImpl }: DownloadMediaOptions = {}
+  { accessToken, signal, onProgress, fetchImpl = fetchNative }: DownloadMediaOptions = {}
 ): Promise<Blob> => {
-  const headers: Record<string, string> = {};
-  if (accessToken) {
-    headers.Authorization = `Bearer ${accessToken}`;
-  }
-  const res = await (fetchImpl ?? fetchNative)(src, { method: 'GET', headers, signal });
-  if (!res.ok) throw new Error(`Media download failed: ${res.status}`);
+  const response = await fetchImpl(src, requestInit(accessToken, signal));
+  if (!response.ok) throw refused(response);
 
-  const lengthHeader = res.headers.get('Content-Length');
-  const parsedTotal = lengthHeader ? parseInt(lengthHeader, 10) : NaN;
-  const total = Number.isFinite(parsedTotal) ? parsedTotal : undefined;
-  const contentType = res.headers.get('Content-Type') ?? undefined;
-
-  if (!res.body || typeof res.body.getReader !== 'function') {
-    const blob = await res.blob();
-    onProgress?.({ received: blob.size, total: total ?? blob.size });
+  const reader = response.body?.getReader();
+  if (!reader) {
+    const blob = await response.blob();
+    onProgress?.({ received: blob.size, total: blob.size });
     return blob;
   }
 
-  const reader = res.body.getReader();
-  const chunks: Uint8Array[] = [];
+  const total = Number(response.headers.get('Content-Length')) || undefined;
+  const parts: BlobPart[] = [];
   let received = 0;
-  onProgress?.({ received: 0, total });
+  onProgress?.({ received, total });
   for (;;) {
     // eslint-disable-next-line no-await-in-loop
     const { done, value } = await reader.read();
     if (done) break;
-    if (value) {
-      chunks.push(value);
-      received += value.length;
-      onProgress?.({ received, total });
-    }
+    parts.push(value);
+    received += value.byteLength;
+    onProgress?.({ received, total });
   }
-  return new Blob(chunks as BlobPart[], contentType ? { type: contentType } : undefined);
+  return new Blob(parts, { type: response.headers.get('Content-Type') ?? '' });
 };
 
-/** An item a batch of actions could not do, and why. */
-export type ActionFailure<T> = { item: T; index: number; error: unknown };
-
-/**
- * Runs an action for each item in turn, waiting out the homeserver's rate
- * limit and trying again a few times. Resolves with the items that failed,
- * in order; with `stopOnFailure` the items after the first failure are not
- * tried.
- */
-/** The longest a batch waits after a rate limit, whatever the homeserver asks. */
-export const MAX_RATE_LIMIT_WAIT_MS = 60_000;
-
-const sleepFor = (ms: number) =>
-  new Promise<void>((resolve) => {
+const wait = (ms: number): Promise<void> =>
+  new Promise((resolve) => {
     setTimeout(resolve, ms);
   });
 
+/** How long to wait where the homeserver does not say. */
+const RATE_LIMIT_WAIT_MS = 3000;
+const MAX_RATE_LIMIT_WAIT_MS = 60_000;
+
+type ActionFailure<T> = { item: T; index: number; error: unknown };
+
+/**
+ * Runs an action for each item, one after the other, and answers those that
+ * failed. When the homeserver says to slow down, the item is tried again
+ * after the wait it asks for, and those that follow keep more than that
+ * distance.
+ */
 export const rateLimitedActions = async <T, R = void>(
   data: T[],
   callback: (item: T, index: number) => Promise<R>,
-  {
-    maxRetryCount = 5,
-    stopOnFailure = false,
-    sleep = sleepFor,
-  }: { maxRetryCount?: number; stopOnFailure?: boolean; sleep?: (ms: number) => Promise<void> } = {}
+  options: {
+    maxRetryCount?: number;
+    stopOnFailure?: boolean;
+    sleep?: (ms: number) => Promise<void>;
+  } = {}
 ): Promise<ActionFailure<T>[]> => {
+  const { maxRetryCount = 5, stopOnFailure = false, sleep = wait } = options;
   const failures: ActionFailure<T>[] = [];
-  let actionInterval = 0;
-  const sleepForMs = sleep;
+  let pause = 0;
 
-  const performAction = async (dataItem: T, index: number, retryCount: number) => {
-    let err: unknown;
+  const perform = async (item: T, index: number, retriesLeft: number): Promise<void> => {
     try {
-      await callback(dataItem, index);
-      return true;
+      await callback(item, index);
     } catch (error) {
-      err = error;
+      const limited = error instanceof BackendError && error.matrix?.status === 429;
+      if (!limited || retriesLeft <= 0) {
+        failures.push({ item, index, error });
+        return;
+      }
+      const asked = error.matrix?.retryAfterMs ?? RATE_LIMIT_WAIT_MS;
+      pause = Math.min(asked * 1.5, MAX_RATE_LIMIT_WAIT_MS);
+      await sleep(Math.min(asked, MAX_RATE_LIMIT_WAIT_MS));
+      await perform(item, index, retriesLeft - 1);
     }
-
-    // Backend commands preserve the homeserver's status and retry delay.
-    const backendLimit = err instanceof BackendError ? err.matrix : undefined;
-    if (backendLimit?.status !== 429 || retryCount >= maxRetryCount) {
-      failures.push({ item: dataItem, index, error: err });
-      return false;
-    }
-
-    // A homeserver may ask for any wait at all: past the cap the batch goes
-    // on and, if still limited, counts it as a failed try.
-    const waitMS = Math.min(backendLimit.retryAfterMs ?? 3000, MAX_RATE_LIMIT_WAIT_MS);
-    actionInterval = Math.min(waitMS * 1.5, MAX_RATE_LIMIT_WAIT_MS);
-    await sleepForMs(waitMS);
-    return performAction(dataItem, index, retryCount + 1);
   };
 
-  for (let i = 0; i < data.length; i += 1) {
+  for (let index = 0; index < data.length; index += 1) {
+    if (stopOnFailure && failures.length > 0) break;
     // eslint-disable-next-line no-await-in-loop
-    const done = await performAction(data[i], i, 0);
-    if (!done && stopOnFailure) break;
-    if (actionInterval > 0 && i < data.length - 1) {
-      // eslint-disable-next-line no-await-in-loop
-      await sleepForMs(actionInterval);
-    }
+    if (index > 0 && pause > 0) await sleep(pause);
+    // eslint-disable-next-line no-await-in-loop
+    await perform(data[index], index, maxRetryCount);
   }
   return failures;
 };
 
-export const knockSupported = (version: string): boolean => {
-  const unsupportedVersion = ['1', '2', '3', '4', '5', '6'];
-  return !unsupportedVersion.includes(version);
-};
-export const restrictedSupported = (version: string): boolean => {
-  const unsupportedVersion = ['1', '2', '3', '4', '5', '6', '7'];
-  return !unsupportedVersion.includes(version);
-};
-export const knockRestrictedSupported = (version: string): boolean => {
-  const unsupportedVersion = ['1', '2', '3', '4', '5', '6', '7', '8', '9'];
-  return !unsupportedVersion.includes(version);
-};
-export const creatorsSupported = (version: string): boolean => {
-  const unsupportedVersion = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '11'];
-  return !unsupportedVersion.includes(version);
-};
+/** Whether a room version has what came with `first`: one we do not know is newer. */
+const since =
+  (first: number) =>
+  (version: string): boolean =>
+    !(Number(version) < first);
+
+export const knockSupported = since(7);
+export const restrictedSupported = since(8);
+export const knockRestrictedSupported = since(10);
+export const creatorsSupported = since(12);

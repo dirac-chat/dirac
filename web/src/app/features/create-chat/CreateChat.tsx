@@ -8,7 +8,7 @@ import { useCommand } from '../../../backend/hooks';
 import { BackendError } from '../../../backend/client';
 import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
 import { ErrorCode } from '../../cs-errorcode';
-import { millisecondsToMinutes } from '../../utils/common';
+import { waitInWords } from '../../utils/common';
 import { createRoomEncryptionState } from '../../components/create-room';
 import { useAlive } from '../../hooks/useAlive';
 import { getHomeRoomPath } from '../../pages/pathUtils';
@@ -124,9 +124,7 @@ export function CreateChat({ defaultUserId }: CreateChatProps) {
           <Text size="T300" style={{ color: color.Critical.Main }}>
             <b>
               {error instanceof BackendError && error.errcode === ErrorCode.M_LIMIT_EXCEEDED
-                ? `Server rate-limited your request for ${millisecondsToMinutes(
-                    error.matrix?.retryAfterMs ?? 0
-                  )} minutes!`
+                ? `Server rate-limited your request for ${waitInWords(error.matrix?.retryAfterMs)}!`
                 : error.message}
             </b>
           </Text>

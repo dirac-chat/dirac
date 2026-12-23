@@ -4,6 +4,18 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+### Fixed
+
+- Videos you send no longer get a black preview because their first picture was not ready yet, and very wide or narrow videos get a preview too.
+- Where the browser refuses Dirac the clipboard, or a page has none, copied text keeps its line breaks and its full length, and the focus stays where it was.
+- Typing only spaces in the member filter or the emoji search shows the whole list instead of nothing.
+- When a homeserver asks you to wait before you create another chat, room or space, Dirac says for how many seconds instead of "0 minutes".
+- An audio message no longer shows "0:60", or "NaN:NaN" when its length is unknown, and sizes just below a megabyte or gigabyte are written as one.
+- A flag, a family or a letter with an accent in front of a name is shown whole in an avatar without a picture, and spaces before a name no longer leave it blank.
+- A date that does not exist, such as February 31, is refused in the search filters instead of being taken for another day.
+- In the developer tools, the cursor goes to the mistake in the JSON in every browser.
+- A name made of nothing but accents can no longer make a search stall.
+
 ## [v2.0.0-alpha.16] - 2026-12-22
 
 ### Security
