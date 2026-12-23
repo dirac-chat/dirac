@@ -48,12 +48,13 @@ const asked = (view) =>
 /**
  * Opens a dialog over the room and checks how it takes keys. `start` is what
  * has the focus then; `back`, what has it once Escape closed the dialog;
- * `search` says that its field only searches: one Escape closes it, text or no.
+ * `search` says that its field only searches: one Escape closes it, text or no;
+ * `empties`, that the first one empties the field and stays in it.
  */
 const worked = async (
   view,
   name,
-  { open, shows, start, back = 'the message box', search = false }
+  { open, shows, start, back = 'the message box', search = false, empties = false }
 ) => {
   const { page, over } = view;
   const says = (what) => `${name}: ${what}`;
@@ -72,7 +73,11 @@ const worked = async (
   if (start.startsWith('field')) {
     const field = page.locator(':focus');
     assert.equal(await field.inputValue(), 'xyz', says('typed into its field'));
-    if (!search) {
+    if (empties) {
+      await page.keyboard.press('Escape');
+      await eventually(() => field.inputValue(), '', says('Escape empties the field'));
+      assert.equal(await focused(view), start, says('and stays in it'));
+    } else if (!search) {
       // One Escape never throws away what was typed: it only leaves the field.
       await page.keyboard.press('Escape');
       await eventually(() => focused(view), ITSELF, says('Escape leaves the field'));
@@ -177,8 +182,9 @@ await mainViewSuite((check) => {
     await eachOf(view, {
       Invite: {
         open: fromHeader(view, 'Invite'),
-        shows: 'Reason (Optional)',
-        start: 'field: User ID',
+        shows: 'Invite people',
+        start: 'field: Invite to Harbor Plans',
+        empties: true,
       },
       'Jump to Time': {
         open: fromHeader(view, 'Jump to Time'),

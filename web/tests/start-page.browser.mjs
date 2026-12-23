@@ -259,7 +259,12 @@ await mainViewSuite((check) => {
     await eventually(ways, all);
     // The list beside it does not offer the same once more.
     await page.getByText('No rooms yet', { exact: true }).waitFor();
-    assert.deepEqual(await view.listed(), ['Notifications', 'Invites', 'Message Search']);
+    assert.deepEqual(await view.listed(), [
+      'Notifications',
+      'Invites',
+      'Message Search',
+      'Explore Rooms',
+    ]);
 
     await view.world('addRoom', {
       roomId: '!watch:example.org',
@@ -284,7 +289,16 @@ await mainViewSuite((check) => {
     };
     await leads('1 invitation', '/home/invites/');
     await leads('Direct message', '/home/new-chat/');
-    await leads('Create a room', '/home/create/');
+    await leads('Explore Rooms', '/explore/example.org');
+    await way('Create a room').click();
+    await page.getByRole('dialog', { name: 'Create a room' }).waitFor();
+    await page.keyboard.press('Escape');
+    await page.getByRole('dialog', { name: 'Create a room' }).waitFor({ state: 'detached' });
+    await way('Set your name and picture').click();
+    const settings = page.getByTestId('settings');
+    await settings.getByRole('heading', { level: 1, name: 'Account' }).waitFor();
+    await page.keyboard.press('Escape');
+    await settings.waitFor({ state: 'detached' });
     await way('Copy user link').click();
     await way('Copied').waitFor();
     await view.copies(`https://matrix.to/#/${ME}`);
