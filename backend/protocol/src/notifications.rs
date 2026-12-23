@@ -259,10 +259,10 @@ pub struct NotificationsPage {
 }
 
 /// This device's notification settings: what an event does, by what it is
-/// and where it was sent. The settings themselves are kept by the UI; the
-/// backend matches events against them for the counts in the `rooms` and
-/// `accounts` streams, for the `notifications` stream and for what the
-/// timeline marks, and keeps the last ones it was given for the next start.
+/// and where it was sent. The UI hands them over; the backend matches events
+/// against them for the counts in the `rooms` and `accounts` streams, for the
+/// `notifications` stream and for what the timeline marks, and keeps the last
+/// ones it was given for the next start.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
@@ -280,6 +280,11 @@ pub struct UnreadRules {
     pub keyword_match: KeywordMatch,
     /// The rooms that set something of their own.
     pub rooms: Vec<RoomUnreadRule>,
+    /// The levels and keywords are the account's (`settings` stream): the
+    /// backend goes by what it knows of those, also while no UI runs, and
+    /// by the ones given here only where it knows nothing yet.
+    #[serde(default)]
+    pub from_settings: bool,
 }
 
 impl Default for UnreadRules {
@@ -295,6 +300,7 @@ impl Default for UnreadRules {
             keywords: Vec::new(),
             keyword_match: KeywordMatch::default(),
             rooms: Vec::new(),
+            from_settings: false,
         }
     }
 }

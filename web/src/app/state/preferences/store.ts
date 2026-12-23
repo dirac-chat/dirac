@@ -218,6 +218,23 @@ export class Settings {
     } else this.device.reload();
   }
 
+  /**
+   * Whether an account's own settings are what its backend says they are,
+   * and not this device's still, for the account to take over.
+   */
+  keptBy(account: string): boolean {
+    const kept = this.layer?.state?.kept.get(account);
+    return kept !== undefined && kept.offer === undefined;
+  }
+
+  /** Whether this device takes its settings from an account, and does not know them yet. */
+  awaits(account: string): boolean {
+    const you = this.layer?.state?.you;
+    if (you?.follows !== account) return false;
+    const { state, how } = you.halves.you;
+    return state === 'starting' && (how === 'take' || how === 'join');
+  }
+
   /** What rooms had set in the old store, for the first account that takes it over. */
   oldRoomOverrides(): unknown {
     return this.device.oldRoomOverrides();

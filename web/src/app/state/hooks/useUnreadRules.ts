@@ -6,6 +6,7 @@ import {
   useNotificationSettings,
 } from '../../hooks/useNotificationSettings';
 import { unreadRulesOf } from '../../notifications/unreadRules';
+import { settings as allSettings } from '../preferences';
 import { storedRoomNotificationOverrides } from '../roomNotificationOverrides';
 
 const warn = (error: unknown) => {
@@ -27,7 +28,13 @@ export const useUnreadRules = () => {
   const backend = useBackend();
   const account = useAccount();
   const settings = useNotificationSettings();
-  const rules = useMemo(() => JSON.stringify(unreadRulesOf(settings)), [settings]);
+  const keptByAccount = useSyncExternalStore(subscribeToNotificationSettings, () =>
+    allSettings.keptBy(account ?? '')
+  );
+  const rules = useMemo(
+    () => JSON.stringify(unreadRulesOf(settings, keptByAccount)),
+    [settings, keptByAccount]
+  );
 
   useEffect(() => {
     command('notifications.setRules', JSON.parse(rules)).catch(warn);
@@ -44,18 +51,27 @@ export const useUnreadRules = () => {
     [accounts, account]
   );
   const levels = useSyncExternalStore(subscribeToNotificationSettings, () =>
-    JSON.stringify(others.split('\n').filter(Boolean).map(globalNotificationSettingsOf))
+    JSON.stringify(
+      others
+        .split('\n')
+        .filter(Boolean)
+        .map((other) => [globalNotificationSettingsOf(other), allSettings.keptBy(other)])
+    )
   );
   useEffect(() => {
-    const globals = JSON.parse(levels) as ReturnType<typeof globalNotificationSettingsOf>[];
+    const globals = JSON.parse(levels) as [
+      ReturnType<typeof globalNotificationSettingsOf>,
+      boolean
+    ][];
     others
       .split('\n')
       .filter(Boolean)
       .forEach((other, index) => {
-        const theirs = unreadRulesOf({
-          ...globals[index],
-          roomOverrides: storedRoomNotificationOverrides(other),
-        });
+        const [global, kept] = globals[index];
+        const theirs = unreadRulesOf(
+          { ...global, roomOverrides: storedRoomNotificationOverrides(other) },
+          kept
+        );
         backend.request('notifications.setRules', theirs, other).catch(warn);
       });
   }, [backend, levels, others]);

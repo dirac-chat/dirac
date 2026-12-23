@@ -3625,10 +3625,10 @@ told?: number, };
 
 /**
  * This device's notification settings: what an event does, by what it is
- * and where it was sent. The settings themselves are kept by the UI; the
- * backend matches events against them for the counts in the `rooms` and
- * `accounts` streams, for the `notifications` stream and for what the
- * timeline marks, and keeps the last ones it was given for the next start.
+ * and where it was sent. The UI hands them over; the backend matches events
+ * against them for the counts in the `rooms` and `accounts` streams, for the
+ * `notifications` stream and for what the timeline marks, and keeps the last
+ * ones it was given for the next start.
  */
 export type UnreadRules = {
 /**
@@ -3647,7 +3647,13 @@ keywords: Array<string>, keywordMatch: KeywordMatch,
 /**
  * The rooms that set something of their own.
  */
-rooms: Array<RoomUnreadRule>, };
+rooms: Array<RoomUnreadRule>,
+/**
+ * The levels and keywords are the account's (`settings` stream): the
+ * backend goes by what it knows of those, also while no UI runs, and
+ * by the ones given here only where it knows nothing yet.
+ */
+fromSettings: boolean, };
 
 export type UnreadTotals = { notifications: number, mentions: number, };
 

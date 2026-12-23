@@ -294,6 +294,75 @@ async fn a_sign_out_writes_the_last_change_and_leaves_nothing_here() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_unread_rules_follow_a_change_made_elsewhere_without_a_ui() {
+    use dirac_protocol::notifications::{MessageLevel, UnreadRules};
+    const ACCOUNT: &str = "chat.dirac.account_settings";
+    let home = Shared::default();
+    let of = home.clone();
+    let (account, active, dir, _) = tests::signed_in(move |received| answer(&of, received)).await;
+    known(&active).await;
+    let given = UnreadRules {
+        from_settings: true,
+        ..UnreadRules::default()
+    };
+    account.inner.set_unread_rules(given).await.unwrap();
+    let level = |active: &Active| active.rules().rules.defaults.room;
+    assert_eq!(level(&active), MessageLevel::ShowUnread);
+    let says = |level: &str, time: u64| {
+        let theirs = json!({ "v": 1, "s": { "levels.room": { "v": level, "t": time } } });
+        home.lock().unwrap().put(ACCOUNT, theirs);
+    };
+    says("notifyLoud", 7);
+    until("followed", || level(&active) == MessageLevel::NotifyLoud).await;
+
+    // The next start knows it before it hears of the homeserver.
+    home.lock().unwrap().away = true;
+    drop(active);
+    let (account, active) = tests::restarted(account, &dir).await;
+    assert_eq!(level(&active), MessageLevel::NotifyLoud);
+    says("ignore", 8);
+    home.lock().unwrap().away = false;
+    until("followed", || level(&active) == MessageLevel::Ignore).await;
+    account.shutdown().await;
+    drop((account, active));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_record_that_cannot_be_read_does_not_stop_a_start() {
+    let home = Shared::default();
+    let of = home.clone();
+    let (account, active, dir, _) = tests::signed_in(move |received| answer(&of, received)).await;
+    known(&active).await;
+    active
+        .set_settings(change("theme", json!("dark")))
+        .await
+        .unwrap();
+    until("written", || home.lock().unwrap().has("theme") == "dark").await;
+    until("done", || !active.settings.shown.get().you.waiting).await;
+    let mut account = account;
+    let mut active = active;
+    for damaged in [
+        "",
+        "{\"user\":",
+        "7",
+        r#"{"user":"@me:example.org","record":{"known":[]}}"#,
+    ] {
+        let host = active.settings.host.clone();
+        drop(active);
+        account.shutdown().await;
+        host.save(&record_key("slot"), damaged).await.unwrap();
+        (account, active) = tests::restarted(account, &dir).await;
+        // The account has it.
+        until("back", || value(&active, "theme") == Some(json!("dark"))).await;
+    }
+    assert_eq!(home.lock().unwrap().asked.len(), 1, "nothing is written");
+    account.shutdown().await;
+    drop((account, active));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]
 fn a_content_has_one_print_however_it_is_written() {
     let one = print(r#"{"v":1,"s":{"theme":{"v":"dark","t":5}}}"#);

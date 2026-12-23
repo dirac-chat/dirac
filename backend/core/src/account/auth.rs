@@ -3839,6 +3839,8 @@ impl Inner {
             stored_blocked.users.clone(),
         ));
         let book = Arc::new(super::ledger::Book::default());
+        let settings =
+            super::settings::Settings::load(self.host.clone(), &self.slot, user_id.as_str()).await;
         let active = Arc::new(Active {
             client: client.clone(),
             sync: sync.clone(),
@@ -3860,8 +3862,9 @@ impl Inner {
             verifications,
             qr: Default::default(),
             unread_rules: watch::channel(Arc::new(
-                unread::Rules::new_with_blocked(
+                unread::Rules::with_settings(
                     self.load_unread_rules().await,
+                    &settings.current(),
                     Arc::new(stored_blocked.users),
                 )
                 // A fresh sign-in knows the list once its first sync is in.
@@ -3921,12 +3924,7 @@ impl Inner {
                 recovery.map(|binding| binding.previous_owner),
             ),
             emoji: Default::default(),
-            settings: super::settings::Settings::load(
-                self.host.clone(),
-                &self.slot,
-                user_id.as_str(),
-            )
-            .await,
+            settings,
             recency: Default::default(),
             own_typing: Default::default(),
             elsewhere: Arc::new(super::elsewhere::Elsewhere::new(

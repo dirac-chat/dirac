@@ -139,6 +139,11 @@ impl Settings {
         result
     }
 
+    /// What this device goes by now.
+    pub fn current(&self) -> AccountSettings {
+        self.shown.get()
+    }
+
     /// Keeps what changed on this device.
     async fn store(&self) {
         let mut stored = self.stored.lock().await;
@@ -296,6 +301,7 @@ pub(super) async fn run(active: Arc<Active>, listening: Listening) {
     let mut writes = FuturesUnordered::<BoxFuture<'_, Written>>::new();
     loop {
         settings.store().await;
+        active.rules_follow_settings();
         let (write, wait) = settings.with(|keeper, now| match keeper.due(now) {
             Some((at, kind)) if at <= now => (keeper.write(kind, now).map(|doc| (kind, doc)), None),
             Some((at, _)) => (None, Some(at - now)),
@@ -335,6 +341,21 @@ pub(super) async fn run(active: Arc<Active>, listening: Listening) {
 }
 
 impl Active {
+    /// Takes in the account's settings as `client`'s store holds them, which
+    /// a push's small sync just filled: what another device changed counts
+    /// for that push already, although this device's own sync is stopped.
+    pub(super) async fn take_settings_from(&self, client: &Client) {
+        for kind in Kind::ALL {
+            let event_type = kind.event_type().into();
+            if let Ok(Some(content)) = client.account().account_data_raw(event_type).await {
+                self.settings.arrived(kind, content.json().get());
+            }
+        }
+        self.rules_follow_settings();
+        // Kept, too.
+        self.settings.changed.notify_one();
+    }
+
     /// One write, sent once: when it is sent again is the keeper's to say.
     async fn write_settings(&self, kind: Kind, doc: Doc) -> Written {
         let Some(content) = doc.content(kind) else {
