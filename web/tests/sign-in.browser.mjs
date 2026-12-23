@@ -434,6 +434,19 @@ await signInSuite((check) => {
     }
   );
 
+  check(
+    'a browser that stores nothing signs in',
+    { at: '/home/!harbor:example.org', before: noStorage },
+    async (view) => {
+      await view.username.waitFor();
+      await view.logIn('robin', 'horse');
+      await eventually(() => view.alerts(), ['Invalid Username or Password.']);
+      await view.logIn();
+      await view.inside();
+      await view.page.getByTestId('room-title').filter({ hasText: 'Harbor Plans' }).waitFor();
+    }
+  );
+
   check('the keyboard alone signs in', { start: { servers } }, async (view) => {
     const { page, over } = view;
     const { keyboard } = page;

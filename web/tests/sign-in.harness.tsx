@@ -4,6 +4,7 @@
 // The suites open it at the app's own address (`support/signIn.mjs`), so
 // that single sign-on comes back to it as it does to the app.
 
+import './support/startStorage';
 import React, { useMemo } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Provider as JotaiProvider, getDefaultStore } from 'jotai';
