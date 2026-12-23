@@ -378,6 +378,17 @@ test('a day that the clocks begin at one o’clock begins then', () => {
   assert.equal(timeHourMinute(dateFor(2026, 4, 24, 'Africa/Cairo'), true, 'Africa/Cairo'), '01:00');
 });
 
+test('times that no calendar has need no date line between them, but one around them', () => {
+  const now = utc('2026-03-04T15:07');
+  [undefined, 'Not/AZone', 'UTC', KATHMANDU].forEach((zone) => {
+    assert.equal(inSameDay(1e300, 2e300, zone), true, zone);
+    assert.equal(inSameDay(8.65e15, 9e15, zone), true, zone);
+    assert.equal(inSameDay(NaN, 1e300, zone), true, zone);
+    assert.equal(inSameDay(now, 1e300, zone), false, zone);
+    assert.equal(inSameDay(1e300, now, zone), false, zone);
+  });
+});
+
 test('a time beyond what a clock can show stops nothing', () => {
   // Another homeserver can date an event as it likes.
   [NaN, 1e300, -1e300, 8.64e15, -8.64e15].forEach((ts) =>

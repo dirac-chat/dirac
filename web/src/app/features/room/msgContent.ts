@@ -251,15 +251,22 @@ export const getVideoMsgContent = async (item: TUploadItem): Promise<PreparedAtt
     content.info = getVideoInfo(videoEl, file);
     if (thumbBlob) {
       thumbnail = thumbnailOf(thumbBlob, dimensions);
+      // Of the thumbnail: the video itself may draw nothing outside the page.
+      const thumbUrl = URL.createObjectURL(thumbBlob);
+      const [pictureError, picture] = await to(loadImageElement(thumbUrl));
+      URL.revokeObjectURL(thumbUrl);
+      if (pictureError) console.warn(pictureError);
       // The backend fills in the rest of the thumbnail's details.
       content.info = {
         ...(content.info as MsgContent),
         thumbnail_info: {
-          [MATRIX_BLUR_HASH_PROPERTY_NAME]: encodeBlurHash(
-            videoEl,
-            512,
-            scaleYDimension(videoEl.videoWidth, 512, videoEl.videoHeight)
-          ),
+          [MATRIX_BLUR_HASH_PROPERTY_NAME]:
+            picture &&
+            encodeBlurHash(
+              picture,
+              512,
+              scaleYDimension(videoEl.videoWidth, 512, videoEl.videoHeight)
+            ),
         },
       };
     }

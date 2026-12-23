@@ -56,7 +56,7 @@ export const isInScrollView = (scrollElement: HTMLElement, childElement: HTMLEle
   return top >= 0 && bottom <= scrollElement.offsetHeight;
 };
 
-/** Whether the child is lower than the view. */
+/** Whether the child is shorter than the view. */
 export const canFitInScrollView = (
   scrollElement: HTMLElement,
   childElement: HTMLElement
@@ -86,12 +86,13 @@ export const scrollToBottom = (
 
 // Files
 
-/** The pickers that are open. Safari forgets an input that nothing holds. */
+/** The picker that is open. Safari forgets an input that nothing holds. */
 const openPickers = new Set<HTMLInputElement>();
 
 /**
  * Opens the system's file picker, for the types of `accept` if there are any,
- * and answers what was picked: undefined when the picker was closed without.
+ * and answers what was picked. A picker closed without a file never answers:
+ * browsers tell of it in their own ways, one of them also before the files.
  */
 export const selectFile = <M extends boolean | undefined = undefined>(
   accept: string,
@@ -104,14 +105,14 @@ export const selectFile = <M extends boolean | undefined = undefined>(
     input.type = 'file';
     input.multiple = multiple ?? false;
     if (accept) input.accept = accept;
-    const answer = () => {
+    input.addEventListener('change', () => {
       openPickers.delete(input);
       const files = Array.from(input.files ?? []);
       const picked = multiple && files.length > 0 ? files : files[0];
       resolve(picked as (M extends true ? File[] : File) | undefined);
-    };
-    input.addEventListener('change', answer);
-    input.addEventListener('cancel', answer);
+    });
+    // The one before was closed, or this one could not open.
+    openPickers.clear();
     openPickers.add(input);
     input.click();
   });
@@ -132,20 +133,46 @@ export const getVideoFileUrl = getFileUrl;
 // Pictures and videos
 
 /**
- * How a picture or video is asked for: other origins must allow it, so that
- * a canvas it is drawn on can be read.
+ * Loads a picture or video. Other origins are asked to allow it, or a canvas
+ * it is drawn on could not be read; what the page holds itself is not asked.
  */
-const crossOriginOf = (url: string): string | null =>
-  /^(?:blob|data):/i.test(url) ? null : 'anonymous';
+const setSource = (element: HTMLImageElement | HTMLVideoElement, url: string): void => {
+  const { protocol } = new URL(url, window.location.href);
+  if (!['blob:', 'data:'].includes(protocol)) element.setAttribute('crossorigin', 'anonymous');
+  element.setAttribute('src', url);
+};
 
-export const loadImageElement = (url: string): Promise<HTMLImageElement> =>
+/** Waits for an event of a picture or video; one that cannot be loaded rejects. */
+const reaches = (element: HTMLImageElement | HTMLVideoElement, event: string): Promise<void> =>
   new Promise((resolve, reject) => {
-    const img = document.createElement('img');
-    img.crossOrigin = crossOriginOf(url);
-    img.onload = () => resolve(img);
-    img.onerror = () => reject(new Error('the picture could not be loaded'));
-    img.src = url;
+    element.addEventListener(event, () => resolve(), { once: true });
+    element.addEventListener(
+      'error',
+      () => reject(new Error(`the ${element.localName} could not be loaded`)),
+      { once: true }
+    );
   });
+
+export const loadImageElement = async (url: string): Promise<HTMLImageElement> => {
+  const picture = new Image();
+  const loaded = reaches(picture, 'load');
+  setSource(picture, url);
+  await loaded;
+  return picture;
+};
+
+/** A picture or a video's frame drawn at a size; undefined without a canvas. */
+const drawn = (
+  source: HTMLImageElement | SVGImageElement | HTMLVideoElement,
+  width: number,
+  height: number,
+  settings?: CanvasRenderingContext2DSettings
+): { canvas: HTMLCanvasElement; context: CanvasRenderingContext2D } | undefined => {
+  const canvas = Object.assign(document.createElement('canvas'), { width, height });
+  const context = canvas.getContext('2d', settings);
+  context?.drawImage(source, 0, 0, width, height);
+  return context ? { canvas, context } : undefined;
+};
 
 const FRAME_SAMPLE = 8;
 
@@ -154,29 +181,58 @@ const FRAME_SAMPLE = 8;
  * also when its data is there, and the canvas stays empty.
  */
 const drawsFrame = (video: HTMLVideoElement): boolean => {
-  const canvas = document.createElement('canvas');
-  canvas.width = FRAME_SAMPLE;
-  canvas.height = FRAME_SAMPLE;
-  const context = canvas.getContext('2d', { willReadFrequently: true });
-  if (!context) return false;
-  context.drawImage(video, 0, 0, FRAME_SAMPLE, FRAME_SAMPLE);
-  const { data } = context.getImageData(0, 0, FRAME_SAMPLE, FRAME_SAMPLE);
-  return data.some((value, i) => i % 4 === 3 && value > 0);
+  const sample = drawn(video, FRAME_SAMPLE, FRAME_SAMPLE, { willReadFrequently: true });
+  const pixels = sample?.context.getImageData(0, 0, FRAME_SAMPLE, FRAME_SAMPLE).data;
+  return pixels?.some((value, i) => i % 4 === 3 && value > 0) ?? false;
 };
 
-/** How long a frame may take to be ready once its data is there. */
+/** How long a frame may take to be drawn once its data is there. */
 const FRAME_PATIENCE_MS = 5000;
+/** How long it may take once the browser says that it showed one. */
+const SHOWN_PATIENCE_MS = 200;
 const FRAME_CHECK_MS = 20;
 
-/** Waits until the video draws its frame, or has taken too long for it. */
-const frameReady = async (video: HTMLVideoElement): Promise<void> => {
-  const until = performance.now() + FRAME_PATIENCE_MS;
-  while (!drawsFrame(video) && performance.now() < until) {
-    // Not `requestVideoFrameCallback`: it never calls in a hidden tab.
+/**
+ * Waits until the video draws its frame, and tells whether it does. One that
+ * was shown and still draws nothing is transparent. The browser does not
+ * always say that it showed one: never in a hidden tab.
+ */
+const frameReady = async (video: HTMLVideoElement, shown: Promise<void>): Promise<boolean> => {
+  // A file with sound alone, or with a picture this browser cannot show.
+  if (video.videoWidth === 0) return false;
+  let until = performance.now() + FRAME_PATIENCE_MS;
+  shown.then(() => {
+    until = Math.min(until, performance.now() + SHOWN_PATIENCE_MS);
+  });
+  while (!drawsFrame(video)) {
+    if (performance.now() > until) return false;
     // eslint-disable-next-line no-await-in-loop
     await new Promise((resolve) => {
       setTimeout(resolve, FRAME_CHECK_MS);
     });
+  }
+  return true;
+};
+
+/**
+ * Has a video in the page, unseen, while `run` needs its picture: WebKit
+ * draws none of a video outside of it.
+ */
+const inPage = async <T>(video: HTMLVideoElement, run: () => Promise<T>): Promise<T> => {
+  if (video.isConnected) return run();
+  Object.assign(video.style, {
+    position: 'fixed',
+    top: '0',
+    width: '1px',
+    height: '1px',
+    opacity: '0',
+    pointerEvents: 'none',
+  });
+  document.body.append(video);
+  try {
+    return await run();
+  } finally {
+    video.remove();
   }
 };
 
@@ -187,27 +243,26 @@ const frameReady = async (video: HTMLVideoElement): Promise<void> => {
  */
 export const loadVideoElement = async (url: string): Promise<HTMLVideoElement> => {
   const video = document.createElement('video');
-  await new Promise<void>((resolve, reject) => {
-    video.crossOrigin = crossOriginOf(url);
-    video.muted = true;
-    video.playsInline = true;
-    // In WebKitGTK files fail to load, or the page's process ends, when more
-    // is loaded or the video is started before its metadata is there.
-    video.preload = 'metadata';
-    video.onloadedmetadata = () => {
-      // Safari loads no frame before it plays. Pausing ends the promise.
-      video.play().catch(() => undefined);
-    };
-    video.onloadeddata = () => {
-      video.pause();
-      resolve();
-    };
-    video.onerror = () =>
-      reject(new Error(video.error?.message || 'the video could not be loaded'));
-    video.src = url;
+  video.muted = true;
+  video.playsInline = true;
+  // In WebKitGTK files fail to load, or the page's process ends, when more
+  // is loaded or the video is started before its metadata is there.
+  video.preload = 'metadata';
+  const shown = new Promise<void>((resolve) => {
+    if ('requestVideoFrameCallback' in video) video.requestVideoFrameCallback(() => resolve());
   });
-  await frameReady(video);
-  return video;
+  return inPage(video, async () => {
+    const described = reaches(video, 'loadedmetadata');
+    setSource(video, url);
+    await described;
+    const begun = reaches(video, 'loadeddata');
+    // Safari loads no frame before it plays. Pausing ends the promise.
+    video.play().catch(() => undefined);
+    await begun;
+    video.pause();
+    await frameReady(video, shown);
+    return video;
+  });
 };
 
 const THUMBNAIL_WIDTH = 400;
@@ -232,16 +287,18 @@ export const getThumbnail = async (
   height: number,
   thumbnailMimeType = 'image/jpeg'
 ): Promise<Blob | undefined> => {
-  if (img instanceof HTMLVideoElement && !drawsFrame(img)) return undefined;
-  const canvas = document.createElement('canvas');
-  canvas.width = width;
-  canvas.height = height;
-  const context = canvas.getContext('2d');
-  if (!context) return undefined;
-  context.drawImage(img, 0, 0, width, height);
-  return new Promise((resolve) => {
-    canvas.toBlob((blob) => resolve(blob ?? undefined), thumbnailMimeType);
+  const picture =
+    img instanceof HTMLVideoElement
+      ? // Its frame was shown when it was loaded.
+        await inPage(img, async () =>
+          (await frameReady(img, Promise.resolve())) ? drawn(img, width, height) : undefined
+        )
+      : drawn(img, width, height);
+  const file = await new Promise<Blob | null | undefined>((made) => {
+    if (picture) picture.canvas.toBlob(made, thumbnailMimeType);
+    else made(undefined);
   });
+  return file ?? undefined;
 };
 
 // The clipboard
@@ -318,18 +375,21 @@ export const copyToClipboardWhenReady = async (text: Promise<string>): Promise<b
 
 /** Changes the icon of the tab, and names what it says. */
 export const setFavicon = (url: string, state: 'none' | 'unread' | 'highlight' = 'none'): void => {
-  const icon = document.getElementById('favicon');
-  icon?.setAttribute('href', url);
-  icon?.setAttribute('data-state', state);
+  const link = document.querySelector<HTMLLinkElement>('link#favicon');
+  if (!link) return;
+  link.href = url;
+  link.dataset.state = state;
 };
 
 /** The text decoded, or as it is when it cannot be. */
 export const tryDecodeURIComponent = (encodedURIComponent: string): string => {
+  let text = encodedURIComponent;
   try {
-    return decodeURIComponent(encodedURIComponent);
+    text = decodeURIComponent(text);
   } catch {
-    return encodedURIComponent;
+    // A `%` that begins no character: it is meant as it stands.
   }
+  return text;
 };
 
 /**
@@ -347,9 +407,7 @@ export const notificationPermission = (permission: NotificationPermission): bool
   'Notification' in window && window.Notification.permission === permission;
 
 /** The place of the pointer, for a menu to open at. */
-export const getMouseEventCords = (event: MouseEvent) => ({
-  x: event.clientX,
-  y: event.clientY,
-  width: 0,
-  height: 0,
-});
+export const getMouseEventCords = ({ clientX: x, clientY: y }: MouseEvent) => {
+  const noSize = { width: 0, height: 0 };
+  return { x, y, ...noSize };
+};

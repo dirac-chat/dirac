@@ -1,34 +1,27 @@
-export type NormalizeOption = {
-  caseSensitive?: boolean;
-  /**
-   * Whether other forms of a letter count as the letter: full-width ones,
-   * ligatures. An accent is the same letter however it is written.
-   */
-  normalizeUnicode?: boolean;
-  ignoreWhitespace?: boolean;
-};
+/** What a list can be made of to be searched. */
+type SearchItem = object | string | number;
 
-export type MatchQueryOption = {
-  /** Whether the query may be anywhere in the text, not only at its start. */
-  contain?: boolean;
-};
+type Switches<TName extends string> = Partial<Record<TName, boolean>>;
 
-export type AsyncSearchOption = {
-  /** The search stops at this many matches. */
-  limit?: number;
-};
+/**
+ * How texts are compared. Left out, `caseSensitive` is off and the others are
+ * on. With `normalizeUnicode` full-width letters and ligatures count as the
+ * letters they stand for; an accent is the same however it is written.
+ */
+export type NormalizeOption = Switches<'caseSensitive' | 'normalizeUnicode' | 'ignoreWhitespace'>;
 
-export type MatchHandler<TSearchItem extends object | string | number> = (
+/** With `contain` a query may be anywhere in a text, not only at its start. */
+export type MatchQueryOption = Switches<'contain'>;
+
+/** A search ends once it has found `limit` items. */
+export type AsyncSearchOption = Partial<Record<'limit', number>>;
+
+export type MatchHandler<TSearchItem extends SearchItem> = (
   item: TSearchItem,
   query: string
 ) => boolean;
 
 export type AsyncSearchHandler = (query: string) => void;
-
-type ResultHandler<TSearchItem extends object | string | number> = (
-  results: TSearchItem[],
-  query: string
-) => void;
 
 /**
  * More accents on one letter than any language has (Unicode's own limit is
@@ -37,11 +30,18 @@ type ResultHandler<TSearchItem extends object | string | number> = (
  */
 const ENDLESS_ACCENTS = /([\p{M}\uFF9E\uFF9F]{30})[\p{M}\uFF9E\uFF9F]+/gu;
 
+/**
+ * The letter i as Turkish writes it, in lower case: without its dot, and with
+ * the one its capital had. Whoever types it on another keyboard, or with
+ * another language set, types a plain one.
+ */
+const TURKISH_I = /\u0131|i\u0307/g;
+
 /** A text or a query as they are compared. */
 export const normalize = (str: string, options?: NormalizeOption): string => {
   const { caseSensitive = false, normalizeUnicode = true, ignoreWhitespace = true } = options ?? {};
   let text = str.replace(ENDLESS_ACCENTS, '$1').normalize(normalizeUnicode ? 'NFKC' : 'NFC');
-  if (!caseSensitive) text = text.toLowerCase();
+  if (!caseSensitive) text = text.toLowerCase().replace(TURKISH_I, 'i');
   return ignoreWhitespace ? text.replace(/\s/g, '') : text;
 };
 
@@ -56,10 +56,10 @@ const SLICE_MS = 8;
  * found, in the order of the list: a short list within the call, a long one
  * later. A search that is stopped, or replaced by the next, never answers.
  */
-export const AsyncSearch = <TSearchItem extends object | string | number>(
+export const AsyncSearch = <TSearchItem extends SearchItem>(
   list: TSearchItem[],
   match: MatchHandler<TSearchItem>,
-  onResult: ResultHandler<TSearchItem>,
+  onResult: (results: TSearchItem[], query: string) => void,
   options?: AsyncSearchOption
 ): [AsyncSearchHandler, () => void] => {
   const limit = options?.limit ?? Infinity;
@@ -94,12 +94,17 @@ export const AsyncSearch = <TSearchItem extends object | string | number>(
  * for the same query, and what was published stays until the new result is
  * whole: only a reset takes it away.
  */
-export class KeptSearch<TSearchItem extends object | string | number, TResult> {
+export class KeptSearch<TSearchItem extends SearchItem, TResult> {
+  /** What was asked for last, and not reset since. */
+  private asked?: string;
+
+  /** Searches the present list, once there is one. */
+  private begin?: AsyncSearchHandler;
+
+  /** Ends the search that runs, if one does. */
+  private end?: () => void;
+
   private readonly publish: (result: TResult | undefined) => void;
-
-  private query: string | undefined;
-
-  private current: [AsyncSearchHandler, () => void] | undefined;
 
   constructor(publish: (result: TResult | undefined) => void) {
     this.publish = publish;
@@ -111,28 +116,32 @@ export class KeptSearch<TSearchItem extends object | string | number, TResult> {
     toResult: (items: TSearchItem[], query: string) => TResult,
     options?: AsyncSearchOption
   ): void {
-    this.stop();
-    this.current = AsyncSearch(
-      list,
-      match,
-      (items, query) => this.publish(toResult(items, query)),
-      options
-    );
-    if (this.query !== undefined) this.search(this.query);
+    this.begin = (asked) => {
+      const answer = (items: TSearchItem[]) => this.publish(toResult(items, asked));
+      const [start, end] = AsyncSearch(list, match, answer, options);
+      this.end = end;
+      start(asked);
+    };
+    this.renew(this.asked);
   }
 
   search(query: string): void {
-    this.query = query;
-    this.current?.[0](query);
+    this.renew(query);
   }
 
   reset(): void {
-    this.stop();
-    this.query = undefined;
+    this.renew(undefined);
     this.publish(undefined);
   }
 
   stop(): void {
-    this.current?.[1]();
+    this.end?.();
+  }
+
+  /** Puts a search for `query`, or none, in the place of the one that runs. */
+  private renew(query: string | undefined): void {
+    this.stop();
+    this.asked = query;
+    if (query !== undefined) this.begin?.(query);
   }
 }

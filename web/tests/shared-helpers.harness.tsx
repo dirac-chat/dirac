@@ -13,6 +13,8 @@ import { checkIndexedDBSupport } from '../src/app/utils/featureCheck';
 import { useAsyncSearch } from '../src/app/hooks/useAsyncSearch';
 import { useAllJoinedRoomsSet } from '../src/app/hooks/useGetRoom';
 import { allRoomsAtom } from '../src/app/state/room-list/roomList';
+import { getVideoMsgContent } from '../src/app/features/room/msgContent';
+import type { TUploadItem } from '../src/app/state/room/roomInputDrafts';
 import colorMXID from '../src/util/colorMXID';
 
 type Search = ReturnType<typeof useAsyncSearch<string>>;
@@ -161,18 +163,30 @@ const nameColors = (theme: 'light' | 'dark') => {
   return { colors: Object.fromEntries(colors), text };
 };
 
-/** A short video of a red picture, 64 by 48. */
-const makeVideo = async (): Promise<Blob> => {
+/** A short video: of a red picture, 64 by 48, of a transparent one, or of sound alone. */
+const makeVideo = async (of: 'red' | 'nothing' | 'sound' = 'red'): Promise<Blob> => {
   const canvas = document.createElement('canvas');
   canvas.width = 64;
   canvas.height = 48;
   const context = canvas.getContext('2d')!;
   const draw = () => {
     context.fillStyle = 'rgb(255, 0, 0)';
-    context.fillRect(0, 0, 64, 48);
+    if (of === 'red') context.fillRect(0, 0, 64, 48);
+    else context.clearRect(0, 0, 64, 48);
   };
   draw();
-  const recorder = new MediaRecorder(canvas.captureStream(20), { mimeType: 'video/webm' });
+  let stream = canvas.captureStream(20);
+  if (of === 'sound') {
+    const audio = new AudioContext();
+    const output = audio.createMediaStreamDestination();
+    const tone = audio.createOscillator();
+    tone.connect(output);
+    tone.start();
+    stream = output.stream;
+  }
+  const recorder = new MediaRecorder(stream, {
+    mimeType: of === 'sound' ? 'audio/webm' : 'video/webm',
+  });
   const parts: Blob[] = [];
   recorder.addEventListener('dataavailable', (evt) => parts.push(evt.data));
   const stopped = new Promise((resolve) => {
@@ -194,6 +208,13 @@ const api = {
   rooms: roomsApi,
   nameColors,
   makeVideo,
+  /** A video as it is prepared to be sent. */
+  prepareVideo: (file: Blob) =>
+    getVideoMsgContent({
+      file,
+      originalFile: file,
+      metadata: { markedAsSpoiler: false },
+    } as TUploadItem),
   /** Puts the suite's own page content in place of the last. */
   stage(html: string) {
     document.getElementById('stage')!.innerHTML = html;

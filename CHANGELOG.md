@@ -15,6 +15,9 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - A date that does not exist, such as February 31, is refused in the search filters instead of being taken for another day.
 - In the developer tools, the cursor goes to the mistake in the JSON in every browser.
 - A name made of nothing but accents can no longer make a search stall.
+- Names with the Turkish letters İ and ı are found with a plain i, and the other way round.
+- Messages dated far beyond any calendar no longer have a date line between each two of them.
+- Commands that take server names, such as `/kick` and `/ban`, also take `localhost` and IP addresses.
 
 ## [v2.0.0-alpha.16] - 2026-12-22
 

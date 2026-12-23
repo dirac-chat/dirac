@@ -9,16 +9,21 @@ import {
 } from '../../types/matrix/room';
 import { readPollStart, textOf } from './pollContent';
 
-/** Every space the room is in, directly or around those, never the room itself. */
+/**
+ * Every space the room is in, directly or around those, never the room itself.
+ * Each comes with all that is around it before the next: a room opens in the
+ * first of its spaces.
+ */
 export const getAllParents = (roomToParents: RoomToParents, roomId: string): Set<string> => {
   const found = new Set<string>();
-  const waiting = [roomId];
+  const parentsOf = (id: string) => Array.from(roomToParents.get(id) ?? []).reverse();
+  /** The next at the end. */
+  const waiting = parentsOf(roomId);
   for (let id = waiting.pop(); id !== undefined; id = waiting.pop()) {
-    roomToParents.get(id)?.forEach((parent) => {
-      if (parent === roomId || found.has(parent)) return;
-      found.add(parent);
-      waiting.push(parent);
-    });
+    if (id !== roomId && !found.has(id)) {
+      found.add(id);
+      waiting.push(...parentsOf(id));
+    }
   }
   return found;
 };
@@ -81,34 +86,35 @@ export const trimReplyFromBody = (body: string): string => {
   return body[end + 1] === '\n' ? body.slice(end + 2) : body;
 };
 
-const REPLY_END = '</mx-reply>';
+/**
+ * A formatted message without the quote that older clients put before a reply:
+ * what follows the last end of one.
+ */
+export const trimReplyFromFormattedBody = (formattedBody: string): string =>
+  formattedBody.split('</mx-reply>').pop() ?? '';
 
-/** A formatted message without the quote that older clients put before a reply. */
-export const trimReplyFromFormattedBody = (formattedBody: string): string => {
-  const end = formattedBody.lastIndexOf(REPLY_END);
-  return end === -1 ? formattedBody : formattedBody.slice(end + REPLY_END.length);
-};
+type EventContent = Record<string, unknown>;
+
+const pollWords = (content: EventContent) =>
+  ['Poll', readPollStart(content)?.question].filter(Boolean).join(': ');
+const pollEndWords = (content: EventContent) => textOf(content) ?? 'Poll ended';
+
+/** What is said of an event that has no text of its own, by its type. */
+const EVENT_WORDS = new Map<string, (content: EventContent) => string>([
+  [StablePollStart, pollWords],
+  [MessageEvent.PollStart, pollWords],
+  [StablePollEnd, pollEndWords],
+  [MessageEvent.PollEnd, pollEndWords],
+  [MessageEvent.Sticker, () => 'Sticker'],
+]);
 
 /** The words that stand for an event where only its text is shown. */
 export const getEventDisplayBody = (
   eventType: string,
-  content: Record<string, unknown>
+  content: EventContent
 ): string | undefined => {
-  if (typeof content.body === 'string' && content.body) return content.body;
-  switch (eventType) {
-    case MessageEvent.Sticker:
-      return 'Sticker';
-    case MessageEvent.PollStart:
-    case StablePollStart: {
-      const question = readPollStart(content)?.question;
-      return question ? `Poll: ${question}` : 'Poll';
-    }
-    case MessageEvent.PollEnd:
-    case StablePollEnd:
-      return textOf(content) ?? 'Poll ended';
-    default:
-      return undefined;
-  }
+  const { body } = content;
+  return body && typeof body === 'string' ? body : EVENT_WORDS.get(eventType)?.(content);
 };
 
 type Mentions = { user_ids?: string[]; room?: boolean };
