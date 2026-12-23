@@ -100,6 +100,10 @@ const inView = (view) =>
     return seen;
   });
 
+/** A button of the rail, by its whole name. */
+const tileOf = (view, name) =>
+  view.page.getByTestId('rail-scroll').getByRole('button', { name, exact: true });
+
 /** The words of what has the focus. */
 const focused = (page) => page.evaluate(() => document.activeElement.innerText.trim());
 
@@ -162,6 +166,26 @@ await mainViewSuite((check) => {
       await view.world('forget', idOf('Quay 01'));
       await view.row('Quay 01').waitFor({ state: 'detached' });
       await eventually(() => focused(page), 'Quay 07');
+    }
+  );
+
+  check(
+    'a screen reader is told what is open and closed',
+    { at: inSpace(GUILD), world: fullSpace.slice(2, 3) },
+    async (view) => {
+      const { page } = view;
+      const told = (role, options) =>
+        page
+          .getByTestId(/^(space|home)-room-list$/)
+          .getByRole(role, options)
+          .evaluateAll((all) => all.map((one) => one.innerText.trim()));
+      await view.button('Crafts').click();
+      await eventually(() => told('button', { expanded: false }), ['CRAFTS']);
+      assert.deepEqual(await told('button', { expanded: true }), ['ROOMS']);
+      await tileOf(view, 'Robin Vale: Home').click();
+      await view.button('People').click();
+      await eventually(() => told('button', { expanded: false }), ['PEOPLE']);
+      assert.deepEqual(await told('button', { expanded: true }), ['ROOMS']);
     }
   );
 

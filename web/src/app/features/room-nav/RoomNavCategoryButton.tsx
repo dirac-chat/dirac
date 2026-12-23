@@ -10,6 +10,7 @@ export const RoomNavCategoryButton = as<'button', { closed?: boolean }>(
       className={classNames(css.CategoryButton, TouchReach, className)}
       variant="Background"
       radii="Pill"
+      aria-expanded={!closed}
       before={
         <Icon
           className={css.CategoryButtonIcon}
