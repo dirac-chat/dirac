@@ -72,15 +72,37 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - In a private window of Safari, images can be added to an emoji or sticker pack. Their upload never came to an end.
 - When you go from one text file to another, or a message with code changes, the last lines always get their numbers and colors. Now and then they did not, and Dirac kept the processor busy until you left.
 
+### Writing messages
+
+- In Safari, the message box takes the cursor back after you pick an emoji. Now and then it did not.
+
 ### Rooms and search
 
+- The filters of a message search list people by picture and name, those who wrote, were mentioned or reacted lately first, and find them by name as well as by user ID. Nobody moves in the list while you choose.
+- Rooms, sites, kinds of messages, reactions and dates of a message search are chosen in the same box as people. It opens beside the menu instead of over it, ticks what is chosen, and works with the arrow keys. Choose as many as you like: the search starts once the box closes.
+- The filters that are on show the picture of the person or room, or the emoji, and stand beside the filter they belong to.
+- "All filters…" in the menu of the search bar closes the menu.
 - In Safari, in the Mac app and on an iPad, a room, pin or space can be dragged again right after one was let go outside its list. That next drag did nothing.
 - In a space's lobby, the first spaces and rooms on the screen can always be dragged to another place. They often stayed where they were, in Safari almost always.
 - On a slow device, what you open from a menu stays open. It could close again at once, as if nothing had happened.
 
-### Writing messages
+### Phones and tablets
 
-- In Safari, the message box takes the cursor back after you pick an emoji. Now and then it did not.
+- On an iPad or iPhone, a flick through a room's history runs on to its end, back and forward. When older or newer messages were added on the way, the view jumped away, at times past hundreds of messages at once.
+
+### Screen readers and the keyboard
+
+- Screen readers are told more: which room, space or choice is the open one, whether a section, menu or toolbar is open and whether a button is busy, what sets two buttons for one person or file apart, how many unread messages, mentions or invites a room, space or account has, and, once each, that a message failed to send, a download or a call failed, something went wrong in a dialog, the connection was lost or a search has results.
+- With the keyboard, pictures in messages and "Read more" in link previews open with Enter, and closing a menu with Escape goes back to where you were instead of to the top of the window.
+
+### When your homeserver is slow or refuses requests
+
+- The order and folders of your spaces, and the rooms you pin in your lists, are no longer lost when your homeserver refuses requests or cannot be reached and you close Dirac. What you move or pin there shows at once, and it is added to what you changed on another device meanwhile instead of replacing it.
+- When Dirac starts, your spaces stand in your own order from the first moment. They could show in another order for a blink.
+
+### Everything else
+
+- Verifying a device or a person by emoji no longer stops at "Getting ready to compare..." when both sides choose emoji at the same moment. It ended after a minute with "It took too long."
 
 ## [v2.0.0-alpha.18] - 2026-12-23
 
