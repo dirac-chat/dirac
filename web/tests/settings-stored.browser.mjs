@@ -705,6 +705,37 @@ try {
     await done();
   }
 
+  // --- A storage another tab empties: this one goes on with what it shows, and
+  // writes none of it back, not even with the next change.
+  {
+    const clock = '24-Hour Time Format';
+    const { page, context, done } = await open({ page: 'GeneralPage' });
+    await switchOf(page, clock).click();
+    const other = await open({ page: 'GeneralPage', context });
+    await eventually(() => isOn(switchOf(other.page, clock)), 'true');
+    // What comes after the clearing has come once this has.
+    await other.page.evaluate(() => {
+      window.addEventListener('storage', ({ key }) => {
+        if (key === 'after') document.body.dataset.heard = 'yes';
+      });
+    });
+    await page.evaluate(() => {
+      localStorage.clear();
+      localStorage.setItem('after', '1');
+    });
+    await other.page.waitForFunction(() => document.body.dataset.heard === 'yes');
+    assert.equal(await isOn(switchOf(other.page, clock)), 'true');
+    assert.equal(await storedSettings(page), null, 'nothing is written back by itself');
+    await switchOf(other.page, 'Markdown Formatting').click();
+    assert.deepEqual(await storedSettings(page), { isMarkdown: false });
+    assert.equal(await isOn(switchOf(other.page, clock)), 'true');
+    await other.page.reload();
+    await switchOf(other.page, clock).waitFor();
+    assert.equal(await isOn(switchOf(other.page, clock)), 'false', 'the next start has no more');
+    await other.done();
+    await done();
+  }
+
   console.log(JSON.stringify({ passed: true, switches, options }));
 } finally {
   await browser.close();
