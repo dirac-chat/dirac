@@ -224,6 +224,16 @@ const useNonPassiveWheel = (
   }, [ref, enabled]);
 };
 
+/** What WebKit tells of a pinch: on a touchpad alone, of fingers on glass beside their touches. */
+type PinchEvent = UIEvent & {
+  /** How far apart the fingers are, as a multiple of how far they were. */
+  scale: number;
+  clientX: number;
+  clientY: number;
+};
+
+const PINCH_EVENTS = ['gesturestart', 'gesturechange', 'gestureend'];
+
 /** How far a wheel or a touchpad goes for one step of the zoom, in pixels. */
 const WHEEL_STEP = 50;
 /** The same for two fingers drawn apart on a touchpad, which tell of less. */
@@ -499,7 +509,7 @@ export const ImageViewer = as<'div', ImageViewerProps>(
     const compactControls = useMediaQuery(IMAGE_VIEWER_COMPACT_CONTROLS_QUERY);
     const galleryItemHeight = compactControls ? GALLERY_ITEM_HEIGHT_COMPACT : GALLERY_ITEM_HEIGHT;
     const { zoom, zoomIn, zoomOut, setZoom } = useZoom(0.2);
-    // Fingers on the picture: it goes where they go, at once.
+    // Fingers on the picture, or a pinch on a touchpad: it goes where they go, at once.
     const [touched, setTouched] = useState(false);
     // The wheel or a touchpad turns on before the last step is shown.
     const [hurried, setHurried] = useState(false);
@@ -1395,6 +1405,52 @@ export const ImageViewer = as<'div', ImageViewerProps>(
     const handleContentTouchCancel: React.TouchEventHandler<HTMLDivElement> = () => {
       letGo();
     };
+
+    /** A pinch on a touchpad: the picture is held where the pointer is. */
+    const touchpadPinchRef = useRef<{ startZoom: number; at: TouchPoint; held: TouchPoint }>(
+      undefined
+    );
+    const handlePinchEvent = (event: PinchEvent) => {
+      // Else the page is zoomed, or the same is told as turns of the wheel.
+      event.preventDefault();
+      if (event.type === 'gesturestart') {
+        // Fingers on glass are followed by their touches.
+        if (touchGestureRef.current) return;
+        const { zoom: startZoom, pan: startPan } = viewRef.current;
+        const at = fromMiddle({ x: event.clientX, y: event.clientY });
+        const held = {
+          x: at.x / startZoom - startPan.translateX,
+          y: at.y / startZoom - startPan.translateY,
+        };
+        touchpadPinchRef.current = { startZoom, at, held };
+        setTouched(true);
+        return;
+      }
+      const pinch = touchpadPinchRef.current;
+      if (!pinch) return;
+      if (event.type === 'gestureend' || touchGestureRef.current) {
+        touchpadPinchRef.current = undefined;
+        if (!touchGestureRef.current) letGo();
+        return;
+      }
+      const nextZoom = clampImageViewerZoom(pinch.startZoom * event.scale);
+      showView({
+        zoom: nextZoom,
+        pan: {
+          translateX: pinch.at.x / nextZoom - pinch.held.x,
+          translateY: pinch.at.y / nextZoom - pinch.held.y,
+        },
+      });
+    };
+    const handlePinchEventRef = useRef(handlePinchEvent);
+    handlePinchEventRef.current = handlePinchEvent;
+    useEffect(() => {
+      const main = mainContentRef.current;
+      if (!main) return undefined;
+      const listener = (event: Event) => handlePinchEventRef.current(event as PinchEvent);
+      PINCH_EVENTS.forEach((type) => main.addEventListener(type, listener, { passive: false }));
+      return () => PINCH_EVENTS.forEach((type) => main.removeEventListener(type, listener));
+    }, []);
 
     const wheelRef = useRef<{ way: number; at: number; rest?: number }>({ way: 0, at: 0 });
     useEffect(() => () => window.clearTimeout(wheelRef.current.rest), []);
