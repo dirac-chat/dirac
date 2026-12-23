@@ -425,6 +425,23 @@ await callSuite((check) => {
     await call.over();
   });
 
+  check(
+    'a call that ends without closing shows what is left of it',
+    inHarbor,
+    async (view, call) => {
+      await call.start();
+      await call.on((screen) => screen.say('im.vector.hangup'));
+      await call.sees(false, 'nobody is heard any more');
+      // It may still say why: then its screen comes back, with a way out.
+      await view.sees(call.bar.getByText('Call failed'));
+      await call.sees(true, 'its last word');
+      assert.equal(await call.bar.getByRole('button', { name: /Microphone/ }).isDisabled(), true);
+      await call.bar.getByRole('button', { name: 'Close', exact: true }).click();
+      await call.over();
+      await view.sees(view.message(PIER));
+    }
+  );
+
   check('a call the other side ends is over here', inChat, async (view, call) => {
     await call.start();
     assert.equal(await call.on(({ intent }) => intent), 'start_call_dm_voice');
