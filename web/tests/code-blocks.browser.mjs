@@ -305,6 +305,8 @@ try {
       text: wrapping,
     });
     const numbers = page.locator('.code-line-number');
+    // The last lines are far below what is seen: their numbers come in idle time.
+    await numbers.nth(5).waitFor();
     assert.deepEqual(
       await numbers.evaluateAll((all) => all.map((one) => one.getAttribute('data-line'))),
       ['1', '2', '3', '4', '5', '6']
