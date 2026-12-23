@@ -332,9 +332,14 @@ await mainViewSuite((check) => {
     await lists(view, HOME, 'nothing was left');
     assert.deepEqual(await view.asked('room.leave'), []);
 
+    // Refused, the question says so and can be answered again.
     await view.actOn('Notices', 'Leave Room');
+    await view.world('refuse', 'room.leave', 'Not today');
     await view.choose('Leave');
-    await view.askedFor('room.leave', { roomId: NOTICES });
+    await over.getByText('Failed to leave room! Not today').waitFor();
+    await view.world('allow', 'room.leave');
+    await view.choose('Leave');
+    await view.askedFor('room.leave', { roomId: NOTICES }, { roomId: NOTICES });
     await away(view);
     await lists(
       view,

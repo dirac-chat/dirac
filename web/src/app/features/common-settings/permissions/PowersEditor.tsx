@@ -329,11 +329,13 @@ export function PowersEditor({ powerLevels, requestClose }: PowersEditorProps) {
   }, []);
 
   const handleApplyChanges = () => {
-    applyChanges().then(() => {
-      if (alive()) {
-        resetChanges();
-      }
-    });
+    applyChanges()
+      .then(() => {
+        if (alive()) {
+          resetChanges();
+        }
+      })
+      .catch(() => undefined);
   };
 
   const applyingChanges = applyState.status === AsyncStatus.Loading;

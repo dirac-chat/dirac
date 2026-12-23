@@ -60,6 +60,15 @@ export const nextAsyncState = <D, E>(
     ? { status: AsyncStatus.Loading, previous: same ? lastData(last) : undefined }
     : next;
 
+/**
+ * What a call answers with. Its failure is in the state, so a caller that does
+ * not wait for it, as a button, leaves no uncaught error behind.
+ */
+const reported = <T>(answer: Promise<T>): Promise<T> => {
+  answer.catch(() => undefined);
+  return answer;
+};
+
 export type AsyncCallback<TArgs extends unknown[], TData> = (...args: TArgs) => Promise<TData>;
 
 export const useAsync = <TData, TError, TArgs extends unknown[]>(
@@ -73,7 +82,7 @@ export const useAsync = <TData, TError, TArgs extends unknown[]>(
   // we will throw all old request's response after they resolved.
   const reqNumberRef = useRef(0);
 
-  const callback: AsyncCallback<TArgs, TData> = useCallback(
+  const call: AsyncCallback<TArgs, TData> = useCallback(
     async (...args) => {
       queueMicrotask(() => {
         // Warning: flushSync was called from inside a lifecycle method.
@@ -124,7 +133,7 @@ export const useAsync = <TData, TError, TArgs extends unknown[]>(
     [asyncCallback, alive, onStateChange]
   );
 
-  return callback;
+  return useCallback((...args) => reported(call(...args)), [call]);
 };
 
 export const useAsyncCallback = <TData, TError, TArgs extends unknown[]>(

@@ -113,11 +113,13 @@ export function RoomProfileEdit({
       roomAvatar === avatar ? undefined : roomAvatar || null,
       roomName === name ? undefined : roomName,
       roomTopic === topic ? undefined : roomTopic
-    ).then(() => {
-      if (alive()) {
-        onClose();
-      }
-    });
+    )
+      .then(() => {
+        if (alive()) {
+          onClose();
+        }
+      })
+      .catch(() => undefined);
   };
 
   return (

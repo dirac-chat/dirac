@@ -145,11 +145,13 @@ function LocalAddressInput({ addLocalAlias }: { addLocalAlias: (alias: string) =
     const alias = replaceSpaceWithDash(aliasInput.value.trim());
     if (!alias) return;
 
-    addAlias(`#${alias}:${server}`).then(() => {
-      if (alive()) {
-        aliasInput.value = '';
-      }
-    });
+    addAlias(`#${alias}:${server}`)
+      .then(() => {
+        if (alive()) {
+          aliasInput.value = '';
+        }
+      })
+      .catch(() => undefined);
   };
 
   return (
@@ -244,13 +246,13 @@ function LocalAddressesList({
   const [unpublishState, unpublish] = useAsyncCallback(unpublishAliases);
 
   const handleDelete = () => {
-    deleteAliases(selectedAliases).then(clearSelected);
+    deleteAliases(selectedAliases).then(clearSelected, () => undefined);
   };
   const handlePublish = () => {
-    publish(selectedAliases).then(clearSelected);
+    publish(selectedAliases).then(clearSelected, () => undefined);
   };
   const handleUnpublish = () => {
-    unpublish(selectedAliases).then(clearSelected);
+    unpublish(selectedAliases).then(clearSelected, () => undefined);
   };
 
   const loading =
