@@ -107,6 +107,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - After midnight, the messages of the day before and the line above them say "Yesterday" by themselves. They stayed as if they were of today.
 - "Copy Text" and "Select Text" give the text of a message as it shows: lists with their numbers and marks, quotes, code, tables column by column, and no empty line at the end.
 - A name that runs from the right keeps to its own place in a sentence, and the words after it run their own way: in the lines about the room, who is typing or reacted, questions, notices and notifications.
+- A line stands between a reaction made of words and how many gave it. A reaction without any text says "No text"; it showed only a number.
 
 ### Everything else
 

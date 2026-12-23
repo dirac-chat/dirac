@@ -262,6 +262,43 @@ await mainViewSuite((check) => {
     }
   });
 
+  check('the words of a reaction are told from its count', { at }, async (view) => {
+    const { page, timeline } = view;
+    await view.world('patch', HARBOR, '$pier', {
+      reactions: [reacted('👍 250', ADA), reacted('', BRAM), reacted('👍', CLEO)],
+    });
+    const words = timeline.getByRole('button', { name: '“👍 250”, 1', exact: true });
+    const nothing = timeline.getByRole('button', { name: 'No text, 1', exact: true });
+    const emoji = timeline.getByRole('button', { name: '👍 1', exact: true });
+    await emoji.waitFor();
+    assert.equal(await nothing.innerText(), 'No text\n1');
+
+    // A line from edge to edge stands between them, and only where there are words.
+    const line = (button) =>
+      button.evaluate((element) => {
+        const outer = element.getBoundingClientRect();
+        const [text, between, count] = Array.from(element.children, (part) =>
+          part.getBoundingClientRect()
+        );
+        return (
+          !!count &&
+          between.width >= 1 &&
+          outer.height - between.height <= 2.5 &&
+          text.right < between.left &&
+          between.right < count.left
+        );
+      });
+    assert.deepEqual(
+      [await line(words), await line(nothing), await line(emoji)],
+      [true, true, false]
+    );
+
+    await nothing.hover();
+    await page.getByText('reacted with no text').waitFor();
+    await nothing.click({ button: 'right' });
+    await view.over.getByText('Reacted with no text', { exact: true }).waitFor();
+  });
+
   check('a message sent while its menu is open moves nothing in it', { at }, async (view) => {
     const since = await view.page.evaluate(() => Date.now());
     await view.world('push', HARBOR, {
@@ -770,7 +807,7 @@ await mainViewSuite((check) => {
           );
           assert.equal(
             await rowOf(view, '$many')
-              .getByRole('button', { name: /^r\d+ 1$/ })
+              .getByRole('button', { name: /^“r\d+”, 1$/ })
               .count(),
             300
           );
