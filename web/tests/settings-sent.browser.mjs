@@ -260,7 +260,9 @@ try {
         },
       },
     });
-    assert.equal(await displayName(page).field.isEditable(), false);
+    await displayName(page).field.focus();
+    await page.keyboard.type('New name');
+    assert.equal(await displayName(page).field.inputValue(), 'Me');
     assert.ok(await picture(page).upload.isDisabled());
     assert.ok(await picture(page).remove.isDisabled());
     await done();
@@ -865,7 +867,9 @@ try {
     await fail(page, 'account.notePageDeletion', 'Not now');
     await controls.toPage.click();
     await page.getByText(/Dirac could not open the page: Not now/).waitFor();
-    assert.equal(context.pages().length, 1);
+    // A page that opened all the same takes a moment to be known.
+    await page.waitForTimeout(500);
+    assert.equal(context.pages().length, 1, 'the page opened');
     await fail(page, 'account.notePageDeletion');
     const opened = context.waitForEvent('page');
     await controls.toPage.click();

@@ -36,6 +36,8 @@ const SUITES = {
   'search-settings': { prefix: 'SEARCH_SETTINGS', html: ['tests/search-settings.html'] },
   'settings-stored': { prefix: 'SETTINGS_VALUES', html: ['tests/settings-values.html'] },
   'settings-sent': { prefix: 'SETTINGS_VALUES', html: ['tests/settings-values.html'] },
+  'settings-questions': { prefix: 'SETTINGS_VALUES', html: ['tests/settings-values.html'] },
+  'settings-desktop': { prefix: 'SETTINGS_VALUES', html: ['tests/settings-values.html'] },
   'pack-media': { prefix: 'PACK', html: ['tests/pack-media.html'] },
   'near-viewport': { prefix: 'NEAR_VIEWPORT', html: ['tests/near-viewport.html'] },
   'inline-preview': { prefix: 'INLINE_PREVIEW', html: ['tests/inline-preview.html'] },
