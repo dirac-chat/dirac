@@ -61,7 +61,7 @@ use futures_util::{StreamExt, pin_mut};
 use matrix_sdk::{
     Room, RoomState,
     config::RequestConfig,
-    deserialized_responses::{EncryptionInfo, TimelineEvent},
+    deserialized_responses::{DecryptedRoomEvent, EncryptionInfo, TimelineEvent},
     ruma::api::client::sync::sync_events::msc4186 as http,
     ruma::{
         EventId, OwnedEventId, OwnedRoomId, OwnedUserId, RoomId, assign,
@@ -1024,6 +1024,22 @@ enum Fresh {
     Failed(PushOutcome),
 }
 
+/// A pushed event as any reader takes one: with how it came, which its
+/// `info` tells once it was decrypted.
+fn event_of(raw: Raw<AnySyncTimelineEvent>, info: Option<&Arc<EncryptionInfo>>) -> TimelineEvent {
+    match info {
+        Some(info) => TimelineEvent::from_decrypted(
+            DecryptedRoomEvent {
+                event: raw.cast_unchecked(),
+                encryption_info: info.clone(),
+                unsigned_encryption_info: None,
+            },
+            None,
+        ),
+        None => TimelineEvent::from_plaintext(raw),
+    }
+}
+
 impl Active {
     /// A pushed event the notification client found redacted: written down
     /// for the search index and the event cache, as nothing else of this
@@ -1462,7 +1478,7 @@ impl Active {
             Fresh::Invite(_) => return Ok(Replayed::Nothing),
             Fresh::Failed(outcome) => return Err(outcome),
         };
-        let event = TimelineEvent::from_plaintext(raw);
+        let event = event_of(raw, info.as_ref());
         match notification_judged(&room, &event, fresh.as_ref()).await {
             Judged::Read => return Ok(Replayed::Withdraw),
             Judged::Unread => {}
@@ -2353,7 +2369,7 @@ impl Active {
             Fresh::Invite(raw) => return self.invitation(room_id, event_id, &raw).await,
             Fresh::Failed(outcome) => return Fetched::Failed(outcome),
         };
-        let event = TimelineEvent::from_plaintext(raw.clone());
+        let event = event_of(raw.clone(), info.as_ref());
         // The small sync for this push brings the room's account data and
         // the account's receipts even when the normal sync is stopped.
         match notification_judged(&room, &event, fresh.as_ref()).await {
@@ -2957,13 +2973,7 @@ async fn read_again(active: &Arc<Active>, kept: &Kept, by: Option<Instant>) -> R
             room,
             fresh,
             current,
-        }) => (
-            TimelineEvent::from_plaintext(raw),
-            info,
-            room,
-            fresh,
-            current,
-        ),
+        }) => (event_of(raw, info.as_ref()), info, room, fresh, current),
         // Taken back meanwhile, its sender ignored, or gone: nothing is
         // told of it, whatever its key. A deletion is written down first,
         // or the event is tried again later.

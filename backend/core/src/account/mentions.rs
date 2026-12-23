@@ -132,8 +132,9 @@ pub(super) fn redacted(event: &Value) -> bool {
 /// What a message reads as now, by the one rule every reader of a message
 /// keeps: the content of its newest valid edit (by its own sender, of it)
 /// of which no copy is redacted, among every copy of its edits known here,
-/// cached, bundled or in a page. `None` when it reads as sent, and when the
-/// message itself was redacted: nothing of it is left to read.
+/// cached, bundled or in a page: those that count by how they came
+/// (`edits::copies`). `None` when it reads as sent, and when the message
+/// itself was redacted: nothing of it is left to read.
 pub(super) fn latest_content(original: &Value, edits: &[Value]) -> Option<Value> {
     latest_edit(original, edits).map(|(_, content)| content)
 }
@@ -167,8 +168,8 @@ pub(super) fn latest_edit(original: &Value, edits: &[Value]) -> Option<(String, 
         .and_then(|(edit, content)| Some((edit["event_id"].as_str()?.to_owned(), content.clone())))
 }
 
-/// The edit the homeserver bundles with an event, decrypted when it is
-/// encrypted.
+/// The edit the homeserver bundles with an event (its JSON as `edits::read`
+/// gives it), decrypted when it is encrypted.
 pub(super) async fn bundled_edit_of(room: &Room, event: &Value) -> Option<Value> {
     readable_edit(room, event.pointer("/unsigned/m.relations/m.replace")?).await
 }
@@ -375,12 +376,12 @@ impl Active {
             .await;
         // Edits the page holds, by the event they edit, and what is left of
         // the events its deletions name: copies of edits for `latest_content`.
-        let mut edits: HashMap<&str, Vec<Value>> = HashMap::new();
-        for (raw, _) in &page {
+        let mut edits: HashMap<&str, Vec<&TimelineEvent>> = HashMap::new();
+        for (raw, event) in &page {
             if let Some(content) = raw.get("content")
                 && let Some(("m.replace", target)) = relation(content)
             {
-                edits.entry(target).or_default().push(raw.clone());
+                edits.entry(target).or_default().push(event);
             }
         }
         let stubs: Vec<Value> = page
@@ -388,8 +389,9 @@ impl Active {
             .filter_map(|(raw, _)| redacted_by(raw))
             .map(redacted_stub)
             .collect();
-        let copies_of = |target: &str| -> Vec<Value> {
-            let mut copies = edits.get(target).cloned().unwrap_or_default();
+        let copies_of = |target: &str, sealed: bool| -> Vec<Value> {
+            let found = edits.get(target).into_iter().flatten().copied();
+            let mut copies = super::edits::copies(sealed, found);
             copies.extend(stubs.iter().cloned());
             copies
         };
@@ -440,8 +442,10 @@ impl Active {
             ) {
                 continue;
             }
-            let mut copies = copies_of(event_id.as_str());
-            copies.extend(self.bundled_edit(room, raw).await);
+            let mut copies = copies_of(event_id.as_str(), super::edits::sealed(event));
+            if let Some(raw) = super::edits::read(event) {
+                copies.extend(self.bundled_edit(room, &raw).await);
+            }
             let edit = latest_content(raw, &copies);
             if mentions_me(edit.as_ref().unwrap_or(content), &self.user_id, names) {
                 found.push(FoundMention {
@@ -458,7 +462,8 @@ impl Active {
         let candidates: Vec<String> = outside
             .into_iter()
             .filter(|target| {
-                let copies = copies_of(target);
+                // How the message came shows once it is loaded (`found_now`).
+                let copies = copies_of(target, false);
                 copies.iter().any(|edit| {
                     !redacted(edit)
                         && !stubs

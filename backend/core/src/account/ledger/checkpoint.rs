@@ -183,6 +183,8 @@ impl Entry {
             counts: self.counts.into(),
             revision: self.revision,
             edit: self.edit_author.map(|author| (author, Value::Null)),
+            // Judged by its own event: no content of it is kept.
+            sealed_edit: false,
             unknown_author: self.unknown_author,
             encrypted: self.encrypted,
             pushed: self.pushed.into(),

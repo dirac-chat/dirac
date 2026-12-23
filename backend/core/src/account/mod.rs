@@ -24,6 +24,7 @@ mod deactivate;
 mod devices;
 #[cfg(not(target_family = "wasm"))]
 mod download;
+mod edits;
 mod elsewhere;
 mod emoji;
 #[cfg(not(target_family = "wasm"))]

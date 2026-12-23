@@ -42,7 +42,7 @@ use super::{
 };
 use crate::{
     error::{Context, Result},
-    util::{BoxStream, boxed, clamp_u32},
+    util::{BoxStream, boxed, clamp_u32, raw_value},
 };
 
 /// The rules with the rooms looked up by ID and the keywords ready to match,
@@ -279,6 +279,9 @@ pub(super) struct Peek {
     pub content: PeekContent,
     #[serde(default)]
     pub unsigned: PeekUnsigned,
+    /// Whether the event came encrypted, readable here or not (`edits`).
+    #[serde(skip)]
+    sealed: bool,
 }
 
 #[derive(Default, Deserialize)]
@@ -340,7 +343,16 @@ struct PeekRelations {
 }
 
 pub(super) fn peek(event: &TimelineEvent) -> Option<Peek> {
-    event.raw().deserialize_as_unchecked::<Peek>().ok()
+    let mut peek = event.raw().deserialize_as_unchecked::<Peek>().ok()?;
+    peek.sealed = super::edits::sealed(event);
+    if let Some(relations) = &mut peek.unsigned.relations {
+        // Only an edit that counts for the event.
+        relations.replace = relations
+            .replace
+            .take()
+            .filter(|bundled| super::edits::bundled_counts(event, bundled));
+    }
+    Some(peek)
 }
 
 pub(super) fn ts_of(event: &TimelineEvent) -> Option<u64> {
@@ -430,6 +442,8 @@ pub(super) struct Edit {
     ts: u64,
     event_type: String,
     content: serde_json::Value,
+    /// Whether it came encrypted (`edits`).
+    sealed: bool,
 }
 
 /// What one event adds to the counts.
@@ -516,6 +530,7 @@ impl<'a> Tally<'a> {
                     ts,
                     event_type: peek.kind.clone(),
                     content,
+                    sealed: peek.sealed,
                 }),
                 _ => Tallied::Counts(Counts::default()),
             };
@@ -652,6 +667,7 @@ impl<'a> Tally<'a> {
                             author.cloned().unwrap_or_else(|| edit.sender.clone()),
                             edit.content.clone(),
                         )),
+                        sealed_edit: edit.sealed,
                         unknown_author: author.is_none(),
                         encrypted: edit.event_type == "m.room.encrypted",
                         pushed: Counts::default(),
@@ -713,6 +729,7 @@ impl<'a> Tally<'a> {
                     counts: these,
                     revision: Some(edit.id.clone()),
                     edit: Some((author, edit.content.clone())),
+                    sealed_edit: edit.sealed,
                     unknown_author: false,
                     encrypted: edit.event_type == "m.room.encrypted",
                     // The homeserver counts no edit: its default rules
@@ -796,6 +813,8 @@ pub(super) struct Revision {
     kind: String,
     /// What the message reads in this revision: the edit's `m.new_content`.
     content: serde_json::Value,
+    /// Whether the edit came encrypted (`edits`).
+    sealed: bool,
 }
 
 impl Revision {
@@ -823,6 +842,7 @@ impl Revision {
                 ts: peek.origin_server_ts?,
                 kind: peek.kind.clone(),
                 content,
+                sealed: peek.sealed,
             },
         ))
     }
@@ -834,7 +854,13 @@ impl Revision {
         let replace = original.unsigned.relations.as_ref()?.replace.as_ref()?;
         let raw = serde_json::value::to_raw_value(replace).ok()?;
         let event = TimelineEvent::from_plaintext(matrix_sdk::ruma::serde::Raw::from_json(raw));
-        Revision::of(&event, &peek(&event)?).map(|(_, revision)| revision)
+        let (_, revision) = Revision::of(&event, &peek(&event)?)?;
+        // The JSON does not tell how it came: `peek` kept it, so it came
+        // encrypted where the message did.
+        Some(Revision {
+            sealed: revision.sealed || original.sealed,
+            ..revision
+        })
     }
 
     /// The order of the specification: the later by `origin_server_ts`, and
@@ -870,6 +896,7 @@ impl Edit {
                 "m.room.message".to_owned()
             },
             content,
+            sealed: counted.sealed_edit,
         })
     }
 }
@@ -884,11 +911,13 @@ pub(super) fn is_replacement(peek: &Peek) -> bool {
 }
 
 /// Whether a revision may replace a message, as the specification has it:
-/// it comes from the message's sender, with the message's type; the message
-/// is no state event, not removed, and no replacement itself.
+/// it comes from the message's sender, with the message's type, and
+/// encrypted when the message is (`edits`); the message is no state event,
+/// not removed, and no replacement itself.
 fn replaces(original: &Peek, revision: &Revision) -> bool {
     revision.sender == original.sender
         && revision.kind == original.kind
+        && (revision.sealed || !original.sealed)
         && original.state_key.is_none()
         && original.unsigned.redacted_because.is_none()
         && !is_replacement(original)
@@ -975,6 +1004,7 @@ impl Chain {
             ts: edit.ts,
             kind: edit.event_type.clone(),
             content: new_content.clone(),
+            sealed: edit.sealed,
         };
         if !replaces(&self.original, &this) {
             return Checked::Invalid;
@@ -1086,6 +1116,7 @@ pub(crate) async fn check_new_edit(
         ts,
         event_type: peeked.kind,
         content,
+        sealed: peeked.sealed,
     };
     check_edit(found.as_ref(), &edit, false)
 }
@@ -1292,6 +1323,8 @@ pub(crate) struct Counted {
     /// For edits of a message read before, the sender and the content of
     /// the latest.
     pub edit: Option<(String, serde_json::Value)>,
+    /// `edit` came encrypted (`edits`).
+    pub sealed_edit: bool,
     /// The message edited was not there to tell who wrote it: `edit`'s
     /// sender is the edit's, not known to be the message's.
     pub unknown_author: bool,
@@ -1469,9 +1502,10 @@ pub(crate) async fn listed_reads(
     cache: &RoomEventCache,
     id: OwnedEventId,
     edit: bool,
-    event: serde_json::Value,
+    page: &TimelineEvent,
     ts: u64,
 ) -> Option<serde_json::Value> {
+    let event = raw_value(page.raw())?;
     let counted = Counted {
         id,
         root: None,
@@ -1484,6 +1518,7 @@ pub(crate) async fn listed_reads(
                 event["content"].clone(),
             )
         }),
+        sealed_edit: super::edits::sealed(page),
         unknown_author: false,
         encrypted: event["type"] == "m.room.encrypted",
         pushed: Counts::default(),
@@ -1493,15 +1528,9 @@ pub(crate) async fn listed_reads(
     }
     // The latest edit the homeserver knows of: the page's own event when it
     // is one, else the edit it bundles with the message.
-    let page = serde_json::value::to_raw_value(&event)
-        .ok()
-        .map(|raw| TimelineEvent::from_plaintext(matrix_sdk::ruma::serde::Raw::from_json(raw)));
-    let page_revision = page.as_ref().and_then(|page| {
-        let peeked = peek(page)?;
-        match edit {
-            true => Revision::of(page, &peeked).map(|(_, revision)| revision),
-            false => Revision::bundled(&peeked),
-        }
+    let page_revision = peek(page).and_then(|peeked| match edit {
+        true => Revision::of(page, &peeked).map(|(_, revision)| revision),
+        false => Revision::bundled(&peeked),
     });
     let found = cache
         .find_event_with_relations(&counted.id, Some(vec![RelationType::Replacement]))
@@ -1662,7 +1691,10 @@ fn reads_as(
     let mut json: serde_json::Value = event.raw().deserialize_as_unchecked().ok()?;
     if let Some(revision) = revision {
         let (_, revision) = Revision::of(revision, &peek(revision)?)?;
-        json["content"] = revision.content;
+        // Counted while the message was not held, it may not replace it.
+        if replaces(&original, &revision) {
+            json["content"] = revision.content;
+        }
     }
     Some((original.sender, json))
 }
@@ -2287,7 +2319,58 @@ mod tests {
             ts,
             event_type: "m.room.message".to_owned(),
             content,
+            sealed: false,
         }
+    }
+
+    /// Counts, notifications and the list of what is unread go by the edits
+    /// that came as their message did.
+    #[test]
+    fn an_encrypted_message_counts_as_its_encrypted_edits() {
+        use super::super::edits::testing;
+
+        let one = testing::edit("$one", 2, "$said", "at one");
+        let two = testing::edit("$two", 3, "$said", "at two");
+        let said = testing::message("$said", 1, "at noon");
+        let related = [testing::decrypted(&one), testing::clear(&two)];
+        let checked = |message: &TimelineEvent, edit: &TimelineEvent| {
+            let Tallied::Edit(edit) = Tally::new(
+                &Rules::default(),
+                GROUP,
+                Me {
+                    user_id: matrix_sdk::ruma::user_id!("@ada:example.org"),
+                    display_name: None,
+                },
+                matrix_sdk::ruma::room_id!("!room:example.org"),
+                &Matcher::default(),
+                false,
+            )
+            .event(edit, &peek(edit).unwrap(), None) else {
+                panic!("an edit");
+            };
+            let found = (message.clone(), related.to_vec());
+            matches!(
+                check_edit(Some(&found), &edit, false),
+                Checked::Valid { .. }
+            )
+        };
+        let reads = |message: &TimelineEvent| {
+            let chain = Chain::of(message, &related).unwrap();
+            chain.latest().unwrap().id.to_string()
+        };
+        let sealed = testing::decrypted(&said);
+        assert_eq!(reads(&sealed), "$one");
+        assert!(checked(&sealed, &related[0]) && !checked(&sealed, &related[1]));
+        let (_, read) = reads_as(&sealed, Some(&related[1])).unwrap();
+        assert_eq!(read["content"]["body"], "at noon");
+        let clear = testing::clear(&said);
+        assert_eq!(reads(&clear), "$two");
+        assert!(!checked(&clear, &related[0]) && checked(&clear, &related[1]));
+        // One bundled with the message.
+        let mut bundling = said;
+        bundling["unsigned"]["m.relations"]["m.replace"] = two;
+        assert_eq!(reads(&testing::decrypted(&bundling)), "$one");
+        assert_eq!(reads(&testing::clear(&bundling)), "$two");
     }
 
     #[test]

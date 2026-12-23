@@ -54,7 +54,7 @@ use tokio::sync::{
 };
 
 use super::{
-    Active,
+    Active, edits,
     replies::{self, Outcome},
     rooms::body_from_raw,
     unread::{self, Counts, Touch},
@@ -298,7 +298,7 @@ struct Known {
     /// The edits the homeserver gave of the root and of each latest reply, also
     /// of one that is no longer the latest: they are not asked for again, and
     /// it shows again once the replies after it are removed.
-    edits_fetched: Vec<Value>,
+    edits_fetched: Vec<TimelineEvent>,
     /// What the stream shows for the thread; `None` while it has no reply
     /// to show.
     shown: Option<RoomThread>,
@@ -315,7 +315,8 @@ impl Known {
                 .and_then(|json| event_id_of(json.pointer("/unsigned/m.relations/m.replace")?));
             ids.extend(edit);
         }
-        ids.extend(self.edits_fetched.iter().filter_map(event_id_of));
+        let fetched = self.edits_fetched.iter().filter_map(|edit| edit.event_id());
+        ids.extend(fetched.map(ToOwned::to_owned));
         ids
     }
 
@@ -441,9 +442,10 @@ fn bundled_edit(event: &Value) -> Option<&Value> {
 /// Gives `event` the edit that came with another copy of it, where its own
 /// copy came with none or an older one: the device's own copy can be older
 /// than the homeserver's list, and the device may not hold that edit (a sync
-/// can skip it).
-fn take_bundled_edit(event: &mut Value, copy: &TimelineEvent) {
-    if let Some(edit) = raw_value(copy.raw()).as_ref().and_then(bundled_edit)
+/// can skip it). `sealed`: whether the event came encrypted (`edits`).
+fn take_bundled_edit(event: &mut Value, sealed: bool, copy: &TimelineEvent) {
+    if (edits::sealed(copy) || !sealed)
+        && let Some(edit) = edits::read(copy).as_ref().and_then(bundled_edit)
         && bundled_edit(event).is_none_or(|own| sent_at(own) < sent_at(edit))
     {
         event["unsigned"]["m.relations"]["m.replace"] = edit.clone();
@@ -574,28 +576,27 @@ async fn readable(room: &Room, event: &mut TimelineEvent) {
     }
 }
 
-/// The edits of an event the event cache holds, as JSON.
-async fn edits_of(cache: &RoomEventCache, event_id: &EventId) -> Vec<Value> {
-    cache
+/// The edits the event cache holds of an event, those that count for it as
+/// it came, `sealed` or not (`edits`), as JSON.
+async fn edits_of(cache: &RoomEventCache, event_id: &EventId, sealed: bool) -> Vec<Value> {
+    let held = cache
         .find_event_relations(event_id, Some(vec![RelationType::Replacement]))
         .await
-        .unwrap_or_default()
-        .iter()
-        .filter_map(|edit| raw_value(edit.raw()))
-        .collect()
+        .unwrap_or_default();
+    edits::copies(sealed, &held)
 }
 
 /// The newest of the replies the stream knows of for a thread that is not
-/// removed, with when it was sent. The event cache's copy of a reply says
-/// whether it was removed; a copy that can be read wins over one that
-/// cannot.
+/// removed, with when it was sent and whether it came encrypted. The event
+/// cache's copy of a reply says whether it was removed; a copy that can be
+/// read wins over one that cannot.
 async fn newest_reply(
     room: &Room,
     cache: &RoomEventCache,
     root_id: &EventId,
     known: &mut Known,
     gone: &HashSet<OwnedEventId>,
-) -> Option<(u64, Value)> {
+) -> Option<(u64, Value, bool)> {
     let mut candidates = Vec::new();
     for event in [known.latest.as_mut(), known.seen.as_mut()]
         .into_iter()
@@ -621,7 +622,7 @@ async fn newest_reply(
             None => candidates.push(event),
         }
     }
-    let mut newest: Option<(u64, Value)> = None;
+    let mut newest: Option<(u64, Value, bool)> = None;
     for candidate in candidates {
         let Some(id) = candidate.event_id().map(ToOwned::to_owned) else {
             continue;
@@ -635,16 +636,17 @@ async fn newest_reply(
             Some(held) if raw_value(held.raw()).is_some_and(|json| removed(&json)) => held,
             _ => &candidate,
         };
-        let Some(mut json) = raw_value(copy.raw()) else {
+        let Some(mut json) = edits::read(copy) else {
             continue;
         };
-        take_bundled_edit(&mut json, &candidate);
+        let sealed = edits::sealed(copy);
+        take_bundled_edit(&mut json, sealed, &candidate);
         if removed(&json) || thread_of(&json).as_deref() != Some(root_id) {
             continue;
         }
         let ts = sent_at(&json);
-        if newest.as_ref().is_none_or(|(at, _)| ts > *at) {
-            newest = Some((ts, json));
+        if newest.as_ref().is_none_or(|(at, _, _)| ts > *at) {
+            newest = Some((ts, json, sealed));
         }
     }
     newest
@@ -674,7 +676,7 @@ enum Fetched {
     /// where its pages lead in a circle.
     Replies(OwnedEventId, Vec<TimelineEvent>, bool),
     /// The thread's root, the event asked about, and the edits found.
-    Edits(OwnedEventId, OwnedEventId, Vec<Value>),
+    Edits(OwnedEventId, OwnedEventId, Vec<TimelineEvent>),
 }
 
 /// A [`Job`] that failed.
@@ -879,13 +881,7 @@ async fn ask(room: &Room, gone: &HashSet<OwnedEventId>, job: &Job) -> matrix_sdk
                 include_relations: IncludeRelations::RelationsOfType(RelationType::Replacement),
                 ..Default::default()
             };
-            let edits = room
-                .relations(id.clone(), options)
-                .await?
-                .chunk
-                .iter()
-                .filter_map(|edit| raw_value(edit.raw()))
-                .collect();
+            let edits = room.relations(id.clone(), options).await?.chunk;
             Ok(Fetched::Edits(root_id.clone(), id.clone(), edits))
         }
     }
@@ -896,24 +892,23 @@ async fn ask(room: &Room, gone: &HashSet<OwnedEventId>, job: &Job) -> matrix_sdk
 /// event cache does not hold the event in the room's timeline and there is
 /// no edit to go on, this device may lack one: an event held on its own (a
 /// root's bundled latest reply) came without the edits made before, and some
-/// homeservers bundle none. [`edits_to_ask`] then asks for them.
+/// homeservers bundle none. [`edits_to_ask`] then asks for them. Only those
+/// that count for the event as it came, `sealed` or not (`edits`).
 async fn edits_for(
     cache: &RoomEventCache,
-    event: &Value,
+    (event, sealed): (&Value, bool),
     id: &EventId,
     in_timeline: bool,
     known: &mut Known,
     gone: &HashSet<OwnedEventId>,
 ) -> Vec<Value> {
-    let held = edits_of(cache, id).await;
+    let held = edits_of(cache, id, sealed).await;
     if !in_timeline && held.is_empty() && bundled_edit(event).is_none() && !removed(event) {
         known.edits_unsure.push(id.to_owned());
     }
-    let fetched = known
-        .edits_fetched
-        .iter()
-        .filter(|edit| relation(edit).is_some_and(|relation| relation.event_id == id))
-        .cloned();
+    let fetched = edits::copies(sealed, &known.edits_fetched)
+        .into_iter()
+        .filter(|edit| relation(edit).is_some_and(|relation| relation.event_id == id));
     let mut edits = edits_with_bundled(event, held.into_iter().chain(fetched).collect(), gone);
     // A bundled edit is as old as the copy of the event it came with (a
     // root's summary kept in the event cache, a reply fetched long ago): the
@@ -1022,7 +1017,7 @@ async fn refresh(
         known.asking = true;
         jobs.push(Job::Replies(root_id.to_owned()));
     }
-    let Some((ts, latest)) = latest else {
+    let Some((ts, latest, latest_sealed)) = latest else {
         // While the replies are asked for, or asking failed, the thread
         // keeps its row, its latest reply shown as removed.
         match known.shown.as_mut() {
@@ -1044,29 +1039,29 @@ async fn refresh(
     let latest_edits = match &latest_id {
         Some(id) => {
             let in_timeline = cache.holds_in_timeline(id).await.unwrap_or(false);
-            edits_for(cache, &latest, id, in_timeline, known, gone).await
+            let latest = (&latest, latest_sealed);
+            edits_for(cache, latest, id, in_timeline, known, gone).await
         }
         None => Vec::new(),
     };
-    let root = root
-        .as_ref()
-        .and_then(|event| raw_value(event.raw()))
-        .map(|mut json| {
-            if let Some(copy) = &known.root {
-                take_bundled_edit(&mut json, copy);
-            }
-            // A removal the stream saw counts also where the copy at hand is
-            // older (a root only the homeserver's list gave).
-            if gone.contains(root_id) && !removed(&json) {
-                as_removed(&json)
-            } else {
-                json
-            }
-        });
+    let root_sealed = root.as_ref().is_some_and(edits::sealed);
+    let root = root.as_ref().and_then(edits::read).map(|mut json| {
+        if let Some(copy) = &known.root {
+            take_bundled_edit(&mut json, root_sealed, copy);
+        }
+        // A removal the stream saw counts also where the copy at hand is
+        // older (a root only the homeserver's list gave).
+        if gone.contains(root_id) && !removed(&json) {
+            as_removed(&json)
+        } else {
+            json
+        }
+    });
     let root_edits = match &root {
         Some(json) => {
             let in_timeline = held_root && cache.holds_in_timeline(root_id).await.unwrap_or(false);
-            edits_for(cache, json, root_id, in_timeline, known, gone).await
+            let root = (json, root_sealed);
+            edits_for(cache, root, root_id, in_timeline, known, gone).await
         }
         None => Vec::new(),
     };
@@ -2113,7 +2108,7 @@ mod tests {
             stale["unsigned"]["m.relations"]["m.replace"] = edit.clone();
             let edits = edits_for(
                 &cache,
-                &stale,
+                (&stale, false),
                 &EventId::parse(&reply_id).unwrap(),
                 true,
                 &mut Known::default(),
@@ -2177,7 +2172,7 @@ mod tests {
         );
         let edits = edits_for(
             &cache,
-            &stale,
+            (&stale, false),
             &EventId::parse("$reply-never").unwrap(),
             true,
             &mut Known::default(),
@@ -2194,6 +2189,46 @@ mod tests {
             "never held: the removed edit is not shown: {:?}",
             shown.body
         );
+    }
+
+    /// A thread's row reads as the edits that came as its event did: those
+    /// the homeserver gave when asked, and the one bundled with another copy.
+    #[tokio::test]
+    async fn a_row_of_an_encrypted_event_reads_as_its_encrypted_edits() {
+        use crate::account::edits::testing;
+
+        let server = MatrixMockServer::new().await;
+        let client = server.client_builder().build().await;
+        let room_id = room_id!("!room:example.org");
+        let room = crate::account::fake::sync_joined_room(&server, &client, room_id).await;
+        let (cache, _handles) = crate::util::room_event_cache(&room).await.unwrap();
+        let said = testing::message("$said", 1, "at noon");
+        let one = testing::edit("$one", 2, "$said", "at one");
+        let two = testing::edit("$two", 3, "$said", "at two");
+        let mut known = Known {
+            edits_fetched: vec![testing::decrypted(&one), testing::clear(&two)],
+            ..Known::default()
+        };
+        let mut bundling = said.clone();
+        bundling["unsigned"]["m.relations"]["m.replace"] = two.clone();
+        for (sealed, latest) in [(true, "at one"), (false, "at two")] {
+            let copy = match sealed {
+                true => testing::decrypted(&bundling),
+                false => testing::clear(&bundling),
+            };
+            let mut event = said.clone();
+            super::take_bundled_edit(&mut event, sealed, &copy);
+            assert_eq!(super::bundled_edit(&event).is_some(), !sealed);
+            let id = EventId::parse("$said").unwrap();
+            let gone = HashSet::new();
+            let edits = edits_for(&cache, (&event, sealed), &id, true, &mut known, &gone).await;
+            let dirac_protocol::timeline::EventBody::Message { content, .. } =
+                summary(&event, &edits).body
+            else {
+                panic!("a message");
+            };
+            assert_eq!(content["body"], latest);
+        }
     }
 
     /// A deletion learned elsewhere than the sync replaces copies in every
@@ -2421,7 +2456,7 @@ mod tests {
                 "its edit came" => {
                     let asked = edits_to_ask(&mut threads, Bundles::default());
                     assert_eq!(asked.len(), 1, "{asked:?}");
-                    let edits = vec![edit.clone()];
+                    let edits = vec![crate::account::edits::testing::clear(&edit)];
                     let answer = Fetched::Edits(root_id.clone(), first.clone(), edits);
                     take_fetched(answer, &mut threads, &mut Changes::default());
                 }

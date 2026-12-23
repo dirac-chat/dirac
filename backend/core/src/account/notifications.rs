@@ -1935,16 +1935,20 @@ impl Active {
             {
                 continue;
             }
+            let Ok(raw) = serde_json::value::to_raw_value(&item["event"]) else {
+                continue;
+            };
+            let mut listed =
+                TimelineEvent::from_plaintext(Raw::<AnySyncTimelineEvent>::from_json(raw));
             let mut event = item["event"].clone();
             if event["type"] == ENCRYPTED
-                && let Ok(raw) = serde_json::value::to_raw_value(&event)
+                && let Ok(read) = room
+                    .decrypt_event(listed.raw().cast_ref_unchecked(), None)
+                    .await
+                && let Some(json) = crate::util::raw_value(read.raw())
             {
-                let raw = Raw::<AnySyncTimelineEvent>::from_json(raw);
-                if let Ok(read) = room.decrypt_event(raw.cast_ref_unchecked(), None).await
-                    && let Ok(read) = serde_json::from_str(read.raw().json().get())
-                {
-                    event = read;
-                }
+                event = json;
+                listed = read;
             }
             self.search_saw(room_id, &event).await;
             let kind = RoomKind {
@@ -1986,7 +1990,7 @@ impl Active {
                 let message = super::unread::edited(&event["content"])
                     .map(|target| target.to_string())
                     .unwrap_or_else(|| event_id.to_owned());
-                event = match self.as_it_reads(&room, event, ts).await {
+                event = match self.as_it_reads(&room, &listed, event, ts).await {
                     Some(event) => event,
                     None => {
                         if let Ok(message) = OwnedEventId::try_from(message.as_str()) {
@@ -2050,9 +2054,11 @@ impl Active {
     /// message with its latest revision, under its own ID, also when the
     /// event is an edit of it. As it came when the message is not held;
     /// `None` when the device holds it redacted: its text never shows.
+    /// `event`: the JSON of `listed`.
     async fn as_it_reads(
         &self,
         room: &Room,
+        listed: &TimelineEvent,
         event: serde_json::Value,
         ts: u64,
     ) -> Option<serde_json::Value> {
@@ -2070,7 +2076,7 @@ impl Active {
         let Some((cache, _handles)) = crate::util::room_event_cache(room).await else {
             return Some(event);
         };
-        super::unread::listed_reads(&cache, id, target.is_some(), event, ts).await
+        super::unread::listed_reads(&cache, id, target.is_some(), listed, ts).await
     }
 
     pub(super) async fn notifications_stream(

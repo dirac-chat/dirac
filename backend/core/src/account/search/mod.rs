@@ -4110,7 +4110,7 @@ async fn homeserver_copy(room: &matrix_sdk::Room, id: &str, raw: Value) -> Value
             .ok(),
         Err(_) => None,
     };
-    match fetched.and_then(|event| raw_value(event.raw())) {
+    match fetched.as_ref().and_then(super::edits::read) {
         Some(fresh) if fresh.get("event_id").and_then(Value::as_str) == Some(id) => fresh,
         _ => redacted_form(room, raw),
     }

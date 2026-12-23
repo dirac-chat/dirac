@@ -1243,9 +1243,9 @@ async fn look_up_earlier(
         let sender = event.sender().as_str();
         let original = event.original_json().and_then(raw_value);
         let original_type = original.as_ref().map(|original| &original["type"]);
-        let mut edits: Vec<(u64, OwnedEventId, Value)> = relations
-            .iter()
-            .filter_map(|edit| raw_value(edit.raw()))
+        let sealed = super::edits::sealed_item(event);
+        let mut edits: Vec<(u64, OwnedEventId, Value)> = super::edits::copies(sealed, &relations)
+            .into_iter()
             .filter(|edit| edit["sender"] == sender && edit["event_id"] != edit_id.as_str())
             // Only an edit of this very message, of the message's own type;
             // one deleted since has no new content left.
@@ -1299,9 +1299,8 @@ async fn newest_held(
         .find_event_relations(event_id, Some(vec![RelationType::Replacement]))
         .await
         .unwrap_or_default();
-    relations
-        .iter()
-        .filter_map(|edit| raw_value(edit.raw()))
+    super::edits::copies(super::edits::sealed_item(event), &relations)
+        .into_iter()
         .filter(|edit| {
             edit["sender"] == original["sender"]
                 && edit["type"] == original["type"]
@@ -4428,12 +4427,13 @@ impl Active {
                 .await
                 .context("loading the event")?,
         };
-        let raw = raw_value(event.raw())
+        let raw = super::edits::read(&event)
             .ok_or_else(|| BackendError::internal("the event is not valid JSON"))?;
+        let sealed = super::edits::sealed(&event);
         // Every copy of its edits known here: the cached ones, and the one
         // the homeserver bundled, with the cache's copy of that one, which
         // says whether it was redacted since.
-        let mut copies: Vec<Value> = edits.iter().filter_map(|e| raw_value(e.raw())).collect();
+        let mut copies = super::edits::copies(sealed, &edits);
         if !super::mentions::redacted(&raw)
             && let Some(bundled) = self.bundled_edit(room, &raw).await
         {
@@ -4443,7 +4443,7 @@ impl Active {
                     .and_then(|id| EventId::parse(id).ok())
                 && let Ok(Some(copy)) = cache.find_event(&edit_id).await
             {
-                copies.extend(raw_value(copy.raw()));
+                copies.extend(super::edits::copies(sealed, [&copy]));
             }
             copies.push(bundled);
         } else if fresh
@@ -4454,7 +4454,7 @@ impl Active {
             // A homeserver that bundles no edit with the event (Tuwunel) is
             // asked for its newest edits, as any is when the one it bundled
             // cannot be read.
-            let edits = super::replies::newest_edits(room, id).await;
+            let edits = super::replies::newest_edits(room, id, sealed).await;
             copies.extend(edits.unwrap_or_default());
         }
         // A copy fetched now may be the first to say it, or an edit of it,
@@ -4678,19 +4678,21 @@ impl Active {
         {
             return Embedded::Unavailable;
         }
+        let mut copies = super::edits::copies(super::edits::sealed(&event), &edits);
         // A copy held here may not know yet what the search index does.
-        let event = match raw_value(event.raw()) {
+        let (event, raw) = match super::edits::read(&event) {
             Some(raw) => {
                 let known = self.as_known_here(room, raw.clone()).await;
-                known_copy(&raw, known).unwrap_or(event)
+                match known_copy(&raw, known.clone()) {
+                    Some(event) => (event, Some(known)),
+                    None => (event, Some(raw)),
+                }
             }
-            None => event,
+            None => (event, None),
         };
         // What it reads after its latest edit, as v1.9.3 showed it.
-        let shown = match raw_value(event.raw()) {
+        let shown = match raw {
             Some(raw) if !super::mentions::redacted(&raw) => {
-                let mut copies: Vec<Value> =
-                    edits.iter().filter_map(|e| raw_value(e.raw())).collect();
                 copies.extend(super::mentions::bundled_edit_of(room, &raw).await);
                 super::mentions::latest_content(&raw, &copies)
             }
@@ -4984,6 +4986,55 @@ mod tests {
                 .iter()
                 .map(|(key, ..)| key.room_id.clone())
                 .collect()
+        }
+
+        /// What a timeline reads of the event cache for a message sent
+        /// encrypted, its newest edit and its earlier versions, are the
+        /// edits that came encrypted.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn the_edits_held_of_an_encrypted_message_are_its_encrypted_ones() {
+            use crate::account::edits::testing::{edit, import, message, seal};
+
+            let rooms = rooms(1).await;
+            let room = &rooms.rooms[0];
+            let client = room.client();
+            let id = room.room_id().as_str();
+            let (said, said_key) = seal(id, message("$said", 1, "at noon"));
+            let (one, one_key) = seal(id, edit("$one", 2, "$said", "at one"));
+            let two = edit("$two", 3, "$said", "at two");
+            for key in [said_key, one_key] {
+                import(&client, key).await;
+            }
+            rooms
+                ._server
+                .mock_sync()
+                .ok_json(json!({
+                    "next_batch": "said",
+                    "rooms": { "join": { id: { "timeline": { "events": [said, one, two] } } } }
+                }))
+                .mock_once()
+                .mount()
+                .await;
+            client
+                .sync_once(matrix_sdk::config::SyncSettings::default())
+                .await
+                .unwrap();
+            let timeline = build(room).await;
+            let items = timeline.items().await;
+            let item = items
+                .iter()
+                .filter_map(|item| item.as_event())
+                .find(|item| item.event_id().is_some_and(|id| id.as_str() == "$said"))
+                .expect("the message is shown");
+            assert!(item.encryption_info().is_some());
+            let (cache, _handles) = crate::util::room_event_cache(room).await.unwrap();
+            let newest = newest_held(&cache, item).await.expect("its edit is held");
+            assert_eq!(newest.edit_id, "$one");
+            let mut earlier = Earlier::new();
+            look_up_earlier(room, &items, &mut earlier, &HashSet::new(), false).await;
+            let said_id = EventId::parse("$said").unwrap();
+            let (_, contents, ids) = earlier.get(&said_id).expect("it was edited");
+            assert_eq!((contents.len(), ids.len()), (1, 0));
         }
 
         /// Timelines nothing shows stay built, as many as [`KEPT`] on every

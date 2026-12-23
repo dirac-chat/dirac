@@ -76,7 +76,7 @@ use matrix_sdk::{
 use serde_json::Value;
 use tokio::sync::{Notify, broadcast, mpsc, watch};
 
-use crate::util::{in_own_task, raw_value};
+use crate::util::in_own_task;
 
 /// An event replied to, by its room.
 pub(super) type Target = (OwnedRoomId, OwnedEventId);
@@ -1057,9 +1057,8 @@ async fn resolve(
                 Some((sealed, settled)) => (sealed.event, sealed.edits, true, settled),
                 None => match load_from(room, event_id, fresh, Some(single_attempt())).await {
                     Ok((event, edits, cached)) => {
-                        let mut copies: Vec<Value> =
-                            edits.iter().filter_map(|e| raw_value(e.raw())).collect();
-                        copies.extend(raw_value(event.raw()).and_then(|raw| {
+                        let mut copies = super::edits::copies(super::edits::sealed(&event), &edits);
+                        copies.extend(super::edits::read(&event).and_then(|raw| {
                             raw.pointer("/unsigned/m.relations/m.replace").cloned()
                         }));
                         (event, copies, cached, (!cached).then_some(gap))
@@ -1085,7 +1084,7 @@ async fn resolve(
         } else {
             event
         };
-        let Some(raw) = raw_value(event.raw()) else {
+        let Some(raw) = super::edits::read(&event) else {
             return Outcome::Gone;
         };
         let mut sessions = HashSet::new();
@@ -1098,7 +1097,7 @@ async fn resolve(
                 && copies.iter().all(|edit| edit["type"] == ENCRYPTED)
                 && (!copies.is_empty() || !bundles_edits(room).await)
             {
-                let edits = newest_edits(room, event_id).await;
+                let edits = newest_edits(room, event_id, super::edits::sealed(&event)).await;
                 settled = settled.filter(|_| edits.is_some());
                 copies.extend(edits.unwrap_or_default());
                 sessions = decrypt_edits(room, &mut copies).await;
@@ -1146,9 +1145,11 @@ async fn resolve(
             }
             _ => raw,
         };
-        let event =
-            super::timeline::known_copy(&raw_value(event.raw()).unwrap_or_default(), raw.clone())
-                .unwrap_or(event);
+        let event = super::timeline::known_copy(
+            &super::edits::read(&event).unwrap_or_default(),
+            raw.clone(),
+        )
+        .unwrap_or(event);
         break (event, raw, copies, deleted, sessions, settled);
     };
     let (edit, shown) = match super::mentions::latest_edit(&raw, &copies) {
@@ -1208,9 +1209,14 @@ pub(super) async fn bundles_edits(room: &Room) -> bool {
         })
 }
 
-/// The newest edits the homeserver has of `event_id`, as raw events; `None`
-/// when it cannot say now.
-pub(super) async fn newest_edits(room: &Room, event_id: &EventId) -> Option<Vec<Value>> {
+/// The newest edits the homeserver has of `event_id`, as raw events: those
+/// that count for it as it came, `sealed` or not (`edits`). `None` when it
+/// cannot say now.
+pub(super) async fn newest_edits(
+    room: &Room,
+    event_id: &EventId,
+    sealed: bool,
+) -> Option<Vec<Value>> {
     let options = matrix_sdk::room::RelationsOptions {
         dir: matrix_sdk::ruma::api::Direction::Backward,
         limit: Some(matrix_sdk::ruma::UInt::from(10u32)),
@@ -1220,12 +1226,7 @@ pub(super) async fn newest_edits(room: &Room, event_id: &EventId) -> Option<Vec<
         ..Default::default()
     };
     let page = room.relations(event_id.to_owned(), options).await.ok()?;
-    Some(
-        page.chunk
-            .iter()
-            .filter_map(|edit| raw_value(edit.raw()))
-            .collect(),
-    )
+    Some(super::edits::copies(sealed, &page.chunk))
 }
 
 /// One request, without retries of the HTTP client's own: the worker
@@ -1828,13 +1829,9 @@ pub(super) mod tests {
         );
     }
 
-    use matrix_sdk_base::crypto::{
-        olm::ExportedRoomKey,
-        vodozemac::{
-            Curve25519PublicKey, Curve25519SecretKey,
-            megolm::{GroupSession, InboundGroupSession, SessionConfig},
-        },
-    };
+    use matrix_sdk_base::crypto::olm::ExportedRoomKey;
+
+    use super::super::edits::testing;
 
     /// A room of a homeserver with a message far up, answered by a reply:
     /// `synapse` gives an event's edit with the event.
@@ -1947,13 +1944,7 @@ pub(super) mod tests {
         }
 
         async fn import(&self, key: ExportedRoomKey) {
-            let export =
-                matrix_sdk_base::crypto::encrypt_room_key_export(&[key], "passphrase", 1).unwrap();
-            let encryption = self.client.encryption();
-            encryption
-                .import_room_keys_from_string(export, "passphrase")
-                .await
-                .unwrap();
+            testing::import(&self.client, key).await;
         }
 
         fn words(&self) -> String {
@@ -2044,33 +2035,36 @@ pub(super) mod tests {
 
     /// An edit as the homeserver has it in an encrypted room, and its key.
     fn sealed_edit(id: &str, words: &str) -> (Value, ExportedRoomKey) {
-        let mut session = GroupSession::new(SessionConfig::version_1());
-        let mut inbound =
-            InboundGroupSession::new(&session.session_key(), SessionConfig::version_1());
-        let sender_key = Curve25519PublicKey::from(&Curve25519SecretKey::new()).to_base64();
-        let mut sealed = edit(id, words);
-        let plain = serde_json::json!({
-            "type": "m.room.message", "room_id": target().0, "content": sealed["content"],
-        });
-        sealed["type"] = ENCRYPTED.into();
-        sealed["content"] = serde_json::json!({
-            "algorithm": "m.megolm.v1.aes-sha2",
-            "ciphertext": session.encrypt(plain.to_string()).to_base64(),
-            "session_id": session.session_id(),
-            "sender_key": sender_key,
-            "device_id": "THEIRS",
-            "m.relates_to": { "rel_type": "m.replace", "event_id": "$question" },
-        });
-        let key = serde_json::json!({
-            "algorithm": "m.megolm.v1.aes-sha2",
-            "room_id": target().0,
-            "sender_key": sender_key,
-            "session_id": session.session_id(),
-            "session_key": inbound.export_at(0).unwrap().to_base64(),
-            "sender_claimed_keys": {},
-            "forwarding_curve25519_key_chain": [],
-        });
-        (sealed, serde_json::from_value(key).unwrap())
+        testing::seal(target().0.as_str(), edit(id, words))
+    }
+
+    /// A quote of a message sent encrypted reads as its encrypted edits.
+    #[tokio::test]
+    async fn a_quote_of_an_encrypted_message_reads_as_its_encrypted_edits() {
+        let quoted = Quoted::new(true).await;
+        quoted.open().await;
+        let mut said = testing::message("$question", 1, "what was asked");
+        said["room_id"] = target().0.as_str().into();
+        let (mut said, said_key) = testing::seal(target().0.as_str(), said);
+        let (sealed, key) = sealed_edit("$sealed", "what is asked now");
+        quoted.import(said_key).await;
+        quoted.import(key).await;
+        for (bundled, expected) in [
+            (edit("$clear", "something else"), "what was asked"),
+            (sealed, "what is asked now"),
+        ] {
+            said["unsigned"]["m.relations"]["m.replace"] = bundled;
+            Mock::given(method("GET"))
+                .and(path_regex("/event/"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(&said))
+                .with_priority(1)
+                .up_to_n_times(1)
+                .mount(quoted.server.server())
+                .await;
+            // What a sync skips is asked for again.
+            quoted.sync(true, &[]).await;
+            assert_eq!(quoted.open().await.0, expected);
+        }
     }
 
     /// The edit comes before its key, and the room is opened as the sync
