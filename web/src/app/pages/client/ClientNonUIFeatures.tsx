@@ -153,14 +153,18 @@ const notificationFailed = (error: unknown) => {
 function InviteNotifications() {
   const audioRef = useRef<HTMLAudioElement>(null);
   const account = useAccount();
-  const count = useStreamItems('rooms', {}, account).filter(
-    (room) => room.membership === 'invited'
-  ).length;
+  // The rooms the account is invited to, in one string that stays the same
+  // while they do.
+  const invited = useStreamItems('rooms', {}, account)
+    .filter((room) => room.membership === 'invited')
+    .map((room) => room.roomId)
+    .sort()
+    .join('\n');
   const session = useStreamValue('session', {}, account);
   // The invitations that were there when the account came up are not news.
   const roomsStatus = useStreamStatus('rooms', {}, account);
   const live = session?.roomListLoaded === true && roomsStatus === 'ready';
-  const knownCountRef = useRef<number>(undefined);
+  const knownRef = useRef<Set<string>>(undefined);
 
   const switchTo = useSwitchAccount();
   const alive = useAlive();
@@ -172,7 +176,7 @@ function InviteNotifications() {
         showShellInviteNotification(account).catch(notificationFailed);
         return;
       }
-      const body = `You have ${newInvites} new invitation request.`;
+      const body = `You have ${newInvites} new invitation request${newInvites === 1 ? '' : 's'}.`;
       const noti = new window.Notification('Invitation', {
         icon: AppIconSVG,
         badge: LogoSVG,
@@ -204,20 +208,23 @@ function InviteNotifications() {
 
   useEffect(() => {
     if (!live) {
-      knownCountRef.current = undefined;
+      knownRef.current = undefined;
       return;
     }
-    const known = knownCountRef.current;
-    knownCountRef.current = count;
-    if (known === undefined || count <= known) return;
+    const known = knownRef.current;
+    const now = invited === '' ? [] : invited.split('\n');
+    knownRef.current = new Set(now);
+    // One can go as another comes: how many there are says nothing.
+    const fresh = known ? now.filter((roomId) => !known.has(roomId)).length : 0;
+    if (fresh === 0) return;
 
-    claimNotification(`invites:${account}:${count}`, () => {
+    claimNotification(`invites:${account}:${invited}`, () => {
       if (!alive()) return;
-      if (showNotifications && mayNotify()) notify(count - known);
+      if (showNotifications && mayNotify()) notify(fresh);
       if (notificationSound) playSound();
       return true;
     }).catch(notificationFailed);
-  }, [account, live, count, showNotifications, notificationSound, notify, playSound, alive]);
+  }, [account, live, invited, showNotifications, notificationSound, notify, playSound, alive]);
 
   return (
     // eslint-disable-next-line jsx-a11y/media-has-caption

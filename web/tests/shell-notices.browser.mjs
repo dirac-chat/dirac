@@ -301,6 +301,28 @@ await mainViewSuite((define) => {
     Object.assign(view, { page: again });
   });
 
+  check('an invitation is told also when another one goes', {}, async (view) => {
+    const { page } = view;
+    await away(view);
+    await shell(page, 'invite', '!shed:example.org', 'Shed');
+    await eventually(async () => (await everNoticed(page)).length, 1);
+    // One is taken back and another comes, in one go.
+    await page.evaluate(() => {
+      window.shell.uninvite('!shed:example.org');
+      window.shell.invite('!barn:example.org', 'Barn');
+    });
+    await eventually(async () => (await everNoticed(page)).length, 2);
+    // And one after the other, at once.
+    await shell(page, 'uninvite', '!barn:example.org');
+    await page.waitForTimeout(100);
+    await page.evaluate(() => {
+      window.shell.invite('!loft:example.org', 'Loft');
+      window.shell.invite('!quay:example.org', 'Quay');
+    });
+    await eventually(() => noticed(page), ['Invitation: You have 2 new invitation requests.']);
+    assert.deepEqual(await heard(page), ['invite', 'invite', 'invite']);
+  });
+
   check('another device asks to be verified', {}, async (view) => {
     const { page } = view;
     await away(view);
