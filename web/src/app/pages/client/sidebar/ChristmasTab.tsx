@@ -1,6 +1,7 @@
-import React, { CSSProperties, useCallback, useEffect, useState } from 'react';
+import React, { CSSProperties, Suspense, useCallback, useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { toRem } from 'folds';
+import { LazyPartCatcher, lazyPart } from '../../../components/lazy-part';
 import { SidebarItem, SidebarItemTooltip } from '../../../components/sidebar';
 import { ScreenSize, useScreenSizeContext } from '../../../hooks/useScreenSize';
 import { usePageVisible } from '../../../hooks/usePageVisible';
@@ -8,6 +9,11 @@ import { useMobileNavOpenValue } from '../../../state/mobileNav';
 import { turnChristmas, useChristmas } from '../../../state/christmas';
 import { Snowed } from '../../../styles/christmas.css';
 import * as css from './ChristmasTab.css';
+
+// Nothing of the snow is loaded without the theme.
+const Snowfall = lazyPart<{ fresh: boolean }>(() =>
+  import('../../../features/snowfall/Snowfall').then((module) => module.Snowfall)
+);
 
 const NAME = 'Christmas theme';
 /** After the app has come up, when an eye is free for the corner. */
@@ -174,6 +180,15 @@ export function ChristmasTab() {
   if (christmas === 'over') return null;
   return (
     <div className={`${css.Corner} ${Snowed}`}>
+      {on && (
+        <div className={css.Above}>
+          <LazyPartCatcher fallback={() => null}>
+            <Suspense fallback={null}>
+              <Snowfall fresh={flurry > 0} />
+            </Suspense>
+          </LazyPartCatcher>
+        </div>
+      )}
       <SidebarItem
         as="button"
         type="button"
