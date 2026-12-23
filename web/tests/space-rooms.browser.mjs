@@ -531,7 +531,7 @@ check('leaving asks first', async (view) => {
     window.spacePage.world.failing.leave = 'Not now.';
   });
   await leave.click();
-  await at.page.getByRole('alert').getByText('Not now.').waitFor();
+  await at.page.getByRole('status').getByText('Not now.').waitFor();
   await at.world(() => {
     delete window.spacePage.world.failing.leave;
   });

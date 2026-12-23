@@ -4,7 +4,9 @@ import classNames from 'classnames';
 import { useCommand } from '../../../backend/hooks';
 import { JoinRule } from '../../../types/matrix/room';
 import { Act } from '../act';
-import { Problem, useAct } from '../../features/preferences/useAct';
+import { Announced } from '../Announced';
+import { useAct } from '../../features/preferences/useAct';
+import * as problemCss from '../../features/preferences/controls.css';
 import { Reach } from '../../features/space-rooms/page.css';
 import { useRoomSummary } from '../../hooks/useRooms';
 import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
@@ -45,7 +47,13 @@ export function LeavePrompt({
       {joinRule === JoinRule.Invite && (
         <Text size="T300">You need a new invitation to come back.</Text>
       )}
-      <Problem>{leaving.problem}</Problem>
+      <Announced>
+        {leaving.problem && (
+          <Text size="T200" className={problemCss.Problem}>
+            {leaving.problem}
+          </Text>
+        )}
+      </Announced>
       <div className={classNames(css.Acts, Reach)} data-wide={sheet}>
         <Act onClick={onCancel}>Cancel</Act>
         <Act tone="Critical" busy={leaving.busy} onClick={leave}>
