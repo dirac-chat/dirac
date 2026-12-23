@@ -403,7 +403,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       },
       [jotaiStore, roomId, threadRootId, threadFor, showHidden, setOutbox, onSent, editing]
     );
-    // Same limit (and same `>=` comparison) the upload card uses for its
+    // Same limit (and same comparison) the upload card uses for its
     // `fileSizeExceeded` error and "Compress to send" rescue.
     const mediaConfig = useMediaConfig();
     const maxUploadSize = mediaConfig['m.upload.size'] || Infinity;
@@ -744,13 +744,28 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
           : undefined;
         const fragment =
           entry.draftFragment ?? (entry.caption?.body ? textToDraft(entry.caption.body) : []);
+        // The files the backend does not have yet, as new ones: what was
+        // prepared of them went with the entry.
+        const files = entry.items.slice(entry.issued).map(
+          (item): TUploadItem => ({
+            ...item,
+            id: window.crypto.randomUUID(),
+            animatedImage: undefined,
+            animatedThumbnail: { status: 'idle' },
+          })
+        );
+        // Without words the first file takes the reply, and it has gone.
+        const replied = entry.issued > 0 && !entry.caption;
         const restored = jotaiStore.set(
           restoreRoomInputDraftAtom,
           key,
           fragment,
-          entry.replyTo ?? legacyReply
+          replied ? undefined : entry.replyTo ?? legacyReply,
+          files
         );
-        if (!restored || !legacyReply) return;
+        if (!restored) return;
+        if (key === draftId && files.length > 0) setUploadBoard(true);
+        if (!legacyReply) return;
 
         // Keep the explicit relation even if the original event is unavailable.
         const replyAtom = roomIdToReplyDraftAtomFamily(key);

@@ -120,9 +120,12 @@ const run = async (first) => {
     return a >= 0 && b >= 0 && a < b;
   };
   const card = (text, tab = page) => tab.locator('[data-outbox-entry]').filter({ hasText: text });
-  /** Waits for a canceled message's text in the composer, and clears it. */
+  /** Waits for a canceled message's text and its one file in the composer, and clears both. */
   const clearComposer = async (text) => {
     await composer.getByText(text).waitFor(PATIENCE);
+    const board = page.getByTestId('upload-board');
+    await board.getByRole('button', { name: 'Remove', exact: true }).click(PATIENCE);
+    await board.waitFor({ state: 'detached', ...PATIENCE });
     // Key by key: WebKit's editor selects nothing on Control+A.
     await composer.click();
     await page.keyboard.press('End');

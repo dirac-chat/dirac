@@ -212,7 +212,14 @@ export const roomIdToReplyDraftAtomFamily = atomFamily<string, TReplyDraftAtom>(
 /** Restore a canceled submission only to a completely empty parked draft. */
 export const restoreRoomInputDraftAtom = atom(
   null,
-  (get, set, key: string, text: Descendant[], reply?: IReplyDraft): boolean => {
+  (
+    get,
+    set,
+    key: string,
+    text: Descendant[],
+    reply?: IReplyDraft,
+    files: TUploadItem[] = []
+  ): boolean => {
     const textAtom = roomIdToMsgDraftAtomFamily(key);
     const replyAtom = roomIdToReplyDraftAtomFamily(key);
     if (get(textAtom).length || get(replyAtom) || get(roomIdToUploadItemsAtomFamily(key)).length) {
@@ -220,6 +227,7 @@ export const restoreRoomInputDraftAtom = atom(
     }
     set(replyAtom, reply);
     set(textAtom, text);
+    if (files.length > 0) set(roomIdToUploadItemsAtomFamily(key), { type: 'PUT', item: files });
     return true;
   }
 );
