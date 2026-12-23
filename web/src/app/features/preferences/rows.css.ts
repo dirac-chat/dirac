@@ -105,11 +105,12 @@ export const Spot = style([Row, { display: 'block', padding: 0 }]);
 
 export const RowText = style({
   flex: '1 1 0',
-  // Of a very narrow row it leaves a switch its place at the end of the line.
   minWidth: `min(${toRem(150)}, 60%)`,
   display: 'flex',
   flexDirection: 'column',
   gap: toRem(1),
+  // A switch is small enough to stay at the end of the line of any row.
+  selectors: { 'label > &': { minWidth: `min(${toRem(150)}, 44%)` } },
 });
 
 export const RowControl = style({
