@@ -203,6 +203,69 @@ fn a_hit_is_looked_up_once_however_many_rooms_are_asked_for() {
     assert!(hits.ends_with("(id=?)"), "{plan:?}");
 }
 
+/// The word index lets go of the vowel signs of these scripts, so that it
+/// takes words of the same consonants for each other.
+#[test]
+fn words_of_other_vowel_signs_are_not_found() {
+    let mut index = Index::in_memory().unwrap();
+    apply(
+        &mut index,
+        vec![
+            Change::Message(message("$dog", ROOM, ALICE, 1, "หมาตัวใหญ่")),
+            Change::Message(message("$bear", ROOM, ALICE, 2, "เห็นหมีในป่า")),
+            Change::Message(message("$hers", ROOM, BOB, 3, "कल की बात")),
+            Change::Message(message("$his", ROOM, BOB, 4, "कल का काम")),
+            Change::Message(message("$fever", ROOM, BOB, 5, "BA စီစဉ်")),
+            Change::Message(message("$letter", ROOM, BOB, 6, "BA စာအုပ်")),
+        ],
+    );
+    for (terms, found) in [
+        ("หมี", vec!["$bear"]),
+        ("หมา", vec!["$dog"]),
+        ("ห", vec!["$bear", "$dog"]),
+        ("का", vec!["$his"]),
+        ("कल की", vec!["$hers"]),
+        ("कल", vec!["$his", "$hers"]),
+        ("ba စာ", vec!["$letter"]),
+    ] {
+        assert_eq!(find(&index, filter(terms)), ids(&found), "{terms}");
+        assert_eq!(
+            index.count(&filter(terms)).unwrap(),
+            found.len() as u64,
+            "{terms}"
+        );
+    }
+    let ranked = index
+        .search(&SearchParams {
+            filter: filter("หมี"),
+            order: SearchOrder::Rank,
+            limit: 10,
+            cursor: None,
+        })
+        .unwrap();
+    assert_eq!(ranked.results.len(), 1);
+}
+
+/// A sign many leave out, and characters that only say how a word is drawn,
+/// keep nothing from being found.
+#[test]
+fn signs_often_left_out_do_not_matter() {
+    let mut index = Index::in_memory().unwrap();
+    apply(
+        &mut index,
+        vec![
+            Change::Message(message("$thing", ROOM, ALICE, 1, "एक चीज लाना")),
+            Change::Message(message("$laugh", ROOM, ALICE, 2, "वह हँस रहा")),
+            Change::Message(message("$joined", ROOM, ALICE, 3, "ක්\u{200d}රි")),
+            Change::Message(message("$thanks", ROOM, ALICE, 4, "شكرا لك")),
+        ],
+    );
+    assert_eq!(find(&index, filter("चीज़")), ids(&["$thing"]));
+    assert_eq!(find(&index, filter("हंस")), ids(&["$laugh"]));
+    assert_eq!(find(&index, filter("ක්\u{200d}රි")), ids(&["$joined"]));
+    assert_eq!(find(&index, filter("شكراً")), ids(&["$thanks"]));
+}
+
 /// A custom emoji is found by its name also where the name begins with a
 /// capital outside ASCII, before and after the names are gathered anew.
 #[test]

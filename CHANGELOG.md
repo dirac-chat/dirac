@@ -7,6 +7,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 ### Search
 
 - Searching messages in all rooms at once is fast in an account with hundreds of encrypted rooms. A common word took several seconds.
+- Search in Thai, Lao, Khmer, Burmese, Hindi and other languages of South and Southeast Asia tells words apart by their vowels. A search for "หมี" (bear) also found "หมา" (dog).
 - A custom emoji whose name has a capital letter outside of A to Z, such as "Äpfel", is found when you search for messages by reaction.
 
 ## [v2.0.0-alpha.19] - 2026-12-23

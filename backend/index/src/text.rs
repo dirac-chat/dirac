@@ -138,6 +138,61 @@ pub fn query(terms: &str) -> Option<String> {
     }
 }
 
+/// Whether a character belongs to a script that writes vowels as signs beside
+/// the consonants: the scripts of South and Southeast Asia, Tibetan. The
+/// tokenizer takes most of their signs for the space between two words, so
+/// that the word index tells "का" from neither "की" nor "क".
+fn signs_vowels(c: char) -> bool {
+    matches!(c as u32,
+        // Devanagari to Sinhala, Thai, Lao, Tibetan, Myanmar
+        0x0900..=0x109F
+        // Philippine scripts, Khmer
+        | 0x1700..=0x17FF
+        // Buginese, Tai Tham, Balinese to Vedic extensions
+        | 0x1A00..=0x1CFF
+        // Syloti Nagri; Saurashtra to Meetei Mayek
+        | 0xA800..=0xA82F | 0xA880..=0xABFF
+        // Brahmi and the scripts after it
+        | 0x11000..=0x11FFF
+    )
+}
+
+/// The text by which two spellings of a word in such a script are held
+/// against each other: composed, without the characters that only say how
+/// letters join and without the dot below (nukta) many leave out, and with
+/// one sign for a nasal vowel, which are written for each other.
+fn compared(text: &str) -> impl Iterator<Item = char> + '_ {
+    text.nfc().filter_map(|c| match c {
+        '\u{200C}' | '\u{200D}' => None,
+        '\u{093C}' | '\u{09BC}' | '\u{0A3C}' | '\u{0ABC}' | '\u{0B3C}' | '\u{0C3C}'
+        | '\u{0CBC}' => None,
+        '\u{0901}' => Some('\u{0902}'),
+        c => Some(c),
+    })
+}
+
+/// The runs of characters of the user's words that a message must say with
+/// their vowel signs ([`says_marked`]), which [`query`] asks nothing of.
+pub fn marked_runs(terms: &str) -> Vec<String> {
+    let mut runs: Vec<String> = Vec::new();
+    for word in terms.split_whitespace() {
+        let word: String = compared(word).collect();
+        runs.extend(
+            word.split(|c| !signs_vowels(c))
+                .filter(|run| run.chars().any(is_combining_mark))
+                .map(str::to_owned),
+        );
+    }
+    runs.sort();
+    runs.dedup();
+    runs
+}
+
+/// Whether `text` says `run`, one of [`marked_runs`].
+pub fn says_marked(text: &str, run: &str) -> bool {
+    text.contains(run) || compared(text).collect::<String>().contains(run)
+}
+
 /// Whether the user typed any word at all (as opposed to nothing).
 pub fn has_terms(terms: &str) -> bool {
     !terms.trim().is_empty()
@@ -169,6 +224,16 @@ mod tests {
     fn symbols_stand_apart() {
         assert_eq!(normalize("go🚀now"), "go 🚀 now");
         assert_eq!(normalize("a—b"), "a — b");
+    }
+
+    #[test]
+    fn only_words_with_vowel_signs_are_looked_at_again() {
+        assert!(marked_runs("cafe\u{301} привет 東京 한국 שָׁלוֹם שلام کتاب").is_empty());
+        assert!(marked_runs("कल ห").is_empty(), "no sign in them");
+        assert_eq!(marked_runs("का,की का x"), ["का", "की"]);
+        assert!(says_marked("एक चीज", &marked_runs("चीज़")[0]));
+        assert!(says_marked("एक चीज़", &marked_runs("चीज़")[0]));
+        assert!(!says_marked("एक चाज", &marked_runs("चीज़")[0]));
     }
 
     #[test]

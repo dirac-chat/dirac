@@ -257,6 +257,8 @@ fn contains_pattern(query: &str) -> String {
 /// keeps names them:
 /// - `lower_case(text)`: in lower case whatever the script, where SQLite's
 ///   `lower` knows ASCII only;
+/// - `says_marked(text, run)`: whether a message says a run of characters
+///   with its vowel signs (`text::marked_runs`).
 fn add_functions(conn: &Connection) -> Result<()> {
     let flags = FunctionFlags::SQLITE_UTF8
         | FunctionFlags::SQLITE_DETERMINISTIC
@@ -265,6 +267,10 @@ fn add_functions(conn: &Connection) -> Result<()> {
         Ok(ctx
             .get::<Option<String>>(0)?
             .map(|text| text.to_lowercase()))
+    })?;
+    conn.create_scalar_function("says_marked", 2, flags, |ctx| {
+        let text = ctx.get_raw(0).as_str()?;
+        Ok(text::says_marked(text, ctx.get_raw(1).as_str()?))
     })?;
     Ok(())
 }
@@ -1684,6 +1690,12 @@ impl Index {
         }
         if !any.is_empty() {
             sql.push(format!("({})", any.join(" OR ")));
+        }
+        // The word index takes words of the same consonants for each other in
+        // scripts that write vowels as signs beside them.
+        for run in text::marked_runs(&filter.terms) {
+            sql.push("says_marked(m.text, ?)".to_owned());
+            bind.push(Value::Text(run));
         }
         if let Some(after) = filter.after {
             sql.push("m.ts >= ?".to_owned());
