@@ -1,0 +1,65 @@
+// Sound and films in messages, played in the whole app on the mock backend:
+// what a person sees and does from Play to the end, and when a file cannot be
+// played. The sound is the page's own player's, which the checks read as the
+// ears would. The files are made in `support/mediaFiles.mjs`.
+
+import assert from 'node:assert/strict';
+import { eventually, mainViewSuite } from './support/mainView.mjs';
+import { mediaServer, message, mxc, rowOf, say, sound } from './support/mediaFiles.mjs';
+
+const at = '/home/!harbor:example.org';
+const TIDES = 'High tide is at noon';
+
+const audio = (name, info = {}) =>
+  message(name, {
+    msgtype: 'm.audio',
+    body: `${name}.wav`,
+    url: mxc(name),
+    info: { mimetype: 'audio/wav', ...info },
+  });
+
+/** A sound's row, with what a person finds in it. */
+const player = (view, name) => {
+  const row = rowOf(view, name);
+  const button = (label) => row.getByRole('button', { name: label, exact: true });
+  return {
+    row,
+    play: button('Play'),
+    pause: button('Pause'),
+    retry: button('Retry'),
+    /** Where it is and how long it is, as written: "0:01 / 0:04". */
+    time: async () => {
+      const text = await row.innerText();
+      return /[\d-]+:[\d-]+ \/ [\d-]+:[\d-]+/.exec(text)?.[0];
+    },
+  };
+};
+
+await mainViewSuite((check) => {
+  check('a sound that cannot be played says so and can be tried again', { at }, async (view) => {
+    const { page } = view;
+    const server = await mediaServer(page);
+    await view.message(TIDES).waitFor();
+    server.has('broken', Buffer.from('This is no sound.'), 'audio/wav');
+    await say(view, audio('broken', { duration: 4000 }), audio('gone', { duration: 4000 }));
+    for (const name of ['broken', 'gone']) {
+      const { play, pause, retry, row, time } = player(view, name);
+      const { height } = await row.boundingBox();
+      await play.click();
+      await retry.waitFor();
+      assert.equal(await play.count(), 0, `${name}: it does not look as if nothing had happened`);
+      assert.equal((await row.boundingBox()).height, height, `${name}: the row keeps its height`);
+      await retry.hover();
+      await view.over.getByText('Failed to load audio!').waitFor();
+      // Still broken: the same again.
+      await retry.click();
+      await retry.waitFor();
+
+      server.has(name, sound(4), 'audio/wav');
+      await retry.click();
+      await pause.waitFor();
+      await eventually(time, '0:01 / 0:04');
+      await pause.click();
+    }
+  });
+});

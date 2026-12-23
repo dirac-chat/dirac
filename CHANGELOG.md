@@ -32,6 +32,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - A message's text or link that could not be copied says so.
 - A picture or file whose message names no address says that it cannot be downloaded. The button did nothing.
 - A picture, video or sticker whose message gives a size that makes no sense is shown in a square. Some had no height at all and could not be seen.
+- An audio message that cannot be loaded or played says so and offers Retry. Its Play button did nothing.
 
 ## [v2.0.0-alpha.18] - 2026-12-23
 
