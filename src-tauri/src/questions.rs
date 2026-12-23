@@ -965,11 +965,14 @@ mod tests {
     }
 
     #[test]
-    fn a_box_shows_whole_lines_of_long_notes() {
-        let notes = "- A line of the notes.\n".repeat(100);
-        let short = shorten(&notes);
-        assert!(short.len() <= 600 && short.ends_with('.'));
-        assert_eq!(shorten("Short."), "Short.");
-        assert!(shorten(&"ä".repeat(600)).len() <= 600);
+    fn the_box_says_the_short_notes_and_not_the_long_ones() {
+        let mut words = offer("2.1.0");
+        words.notes_in_box = Some("Release notes: https://example.org".to_owned());
+        let boxed = words.boxed(1);
+        assert_eq!(boxed.message, "Release notes: https://example.org");
+        assert_eq!(boxed.buttons, ["Install", "Later"]);
+        let told = Words::tell(Kind::Warning, "Title", "Why.").boxed(1);
+        assert_eq!(told.message, "Why.");
+        assert!(told.buttons.is_empty());
     }
 }
