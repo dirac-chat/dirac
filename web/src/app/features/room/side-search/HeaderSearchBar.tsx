@@ -3,7 +3,6 @@ import React, {
   ComponentProps,
   FocusEvent,
   KeyboardEvent,
-  Suspense,
   useEffect,
   useMemo,
   useRef,
@@ -65,7 +64,7 @@ import {
 } from './sideSearch';
 import { BESIDE_PARAM, besideOf, withBeside } from '../beside/besideAddress';
 import type { HeaderSearchBarMenu as HeaderSearchBarMenuComponent } from './HeaderSearchBarMenu';
-import { LazyPartBoundary, lazyPart } from '../../../components/lazy-part';
+import { LazyPartBoundary, lazyPlace } from '../../../components/lazy-part';
 import { TouchReach } from '../../../styles/TouchReach.css';
 
 /** What of the address the bar edits before a search is sent: its scope, filters and order. */
@@ -89,7 +88,7 @@ type HeaderSearchBarProps = {
   onDone?: () => void;
 };
 
-const HeaderSearchBarMenu = lazyPart<ComponentProps<typeof HeaderSearchBarMenuComponent>>(() =>
+const HeaderSearchBarMenu = lazyPlace<ComponentProps<typeof HeaderSearchBarMenuComponent>>(() =>
   import('./HeaderSearchBarMenu').then((module) => module.HeaderSearchBarMenu)
 );
 
@@ -513,29 +512,27 @@ export function HeaderSearchBar({ room, direct, autoFocus, onDone }: HeaderSearc
         // Filters that could not be loaded stay closed and say so; the bar
         // stays, and opening the filters again loads them again.
         <LazyPartBoundary label="Search filters" onFailed={() => setAnchor(undefined)}>
-          <Suspense fallback={null}>
-            <SearchHostProvider value={host}>
-              <HeaderSearchBarMenu
-                anchor={anchor}
-                popRef={popRef}
-                roomName={roomName}
-                everywhere={everywhere}
-                inSpace={!!space}
-                scope={scope}
-                roomList={roomList}
-                searched={searched}
-                pickedRooms={pickedRooms}
-                filters={filters}
-                order={order}
-                timeZone={timeZone}
-                shortDate={shortDate}
-                onMenuKeyDown={onMenuKeyDown}
-                setScope={setScope}
-                set={set}
-                submit={submit}
-              />
-            </SearchHostProvider>
-          </Suspense>
+          <SearchHostProvider value={host}>
+            <HeaderSearchBarMenu
+              anchor={anchor}
+              popRef={popRef}
+              roomName={roomName}
+              everywhere={everywhere}
+              inSpace={!!space}
+              scope={scope}
+              roomList={roomList}
+              searched={searched}
+              pickedRooms={pickedRooms}
+              filters={filters}
+              order={order}
+              timeZone={timeZone}
+              shortDate={shortDate}
+              onMenuKeyDown={onMenuKeyDown}
+              setScope={setScope}
+              set={set}
+              submit={submit}
+            />
+          </SearchHostProvider>
         </LazyPartBoundary>
       )}
     </Box>

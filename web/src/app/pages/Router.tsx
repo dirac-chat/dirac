@@ -1,4 +1,4 @@
-import React, { Suspense } from 'react';
+import React from 'react';
 import {
   Outlet,
   Route,
@@ -90,12 +90,12 @@ import {
   PanelErrorBoundary,
   RouteErrorScreen,
 } from '../components/error-boundary';
-import { LazyPartBoundary, lazyPart } from '../components/lazy-part';
+import { LazyPartBoundary, lazyPlace } from '../components/lazy-part';
 
-const HomeSearch = lazyPart<object>(() =>
+const HomeSearch = lazyPlace<object>(() =>
   import('./client/home/Search').then((module) => module.HomeSearch)
 );
-const SpaceSearch = lazyPart<object>(() =>
+const SpaceSearch = lazyPlace<object>(() =>
   import('./client/space/Search').then((module) => module.SpaceSearch)
 );
 
@@ -344,9 +344,7 @@ export const createRouter = (
               path={_SEARCH_PATH}
               element={
                 <LazyPartBoundary label="Search" show="message">
-                  <Suspense fallback={null}>
-                    <HomeSearch />
-                  </Suspense>
+                  <HomeSearch />
                 </LazyPartBoundary>
               }
             />
@@ -397,9 +395,7 @@ export const createRouter = (
             path={_SEARCH_PATH}
             element={
               <LazyPartBoundary label="Search" show="message">
-                <Suspense fallback={null}>
-                  <SpaceSearch />
-                </Suspense>
+                <SpaceSearch />
               </LazyPartBoundary>
             }
           />

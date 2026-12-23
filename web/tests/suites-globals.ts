@@ -136,7 +136,7 @@ declare global {
     /** What the rows were made of, for the main-view-row suite. */
     parts: Set<Element>;
     /** What the app asked of the browser, for the app-speed suite. */
-    countedWork: { frames: number; timers: number };
+    countedWork: { frames: number; timers: number; held: number };
     watchedElements: () => Element[];
     composerCopy: any;
     deletionWaits: any;

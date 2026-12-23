@@ -1,6 +1,6 @@
-import React, { RefObject, Suspense, useEffect, useLayoutEffect, useRef } from 'react';
+import React, { RefObject, useEffect, useLayoutEffect, useRef } from 'react';
 import { PanelErrorBoundary } from '../../components/error-boundary';
-import { LazyPartBoundary, lazyPart } from '../../components/lazy-part';
+import { LazyPartBoundary, lazyPlace } from '../../components/lazy-part';
 import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
 import { setOverlayBackHandler } from '../../pages/client/androidBack';
 import { returnPlace } from '../../utils/dialogFocus';
@@ -12,11 +12,11 @@ import type { SettingsAddress } from './address';
 import { useSettingsAddress, useSettingsPlace } from './useSettingsPlace';
 import * as css from './SettingsLayer.css';
 
-const SettingsPlace = lazyPart<{ address: SettingsAddress }>(() =>
+const SettingsPlace = lazyPlace<{ address: SettingsAddress }>(() =>
   import('./SettingsPlace').then((module) => module.SettingsPlace)
 );
 
-const RoomPlace = lazyPart<{ address: SettingsAddress }>(() =>
+const RoomPlace = lazyPlace<{ address: SettingsAddress }>(() =>
   import('./room/RoomPlace').then((module) => module.RoomPlace)
 );
 
@@ -94,9 +94,7 @@ function OpenSettings({ address }: { address: SettingsAddress }) {
         resetKeys={[address.room, address.page, address.account]}
       >
         <LazyPartBoundary label="Settings" show="message" onClose={close}>
-          <Suspense fallback={null}>
-            {address.room ? <RoomPlace address={address} /> : <SettingsPlace address={address} />}
-          </Suspense>
+          {address.room ? <RoomPlace address={address} /> : <SettingsPlace address={address} />}
         </LazyPartBoundary>
       </PanelErrorBoundary>
     </div>

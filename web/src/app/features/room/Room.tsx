@@ -1,6 +1,5 @@
 import React, {
   ComponentProps,
-  Suspense,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -46,9 +45,9 @@ import {
 } from './side-search/sideSearch';
 import type { SearchColumn as SearchColumnComponent } from './side-search/SearchColumn';
 import { BesideColumn, UnderBeside, useBeside, useUnreadMentions } from './beside';
-import { LazyPartBoundary, lazyPart } from '../../components/lazy-part';
+import { LazyPartBoundary, lazyPlace } from '../../components/lazy-part';
 
-const SearchColumn = lazyPart<ComponentProps<typeof SearchColumnComponent>>(() =>
+const SearchColumn = lazyPlace<ComponentProps<typeof SearchColumnComponent>>(() =>
   import('./side-search/SearchColumn').then((module) => module.SearchColumn)
 );
 
@@ -194,9 +193,7 @@ function JoinedRoom({ room, eventId }: { room: RoomSummary; eventId?: string }) 
               <Line variant="Background" direction="Vertical" size="300" />
               <PanelErrorBoundary label="Search" resetKeys={[roomId]}>
                 <LazyPartBoundary label="Search" show="message">
-                  <Suspense fallback={null}>
-                    <SearchColumn room={room} />
-                  </Suspense>
+                  <SearchColumn room={room} />
                 </LazyPartBoundary>
               </PanelErrorBoundary>
             </UnderBeside>

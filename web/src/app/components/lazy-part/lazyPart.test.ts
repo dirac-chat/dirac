@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createElement, ErrorInfo, isValidElement } from 'react';
 import { prerender } from 'react-dom/static';
-import { LazyPartLoadError, isLazyPartLoadError, lazyPart } from './lazyPart';
+import { LazyPartLoadError, isLazyPartLoadError, lazyPart, lazyPlace } from './lazyPart';
 import { LazyPartCatcher } from './LazyPartBoundary';
 
 function Loaded({ text }: { text: string }) {
@@ -48,6 +48,30 @@ test('a part whose load failed loads again once the failure is forgotten', async
   // Loaded, it stays loaded: forgetting does nothing and nothing loads again.
   Part.forgetFailure();
   await render(createElement(Part, { text: 'again' }));
+  assert.equal(calls, 2);
+});
+
+test('a place stays empty while it loads, and loads again after a forgotten failure', async () => {
+  let calls = 0;
+  const Place = lazyPlace<{ text: string }>(() => {
+    calls += 1;
+    return calls === 1 ? Promise.reject(new Error('network down')) : Promise.resolve(Loaded);
+  });
+  const shown = () => render(createElement(Place, { text: 'hello' }));
+
+  // Nothing waits for the load, so nothing can be held back for it.
+  assert.deepEqual(await shown(), { html: '' });
+  const failed = await shown();
+  assert.ok(isLazyPartLoadError(failed.error));
+  assert.equal(((failed.error as LazyPartLoadError).reason as Error).message, 'network down');
+  assert.ok(isLazyPartLoadError((await shown()).error));
+  assert.equal(calls, 1);
+
+  (failed.error as LazyPartLoadError).part.forgetFailure();
+  assert.deepEqual(await shown(), { html: '' });
+  assert.deepEqual(await shown(), { html: '<p>hello</p>' });
+  Place.forgetFailure();
+  assert.deepEqual(await shown(), { html: '<p>hello</p>' });
   assert.equal(calls, 2);
 });
 

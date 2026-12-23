@@ -9,7 +9,7 @@ const base = process.env.APP_SPEED_TEST_URL ?? 'http://127.0.0.1:8099';
 
 /** Counts what is asked of the browser, before the app's first module runs. */
 const countWork = () => {
-  const work = { frames: 0, timers: 0 };
+  const work = { frames: 0, timers: 0, held: 0 };
   window.countedWork = work;
   // Elements stay reachable only while they are in the page.
   const watched = new Set();
@@ -31,6 +31,8 @@ const countWork = () => {
   Object.assign(window, {
     setTimeout: (...args) => {
       work.timers += 1;
+      // React waits with what it has drawn, so that a fallback shows for a while.
+      if (/completeRootWhenReady/.test(args[0]?.name)) work.held += 1;
       return setTimeout.apply(window, args);
     },
   });
@@ -110,6 +112,31 @@ const quiet = async () => {
   assert.ok(commands <= 1, `commands in five seconds of nothing: ${JSON.stringify(work.commands)}`);
   await page.close();
   console.log('ok nothing is done while nothing happens');
+};
+
+const opening = async () => {
+  const page = await openRoom(1);
+  const held = () => page.evaluate(() => window.countedWork.held);
+  assert.equal(await held(), 0, 'nothing of the start is held back');
+  await page
+    .getByRole('button', { name: /^Settings/ })
+    .first()
+    .click();
+  await page.getByTestId('settings').locator('input').first().waitFor();
+  assert.equal(await held(), 0, 'the settings show as soon as they are loaded');
+  await page.keyboard.press('Escape');
+  await page.getByTestId('settings').waitFor({ state: 'detached' });
+
+  const search = page.getByRole('textbox', { name: 'Search messages' }).first();
+  await search.click();
+  await page.getByTestId('header-search-filters').waitFor();
+  assert.equal(await held(), 0, 'what a search can look for shows as soon as it is loaded');
+  await search.fill('hello');
+  await search.press('Enter');
+  await page.getByTestId('search-column').waitFor();
+  assert.equal(await held(), 0, 'the search shows as soon as it is loaded');
+  await page.close();
+  console.log('ok what loads at its first opening shows as soon as it is there');
 };
 
 /** How often each component ran during `act`; Chromium alone counts it. */
@@ -193,7 +220,7 @@ const behind = async () => {
 };
 
 try {
-  await Promise.all([people(), rooms(), quiet(), memberList(), behind()]);
+  await Promise.all([people(), rooms(), quiet(), memberList(), opening(), behind()]);
   assert.deepEqual(errors, []);
 } finally {
   await browser.close();

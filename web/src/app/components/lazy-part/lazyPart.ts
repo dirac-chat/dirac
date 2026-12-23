@@ -1,4 +1,4 @@
-import { ComponentType, createElement, use } from 'react';
+import { ComponentType, createElement, use, useSyncExternalStore } from 'react';
 
 /**
  * A part of the app that loads on first use, as `React.lazy` does, but that
@@ -64,4 +64,56 @@ export function lazyPart<P extends object>(load: () => Promise<ComponentType<P>>
   }
 
   return Object.assign(Part, { forgetFailure });
+}
+
+type Loaded<P extends object> = { component?: ComponentType<P>; error?: LazyPartLoadError };
+
+/**
+ * A `lazyPart` whose place stays empty while it loads, and which needs no
+ * `Suspense` for it. React holds back what a `Suspense` waited for until its
+ * fallback has shown for 300 ms, however fast the code came; this one draws
+ * the moment its code is there.
+ */
+export function lazyPlace<P extends object>(load: () => Promise<ComponentType<P>>): LazyPart<P> {
+  const nothing: Loaded<P> = {};
+  let loaded = nothing;
+  let loading = false;
+  const listeners = new Set<() => void>();
+
+  const forgetFailure = () => {
+    if (loaded.error) loaded = nothing;
+  };
+
+  const settle = (result: Loaded<P>) => {
+    loaded = result;
+    loading = false;
+    listeners.forEach((listener) => listener());
+  };
+
+  const ask = () => {
+    if (loading) return;
+    loading = true;
+    load().then(
+      (component) => settle({ component }),
+      (reason: unknown) => settle({ error: new LazyPartLoadError({ forgetFailure }, reason) })
+    );
+  };
+
+  const subscribe = (listener: () => void) => {
+    listeners.add(listener);
+    return () => {
+      listeners.delete(listener);
+    };
+  };
+  const read = () => loaded;
+
+  function Place(props: P) {
+    const { component, error } = useSyncExternalStore(subscribe, read, read);
+    if (error) throw error;
+    if (component) return createElement(component, props);
+    ask();
+    return null;
+  }
+
+  return Object.assign(Place, { forgetFailure });
 }
