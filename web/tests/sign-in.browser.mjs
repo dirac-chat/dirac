@@ -4,7 +4,7 @@
 // that stores nothing, the keyboard alone, and what fields are to a password
 // manager and a phone's keyboard.
 import assert from 'node:assert/strict';
-import { PASSWORD, ROBIN, eventually, refusal, signInSuite } from './support/signIn.mjs';
+import { BEFORE, PASSWORD, ROBIN, eventually, refusal, signInSuite } from './support/signIn.mjs';
 
 const ONE = { id: 'one', name: 'Lantern' };
 const servers = {
@@ -492,7 +492,7 @@ await signInSuite((check) => {
       await view.inside();
       await eventually(() => view.at(), '/home/');
       await page.goBack();
-      await eventually(() => page.url(), 'about:blank');
+      await eventually(() => page.url(), BEFORE);
       await page.goForward();
       await view.inside();
       assert.equal(await view.at(), '/home/');
@@ -623,7 +623,7 @@ await signInSuite((check) => {
           .map((one) => [
             one.name,
             one.type,
-            one.autocomplete,
+            one.getAttribute('autocomplete'),
             // None for a field whose kind says it.
             one.type === 'text' ? `${one.autocapitalize} ${one.spellcheck}` : '',
           ])
@@ -678,7 +678,9 @@ await signInSuite((check) => {
             return all
               .filter((one) => {
                 const { left, right } = one.getBoundingClientRect();
-                return left < 0 || right > width || one.scrollWidth > one.clientWidth + 1;
+                // Words in a line have no width of their own.
+                const cut = one.clientWidth > 0 && one.scrollWidth > one.clientWidth + 1;
+                return left < 0 || right > width || cut;
               })
               .map((one) => one.ariaLabel ?? one.innerText)
               .concat(document.documentElement.scrollWidth > width ? ['the page'] : []);

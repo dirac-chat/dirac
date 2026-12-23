@@ -4,7 +4,7 @@
 // own), alone and one after another, given up and taken up again at each,
 // refused, late, and with the history and a reload in the middle.
 import assert from 'node:assert/strict';
-import { PASSWORD, eventually, refusal, signInSuite } from './support/signIn.mjs';
+import { BEFORE, PASSWORD, eventually, refusal, signInSuite } from './support/signIn.mjs';
 
 const FERN = '@fern:example.org';
 const at = '/register/example.org';
@@ -89,7 +89,7 @@ await signInSuite((check) => {
     const [asked] = await view.asked('auth.register');
     assert.deepEqual([asked.server, asked.username], ['example.org', 'fern']);
     await view.page.goBack();
-    await eventually(() => view.page.url(), 'about:blank');
+    await eventually(() => view.page.url(), BEFORE);
   });
 
   check(

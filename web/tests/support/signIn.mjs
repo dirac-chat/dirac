@@ -11,6 +11,8 @@ import { eventually } from './mainView.mjs';
 export { eventually };
 
 export const PASSWORD = 'correct horse';
+/** The page that the tab showed before the app. */
+export const BEFORE = 'https://before.example/';
 export const ROBIN = '@robin:example.org';
 export const WREN = '@wren:example.org';
 
@@ -201,10 +203,14 @@ export async function signInSuite(define) {
       await context.route('https://matrix.example.org/**', (route) =>
         route.fulfill({ contentType: 'text/html', body: '<title>Homeserver</title>Your step' })
       );
+      await context.route(BEFORE, (route) =>
+        route.fulfill({ contentType: 'text/html', body: '<title>Before</title>' })
+      );
       const page = await context.newPage();
       const view = new SignInView(base, context, page);
       const started = Date.now();
       try {
+        await page.goto(BEFORE);
         await view.open(at);
         await run(view);
         await view.finish();
