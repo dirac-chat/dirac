@@ -12,6 +12,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Setting up recovery in a window that had not heard yet that it was set up in another window or on another device no longer replaces the Recovery Key you saved there. It says that recovery is already set up.
 - A message sent just after you joined an encrypted room notifies you even when its key takes longer than a few seconds to arrive. There was no notification at all.
 - Search finds encrypted messages whose keys came late also when you are in many busy rooms. As long as keys of other messages kept arriving, they were not tried again.
+- Logging a device out, resetting your identity and other steps your homeserver wants confirmed no longer load forever when it keeps asking for the same confirmation. The step ends and says what the homeserver answered.
 
 ## [v2.0.0-alpha.19] - 2026-12-23
 

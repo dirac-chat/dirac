@@ -128,12 +128,31 @@ impl Sent {
         }
     }
 
-    /// Whether `info` asks again what this answered, with nothing new done.
-    fn asked_again(&self, info: &UiaaInfo) -> bool {
+    /// How `info` asks again what this answered, with nothing new done.
+    fn asked_again(&self, info: &UiaaInfo) -> Option<Again> {
         let again = Self::of(info, self.stage);
-        again.session == self.session && again.completed == self.completed
+        (again.completed == self.completed).then_some(if again.session == self.session {
+            Again::Same
+        } else {
+            Again::NewSession
+        })
     }
 }
+
+/// A question that comes again with nothing new done.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Again {
+    /// In the session it was answered in: the answer was not taken.
+    Same,
+    /// In another session: the one it was answered in may have run out.
+    NewSession,
+}
+
+/// How often in a row a stage the user has nothing to put in is asked again
+/// under a new session before the command ends. A session runs out once, not
+/// each time: a homeserver that opens a new one for every answer would go
+/// round without end.
+const NEW_SESSIONS: u32 = 3;
 
 /// Answers a homeserver's questions on behalf of one command.
 pub(crate) struct Uia<'a> {
@@ -204,13 +223,16 @@ impl<'a> Uia<'a> {
     /// A stage the user has nothing to put in (`m.login.dummy`, accepting
     /// the terms) that the homeserver asks for again, with nothing else
     /// done since, ends the command with what the homeserver said: sending
-    /// the same again would go round without end. Any other stage asked
-    /// again goes back to the user, with the homeserver's complaint.
+    /// the same again would go round without end. Under a new session it is
+    /// answered again, a few times in a row at most (`NEW_SESSIONS`). Any
+    /// other stage asked again goes back to the user, with the homeserver's
+    /// complaint.
     pub async fn run_after<T, F, Fut>(mut self, mut info: UiaaInfo, mut request: F) -> Result<T>
     where
         F: FnMut(AuthData) -> Fut,
         Fut: Future<Output = std::result::Result<T, Refusal>>,
     {
+        let mut new_sessions = 0;
         loop {
             let (auth, stage) = self.answer(&info).await?;
             let sent = Sent::of(&info, stage);
@@ -219,11 +241,12 @@ impl<'a> Uia<'a> {
                 Err(Refusal::Failed(error)) => return Err(error),
                 Err(Refusal::Questions(info)) => info,
             };
-            if matches!(sent.stage, Some("m.login.dummy" | "m.login.terms"))
-                && sent.asked_again(&info)
-            {
-                return Err(not_taken(&info, sent.stage.unwrap_or_default()));
-            }
+            let nothing_to_put_in = matches!(sent.stage, Some("m.login.dummy" | "m.login.terms"));
+            new_sessions = match sent.asked_again(&info).filter(|_| nothing_to_put_in) {
+                Some(Again::NewSession) if new_sessions < NEW_SESSIONS => new_sessions + 1,
+                Some(_) => return Err(not_taken(&info, sent.stage.unwrap_or_default())),
+                None => 0,
+            };
         }
     }
 
@@ -553,6 +576,42 @@ mod tests {
         assert_eq!(error.matrix.unwrap().errcode, "M_FORBIDDEN");
         // Nothing more was asked.
         assert!(!matches!(received.try_recv(), Ok(Down::Ask { .. })));
+    }
+
+    /// A homeserver that opens a new session for every answer: each question
+    /// is a new one to the page, which answers it without the user, so only
+    /// the command can end this.
+    #[tokio::test]
+    async fn a_dummy_stage_asked_again_under_new_sessions_ends_the_command() {
+        let (conn, mut received) = ui();
+        let asker = Asker::new(conn.clone(), 1);
+        let mut sent = 0;
+        let run = Uia::new(&asker, homeserver()).run_after(
+            questions(&["m.login.dummy"], &[], Some("s0"), false),
+            |_| {
+                sent += 1;
+                let session = format!("s{sent}");
+                ready(Err::<(), _>(Refusal::Questions(questions(
+                    &["m.login.dummy"],
+                    &[],
+                    Some(&session),
+                    false,
+                ))))
+            },
+        );
+        let answering = async {
+            for _ in 0..50 {
+                let (id, _) = next_question(&mut received).await;
+                conn.answer(id, json!({ "stage": "m.login.dummy" }));
+            }
+        };
+        let result = tokio::select! {
+            result = run => result,
+            () = answering => panic!("the stage was asked again without end"),
+        };
+        assert!(result.is_err());
+        // One session that ran out is not the end of it.
+        assert_eq!(sent, 4);
     }
 
     #[tokio::test]
