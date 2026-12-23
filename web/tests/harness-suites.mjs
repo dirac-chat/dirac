@@ -33,6 +33,7 @@ import { compiledEmojiData } from '../emojiDataPlugin.mjs';
 const SUITES = {
   'crypto-dialogs': { prefix: 'CRYPTO_DIALOGS', html: ['tests/crypto-dialogs.html'] },
   'main-view-timeline': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
+  'main-view-phone': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'main-view-messages': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'main-view-rooms': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'main-view-header': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
