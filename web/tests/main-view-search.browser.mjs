@@ -335,6 +335,33 @@ await mainViewSuite((check) => {
     );
   });
 
+  // --- What is typed ----------------------------------------------------------
+
+  check('words not sent yet stay when a filter or the order changes', { at }, async (view) => {
+    const { page } = view;
+    await search(view, 'note 7');
+    await count(view, '11 results');
+    await field(view).click();
+    await field(view).fill('note 25 and more');
+    await view.choose('Mentions you');
+    await count(view, 'No results');
+    assert.equal(await field(view).inputValue(), 'note 25 and more');
+    await view.choose('Mentions you');
+    await count(view, '11 results');
+    await page.keyboard.press('Escape');
+    await column(view).getByRole('button', { name: 'Newest' }).click();
+    await view.choose('Relevance');
+    await column(view).getByRole('button', { name: 'Relevance' }).waitFor();
+    assert.equal(await field(view).inputValue(), 'note 25 and more');
+
+    // Sent, they are the search; without others typed the bar follows it.
+    await field(view).fill('note 25');
+    await field(view).press('Enter');
+    await row(view, '$note-259').waitFor();
+    await view.button('Close the search').click();
+    await eventually(() => field(view).inputValue(), '');
+  });
+
   // --- What is asked ----------------------------------------------------------
 
   check('odd words are asked for just as they were typed', { at }, async (view) => {

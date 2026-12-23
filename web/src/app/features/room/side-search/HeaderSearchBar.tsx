@@ -126,23 +126,26 @@ export function HeaderSearchBar({ room, direct, autoFocus, onDone }: HeaderSearc
   const [text, setText] = useState(open ? params.get('term') ?? '' : '');
   const [anchor, setAnchor] = useState<RectCords>();
   // The search changed (one sent, a filter changed in the column): the bar
-  // shows it. Closed, the search leaves the bar as a new one finds it. What
-  // is being typed stays while the address changes otherwise, as when a
-  // message sent takes the room back to its newest.
+  // shows it. Closed, the search leaves the bar as a new one finds it. Words
+  // typed and not sent yet stay, whatever changes in the address.
   const search = sideSearchId(location.search);
+  const term = sent ? params.get('term') ?? '' : '';
   const lastSearch = useRef(search);
+  const lastTerm = useRef(term);
   const wasOpen = useRef(open);
   useEffect(() => {
     if (lastSearch.current === search) return;
     lastSearch.current = search;
+    const typed = text.trim() !== lastTerm.current;
+    lastTerm.current = term;
     const closed = wasOpen.current && !open;
     wasOpen.current = open;
     if (sent) {
       setDraft(draftOf(params));
-      setText(params.get('term') ?? '');
+      if (!typed) setText(term);
     } else if (closed) {
       setDraft(initialDraft());
-      setText('');
+      if (!typed) setText('');
       setAnchor(undefined);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
