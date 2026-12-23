@@ -57,9 +57,28 @@ function SearchPage({ list, scope, slow, limit }: SearchProps) {
   return null;
 }
 
+/**
+ * A search over a few names answers within the call, unless its first slice
+ * runs out: on a busy machine it could. The page's clock, which measures the
+ * slice, stands still meanwhile, except for a search that is to take many.
+ */
+const inOneSlice = (work: () => void) => {
+  if (searchProps.slow) {
+    work();
+    return;
+  }
+  const now = performance.now();
+  performance.now = () => now;
+  try {
+    work();
+  } finally {
+    Reflect.deleteProperty(performance, 'now');
+  }
+};
+
 const renderSearch = (next: SearchProps) => {
   searchProps = next;
-  flushSync(() => searchRoot?.render(<SearchPage {...next} />));
+  inOneSlice(() => flushSync(() => searchRoot?.render(<SearchPage {...next} />)));
 };
 
 const shown = ([result]: Search) => result && { query: result.query, items: result.items };
@@ -79,7 +98,7 @@ const searchApi = {
   },
   /** Asks in one call, as an event handler does, and tells what then shows. */
   ask(query: string) {
-    flushSync(() => latest()[1](query));
+    inOneSlice(() => flushSync(() => latest()[1](query)));
     return shown(latest());
   },
   reset() {

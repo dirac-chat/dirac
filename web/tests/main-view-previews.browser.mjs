@@ -163,6 +163,29 @@ await mainViewSuite((check) => {
 
   check('nothing is played or asked elsewhere before Play', { at }, async (view) => {
     const { elsewhere } = await opened(view);
+    // A player that cannot have its film is gone at once: each is written
+    // down as it comes, and what it tells the page. Its own request says less:
+    // Chrome gives the player a process of its own, and what that asks right
+    // away can pass the suite's route by.
+    await view.page.evaluate(() => {
+      window.players = [];
+      new MutationObserver((changes) =>
+        changes.forEach(({ addedNodes }) =>
+          addedNodes.forEach((node) => {
+            if (!(node instanceof Element)) return;
+            const frames = node.matches('iframe') ? [node] : node.querySelectorAll('iframe');
+            frames.forEach((frame) =>
+              window.players.push(frame.srcdoc.match(/<source src="([^"]*)"/)?.[1] ?? frame.src)
+            );
+          })
+        )
+      ).observe(document.body, { childList: true, subtree: true });
+      window.refusals = 0;
+      window.addEventListener('message', ({ data }) => {
+        if (data === 'dirac-preview-video-failed') window.refusals += 1;
+      });
+    });
+    const players = () => view.page.evaluate(() => window.players);
     const film = { 'og:video': 'https://film.example/a.mp4', 'og:video:type': 'video/mp4' };
     await view.world('preview', address('film'), { 'og:title': 'A film', ...film });
     await say(view, link('film'));
@@ -170,8 +193,10 @@ await mainViewSuite((check) => {
     await play.waitFor();
     await view.page.waitForTimeout(200);
     assert.deepEqual(elsewhere, []);
+    assert.deepEqual(await players(), []);
     await play.click();
-    await eventually(() => elsewhere.includes('https://film.example/a.mp4'), true);
+    await eventually(players, ['https://film.example/a.mp4']);
+    await eventually(() => view.page.evaluate(() => window.refusals), 1);
     // It cannot be had: the card stays, without a player that never starts.
     await rowOf(view, 'film').locator('iframe').waitFor({ state: 'detached' });
     assert.equal(await play.count(), 0);

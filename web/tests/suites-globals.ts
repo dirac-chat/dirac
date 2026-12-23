@@ -188,6 +188,9 @@ declare global {
     repliesSeen: Record<string, number>;
     preparation?: PreparationBarrier;
     releaseIndexLock: any;
+    /** The films of the players that came, and how many of them had none (main-view-previews). */
+    players: string[];
+    refusals: number;
     previewAsks: any;
     releaseLocks: any;
     refuseClipboard: any;
