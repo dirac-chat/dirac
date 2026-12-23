@@ -1,0 +1,199 @@
+// Signing in and out, and several accounts, in the whole app on the mock
+// backend: what each account keeps of its own, Back and Forward between them,
+// an account that ends while one looks, in this tab or another, and what the
+// page says when it cannot start (`start` in the page's query).
+
+import assert from 'node:assert/strict';
+import { eventually, mainViewSuite } from './support/mainView.mjs';
+
+const WREN = '@wren:example.net';
+/** Another account of the person's, with two rooms of its own. */
+const wren = [
+  'addAccount',
+  {
+    account: WREN,
+    displayName: 'Wren Vale',
+    rooms: [
+      { roomId: '!mill:example.net', name: 'Mill Lane' },
+      { roomId: '!weir:example.net', name: 'Weir' },
+    ],
+  },
+];
+const FILE = { file: 'shell' };
+const TWO = { ...FILE, world: [wren] };
+
+/** Calls `window.shell`: what happens to the account from outside. */
+const shell = (page, method, ...args) =>
+  page.evaluate(({ name, given }) => window.shell[name](...given), { name: method, given: args });
+
+/** The address the app is on, as a person reads it. */
+const address = (page) => decodeURIComponent(new URL(page.url()).hash.slice(1)).replace(/\/$/, '');
+
+const signIn = async (page) => {
+  await page.locator('input[name="usernameInput"]').fill('robin');
+  await page.locator('input[name="passwordInput"]').fill('a password');
+  await page.getByRole('button', { name: 'Login', exact: true }).click();
+};
+const signInPage = (page) => page.getByRole('button', { name: 'Login', exact: true });
+
+await mainViewSuite((check) => {
+  const opened = (view, name) => eventually(() => view.title.innerText(), name, 'the open room');
+  /** The picture of an account on the rail, which leads to its Home. */
+  const home = (view, name) =>
+    view.page.getByRole('button', { name: new RegExp(`^${name}: Home`) });
+
+  check('each account opens where one left it', TWO, async (view) => {
+    const { page } = view;
+    await view.openRoom('Attic');
+    await opened(view, 'Attic');
+    await home(view, 'Wren Vale').click();
+    await view.link('Weir').click();
+    await opened(view, 'Weir');
+    await home(view, 'Robin Vale').click();
+    await opened(view, 'Attic');
+    await home(view, 'Wren Vale').click();
+    await opened(view, 'Weir');
+    // Back goes through the rooms as one saw them, each in its account.
+    await page.goBack();
+    await opened(view, 'Attic');
+    await view.sees(view.link('Notices'));
+    await page.goBack();
+    await opened(view, 'Weir');
+    await view.sees(view.link('Mill Lane'));
+    await page.goForward();
+    await opened(view, 'Attic');
+    // The next start opens the account that was open last.
+    await home(view, 'Wren Vale').click();
+    await opened(view, 'Weir');
+    const tab = await view.context.newPage();
+    await tab.goto(`${page.url().split('#')[0]}#/`);
+    await eventually(() => tab.getByTestId('room-title').innerText(), 'Weir');
+    await tab.close();
+  });
+
+  check('a reload keeps the account and what Back leads to', TWO, async (view) => {
+    const { page } = view;
+    await view.openRoom('Attic');
+    await opened(view, 'Attic');
+    await home(view, 'Wren Vale').click();
+    await view.link('Weir').click();
+    await opened(view, 'Weir');
+    await page.reload();
+    await opened(view, 'Weir');
+    await page.goBack();
+    await page.goBack();
+    await opened(view, 'Attic');
+    await view.sees(view.link('Notices'), 'the other account’s rooms');
+  });
+
+  check('signed out in another tab: the other account opens', TWO, async (view) => {
+    const { page } = view;
+    await home(view, 'Wren Vale').click();
+    await view.link('Weir').click();
+    await opened(view, 'Weir');
+    await home(view, 'Robin Vale').click();
+    await view.openRoom('Attic');
+    await opened(view, 'Attic');
+    await shell(page, 'signedOutElsewhere');
+    await opened(view, 'Weir');
+    assert.equal(await home(view, 'Robin Vale').count(), 0);
+    // Nothing of the account that is gone comes back.
+    await page.goBack();
+    await page.waitForTimeout(500);
+    await view.sees(home(view, 'Wren Vale'));
+    assert.equal(await view.message('Boxes are upstairs').count(), 0);
+    assert.equal(await view.link('Notices').count(), 0);
+  });
+
+  check('the last account signed out leads to the sign-in', FILE, async (view) => {
+    const { page } = view;
+    const mark = () => page.locator('#favicon').getAttribute('data-state');
+    await view.openRoom('Harbor Plans');
+    await view.sees(view.message('See you at the pier'));
+    await view.openRoom('Attic');
+    await eventually(mark, 'highlight');
+    await shell(page, 'signedOutElsewhere');
+    await view.sees(signInPage(page));
+    assert.equal(address(page), '/login/example.org');
+    assert.equal(await page.getByText('Boxes are upstairs').count(), 0);
+    assert.equal(await mark(), 'none', 'the icon');
+    // Whoever signs in next starts at Home, not in the room of the one before.
+    await signIn(page);
+    await view.sees(view.link('Attic'));
+    await eventually(() => address(page), '/home');
+    await view.openRoom('Harbor Plans');
+    await view.sees(view.message('See you at the pier'));
+  });
+
+  check('signing out from the settings asks first', FILE, async (view) => {
+    const { page } = view;
+    await view.openRoom('Attic');
+    await view.sees(view.message('Boxes are upstairs'));
+    await view.button('Settings').click();
+    await view.button('Log out').first().click();
+    const question = page.getByTestId('logout-dialog');
+    await question.getByText('You’re about to log out. Are you sure?').waitFor();
+    await question.getByRole('button', { name: 'Cancel' }).click();
+    await question.waitFor({ state: 'detached' });
+    assert.deepEqual(await view.asked('accounts.remove'), []);
+    await view.button('Log out').first().click();
+    await question.getByRole('button', { name: 'Logout' }).click();
+    await view.sees(signInPage(page));
+    assert.equal((await view.asked('accounts.remove')).length, 1);
+  });
+
+  check('a session the homeserver ended says so, and waits', FILE, async (view) => {
+    const { page } = view;
+    await view.openRoom('Attic');
+    await view.sees(view.message('Boxes are upstairs'));
+    await shell(page, 'sessionEnded');
+    await view.sees(
+      page.getByText('The session of @robin:example.org has ended. Log in again to continue.')
+    );
+    await view.sees(view.button('Log in again'));
+    await view.sees(view.button('Remove from This Device'));
+    assert.deepEqual(await view.asked('accounts.remove'), [], 'nothing is removed by itself');
+  });
+
+  check('the session of the other account ends beside the open one', TWO, async (view) => {
+    const { page } = view;
+    await view.openRoom('Attic');
+    await view.sees(view.message('Boxes are upstairs'));
+    await shell(page, 'sessionEnded', WREN);
+    await page.waitForTimeout(500);
+    await view.sees(view.message('Boxes are upstairs'), 'the room stays');
+    assert.equal(await page.getByTestId('session-ended').count(), 0);
+  });
+
+  check('open in another tab already', { ...FILE, query: '?start=taken' }, async (view) => {
+    const { page } = view;
+    await view.sees(
+      page.getByText(
+        'The app is already open in another tab. This browser can run it in one tab at a time.'
+      )
+    );
+    // Once the other one is closed.
+    await page.evaluate(() => window.shell.start('mine'));
+    await view.button('Retry').click();
+    await view.sees(view.link('Attic'));
+  });
+
+  const tooOld = { ...FILE, query: '?start=unsupported' };
+  check('a browser that is too old says so', tooOld, async (view) => {
+    await view.sees(
+      view.page.getByText(
+        'This browser is too old to run Dirac: it cannot keep Dirac to one tab. Update the browser or use another one.'
+      )
+    );
+  });
+
+  const noConfig = { ...FILE, query: '?start=noConfig' };
+  check('the file it is set up by cannot be read', noConfig, async (view) => {
+    const { page } = view;
+    await view.sees(page.getByText('Failed to load client configuration file.'));
+    await view.sees(view.button('Continue'));
+    await page.evaluate(() => window.shell.start('mine'));
+    await view.button('Retry').click();
+    await view.sees(view.link('Attic'));
+  });
+});
