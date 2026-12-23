@@ -223,3 +223,33 @@ async fn the_server_may_open_more_than_it_was_started_with() {
     let health = client().get(running.url("/_dirac/health")).send().await;
     assert_eq!(health.unwrap().status(), 200);
 }
+
+/// The address the proxy names counts, whether it adds it to the line that
+/// came or in a line of its own.
+#[tokio::test]
+async fn wrong_secrets_count_for_the_address_the_proxy_names() {
+    let running = Running::start("forwarded").await;
+    let origin = format!("https://{}", running.addr);
+    for (joined, proxy) in [(true, "198.51.100.1"), (false, "198.51.100.2")] {
+        for guess in 0..6 {
+            let before = format!("203.0.113.{guess}");
+            let line = format!("{before}, {proxy}");
+            let named: &[_] = if joined {
+                &[("x-forwarded-for", line.as_str())]
+            } else {
+                &[
+                    ("x-forwarded-for", before.as_str()),
+                    ("x-forwarded-for", proxy),
+                ]
+            };
+            let mut headers = vec![("origin", origin.as_str()), ("x-forwarded-proto", "https")];
+            headers.extend(named);
+            let (status, _) = sign_in(&running, "not the secret", &headers).await;
+            assert_eq!(
+                status,
+                if guess < 5 { 401 } else { 429 },
+                "{joined} {guess}"
+            );
+        }
+    }
+}

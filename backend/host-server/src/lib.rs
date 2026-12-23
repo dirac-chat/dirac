@@ -442,9 +442,13 @@ impl Server {
             .trusted_proxies
             .iter()
             .any(|net| net.contains(peer_ip));
+        // A proxy adds what it says at the end of what came to it, some in a
+        // line of its own: the last line is the one next to this server's.
         let forwarded = |name: &str| {
             headers
-                .get(name)
+                .get_all(name)
+                .iter()
+                .next_back()
                 .and_then(|v| v.to_str().ok())
                 .map(str::to_owned)
         };
