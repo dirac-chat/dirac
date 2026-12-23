@@ -638,6 +638,11 @@ const belowChip = (view, name) =>
       assert.ok(at.x >= 0 && at.x + at.width <= width, `${label}: ${at.x}`);
       assert.ok(at.y >= 0 && at.y + at.height <= height, `${label}: ${at.y}`);
       if (from.x + 320 <= width - 12) assert.ok(Math.abs(at.x - from.x) <= 1, 'left edges in line');
+      // The box takes the key once it has the focus.
+      // eslint-disable-next-line no-await-in-loop
+      await page.waitForFunction(
+        () => !!document.activeElement?.closest('[data-testid="search-pick"]')
+      );
       // eslint-disable-next-line no-await-in-loop
       await press('Escape');
       // eslint-disable-next-line no-await-in-loop

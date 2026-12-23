@@ -500,7 +500,8 @@ await mainViewSuite((check) => {
     const other = context.waitForEvent('page');
     await tip.getByRole('link', { name: 'the tides' }).click();
     await (await other).close();
-    await tip.getByText('who wins').click();
+    await tip.getByRole('button', { name: 'Spoiler' }).click();
+    await tip.getByText('who wins').waitFor();
     // Marking words with the mouse is no click either.
     const words = await tip.getByText('tonight').boundingBox();
     await page.mouse.move(words.x + 2, words.y + words.height / 2);
