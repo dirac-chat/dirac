@@ -148,6 +148,8 @@ function NewChatPage({ asked }: { asked: string | undefined }) {
     else setPerson(one);
   };
 
+  // Nothing of this page shows on the way to a chat there is.
+  if (there) return <Page className={rows.Fill} />;
   return (
     <Page className={rows.Fill} data-testid="new-chat">
       <PageHeader className={phone ? page.TopPhone : rows.Top}>
@@ -175,7 +177,7 @@ function NewChatPage({ asked }: { asked: string | undefined }) {
       <div className={css.Under}>
         <Scroll hideTrack visibility="Hover">
           <div className={css.Body}>
-            {person && !there && <Chosen person={person} onOther={() => setPerson(undefined)} />}
+            {person && <Chosen person={person} onOther={() => setPerson(undefined)} />}
             {!person && (
               <PeopleFinder
                 finder={finder}
