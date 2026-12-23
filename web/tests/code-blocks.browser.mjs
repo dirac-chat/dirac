@@ -165,6 +165,29 @@ try {
   await select();
   await page.waitForTimeout(700);
   assert.equal(await page.evaluate(() => window.getSelection().toString()), selected);
+  // Also when it ends in lines that have no colors yet; the others get theirs.
+  const held = await page.evaluate(async (shown) => {
+    window.codeBlocks.show({ messages: [shown] });
+    const blocks = document.querySelectorAll('#held .code-block-lines');
+    const end = blocks[2];
+    const plain = end.querySelector('.token') === null;
+    window.getSelection().setBaseAndExtent(blocks[0], 0, end.firstChild, 3);
+    const before = window.getSelection().toString();
+    /** @type {HTMLElement} */ (document.querySelector('#held [aria-label="Expand"]')).click();
+    await new Promise((resolve) => {
+      setTimeout(resolve, 700);
+    });
+    return {
+      plain,
+      kept: window.getSelection().toString() === before && before.length > 0,
+      others: blocks[1].querySelector('.token') !== null,
+    };
+  }, message('held', 'ts', program(200)));
+  assert.deepEqual(held, { plain: true, kept: true, others: true });
+  await page.evaluate(
+    (shown) => window.codeBlocks.show({ messages: [shown] }),
+    message('copied', 'ts', mixed)
+  );
   await page.evaluate(() => {
     window.copied = [];
     navigator.clipboard.writeText = async (text) => {
