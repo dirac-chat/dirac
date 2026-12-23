@@ -32,6 +32,7 @@ import { compiledEmojiData } from '../emojiDataPlugin.mjs';
  */
 const SUITES = {
   'crypto-dialogs': { prefix: 'CRYPTO_DIALOGS', html: ['tests/crypto-dialogs.html'] },
+  'device-settings': { prefix: 'DEVICE_SETTINGS', html: ['tests/device-settings.html'] },
   'mobile-surfaces': { prefix: 'MOBILE_SURFACES', html: ['tests/mobile-surfaces.html'] },
   'search-settings': { prefix: 'SEARCH_SETTINGS', html: ['tests/search-settings.html'] },
   'pack-media': { prefix: 'PACK', html: ['tests/pack-media.html'] },
@@ -43,6 +44,7 @@ const SUITES = {
   },
   editor: { prefix: 'EDITOR', html: ['tests/editor.html'] },
   'message-edit': { prefix: 'EDITOR', html: ['tests/message-edit.html'] },
+  'pack-changes': { prefix: 'PACK', html: ['tests/pack-management.html'] },
   'pack-management': { prefix: 'PACK', html: ['tests/pack-management.html'] },
   'phone-pages': { prefix: 'CRYPTO_DIALOGS', html: ['tests/crypto-dialogs.html'] },
   'sign-in-request': { prefix: 'CRYPTO_DIALOGS', html: ['tests/crypto-dialogs.html'] },

@@ -7,6 +7,7 @@
 import type {} from './backend.harness';
 import type {} from './call-share.harness';
 import type {} from './crypto-dialogs.harness';
+import type {} from './device-settings.harness';
 import type {} from './emoji-usage.harness';
 import type {} from './inline-preview.harness';
 import type {} from './login-switch.harness';
