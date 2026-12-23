@@ -107,6 +107,15 @@ export declare const Text: import("@vanilla-extract/recipes").RuntimeFn<{
             fontStyle: "italic";
         };
     };
+    truncate: {
+        true: {
+            overflow: "hidden";
+            whiteSpace: "nowrap";
+            textOverflow: "ellipsis";
+            unicodeBidi: "plaintext";
+            textAlign: ("match-parent" | "-webkit-match-parent")[];
+        };
+    };
     align: {
         Left: {
             textAlign: "left";
@@ -119,13 +128,6 @@ export declare const Text: import("@vanilla-extract/recipes").RuntimeFn<{
         };
         Justify: {
             textAlign: "justify";
-        };
-    };
-    truncate: {
-        true: {
-            overflow: "hidden";
-            whiteSpace: "nowrap";
-            textOverflow: "ellipsis";
         };
     };
     priority: {

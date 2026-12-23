@@ -129,4 +129,30 @@ mainViewSuite((check) => {
       assert.deepEqual(await crowded(page), []);
     }
   );
+
+  check(
+    'a name written from right to left is cut at its end',
+    { world: [['addRoom', { roomId: '!birds:example.org', name: ARABIC, membership: 'joined' }]] },
+    async (view) => {
+      const name = view.page.getByRole('link', { name: ARABIC }).getByText(ARABIC).first();
+      await name.waitFor();
+      const seen = await name.evaluate((element) => {
+        const range = document.createRange();
+        const text = element.firstChild;
+        const inside = (at) => {
+          range.setStart(text, at);
+          range.setEnd(text, at + 1);
+          const { left, right } = range.getBoundingClientRect();
+          const box = element.getBoundingClientRect();
+          return left >= box.left - 1 && right <= box.right + 1;
+        };
+        return {
+          cut: element.scrollWidth > element.clientWidth,
+          first: inside(0),
+          last: inside(text.length - 1),
+        };
+      });
+      assert.deepEqual(seen, { cut: true, first: true, last: false });
+    }
+  );
 });

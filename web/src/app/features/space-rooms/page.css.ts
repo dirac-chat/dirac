@@ -264,6 +264,8 @@ export const RowName = style({
   overflow: 'hidden',
   textOverflow: 'ellipsis',
   whiteSpace: 'nowrap',
+  // Cut at its own end, whichever way it is written.
+  unicodeBidi: 'plaintext',
   selectors: { '&[data-unread=true]': { fontWeight: config.fontWeight.W700 } },
 });
 // The whole row opens the room; what else stands in it lies above this.

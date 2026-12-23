@@ -2396,13 +2396,13 @@ var Text$1 = createRuntimeFn({
 			O400: "_1xny9xlh",
 			C400: "_1xny9xli"
 		},
+		truncate: { true: "_1xny9xlj" },
 		align: {
-			Left: "_1xny9xlj",
-			Center: "_1xny9xlk",
-			Right: "_1xny9xll",
-			Justify: "_1xny9xlm"
+			Left: "_1xny9xlk",
+			Center: "_1xny9xll",
+			Right: "_1xny9xlm",
+			Justify: "_1xny9xln"
 		},
-		truncate: { true: "_1xny9xln" },
 		priority: {
 			"300": "_1xny9xlo",
 			"400": "_1xny9xlp",

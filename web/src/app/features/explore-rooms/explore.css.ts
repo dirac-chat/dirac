@@ -397,6 +397,9 @@ export const RowName = style({
   overflow: 'hidden',
   textOverflow: 'ellipsis',
   whiteSpace: 'nowrap',
+  // Cut at its own end, whichever way it is written.
+  unicodeBidi: 'plaintext',
+  textAlign: 'left',
 });
 // The whole row opens the room; what else stands in it lies above this.
 export const RowOpen = style([

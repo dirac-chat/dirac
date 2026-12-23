@@ -2058,21 +2058,24 @@ input:not(:placeholder-shown) + ._1rrvnjmu {
   font-style: italic;
 }
 ._1xny9xlj {
-  text-align: left;
-}
-._1xny9xlk {
-  text-align: center;
-}
-._1xny9xll {
-  text-align: right;
-}
-._1xny9xlm {
-  text-align: justify;
-}
-._1xny9xln {
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
+  unicode-bidi: plaintext;
+  text-align: -webkit-match-parent;
+  text-align: match-parent;
+}
+._1xny9xlk {
+  text-align: left;
+}
+._1xny9xll {
+  text-align: center;
+}
+._1xny9xlm {
+  text-align: right;
+}
+._1xny9xln {
+  text-align: justify;
 }
 ._1xny9xlo {
   opacity: var(--_164xfge31);
