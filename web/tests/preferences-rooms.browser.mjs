@@ -4,6 +4,7 @@
 // in a wide window, on a tablet and on a phone. PREFERENCES_ONLY and
 // PREFERENCES_SHOTS as in `support/preferencesSuite.mjs`.
 import assert from 'node:assert/strict';
+import { pasted } from './support/pasted.mjs';
 import { PLACED_PHOTO, uploadsTell } from './support/placedPicture.mjs';
 import { MIKA, preferencesSuite } from './support/preferencesSuite.mjs';
 
@@ -1026,11 +1027,10 @@ check('Emojis of a room: a right that is lost keeps what was typed from going', 
 // Advanced.
 
 check('Advanced: the ID, and the version with what the homeserver has', async (view) => {
-  const { page, context, settings, done } = await open(view, { at: at(FILM, 'advanced') });
-  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  const { page, settings, done } = await open(view, { at: at(FILM, 'advanced') });
   await settings.getByRole('button', { name: 'Copy the ID of this room' }).click();
   await settings.getByText('Copied').waitFor();
-  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), FILM);
+  assert.equal(await pasted(page), FILM);
   await settings.getByText('Version 10. Your homeserver makes new ones in version 11.').waitFor();
   assert.equal(await settings.getByRole('button', { name: 'Upgrade this room' }).count(), 0);
   assert.equal(await settings.getByText('Developer tools').count(), 0);

@@ -52,6 +52,14 @@ export const MenuHead = style({
 });
 export const Item = style({
   '@media': { [coarse]: { minHeight: toRem(44) } },
+  selectors: {
+    // On its own color and on the account's group.
+    '&[aria-selected=false]:not(:hover)': { backgroundColor: 'transparent' },
+    '&:focus-visible': {
+      outline: `2px solid ${color.Other.FocusRing}`,
+      outlineOffset: toRem(-2),
+    },
+  },
 });
 export const ItemInner = style({
   display: 'flex',
@@ -109,13 +117,17 @@ export const Header = style({
   width: '100%',
   minWidth: 0,
 });
-// Whose the page is. Its name gives way before the page's own.
+// The page's name takes what it needs. Whose the page is gets the rest, up to
+// its own width: were it to shrink instead, the name would lose a fraction of
+// a pixel to it, and Firefox cuts a name for that.
+export const PageName = style({ minWidth: 0, marginRight: 'auto' });
 export const Whose = style({
   display: 'inline-flex',
   alignItems: 'center',
   gap: toRem(7),
-  flexShrink: 9999,
-  minWidth: toRem(56),
+  flex: `1 0 ${toRem(56)}`,
+  minWidth: 0,
+  maxWidth: 'max-content',
   height: toRem(30),
   padding: `0 ${toRem(10)} 0 ${toRem(5)}`,
   borderRadius: toRem(9),

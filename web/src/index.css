@@ -45,6 +45,12 @@ body[data-platform='android'] {
   box-sizing: border-box;
 }
 
+/* Every part that scrolls has a bar as thin and quiet as the lists' own. */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, currentColor 18%, transparent) transparent;
+}
+
 html {
   height: 100%;
   overflow: hidden;

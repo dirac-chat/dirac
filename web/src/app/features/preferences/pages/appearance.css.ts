@@ -28,10 +28,10 @@ export const TilePicture = style({
   overflow: 'hidden',
   boxShadow: `0 0 0 1px ${hairline}`,
   selectors: {
+    'button:hover > &': { boxShadow: `0 0 0 2px ${hairline}` },
     '[aria-checked=true] > &': {
       boxShadow: `0 0 0 2px ${color.Surface.Container}, 0 0 0 4px ${color.Primary.Main}`,
     },
-    'button:hover > &': { filter: 'brightness(1.04)' },
     'button:focus-visible > &': {
       outline: `2px solid ${color.Other.FocusRing}`,
       outlineOffset: toRem(5),

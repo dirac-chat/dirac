@@ -5,6 +5,7 @@
 // `support/preferencesSuite.mjs`.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { pasted } from './support/pasted.mjs';
 import { PLACED_PHOTO, uploadsTell } from './support/placedPicture.mjs';
 import { MIKA, OWL, flip, radio, preferencesSuite } from './support/preferencesSuite.mjs';
 
@@ -36,6 +37,14 @@ const levelsOf = async ({ kept }) => {
 /** The choice of a line of the grid. */
 const level = ({ settings }, line, name) =>
   settings.getByRole('radiogroup', { name: line }).getByRole('radio', { name, exact: true });
+
+check('the Matrix ID is copied', async (view) => {
+  const { page, settings, done } = await open(view, { at: 'settings=account' });
+  await settings.getByRole('button', { name: 'Copy the Matrix ID' }).click();
+  await settings.getByRole('button', { name: 'Copied' }).waitFor();
+  assert.equal(await pasted(page), MIKA);
+  await done();
+});
 
 check('what notifies is one grid, and a line sets both halves of it', async (view) => {
   const at = await open(view, { at: 'settings=notifications' });

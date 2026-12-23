@@ -1,4 +1,4 @@
-import { style } from '@vanilla-extract/css';
+import { globalStyle, style } from '@vanilla-extract/css';
 import { color, config, toRem } from 'folds';
 import { hairline, step } from './tints';
 
@@ -43,6 +43,9 @@ export const Field = style({ width: toRem(280), maxWidth: '100%' });
 
 // Text of several lines, as wide as its place; it grows by its corner.
 export const Lines = style({ flexBasis: '100%', display: 'flex', flexDirection: 'column' });
+globalStyle(`${Lines} textarea::-webkit-resizer`, {
+  borderColor: 'color-mix(in srgb, currentColor 30%, transparent)',
+});
 
 export const Flag = style({
   display: 'inline-flex',
