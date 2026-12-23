@@ -209,6 +209,14 @@ await mainViewSuite((check) => {
     await view.sees(view.link('Attic'));
   });
 
+  // The page's file stands before the `#` here, as in `/index.html#/`.
+  check('signing in from the bare address opens Home', { ...signedOut, at: '/' }, async (view) => {
+    const { page } = view;
+    await signIn(page);
+    await view.sees(view.link('Attic'));
+    await eventually(() => address(page), '/home');
+  });
+
   check('the window made narrow and wide again keeps the room as it is', FILE, async (view) => {
     const { page } = view;
     await view.openRoom('Trail Notes');

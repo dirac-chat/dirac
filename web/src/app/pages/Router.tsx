@@ -36,6 +36,7 @@ import {
   getHomePath,
   getLoginPath,
   getOriginBaseUrl,
+  getRootPath,
   getSpaceLobbyPath,
 } from './pathUtils';
 import { LEGACY_ROUTE_PATHS, toCurrentAppPath } from './pathCompat';
@@ -183,8 +184,8 @@ export const createRouter = (
             }
             return redirect(getLastActivePath(active.account, active.signIn) ?? getHomePath());
           }
-          const afterLoginPath = getAppPathFromHref(getOriginBaseUrl(), window.location.href);
-          if (afterLoginPath && !isStaleClientEntry()) setAfterLoginRedirectPath(afterLoginPath);
+          // Only the bare address leads here, whatever stands before its `#`.
+          if (!isStaleClientEntry()) setAfterLoginRedirectPath(getRootPath());
           return redirect(getLoginPath());
         }}
       />
