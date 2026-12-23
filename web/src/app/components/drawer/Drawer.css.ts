@@ -39,6 +39,9 @@ export const DrawerContent = style({
   // Bottom sheet should never exceed the visible viewport; its padding keeps
   // its content above the Android safe-area inset at the bottom.
   maxHeight: `calc(100dvh - ${config.space.S700} - var(--safe-area-top))`,
+
+  // Vaul slides it up and down for everybody.
+  '@media': { '(prefers-reduced-motion: reduce)': { animation: 'none !important' } },
 });
 
 // Tauri's style policy blocks Vaul's runtime stylesheet in the native app.

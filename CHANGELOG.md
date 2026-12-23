@@ -177,6 +177,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - On a phone with large letters, rooms marked "Suggested" or "Space" and the groups in Browse Rooms and Explore Rooms have their names. Nothing was left of them beside the label or the button. The rooms in Notifications have theirs too.
 - On a phone with large letters, Message Search can be read: the filters no longer lie over one another, the title no longer lies over the way back, and every result says who wrote it.
 - On a phone with large letters, a menu that opens from below fits the screen: the beginning of every time zone was outside it. The names over the columns of what notifies you in a room no longer run into one another.
+- Whoever asked their system for less motion no longer has the menus of a phone slide over the whole screen, nor dialogs and tips move in.
 - A name in Arabic, Hebrew or another script that runs from the right is cut at its end where it is too long. Its beginning was cut off, so that rooms could not be told apart.
 - Who is online, away or offline shows by the shape of the dot too: a full dot, a moon and a ring. Only the color told it.
 - The keyboard goes on from where it was after "Arrange", "Done" or a move that was refused in Browse Rooms, and after the list of members is closed. It started over at the top of the window.

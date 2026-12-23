@@ -1,3 +1,4 @@
+// Modified for Dirac.
 import { ComplexStyleRule, keyframes } from "@vanilla-extract/css";
 import { recipe, RecipeVariants } from "@vanilla-extract/recipes";
 import { color } from "../../theme/color.css";
@@ -30,6 +31,7 @@ export const Dialog = recipe({
       maxWidth: config.size.DialogWidth,
       overflow: "hidden",
       animation: `${DialogOpenAnime} 200ms`,
+      "@media": { "(prefers-reduced-motion: reduce)": { animation: "none" } },
     },
   ],
   variants: {

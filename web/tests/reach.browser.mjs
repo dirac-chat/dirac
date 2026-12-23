@@ -257,6 +257,52 @@ mainViewSuite((check) => {
     }
   );
 
+  /** Tells from now on what comes in by moving. */
+  const watchMoves = (page) =>
+    page.evaluate(() => {
+      window.moved = [];
+      const moves = (animation) =>
+        animation.effect.getKeyframes().some(({ transform }) => transform && transform !== 'none');
+      document.addEventListener('animationstart', ({ target, animationName }) => {
+        const role = target.getAttribute('role') ?? target.className;
+        if (target.getAnimations().some(moves)) window.moved.push(`${role}: ${animationName}`);
+      });
+    });
+  [
+    ['a dialog and a tip', false],
+    ['a sheet', true],
+  ].forEach(([what, phone]) =>
+    check(
+      `${what} does not move for whoever wants less motion`,
+      { phone, at: `/home/${HARBOR}`, screen: { reducedMotion: 'reduce' } },
+      async (view) => {
+        const { page } = view;
+        const face = view.timeline.getByRole('button', { name: /^Profile of / }).first();
+        await face.waitFor();
+        await watchMoves(page);
+        if (phone) {
+          await face.tap();
+          const sheet = page.locator('[data-vaul-drawer]');
+          await sheet.waitFor();
+          await page.keyboard.press('Escape');
+          await sheet.waitFor({ state: 'detached' });
+        } else {
+          const more = view.button('More options').first();
+          await more.hover();
+          await page.getByText('More Options').first().waitFor();
+          await more.click();
+          await page.getByRole('button', { name: 'Leave Room', exact: true }).click();
+          await page.getByRole('dialog').waitFor();
+        }
+        const moved = await page.evaluate(async () => {
+          for (let frames = 0; frames < 3; frames += 1) await new Promise(requestAnimationFrame);
+          return window.moved;
+        });
+        assert.deepEqual(moved, []);
+      }
+    )
+  );
+
   check(
     'a contrast theme shows whom the arrow keys are at',
     { ...contrast, at: '/home/new-chat/' },

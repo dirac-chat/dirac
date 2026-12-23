@@ -1,3 +1,4 @@
+// Modified for Dirac.
 import { ComplexStyleRule, keyframes, style } from "@vanilla-extract/css";
 import { recipe, RecipeVariants } from "@vanilla-extract/recipes";
 import { color } from "../../theme/color.css";
@@ -31,6 +32,7 @@ export const Tooltip = recipe({
       display: "inline-flex",
       alignItems: "center",
       animation: `${TooltipScaleAnime} 100ms`,
+      "@media": { "(prefers-reduced-motion: reduce)": { animation: "none" } },
     },
   ],
   variants: {
