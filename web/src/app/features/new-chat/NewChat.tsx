@@ -32,6 +32,7 @@ function Chosen({ person, onOther }: { person: Person; onOther: () => void }) {
   const running = useRef(false);
   const [encrypted, setEncrypted] = useState(true);
   const [busy, setBusy] = useState(false);
+  const [looking, setLooking] = useState(false);
   const [problem, setProblem] = useState<string>();
 
   // Its buttons are the next stops of the Tab key.
@@ -43,7 +44,7 @@ function Chosen({ person, onOther }: { person: Person; onOther: () => void }) {
     setBusy(true);
     setProblem(undefined);
     try {
-      await start(person.userId, encrypted);
+      await start(person.userId, encrypted, setLooking);
     } catch (error) {
       setProblem(newChatProblem(error, getMxIdServer(own) ?? own));
     }
@@ -97,7 +98,7 @@ function Chosen({ person, onOther }: { person: Person; onOther: () => void }) {
           Someone else
         </Act>
         <Act tone="Primary" icon={Icons.Message} busy={busy} submit>
-          Start chat
+          {looking ? 'Looking for a chat' : 'Start chat'}
         </Act>
       </div>
     </form>

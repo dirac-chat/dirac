@@ -267,6 +267,9 @@ export class World {
   /** Commands whose next runs fail, one after the other, with these errors. */
   private readonly failing = new Map<string, Refusal[]>();
 
+  /** Rooms the homeserver has the account in that its list has not brought yet. */
+  private coming: string[] = [];
+
   /** Whom the homeserver finds beside those the rooms name. */
   private directory: Record<string, string> = {};
 
@@ -1188,7 +1191,9 @@ export class World {
       if (/\/rooms\/[^/]+\/aliases$/.test(path)) return { aliases: [] };
       if (path === '/_matrix/client/v3/thirdparty/protocols') return {};
       if (path === '/_matrix/client/v3/joined_rooms') {
-        return { joined_rooms: this.roomList.all().map(({ roomId }) => roomId) };
+        return {
+          joined_rooms: [...this.roomList.all().map(({ roomId }) => roomId), ...this.coming],
+        };
       }
       const event = /^\/_matrix\/client\/v3\/rooms\/([^/]+)\/event\/([^/]+)$/.exec(path);
       if (event) return this.raw(decodeURIComponent(event[1]), decodeURIComponent(event[2]));
@@ -1433,6 +1438,11 @@ export class World {
     });
   }
 
+  /** Rooms the account is in that the app has not heard of (`addRoom` brings one). */
+  setComing(roomIds: string[]) {
+    this.coming = roomIds;
+  }
+
   /** Whether the whole list of rooms has come from the homeserver. */
   setRoomListLoaded(roomListLoaded: boolean) {
     const session = this.backend.fixture('session', {});
@@ -1579,6 +1589,7 @@ export type WorldControl = Pick<
   | 'forget'
   | 'setDirectory'
   | 'addAccount'
+  | 'setComing'
   | 'setRoomListLoaded'
   | 'fail'
   | 'setPresence'
@@ -1621,6 +1632,7 @@ export const controlOf = (world: World): WorldControl => ({
   forget: world.forget.bind(world),
   setDirectory: world.setDirectory.bind(world),
   addAccount: world.addAccount.bind(world),
+  setComing: world.setComing.bind(world),
   setRoomListLoaded: world.setRoomListLoaded.bind(world),
   fail: world.fail.bind(world),
   setPresence: world.setPresence.bind(world),

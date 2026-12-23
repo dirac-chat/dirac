@@ -285,6 +285,49 @@ await mainViewSuite((check) => {
     }
   );
 
+  check(
+    'while the rooms still load no second chat is made with someone',
+    { at: `${PAGE}?userId=${encodeURIComponent(FERN)}` },
+    async (view) => {
+      const { page } = view;
+      const far = '!far:example.org';
+      const joinedAsked = async () =>
+        (await view.asked('raw.request')).filter(({ path }) => path.endsWith('/joined_rooms'))
+          .length;
+      await card(view).getByText(FERN).waitFor();
+      await view.world('setAccountData', 'm.direct', { [FERN]: ['!gone:example.org', far] });
+      await view.world('setComing', [far]);
+
+      // Not known is not "none": nothing is made, and it can be tried again.
+      await view.world('refuse', 'raw.request', 'It is asleep');
+      await view.button('Start chat').click();
+      await card(view).getByText('It is asleep').waitFor();
+      await view.world('allow', 'raw.request');
+      const before = await joinedAsked();
+
+      await view.world('hold', 'raw.request');
+      await view.button('Start chat').click();
+      await view.button('Looking for a chat').waitFor();
+      await card(view).getByText(FERN).waitFor();
+      await even(view, 'while it looks');
+      await view.world('release', 'raw.request');
+      await eventually(joinedAsked, before + 1, 'asked once');
+      await view.world('addRoom', { roomId: far, name: 'Fern', isDirect: true });
+      await eventually(() => view.title.innerText(), 'Fern');
+      assert.deepEqual(await view.asked('room.create'), []);
+
+      // One that was left is no chat: a new one is made.
+      await view.world('setAccountData', 'm.direct', {
+        '@moss:example.org': ['!gone:example.org'],
+      });
+      await page.evaluate((to) => {
+        window.location.hash = to;
+      }, `${PAGE}?userId=${encodeURIComponent('@moss:example.org')}`);
+      await view.button('Start chat').click();
+      await eventually(async () => (await view.asked('room.create')).length, 1);
+    }
+  );
+
   check("one's own address is copied as a link", { at: PAGE }, async (view) => {
     await view.page.getByText('@robin:example.org', { exact: true }).waitFor();
     await view.button('Copy link').click();
