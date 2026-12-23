@@ -38,6 +38,7 @@ import {
   getPrevWorldRange,
   moveCursor,
   startEditorWith,
+  toggleKeyboardShortcut,
   useEditor,
 } from '../../../components/editor';
 import { useSetting } from '../../../state/hooks/settings';
@@ -54,7 +55,7 @@ import { onUpdateReload, takeCarriedEditText } from '../../../state/updateCarry'
 import { useComposingCheck } from '../../../hooks/useComposingCheck';
 import { PopOut } from '../../../components/popout';
 import { useEscapeWhile } from '../../../hooks/useEscapeWhile';
-import { takeEscape } from '../../../utils/escapeTaken';
+import { escapeTaken, takeEscape } from '../../../utils/escapeTaken';
 
 type MessageEditorProps = {
   roomId: string;
@@ -176,11 +177,22 @@ export const MessageEditor = as<'div', MessageEditorProps>(
         }
         if (isKeyHotkey('escape', evt)) {
           evt.preventDefault();
+          // One press does one thing, as in the room's composer: the toolbar's
+          // menu takes it itself, then go the suggestions, the formats, the
+          // block and at last the edit.
+          if (escapeTaken(evt.nativeEvent)) return;
           takeEscape(evt.nativeEvent);
+          if (evt.repeat) return;
+          if (autocompleteQuery) {
+            const menuShown = !!document.querySelector('[data-autocomplete-menu]');
+            setAutocompleteQuery(undefined);
+            if (menuShown) return;
+          }
+          if (toggleKeyboardShortcut(editor, evt)) return;
           handleCancel();
         }
       },
-      [handleCancel, handleSave, enterForNewline, isComposing]
+      [editor, autocompleteQuery, handleCancel, handleSave, enterForNewline, isComposing]
     );
 
     const handleKeyUp: KeyboardEventHandler = useCallback(

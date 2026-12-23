@@ -69,6 +69,7 @@ export const toggleKeyboardShortcut = (editor: Editor, event: KeyboardEvent<Elem
   }
 
   if (isKeyHotkey('mod+e', event) || isKeyHotkey('escape', event)) {
+    if (!editor.selection) return false;
     if (isAnyMarkActive(editor)) {
       removeAllMark(editor);
       return true;

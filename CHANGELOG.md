@@ -71,6 +71,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Backspace at the start of a line in a list, a quote or a code block, and of a line right after one or after a heading, joins it to the line above. It deleted the words of that line.
 - Backspace right after an emoji or a mention deletes it in headings, lists and quotes too, instead of ending the heading, the list or the quote.
 - Taking a suggestion for a person, a room, an emoji or a command no longer deletes an emoji or a mention that stands right before the word you typed.
+- Escape in the message field ends formatting and leaves a list, a quote, a code block or a heading, as the Exit button says. One press does one thing: it closes open suggestions first, and drops the reply or ends the edit last.
 
 ## [v2.0.0-alpha.17] - 2026-12-22
 
