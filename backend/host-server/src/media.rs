@@ -31,7 +31,7 @@ use std::{
 };
 
 use axum::{
-    body::Body,
+    body::{Body, Bytes},
     http::{HeaderValue, Method, Response, header},
 };
 pub use dirac_core::media_http::{MediaUrl, parse};
@@ -326,13 +326,23 @@ fn byte_range(header: &str, len: usize) -> Option<Result<(usize, usize), ()>> {
     media_http::byte_range(header, len, None, false)
 }
 
-/// The answer to a body that was found, honoring `Range`. A decrypted body
+/// A kept body, for answers that share its memory.
+struct Shared(Arc<Vec<u8>>);
+
+impl AsRef<[u8]> for Shared {
+    fn as_ref(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+/// The answer to a body that was found, honoring `Range`: the part asked
+/// for, of the memory the body is in. A decrypted body
 /// is never stored by the browser's cache, where it would sit on disk in the
 /// clear.
-fn body_response(body: &[u8], range: Option<&str>, no_store: bool, head: bool) -> Response<Body> {
+fn body_response(body: Bytes, range: Option<&str>, no_store: bool, head: bool) -> Response<Body> {
     let ok = |status: u16| {
         base(status)
-            .header(header::CONTENT_TYPE, content_type(body))
+            .header(header::CONTENT_TYPE, content_type(&body))
             .header(header::ACCEPT_RANGES, "bytes")
             .header(
                 header::CACHE_CONTROL,
@@ -344,22 +354,22 @@ fn body_response(body: &[u8], range: Option<&str>, no_store: bool, head: bool) -
             )
     };
     let len = body.len();
-    let payload = |bytes: &[u8]| {
+    let payload = |part: std::ops::Range<usize>| {
         if head {
             Body::empty()
         } else {
-            Body::from(bytes.to_vec())
+            Body::from(body.slice(part))
         }
     };
     match range.and_then(|r| byte_range(r, len)) {
         None => ok(200)
             .header(header::CONTENT_LENGTH, len)
-            .body(payload(body))
+            .body(payload(0..len))
             .unwrap(),
         Some(Ok((start, end))) => ok(206)
             .header(header::CONTENT_RANGE, format!("bytes {start}-{end}/{len}"))
             .header(header::CONTENT_LENGTH, end + 1 - start)
-            .body(payload(&body[start..=end]))
+            .body(payload(start..end + 1))
             .unwrap(),
         Some(Err(())) => base(416)
             .header(header::CONTENT_RANGE, format!("bytes */{len}"))
@@ -439,7 +449,7 @@ pub async fn respond(
     let queued = queued(&media.request.source);
     if media.kept {
         return match backend.kept_media(&media.account, &media.request).await {
-            Ok(Some(body)) => body_response(&body, range, decrypted || queued, head),
+            Ok(Some(body)) => body_response(body.into(), range, decrypted || queued, head),
             Ok(None) => failure(404, "not kept here"),
             Err(error) => failure(failure_status(&error), &error.message),
         };
@@ -460,7 +470,7 @@ pub async fn respond(
         {
             Ok(Within::Body(body)) => {
                 note(backend).await;
-                body_response(&body, range, decrypted || queued, head)
+                body_response(body.into(), range, decrypted || queued, head)
             }
             Ok(Within::TooLarge(size)) => {
                 let mut answer = failure(TOO_LARGE, "larger than asked for");
@@ -510,7 +520,10 @@ pub async fn respond(
         cache.get_or_fetch(key, fetch).await
     };
     match fetched {
-        Ok(body) => body_response(&body, range, decrypted || queued, head),
+        Ok(body) => {
+            let body = Bytes::from_owner(Shared(body));
+            body_response(body, range, decrypted || queued, head)
+        }
         Err((status, message)) => failure(status, &message),
     }
 }
@@ -896,7 +909,7 @@ mod tests {
         assert_eq!(byte_range("bytes=-3", 10), Some(Ok((7, 9))));
         assert_eq!(byte_range("bytes=8-", 10), Some(Ok((8, 9))));
         assert_eq!(byte_range("bytes=10-", 10), Some(Err(())));
-        let answer = body_response(body, Some("bytes=2-4"), false, false);
+        let answer = body_response(body.as_slice().into(), Some("bytes=2-4"), false, false);
         assert_eq!(answer.status(), StatusCode::PARTIAL_CONTENT);
         assert_eq!(answer.headers()["content-range"], "bytes 2-4/10");
         assert_eq!(answer.headers()["content-type"], "application/octet-stream");
@@ -904,6 +917,25 @@ mod tests {
             answer.headers()["content-security-policy"],
             "default-src 'none'; sandbox"
         );
+    }
+
+    /// However many requests come for a kept file, it is in memory once.
+    #[tokio::test]
+    async fn answers_share_the_memory_of_a_kept_body() {
+        let kept = Arc::new(vec![7u8; 100_000]);
+        for (range, from, length) in [
+            (None, 0, 100_000),
+            (Some("bytes=0-"), 0, 100_000),
+            (Some("bytes=500-999"), 500, 500),
+        ] {
+            let body = Bytes::from_owner(Shared(kept.clone()));
+            let answer = body_response(body, range, false, false);
+            let sent = axum::body::to_bytes(answer.into_body(), usize::MAX);
+            let sent = sent.await.unwrap();
+            assert_eq!(sent.len(), length);
+            assert_eq!(sent.as_ptr(), kept[from..].as_ptr(), "{range:?}");
+        }
+        assert_eq!(Arc::strong_count(&kept), 1);
     }
 
     #[test]
