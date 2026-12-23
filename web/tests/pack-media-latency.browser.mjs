@@ -3,6 +3,8 @@
 import assert from 'node:assert/strict';
 import { readFile, mkdir } from 'node:fs/promises';
 import { chromium } from 'playwright-core';
+import { answerPictures } from './support/answeredPictures.mjs';
+import { eventually } from './support/homeserver.mjs';
 
 const base = process.env.PACK_TEST_URL ?? 'http://127.0.0.1:8089';
 const browser = await chromium.launch({
@@ -589,22 +591,20 @@ try {
     const page = await context.newPage();
     let requests = 0;
     const urls = [];
-    await page.route('**/__media/**', async (route) => {
-      requests += 1;
-      const url = route.request().url();
-      urls.push(url);
-      const ext = url.includes('/gif-')
-        ? 'gif'
-        : url.includes('/webp-')
-        ? 'webp'
-        : url.includes('/apng-')
-        ? 'png'
-        : undefined;
-      await route.fulfill({
-        contentType: ext ? 'image/' + ext : 'image/png',
-        body: ext ? fixtures[ext] : png,
-      });
-    });
+    // Not by a route: it would leave pictures blank for a frame.
+    await answerPictures(
+      page,
+      png,
+      (url) => {
+        requests += 1;
+        urls.push(url);
+      },
+      {
+        '/gif-': { type: 'image/gif', bytes: fixtures.gif },
+        '/webp-': { type: 'image/webp', bytes: fixtures.webp },
+        '/apng-': { type: 'image/png', bytes: fixtures.png },
+      }
+    );
     await ready(page);
     await page.evaluate(() => {
       window.packTests.setting('mediaAutoLoad', 'always');
@@ -822,10 +822,13 @@ try {
   await page.waitForFunction(() => document.querySelector('#root img')?.complete);
   failAnimation = false;
   await page.clock.fastForward(3500);
-  await page.waitForFunction(async () => {
-    const image = document.querySelector('#root img[data-mxc]');
-    return image && image.complete && (await (await fetch(image.src)).blob()).type === 'image/gif';
-  });
+  // `waitForFunction` takes the promise of an async condition for a yes.
+  await eventually(() =>
+    page.evaluate(async () => {
+      const image = document.querySelector('#root img[data-mxc]');
+      return !!image?.complete && (await (await fetch(image.src)).blob()).type === 'image/gif';
+    })
+  );
   await page.evaluate(() => window.packTests.reset());
   assert.equal(
     (await page.evaluate(() => window.packTests.resourceStats())).urls,
