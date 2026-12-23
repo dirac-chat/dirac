@@ -501,6 +501,9 @@ export const ImageViewer = as<'div', ImageViewerProps>(
       setZoom(1);
       setPan({ translateX: 0, translateY: 0 });
     }, [src, setZoom, setPan]);
+    // The file that came and is no picture the browser can show.
+    const [brokenSrc, setBrokenSrc] = useState<string>();
+    const broken = src !== undefined && src === brokenSrc;
     const [hoveredNavEdge, setHoveredNavEdge] = useState<'left' | 'right' | null>(null);
     const [busyNavEdge, setBusyNavEdge] = useState<'left' | 'right' | null>(null);
     const [thumbnailStateMap, setThumbnailStateMap] = useState<
@@ -1674,7 +1677,7 @@ export const ImageViewer = as<'div', ImageViewerProps>(
                 <Icon className={css.ImageViewerNavIcon} size="300" src={Icons.ChevronLeft} />
               </button>
             )}
-            {src && (
+            {src && !broken && (
               <img
                 className={classNames(
                   css.ImageViewerImg,
@@ -1687,11 +1690,12 @@ export const ImageViewer = as<'div', ImageViewerProps>(
                 src={src}
                 alt={alt}
                 draggable={false}
+                onError={() => setBrokenSrc(src)}
                 onMouseDown={currentSpoilered ? undefined : handleImageMouseDown}
                 onDoubleClick={currentSpoilered ? undefined : handleImageDoubleClick}
               />
             )}
-            {src && currentSpoilered && (
+            {src && !broken && currentSpoilered && (
               <Box className={css.ImageViewerSpoilerOverlay}>
                 <Chip
                   variant="Secondary"
@@ -1723,7 +1727,7 @@ export const ImageViewer = as<'div', ImageViewerProps>(
                 <Text size="B300">Loading image...</Text>
               </Box>
             )}
-            {loadFailed && !src && !imageLoading && (
+            {((loadFailed && !src) || broken) && !imageLoading && (
               <Box
                 style={{ position: 'absolute', inset: 0, zIndex: 1 }}
                 alignItems="Center"
@@ -2015,6 +2019,12 @@ export const ImageViewer = as<'div', ImageViewerProps>(
                           src={thumbnailSrc}
                           alt={item.alt}
                           draggable={false}
+                          onError={() =>
+                            setThumbnailStateMap((state) => ({
+                              ...state,
+                              [item.id]: { status: 'error' },
+                            }))
+                          }
                         />
                       ) : (
                         <div className={css.ImageViewerGalleryThumbFallback}>
