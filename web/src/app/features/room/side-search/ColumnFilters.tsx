@@ -27,7 +27,7 @@ import { EmojiPicture, PersonPicture, RoomPicture } from '../../message-search/f
 import { toggled } from '../../message-search/filters/pickOrder';
 import * as css from '../../message-search/filters/pick.css';
 import { useRooms } from '../../../hooks/useRooms';
-import { decodeSearchParamValueArray } from '../../../pages/pathUtils';
+import { usePickedRooms } from './sideSearch';
 import { useSetting, useTimeZone } from '../../../state/hooks/settings';
 import { settingsAtom } from '../../../state/settings';
 import { timeDateAndTime } from '../../../utils/time';
@@ -82,10 +82,7 @@ export function ColumnFilters({
   showOrder = true,
 }: ColumnFiltersProps) {
   const filters = useMemo(() => readFilters(params), [params]);
-  const picked = useMemo(() => {
-    const value = params.get('rooms');
-    return value ? decodeSearchParamValueArray(value).filter((r) => roomList.includes(r)) : [];
-  }, [params, roomList]);
+  const picked = usePickedRooms(params.get('rooms')) ?? [];
   const searched = picked.length > 0 ? picked : roomList;
   const rooms = useRooms();
   const personOf = usePeopleNamed(filters, searched);

@@ -13,6 +13,7 @@ import { allRoomsAtom } from '../../../state/room-list/roomList';
 import { mDirectAtom } from '../../../state/mDirectList';
 import { roomToParentsAtom } from '../../../state/room/roomToParents';
 import { useHomeRooms } from '../../../pages/client/home/useHomeRooms';
+import { decodeSearchParamValueArray } from '../../../pages/pathUtils';
 import { BESIDE_PARAM, besideOf, withBeside } from '../beside/besideAddress';
 
 /** The results column's width: its widest, and its least, at which a result still reads well. */
@@ -236,6 +237,23 @@ export const useGlobalRooms = (): string[] => {
         return !!room && !room.isSpace && !mDirects.has(roomId);
       }),
     [joined, roomStore, mDirects]
+  );
+};
+
+/**
+ * The rooms picked for a search, of its address (`rooms`): those still joined,
+ * of the page's list or not, as a direct chat is not. Undefined where none was
+ * picked; with every one of them left there is nothing to search, and never
+ * all the others in their place.
+ */
+export const usePickedRooms = (picked: string | null): string[] | undefined => {
+  const joined = useAtomValue(allRoomsAtom);
+  return useMemo(
+    () =>
+      picked
+        ? decodeSearchParamValueArray(picked).filter((roomId) => joined.includes(roomId))
+        : undefined,
+    [picked, joined]
   );
 };
 

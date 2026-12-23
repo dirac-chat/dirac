@@ -18,7 +18,6 @@ import { useRoomNavigate } from '../../../hooks/useRoomNavigate';
 import { useSetting } from '../../../state/hooks/settings';
 import { settingsAtom } from '../../../state/settings';
 import { mDirectAtom } from '../../../state/mDirectList';
-import { decodeSearchParamValueArray } from '../../../pages/pathUtils';
 import { Announced } from '../../../components/Announced';
 import { DrawerOrModal } from '../../../components/drawer/DrawerOrModal';
 import { SettingsModal } from '../../../components/SettingsModal';
@@ -77,7 +76,7 @@ import {
 import { useStoreRemovals } from './useStoreRemovals';
 import { ColumnFilters } from './ColumnFilters';
 import * as css from './MergedSearch.css';
-import { FILTERS_PARAM, searchScopeId, sideSearchCarried } from './sideSearch';
+import { FILTERS_PARAM, searchScopeId, sideSearchCarried, usePickedRooms } from './sideSearch';
 
 /** How long scrolling rests before the cursor in the address follows it. */
 const CURSOR_SETTLE_MS = 400;
@@ -336,14 +335,8 @@ export function MergedSearch({
   const paramsKey = params.toString();
   const filters = useMemo(() => readFilters(new URLSearchParams(paramsKey)), [paramsKey]);
   const filtered = anyFilter(filters);
-  const picked = params.get('rooms');
-  // The rooms picked, among the scope's; else the whole scope.
-  const searched = useMemo(() => {
-    const chosen = picked
-      ? decodeSearchParamValueArray(picked).filter((r) => rooms.includes(r))
-      : [];
-    return chosen.length > 0 ? chosen : rooms;
-  }, [picked, rooms]);
+  // The rooms picked, else the whole scope.
+  const searched = usePickedRooms(params.get('rooms')) ?? rooms;
   const asked = params.get('order');
   // As the full page: relevance ranks words; filters alone come newest first.
   let order: string = SearchOrderBy.Recent;

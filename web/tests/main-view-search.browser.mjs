@@ -10,6 +10,7 @@ import { eventually, mainViewSuite } from './support/mainView.mjs';
 const TRAIL = '!trail:example.org';
 const HARBOR = '!harbor:example.org';
 const GARDEN = '!garden:example.org';
+const ADAS = '!ada:example.org';
 const ADA = '@ada:example.org';
 const BRAM = '@bram:example.org';
 const at = `/home/${TRAIL}`;
@@ -631,6 +632,49 @@ await mainViewSuite((check) => {
     await missing.waitFor();
     await count(view, 'No results so far');
     assert.equal(await nothing.count(), 0);
+  });
+
+  check(
+    'a search from a direct chat on a phone stays with it',
+    { at: `/home/${ADAS}`, phone: true },
+    async (view) => {
+      const { page } = view;
+      await view.message('Hello Robin').waitFor();
+      await page.getByRole('button', { name: 'Search in this room' }).tap();
+      await pageField(view).fill('o');
+      await page.keyboard.press('Enter');
+      await row(view, '$hello').waitFor();
+      assert.deepEqual(await shown(view), ['hello']);
+      assert.deepEqual(
+        (await askedServer(view)).map(({ filter }) => filter.rooms),
+        [[ADAS]]
+      );
+      // The filter is there to be taken off, and then every room is searched.
+      await page.getByRole('button', { name: /^Filters/ }).tap();
+      await page.getByRole('button', { name: 'Remove Ada Quill' }).tap();
+      await page.getByRole('button', { name: 'Done' }).tap();
+      await row(view, '$pier').waitFor({ state: 'attached' });
+      assert.equal(await row(view, '$hello').count(), 0);
+    }
+  );
+
+  check('the only room of a search is left: no others come', { at }, async (view) => {
+    const { page, over } = view;
+    await field(view).click();
+    await field(view).fill('the');
+    await view.choose('All of Home');
+    await over.getByRole('button', { name: 'In rooms' }).click();
+    await over.getByRole('checkbox', { name: /Garden Club/ }).click();
+    await page.keyboard.press('Escape');
+    await field(view).press('Enter');
+    await row(view, '$seeds').waitFor();
+    await view.world('change', GARDEN, { membership: 'left' });
+    await view.world('forget', GARDEN);
+    await row(view, '$seeds').waitFor({ state: 'detached' });
+    await page.waitForTimeout(400);
+    assert.deepEqual(await shown(view), []);
+    assert.equal((await askedServer(view)).length, 1);
+    await page.getByText('Nothing matched "the"').waitFor();
   });
 
   check('someone ignored has no results', { at }, async (view) => {
