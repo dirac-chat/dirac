@@ -8,6 +8,7 @@ import React, {
   useRef,
   useSyncExternalStore,
 } from 'react';
+import { awaitCreatedRoom } from '../app/state/createdRooms';
 import { BackendClient, BackendError, RequestOptions, StreamName } from './client';
 import { Commands, Streams } from './protocol.gen';
 import { freshSessionVerification, shownSession } from './sessionTrust';
@@ -90,17 +91,24 @@ const useSignInOf = (account: string | undefined): string | undefined => {
  * identity for as long as the account stays the same.
  */
 export const useCommand = () => {
-  const backend = useBackend();
+  const replica = useReplica();
   const account = useAccount();
   const signIn = useSignIn();
   return useCallback(
-    <M extends keyof Commands>(
+    async <M extends keyof Commands>(
       method: M,
       params: Commands[M]['params'],
       options?: RequestOptions
-    ): Promise<Commands[M]['result']> =>
-      backend.request(method, params, account, { signIn, ...options }),
-    [backend, account, signIn]
+    ): Promise<Commands[M]['result']> => {
+      const result = await replica.client.request(method, params, account, { signIn, ...options });
+      if (method === 'room.create') {
+        // Known before anything opens the room: the sync can bring it later.
+        const { roomId } = result as Commands['room.create']['result'];
+        awaitCreatedRoom(account, roomId, replica.store('rooms', {}, account, signIn));
+      }
+      return result;
+    },
+    [replica, account, signIn]
   );
 };
 

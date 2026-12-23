@@ -162,6 +162,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ### Rooms and spaces
 
+- A room, chat or space you just made shows as opening when your homeserver takes long to deliver it. It showed as a room to join, under its ID.
 - In a space with many pinned or muted rooms, every room is in the list. Some of them left an empty gap instead, wherever you scrolled.
 - In the list of a space, an open room menu stays with its room when other rooms come, go or change places. It went over to the next room, so that Leave Room or Copy Link meant a room you had not chosen.
 - The menu of a chat no longer closes because someone writes in it while the list is scrolled down, and a room keeps the keyboard's focus when it moves up in the list or is scrolled away.
