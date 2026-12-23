@@ -37,6 +37,11 @@ impl Drop for Running {
 
 impl Running {
     async fn start(name: &str) -> Self {
+        Self::start_with(name, |_| {}).await
+    }
+
+    /// The server, its command changed by `with`.
+    async fn start_with(name: &str, with: impl FnOnce(&mut std::process::Command)) -> Self {
         let dir = std::env::temp_dir().join(format!("dirac-run-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("web")).unwrap();
@@ -47,7 +52,8 @@ impl Running {
             .unwrap()
             .local_addr()
             .unwrap();
-        let child = std::process::Command::new(env!("CARGO_BIN_EXE_dirac-server"))
+        let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_dirac-server"));
+        command
             .env_remove("RUST_LOG")
             .env("DIRAC_SERVER_LISTEN", addr.to_string())
             .env("DIRAC_SERVER_DATA", dir.join("data"))
@@ -56,9 +62,9 @@ impl Running {
             .env("DIRAC_SERVER_TRUSTED_PROXIES", "127.0.0.1")
             .env("DIRAC_SERVER_TURN_LISTEN", turn.to_string())
             .env("DIRAC_SERVER_RELAY_PRIVATE", "1")
-            .stderr(std::fs::File::create(dir.join("log")).unwrap())
-            .spawn()
-            .expect("the server starts");
+            .stderr(std::fs::File::create(dir.join("log")).unwrap());
+        with(&mut command);
+        let child = command.spawn().expect("the server starts");
         let running = Self {
             child,
             addr,
@@ -121,4 +127,99 @@ async fn the_log_has_no_line_for_each_packet() {
         .expect("the relay answers")
         .unwrap();
     assert_eq!(running.log(), before);
+}
+
+/// A connection that sent the head of a sign-in and one byte of its form.
+async fn begun_sign_in(running: &Running) -> tokio::net::TcpStream {
+    use tokio::io::AsyncWriteExt;
+    let mut stream = tokio::net::TcpStream::connect(running.addr).await.unwrap();
+    let head = format!(
+        "POST /_dirac/signin HTTP/1.1\r\nHost: {0}\r\nOrigin: http://{0}\r\n\
+         Content-Type: application/x-www-form-urlencoded\r\nContent-Length: 100\r\n\r\ns",
+        running.addr
+    );
+    stream.write_all(head.as_bytes()).await.unwrap();
+    stream
+}
+
+/// Signs a browser in: the status, and its cookie.
+async fn sign_in(running: &Running, secret: &str, headers: &[(&str, &str)]) -> (u16, String) {
+    let mut request = client().post(running.url("/_dirac/signin"));
+    if !headers.iter().any(|(name, _)| *name == "origin") {
+        request = request.header("origin", format!("http://{}", running.addr));
+    }
+    for (name, value) in headers {
+        request = request.header(*name, *value);
+    }
+    let answer = request.form(&[("secret", secret)]).send().await.unwrap();
+    let cookie = answer.headers().get("set-cookie");
+    let cookie = cookie.map(|cookie| cookie.to_str().unwrap().split(';').next().unwrap());
+    (
+        answer.status().as_u16(),
+        cookie.unwrap_or_default().to_owned(),
+    )
+}
+
+/// With many sign-ins begun and none finished, a whole one is taken, and
+/// those that came first are answered.
+#[tokio::test]
+async fn a_sign_in_waits_for_no_other() {
+    use std::os::unix::process::CommandExt;
+    use tokio::io::AsyncReadExt;
+    let running = Running::start_with("forms", |command| {
+        // SAFETY: setting a limit is all it does between fork and exec.
+        unsafe {
+            command.pre_exec(|| {
+                let mut limit = libc::rlimit {
+                    rlim_cur: 0,
+                    rlim_max: 0,
+                };
+                libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit);
+                limit.rlim_cur = 128;
+                libc::setrlimit(libc::RLIMIT_NOFILE, &limit);
+                Ok(())
+            })
+        };
+    })
+    .await;
+    let mut begun = Vec::new();
+    for _ in 0..300 {
+        begun.push(begun_sign_in(&running).await);
+    }
+    let (status, cookie) = sign_in(&running, SECRET, &[]).await;
+    assert_eq!(status, 303);
+    assert!(cookie.starts_with("dirac-server="));
+    let mut answer = [0u8; 12];
+    tokio::time::timeout(PATIENCE, begun[0].read_exact(&mut answer))
+        .await
+        .expect("the first one is answered")
+        .unwrap();
+    assert_eq!(&answer, b"HTTP/1.1 408");
+}
+
+/// The server holds more open at once than the 1024 a container may start
+/// it with.
+#[tokio::test]
+async fn the_server_may_open_more_than_it_was_started_with() {
+    use std::os::unix::process::CommandExt;
+    let running = Running::start_with("files", |command| {
+        // SAFETY: as above.
+        unsafe {
+            command.pre_exec(|| {
+                let limit = libc::rlimit {
+                    rlim_cur: 128,
+                    rlim_max: 4096,
+                };
+                libc::setrlimit(libc::RLIMIT_NOFILE, &limit);
+                Ok(())
+            })
+        };
+    })
+    .await;
+    let mut open = Vec::new();
+    for _ in 0..300 {
+        open.push(tokio::net::TcpStream::connect(running.addr).await.unwrap());
+    }
+    let health = client().get(running.url("/_dirac/health")).send().await;
+    assert_eq!(health.unwrap().status(), 200);
 }

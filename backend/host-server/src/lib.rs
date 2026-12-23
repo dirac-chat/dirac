@@ -87,6 +87,8 @@ pub struct Server {
     web: web::Web,
     media: Arc<media::Cache>,
     pub stage: stage::Staging,
+    /// The sign-in forms on their way.
+    forms: page::Forms,
     /// Set once the server stops: every socket closes.
     pub closing: tokio::sync::watch::Sender<bool>,
     /// The key of each session signed out: its sockets close.
@@ -270,6 +272,7 @@ impl Server {
             web,
             media,
             stage,
+            forms: page::Forms::default(),
             closing: tokio::sync::watch::Sender::new(false),
             signed_out: tokio::sync::broadcast::Sender::new(16),
             relay: None,

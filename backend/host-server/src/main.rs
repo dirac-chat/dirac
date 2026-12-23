@@ -39,6 +39,8 @@ fn main() -> std::process::ExitCode {
             }
         };
     }
+    #[cfg(target_os = "linux")]
+    allow_open_files();
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| {
@@ -66,6 +68,25 @@ fn main() -> std::process::ExitCode {
         Err(error) => {
             tracing::error!("{error}");
             std::process::ExitCode::FAILURE
+        }
+    }
+}
+
+/// Lets the server hold as many files and connections open as the system
+/// allows it to, within reason: it starts out with 1024 in many containers,
+/// which its stores, its syncs and its browsers share.
+#[cfg(target_os = "linux")]
+fn allow_open_files() {
+    const WANTED: libc::rlim_t = 65_536;
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: both calls are given a limit of this function's own.
+    unsafe {
+        if libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) == 0 && limit.rlim_cur < WANTED {
+            limit.rlim_cur = WANTED.min(limit.rlim_max);
+            libc::setrlimit(libc::RLIMIT_NOFILE, &limit);
         }
     }
 }
