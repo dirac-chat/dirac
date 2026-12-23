@@ -41,7 +41,7 @@ pub(crate) mod transport;
 #[cfg(not(target_family = "wasm"))]
 pub mod tweets;
 #[cfg(not(target_family = "wasm"))]
-pub use transport::LinkedAsk;
+pub use transport::{LinkedAsk, public as is_public_address};
 pub mod util;
 
 use std::{
