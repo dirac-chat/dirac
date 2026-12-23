@@ -2,7 +2,7 @@
 // the names, colors and icons a room gives its levels.
 
 import assert from 'node:assert/strict';
-import { ME, ROOM, withRoomOptions } from './support/roomOptions.mjs';
+import { ME, PICTURE, ROOM, withRoomOptions } from './support/roomOptions.mjs';
 
 const state = (type, content) => ['state', ROOM, type, '', content];
 const readState = (type) => ['read state', ROOM, type, ''];
@@ -72,6 +72,17 @@ await withRoomOptions(async (harness) => {
     name: () => page.locator('input[name="nameInput"]'),
     number: () => page.locator('input[name="powerInput"]'),
     save: () => button('Save').click(),
+    /** The color's picker comes before the icon's. */
+    removeColor: async () => {
+      await button('Pick').first().click();
+      await button('Remove').click();
+      await page.keyboard.press('Escape');
+    },
+    importIcon: async (file) => {
+      const chooser = page.waitForEvent('filechooser');
+      await button('Import').click();
+      await (await chooser).setFiles(file);
+    },
     row: (name) =>
       page
         .getByText(name, { exact: true })
@@ -257,6 +268,21 @@ await withRoomOptions(async (harness) => {
     await names.remove('Helper').click();
     await apply();
     await expectSent([state(NAMES, { 0: member, 50: team[50], 100: admin })]);
+  });
+
+  await check('An icon is uploaded, and a color taken away', async () => {
+    await opened();
+    await names.open();
+    await names.edit('Admin');
+    await names.removeColor();
+    await names.importIcon(PICTURE);
+    await button('Import').waitFor({ state: 'detached' });
+    await names.save();
+    await pending();
+    assert.deepEqual(await sent(), []);
+    await apply();
+    const icon = { key: 'mxc://example.org/uploaded' };
+    await expectSent([state(NAMES, { 0: member, 50: moderator, 100: { name: 'Admin', icon } })]);
   });
 
   await check('Leaving the names without applying sends nothing', async () => {

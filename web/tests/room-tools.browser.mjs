@@ -40,6 +40,10 @@ await withRoomOptions(async (harness) => {
     cancel: () => button('Cancel').click(),
     closed: () => editor.content().waitFor({ state: 'detached' }),
   };
+  const createPack = async (name) => {
+    await page.locator('input[name="nameInput"]').fill(name);
+    await button('Create').click();
+  };
   const toolsSwitch = () => page.getByRole('switch', { name: 'Enable Developer Tools' });
   const backfetching = () =>
     page
@@ -190,6 +194,21 @@ await withRoomOptions(async (harness) => {
     await expectSent([['search.forgetRoom', { roomId: ROOM }]]);
     await shows('Not indexed yet');
     assert.equal(await button('Delete index').count(), 0);
+  });
+
+  await check('A new pack is an event of the room, under a key of its own', async () => {
+    const type = 'im.ponies.room_emotes';
+    await opened('Emojis & Stickers', { state: [[type, 'Cats', { images: {} }]] });
+    await createPack('  Night  shift ');
+    await expectSent([
+      ['state', ROOM, type, 'Night--shift', { pack: { display_name: 'Night  shift' } }],
+    ]);
+    await createPack('Cats');
+    await expectSent([['state', ROOM, type, 'Cats1', { pack: { display_name: 'Cats' } }]]);
+    await opened('Emojis & Stickers', {
+      levels: { users: { [ME]: 50 }, events: { [type]: 100 } },
+    });
+    assert.equal(await page.getByText('New Pack', { exact: true }).count(), 0);
   });
 
   await check('The order of the members is kept on this device', async () => {
