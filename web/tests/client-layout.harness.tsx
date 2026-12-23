@@ -9,8 +9,12 @@ import { ClientLayout } from '../src/app/pages/client/ClientLayout';
 import { ScreenSize, ScreenSizeProvider } from '../src/app/hooks/useScreenSize';
 import { useMobileNavOpen } from '../src/app/state/mobileNav';
 import { HOME_PATH } from '../src/app/pages/paths';
+import { MockBackend, MockBackendProvider } from './support/mockBackend';
 
 document.body.classList.add(configClass, varsClass);
+
+const backend = new MockBackend({ account: '@me:example.org' });
+backend.keyed('rooms', {}, []);
 
 function Harness() {
   const [open, setOpen] = useMobileNavOpen();
@@ -37,7 +41,9 @@ createRoot(document.getElementById('root')!).render(
   <Provider>
     <MemoryRouter initialEntries={['/home/test-room']}>
       <ScreenSizeProvider value={ScreenSize.Mobile}>
-        <Harness />
+        <MockBackendProvider backend={backend}>
+          <Harness />
+        </MockBackendProvider>
       </ScreenSizeProvider>
     </MemoryRouter>
   </Provider>

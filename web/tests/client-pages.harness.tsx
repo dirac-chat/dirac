@@ -117,6 +117,18 @@ backend.value(
   }
 );
 backend.value('ownPresence', {}, { presence: 'online', disabled: false, untold: false });
+backend.value(
+  'searchIndex',
+  {},
+  {
+    roomsKnown: true,
+    enabled: false,
+    settled: true,
+    rooms: [],
+    stamp: { revision: 1, session: 'harness' },
+    withheld: 0,
+  }
+);
 backend.value('recentEmoji', {}, { reaction: [], message: [] });
 backend.onStream('accountData', (_params, _account, on) => new ValueFixture(on, null));
 backend.onStream('presence', (_params, _account, on) => new KeyedFixture(on, 'userId', []));
@@ -184,7 +196,13 @@ backend.handle('notifications.setRules', async () => null);
 backend.handle('notifications.inFront', async () => null);
 backend.handle('presence.inUse', async () => null);
 backend.handle('search.setIndexing', async () => null);
-backend.handle('raw.request', async () => ({}));
+backend.handle('room.warm', async () => null);
+backend.handle('timeline.markRead', async () => null);
+backend.handle('notifications.list', async () => ({ notifications: [] }));
+backend.handle('notifications.local', async () => []);
+backend.handle('raw.request', async ({ path }) =>
+  path.endsWith('/publicRooms') ? { chunk: [], total_room_count_estimate: 0 } : {}
+);
 
 const config: ClientConfig = {
   homeserverList: ['example.org'],
@@ -222,8 +240,11 @@ const api = {
         : []
     ),
   /** The account joins the space it was shown the way in to. */
-  joinSpace: (roomId: string) =>
-    rooms.upsert(roomSummary({ roomId, name: 'Joined Later', isSpace: true })),
+  joinSpace: (roomId: string) => {
+    backend.keyed('members', { roomId }, [member({ userId: ME, displayName: 'Me' })]);
+    backend.keyed('roomState', { roomId, type: StateEvent.PowerLevelTags }, []);
+    rooms.upsert(roomSummary({ roomId, name: 'Joined Later', isSpace: true }));
+  },
 };
 declare global {
   interface Window {

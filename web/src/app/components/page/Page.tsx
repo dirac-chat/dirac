@@ -23,6 +23,24 @@ export function PageNav({ size, children }: ClientDrawerLayoutProps & css.PageNa
   );
 }
 
+/**
+ * A phone's list in the layer behind the page, beside the rail. The
+ * mobileNavWrapper makes PageNav fill the available width (overriding its
+ * desktop fixed-width class). Nothing in the layouts without that layer.
+ */
+export function PhoneNav({ children }: { children: ReactNode }) {
+  const target = useMobileNavPortal();
+  if (!target) return null;
+  return createPortal(
+    <div className={classNames(mobileNavWrapper, ContainerColor({ variant: 'Background' }))}>
+      <PanelErrorBoundary label="Navigation" fallbackContainer={PageNav}>
+        {children}
+      </PanelErrorBoundary>
+    </div>,
+    target
+  );
+}
+
 type PageRootProps = {
   nav: ReactNode;
   children: ReactNode;
@@ -44,20 +62,9 @@ export function PageRoot({ nav, children, mobileNavPortal = true }: PageRootProp
     // On mobile: portal the nav (channel list) into the nav layer
     // and render only the room content here in the content layer.
     // If the portal target isn't mounted yet, render nav inline as fallback.
-    // The mobileNavWrapper forces PageNav to fill the available width
-    // (overriding its desktop fixed-width class).
     return (
       <>
-        {mobileNavPortal && mobileNavPortalTarget
-          ? createPortal(
-              <div
-                className={classNames(mobileNavWrapper, ContainerColor({ variant: 'Background' }))}
-              >
-                {navContent}
-              </div>,
-              mobileNavPortalTarget
-            )
-          : navContent}
+        {mobileNavPortal && mobileNavPortalTarget ? <PhoneNav>{nav}</PhoneNav> : navContent}
         <Box grow="Yes" className={ContainerColor({ variant: 'Background' })}>
           {pageContent}
         </Box>
