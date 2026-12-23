@@ -59,6 +59,20 @@ export const randomNumberBetween = (min: number, max: number): number =>
 /** The height that goes with the width `scaledX` where `y` goes with `x`. */
 export const scaleYDimension = (x: number, scaledX: number, y: number): number => (scaledX / x) * y;
 
+const sideOr = (side: unknown, other: number): number => {
+  const length = typeof side === 'string' ? Number(side) : side;
+  return typeof length === 'number' && length > 0 && length < Infinity ? length : other;
+};
+
+/**
+ * How high a picture stands that is shown `width` wide, by the size its
+ * message gives. A side that is missing or no length counts as `width`.
+ */
+export const shownHeight = (
+  size: { w?: unknown; h?: unknown } | undefined,
+  width: number
+): number => Math.max(48, scaleYDimension(sideOr(size?.w, width), width, sideOr(size?.h, width)));
+
 /** The place a `geo:` address names; undefined where it names none. */
 export const parseGeoUri = (
   location: string

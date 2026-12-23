@@ -38,6 +38,7 @@ const SUITES = {
   'main-view-messages': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'main-view-refusals': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'main-view-polls': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
+  'main-view-media': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'main-view-rooms': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'main-view-switch': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'main-view-header': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
