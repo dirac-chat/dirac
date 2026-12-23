@@ -47,6 +47,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Screen readers say whether a section of the room list is open or closed.
 - Screen readers say which room, page and space is the one open.
 - Screen readers say how much is unread in a space, an account and a folder on the rail, and in the room of the list that has the focus.
+- A room you read stays open when its space is left, on another device for example. A "Join" page for the space took its place.
 
 ## [v2.0.0-alpha.18] - 2026-12-23
 

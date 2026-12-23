@@ -1345,6 +1345,12 @@ export class World {
     this.spaces.reset(nodes);
   }
 
+  /** A space is left on another device: first the list of rooms tells, then that of spaces. */
+  leaveSpace(spaceId: string) {
+    this.forget(spaceId);
+    setTimeout(() => this.spaces.remove(spaceId), 50);
+  }
+
   /**
    * Answers the preview of a link with what the homeserver read on its page.
    * Without an answer the request waits for the next call; `null` refuses it.
@@ -1440,6 +1446,7 @@ export type WorldControl = Pick<
   | 'addAccount'
   | 'interruptLists'
   | 'resumeLists'
+  | 'leaveSpace'
   | 'resendLists'
   | 'forget'
   | 'setPresence'
@@ -1478,6 +1485,7 @@ export const controlOf = (world: World): WorldControl => ({
   addAccount: world.addAccount.bind(world),
   interruptLists: world.interruptLists.bind(world),
   resumeLists: world.resumeLists.bind(world),
+  leaveSpace: world.leaveSpace.bind(world),
   resendLists: world.resendLists.bind(world),
   forget: world.forget.bind(world),
   setPresence: world.setPresence.bind(world),

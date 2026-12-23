@@ -201,6 +201,36 @@ await mainViewSuite((check) => {
     }
   );
 
+  check(
+    'a room that is read stays when its space is left',
+    {
+      at: inSpace(GUILD, encodeURIComponent(LOOMS)),
+      world: [
+        ['addRooms', roomsNamed(['Weavers'], { isSpace: true })],
+        ['setSpaces', [spaceOf(GUILD, [LOOMS]), spaceOf(idOf('Weavers'), [LOOMS])]],
+      ],
+    },
+    async (view) => {
+      const { page } = view;
+      const box = page.getByRole('textbox', { name: 'Send a message...' });
+      const address = () => page.evaluate(() => decodeURIComponent(window.location.hash));
+      await box.fill('Not sent yet');
+      // Left on another device: the room is in a second space still.
+      await view.world('leaveSpace', GUILD);
+      await view.button('Weavers').first().waitFor();
+      await eventually(address, `#/${idOf('Weavers')}/${LOOMS}`);
+      await eventually(() => box.innerText(), 'Not sent yet');
+      const listed = await view.listed();
+      assert.deepEqual(listed.slice(0, 4), ['Lobby', 'Message Search', 'ROOMS', 'Looms']);
+      // And now in none.
+      await view.world('leaveSpace', idOf('Weavers'));
+      await eventually(address, `#/home/${LOOMS}`);
+      await eventually(() => box.innerText(), 'Not sent yet');
+      await view.row('Looms').waitFor();
+      await view.seesNot(view.button('Join', { exact: true }), 'a way into the space');
+    }
+  );
+
   check('nothing moves or goes when its data is sent again', refreshed, async (view) => {
     const { page } = view;
     // What stands in the rail and in the list, from top to bottom, by its ID.
