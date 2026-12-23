@@ -667,6 +667,7 @@ await signInSuite((check) => {
       await named('Authentication').waitFor();
       await page.keyboard.press('Escape');
       await view.link('Login').click();
+      await view.button('Login').waitFor();
       await view.logIn('robin');
       await named('Already Signed In').waitFor();
     }
