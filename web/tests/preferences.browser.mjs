@@ -1295,7 +1295,7 @@ check(
     await other.goto(page.url());
     const joins = other.locator('[data-setting="joins"]').getByRole('switch');
     const markdown = other.locator('[data-setting="markdown"]').getByRole('switch');
-    await eventually(() => joins.getAttribute('aria-checked'), 'true');
+    await eventually(() => joins.getAttribute('aria-checked'), 'false');
     // What comes after the clearing has come once this has.
     await other.evaluate(() => {
       window.addEventListener('storage', ({ key }) => {
@@ -1307,11 +1307,11 @@ check(
       localStorage.setItem('after', '1');
     });
     await other.locator('body[data-heard]').waitFor();
-    assert.equal(await joins.getAttribute('aria-checked'), 'true');
+    assert.equal(await joins.getAttribute('aria-checked'), 'false');
     assert.equal(await stored(), null, 'nothing is written back by itself');
     await markdown.click();
     await eventually(stored, { isMarkdown: false });
-    assert.equal(await joins.getAttribute('aria-checked'), 'true');
+    assert.equal(await joins.getAttribute('aria-checked'), 'false');
     await done();
   }
 );
