@@ -49,7 +49,12 @@ export const useRoomThreads = (roomId: string): [RoomThreadListItem[], boolean] 
         latestSenderId: thread.latest.sender,
         unread: threadUnread(thread.unread),
       }))
-      .sort((a, b) => b.latestTs - a.latestTs);
+      .sort(
+        (a, b) =>
+          b.latestTs - a.latestTs ||
+          // Of the same moment, always in the same order.
+          (a.threadRootId < b.threadRootId ? -1 : 1)
+      );
   }, [threads, roomId, ignoredUsers, ignoredKnown]);
 
   return [items, status === 'loading' || !ignoredKnown];

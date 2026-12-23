@@ -66,6 +66,21 @@ await mainViewSuite((check) => {
     await lists(view, []);
   });
 
+  check('threads of the same moment keep their order', { at }, async (view) => {
+    await withThreads(view);
+    for (const rootId of ['$order', '$planks', '$tides']) {
+      await view.world('setThread', HARBOR, rootId, { ts: NOW });
+    }
+    await view.page.waitForTimeout(150);
+    const before = await titles(view);
+    assert.equal(before.length, 3);
+    for (let times = 0; times < 2; times += 1) {
+      await view.world('resendThreads', HARBOR);
+      await view.page.waitForTimeout(150);
+      assert.deepEqual(await titles(view), before, 'sent again');
+    }
+  });
+
   check('a thread takes the place of the room, and leads back to it', { at }, async (view) => {
     const { page } = view;
     await withThreads(view);
