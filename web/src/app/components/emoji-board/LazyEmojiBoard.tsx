@@ -2,12 +2,16 @@ import React, { Suspense, useEffect, useRef } from 'react';
 import type { EmojiBoardProps } from './EmojiBoard';
 import { LazyPartBoundary, lazyPart } from '../lazy-part';
 import { useInDrawer } from '../drawer/Drawer';
+import * as css from './components/styles.css';
 
 const EmojiBoardImpl = lazyPart<EmojiBoardProps>(() =>
   import('./EmojiBoard').then((module) => module.EmojiBoard)
 );
 
-/** Closes the board on Escape while it loads, as the board does once it is there. */
+/**
+ * Holds the board's place while it loads: what it opens from places it by its
+ * size, once. Closes on Escape, as the board does once it is there.
+ */
 function BoardLoading({ requestClose }: Pick<EmojiBoardProps, 'requestClose'>) {
   const close = useRef(requestClose);
   close.current = requestClose;
@@ -22,7 +26,7 @@ function BoardLoading({ requestClose }: Pick<EmojiBoardProps, 'requestClose'>) {
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
   }, []);
-  return null;
+  return <div className={css.Base} aria-busy />;
 }
 
 /**
