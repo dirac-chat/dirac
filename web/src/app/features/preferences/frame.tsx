@@ -22,6 +22,7 @@ import { NavItem } from '../../components/nav';
 import { Page, PageHeader } from '../../components/page';
 import { PopOut } from '../../components/popout';
 import { nameOf } from '../../pages/client/sidebar/AccountRail';
+import { focusLost } from '../../utils/dom';
 import { stopPropagation } from '../../utils/keyboard';
 import { RadioGroup, radioTab } from './controls';
 import { AccountFace } from './faces';
@@ -272,10 +273,11 @@ export function SettingsPage({
     const top = scrolledTo.get(entry.current);
     if (top && scroll.current) scroll.current.scrollTop = top;
   }, []);
-  // The menu it was chosen from is out of reach under it: a screen reader
-  // goes on from the page's name.
+  // The menu it was chosen from is out of reach under it, or it took the place
+  // of the page with the button that led here: a screen reader goes on from
+  // the page's name.
   useEffect(() => {
-    if (phone) heading.current?.focus({ preventScroll: true });
+    if (phone || focusLost()) heading.current?.focus({ preventScroll: true });
   }, [phone]);
 
   return (

@@ -66,6 +66,35 @@ const requests = async (page, method) =>
 
 // The frame of them.
 
+check(
+  'the keyboard stays at a switch that is sent, and goes on in the page it opens',
+  async (view) => {
+    const { page, settings, done } = await open(view, { at: at(ASTRO, 'access') });
+    await inWorld(
+      page,
+      `world.rooms.set(value, 'm.room.join_rules', { join_rule: 'public' })`,
+      ASTRO
+    );
+    const listed = settings.getByRole('switch', { name: 'Listed in the public directory' });
+    await eventually(() => listed.isDisabled(), false);
+    const was = await listed.getAttribute('aria-checked');
+    await listed.focus();
+    await page.keyboard.press('Enter');
+    await settings
+      .getByRole('switch', { name: 'Listed in the public directory', checked: was !== 'true' })
+      .waitFor();
+    await page.waitForTimeout(100);
+    assert.equal(await listed.evaluate((one) => one === document.activeElement), true);
+    await done();
+
+    const roles = await open(view, { at: at(ASTRO, 'permissions') });
+    await roles.settings.getByRole('button', { name: 'Edit roles' }).press('Enter');
+    await roles.heading('Roles').waitFor();
+    await eventually(() => roles.page.evaluate(() => document.activeElement?.textContent), 'Roles');
+    await roles.done();
+  }
+);
+
 check('a room opens on its first page, a phone on its menu', async (view) => {
   const { settings, heading, phone, done } = await open(view, { at: at(ASTRO, 'menu') });
   const menu = settings.getByRole('navigation', { name: 'Settings of Astrophotography' });
