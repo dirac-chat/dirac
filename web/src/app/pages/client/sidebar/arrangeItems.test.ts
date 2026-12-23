@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import type { ArrangeParams, ArrangedPlace } from '../../../../backend/protocol.gen';
 import type { SidebarItems } from '../../../hooks/useSidebarItems';
 import { arrangedContent } from '../../../../../tests/support/arrange';
-import { arranged, dropKinds, dropLine, droppedAt, sameItems, stepped } from './arrangeItems';
+import { arranged, dropKinds, droppedAt, edgeOf, sameItems, stepped } from './arrangeItems';
 
 const folder = { id: 'f', name: 'Work', content: ['c', 'd'] };
 const items: SidebarItems = ['a', 'b', folder, 'e'];
@@ -59,28 +59,42 @@ test('a folder goes with its last space, and joins another as a whole', () => {
   ]);
 });
 
-test('what a drop can do depends on what is held and what is under it', () => {
-  const sides = ['reorder-above', 'reorder-below'];
-  const all = [...sides, 'make-child'];
-  assert.deepEqual(dropKinds(items, none, 'a', 'a'), []);
-  assert.deepEqual(dropKinds(items, none, 'a', 'b'), all, 'a space on a space');
-  assert.deepEqual(dropKinds(items, none, 'f', 'a'), all, 'a space on a closed folder');
-  assert.deepEqual(dropKinds(items, none, 'a', 'f'), sides, 'a folder on a space');
-  assert.deepEqual(dropKinds([...items, { ...folder, id: 'g' }], none, 'g', 'f'), all);
-  assert.deepEqual(dropKinds(items, opened, 'f', 'a'), sides, 'a space on an open folder');
-  assert.deepEqual(dropKinds(items, opened, 'c', 'a'), sides, 'a space on one in a folder');
+test('a folder makes one with a space it is dropped on, the space first', () => {
+  const to: ArrangedPlace = { t: 'together', other: 'a', folder: 'new' };
+  assert.deepEqual(arranged(items, 'f', to), [{ id: 'new', content: ['a', 'c', 'd'] }, 'b', 'e']);
 });
 
-test('the line for a drop stands between the two it goes between', () => {
-  const below = (target: string, open = none) => dropLine(items, open, target, 'reorder-below');
-  assert.deepEqual(below('a'), { target: 'b', kind: 'reorder-above' });
-  assert.deepEqual(below('b'), { target: 'f', kind: 'reorder-above' });
-  assert.deepEqual(below('f'), { target: 'e', kind: 'reorder-above' });
-  assert.deepEqual(below('f', opened), { target: 'c', kind: 'reorder-above' });
-  assert.deepEqual(below('c', opened), { target: 'd', kind: 'reorder-above' });
-  assert.deepEqual(below('d', opened), { target: 'd', kind: 'reorder-below' });
-  assert.deepEqual(below('e'), { target: 'e', kind: 'reorder-below' });
-  assert.deepEqual(dropLine(items, none, 'a', 'make-child'), { target: 'a', kind: 'make-child' });
+test('a folder put among the spaces of another leaves its own there', () => {
+  const two: SidebarItems = [{ id: 'g', content: ['a', 'b'] }, folder];
+  assert.deepEqual(arranged(two, 'g', { t: 'after', other: 'c' }), [
+    { ...folder, content: ['c', 'a', 'b', 'd'] },
+  ]);
+  assert.deepEqual(arranged(two, 'g', { t: 'before', other: 'c' }), [
+    { ...folder, content: ['a', 'b', 'c', 'd'] },
+  ]);
+});
+
+test('what a drop can do depends on what is under it, not on what is held', () => {
+  const sides = ['reorder-above', 'reorder-below'];
+  const all = [...sides, 'make-child'];
+  assert.deepEqual(dropKinds(items, 'a', 'a'), []);
+  assert.deepEqual(dropKinds(items, 'a', 'b'), all, 'a space on a space');
+  assert.deepEqual(dropKinds(items, 'f', 'a'), all, 'a space on a closed folder');
+  assert.deepEqual(dropKinds(items, 'a', 'f'), all, 'a folder on a space');
+  assert.deepEqual(dropKinds([...items, { ...folder, id: 'g' }], 'g', 'f'), all);
+  assert.deepEqual(dropKinds(items, 'c', 'a'), sides, 'a space on one in a folder');
+  assert.deepEqual(dropKinds(items, 'c', 'd'), sides, 'one of the same folder');
+});
+
+test('at the edges of an open folder a drop goes beside it as a whole', () => {
+  const above = edgeOf('f', 'above');
+  const below = edgeOf('f', 'below');
+  assert.deepEqual(dropKinds(items, above, 'a'), ['reorder-above']);
+  assert.deepEqual(dropKinds(items, below, 'c'), ['reorder-below']);
+  assert.deepEqual(droppedAt(items, above, 'reorder-above', 'new'), { t: 'before', other: 'f' });
+  const to = droppedAt(items, below, 'reorder-below', 'new');
+  assert.deepEqual(arranged(items, 'c', to), ['a', 'b', { ...folder, content: ['d'] }, 'c', 'e']);
+  assert.deepEqual(arranged(items, 'a', to), ['b', folder, 'a', 'e']);
 });
 
 test('a drop on the middle makes a folder of two spaces, or fills one', () => {
@@ -91,20 +105,43 @@ test('a drop on the middle makes a folder of two spaces, or fills one', () => {
   assert.deepEqual(droppedAt(items, 'e', 'reorder-below', 'new'), { t: 'after', other: 'e' });
 });
 
-test('a step goes past a folder as a whole, and stays within one', () => {
-  assert.deepEqual(stepped(items, 'b', 'down'), { t: 'after', other: 'f' });
-  assert.deepEqual(stepped(items, 'e', 'up'), { t: 'before', other: 'f' });
-  assert.deepEqual(stepped(items, 'f', 'up'), { t: 'before', other: 'b' });
-  assert.deepEqual(stepped(items, 'd', 'up'), { t: 'before', other: 'c' });
-  [
-    ['a', 'up'],
-    ['e', 'down'],
-    ['c', 'up'],
-    ['d', 'down'],
-    ['gone', 'up'],
-  ].forEach(([id, direction]) =>
-    assert.equal(stepped(items, id, direction as 'up' | 'down'), undefined, `${id} ${direction}`)
+type Step = [id: string, direction: 'up' | 'down', to: ArrangedPlace | undefined];
+const steps = (open: ReadonlySet<string>, all: Step[]) =>
+  all.forEach(([id, direction, to]) =>
+    assert.deepEqual(stepped(items, open, id, direction), to, `${id} ${direction}`)
   );
+
+test('a step goes past a closed folder as a whole, and stops at the ends', () => {
+  steps(none, [
+    ['b', 'down', { t: 'after', other: 'f' }],
+    ['e', 'up', { t: 'before', other: 'f' }],
+    ['f', 'up', { t: 'before', other: 'b' }],
+    ['f', 'down', { t: 'after', other: 'e' }],
+    ['a', 'up', undefined],
+    ['e', 'down', undefined],
+    ['gone', 'up', undefined],
+  ]);
+});
+
+test('a step goes into an open folder, through it and out again', () => {
+  steps(opened, [
+    ['b', 'down', { t: 'after', other: 'c' }],
+    ['e', 'up', { t: 'before', other: 'd' }],
+    ['c', 'down', { t: 'after', other: 'd' }],
+    ['c', 'up', { t: 'before', other: 'b' }],
+    ['d', 'down', { t: 'after', other: 'e' }],
+  ]);
+  let now = items;
+  const passed = [];
+  for (let at = stepped(now, opened, 'b', 'down'); at; at = stepped(now, opened, 'b', 'down')) {
+    now = arranged(now, 'b', at);
+    passed.push(now.map((item) => (typeof item === 'string' ? item : item.content.join('+'))));
+  }
+  assert.deepEqual(passed, [
+    ['a', 'c+b+d', 'e'],
+    ['a', 'c+d+b', 'e'],
+    ['a', 'c+d', 'e', 'b'],
+  ]);
 });
 
 test('the same items are the same, in the same order only', () => {

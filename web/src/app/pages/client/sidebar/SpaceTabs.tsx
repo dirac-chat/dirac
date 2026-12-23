@@ -1,5 +1,5 @@
 import React, { Fragment, ReactNode, Ref, RefObject, useMemo, useRef } from 'react';
-import { useAtom, useAtomValue, useSetAtom } from 'jotai';
+import { useAtom, useAtomValue } from 'jotai';
 import { selectAtom } from 'jotai/utils';
 import { Icon, IconButton, Icons, Text } from 'folds';
 import type { ArrangedPlace, RoomSummary } from '../../../../backend/protocol.gen';
@@ -12,6 +12,7 @@ import {
   SidebarStack,
 } from '../../../components/sidebar';
 import { RoomAvatar } from '../../../components/room-avatar';
+import { SidebarFolderEdge } from '../../../components/sidebar/Sidebar.css';
 import { nameWithUnread } from '../../../components/unread-badge';
 import { useOpenSettings } from '../../../features/preferences/useSettingsPlace';
 import { useSelectedSpace } from '../../../hooks/router/useSelectedSpace';
@@ -32,29 +33,36 @@ import { spaceInviteAtom } from '../../../state/spaceInvite';
 import type { Unread } from '../../../../types/matrix/room';
 import { nameInitials } from '../../../utils/common';
 import * as css from './AccountRail.css';
-import { dropKinds, dropLine, droppedAt, stepped } from './arrangeItems';
+import { dropKinds, droppedAt, stepped } from './arrangeItems';
 import { OtherSpaceMenu, SpaceMenuActions, UnreadMark, useTileMenu } from './OtherAccountTiles';
 import { RailSlot, useRailGroup } from './RailSlot';
 import { useOpenDestination } from './useOpenDestination';
 import { useRailOrder } from './useRailOrder';
 import {
   MouseDropProvider,
-  dropTile,
-  useDropMark,
+  edgeProps,
+  useFrameMarks,
   useMovableTile,
   useSpaceDrag,
 } from './useSpaceDrag';
 
+/** How large the letters are on a tile, on one in an open folder, and in a closed one. */
+type Letters = 'H4' | 'H6' | 'Inherit';
+
 /** The picture of a space, or the first letters of its name. */
-function SpacePicture({ space, small }: { space: RoomSummary; small?: boolean }) {
+function SpacePicture({ space, letters }: { space: RoomSummary; letters: Letters }) {
   return (
     <RoomAvatar
       roomId={space.roomId}
       src={space.avatarUrl}
       alt={space.name}
       renderFallback={() => (
-        <Text size={small ? 'Inherit' : 'H4'}>
-          {small ? <b>{nameInitials(space.name, 2)}</b> : nameInitials(space.name, 2)}
+        <Text size={letters}>
+          {letters === 'Inherit' ? (
+            <b>{nameInitials(space.name, 2)}</b>
+          ) : (
+            nameInitials(space.name, 2)
+          )}
         </Text>
       )}
     />
@@ -71,13 +79,16 @@ type SpaceMenuProps = {
   ref?: Ref<HTMLDivElement>;
 };
 
-/** The menu of a space of the open account, as those of the others have it. */
+/**
+ * The menu of a space of the open account, as those of the others have it. The
+ * people to invite are asked for over it.
+ */
 function SpaceMenu({ space, remove, ...props }: SpaceMenuProps) {
   const { roomId } = space;
   const below = useRecursiveChildScope(useRooms(), useAtomValue(roomToParentsAtom));
   const rooms = useSpaceChildren(allRoomsAtom, roomId, below);
   const { pinned, togglePin } = useRailGroup();
-  const invite = useSetAtom(spaceInviteAtom);
+  const [invited, invite] = useAtom(spaceInviteAtom);
   const openSettings = useOpenSettings();
   const actions: SpaceMenuActions = {
     unpin: remove,
@@ -86,7 +97,10 @@ function SpaceMenu({ space, remove, ...props }: SpaceMenuProps) {
     invite: () => invite({ roomId }),
     settings: () => openSettings({ room: roomId }),
   };
-  return <OtherSpaceMenu space={space} rooms={rooms} actions={actions} {...props} />;
+  const inviting = invited?.roomId === roomId;
+  return (
+    <OtherSpaceMenu space={space} rooms={rooms} actions={actions} inviting={inviting} {...props} />
+  );
 }
 
 type SpaceTileProps = {
@@ -96,9 +110,11 @@ type SpaceTileProps = {
   remove?: () => void;
   /** For a space of a folder, while its account is collapsed. */
   standIn?: boolean;
+  /** Among the spaces of an open folder, where the tiles are smaller. */
+  inFolder?: boolean;
 };
 
-function SpaceTile({ spaceId, open, onOpen, remove, standIn }: SpaceTileProps) {
+function SpaceTile({ spaceId, open, onOpen, remove, standIn, inFolder }: SpaceTileProps) {
   const space = useRoomSummary(spaceId);
   const unread = useRoomUnread(spaceId, roomToUnreadAtom);
   const { pinned } = useRailGroup();
@@ -126,8 +142,8 @@ function SpaceTile({ spaceId, open, onOpen, remove, standIn }: SpaceTileProps) {
       >
         <SidebarItemTooltip tooltip={!tile['data-drag-source'] && space.name}>
           {(triggerRef) => (
-            <SidebarAvatar ref={triggerRef}>
-              <SpacePicture space={space} />
+            <SidebarAvatar ref={triggerRef} size={inFolder ? '300' : '400'}>
+              <SpacePicture space={space} letters={inFolder ? 'H6' : 'H4'} />
             </SidebarAvatar>
           )}
         </SidebarItemTooltip>
@@ -178,7 +194,7 @@ function ClosedFolder({ folder, open, onToggle }: ClosedFolderProps) {
           <SidebarFolder ref={triggerRef}>
             {spaces.map((space) => (
               <SidebarAvatar key={space.roomId} size="200" radii="300">
-                <SpacePicture space={space} small />
+                <SpacePicture space={space} letters="Inherit" />
               </SidebarAvatar>
             ))}
           </SidebarFolder>
@@ -192,13 +208,13 @@ function ClosedFolder({ folder, open, onToggle }: ClosedFolderProps) {
 type OpenedFolderProps = { folderId: string; onToggle: () => void; children: ReactNode };
 
 function OpenedFolder({ folderId, onToggle, children }: OpenedFolderProps) {
-  const marks = useDropMark(folderId);
+  const marks = useFrameMarks(folderId);
   return (
     <SidebarFolder state="Open" data-folder-id={folderId} {...marks}>
+      <div className={SidebarFolderEdge} {...edgeProps(folderId, 'above')} />
       <SidebarAvatar size="300">
         <IconButton
           data-id={folderId}
-          {...dropTile(folderId)}
           size="300"
           variant="Background"
           aria-label="Close folder"
@@ -208,6 +224,7 @@ function OpenedFolder({ folderId, onToggle, children }: OpenedFolderProps) {
         </IconButton>
       </SidebarAvatar>
       {children}
+      <div className={SidebarFolderEdge} {...edgeProps(folderId, 'below')} />
     </SidebarFolder>
   );
 }
@@ -217,6 +234,8 @@ type SpaceTabsProps = {
   /** Within the group of an account, whose slots keep the tiles apart. */
   embedded?: boolean;
 };
+
+type TilePlace = Pick<SpaceTileProps, 'standIn' | 'inFolder'>;
 
 type ArrangedTabsProps = SpaceTabsProps & {
   items: SidebarItems;
@@ -233,17 +252,16 @@ function ArrangedTabs({ items, move, orphanSpaces, scrollRef, embedded }: Arrang
   const stackRef = useRef<HTMLDivElement>(null);
   const drop = useSpaceDrag(stackRef, {
     scrollRef,
-    kinds: (target, source) => dropKinds(items, opened, target, source),
-    place: (target, kind) => dropLine(items, opened, target, kind),
+    kinds: (target, source) => dropKinds(items, target, source),
     onDrop: (source, target, kind) =>
       move(source, droppedAt(items, target, kind, crypto.randomUUID())),
     onKeyboardMove: (source, direction) => {
-      const to = stepped(items, source, direction);
+      const to = stepped(items, opened, source, direction);
       if (to) move(source, to);
     },
   });
 
-  const tileOf = (spaceId: string, standIn = false) => (
+  const tileOf = (spaceId: string, { standIn, inFolder }: TilePlace = {}) => (
     <SpaceTile
       key={standIn ? `kept ${spaceId}` : spaceId}
       spaceId={spaceId}
@@ -251,6 +269,7 @@ function ArrangedTabs({ items, move, orphanSpaces, scrollRef, embedded }: Arrang
       onOpen={() => openDestination({ kind: 'space', spaceId })}
       remove={orphanSpaces.includes(spaceId) ? undefined : () => move(spaceId, { t: 'out' })}
       standIn={standIn}
+      inFolder={inFolder}
     />
   );
   return (
@@ -271,7 +290,7 @@ function ArrangedTabs({ items, move, orphanSpaces, scrollRef, embedded }: Arrang
               <RailSlot>
                 {isOpened ? (
                   <OpenedFolder folderId={item.id} onToggle={toggle}>
-                    {item.content.map((spaceId) => tileOf(spaceId))}
+                    {item.content.map((spaceId) => tileOf(spaceId, { inFolder: true }))}
                   </OpenedFolder>
                 ) : (
                   <ClosedFolder
@@ -285,7 +304,7 @@ function ArrangedTabs({ items, move, orphanSpaces, scrollRef, embedded }: Arrang
                 .filter((spaceId) => standIns.has(spaceId))
                 .map((spaceId) => (
                   <RailSlot key={spaceId} pin={spaceId} standIn>
-                    {tileOf(spaceId, true)}
+                    {tileOf(spaceId, { standIn: true })}
                   </RailSlot>
                 ))}
             </Fragment>

@@ -5,6 +5,7 @@ import {
 } from '@atlaskit/pragmatic-drag-and-drop/adapter/element-adapter';
 import { autoScrollForElements } from '@atlaskit/pragmatic-drag-and-drop-auto-scroll/element';
 import { combine } from '@atlaskit/pragmatic-drag-and-drop/utils/combine';
+import { Side, edgeOf } from './arrangeItems';
 import { useRailGroup } from './RailSlot';
 import {
   TouchDropKind,
@@ -18,10 +19,10 @@ import {
 } from './touchReorder';
 
 const SCOPE = 'spaces';
-/** How far beside a tile it is still the one meant: the room between two. */
-const NEAR_PX = 12;
+const PLACES = `[data-touch-reorder="${SCOPE}"], [data-touch-target="${SCOPE}"]`;
 
 type Drop = { target: string; kind: TouchDropKind };
+type Point = { clientX: number; clientY: number };
 
 /** Where the mouse would drop what it holds. */
 const MouseDropContext = createContext<Drop | undefined>(undefined);
@@ -30,26 +31,8 @@ export const MouseDropProvider = MouseDropContext.Provider;
 const isSpace = ({ source }: { source: { data: Record<string, unknown> } }): boolean =>
   source.data.type === SCOPE;
 
-/** The tile at this height, or the nearest one. */
-const tileAt = (stack: HTMLElement, y: number): HTMLElement | undefined => {
-  let nearest: HTMLElement | undefined;
-  let least = NEAR_PX;
-  const tiles = `[data-touch-reorder="${SCOPE}"], [data-touch-target="${SCOPE}"]`;
-  stack.querySelectorAll<HTMLElement>(tiles).forEach((tile) => {
-    const { top, bottom } = tile.getBoundingClientRect();
-    const away = Math.max(top - y, y - bottom, 0);
-    if (away < least) {
-      least = away;
-      nearest = tile;
-    }
-  });
-  return nearest;
-};
-
 type SpaceDragOptions = Pick<TouchReorderOptions, 'kinds' | 'onDrop' | 'onKeyboardMove'> & {
   scrollRef: RefObject<HTMLElement | null>;
-  /** What is really dropped on, and where the line for it is. */
-  place: NonNullable<TouchReorderOptions['place']>;
 };
 
 /**
@@ -70,13 +53,14 @@ export const useSpaceDrag = (
     const stack = stackRef.current;
     const scroller = scrollRef.current;
     if (!stack || !scroller) return undefined;
-    const aim = (source: string, y: number): Drop | undefined => {
-      const tile = tileAt(stack, y);
-      const target = tile?.dataset.touchKey;
-      if (!tile || !target) return undefined;
-      const { kinds, place } = latest.current;
-      const kind = dropKindAt(kinds(target, source), tile.getBoundingClientRect(), y);
-      return kind && place(target, kind);
+    /** Only what lies under the pointer is meant, not what is nearest to it. */
+    const aim = (source: string, { clientX, clientY }: Point): Drop | undefined => {
+      const place = document.elementFromPoint(clientX, clientY)?.closest<HTMLElement>(PLACES);
+      const target = place?.dataset.touchKey;
+      if (!target || !stack.contains(place)) return undefined;
+      const allowed = latest.current.kinds(target, source);
+      const kind = dropKindAt(allowed, place.getBoundingClientRect(), clientY);
+      return kind && { target, kind };
     };
     const show = (next: Drop | undefined) =>
       setDrop((now) => (now?.target === next?.target && now?.kind === next?.kind ? now : next));
@@ -84,13 +68,16 @@ export const useSpaceDrag = (
       dropTargetForElements({
         element: stack,
         canDrop: isSpace,
-        onDrag: ({ source, location }) =>
-          show(aim(String(source.data.id), location.current.input.clientY)),
+        // Asked at every step within the stack, as it is one target for all its tiles.
+        getData: ({ source, input }) => {
+          show(aim(String(source.data.id), input));
+          return {};
+        },
         onDragLeave: () => show(undefined),
         onDrop: ({ source, location }) => {
           show(undefined);
           const id = String(source.data.id);
-          const at = aim(id, location.current.input.clientY);
+          const at = aim(id, location.current.input);
           if (at) latest.current.onDrop(id, at.target, at.kind);
         },
       }),
@@ -100,20 +87,30 @@ export const useSpaceDrag = (
   return drop;
 };
 
-/** What shows on a tile, or on the frame of an open folder, that something can be dropped at. */
-export const useDropMark = (id: string) => {
+const useDropAt = (id: string): TouchDropKind | undefined => {
   const mouse = useContext(MouseDropContext);
   const touch = useTouchDrag(SCOPE, id);
-  const kind = mouse?.target === id ? mouse.kind : touch.drop;
-  return {
-    'data-drop-above': kind === 'reorder-above' || undefined,
-    'data-drop-below': kind === 'reorder-below' || undefined,
-    'data-drop-child': kind === 'make-child' || undefined,
-  };
+  return mouse?.target === id ? mouse.kind : touch.drop;
 };
 
-/** The props of a tile that is dropped on only: the button of an open folder. */
-export const dropTile = (id: string) => touchTarget(SCOPE, id);
+const marksOf = (kind: TouchDropKind | undefined) => ({
+  'data-drop-above': kind === 'reorder-above' || undefined,
+  'data-drop-below': kind === 'reorder-below' || undefined,
+  'data-drop-child': kind === 'make-child' || undefined,
+});
+
+/** What shows on the frame of an open folder while something would be dropped above or below it. */
+export const useFrameMarks = (folderId: string) => {
+  const above = useDropAt(edgeOf(folderId, 'above'));
+  const below = useDropAt(edgeOf(folderId, 'below'));
+  return marksOf(above ?? below);
+};
+
+/** The props of an edge of an open folder, which is dropped on only. */
+export const edgeProps = (folderId: string, side: Side) => ({
+  'data-side': side,
+  ...touchTarget(SCOPE, edgeOf(folderId, side)),
+});
 
 /**
  * The props of a tile that can be moved, unless it stands in for one that is
@@ -124,7 +121,7 @@ export const useMovableTile = (id: string, standIn = false) => {
   const collapsed = useRailGroup().collapsed || standIn;
   const [dragged, setDragged] = useState(false);
   const { lifted } = useTouchDrag(SCOPE, id);
-  const marks = useDropMark(id);
+  const marks = marksOf(useDropAt(id));
   useEffect(() => {
     if (!element || collapsed) return undefined;
     const stop = draggable({
@@ -139,9 +136,11 @@ export const useMovableTile = (id: string, standIn = false) => {
       setDragged(false);
     };
   }, [element, id, collapsed]);
+  const held = dragged || lifted;
   return {
     ref: setElement,
-    'data-drag-source': dragged || lifted,
+    'data-drag-source': held,
+    'aria-disabled': held || undefined,
     ...marks,
     ...(collapsed ? undefined : touchItem(SCOPE, id)),
   };

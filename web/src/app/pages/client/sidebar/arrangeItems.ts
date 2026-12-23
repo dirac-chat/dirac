@@ -12,10 +12,6 @@ const folderWith = (items: SidebarItems, spaceId: string): ISidebarFolder | unde
     (item): item is ISidebarFolder => typeof item !== 'string' && item.content.includes(spaceId)
   );
 
-/** What stands in one line with an item: the spaces of its folder, or the whole rail. */
-const lineOf = (items: SidebarItems, id: string): string[] =>
-  folderWith(items, id)?.content ?? items.map(idOf);
-
 /**
  * The items with one of them put elsewhere, as the backend does it to the
  * account's arrangement. A move that is made already changes nothing, nor does
@@ -58,67 +54,54 @@ export const arranged = (items: SidebarItems, id: string, to: ArrangedPlace): Si
 export const sameItems = (a: SidebarItems, b: SidebarItems): boolean =>
   JSON.stringify(a) === JSON.stringify(b);
 
+/** An open folder is dropped beside at its edges, each a place of its own. */
+export type Side = 'above' | 'below';
+export const edgeOf = (folderId: string, side: Side): string => `${side} ${folderId}`;
+const folderAtEdge = (target: string): string | undefined =>
+  /^(above|below) /.test(target) ? target.slice('above '.length) : undefined;
+
 /**
  * What dropping `source` on `target` can do. A space goes above or below
- * another, or makes a folder with it; a closed folder takes a space or another
- * folder in; in an open one only the place among its spaces is chosen.
+ * another, or makes a folder with it; a closed folder does all of this with
+ * its spaces; and in an open one only the place among its spaces is chosen.
  */
-export const dropKinds = (
-  items: SidebarItems,
-  opened: ReadonlySet<string>,
-  target: string,
-  source: string
-): TouchDropKind[] => {
+export const dropKinds = (items: SidebarItems, target: string, source: string): TouchDropKind[] => {
   if (target === source) return [];
+  if (folderAtEdge(target) !== undefined) {
+    return [target.startsWith('above') ? 'reorder-above' : 'reorder-below'];
+  }
   const sides: TouchDropKind[] = ['reorder-above', 'reorder-below'];
-  const isFolder = (id: string) => items.some((item) => typeof item !== 'string' && item.id === id);
-  if (folderWith(items, target) || opened.has(target)) return sides;
-  if (isFolder(source) && !isFolder(target)) return sides;
-  return [...sides, 'make-child'];
+  return folderWith(items, target) ? sides : [...sides, 'make-child'];
 };
 
-/**
- * Where the line is drawn for a drop: between two items it is above the second,
- * and below the button of an open folder it is above the first space in it.
- */
-export const dropLine = (
-  items: SidebarItems,
-  opened: ReadonlySet<string>,
-  target: string,
-  kind: TouchDropKind
-): { target: string; kind: TouchDropKind } => {
-  if (kind !== 'reorder-below') return { target, kind };
-  const inFolder =
-    opened.has(target) && items.find((item) => typeof item !== 'string' && item.id === target);
-  if (inFolder) return { target: spacesOf(inFolder)[0], kind: 'reorder-above' };
-  const line = lineOf(items, target);
-  const next = line[line.indexOf(target) + 1];
-  return next === undefined ? { target, kind } : { target: next, kind: 'reorder-above' };
-};
-
-/** The place a drop asks for. Two spaces come together in the folder `newFolder`. */
+/** The place a drop asks for. A space and what is dropped on it come together in `newFolder`. */
 export const droppedAt = (
   items: SidebarItems,
   target: string,
   kind: TouchDropKind,
   newFolder: string
 ): ArrangedPlace => {
-  if (kind === 'reorder-above') return { t: 'before', other: target };
-  if (kind === 'reorder-below') return { t: 'after', other: target };
-  return items.includes(target)
-    ? { t: 'together', other: target, folder: newFolder }
-    : { t: 'into', folder: target };
+  const other = folderAtEdge(target) ?? target;
+  if (kind === 'reorder-above') return { t: 'before', other };
+  if (kind === 'reorder-below') return { t: 'after', other };
+  return items.includes(other)
+    ? { t: 'together', other, folder: newFolder }
+    : { t: 'into', folder: other };
 };
 
-/** The place one step up or down its line; nothing at the end of it. */
+/**
+ * The place one step up or down, past the next tile that can be moved: into an
+ * open folder, among its spaces and out of it again. Nothing at either end.
+ */
 export const stepped = (
   items: SidebarItems,
+  opened: ReadonlySet<string>,
   id: string,
   direction: 'up' | 'down'
 ): ArrangedPlace | undefined => {
-  const line = lineOf(items, id);
-  const at = line.indexOf(id);
-  const other = at < 0 ? undefined : line[direction === 'up' ? at - 1 : at + 1];
+  const tiles = items.flatMap((item) => (opened.has(idOf(item)) ? spacesOf(item) : [idOf(item)]));
+  const at = tiles.indexOf(id);
+  const other = at < 0 ? undefined : tiles[direction === 'up' ? at - 1 : at + 1];
   if (other === undefined) return undefined;
   return { t: direction === 'up' ? 'before' : 'after', other };
 };
