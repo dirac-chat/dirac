@@ -11,7 +11,7 @@ import { Question } from '../../Question';
 import { Row, Section } from '../../rows';
 import { SaveBar } from '../../SaveBar';
 import { useAct } from '../../useAct';
-import type { Content } from '../access/addresses';
+import type { Content } from '../access/addressList';
 import { useDraft } from '../drafts';
 import {
   Chosen,

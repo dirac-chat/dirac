@@ -16,7 +16,7 @@ import {
 } from '../../../hooks/useRoomDetails';
 import { packContentEqual } from '../../../utils/media/mergePackChanges';
 import { useAct } from '../useAct';
-import type { Content } from './access/addresses';
+import type { Content } from './access/addressList';
 
 /** The room or space whose settings show, and what the account may change there. */
 export type RoomHere = {

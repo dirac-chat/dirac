@@ -13,7 +13,7 @@ import { useAlive } from '../../hooks/useAlive';
 import { useRoomNavigate } from '../../hooks/useRoomNavigate';
 import { findChat } from './findChat';
 import { keepMade, madeChat } from './madeChats';
-import { chatWith, newChatRequest } from './newChat';
+import { chatWith, newChatRequest } from './chatRequest';
 
 /** How long a chat can take to reach the list of rooms. */
 const ARRIVAL_MS = 15_000;

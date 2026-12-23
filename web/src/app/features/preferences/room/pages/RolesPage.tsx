@@ -17,7 +17,7 @@ import { Row, Section } from '../../rows';
 import { SaveBar } from '../../SaveBar';
 import { Problem, useAct } from '../../useAct';
 import { usePictureUpload } from '../../usePictureUpload';
-import type { Content } from '../access/addresses';
+import type { Content } from '../access/addressList';
 import { useDraft } from '../drafts';
 import { RoleDraft, typedLevel, withRoles } from '../roleDraft';
 import { highestHeld, roleTags } from '../roles';
