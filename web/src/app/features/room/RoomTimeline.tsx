@@ -64,6 +64,7 @@ import { mobileOrTablet } from '../../utils/user-agent';
 import { replyDraftOf } from './message/replyDraft';
 import { useEditNewestOnUp } from './editNewestOnUp';
 import { makeStateEventParser, humanizeEventType, StateEventLike } from './stateEventParser';
+import { indefiniteArticle } from '../../utils/article';
 import { parseMembership, parseProfileChange } from './memberEventParser';
 import * as css from './RoomTimeline.css';
 import { markAsReadFailure, roomSetKey } from '../../utils/markRoomsRead';
@@ -672,13 +673,14 @@ const describeEvent = (
     };
   }
   const type = body.t === 'other' || body.t === 'failedToParse' ? body.eventType : body.t;
+  const typeName = humanizeEventType(type);
   return {
     icon: Icons.Code,
     body: (
       <>
         <b>{senderName}</b>
-        {' sent a '}
-        <b>{humanizeEventType(type)}</b>
+        {` sent ${indefiniteArticle(typeName)} `}
+        <b>{typeName}</b>
         {' event'}
       </>
     ),

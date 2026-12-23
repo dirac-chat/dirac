@@ -10,6 +10,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - The emoji picker no longer runs out of the window the first time you open it.
 - In a room you may not write in, a message no longer offers Reply and Reply in Thread, which did nothing there.
 - Invite Member at the beginning of a room is disabled when you may not invite, as in the room's menu.
+- The line of an event Dirac has no words for says "sent an" before a vowel.
 
 ### Dialogs
 

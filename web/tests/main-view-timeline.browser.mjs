@@ -385,6 +385,8 @@ await mainViewSuite((check) => {
       ]);
       assert.ok(lines.includes('This message has been deleted'));
       assert.ok(lines.includes('org.example.odd'), 'an event the app has no words for');
+      const said = (await view.timeline.innerText()).replace(/\s+/g, ' ');
+      assert.ok(said.includes('Bram Tenfold sent an Org example odd event'), said);
       // The timeline that is asked for holds the hidden events too.
       await eventually(
         async () => (await view.asked('timeline.markRead')).at(-1)?.showHidden,
