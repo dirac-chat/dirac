@@ -83,6 +83,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - A keyword or a date pattern that is too long says so, and stays in its field to be shortened.
 - A name or a topic you have typed and not saved is there again when you come back from another page of the settings.
 - The settings of a room no longer ask for a topic while the one it has is still loading, and offer Save only for what you typed.
+- Listing a room in the public directory shows as soon as your homeserver has done it. On a bad network the switch could go back although the room was listed.
 
 ### Messages and pictures
 

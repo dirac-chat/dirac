@@ -561,6 +561,33 @@ check('Access: a room for invited people can be taken out of the directory', asy
   await done();
 });
 
+check('Access: what the directory took shows without asking for it again', async (view) => {
+  const { page, settings, done } = await open(view, { at: at(ASTRO, 'access') });
+  const listed = settings.getByRole('switch', { name: 'Listed in the public directory' });
+  await inWorld(
+    page,
+    `world.rooms.set(value, 'm.room.join_rules', { join_rule: 'public' })`,
+    ASTRO
+  );
+  await eventually(() => listed.isDisabled(), false);
+  const was = await listed.getAttribute('aria-checked');
+  const isIt = was === 'true' ? 'false' : 'true';
+  await inWorld(
+    page,
+    `world.backend.hold((_, { method, path }) => method === 'GET' && path?.includes('/directory/list/'))`
+  );
+  await listed.click();
+  await eventually(
+    async () => [await listed.getAttribute('aria-checked'), await listed.isDisabled()],
+    [isIt, false]
+  );
+  assert.equal(
+    await page.evaluate((id) => String(window.preferences.world.rooms.isListed(id)), ASTRO),
+    isIt
+  );
+  await done();
+});
+
 check('Access: older messages', async (view) => {
   const at_ = await open(view, { at: at(ASTRO, 'access') });
   const { page, settings, done } = at_;
