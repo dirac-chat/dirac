@@ -88,6 +88,7 @@ import { makeMediaClient } from '../../utils/media/mediaClient';
 import { MediaClientProvider } from '../../hooks/useMediaClient';
 import { getHomePath, getLoginPath } from '../pathUtils';
 import { getLastActivePath } from '../lastActivePath';
+import { useQuietHere } from '../../state/hooks/notifiesHere';
 import { useSetting, useTimeZone } from '../../state/hooks/settings';
 import { settingsAtom } from '../../state/settings';
 import { onShellNotificationClick, setShellNotificationSettings } from '../../utils/desktop';
@@ -725,6 +726,7 @@ function reportNotificationError(error: unknown) {
 function useShellNotifications(active: string | undefined) {
   const [enabled] = useSetting(settingsAtom, 'showNotifications');
   const [content] = useSetting(settingsAtom, 'showNotificationContent');
+  const quiet = useQuietHere();
   const switchTo = useSwitchAccount();
   const openVerification = useOpenVerification(active);
   const activeRef = useRef(active);
@@ -733,8 +735,8 @@ function useShellNotifications(active: string | undefined) {
   useEffect(() => {
     // The window tells the app for all its windows.
     if (notifier() !== 'app' || !notifiesHere()) return;
-    setShellNotificationSettings(enabled, content).catch(reportNotificationError);
-  }, [enabled, content]);
+    setShellNotificationSettings(enabled, content, [...quiet]).catch(reportNotificationError);
+  }, [enabled, content, quiet]);
 
   useEffect(() => {
     if (notifier() !== 'app' || !notifiesHere()) return undefined;

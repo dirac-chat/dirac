@@ -37,7 +37,7 @@ export const setQuietAccount = (account: string, quiet: boolean): void => {
   listeners.forEach((listener) => listener());
 };
 
-/** Those of the accounts that stay quiet on this device. */
+/** Those of the accounts that stay quiet on this device; the same set while they stay the same. */
 export const useQuietAccounts = (accounts: readonly string[]): ReadonlySet<string> => {
   const names = accounts.join('\n');
   const snapshot = useCallback(

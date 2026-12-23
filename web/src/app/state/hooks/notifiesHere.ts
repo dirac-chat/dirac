@@ -1,7 +1,14 @@
 import { useMemo } from 'react';
+import { useStreamItems } from '../../../backend/hooks';
 import { useQuietAccounts } from '../quietAccounts';
 import { settingsAtom } from '../settings';
 import { useSetting } from './settings';
+
+/** The accounts on this device that stay quiet here. */
+export const useQuietHere = (): ReadonlySet<string> => {
+  const accounts = useStreamItems('accounts', {}, undefined);
+  return useQuietAccounts(useMemo(() => accounts.map((one) => one.account), [accounts]));
+};
 
 /**
  * What the news of an account may do on this device: show a notification,

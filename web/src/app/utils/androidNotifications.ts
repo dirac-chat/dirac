@@ -15,8 +15,9 @@ export type NotifierSettings = {
   content: boolean;
 };
 
-export const setNotifierSettings = (settings: NotifierSettings): Promise<void> =>
-  invoke('plugin:notifier|set_settings', { settings });
+/** Hands over the switches, and the accounts that stay quiet on this device. */
+export const setNotifierSettings = (settings: NotifierSettings, quiet: string[]): Promise<void> =>
+  invoke('plugin:notifier|set_settings', { settings, quiet });
 
 /** What is in front of the user: no notification for it while the app is on screen. */
 export type NotifierFocus = {
