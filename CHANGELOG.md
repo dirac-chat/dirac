@@ -24,6 +24,13 @@ This file lists the user-visible changes in every Dirac release, with the newest
 ### Phones and tablets
 
 - On an iPad or iPhone, a flick through a room's history runs on to its end, back and forward. When older or newer messages were added on the way, the view jumped away, at times past hundreds of messages at once.
+- A vote in a poll that could not be sent says so, with the reason, above the message box. Your choice stays on the poll as not counted yet, and you can send it again. Nothing showed that it was lost.
+- A poll that could not be ended says why, and asks again. The question closed as if the poll had ended.
+- A reaction or a pin that failed says why, and whether it was not given or not taken back.
+- A link or a quote that leads to a message that is gone says so, instead of only showing the newest messages.
+- A thread that cannot be opened says why while Dirac tries again.
+- A message's text or link that could not be copied says so.
+- A picture or file whose message names no address says that it cannot be downloaded. The button did nothing.
 
 ## [v2.0.0-alpha.18] - 2026-12-23
 

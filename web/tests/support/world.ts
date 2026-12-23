@@ -7,7 +7,7 @@
 //
 // A suite changes the world from outside through `window.world`.
 
-import type { CommandName } from '../../src/backend/client';
+import type { BackendError, CommandName } from '../../src/backend/client';
 import type {
   Commands,
   ErrorCode,
@@ -162,6 +162,9 @@ const unreadOf = (fields: Partial<Unread>): Unread => {
 
 const dayOf = (ts: number) => new Date(ts).toDateString();
 
+/** What the events of a poll are called, but for the end. */
+const POLL = 'org.matrix.msc3381.poll';
+
 /** How many events around a message its own timeline starts with, each way. */
 const AROUND = 12;
 
@@ -246,6 +249,9 @@ export class World {
 
   /** Commands refused until the suite says otherwise, with the error. */
   private readonly refused = new Map<string, Refusal>();
+
+  /** Why no thread can be opened now. */
+  private threadsRefused?: BackendError;
 
   private nextId = 1;
 
@@ -544,11 +550,18 @@ export class World {
       if (params.focus.t === 'event') {
         const { eventId } = params.focus;
         const index = room.events.findIndex((event) => event.eventId === eventId);
-        if (index < 0) return undefined;
+        if (index < 0) {
+          open.fixture.refusal = backendError('matrix', 'Event not found.', {
+            errcode: 'M_NOT_FOUND',
+            status: 404,
+          });
+          return open.fixture;
+        }
         open.from = Math.max(0, index - AROUND);
         open.behind = Math.max(0, room.events.length - 1 - index - AROUND);
       }
       open.fixture = new ListFixture<'timeline'>(backend, this.itemsOf(open));
+      if (params.focus.t === 'thread') open.fixture.refusal = this.threadsRefused;
       this.timelines.push(open);
       return open.fixture;
     });
@@ -801,6 +814,39 @@ export class World {
     };
   }
 
+  /** Counts a vote of the account's in a poll, or ends the poll. */
+  private actOnPoll(roomId: string, eventType: string, content: Record<string, JsonValue>) {
+    const pollId = (content['m.relates_to'] as { event_id: string }).event_id;
+    const event = this.find(roomId, pollId);
+    if (event.body.t !== 'poll') throw backendError('not_found', 'No such poll');
+    const { poll } = event.body;
+    if (eventType === `${POLL}.end`) {
+      this.patch(roomId, pollId, {
+        body: { ...event.body, poll: { ...poll, endTs: this.now, endedBy: ME } },
+      });
+      return;
+    }
+    const { answers } = content[eventType] as { answers: string[] };
+    const votes = poll.answers.map(({ id }) => {
+      const others = (poll.votes.find(({ answerId }) => answerId === id)?.voters ?? []).filter(
+        (voter) => voter !== ME
+      );
+      const voters = answers.includes(id) ? [...others, ME] : others;
+      return { answerId: id, count: voters.length, voters };
+    });
+    this.patch(roomId, pollId, {
+      body: {
+        ...event.body,
+        poll: {
+          ...poll,
+          votes,
+          ownAnswers: answers,
+          voterCount: new Set(votes.flatMap(({ voters }) => voters)).size,
+        },
+      },
+    });
+  }
+
   private roomsWith(userId: string): UserRooms {
     return {
       shared: Array.from(this.rooms.values())
@@ -832,6 +878,10 @@ export class World {
     });
 
     this.on('timeline.send', ({ roomId, focus, content, eventType, replyTo, txnId }) => {
+      if (eventType?.startsWith(POLL)) {
+        this.actOnPoll(roomId, eventType, content as Record<string, JsonValue>);
+        return { txnId: txnId ?? 'poll', already: false };
+      }
       const txn = txnId ?? `txn-${this.nextId}`;
       const eventId = `$sent-${this.nextId}`;
       this.nextId += 1;
@@ -1330,6 +1380,17 @@ export class World {
     this.refused.delete(method);
   }
 
+  /** Refuses to open any thread, with an error; without one, threads open again. */
+  refuseThreads(message?: string) {
+    this.threadsRefused = message === undefined ? undefined : backendError('network', message);
+    this.timelines
+      .filter(({ params }) => params.focus.t === 'thread')
+      .forEach(({ fixture }) => {
+        // eslint-disable-next-line no-param-reassign
+        fixture.refusal = this.threadsRefused;
+      });
+  }
+
   /**
    * Loses an update of a room's timelines, so that the app asks for them
    * again, and leaves it without the answer until `resume`.
@@ -1394,6 +1455,7 @@ export type WorldControl = Pick<
   | 'refuse'
   | 'refuseOnce'
   | 'allow'
+  | 'refuseThreads'
   | 'interrupt'
   | 'resume'
   | 'uploaded'
@@ -1428,6 +1490,7 @@ export const controlOf = (world: World): WorldControl => ({
   refuse: world.refuse.bind(world),
   refuseOnce: world.refuseOnce.bind(world),
   allow: world.allow.bind(world),
+  refuseThreads: world.refuseThreads.bind(world),
   interrupt: world.interrupt.bind(world),
   resume: world.resume.bind(world),
   uploaded: world.uploaded.bind(world),

@@ -4,6 +4,7 @@
 // few places that have neither are found by their test ID, here only.
 
 import assert from 'node:assert/strict';
+import { listen } from './controls.mjs';
 import { openHarnessBrowser } from './harnessBrowser.mjs';
 
 /** When the world of the main view takes place: a Wednesday afternoon. */
@@ -325,6 +326,28 @@ class MainView {
     const box = await this.timeline.boundingBox();
     await this.page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
     await this.page.mouse.wheel(0, deltaY);
+  }
+
+  /**
+   * Opens the page again with what a screen reader is given to say kept, and
+   * waits until it shows a message.
+   */
+  async hear(text) {
+    await listen(this.context);
+    await this.page.reload();
+    await this.sees(this.message(text));
+  }
+
+  /** Waits until these words are shown, and makes sure that they are said once. */
+  async saidOnce(text) {
+    await this.page.getByText(text).first().waitFor();
+    // Whatever would say it a second time has had the time to.
+    await this.page.waitForTimeout(300);
+    const said = await this.page.evaluate(() => window.said.map((one) => one.text));
+    assert.deepEqual(
+      said.filter((one) => one.includes(text)),
+      [text]
+    );
   }
 
   /** Nothing went wrong unseen: no page error, nothing the mock did not answer. */

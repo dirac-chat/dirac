@@ -143,7 +143,10 @@ const nativeDownloadSrc = (params: StartDownloadParams): string | undefined => {
   return nativeDecryptingSrc(params.src, params.encInfo);
 };
 
-export const useMediaDownload = (): ((params: StartDownloadParams) => void) => {
+/** A download asked for; `src` is null where the message has no address to download from. */
+export type DownloadRequest = Omit<StartDownloadParams, 'src'> & { src: string | null };
+
+export const useMediaDownload = (): ((params: DownloadRequest) => void) => {
   const mx = useMediaClient();
   const setTasks = useSetAtom(downloadTasksAtom);
   const [suffixMode] = useSetting(settingsAtom, 'downloadFilenameSuffix');
@@ -295,8 +298,18 @@ export const useMediaDownload = (): ((params: StartDownloadParams) => void) => {
   );
 
   return useCallback(
-    (params: StartDownloadParams) => {
-      const initialName = shownFileName(params.filename ?? params.body ?? params.title ?? 'file');
+    ({ src: asked, ...rest }: DownloadRequest) => {
+      const initialName = shownFileName(rest.filename ?? rest.body ?? rest.title ?? 'file');
+      if (!asked) {
+        const id = nextDownloadId();
+        const error = 'the message names no file that can be downloaded';
+        setTasks((tasks) => [
+          { id, filename: initialName, status: 'error', received: 0, error },
+          ...tasks,
+        ]);
+        return;
+      }
+      const params: StartDownloadParams = { ...rest, src: asked };
       // The apps save it themselves; a page has its browser download it.
       if (backendRuns() !== 'app') {
         runInBrowser(initialName, (signal) => startInBrowser(params, signal));

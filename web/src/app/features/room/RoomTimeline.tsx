@@ -111,6 +111,7 @@ import {
   useAccount,
   useCommand,
   useSignIn,
+  useStreamError,
   useStreamList,
   useStreamStatus,
   useStreamValue,
@@ -148,11 +149,19 @@ import { OwnReads, onlyOwnSince } from './ownReads';
 import { PollView } from './message/PollView';
 import { RoomIntro } from '../../components/room-intro';
 import { usePushNotice } from '../../hooks/useNotice';
+import { failureText } from '../../utils/failureText';
 import { wasCancelled } from '../../utils/quietRetry';
 import { cacheMessage, getCachedMessage } from '../../plugins/message-cache';
 import { useTimelineImageViewer } from './timelineImageViewer';
 import { CompactedImageGroup } from './message/CompactedImageGroup';
 import { MediaShownForProvider } from '../../hooks/useMediaShownFor';
+
+/** What the user reads when the message a link or a quote leads to cannot be shown. */
+const unreachableText = (error: BackendError): string =>
+  ['not_found', 'bad_request'].includes(error.code) ||
+  ['M_NOT_FOUND', 'M_FORBIDDEN'].includes(error.errcode ?? '')
+    ? 'The message could not be found.'
+    : failureText('The message could not be shown', error);
 
 const TimelineFloat = as<'div', css.TimelineFloatVariants>(
   ({ position, className, ...props }, ref) => (
@@ -3070,13 +3079,17 @@ export function RoomTimeline({
       // Joining a reaction someone else gave counts for less among the emoji
       // the user uses most than choosing one.
       const join = source === 'join' || undefined;
+      const given = findItem((item) => item.id === itemId)
+        ?.reactions.find((reaction) => reaction.key === key)
+        ?.senders.some(({ userId }) => userId === account);
       command('timeline.react', { ...params, itemId, key, shortcode, join }).catch((error) => {
-        if (error instanceof BackendError && error.code === 'cancelled') return;
+        if (wasCancelled(error)) return;
         console.error('[RoomTimeline] Failed to react:', error);
-        pushNotice('Failed to react to the message', 'error');
+        const what = given ? 'Your reaction was not taken back' : 'Your reaction was not sent';
+        pushNotice(failureText(what, error), 'error');
       });
     },
-    [command, params, pushNotice]
+    [command, params, findItem, account, pushNotice]
   );
 
   const handleEdit = useCallback(
@@ -3095,7 +3108,8 @@ export function RoomTimeline({
       command('room.setPinned', { roomId, eventId: targetId, pinned: pin }).catch((error) => {
         console.error('[RoomTimeline] Failed to change the pinned messages:', error);
         if (wasCancelled(error)) return;
-        pushNotice(pin ? 'Could not pin the message.' : 'Could not unpin the message.', 'error');
+        const what = pin ? 'The message was not pinned' : 'The message was not unpinned';
+        pushNotice(failureText(what, error), 'error');
       });
     },
     [command, roomId, pinnedIds, pushNotice]
@@ -3186,10 +3200,24 @@ export function RoomTimeline({
   }, [eventId, live, inThread, status, loadingBack, items, findItem, onJump, routeJump]);
 
   // A timeline around an event that cannot be had (the event is gone, or
-  // out of reach) gives way to the live one.
+  // out of reach) gives way to the live one, and the user is told.
+  const streamError = useStreamError('timeline', params, account);
   useEffect(() => {
-    if (!live && status === 'ended') onJump(undefined);
-  }, [live, status, onJump]);
+    if (live || status !== 'ended') return;
+    if (streamError && !wasCancelled(streamError)) {
+      pushNotice(unreachableText(streamError), 'error');
+    }
+    onJump(undefined);
+  }, [live, status, streamError, onJump, pushNotice]);
+
+  // A thread that cannot be opened is tried again by itself: told of once.
+  const toldThreadRef = useRef<typeof params>(undefined);
+  useEffect(() => {
+    if (!inThread || status !== 'ended' || toldThreadRef.current === params) return;
+    if (!streamError || wasCancelled(streamError)) return;
+    toldThreadRef.current = params;
+    pushNotice(failureText('The thread could not be opened', streamError), 'error');
+  }, [inThread, status, streamError, params, pushNotice]);
 
   // ---- rendering
 

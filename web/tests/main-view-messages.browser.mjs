@@ -241,7 +241,7 @@ await mainViewSuite((check) => {
     // A reaction the homeserver refuses says so.
     await view.world('refuse', 'timeline.react');
     await view.press(TIDES, 'React with joy');
-    await page.getByText('Failed to react to the message').waitFor();
+    await page.getByText('Your reaction was not sent: Not now.').waitFor();
     assert.equal(await view.timeline.getByRole('button', { name: /^😂 1/ }).count(), 0);
   });
 
@@ -426,7 +426,7 @@ await mainViewSuite((check) => {
       await view.askedFor('room.setPinned', tides(true), tides(false));
       await view.world('refuse', 'room.setPinned');
       await view.act(TIDES, 'Pin Message');
-      await page.getByText('Could not pin the message.').waitFor();
+      await page.getByText('The message was not pinned: Not now.').waitFor();
 
       await view.world('patch', HARBOR, '$pier', { receipts: [{ userId: BRAM, ts: 0 }] });
       await view.act(PIER, 'Read Receipts');
