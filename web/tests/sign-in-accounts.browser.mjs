@@ -442,6 +442,43 @@ await signInSuite((check) => {
   );
 
   check(
+    'a screen reader is told what opens, and why a sign-on was refused',
+    {
+      at: adding,
+      start: {
+        servers: { 'example.org': { sso: [ONE], flows: [['m.login.registration_token']] } },
+        signedIn: [ROBIN],
+      },
+    },
+    async (view) => {
+      const { page } = view;
+      const named = (name) => page.getByRole('dialog', { name, exact: true });
+      await named('Add Account').waitFor();
+      const popup = await signOnWindow(view);
+      await pick(popup, 'Gone');
+      await eventually(
+        async () => (await view.alerts()).join(' ').replace(/\s+/g, ' '),
+        'Token Login This account has been deactivated.'
+      );
+      await view.link('Forgot password?').click();
+      await named('Reset Password').waitFor();
+      await page.goBack();
+      await view.link('Register').click();
+      await named('Create Account').waitFor();
+      await view.username.fill('fern');
+      await view.password.fill('long enough');
+      await view.confirm.fill('long enough');
+      await page.getByLabel('Registration Token').fill('weed');
+      await view.button('Register').click();
+      await named('Authentication').waitFor();
+      await page.keyboard.press('Escape');
+      await view.link('Login').click();
+      await view.logIn('robin');
+      await named('Already Signed In').waitFor();
+    }
+  );
+
+  check(
     'the limit of a homeserver is said in the dialog too',
     { at: adding, start: withRobin },
     async (view) => {

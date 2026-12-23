@@ -33,7 +33,14 @@ export function UIAFlowOverlay({
 }: UIAFlowOverlayProps) {
   const mobile = useScreenSizeContext() === ScreenSize.Mobile || mobileOrTablet();
   const content = (
-    <Box style={{ height: '100%' }} direction="Column" grow="Yes" gap="400">
+    <Box
+      style={{ height: '100%' }}
+      direction="Column"
+      grow="Yes"
+      gap="400"
+      // On a phone the page around it is the dialog.
+      {...(!mobile && { role: 'dialog', 'aria-modal': true, 'aria-label': 'Authentication' })}
+    >
       <Box
         className={mobile ? css.Stage : undefined}
         grow="Yes"

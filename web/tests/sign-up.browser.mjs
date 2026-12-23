@@ -498,6 +498,32 @@ await signInSuite((check) => {
   const send = (view) => view.button('Reset Password').click();
   const mailed = (view) => view.over.getByText('Verification Request Sent');
 
+  check('a password is reset, and is the one that signs in then', { at: reset }, async (view) => {
+    await fillReset(view);
+    await send(view);
+    await mailed(view).waitFor();
+    // Given up, the form is as it was.
+    await giveUp(view);
+    await mailed(view).waitFor({ state: 'detached' });
+    assert.deepEqual(await formHolds(view), ['robin@example.org', SECRET, SECRET]);
+    await send(view);
+    await view.button('Continue').click();
+    await view.over.getByText('The link in the email was not opened yet').waitFor();
+    await view.play('offer', 'example.org', { linkFollowed: true });
+    await view.button('Continue').click();
+    const done = view.page.getByRole('dialog', { name: 'Password reset complete' });
+    await done.waitFor();
+    await done.getByRole('button', { name: 'Login' }).click();
+    await eventually(() => view.at(), '/login/example.org?email=robin@example.org');
+    assert.equal(await view.username.inputValue(), 'robin@example.org');
+    await view.password.fill(PASSWORD);
+    await view.button('Login').click();
+    await eventually(() => view.alerts(), ['Invalid Username or Password.']);
+    await view.password.fill(SECRET);
+    await view.button('Login').click();
+    await view.inside();
+  });
+
   check('what a reset is refused for is said', { at: reset }, async (view) => {
     await fillReset(view, 'nobody@example.org');
     await send(view);

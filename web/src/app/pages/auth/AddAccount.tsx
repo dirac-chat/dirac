@@ -530,6 +530,8 @@ function AddAccountDialog({ view, backend, shown: stillShown }: DialogProps) {
             size="300"
             variant="Surface"
             flexHeight
+            role="dialog"
+            aria-modal
             aria-label={title}
             data-testid="add-account-dialog"
           >

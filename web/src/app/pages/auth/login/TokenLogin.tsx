@@ -23,6 +23,7 @@ import type { LoggedIn } from '../../../../backend/protocol.gen';
 export function LoginTokenError({ message }: { message: string }) {
   return (
     <Box
+      role="alert"
       style={{
         backgroundColor: color.Critical.Container,
         color: color.Critical.OnContainer,

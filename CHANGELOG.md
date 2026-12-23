@@ -127,6 +127,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - On a phone, the keyboard no longer starts your username, a registration token or a password you have shown with a capital letter. A token pasted with spaces around it is taken, and password managers know the field in which your homeserver asks for your password again.
 - With the keyboard, you go on where you were when a sign-in, a registration or a password reset is refused or given up. The focus was lost.
 - The steps your homeserver asks for, such as a token or an email, can be gone through with the keyboard alone, and screen readers read out why a step was refused.
+- Screen readers name the dialogs of adding an account, of your homeserver's steps and of a password reset, and read out why a single sign-on was refused.
 
 ## [v2.0.0-alpha.18] - 2026-12-23
 
