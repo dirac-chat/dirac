@@ -7,6 +7,7 @@ import { nameInitials } from '../../utils/common';
 import { RoomDetails, RoomSummary } from '../../../backend/protocol.gen';
 import { useAccount, useCommand, useStreamItem } from '../../../backend/hooks';
 import { useRoomSummary } from '../../hooks/useRooms';
+import { useOwnPermissions } from '../../hooks/useRoomDetails';
 import { useMediaUrl } from '../../hooks/useMediaClient';
 import { roomAvatarMxc } from '../../state/rooms';
 import { memberName, useMember } from '../../hooks/useMembers';
@@ -26,6 +27,7 @@ export const RoomIntro = as<'div', RoomIntroProps>(({ room, details, direct, ...
   const command = useCommand();
   const mediaUrl = useMediaUrl();
   const { navigateRoom } = useRoomNavigate();
+  const canInvite = useOwnPermissions(details).action('invite');
   const [invitePrompt, setInvitePrompt] = useState(false);
   const [hour24Clock] = useSetting(settingsAtom, 'hour24Clock');
   const [dateFormatString] = useSetting(settingsAtom, 'dateFormatString');
@@ -82,7 +84,13 @@ export const RoomIntro = as<'div', RoomIntroProps>(({ room, details, direct, ...
           )}
         </Box>
         <Box gap="200" wrap="Wrap">
-          <Button onClick={() => setInvitePrompt(true)} variant="Secondary" size="300" radii="300">
+          <Button
+            onClick={() => setInvitePrompt(true)}
+            variant="Secondary"
+            size="300"
+            radii="300"
+            disabled={!canInvite}
+          >
             <Text size="B300">Invite Member</Text>
           </Button>
           {invitePrompt && (

@@ -250,5 +250,12 @@ await mainViewSuite((check) => {
     await view.button('More options').first().click();
     await over.getByRole('button', { name: 'Invite', exact: true }).waitFor();
     assert.ok(await over.getByRole('button', { name: 'Invite', exact: true }).isDisabled());
+    // The room's beginning invites nobody either.
+    assert.ok(await view.button('Invite Member').isDisabled());
+  });
+
+  check('the beginning of a room invites', { at: `/home/${HARBOR}` }, async (view) => {
+    await view.button('Invite Member').click();
+    await view.over.getByPlaceholder('@username:server').waitFor();
   });
 });
