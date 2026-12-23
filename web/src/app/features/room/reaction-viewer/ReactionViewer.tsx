@@ -22,7 +22,7 @@ import { EmojiPreview } from '../../../components/EmojiPreview';
 import { EventItem } from '../../../../backend/protocol.gen';
 import { memberName, useMembersOf } from '../../../hooks/useMembers';
 import { useMediaUrl } from '../../../hooks/useMediaClient';
-import { useOpenUserRoomProfile } from '../../../state/hooks/userRoomProfile';
+import { useOpenPersonCard } from '../../../state/personCard';
 import { useSpaceIdOptionally } from '../../../hooks/useSpaceRooms';
 import { getMouseEventCords } from '../../../utils/dom';
 import { shownReactions } from '../message/reactionOrder';
@@ -38,7 +38,7 @@ export const ReactionViewer = as<'div', ReactionViewerProps>(
   ({ className, roomId, initialKey, item, requestClose, ...props }, ref) => {
     const mediaUrl = useMediaUrl();
     const reactions = shownReactions(item.reactions);
-    const openProfile = useOpenUserRoomProfile();
+    const openProfile = useOpenPersonCard();
     const spaceId = useSpaceIdOptionally();
 
     const [selectedKey, setSelectedKey] = useState<string>(

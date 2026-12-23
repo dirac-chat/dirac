@@ -157,11 +157,7 @@ type BannerBoxProps = {
   onClose: () => void;
 };
 
-function Box({
-  account,
-  file,
-  onClose,
-}: BannerBoxProps) {
+function Box({ account, file, onClose }: BannerBoxProps) {
   const [picture, setPicture] = useState<OpenPicture>();
   const [cut, setCut] = useState(START);
   const [step, setStep] = useState<string>();

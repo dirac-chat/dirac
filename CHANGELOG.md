@@ -4,6 +4,15 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+### Profiles
+
+- The profile that opens when you click a person is new: their picture, name, status, role and the rooms you share are on one card, and everything rarer is in its menu. On a phone it opens from the bottom.
+- Profiles have a banner, a wide picture at the top. You see the one a person has set, in Dirac or in another app that has them, and set your own with Add banner on your own profile. It is there if your homeserver takes one.
+- Kick, Ban and Report ask first, on the card. Before you give up your own role, or make someone as powerful as you are, Dirac says that you cannot undo it.
+- For someone who was kicked, banned or invited, the profile says by whom, when and why.
+- With several accounts, a profile shows which of them you are looking with.
+- The dot on a person's picture says Online, Away or Offline.
+
 ### Code
 
 - Code shows with its colors from the first moment you see it, however long it is, in messages and in opened files, also on phones and in rooms with many code blocks. Long code blocks have their colors again.

@@ -4,7 +4,7 @@ import { useRoomNavigate } from './useRoomNavigate';
 import { isRoomId, isUserId } from '../utils/matrix';
 import { getHomeRoomPath, withSearchParam } from '../pages/pathUtils';
 import { _RoomSearchParams } from '../pages/paths';
-import { useOpenUserRoomProfile } from '../state/hooks/userRoomProfile';
+import { useOpenPersonCard } from '../state/personCard';
 import { useSpaceIdOptionally } from './useSpaceRooms';
 import { useRooms } from './useRooms';
 import { isSpaceRoom } from '../state/rooms';
@@ -13,7 +13,7 @@ export const useMentionClickHandler = (roomId: string): ReactEventHandler<HTMLEl
   const rooms = useRooms();
   const { navigateRoom, navigateSpace } = useRoomNavigate();
   const navigate = useNavigate();
-  const openProfile = useOpenUserRoomProfile();
+  const openProfile = useOpenPersonCard();
   const spaceId = useSpaceIdOptionally();
 
   const handleClick: ReactEventHandler<HTMLElement> = useCallback(

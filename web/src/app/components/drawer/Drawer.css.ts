@@ -54,6 +54,20 @@ export const DrawerHandle = style({
   opacity: '0.9 !important',
 });
 
+// Lies over what begins at the sheet's upper edge, and shows on any color.
+export const DrawerHandleOver = style([
+  DrawerHandle,
+  {
+    // Vaul's own style sheet places it otherwise.
+    position: 'absolute !important' as 'absolute',
+    zIndex: 1,
+    top: toRem(8),
+    margin: 0,
+    backgroundColor: 'white !important',
+    boxShadow: '0 0 0 1px rgb(0 0 0 / 35%)',
+  },
+]);
+
 export const DrawerBody = style({
   flexGrow: 1,
   minHeight: 0,
@@ -63,6 +77,11 @@ export const DrawerBody = style({
   overscrollBehavior: 'contain',
   paddingBottom: config.space.S200,
 });
+
+export const DrawerBodyToTheTop = style([
+  DrawerBody,
+  { borderTopLeftRadius: config.radii.R500, borderTopRightRadius: config.radii.R500 },
+]);
 
 // Children passed into the drawer (folds Menu surfaces, etc.) should stretch
 // to the full sheet width, mirroring the old MobileActionMenu behavior.

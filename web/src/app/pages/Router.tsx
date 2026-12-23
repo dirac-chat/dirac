@@ -54,7 +54,7 @@ import { CallEmbedProvider, CallFrame } from '../components/CallEmbedProvider';
 import { CallStatusRenderer } from './CallStatusRenderer';
 import { IncomingCalls } from '../features/call/IncomingCalls';
 import { CreateRoomModalRenderer } from '../features/create-room';
-import { UserRoomProfileRenderer } from '../components/UserRoomProfileRenderer';
+import { PersonCardRenderer } from '../features/person-card';
 import { RoomSettingsRenderer } from '../features/room-settings';
 import { SpaceSettingsRenderer } from '../features/space-settings';
 import { OutboxManager } from '../features/outbox';
@@ -303,7 +303,7 @@ export const createRouter = (
                       <FeatureErrorBoundary label="Create space">
                         <CreateSpaceModalRenderer />
                       </FeatureErrorBoundary>
-                      <UserRoomProfileRenderer />
+                      <PersonCardRenderer />
                       <FeatureErrorBoundary label="Room settings">
                         <RoomSettingsRenderer />
                       </FeatureErrorBoundary>

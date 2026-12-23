@@ -18,7 +18,7 @@ import { UserAvatar } from '../user-avatar';
 import { EventItem, Focus } from '../../../backend/protocol.gen';
 import { memberName, useMembersOf } from '../../hooks/useMembers';
 import { useMediaUrl } from '../../hooks/useMediaClient';
-import { useOpenUserRoomProfile } from '../../state/hooks/userRoomProfile';
+import { useOpenPersonCard } from '../../state/personCard';
 import { useSpaceIdOptionally } from '../../hooks/useSpaceRooms';
 import { getMouseEventCords } from '../../utils/dom';
 import { useEventReaders } from './readers';
@@ -35,7 +35,7 @@ export type EventReadersProps = {
 type ReaderListProps = { roomId: string; readerIds: string[]; failed: boolean };
 function ReaderList({ roomId, readerIds, failed }: ReaderListProps) {
   const mediaUrl = useMediaUrl();
-  const openProfile = useOpenUserRoomProfile();
+  const openProfile = useOpenPersonCard();
   const spaceId = useSpaceIdOptionally();
   const memberOf = useMembersOf(roomId, readerIds);
 

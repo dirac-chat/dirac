@@ -1,7 +1,7 @@
 import { globalStyle, keyframes, style } from '@vanilla-extract/css';
 import { darkTheme, lightTheme, toRem } from 'folds';
 import { AvatarBase } from '../components/message/layout/layout.css';
-import { UserAvatarContainer } from '../components/user-profile/styles.css';
+import { UserAvatarContainer } from '../features/person-card/card.css';
 import {
   GARLAND_HEIGHT,
   GARLAND_WIDTH,
@@ -67,7 +67,8 @@ const worn = (size: number, left = 0, top = 0) => ({
 
 globalStyle(`${on} ${AvatarBase}`, { position: 'relative' });
 globalStyle(`${on} ${AvatarBase}::after`, worn(36, 0, 4));
-globalStyle(`${on} ${UserAvatarContainer}::after`, worn(58));
+// Smaller than the picture and lower on it: a card has little room above.
+globalStyle(`${on} ${UserAvatarContainer}::after`, worn(62, 8, 5));
 
 // --- A string of lights along the top of the lists and pages, in the strip
 // their titles leave free: it lies over no message. Dialogs have none. It twinkles for a moment

@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Avatar, Box, Icon, Icons, Text } from 'folds';
-import { useOpenUserRoomProfile } from '../../state/hooks/userRoomProfile';
+import { useOpenPersonCard } from '../../state/personCard';
 import { SequenceCard } from '../../components/sequence-card';
 import { UserAvatar } from '../../components/user-avatar';
 import { getMouseEventCords } from '../../utils/dom';
@@ -18,7 +18,7 @@ type CallMemberCardProps = {
 export function CallMemberCard({ roomId, userId, audioOnly }: CallMemberCardProps) {
   const mediaUrl = useMediaUrl();
   const member = useMember(roomId, userId);
-  const openUserProfile = useOpenUserRoomProfile();
+  const openPersonCard = useOpenPersonCard();
 
   const name = memberName(member, userId);
   const avatarUrl = mediaUrl(member?.avatarUrl, 96);
@@ -31,7 +31,7 @@ export function CallMemberCard({ roomId, userId, audioOnly }: CallMemberCardProp
       radii="500"
       data-call-member={userId}
       onClick={(evt: any) =>
-        openUserProfile(roomId, undefined, userId, getMouseEventCords(evt.nativeEvent), 'Right')
+        openPersonCard(roomId, undefined, userId, getMouseEventCords(evt.nativeEvent), 'Right')
       }
     >
       <Box grow="Yes" gap="300" alignItems="Center">

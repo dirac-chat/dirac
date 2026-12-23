@@ -1,0 +1,111 @@
+import React, { useEffect, useState } from 'react';
+import { Avatar, Icon, Icons, Text, Tooltip, TooltipProvider } from 'folds';
+import { PresenceDot } from '../../components/presence-dot';
+import { AvatarViewer } from '../../components/avatar/AvatarViewer';
+import { UserAvatar } from '../../components/user-avatar';
+import { useNameColor } from '../../hooks/useNameColor';
+import { UserPresence } from '../../hooks/useUserPresence';
+import { nameInitials } from '../../utils/common';
+import { copyToClipboard } from '../../utils/dom';
+import * as css from './card.css';
+
+/** How long "Copied" stands in place of what was copied. */
+const COPIED_MS = 1500;
+
+function Address({ userId }: { userId: string }) {
+  const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    if (!copied) return undefined;
+    const timer = setTimeout(() => setCopied(false), COPIED_MS);
+    return () => clearTimeout(timer);
+  }, [copied]);
+  return (
+    <button
+      type="button"
+      className={css.Address}
+      title={`Copy user ID: ${userId}`}
+      onClick={async () => setCopied(await copyToClipboard(userId))}
+    >
+      <span aria-live="polite">{copied ? 'Copied' : userId}</span>
+    </button>
+  );
+}
+
+function VerifiedShield() {
+  return (
+    <TooltipProvider
+      position="Top"
+      offset={4}
+      tooltip={
+        <Tooltip>
+          <Text size="T200">Verified</Text>
+        </Tooltip>
+      }
+    >
+      {(triggerRef) => (
+        <span ref={triggerRef} role="img" aria-label="Verified" className={css.Shield}>
+          <Icon size="100" src={Icons.ShieldUser} filled />
+        </span>
+      )}
+    </TooltipProvider>
+  );
+}
+
+/** A person's picture, name and address, and whether they are there. */
+export function Who({
+  userId,
+  name,
+  picture,
+  presence,
+  verified,
+}: {
+  userId: string;
+  name: string;
+  picture: string | undefined;
+  presence: UserPresence | undefined;
+  verified: boolean;
+}) {
+  const [viewed, setViewed] = useState(false);
+  const color = useNameColor(undefined, picture);
+  const face = (
+    <Avatar style={{ width: '100%', height: '100%', borderRadius: 'inherit' }}>
+      <UserAvatar
+        userId={userId}
+        src={picture}
+        alt=""
+        renderFallback={() => <span className={css.Initial}>{nameInitials(name)}</span>}
+      />
+    </Avatar>
+  );
+  return (
+    <div className={css.Who}>
+      <div className={css.Face}>
+        {picture ? (
+          <button
+            type="button"
+            className={css.Picture}
+            aria-label={`Picture of ${name}, larger`}
+            onClick={() => setViewed(true)}
+          >
+            {face}
+          </button>
+        ) : (
+          <span className={css.Picture}>{face}</span>
+        )}
+        {presence && <PresenceDot presence={presence.presence} size="Large" behind="Surface" />}
+        <span className={css.UserAvatarContainer} />
+        {picture && viewed && (
+          <AvatarViewer source={picture} alt={name} requestClose={() => setViewed(false)} />
+        )}
+      </div>
+      <div className={css.Words}>
+        <h2 className={css.Name} title={name} style={{ color }}>
+          {name}
+          {verified && <VerifiedShield />}
+        </h2>
+        <Address userId={userId} />
+        {presence?.status && <p className={css.Status}>{presence.status}</p>}
+      </div>
+    </div>
+  );
+}

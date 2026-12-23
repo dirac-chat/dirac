@@ -76,7 +76,7 @@ import { isEditorLocked } from '../../components/editor/lock';
 import { draftKey, roomIdToReplyDraftAtomFamily } from '../../state/room/roomInputDrafts';
 import { IImageContent } from '../../../types/matrix/common';
 import { useRoomMediaAutoLoad } from '../../state/hooks/hiddenMedia';
-import { useOpenUserRoomProfile } from '../../state/hooks/userRoomProfile';
+import { useOpenPersonCard } from '../../state/personCard';
 import { useSpaceIdOptionally } from '../../hooks/useSpaceRooms';
 import { useDocumentFocusChange } from '../../hooks/useDocumentFocusChange';
 import { RenderMessageContent } from '../../components/RenderMessageContent';
@@ -1012,7 +1012,7 @@ export function RoomTimeline({
   onClosed,
 }: RoomTimelineProps) {
   const { roomId } = room;
-  const openUserRoomProfile = useOpenUserRoomProfile();
+  const openPersonCard = useOpenPersonCard();
   const spaceId = useSpaceIdOptionally();
   const account = useAccount();
   const command = useCommand();
@@ -3001,14 +3001,14 @@ export function RoomTimeline({
       evt.stopPropagation();
       const userId = evt.currentTarget.getAttribute('data-user-id');
       if (!userId) return;
-      openUserRoomProfile(
+      openPersonCard(
         roomId,
         spaceId ?? undefined,
         userId,
         evt.currentTarget.getBoundingClientRect()
       );
     },
-    [roomId, spaceId, openUserRoomProfile]
+    [roomId, spaceId, openPersonCard]
   );
 
   const handleUsernameClick: MouseEventHandler<HTMLButtonElement> = useCallback(

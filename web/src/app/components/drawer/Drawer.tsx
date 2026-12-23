@@ -37,6 +37,8 @@ type DrawerProps = {
   maxWidth?: number;
   /** Spans every window: for what fills the width, as the emoji board does. */
   wide?: boolean;
+  /** Whether its content begins at the sheet's upper edge, with the handle lying over it. */
+  toTheTop?: boolean;
 };
 
 /**
@@ -58,6 +60,7 @@ export function Drawer({
   label = 'Menu',
   maxWidth,
   wide = false,
+  toTheTop = false,
 }: DrawerProps) {
   const close = useCallback(() => {
     requestClose?.();
@@ -147,11 +150,17 @@ export function Drawer({
         >
           {/* preventCycle: with no snap points a handle tap is a no-op rather
               than triggering vaul's snap-cycle path. */}
-          <Vaul.Handle preventCycle className={css.DrawerHandle} />
+          <Vaul.Handle
+            preventCycle
+            className={toTheTop ? css.DrawerHandleOver : css.DrawerHandle}
+          />
           <Vaul.Title style={{ position: 'absolute', width: 1, height: 1, overflow: 'hidden', clip: 'rect(0 0 0 0)' }}>
             {label}
           </Vaul.Title>
-          <div className={css.DrawerBody} onPointerDown={handleBodyPointerDown}>
+          <div
+            className={toTheTop ? css.DrawerBodyToTheTop : css.DrawerBody}
+            onPointerDown={handleBodyPointerDown}
+          >
             <DrawerContext.Provider value>{children}</DrawerContext.Provider>
           </div>
         </Vaul.Content>

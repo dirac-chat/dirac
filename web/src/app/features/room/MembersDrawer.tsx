@@ -43,7 +43,7 @@ import { UserAvatar } from '../../components/user-avatar';
 import { IPowerLevels } from '../../hooks/usePowerLevels';
 import { MembershipFilterMenu } from '../../components/MembershipFilterMenu';
 import { MemberSortMenu } from '../../components/MemberSortMenu';
-import { useOpenUserRoomProfile, useUserRoomProfileState } from '../../state/hooks/userRoomProfile';
+import { useOpenPersonCard, useOpenedPersonCard } from '../../state/personCard';
 import { useSpaceIdOptionally } from '../../hooks/useSpaceRooms';
 import { ContainerColor } from '../../styles/ContainerColor.css';
 import { TouchReach } from '../../styles/TouchReach.css';
@@ -55,7 +55,7 @@ import { memberName, useMembers } from '../../hooks/useMembers';
 import { usePrivilegedCreators, useRoomDetails } from '../../hooks/useRoomDetails';
 import { useRoomSummary } from '../../hooks/useRooms';
 import { useGetPowerTag } from '../../hooks/usePowerTags';
-import { AvatarPresence, PresenceBadge } from '../../components/presence';
+import { WithPresence } from '../../components/presence-dot';
 import { Presence, useOwnPresence, useRoomPresence } from '../../hooks/useUserPresence';
 import { presenceForGrouping } from '../../hooks/presenceState';
 import {
@@ -140,9 +140,10 @@ function MemberItem({ member, presence, onClick, pressed, typing }: MemberItemPr
       radii="400"
       onClick={onClick}
       before={
-        <AvatarPresence
-          variant="Background"
-          badge={!offline && presence && <PresenceBadge presence={presence} size="200" />}
+        <WithPresence
+          presence={offline ? undefined : presence}
+          size="Small"
+          behind="Background"
         >
           <Avatar size="200">
             <UserAvatar
@@ -152,7 +153,7 @@ function MemberItem({ member, presence, onClick, pressed, typing }: MemberItemPr
               renderFallback={() => <Icon size="50" src={Icons.User} filled />}
             />
           </Avatar>
-        </AvatarPresence>
+        </WithPresence>
       }
       after={
         typing && (
@@ -218,9 +219,9 @@ function MemberList({
   const getPowerTag = useGetPowerTag(roomId, creators, powerLevels);
 
   const fetchingMembers = !details?.membersLoaded;
-  const openUserRoomProfile = useOpenUserRoomProfile();
+  const openPersonCard = useOpenPersonCard();
   const spaceId = useSpaceIdOptionally();
-  const openProfileUserId = useUserRoomProfileState()?.userId;
+  const openedUserId = useOpenedPersonCard()?.userId;
 
   const [orderIndex, setOrderIndex] = useSetting(settingsAtom, 'memberSortFilterIndex');
   const [filterIndex, setFilterIndex] = useState(0);
@@ -352,7 +353,7 @@ function MemberList({
     const btn = evt.currentTarget as HTMLButtonElement;
     const userId = btn.getAttribute('data-user-id');
     if (!userId) return;
-    openUserRoomProfile(roomId, spaceId ?? undefined, userId, btn.getBoundingClientRect(), 'Left');
+    openPersonCard(roomId, spaceId ?? undefined, userId, btn.getBoundingClientRect(), 'Left');
   };
 
   return (
@@ -583,7 +584,7 @@ function MemberList({
                       member={item}
                       presence={presence.get(item.userId)}
                       onClick={handleMemberClick}
-                      pressed={openProfileUserId === item.userId}
+                      pressed={openedUserId === item.userId}
                       typing={typing.includes(item.userId)}
                     />
                   </div>

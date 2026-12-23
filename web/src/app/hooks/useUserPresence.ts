@@ -164,12 +164,13 @@ export const useRoomPresence = (
   return presence;
 };
 
+/** The words for who is there, the same wherever a dot stands for them. */
 export const usePresenceLabel = (): Record<Presence, string> =>
   useMemo(
     () => ({
-      [Presence.Online]: 'Active',
-      [Presence.Unavailable]: 'Busy',
-      [Presence.Offline]: 'Away',
+      [Presence.Online]: 'Online',
+      [Presence.Unavailable]: 'Away',
+      [Presence.Offline]: 'Offline',
     }),
     []
   );

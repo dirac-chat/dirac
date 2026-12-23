@@ -25,7 +25,7 @@ import { memberName, useMembersOf } from '../../hooks/useMembers';
 import type { CallEntry } from './entries';
 import { useMediaUrl } from '../../hooks/useMediaClient';
 import { UserAvatar } from '../../components/user-avatar';
-import { useOpenUserRoomProfile } from '../../state/hooks/userRoomProfile';
+import { useOpenPersonCard } from '../../state/personCard';
 import { getMouseEventCords } from '../../utils/dom';
 import { PopOut } from '../../components/popout';
 
@@ -37,7 +37,7 @@ type LiveChipProps = {
 };
 export function LiveChip({ count, roomId, members }: LiveChipProps) {
   const mediaUrl = useMediaUrl();
-  const openUserProfile = useOpenUserRoomProfile();
+  const openPersonCard = useOpenPersonCard();
   const lookup = useMembersOf(
     roomId,
     members.map((entry) => entry.userId)
@@ -94,7 +94,7 @@ export function LiveChip({ count, roomId, members }: LiveChipProps) {
                         radii="300"
                         style={{ paddingLeft: config.space.S200 }}
                         onClick={(evt) =>
-                          openUserProfile(
+                          openPersonCard(
                             roomId,
                             undefined,
                             userId,
