@@ -617,7 +617,13 @@ function OpenedSpaceFolder({ folder, onClose, children }: OpenedSpaceFolderProps
         {...touchTarget(TOUCH_SCOPE, `o:${folder.id}:above`)}
       />
       <SidebarAvatar size="300">
-        <IconButton data-id={folder.id} size="300" variant="Background" onClick={onClose}>
+        <IconButton
+          data-id={folder.id}
+          size="300"
+          variant="Background"
+          onClick={onClose}
+          aria-label="Close folder"
+        >
           <Icon size="400" src={Icons.ChevronTop} filled />
         </IconButton>
       </SidebarAvatar>

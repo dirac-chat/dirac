@@ -176,6 +176,7 @@ export function CallControls({ callEmbed }: CallControlsProps) {
                 onClick={handleOpenMenu}
                 outlined
                 aria-pressed={!!cords}
+                aria-label="More options"
               >
                 <Icon size="400" src={Icons.VerticalDots} />
               </IconButton>

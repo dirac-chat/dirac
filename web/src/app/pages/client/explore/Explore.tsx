@@ -126,7 +126,12 @@ export function AddServer() {
                   <Box grow="Yes">
                     <Text size="H4">Add Server</Text>
                   </Box>
-                  <IconButton size="300" onClick={() => setDialog(false)} radii="300">
+                  <IconButton
+                    size="300"
+                    onClick={() => setDialog(false)}
+                    radii="300"
+                    aria-label="Close"
+                  >
                     <Icon src={Icons.Cross} />
                   </IconButton>
                 </Header>

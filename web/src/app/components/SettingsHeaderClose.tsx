@@ -20,7 +20,7 @@ export function SettingsHeaderClose({ onClick, variant = 'Surface' }: SettingsHe
   const mobile = screenSize === ScreenSize.Mobile;
 
   return (
-    <IconButton onClick={onClick} variant={variant}>
+    <IconButton onClick={onClick} variant={variant} aria-label={mobile ? 'Back' : 'Close'}>
       <Icon src={mobile ? Icons.ArrowLeft : Icons.Cross} />
     </IconButton>
   );

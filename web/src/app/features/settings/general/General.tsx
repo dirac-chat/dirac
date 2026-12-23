@@ -506,6 +506,7 @@ function DateHint({ hasChanges, handleReset }: DateHintProps) {
           variant="Secondary"
           size="300"
           radii="300"
+          aria-label="Reset"
         >
           <Icon src={Icons.Cross} size="100" />
         </IconButton>
@@ -518,6 +519,7 @@ function DateHint({ hasChanges, handleReset }: DateHintProps) {
           size="300"
           radii="300"
           aria-pressed={!!anchor}
+          aria-label="Date format help"
         >
           <Icon style={{ opacity: config.opacity.P300 }} size="100" src={Icons.Info} />
         </IconButton>

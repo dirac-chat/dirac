@@ -82,6 +82,7 @@ function IgnoreUserInput() {
                 size="300"
                 radii="300"
                 variant="Secondary"
+                aria-label="Clear"
               >
                 <Icon src={Icons.Cross} size="100" />
               </IconButton>
@@ -202,6 +203,7 @@ function HideMediaUserInput() {
                 size="300"
                 radii="300"
                 variant="Secondary"
+                aria-label="Clear"
               >
                 <Icon src={Icons.Cross} size="100" />
               </IconButton>

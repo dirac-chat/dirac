@@ -32,7 +32,7 @@ export function FeaturedRooms() {
       {screenSize === ScreenSize.Mobile && (
         <PageHeader>
           <Box shrink="No">
-            <IconButton onClick={() => setMobileNavOpen(true)}>
+            <IconButton onClick={() => setMobileNavOpen(true)} aria-label="Back">
               <Icon src={Icons.ArrowLeft} />
             </IconButton>
           </Box>

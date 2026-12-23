@@ -148,7 +148,7 @@ export function HomeTab({
       onContextMenu={handleContextMenu}
       data-testid="home-tab"
       data-account-current={current ? 'true' : undefined}
-      aria-label={label ? `${label}: Home` : undefined}
+      aria-label={label ? `${label}: Home` : 'Home'}
     >
       <SidebarItemTooltip tooltip={label ?? 'Home'}>
         {(triggerRef) => (

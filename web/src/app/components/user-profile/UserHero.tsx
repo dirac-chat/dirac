@@ -57,6 +57,7 @@ export function UserHero({ userId, avatarUrl, presence }: UserHeroProps) {
             onClick={avatarUrl ? () => setViewAvatar(true) : undefined}
             className={css.UserHeroAvatar}
             size="500"
+            aria-label={avatarUrl ? userId : undefined}
           >
             <UserAvatar
               className={css.UserHeroAvatarImg}

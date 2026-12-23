@@ -71,6 +71,22 @@ const SUITES = {
   'emoji-usage': { prefix: 'EMOJI', html: ['tests/emoji-usage.html'] },
   'login-switch': { prefix: 'LOGIN', html: ['tests/login-switch.html'] },
   'copy-chat-log': { prefix: 'COPY_LOG', html: ['tests/copy-chat-log.html'] },
+  'icon-button-names': {
+    prefix: 'ICON_NAMES',
+    html: [
+      'tests/mobile-surfaces.html',
+      'tests/call-share.html',
+      'tests/copy-chat-log.html',
+      'tests/message-edit.html',
+      'tests/pack-media.html',
+      'tests/pack-management.html',
+      'tests/crypto-dialogs.html',
+      'tests/search-settings.html',
+      'tests/recent-mentions.html',
+      'tests/login-switch.html',
+      'tests/sign-out.html',
+    ],
+  },
 };
 
 /**

@@ -37,7 +37,7 @@ export function DirectCreate() {
       {screenSize === ScreenSize.Mobile && (
         <PageHeader balance outlined={false}>
           <Box grow="Yes" alignItems="Center" gap="200">
-            <IconButton onClick={() => setMobileNavOpen(true)}>
+            <IconButton onClick={() => setMobileNavOpen(true)} aria-label="Back">
               <Icon src={Icons.ArrowLeft} />
             </IconButton>
           </Box>

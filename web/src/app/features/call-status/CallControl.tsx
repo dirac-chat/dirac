@@ -37,6 +37,7 @@ function MicrophoneButton({ enabled, onToggle, disabled }: MicrophoneButtonProps
           onClick={() => onToggle()}
           outlined
           disabled={disabled}
+          aria-label={enabled ? 'Turn Off Microphone' : 'Turn On Microphone'}
         >
           <Icon size="100" src={enabled ? Icons.Mic : Icons.MicMute} filled={!enabled} />
         </IconButton>
@@ -70,6 +71,7 @@ function SoundButton({ enabled, onToggle, disabled }: SoundButtonProps) {
           onClick={() => onToggle()}
           outlined
           disabled={disabled}
+          aria-label={enabled ? 'Turn Off Sound' : 'Turn On Sound'}
         >
           <Icon
             size="100"
@@ -107,6 +109,7 @@ function VideoButton({ enabled, onToggle, disabled }: VideoButtonProps) {
           onClick={() => onToggle()}
           outlined
           disabled={disabled}
+          aria-label={enabled ? 'Stop Camera' : 'Start Camera'}
         >
           <Icon
             size="100"
@@ -185,6 +188,8 @@ export function CallControl({
       hangupState.status === AsyncStatus.Loading ||
       hangupState.status === AsyncStatus.Success);
 
+  const hangupLabel = (retrying && 'Cancel') || (callError && 'Close') || 'End';
+
   const handleHangup = () => {
     if (abort) {
       setCallEmbed(undefined);
@@ -235,6 +240,7 @@ export function CallControl({
           before={<Icon size="50" src={Icons.Reload} />}
           outlined
           onClick={() => callRetry.retry()}
+          aria-label={compact ? 'Retry' : undefined}
         >
           {!compact && (
             <Text as="span" size="L400">
@@ -257,10 +263,11 @@ export function CallControl({
         disabled={exiting}
         outlined
         onClick={handleHangup}
+        aria-label={compact ? hangupLabel : undefined}
       >
         {!compact && (
           <Text as="span" size="L400">
-            {(retrying && 'Cancel') || (callError && 'Close') || 'End'}
+            {hangupLabel}
           </Text>
         )}
       </Chip>
