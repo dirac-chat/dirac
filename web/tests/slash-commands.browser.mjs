@@ -1,0 +1,392 @@
+// Every slash command in the whole client on a played backend: typed and
+// completed as the user does it, judged by what reaches the backend and what
+// the page says. See the README.
+
+import assert from 'node:assert/strict';
+import { openHarnessBrowser } from './support/harnessBrowser.mjs';
+
+const base = process.env.WHOLE_APP_TEST_URL ?? 'http://127.0.0.1:8099';
+const browser = await openHarnessBrowser(process.env.WHOLE_APP_TEST_BROWSER ?? 'msedge');
+const page = await browser.newPage({ viewport: { width: 1300, height: 900 } });
+page.setDefaultTimeout(8000);
+const errors = [];
+page.on('pageerror', (error) => errors.push(error.message));
+
+const HERE = '!here:example.org';
+const ME = '@me:example.org';
+const ALICE = '@alice:example.org';
+const BOB = '@bob:example.org';
+const CAROL = '@carol:other.example';
+
+const composer = page.getByRole('textbox').last();
+const menu = page.getByRole('button', { name: /^\/\w+ / });
+const calls = (method, from = 0) =>
+  page.evaluate(
+    ([wanted, start]) =>
+      window.mockBackend
+        .calls()
+        .slice(start)
+        .filter((call) => call.method === wanted)
+        .map((call) => call.params),
+    [method, from]
+  );
+const ran = () => page.evaluate(() => window.mockBackend.calls().length);
+const app = (what, ...args) =>
+  page.evaluate(([name, given]) => window.wholeApp[name](...given), [what, args]);
+
+/** Asks until `check` is content, and gives what it asked for. */
+const until = async (ask, check, what) => {
+  const deadline = Date.now() + 5000;
+  for (;;) {
+    // eslint-disable-next-line no-await-in-loop
+    const got = await ask();
+    if (check(got)) return got;
+    if (Date.now() > deadline) assert.fail(`${what}: ${JSON.stringify(got)}`);
+    // eslint-disable-next-line no-await-in-loop
+    await page.waitForTimeout(25);
+  }
+};
+
+const open = async () => {
+  await page.goto('about:blank');
+  await page.goto(`${base}/tests/whole-app.html`);
+  await composer.waitFor();
+};
+
+/** Types a command, completes it with Tab, adds what follows and sends it. */
+const type = async (name, rest = '') => {
+  await composer.click();
+  await page.keyboard.type(`/${name}`);
+  await page.getByRole('button', { name: new RegExp(`^/${name} `) }).waitFor();
+  await page.keyboard.press('Tab');
+  await menu.first().waitFor({ state: 'detached' });
+  if (rest) await page.keyboard.type(rest);
+};
+const send = async () => {
+  const from = await ran();
+  await page.keyboard.press('Enter');
+  await until(
+    () => composer.innerText(),
+    (text) => /^\s*(Send a message\.\.\.)?\s*$/.test(text.replace(/\uFEFF/g, '')),
+    'the composer is empty'
+  );
+  return from;
+};
+const run = async (name, rest) => {
+  await type(name, rest);
+  return send();
+};
+/** The calls of a method a command made, once there are as many as expected. */
+const made = async (from, method, count = 1) => {
+  const got = await until(
+    () => calls(method, from),
+    (list) => list.length >= count,
+    `${count} ${method}`
+  );
+  assert.equal(got.length, count, `${method}: ${JSON.stringify(got)}`);
+  return got;
+};
+const notSent = async (from) => assert.deepEqual(await calls('timeline.send', from), []);
+const said = (text) => page.getByText(text).first().waitFor();
+
+const failed = [];
+let checks = 0;
+const check = async (name, body) => {
+  checks += 1;
+  try {
+    await open();
+    await body();
+  } catch (error) {
+    failed.push(name);
+    console.log(`FAIL ${name}\n  ${error.message.split('\n').slice(0, 12).join('\n  ')}`);
+  }
+};
+
+await check('the menu lists the commands, narrows while typing and completes', async () => {
+  await composer.click();
+  await page.keyboard.type('/');
+  await page.getByText('Commands', { exact: true }).waitFor();
+  const names = await menu.evaluateAll((items) =>
+    items.map((item) => item.innerText.trim().split(/\s/)[0])
+  );
+  assert.deepEqual([...names].sort(), [
+    '/acl',
+    '/ban',
+    '/converttodm',
+    '/converttoroom',
+    '/delete',
+    '/disinvite',
+    '/ignore',
+    '/invite',
+    '/join',
+    '/kick',
+    '/leave',
+    '/me',
+    '/myroomavatar',
+    '/myroomnick',
+    '/notice',
+    '/poll',
+    '/shrug',
+    '/startdm',
+    '/tableflip',
+    '/unban',
+    '/unflip',
+    '/unignore',
+  ]);
+  await page.keyboard.type('shr');
+  await until(
+    () => menu.count(),
+    (count) => count === 1,
+    'one command left'
+  );
+  await menu.first().click();
+  const from = await send();
+  const [{ content }] = await made(from, 'timeline.send');
+  assert.equal(content.body.trim(), '¯\\_(ツ)_/¯');
+});
+
+await check('text that only looks like a command is sent as text', async () => {
+  await composer.click();
+  await page.keyboard.type('/nosuchcommand here');
+  const from = await send();
+  const [{ content }] = await made(from, 'timeline.send');
+  assert.equal(content.body, '/nosuchcommand here');
+});
+
+await check('/me, /notice and the faces send a message', async () => {
+  const sent = async (name, rest) => {
+    const from = await run(name, rest);
+    const [{ content, roomId }] = await made(from, 'timeline.send');
+    assert.equal(roomId, HERE);
+    return [content.msgtype, content.body.trim()];
+  };
+  assert.deepEqual(await sent('me', 'waves'), ['m.emote', 'waves']);
+  assert.deepEqual(await sent('notice', 'heads up'), ['m.notice', 'heads up']);
+  assert.deepEqual(await sent('shrug', 'who knows'), ['m.text', '¯\\_(ツ)_/¯ who knows']);
+  assert.deepEqual(await sent('tableflip'), ['m.text', '(╯°□°)╯︵ ┻━┻']);
+  assert.deepEqual(await sent('unflip'), ['m.text', '┬─┬ノ( º_ºノ)']);
+});
+
+await check('/invite and /disinvite take users and a reason', async () => {
+  let from = await run('invite', `${ALICE} ${CAROL} -r for the plan`);
+  const invited = await made(from, 'room.invite', 2);
+  assert.deepEqual(
+    invited.map(({ roomId, userId, reason }) => [roomId, userId, reason]),
+    [
+      [HERE, ALICE, 'for the plan'],
+      [HERE, CAROL, 'for the plan'],
+    ]
+  );
+  await notSent(from);
+  from = await run('disinvite', BOB);
+  const [kicked] = await made(from, 'room.kick');
+  assert.deepEqual([kicked.roomId, kicked.userId], [HERE, BOB]);
+});
+
+await check('/kick and /ban take users and whole servers, /unban users', async () => {
+  const member = (membership) => ({ membership });
+  await app('state', 'm.room.member', ALICE, member('join'));
+  await app('state', 'm.room.member', CAROL, member('join'));
+  await app('state', 'm.room.member', '@dave:other.example', member('ban'));
+  let from = await run('kick', `${ALICE} other.example -r noise`);
+  const kicked = await made(from, 'room.kick', 2);
+  assert.deepEqual(
+    kicked.map(({ userId, reason }) => [userId, reason]),
+    [
+      [ALICE, 'noise'],
+      [CAROL, 'noise'],
+    ]
+  );
+  from = await run('ban', BOB);
+  const [banned] = await made(from, 'room.ban');
+  assert.deepEqual([banned.roomId, banned.userId], [HERE, BOB]);
+  from = await run('unban', `${BOB} ${CAROL}`);
+  const unbanned = await made(from, 'room.unban', 2);
+  assert.deepEqual(
+    unbanned.map(({ userId }) => userId),
+    [BOB, CAROL]
+  );
+});
+
+await check('/ignore and /unignore', async () => {
+  let from = await run('ignore', `${ALICE} ${BOB}`);
+  assert.deepEqual((await made(from, 'user.ignore'))[0].userIds, [ALICE, BOB]);
+  from = await run('unignore', ALICE);
+  assert.deepEqual((await made(from, 'user.unignore'))[0].userIds, [ALICE]);
+});
+
+await check('/join takes IDs and addresses, /leave this room or others', async () => {
+  let from = await run('join', '#lighthouse:example.org !far:example.org nonsense');
+  const joined = await made(from, 'room.join', 2);
+  assert.deepEqual(
+    joined.map(({ idOrAlias }) => idOrAlias),
+    ['#lighthouse:example.org', '!far:example.org']
+  );
+  from = await run('leave', '!far:example.org');
+  assert.deepEqual((await made(from, 'room.leave'))[0].roomId, '!far:example.org');
+  from = await run('leave');
+  assert.deepEqual((await made(from, 'room.leave'))[0].roomId, HERE);
+});
+
+await check('/startdm makes an encrypted direct chat', async () => {
+  const from = await run('startdm', ALICE);
+  const [{ request }] = await made(from, 'room.create');
+  assert.equal(request.is_direct, true);
+  assert.deepEqual(request.invite, [ALICE]);
+  assert.equal(request.initial_state[0].type, 'm.room.encryption');
+});
+
+await check('/startdm with oneself does nothing', async () => {
+  const from = await run('startdm', ME);
+  await page.waitForTimeout(200);
+  assert.deepEqual(await calls('room.create', from), []);
+});
+
+await check('/myroomnick and /myroomavatar change only that', async () => {
+  const mine = { membership: 'join', displayname: 'Me', avatar_url: 'mxc://example.org/old' };
+  await app('state', 'm.room.member', ME, mine);
+  let from = await run('myroomnick', 'Harbor Master');
+  let [change] = await made(from, 'room.setState');
+  assert.deepEqual([change.type, change.stateKey], ['m.room.member', ME]);
+  assert.deepEqual(change.content, { ...mine, displayname: 'Harbor Master' });
+  from = await run('myroomavatar', 'mxc://example.org/new');
+  [change] = await made(from, 'room.setState');
+  assert.deepEqual(change.content, { ...mine, avatar_url: 'mxc://example.org/new' });
+  await said('Updated your avatar in this room.');
+  from = await run('myroomavatar', 'https://example.org/a.png');
+  await said(/^Usage: \/myroomavatar/);
+  assert.deepEqual(await calls('room.setState', from), []);
+});
+
+const ACL = 'm.room.server_acl';
+await check('/acl on a room without rules keeps every other server in', async () => {
+  const from = await run('acl', '-d spam.example');
+  const [change] = await made(from, 'room.setState');
+  assert.equal(change.type, ACL);
+  assert.deepEqual(change.content.allow, ['*']);
+  assert.deepEqual(change.content.deny, ['spam.example']);
+});
+
+await check('/acl adds to the rules there are and takes away from them', async () => {
+  await app('state', ACL, '', {
+    allow: ['*'],
+    allow_ip_literals: false,
+    deny: ['old.example', 'spam.example'],
+  });
+  const from = await run('acl', '-a good.example -d bad.example -rd old.example');
+  const [change] = await made(from, 'room.setState');
+  assert.deepEqual(change.content, {
+    allow: ['*', 'good.example'],
+    allow_ip_literals: false,
+    deny: ['spam.example', 'bad.example'],
+  });
+});
+
+await check('/acl writes nothing where nothing was asked, or it would shut the room', async () => {
+  for (const [rest, why] of [
+    ['', /name a server/],
+    ['-d *', /your own server, example\.org/],
+    ['-ra *', /no server would be allowed/],
+  ]) {
+    // eslint-disable-next-line no-await-in-loop
+    const from = await run('acl', rest);
+    // eslint-disable-next-line no-await-in-loop
+    await said(why);
+    // eslint-disable-next-line no-await-in-loop
+    assert.deepEqual(await calls('room.setState', from), [], `/acl ${rest}`);
+  }
+});
+
+await check('/delete deletes what the users wrote since then', async () => {
+  const event = (id, sender, type = 'm.room.message', unsigned = {}) => ({
+    event_id: id,
+    sender,
+    type,
+    unsigned,
+  });
+  await app('answerRequest', '/timestamp_to_event', { result: { event_id: '$start' } });
+  await app('answerRequest', '/context/', { result: { start: 'from-here' } });
+  await app('answerRequest', '/messages', {
+    result: {
+      chunk: [
+        event('$one', ALICE),
+        event('$two', BOB),
+        event('$gone', ALICE, 'm.room.message', { redacted_because: {} }),
+        event('$sticker', ALICE, 'm.sticker'),
+      ],
+    },
+  });
+  const from = await run('delete', `${ALICE} -past 2h -t m.room.message -r spam`);
+  const requests = await until(
+    () => calls('raw.request', from),
+    (list) => list.some(({ path }) => path.includes('/redact/')),
+    'a deletion'
+  );
+  await page.waitForTimeout(200);
+  const deletions = (await calls('raw.request', from)).filter(({ path }) =>
+    path.includes('/redact/')
+  );
+  assert.equal(deletions.length, 1);
+  assert.match(decodeURIComponent(deletions[0].path), /\/redact\/\$one\//);
+  assert.deepEqual(deletions[0].body, { reason: 'spam' });
+  const asked = requests.find(({ path }) => path.includes('/timestamp_to_event'));
+  const since = Number(asked.query.find(([key]) => key === 'ts')[1]);
+  assert.ok(Math.abs(Date.now() - 2 * 3_600_000 - since) < 60_000, `since ${since}`);
+});
+
+await check('/delete without a time deletes nothing', async () => {
+  const from = await run('delete', ALICE);
+  await page.waitForTimeout(300);
+  assert.deepEqual(await calls('raw.request', from), []);
+});
+
+await check('/poll opens the poll dialog, and is not offered without the power', async () => {
+  await type('poll');
+  await page.keyboard.press('Enter');
+  await page.getByText('Add option', { exact: true }).waitFor();
+  await open();
+  await app('power', 0, { events: { 'org.matrix.msc3381.poll.start': 50 } });
+  await composer.click();
+  await page.keyboard.type('/');
+  await until(
+    () => menu.count(),
+    (count) => count === 21,
+    'every command but one'
+  );
+  assert.equal(await page.getByRole('button', { name: /^\/poll / }).count(), 0);
+});
+
+await check('/ban names those it failed for', async () => {
+  await app('answer', 'room.ban', { error: { code: 'forbidden', message: 'They are an admin' } });
+  await run('ban', `${ALICE} ${BOB}`);
+  await said('/ban failed: They are an admin (@alice:example.org, @bob:example.org)');
+});
+
+for (const [name, rest, method] of [
+  ['invite', ALICE, 'room.invite'],
+  ['kick', ALICE, 'room.kick'],
+  ['ban', ALICE, 'room.ban'],
+  ['unban', ALICE, 'room.unban'],
+  ['ignore', ALICE, 'user.ignore'],
+  ['join', '#lighthouse:example.org', 'room.join'],
+  ['leave', '', 'room.leave'],
+  ['startdm', ALICE, 'room.create'],
+  ['acl', '-d spam.example', 'room.setState'],
+]) {
+  // eslint-disable-next-line no-await-in-loop
+  await check(`/${name} says when the homeserver refuses it`, async () => {
+    await app('answer', method, {
+      error: { code: 'forbidden', message: 'You are not allowed to do this here' },
+    });
+    const from = await run(name, rest);
+    await said(new RegExp(`^/${name} failed: .*not allowed to do this here`));
+    await notSent(from);
+  });
+}
+
+const unhandled = await page.evaluate(() => window.mockBackend.unhandled());
+await browser.close();
+assert.deepEqual(errors, []);
+assert.deepEqual(unhandled, []);
+assert.deepEqual(failed, [], `${failed.length} of ${checks} checks failed`);
+console.log(`${checks} slash command checks passed.`);

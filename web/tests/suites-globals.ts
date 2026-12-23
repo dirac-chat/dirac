@@ -29,6 +29,7 @@ import type {} from './settings-values.harness';
 import type {} from './support/mockBackend';
 import type {} from './top-banner.harness';
 import type {} from './uia-fallback.harness';
+import type {} from './whole-app.harness';
 
 // What is left is untyped: the records and hooks a suite installs on
 // `window` itself before the app loads, and the APIs of harness pages that

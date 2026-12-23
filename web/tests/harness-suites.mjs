@@ -96,6 +96,9 @@ const SUITES = {
   'page-addresses': { prefix: 'CLIENT_PAGES', html: ['tests/client-pages.html'] },
   'emoji-usage': { prefix: 'EMOJI', html: ['tests/emoji-usage.html'] },
   'login-switch': { prefix: 'LOGIN', html: ['tests/login-switch.html'] },
+  'message-markdown': { prefix: 'WHOLE_APP', html: ['tests/whole-app.html'] },
+  'message-html': { prefix: 'WHOLE_APP', html: ['tests/whole-app.html'] },
+  'slash-commands': { prefix: 'WHOLE_APP', html: ['tests/whole-app.html'] },
   'copy-chat-log': { prefix: 'COPY_LOG', html: ['tests/copy-chat-log.html'] },
   'icon-button-names': {
     prefix: 'ICON_NAMES',
