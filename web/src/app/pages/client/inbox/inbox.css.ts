@@ -8,6 +8,8 @@ import { BUTTON, GROUP_HEADING, LINE_DISTANCE } from '../../../styles/listMeasur
  * width, not by the kind of device.
  */
 const compact = `(max-width: ${559 / 16}rem)`;
+/** So narrow only for its letters: a phone with much larger ones than usual. */
+const squeezed = '(max-width: 17rem)';
 const coarse = '(pointer: coarse)';
 const hairline = 'color-mix(in srgb, currentColor 10%, transparent)';
 const faint = 'color-mix(in srgb, currentColor 6%, transparent)';
@@ -179,6 +181,9 @@ export const RoomAct = style({
     [coarse]: { '::before': { content: '', position: 'absolute', inset: `${toRem(-6)} 0` } },
   },
 });
+// With letters so large the name of the room needs the place; the button is
+// called by its words all the same.
+globalStyle(`${RoomAct} > span`, { '@container': { [squeezed]: { display: 'none' } } });
 
 export const End = style({
   display: 'flex',

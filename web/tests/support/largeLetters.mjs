@@ -12,7 +12,7 @@ export const lostNames = async (area, names) => {
       .filter((one) => one.checkVisibility({ contentVisibilityAuto: true }))
       .filter((one) => {
         const letter = parseFloat(getComputedStyle(one).fontSize);
-        return one.getBoundingClientRect().width < Math.min(one.scrollWidth, 2 * letter);
+        return one.getBoundingClientRect().width < Math.min(one.scrollWidth, 3 * letter);
       })
       .map((one) => one.textContent)
   );

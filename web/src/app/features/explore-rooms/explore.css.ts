@@ -384,6 +384,12 @@ export const RowText = style({
   flexDirection: 'column',
   gap: 1,
 });
+// Where the letters leave the name no room, "Join" goes below it.
+globalStyle(Row, { '@container': { [squeezed]: { flexWrap: 'wrap' } } });
+globalStyle(`${Row} > ${RowText}`, { '@container': { [squeezed]: { flexBasis: toRem(100) } } });
+globalStyle(`${Row} > ${RowText} ~ :last-child`, {
+  '@container': { [squeezed]: { marginLeft: 'auto' } },
+});
 export const RowTitle = style({
   display: 'flex',
   alignItems: 'center',

@@ -250,6 +250,12 @@ check(
     assert.deepEqual(await lostNames(at.main, names), []);
     assert.deepEqual(await pastEdge(at.main, 'input, button, h2'), []);
     await at.done();
+
+    const arranging = await open(view, 'admin=1');
+    await arrange(arranging);
+    assert.deepEqual(await lostNames(arranging.main, names), []);
+    assert.deepEqual(await pastEdge(arranging.main, 'button, h2'), []);
+    await arranging.done();
   },
   ['phone']
 );
