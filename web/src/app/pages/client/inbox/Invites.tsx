@@ -49,7 +49,7 @@ import {
   useStreamItems,
   useStreamValuesOfMany,
 } from '../../../../backend/hooks';
-import { useAccountDataContent } from '../../../hooks/useRooms';
+import { useIgnoredUsers } from '../../../hooks/useIgnoredUsers';
 import { useMediaUrl } from '../../../hooks/useMediaClient';
 import { memberName } from '../../../hooks/useMembers';
 import { roomAvatarMxc } from '../../../state/rooms';
@@ -535,18 +535,15 @@ function SpamInvites({
     }, [command, invites, reportRoomPathOf])
   );
 
-  const ignored = useAccountDataContent<{ ignored_users?: Record<string, unknown> }>(
-    'm.ignored_user_list'
-  );
-  const ignoredUsers = Object.keys(ignored?.ignored_users ?? {});
-  const unignoredUsers = Array.from(new Set(invites.map((invite) => invite.senderId))).filter(
-    (user) => user !== 'Unknown' && !ignoredUsers.includes(user)
-  );
-  const unignoredKey = unignoredUsers.join(' ');
+  const ignoredUsers = useIgnoredUsers();
+  const unignoredUsers = useMemo(() => {
+    const senders = new Set(invites.map((invite) => invite.senderId));
+    return [...senders].filter((user) => user !== 'Unknown' && !ignoredUsers.includes(user));
+  }, [invites, ignoredUsers]);
   const [blockAllStatus, blockAll] = useAsyncCallback(
     useCallback(
-      () => command('user.ignore', { userIds: unignoredKey ? unignoredKey.split(' ') : [] }),
-      [command, unignoredKey]
+      () => command('user.ignore', { userIds: unignoredUsers }),
+      [command, unignoredUsers]
     )
   );
 
