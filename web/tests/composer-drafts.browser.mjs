@@ -18,6 +18,20 @@ const quote = (view) => view.button('Cancel reply');
 /** The other account of the same person, which is in the same rooms. */
 const other = { start: { secondAccount: true } };
 
+/** A picture that no format makes small, and settings to compress it unasked. */
+const NOISE = () =>
+  picture('large.png', 700, 500, (x, y) => {
+    const mixed = Math.imul(x * 7919 + y * 104729 + 13, 2654435761) >>> 0;
+    return [mixed & 255, (mixed >>> 8) & 255, (mixed >>> 16) & 255];
+  });
+const COMPRESSING = {
+  settings: {
+    imageCompression: {
+      categories: { lossless: { enabled: true, askAboveMib: 0.05, autoAboveMib: 0.1 } },
+    },
+  },
+};
+
 /** Goes to an account by its picture in the rail, and to a room of it. */
 const toAccount = async (composer, view, name, room) => {
   await view.page
@@ -114,6 +128,55 @@ composerSuite((check) => {
     assert.equal((await composer.files())[1].threadRoot, undefined);
   });
 
+  check(
+    'what takes long ends in the room, with its thread open meanwhile',
+    { ...inHarbor, ...COMPRESSING },
+    async (composer, view) => {
+      await composer.open('Harbor Plans');
+      await view.world('push', HARBOR, {
+        id: '$in-thread',
+        sender: '@ada:example.org',
+        text: 'And low at six',
+        threadRoot: '$tides',
+      });
+      const link = view.page.getByText('And low at six').first();
+      await link.waitFor();
+      const back = () =>
+        composer.page.evaluate((room) => {
+          window.location.hash = `#/home/${room}/`;
+        }, HARBOR);
+
+      // Read while the thread is open.
+      await composer.holdReading();
+      await composer.attach(words('slow.txt'));
+      await link.click();
+      await eventually(() => composer.page.url().includes(encodeURIComponent('$tides')), true);
+      await composer.letRead();
+      await composer.page.waitForTimeout(300);
+      assert.equal(await composer.board.count(), 0);
+      await back();
+      await composer.has('slow.txt');
+
+      // Compressed while the thread is open.
+      await composer.holdCompressing();
+      await composer.attach(NOISE());
+      await composer.has('slow.txt', 'large.png');
+      await link.click();
+      await eventually(() => composer.board.count(), 0);
+      await composer.letCompress();
+      await composer.page.waitForTimeout(500);
+      assert.equal(await composer.board.count(), 0);
+      await back();
+      await composer
+        .card('large.jpg')
+        .getByText(/^Compressed · /)
+        .waitFor();
+      await composer.send();
+      await composer.sent([HARBOR, 'slow.txt'], [HARBOR, 'large.jpg']);
+      assert.ok((await composer.files()).every(({ threadRoot }) => threadRoot === undefined));
+    }
+  );
+
   check('two accounts in one room share nothing', other, async (composer, view) => {
     await composer.open('Attic');
     await composer.write('From Robin');
@@ -198,21 +261,10 @@ composerSuite((check) => {
 
   check(
     'a picture is compressed on while its room is left',
-    {
-      settings: {
-        imageCompression: {
-          categories: { lossless: { enabled: true, askAboveMib: 0.05, autoAboveMib: 0.1 } },
-        },
-      },
-    },
+    COMPRESSING,
     async (composer, view) => {
       await composer.open('Attic');
-      await composer.attach(
-        picture('large.png', 700, 500, (x, y) => {
-          const mixed = Math.imul(x * 7919 + y * 104729 + 13, 2654435761) >>> 0;
-          return [mixed & 255, (mixed >>> 8) & 255, (mixed >>> 16) & 255];
-        })
-      );
+      await composer.attach(NOISE());
       await composer.board.waitFor();
       await view.openRoom('Trail Notes');
       await composer.open('Trail Notes');

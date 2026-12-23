@@ -512,7 +512,15 @@ composerSuite((check) => {
 
   check('or is compressed unasked', compressing(0.1), async (composer, view) => {
     await composer.open('Attic');
+    await composer.holdCompressing();
     await composer.attach(LARGE());
+    await composer.has('large.png');
+    // Until it is done, nothing goes out, and not the large one either.
+    await composer.send();
+    await composer.page.waitForTimeout(200);
+    assert.deepEqual(await composer.went(), []);
+    await composer.has('large.png');
+    await composer.letCompress();
     await composer
       .card('large.jpg')
       .getByText(/^Compressed · /)

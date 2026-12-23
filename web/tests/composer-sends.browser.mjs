@@ -3,6 +3,7 @@
 // everything, the cards of what takes long, and what becomes of a message
 // that is canceled, refused, or cut off by a lost connection or a reload.
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import {
   ATTIC,
   HARBOR,
@@ -548,6 +549,24 @@ composerSuite((check) => {
     await composer.open('Attic');
     await composer.page.waitForTimeout(500);
     assert.deepEqual(await composer.went(), []);
+
+    // What the send queue took before the reload is not given to it again.
+    await view.world('hold', 'timeline.sendAttachment');
+    await composer.attach(words('c.txt'), words('d.txt'));
+    await composer.has('c.txt', 'd.txt');
+    await composer.send();
+    await composer.sent([ATTIC, 'c.txt']);
+    await composer.page.evaluate(() => {
+      window.world.release('timeline.sendAttachment');
+      window.world.hold('timeline.sendAttachment');
+    });
+    await composer.sent([ATTIC, 'c.txt'], [ATTIC, 'd.txt']);
+    await composer.page.waitForTimeout(300);
+    await composer.page.reload();
+    await composer.open('Attic');
+    await composer.sent([ATTIC, 'd.txt']);
+    await composer.page.waitForTimeout(300);
+    await composer.sent([ATTIC, 'd.txt']);
   });
 
   check('a command that writes goes after the files', {}, async (composer) => {
@@ -625,17 +644,30 @@ composerSuite((check) => {
 
   check('an animated picture keeps moving in its small one', {}, async (composer) => {
     await composer.open('Attic');
-    const frames = await composer.page.evaluate(async () => {
-      const response = await fetch('/tests/fixtures/pack-media/animation.gif');
-      return Array.from(new Uint8Array(await response.arrayBuffer()));
+    const moving = (name, mimeType) => ({
+      name,
+      mimeType,
+      buffer: readFileSync(new URL(`./fixtures/pack-media/${name}`, import.meta.url)),
     });
-    await composer.attach({ name: 'wave.gif', mimeType: 'image/gif', buffer: Buffer.from(frames) });
-    await composer.has('wave.gif');
+    const small = moving('animation.gif', 'image/gif');
+    // 4096 pixels each way.
+    const large = moving('huge-animation.webp', 'image/webp');
+    await composer.attach(small, large);
+    await composer.has(small.name, large.name);
     await composer.send();
-    await eventually(async () => (await composer.files()).length, 1);
-    const [{ content, size }] = await composer.files();
-    assert.equal(content.info.is_animated, true);
-    assert.equal(size, frames.length);
+    await eventually(async () => (await composer.files()).length, 2);
+    const files = await composer.files();
+    assert.deepEqual(
+      files.map(({ content, size }) => [content.info.is_animated, size]),
+      [
+        [true, small.buffer.length],
+        [true, large.buffer.length],
+      ]
+    );
+    // The first is as good as its small one. A still of the second would be a PNG.
+    assert.equal(files[0].thumbnail, undefined);
+    const { mimeType, width, height } = files[1].thumbnail;
+    assert.deepEqual([mimeType, width, height], ['image/webp', 600, 600]);
   });
 
   check(

@@ -252,6 +252,24 @@ class Composer {
     await this.page.evaluate(() => window.dispatchEvent(new Event('let-read')));
   }
 
+  /** Pictures take as long to compress as the suite wants: until `letCompress`. */
+  async holdCompressing() {
+    await this.page.evaluate(() => {
+      const { createImageBitmap } = window;
+      const go = new Promise((resolve) => {
+        window.addEventListener('let-compress', resolve, { once: true });
+      });
+      window.createImageBitmap = async (...args) => {
+        await go;
+        return Reflect.apply(createImageBitmap, window, args);
+      };
+    });
+  }
+
+  async letCompress() {
+    await this.page.evaluate(() => window.dispatchEvent(new Event('let-compress')));
+  }
+
   async sent(...expected) {
     await eventually(() => this.went(), expected, 'sent');
   }
