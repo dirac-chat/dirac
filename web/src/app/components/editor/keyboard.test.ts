@@ -132,6 +132,11 @@ test('Escape and Ctrl+E take the formats off first, then leave the block', () =>
     assert.deepEqual(outline(editor), ['paragraph: words']);
     assert.equal(press(editor, keys).taken, false);
     assert.deepEqual(outline(editor), ['paragraph: words']);
+    // Without a caret there is nothing to leave, and the press is not used up.
+    const untouched = editorWith(block(BlockType.BlockQuote, 'words'));
+    untouched.selection = null;
+    assert.equal(press(untouched, keys).taken, false);
+    assert.deepEqual(outline(untouched), ['quote-line in block-quote: words']);
   });
 });
 

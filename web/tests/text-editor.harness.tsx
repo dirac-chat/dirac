@@ -5,7 +5,8 @@
 // `?theme=` is `dark` or `light`. `?view=pieces` shows a box that holds every
 // kind of block, format and piece instead, `?view=plain` an empty one with
 // nothing around it, and `?view=frame` one with all its places filled and the
-// placeholder of a room without a box. `?few` leaves the room with nobody
+// placeholder of a room without a box. `?view=edit` shows the box in which a
+// message is edited where it stands. `?few` leaves the room with nobody
 // but the account, no emoji written yet and no other rooms.
 
 import React, { useEffect, useRef, useState } from 'react';
@@ -18,7 +19,7 @@ import {
   configClass,
   varsClass,
 } from 'folds';
-import { getDefaultStore } from 'jotai';
+import { getDefaultStore, useSetAtom } from 'jotai';
 import { Descendant, Editor, Range, Transforms } from 'slate';
 import { ReactEditor } from 'slate-react';
 import '@fontsource/inter/variable.css';
@@ -37,6 +38,7 @@ import {
 } from '../src/app/components/editor';
 import type { CustomElement } from '../src/app/components/editor/slate';
 import { RoomInput } from '../src/app/features/room/RoomInput';
+import { MessageEditor } from '../src/app/features/room/message/MessageEditor';
 import { RoomInputPlaceholder } from '../src/app/features/room/RoomInputPlaceholder';
 import {
   parseFlags,
@@ -54,15 +56,18 @@ import { HiddenMediaProvider } from '../src/app/state/hooks/hiddenMedia';
 import { mDirectAtom } from '../src/app/state/mDirectList';
 import { outboxAtom } from '../src/app/state/outbox/outbox';
 import { allRoomsAtom } from '../src/app/state/room-list/roomList';
+import { draftKey, roomIdToReplyDraftAtomFamily } from '../src/app/state/room/roomInputDrafts';
+import { escapeTaken } from '../src/app/utils/escapeTaken';
 import { installTouchFocusGuard } from '../src/app/utils/touchFocusGuard';
-import type { UserRecency } from '../src/backend/protocol.gen';
+import { useSignIn } from '../src/backend/hooks';
+import type { EventItem, TimelineItem, UserRecency } from '../src/backend/protocol.gen';
 import {
   MockBackend,
   MockBackendProvider,
   exposeMockBackend,
   fixtureMediaClient,
 } from './support/mockBackend';
-import { member, roomDetails, roomSummary } from './support/fixtures';
+import { eventItem, member, roomDetails, roomSummary } from './support/fixtures';
 import { disabledOpacity, themeValue } from './support/themeProbe';
 
 const params = new URLSearchParams(window.location.search);
@@ -247,6 +252,11 @@ const short = (node: Descendant): Short => {
   ];
 };
 
+let freeEscapes = 0;
+window.addEventListener('keydown', (evt) => {
+  if (evt.key === 'Escape' && !escapeTaken(evt)) freeEscapes += 1;
+});
+
 const textEditor = {
   themeValue,
   disabledOpacity,
@@ -282,6 +292,8 @@ const textEditor = {
     getDefaultStore()
       .get(outboxAtom)
       .map(({ text }) => clone(text?.content ?? {})),
+  /** The presses of Escape that nothing used: each reads the room. */
+  freeEscapes: () => freeEscapes,
   setRecency: (users: UserRecency[]) => recency.set(users),
   addMember: (userId: string, displayName: string) =>
     members.upsert(member({ userId, displayName })),
@@ -321,6 +333,10 @@ declare global {
     /** What the check for a press of an input method said of each press. */
     composingSaid: boolean[];
     setReadOnly: (readOnly: boolean) => void;
+    /** Edits the account's message in the room's box, as on a phone. */
+    startEdit: () => void;
+    /** Chooses a message to reply to. */
+    startReply: () => void;
     /** Turns the box of `?view=scopes` to another scope. */
     setScope: (scope: string) => void;
     /** How many editors that box has had so far, and what it holds. */
@@ -332,10 +348,38 @@ exposeMockBackend(backend);
 
 // --- What is shown ------------------------------------------------------------
 
+const OWN_MESSAGE = eventItem({
+  id: 'own',
+  eventId: '$own',
+  sender: ME,
+  isOwn: true,
+  editable: true,
+  body: {
+    t: 'message',
+    eventType: 'm.room.message',
+    content: {
+      msgtype: 'm.text',
+      body: '- one\n- two',
+      format: 'org.matrix.custom.html',
+      formatted_body: '<ul><li>one</li><li>two</li></ul>',
+    },
+  },
+}) as Extract<TimelineItem, { kind: 'event' }>;
+
 function Room() {
   const editor = useEditor(roomId);
   const dropZone = useRef<HTMLDivElement>(null);
+  const [editItem, setEditItem] = useState<EventItem>();
+  const setReply = useSetAtom(
+    roomIdToReplyDraftAtomFamily(draftKey(ME, roomId, undefined, useSignIn()))
+  );
   shown.editor = editor;
+  useEffect(() => {
+    Object.assign(window, {
+      startEdit: () => setEditItem(OWN_MESSAGE),
+      startReply: () => setReply({ userId: '@ada:example.org', eventId: '$said', body: 'Said' }),
+    });
+  }, [setReply]);
   return (
     <div
       ref={dropZone}
@@ -350,11 +394,27 @@ function Room() {
         direct={false}
         showHidden={false}
         canSend
-        editItem={undefined}
+        editItem={editItem}
         editScope="harness"
-        onEdit={() => undefined}
+        onEdit={setEditItem}
       />
     </div>
+  );
+}
+
+/** The box in which a message is edited where it stands. */
+function EditBox() {
+  const [editing, setEditing] = useState(true);
+  return editing ? (
+    <MessageEditor
+      roomId={roomId}
+      focus={{ t: 'live' }}
+      showHidden={false}
+      item={OWN_MESSAGE}
+      onCancel={() => setEditing(false)}
+    />
+  ) : (
+    <p>No edit is open</p>
   );
 }
 
@@ -502,6 +562,7 @@ function Scopes() {
 
 function View() {
   if (view === 'room') return <Room />;
+  if (view === 'edit') return <EditBox />;
   if (view === 'composing') {
     window.composingSaid = [];
     return <Composing threshold={params.has('threshold') ? 50 : undefined} />;

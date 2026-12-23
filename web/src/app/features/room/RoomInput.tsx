@@ -35,6 +35,7 @@ import { PackImageReader } from '../../plugins/custom-emoji';
 import {
   CustomEditor,
   Toolbar,
+  toggleKeyboardShortcut,
   toMatrixCustomHTML,
   toPlainText,
   AUTOCOMPLETE_PREFIXES,
@@ -64,7 +65,7 @@ import { NoticeToasts } from './NoticeToasts';
 import { useTypingNotice } from '../../hooks/useTypingNotice';
 import { usePrepareToEncrypt } from '../../hooks/usePrepareToEncrypt';
 import { useEscapeWhile } from '../../hooks/useEscapeWhile';
-import { takeEscape } from '../../utils/escapeTaken';
+import { escapeTaken, takeEscape } from '../../utils/escapeTaken';
 import { overlayOpen } from '../../utils/dom';
 import { pointerInput } from '../../utils/pointerInput';
 import { useFilePicker } from '../../hooks/useFilePicker';
@@ -1200,6 +1201,14 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
         }
         if (isKeyHotkey('escape', evt)) {
           evt.preventDefault();
+          // One press does one thing, the innermost first: the emoji board or
+          // the toolbar's menu (they take it themselves), suggestions,
+          // formats, the block, then the edit or the reply.
+          if (escapeTaken(evt.nativeEvent)) return;
+          if (evt.repeat) {
+            takeEscape(evt.nativeEvent);
+            return;
+          }
           if (autocompleteQuery) {
             const menuShown = !!document.querySelector('[data-autocomplete-menu]');
             setAutocompleteQuery(undefined);
@@ -1212,6 +1221,10 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
             // other text (ends an edit, drops a reply, or reads the room, as
             // in v1.9.3).
           }
+          if (!isEditorLocked(editor) && toggleKeyboardShortcut(editor, evt)) {
+            takeEscape(evt.nativeEvent);
+            return;
+          }
           if (editing) {
             takeEscape(evt.nativeEvent);
             // A save on its way cannot be taken back.
@@ -1223,6 +1236,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
         }
       },
       [
+        editor,
         submit,
         replyDraft,
         setReplyDraft,
