@@ -5,7 +5,11 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { ASSETS, assemble } from './release-assets.mjs';
 
-const signature = 'c2lnbmF0dXJlIHBsYWNlaG9sZGVyIGZvciB0ZXN0cyBvbmx5IDEyMzQ1Njc4OTA=';
+const signedFor = (version) => Buffer.from([
+  'untrusted comment: signature from tauri secret key', 'placeholder for tests only',
+  `trusted comment: timestamp:1\tfile:update${version ? `\tversion:${version}` : ''}`, 'placeholder', '',
+].join('\n')).toString('base64');
+const signature = signedFor('1.10.0');
 const built = {
   'desktop-windows/nsis/Dirac_1.10.0_x64-setup.exe': 'exe',
   'desktop-windows/nsis/Dirac_1.10.0_x64-setup.exe.sig': signature,
@@ -93,6 +97,16 @@ test('refuses to publish when a platform is missing, duplicated or unsigned', (t
   assert.throws(() => run(workspace(t, empty)), /looks empty/);
 });
 
+test("the app takes an update signed for the version it was offered, and every release's signatures name theirs", (t) => {
+  const { plugins } = JSON.parse(readFileSync(new URL('../src-tauri/tauri.conf.json', import.meta.url), 'utf8'));
+  assert.equal(plugins.updater.requireSignedVersion, true);
+  const setup = 'desktop-windows/nsis/Dirac_1.10.0_x64-setup.exe.sig';
+  for (const version of [undefined, '1.9.0', '1.10.0-rc.1']) {
+    assert.throws(() => run(workspace(t, { ...built, [setup]: signedFor(version) })),
+      /the signature for Dirac_x64-setup\.exe does not name version 1\.10\.0/, version);
+  }
+});
+
 test('refuses anything that is not a plain release tag and writes nothing', (t) => {
   const dirs = workspace(t);
   assert.throws(() => run(dirs, { tag: 'main' }), /not a release tag/);
@@ -101,7 +115,8 @@ test('refuses anything that is not a plain release tag and writes nothing', (t) 
 
 test('a pre-release keeps the stable asset names and gives the updater its version', (t) => {
   // The names Tauri gives the bundles of 2.0.0-alpha.1.
-  const prerelease = Object.fromEntries(Object.entries(built).map(([file, content]) => [file.replace('1.10.0', '2.0.0-alpha.1'), content]));
+  const prerelease = Object.fromEntries(Object.entries(built).map(([file, content]) =>
+    [file.replace('1.10.0', '2.0.0-alpha.1'), file.endsWith('.sig') ? signedFor('2.0.0-alpha.1') : content]));
   assert.ok(Object.keys(prerelease).includes('desktop-linux/rpm/Dirac-2.0.0-alpha.1-1.x86_64.rpm'));
   const dirs = workspace(t, prerelease);
   const manifest = run(dirs, { tag: 'v2.0.0-alpha.1' });
