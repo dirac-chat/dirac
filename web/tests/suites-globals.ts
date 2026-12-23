@@ -27,6 +27,7 @@ import type {} from './search-settings.harness';
 import type {} from './shared-helpers.harness';
 import type {} from './shared-state.harness';
 import type {} from './settings-values.harness';
+import type {} from './space-rooms.harness';
 import type {} from './support/mockBackend';
 import type {} from './top-banner.harness';
 import type {} from './uia-fallback.harness';

@@ -51,8 +51,12 @@ export type GroupView = {
   known: boolean;
   /** The rooms to show, in order. */
   rooms: Entry[];
-  /** Whether some of its rooms are still asked for, for the first time. */
-  loading: boolean;
+  /** How many rooms it lists that nothing is known of yet. */
+  unknown: number;
+  /** How many of those are still asked about. */
+  waiting: number;
+  /** Whether the number of its rooms can be told: not while the first answer is on its way. */
+  counted: boolean;
   /** Why the rooms the account is not in could not be asked for. */
   problem?: unknown;
 };
@@ -63,33 +67,48 @@ export const UNSEEN_SPACE = 'A space you cannot see';
 
 const CLOSED = ['invite', 'private', 'knock'];
 
-const standingOf = (
-  room: RoomSummary | undefined,
-  listed: ListedRoom | undefined,
-  complete: boolean
-): Standing => {
-  if (room?.membership === 'joined') return 'joined';
-  if (room?.membership === 'invited') return 'open';
-  if (!listed) return complete ? 'unseen' : 'waiting';
-  return listed.joinRule && CLOSED.includes(listed.joinRule) ? 'closed' : 'open';
-};
-
 type World = {
   room: (roomId: string) => RoomSummary | undefined;
   unread: Pick<RoomToUnread, 'get'>;
   listings: SpaceTree['listings'];
+  /** Whether the page showed it as one that cannot be seen the last time. */
+  wasUnseen?: (link: Pick<SpaceLink, 'roomId' | 'parentId'>) => boolean;
 };
 
-const entryOf = (
-  { room: roomOf, unread, listings }: World,
-  link: Pick<SpaceLink, 'roomId' | 'parentId' | 'suggested'>,
-  unseenName: string
-): Entry => {
+type Link = Pick<SpaceLink, 'roomId' | 'parentId' | 'suggested'>;
+
+const standingOf = (
+  { room: roomOf, listings, wasUnseen }: World,
+  link: Link,
+  listed: ListedRoom | undefined
+): Standing => {
+  const membership = roomOf(link.roomId)?.membership;
+  if (membership === 'joined') return 'joined';
+  if (membership === 'invited') return 'open';
+  if (listed) return listed.joinRule && CLOSED.includes(listed.joinRule) ? 'closed' : 'open';
+  // Only a whole answer about this very room that leaves it out says that it
+  // cannot be seen. What was said stays said when the next answer fails.
+  const listing = listings.get(link.parentId);
+  if (!listing?.complete || listing.pending?.has(link.roomId)) return 'waiting';
+  return listing.problem === undefined || wasUnseen?.(link) ? 'unseen' : 'waiting';
+};
+
+/** What the homeserver says of a room: the space that lists it, or any other on the page. */
+const listedIn = ({ listings }: World, { roomId, parentId }: Link): ListedRoom | undefined => {
+  const own = listings.get(parentId)?.rooms.get(roomId);
+  if (own) return own;
+  let other: ListedRoom | undefined;
+  listings.forEach(({ rooms }) => {
+    other ??= rooms.get(roomId);
+  });
+  return other;
+};
+
+const entryOf = (world: World, link: Link, unseenName: string): Entry => {
   const { roomId, parentId, suggested } = link;
-  const listing = listings.get(parentId);
-  const listed = listing?.rooms.get(roomId);
-  const room = roomOf(roomId);
-  const standing = standingOf(room, listed, listing?.complete ?? false);
+  const room = world.room(roomId);
+  const listed = listedIn(world, link);
+  const standing = standingOf(world, link, listed);
   // What was last known of a room the account has left can be old: the
   // homeserver's word goes first. In it, the account's own rooms are newer.
   const own =
@@ -111,7 +130,7 @@ const entryOf = (
         joinRule: listed?.joinRule,
         roomType: listed?.roomType,
       };
-  const count = standing === 'joined' ? unread.get(roomId) : undefined;
+  const count = standing === 'joined' ? world.unread.get(roomId) : undefined;
   return {
     ...known,
     roomId,
@@ -138,6 +157,7 @@ export const groupViews = (
     .map(({ spaceId, link, rooms }, index) => {
       const listing = world.listings.get(spaceId);
       const entries = (rooms ?? []).map((room) => entryOf(world, room, UNSEEN_ROOM));
+      const unknown = entries.filter(({ standing }) => standing === 'waiting').length;
       return {
         spaceId,
         top: index === 0,
@@ -150,10 +170,9 @@ export const groupViews = (
         rooms: entries.filter(
           ({ standing }) => standing !== 'waiting' && (standing !== 'unseen' || may(spaceId))
         ),
-        loading:
-          !!listing?.loading &&
-          listing.problem === undefined &&
-          entries.some(({ standing }) => standing === 'waiting'),
+        unknown,
+        waiting: listing?.problem === undefined ? unknown : 0,
+        counted: !listing || listing.complete || listing.problem !== undefined,
         problem: listing?.problem,
       };
     })
@@ -174,8 +193,9 @@ export const notJoinedCount = (groups: readonly GroupView[]): number => {
   return ids.size;
 };
 
+/** How many rooms there are, also those not known yet: that does not change with the answer. */
 export const roomCount = (groups: readonly GroupView[]): number =>
-  groups.reduce((count, { rooms }) => count + rooms.length, 0);
+  groups.reduce((count, { rooms, unknown }) => count + rooms.length + unknown, 0);
 
 /** Lower case and without accents, so that "cafe" finds "Café". */
 const plain = (text: string) => text.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase();

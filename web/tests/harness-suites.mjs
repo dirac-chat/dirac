@@ -30,6 +30,7 @@ import { serveHarnesses } from './support/harnessBuild.mjs';
  */
 const SUITES = {
   'page-addresses': { prefix: 'CLIENT_PAGES', html: ['tests/client-pages.html'] },
+  'space-rooms': { prefix: 'SPACE_ROOMS', html: ['tests/space-rooms.html'] },
   'crypto-dialogs': { prefix: 'CRYPTO_DIALOGS', html: ['tests/crypto-dialogs.html'] },
   'message-markdown': { prefix: 'WHOLE_APP', html: ['tests/whole-app.html'] },
   'slash-commands': { prefix: 'WHOLE_APP', html: ['tests/whole-app.html'] },

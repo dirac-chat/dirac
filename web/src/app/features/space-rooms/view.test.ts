@@ -104,13 +104,60 @@ test('until the answer is here, only joined rooms show, and gray rows stand for 
   const waiting = listing([], { complete: false, loading: true });
   const [top] = view({ listings: new Map([[TOP, waiting]]) });
   assert.deepEqual(standings([top]), [['!in joined']]);
-  assert.equal(top.loading, true);
+  assert.equal(top.waiting, 3);
+  assert.equal(top.counted, false);
   assert.equal(view({ listings: new Map([[TOP, waiting]]) }).length, 2);
   const broken = { ...waiting, problem: new Error('no answer') };
   const [failed] = view({ listings: new Map([[TOP, broken]]) });
   assert.deepEqual(standings([failed]), [['!in joined']]);
-  assert.equal(failed.loading, false);
+  assert.equal(failed.waiting, 0);
   assert.ok(failed.problem);
+});
+
+test('a room listed since the last answer loads; it is not called one that cannot be seen', () => {
+  const asked = listing([listed('!open')], { pending: new Set(['!closed']) });
+  const [top] = view({ listings: new Map([[TOP, asked]]) });
+  assert.deepEqual(standings([top]), [['!in joined', '!open open', '!gone unseen']]);
+  assert.equal(top.waiting, 1);
+  assert.equal(top.counted, true);
+});
+
+test('when asking again fails, a room not told of is not called unseen, unless it was before', () => {
+  const failed = listing([listed('!open')], { problem: new Error('no answer') });
+  const rooms = [joined('!in')];
+  const show = (wasUnseen?: ({ roomId }: { roomId: string }) => boolean) =>
+    groupViews(
+      groups,
+      {
+        room: (id) => rooms.find(({ roomId }) => roomId === id),
+        unread: new Map(),
+        listings: new Map([[TOP, failed]]),
+        wasUnseen,
+      },
+      RIGHTS
+    );
+  assert.deepEqual(standings(show())[0], ['!in joined', '!open open']);
+  assert.deepEqual(standings(show(({ roomId }) => roomId === '!gone'))[0], [
+    '!in joined',
+    '!open open',
+    '!gone unseen',
+  ]);
+});
+
+test('a room moved to another group keeps what is known of it', () => {
+  const [moved] = groupViews(
+    [{ spaceId: SUB, rooms: [link('!open', SUB)] }],
+    {
+      room: () => undefined,
+      unread: new Map(),
+      listings: new Map([
+        [SUB, listing([], { pending: new Set(['!open']) })],
+        [TOP, listing([listed('!open', { name: 'Tea' })])],
+      ]),
+    },
+    RIGHTS
+  );
+  assert.deepEqual([moved.rooms[0]?.name, moved.rooms[0]?.standing], ['Tea', 'open']);
 });
 
 test('a room left keeps its row, as the homeserver describes it now', () => {

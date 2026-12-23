@@ -290,6 +290,7 @@ With `DIRAC_SERVER_BIN` and `DIRAC_SERVER_WEB` as for the `server` suite, both c
 | message-html | `node tests/harness-suites.mjs message-html` | 8099 | `WHOLE_APP_TEST_URL` | `WHOLE_APP_TEST_BROWSER` |
 | message-markdown | `node tests/harness-suites.mjs message-markdown` | 8099 | `WHOLE_APP_TEST_URL` | `WHOLE_APP_TEST_BROWSER` |
 | slash-commands | `node tests/harness-suites.mjs slash-commands` | 8099 | `WHOLE_APP_TEST_URL` | `WHOLE_APP_TEST_BROWSER` |
+| space-rooms | `node tests/space-rooms.browser.mjs` | 8098 | `SPACE_ROOMS_TEST_URL` | `SPACE_ROOMS_TEST_BROWSER`, `SPACE_ROOMS_ONLY`, `SPACE_ROOMS_SHOTS` |
 | timeline-touch | `npm run test:timeline-touch:browser` | 8093 | `TOUCH_TEST_URL` | `TOUCH_TEST_BROWSER` |
 | uia-fallback | `node tests/uia-fallback.browser.mjs` | 8096 | `UIA_TEST_URL` | `UIA_TEST_BROWSER` |
 | switch-no-flash | `node tests/switch-no-flash.browser.mjs` | 8096 | `BACKEND_TEST_URL` | `BACKEND_TEST_BROWSER`, `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS` |
