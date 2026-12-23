@@ -1,5 +1,5 @@
 import React, { FormEventHandler, useMemo, useState } from 'react';
-import { Icons, Input } from 'folds';
+import { Box, Icons, Input } from 'folds';
 import { useAtomValue } from 'jotai';
 import type { AccountSummary } from '../../../../backend/protocol.gen';
 import { fxTwitterAskerNote } from '../../../components/url-preview/twitterUrl';
@@ -157,10 +157,12 @@ function PeopleSection({ who }: { who: AccountSummary }) {
               }}
             />
           </div>
-          <Pick label="Add as" value={as} options={ADD_AS} onChange={setAs} />
-          <Act submit icon={Icons.Plus} busy={adding.busy}>
-            Add
-          </Act>
+          <Box alignItems="Center" gap="200" shrink="No">
+            <Pick label="Add as" value={as} options={ADD_AS} onChange={setAs} />
+            <Act submit icon={Icons.Plus} busy={adding.busy}>
+              Add
+            </Act>
+          </Box>
           {problem && <Problem>{problem}</Problem>}
         </form>
       </Spot>
