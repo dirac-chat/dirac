@@ -233,9 +233,12 @@ await mainViewSuite((check) => {
     await page.mouse.move(x, from.y + from.height / 2);
     await page.mouse.down();
     await page.mouse.move(x, from.y + from.height / 2 - 8, { steps: 3 });
+    // At a person's pace: they see where it goes, let go, and move on.
+    await page.waitForTimeout(100);
     await page.mouse.move(x, to.y + 6, { steps: 6 });
+    await page.waitForTimeout(200);
     await page.mouse.up();
-    await away(view);
+    await page.mouse.move(700, 5, { steps: 40 });
     await lists(view, pinned('Dov Ashby', 'Attic'), 'dragged');
     await view.askedFor(
       'account.setData',
