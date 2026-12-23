@@ -152,6 +152,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - A long text with thousands of signs such as `*`, `_` or `|`, for example a pasted log or table, can be sent, and changed later. Pressing Enter did nothing.
 - When a command such as `/invite` fails, what you typed is back in the message box to be corrected. If you have written something else there meanwhile, the notice says what it was and stays until you close it.
 - When you cancel a message, or remove one that failed, after you have begun another one, its words and files are kept above the message box. "Put back" returns them once the box is empty, also after you close Dirac. They were lost.
+- In a browser, a tab that is already open goes on when another tab loads a new version of Dirac. The whole page went blank for a moment and what you typed just then was lost.
 
 ### Rooms and spaces
 
