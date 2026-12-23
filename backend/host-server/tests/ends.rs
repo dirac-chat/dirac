@@ -254,6 +254,57 @@ async fn the_apps_notices_end_with_the_tabs() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// The app's notices are for the browsers signed in: those of a browser end
+/// as it signs out, and every other browser goes on hearing them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_apps_notices_end_as_their_browser_signs_out() {
+    let dir = temp("signs-out");
+    let running = Running::start(&dir, true).await;
+    let other = format!(
+        "{}={}",
+        running.server.tabs().unwrap().cookie_name(false),
+        running.server.auth.new_session()
+    );
+    let client = reqwest::Client::builder()
+        .resolve(&running.name(), running.addr)
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    let hear = async |cookie: &str| {
+        let mut notices = client
+            .get(format!("{}/_dirac/app/notices", running.origin()))
+            .header("cookie", cookie)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(notices.chunk().await.unwrap().unwrap(), &b": open\n\n"[..]);
+        notices
+    };
+    let mut leaves = hear(&running.cookie).await;
+    let mut stays = hear(&other).await;
+    let signed_out = client
+        .post(format!("{}/_dirac/signout", running.origin()))
+        .header("cookie", &running.cookie)
+        .header("origin", running.origin())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(signed_out.status(), 303);
+    let bridge = running.server.app_bridge().unwrap().clone();
+    let next = async |notices: &mut reqwest::Response| {
+        tokio::time::timeout(Duration::from_secs(5), notices.chunk())
+            .await
+            .expect("nothing comes")
+            .unwrap()
+    };
+    let ended = tokio::time::timeout(Duration::from_secs(5), leaves.chunk()).await;
+    assert_eq!(ended.expect("the notices go on").unwrap(), None);
+    bridge.notice("test", serde_json::json!({}));
+    assert!(next(&mut stays).await.is_some());
+    running.stop(Duration::from_secs(10)).await.unwrap();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// Behind a proxy a browser is known by the address the proxy gives: the
 /// last one, whether the proxy adds a line of its own, adds to the line that
 /// came, or puts its own in its place.

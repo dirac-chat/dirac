@@ -127,8 +127,11 @@ pub(crate) async fn command(
 }
 
 /// `GET /_dirac/app/notices`: the app's notices, as server-sent events,
-/// from now on until the tabs are turned off.
-pub(crate) async fn notices(State(server): State<Arc<Server>>) -> Response<Body> {
+/// from now on until the browser signs out or the tabs are turned off.
+pub(crate) async fn notices(
+    State(server): State<Arc<Server>>,
+    Extension(session): Extension<crate::Session>,
+) -> Response<Body> {
     let Some(bridge) = server.app_bridge() else {
         return crate::web::status(StatusCode::NOT_FOUND, "not found");
     };
@@ -137,10 +140,6 @@ pub(crate) async fn notices(State(server): State<Arc<Server>>) -> Response<Body>
     let opened = futures_util::stream::once(async {
         Ok::<_, std::io::Error>(axum::body::Bytes::from_static(b": open\n\n"))
     });
-    let mut closing = server.closing.subscribe();
-    let closed = async move {
-        let _ = closing.wait_for(|closing| *closing).await;
-    };
     let stream = futures_util::stream::unfold(receiver, |mut receiver| async move {
         match receiver.recv().await {
             Ok(notice) => Some((format!("data: {notice}\n\n"), receiver)),
@@ -151,7 +150,7 @@ pub(crate) async fn notices(State(server): State<Arc<Server>>) -> Response<Body>
             Err(tokio::sync::broadcast::error::RecvError::Closed) => None,
         }
     })
-    .take_until(closed)
+    .take_until(Box::pin(server.over(session.0)))
     .map(|line| Ok::<_, std::io::Error>(axum::body::Bytes::from(line)));
     let mut response = Response::new(Body::from_stream(opened.chain(stream)));
     let headers = response.headers_mut();
