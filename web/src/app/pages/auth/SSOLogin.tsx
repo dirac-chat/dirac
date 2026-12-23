@@ -2,6 +2,7 @@ import { Avatar, Box, Button, Text, color } from 'folds';
 import React, { useEffect, useRef, useState } from 'react';
 import { noteSsoDeparture } from './authHistory';
 import { ProviderIcon } from './ProviderIcon';
+import { MAX_PROVIDER_ICONS } from './providerIconFile';
 import { homeserverReachedThroughServer } from '../../../backend/serverHost';
 
 /** The window single sign-on runs in, where it has one of its own. */
@@ -103,9 +104,9 @@ export function SSOLogin({
   };
 
   const icons = new Map(
-    (providers ?? []).map((provider) => [
+    (providers ?? []).map((provider, index) => [
       provider.id,
-      provider.icon ? iconUrl?.(provider.icon) : undefined,
+      provider.icon && index < MAX_PROVIDER_ICONS ? iconUrl?.(provider.icon) : undefined,
     ])
   );
   const withoutIcon = providers ? providers.some((provider) => !icons.get(provider.id)) : true;

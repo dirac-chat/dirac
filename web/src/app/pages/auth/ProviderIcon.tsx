@@ -1,11 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import { AvatarFallback, AvatarImage, Text } from 'folds';
-import { receivedImage } from '../../utils/media/receivedMedia';
 import { useObjectUrl } from '../../utils/media/objectUrls';
 import { nameInitials } from '../../utils/common';
-
-/** The largest icon loaded: they are small thumbnails. */
-const MAX_BYTES = 1024 * 1024;
+import { providerIconFile } from './providerIconFile';
 
 type ProviderIconProps = {
   src: string;
@@ -21,11 +18,8 @@ export function ProviderIcon({ src, name, title }: ProviderIconProps) {
   useEffect(() => {
     const stop = new AbortController();
     (async () => {
-      const response = await fetch(src, { signal: stop.signal, credentials: 'omit' });
-      if (!response.ok) return;
-      if (Number(response.headers.get('Content-Length')) > MAX_BYTES) return;
-      const blob = await receivedImage(await response.blob());
-      if (!stop.signal.aborted) setIcon({ src, blob });
+      const blob = await providerIconFile(src, stop.signal);
+      if (blob && !stop.signal.aborted) setIcon({ src, blob });
     })().catch(() => undefined);
     return () => stop.abort();
   }, [src]);
