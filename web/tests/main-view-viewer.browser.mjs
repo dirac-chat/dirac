@@ -12,7 +12,9 @@ const TIDES = 'High tide is at noon';
 
 /** Puts pictures of these sizes into the room, side by side, and opens one. */
 const viewerOn = async (view, pictures, first = Object.keys(pictures)[0]) => {
-  const { page, over } = view;
+  const { page } = view;
+  // On a phone it is a page of its own.
+  const over = view.over.or(page.getByRole('dialog', { name: 'Attachment' }));
   const server = await mediaServer(page);
   await view.message(TIDES).waitFor();
   const messages = Object.entries(pictures).map(([name, [w, h]]) => {
@@ -58,7 +60,11 @@ const viewerOn = async (view, pictures, first = Object.keys(pictures)[0]) => {
     button,
     settled,
     shows,
-    zoom: (percent) => over.getByText(`${percent}%`, { exact: true }).waitFor(),
+    zoom: (percent) =>
+      over
+        .getByText(`${percent}%`, { exact: true })
+        .or(over.getByLabel(`Toggle zoom, currently ${percent}%`))
+        .waitFor(),
   };
 };
 
@@ -153,6 +159,174 @@ await mainViewSuite((check) => {
     await button('Next image').click();
     await shows('three');
     assert.equal(await failure.count(), 0);
+  });
+
+  check('from picture to picture, and back to the message', { at }, async (view) => {
+    const { page, over, timeline } = view;
+    const pictures = { one: [1200, 800], two: [400, 900], three: [900, 600] };
+    const { server, inMessage, large, button, shows } = await viewerOn(view, pictures, 'two');
+    const place = await inMessage.boundingBox();
+    // Keys, the sides of the picture, and the strip below.
+    await page.keyboard.press('ArrowLeft');
+    await shows('one');
+    assert.equal(await button('Previous image').isDisabled(), true);
+    await page.keyboard.press('ArrowLeft');
+    await button('Next image').click();
+    await shows('two');
+    await button('three.png').click();
+    await shows('three');
+    assert.equal(await button('three.png').getAttribute('aria-current'), 'true');
+    assert.equal(await button('Next image').isDisabled(), true);
+    // The one before stays until the next is there.
+    server.has('late', picture(500, 500));
+    const release = server.holds('late');
+    await say(view, message('late', pictureContent('late', { w: 500, h: 500 })));
+    await button('late.png').waitFor();
+    await page.keyboard.press('ArrowRight');
+    await over.getByText('Loading image...').waitFor();
+    assert.equal(await large.getAttribute('alt'), 'three.png');
+    release();
+    await shows('late');
+    // One that is deleted meanwhile is not shown on.
+    await view.world('remove', '!harbor:example.org', '$late');
+    await large.waitFor({ state: 'detached' });
+
+    for (const leave of [
+      () => page.keyboard.press('Escape'),
+      () => button('Close image viewer').click(),
+      () => page.mouse.click(20, 400),
+    ]) {
+      await inMessage.click();
+      await shows('two');
+      await leave();
+      await large.waitFor({ state: 'detached' });
+      assert.deepEqual(await inMessage.boundingBox(), place, 'the messages stand where they were');
+    }
+    await view.sees(timeline);
+  });
+
+  check('a picture that is gone can be tried again', { at }, async (view) => {
+    const { over } = view;
+    const server = await mediaServer(view.page);
+    await view.message(TIDES).waitFor();
+    // The message has its small copy, and the picture itself is lost.
+    server.has('thumb', picture(300, 200));
+    server.refuses('one', 404);
+    await say(
+      view,
+      message(
+        'one',
+        pictureContent('one', {
+          w: 600,
+          h: 400,
+          size: 1000,
+          thumbnail_url: 'mxc://example.org/thumb',
+          thumbnail_info: { mimetype: 'image/png', w: 300, h: 200 },
+        })
+      )
+    );
+    await view.timeline.getByTitle('one.png').click();
+    await over.getByText('The image could not be loaded.').waitFor();
+    server.has('one', picture(600, 400));
+    await over.getByRole('button', { name: 'Try again', exact: true }).click();
+    await over.getByText('The image could not be loaded.').waitFor({ state: 'detached' });
+    await eventually(
+      () =>
+        over
+          .locator('img')
+          .first()
+          .evaluate((one) => one.naturalWidth),
+      600
+    );
+  });
+
+  check('Download saves the picture that was sent', { at }, async (view) => {
+    const { page } = view;
+    const { button } = await viewerOn(view, { one: [1200, 800] });
+    const [download] = await Promise.all([
+      page.waitForEvent('download'),
+      button('Download').click(),
+    ]);
+    assert.match(download.suggestedFilename(), /^one.*\.png$/);
+    const chunks = [];
+    for await (const chunk of await download.createReadStream()) chunks.push(chunk);
+    assert.equal(Buffer.concat(chunks).equals(picture(1200, 800)), true);
+  });
+
+  check('a covered picture stays covered in the viewer', { at }, async (view) => {
+    const { page, over } = view;
+    const server = await mediaServer(page);
+    await view.message(TIDES).waitFor();
+    server.has('one', picture(600, 400));
+    server.has('secret', picture(600, 400));
+    const spoiler = { 'page.codeberg.everypizza.msc4193.spoiler': true };
+    const info = { w: 600, h: 400, size: 1000 };
+    await say(
+      view,
+      message('one', pictureContent('one', info)),
+      message('secret', pictureContent('secret', info, spoiler))
+    );
+    await view.timeline.getByTitle('one.png').click();
+    await over.locator('img').first().waitFor();
+    await page.keyboard.press('ArrowRight');
+    const reveal = over.getByRole('button', { name: 'Reveal', exact: true });
+    await reveal.waitFor();
+    const covered = () =>
+      over
+        .locator('img')
+        .first()
+        .evaluate((one) => getComputedStyle(one).filter);
+    assert.match(await covered(), /blur/);
+    await reveal.click();
+    assert.equal(await covered(), 'none');
+    await page.keyboard.press('Escape');
+    // The message agrees.
+    await view.timeline.getByTitle('secret.png').hover();
+    await view.timeline.getByRole('button', { name: 'Re-hide', exact: true }).waitFor();
+    assert.equal(await view.timeline.getByText('Spoiler', { exact: true }).count(), 0);
+  });
+
+  check('by finger: closer, aside, and on to the next', { at, phone: true }, async (view) => {
+    const { page, context } = view;
+    const pictures = { one: [1200, 800], two: [900, 600] };
+    const { inMessage, settled, shows, zoom } = await viewerOn(view, pictures);
+    const cdp = await context.newCDPSession(page);
+    const touch = (type, ...points) =>
+      cdp.send('Input.dispatchTouchEvent', {
+        type,
+        touchPoints: points.map(([x, y], id) => ({ x, y, id })),
+      });
+    const swipe = async ([x, y], [toX, toY]) => {
+      await touch('touchStart', [x, y]);
+      for (let step = 1; step <= 5; step += 1) {
+        await touch('touchMove', [x + ((toX - x) * step) / 5, y + ((toY - y) * step) / 5]);
+      }
+      await touch('touchEnd');
+    };
+    const [x, y] = await settled();
+    // Two fingers drawn apart, twice as far.
+    await touch('touchStart', [x - 40, y], [x + 40, y]);
+    for (const way of [50, 60, 70, 80]) await touch('touchMove', [x - way, y], [x + way, y]);
+    await touch('touchEnd');
+    await zoom(200);
+    assert.deepEqual((await settled()).slice(0, 2), [x, y]);
+    // One finger moves it, as far as the finger goes.
+    await swipe([x, y], [x + 40, y + 30]);
+    assert.deepEqual((await settled()).slice(0, 2), [x + 40, y + 30]);
+    await shows('one');
+    // Together again it is whole, and a finger turns to the next.
+    await touch('touchStart', [x - 80, y], [x + 80, y]);
+    for (const way of [70, 60, 50, 40]) await touch('touchMove', [x - way, y], [x + way, y]);
+    await touch('touchEnd');
+    await zoom(100);
+    await swipe([x + 100, y], [x - 100, y]);
+    await shows('two');
+    await swipe([x - 100, y], [x + 100, y]);
+    await shows('one');
+    // Back leads to the message, not out of the room.
+    await page.goBack();
+    await view.sees(inMessage);
+    await page.getByRole('dialog', { name: 'Attachment' }).waitFor({ state: 'detached' });
   });
 
   check('what the picture is, beside it, and copying it', { at }, async (view) => {

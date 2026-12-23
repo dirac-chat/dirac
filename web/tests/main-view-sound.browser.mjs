@@ -5,7 +5,16 @@
 
 import assert from 'node:assert/strict';
 import { eventually, mainViewSuite } from './support/mainView.mjs';
-import { mediaServer, message, mxc, recording, rowOf, say, sound } from './support/mediaFiles.mjs';
+import {
+  mediaServer,
+  message,
+  mxc,
+  recording,
+  rowOf,
+  say,
+  sealed,
+  sound,
+} from './support/mediaFiles.mjs';
 
 const at = '/home/!harbor:example.org';
 const TIDES = 'High tide is at noon';
@@ -45,6 +54,76 @@ const player = (view, name) => {
 };
 
 await mainViewSuite((check) => {
+  check('a sound from Play to its end, and its volume', { at }, async (view) => {
+    const { page } = view;
+    const server = await mediaServer(page);
+    await view.message(TIDES).waitFor();
+    const hidden = sealed(sound(2), mxc('hidden'));
+    server.has('hidden', hidden.bytes, 'application/octet-stream');
+    const { body, ...rest } = audio('hidden', { duration: 2000 });
+    const content = { ...body.content, url: undefined, file: hidden.file };
+    await say(view, { ...rest, body: { ...body, content } });
+    const { row, play, pause, position, time } = player(view, 'hidden');
+    assert.equal(await time(), '0:00 / 0:02');
+    assert.deepEqual(server.asked, [], 'nothing is loaded before Play');
+    const { height } = await row.boundingBox();
+    await play.click();
+    await pause.click();
+    await play.waitFor();
+    await play.click();
+    await pause.waitFor();
+    // At its end it can be played again.
+    await play.waitFor();
+    await eventually(time, '0:02 / 0:02');
+    await play.click();
+    await pause.waitFor();
+    await eventually(time, '0:01 / 0:02');
+    assert.deepEqual(server.asked, ['hidden'], 'loaded once');
+    assert.equal((await row.boundingBox()).height, height);
+
+    const mute = row.getByRole('button', { name: 'Mute', exact: true });
+    await mute.click();
+    await eventually(() => mute.getAttribute('aria-pressed'), 'true');
+    await mute.click();
+    await eventually(() => mute.getAttribute('aria-pressed'), 'false');
+    const volume = row.getByRole('slider', { name: 'Volume' });
+    assert.equal(await volume.getAttribute('aria-valuenow'), '1');
+    await volume.focus();
+    await page.keyboard.press('ArrowLeft');
+    await eventually(() => volume.getAttribute('aria-valuenow'), '0.9');
+    assert.equal(await position.getAttribute('aria-valuemax'), '2');
+  });
+
+  check('a sound ends when one leaves its room', { at }, async (view) => {
+    const { page } = view;
+    await page.addInitScript(() => {
+      const players = new Set();
+      const { play } = HTMLMediaElement.prototype;
+      HTMLMediaElement.prototype.play = function played() {
+        players.add(this);
+        return play.call(this);
+      };
+      Object.assign(window, { heard: () => [...players].some((one) => !one.paused) });
+    });
+    await page.reload();
+    const server = await mediaServer(page);
+    await view.message(TIDES).waitFor();
+    server.has('long', sound(30), 'audio/wav');
+    await say(view, audio('long', { duration: 30_000 }));
+    const { play, pause, time } = player(view, 'long');
+    await play.click();
+    await pause.click();
+    await play.click();
+    await pause.waitFor();
+    const heard = () => page.evaluate('heard()');
+    assert.equal(await heard(), true);
+    await view.openRoom('Trail Notes');
+    await eventually(heard, false);
+    await view.openRoom('Harbor Plans');
+    await play.waitFor();
+    assert.equal(await time(), '0:00 / 0:30', 'from the beginning');
+  });
+
   check('a sound that cannot be played says so and can be tried again', { at }, async (view) => {
     const { page } = view;
     const server = await mediaServer(page);
