@@ -145,11 +145,14 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - When someone changes their avatar, or a room its picture, the old one stays until the new one has loaded. Before, initials showed in between.
 ### Fixed
 
+### Writing messages
+
 - Backspace at the start of a line in a list, a quote or a code block, and of a line right after one or after a heading, joins it to the line above. It deleted the words of that line.
 - Backspace right after an emoji or a mention deletes it in headings, lists and quotes too, instead of ending the heading, the list or the quote.
 - Taking a suggestion for a person, a room, an emoji or a command no longer deletes an emoji or a mention that stands right before the word you typed.
 - When you write a new message, Escape ends formatting and leaves a list, a quote, a code block or a heading, as the Exit button says, before it drops a reply. When you edit a message, Escape closes open suggestions first, and otherwise cancels the edit at once, as before.
-### Fixed
+
+### Emoji board and finding a room
 
 - Dirac no longer freezes when you find a room, or choose rooms to add to a space, and type a space before, after or twice between words, such as `# n`.
 - While you search in the emoji board, the buttons at its side go to the right group.
@@ -163,6 +166,10 @@ This file lists the user-visible changes in every Dirac release, with the newest
 ### When your homeserver is slow or refuses requests
 
 - When your homeserver refuses requests or cannot be reached and you close Dirac, what you read and the messages you pinned or unpinned are no longer lost. The next start shows the rooms read and the pins in place, and finishes them once your homeserver answers. A pin your homeserver refuses for good is dropped, and Dirac tells you.
+
+### Encryption
+
+- On Android, Set Up Recovery no longer stops at "Could not check this device's verification." after a first login, which lasted until the app was closed.
 
 ## [v2.0.0-alpha.17] - 2026-12-22
 
