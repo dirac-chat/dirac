@@ -702,7 +702,10 @@ object DiracNotifications {
     // Which account, when more than one is signed in.
     val label = request.optString("accountLabel").takeIf { request.has("accountLabel") && it.isNotBlank() && it != "null" }
     val replaces = request.optBoolean("replaces")
-    val time = System.currentTimeMillis()
+    val time = MessageTime.of(
+      if (request.isNull("ts")) null else request.optLong("ts"),
+      System.currentTimeMillis(),
+    )
     val tag = roomTag(account, room)
     val title = roomName ?: senderName
 
@@ -774,7 +777,7 @@ object DiracNotifications {
       .setContentTitle(title)
       .setContentText(text)
       .setNumber(unread)
-      .setWhen(time)
+      .setWhen(style.messages.maxOf { it.timestamp })
       .setShowWhen(true)
       .setCategory(NotificationCompat.CATEGORY_MESSAGE)
       .setSubText(label)

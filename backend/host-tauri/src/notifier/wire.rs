@@ -75,6 +75,7 @@ pub fn post(shown: &Shown, settings: Settings) -> Value {
                 "roomName": room_name,
                 "direct": direct,
                 "eventId": notification.event_id,
+                "ts": notification.ts,
                 "sender": notification.sender,
                 "senderName": sender_name,
                 "text": text,
@@ -192,7 +193,7 @@ mod tests {
                     kinds: vec![MatchKind::UserMention],
                     keywords: Vec::new(),
                 }),
-                ts: None,
+                ts: Some(1_700_000_000_000),
                 shield: None,
                 seq: None,
                 room_name: None,
@@ -253,6 +254,8 @@ mod tests {
         assert_eq!(with["senderName"], "bo");
         assert_eq!(with["roomName"], "Weekend hike");
         assert_eq!(with["eventId"], "$e1");
+        // When it was sent, which can be long before it is shown.
+        assert_eq!(with["ts"], 1_700_000_000_000_u64);
         assert_eq!(with["unread"], 2);
         let without = post(
             &shown,

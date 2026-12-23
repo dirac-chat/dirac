@@ -6,6 +6,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ### Android
 
+- A notification that comes late, because the phone was off or without a connection, says when its message was sent. It said "now".
 - Text with formatting that another app shares to Dirac arrives, as its words, and so do several texts shared at once. Nothing happened before.
 
 ## [v2.0.0-alpha.19] - 2026-12-23
