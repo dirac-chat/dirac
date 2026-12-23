@@ -27,6 +27,9 @@ const LARGE = () => noise('large.png', 700, 500);
 
 const askedAbout = (view) => view.over.getByText('Compress this image?');
 
+/** Only Chromium lets a test drag files of the machine into the page. */
+const disk = { chromium: 'files dragged in from the disk' };
+
 composerSuite((check) => {
   check('several files are chosen at once, and more after them', {}, async (composer, view) => {
     await composer.open('Attic');
@@ -150,7 +153,7 @@ composerSuite((check) => {
     assert.equal(await composer.written(), '');
   });
 
-  check('a file dropped beside the room does not take its place', {}, async (composer, view) => {
+  check('a file dropped beside the room does not take its place', disk, async (composer, view) => {
     const { page } = composer;
     await composer.open('Attic');
     await composer.write('Still here');
@@ -180,7 +183,7 @@ composerSuite((check) => {
     assert.equal(await composer.board.count(), 0);
   });
 
-  check('a folder, or what cannot be read, takes no other file along', {}, async (composer) => {
+  check('a folder, or what cannot be read, takes no other file along', disk, async (composer) => {
     const { page } = composer;
     await composer.open('Attic');
     const place = mkdtempSync(join(tmpdir(), 'dirac-files-'));

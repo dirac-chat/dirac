@@ -6,6 +6,7 @@
 import assert from 'node:assert/strict';
 import { eventually, mainViewSuite } from './support/mainView.mjs';
 import { mediaServer, message, picture, pictureContent, say } from './support/mediaFiles.mjs';
+import { fingerOn } from './support/touch.mjs';
 
 const at = '/home/!harbor:example.org';
 const TIDES = 'High tide is at noon';
@@ -36,7 +37,7 @@ const viewerOn = async (view, pictures, first = Object.keys(pictures)[0]) => {
   /** Waits until the picture has stopped moving, and says where it is. */
   const settled = async () => {
     let last = await place();
-    for (let still = 0; still < 3; ) {
+    for (let still = 0; still < 3;) {
       // eslint-disable-next-line no-await-in-loop
       await page.waitForTimeout(40);
       // eslint-disable-next-line no-await-in-loop
@@ -287,15 +288,10 @@ await mainViewSuite((check) => {
   });
 
   check('by finger: closer, aside, and on to the next', { at, phone: true }, async (view) => {
-    const { page, context } = view;
+    const { page } = view;
     const pictures = { one: [1200, 800], two: [900, 600] };
     const { inMessage, settled, shows, zoom } = await viewerOn(view, pictures);
-    const cdp = await context.newCDPSession(page);
-    const touch = (type, ...points) =>
-      cdp.send('Input.dispatchTouchEvent', {
-        type,
-        touchPoints: points.map(([x, y], id) => ({ x, y, id })),
-      });
+    const touch = await fingerOn(page);
     const swipe = async ([x, y], [toX, toY]) => {
       await touch('touchStart', [x, y]);
       for (let step = 1; step <= 5; step += 1) {
