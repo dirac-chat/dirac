@@ -33,33 +33,32 @@ type ZoneClock = {
   offsets: Map<number, number | undefined>;
 };
 
-const clocks = new Map<string, ZoneClock | undefined>();
+const numeric = 'numeric' as const;
+const CLOCK_DATE = { era: 'short', year: numeric, month: numeric, day: numeric } as const;
+const CLOCK_TIME = { hour: numeric, minute: numeric, hourCycle: 'h23' } as const;
 
-/** The clock of a zone; undefined for one the browser does not know. */
-const clockOf = (zone: string): ZoneClock | undefined => {
-  if (!clocks.has(zone)) {
-    let clock: ZoneClock | undefined;
-    try {
-      const format = new Intl.DateTimeFormat('en-US', {
-        timeZone: zone,
-        hourCycle: 'h23',
-        era: 'short',
-        year: 'numeric',
-        month: 'numeric',
-        day: 'numeric',
-        hour: 'numeric',
-        minute: 'numeric',
-      });
-      clock = { format, offsets: new Map() };
-    } catch {
-      clock = undefined;
-    }
-    clocks.set(zone, clock);
+/** Sets up a clock; the browser throws for a zone it does not know. */
+const makeClock = (timeZone: string): ZoneClock | null => {
+  try {
+    const options = { ...CLOCK_DATE, ...CLOCK_TIME, timeZone };
+    return { format: new Intl.DateTimeFormat('en-US', options), offsets: new Map() };
+  } catch {
+    return null;
   }
-  return clocks.get(zone);
 };
 
-export const isKnownTimeZone = (zone: string): boolean => clockOf(zone) !== undefined;
+const clocks = new Map<string, ZoneClock | null>();
+
+/** The clock of a zone, set up once; null for a zone there is none of. */
+const clockOf = (zone: string): ZoneClock | null => {
+  const kept = clocks.get(zone);
+  if (kept !== undefined) return kept;
+  const made = makeClock(zone);
+  clocks.set(zone, made);
+  return made;
+};
+
+export const isKnownTimeZone = (zone: string): boolean => clockOf(zone) !== null;
 
 const known = (zone: TimeZone): string | undefined =>
   zone && isKnownTimeZone(zone) ? zone : undefined;
@@ -73,11 +72,13 @@ const readOffset = ({ format }: ZoneClock, ts: number): number => {
   return Math.round((wall - Math.floor(ts / MINUTE) * MINUTE) / MINUTE);
 };
 
+/** Whether no calendar has this time: the events of others carry any number at all. */
+const isBeyondDates = (ts: number): boolean => Number.isNaN(new Date(ts).getTime());
+
 /** How far a zone is ahead of UTC at a moment, in minutes. */
 export const zoneOffsetMinutes = (ts: number, zone: string): number => {
   const clock = clockOf(zone);
-  // A time no clock can show has no offset: events carry any number at all.
-  if (!clock || Number.isNaN(new Date(ts).getTime())) return 0;
+  if (!clock || isBeyondDates(ts)) return 0;
   const day = Math.floor(ts / DAY);
   if (!clock.offsets.has(day)) {
     // Reading a clock is slow, and a timeline asks for every message: a day
@@ -154,8 +155,13 @@ export const getToday = (zone: TimeZone): number => startOfDay(inZone(Date.now()
 export const getYesterday = (zone: TimeZone): number =>
   startOfDay(inZone(Date.now(), zone).subtract(1, 'day'), zone);
 
-/** Whether two moments are on one day of the zone's calendar. */
+/**
+ * Whether two moments are on one day of the zone's calendar. All that no
+ * calendar has are on one: messages with such times need no date line between
+ * them.
+ */
 export const inSameDay = (ts1: number, ts2: number, zone: TimeZone): boolean => {
+  if (isBeyondDates(ts1) || isBeyondDates(ts2)) return isBeyondDates(ts1) && isBeyondDates(ts2);
   const name = known(zone);
   if (!name) {
     // Asked anew each time: the system's zone can change while the app runs.
@@ -185,33 +191,40 @@ export const minuteDifference = (ts1: number, ts2: number): number =>
 export const daysInMonth = (month: number, year: number): number =>
   new Date(wallToMs([year, month + 1, 0, 0, 0])).getUTCDate();
 
+/** A moment written once in each of the dayjs formats, with a space between. */
+const written = (ts: number, zone: TimeZone, ...formats: string[]): string => {
+  const moment = inZone(ts, zone);
+  return formats.map((format) => moment.format(format)).join(' ');
+};
+
 /** "15:04", or "03:04 PM". */
+const clockFormat = (hour24Clock: boolean) => (hour24Clock ? 'HH:mm' : 'hh:mm A');
+
 export const timeHourMinute = (ts: number, hour24Clock: boolean, zone: TimeZone): string =>
-  inZone(ts, zone).format(hour24Clock ? 'HH:mm' : 'hh:mm A');
+  written(ts, zone, clockFormat(hour24Clock));
 
 /** The date in the format chosen in the settings. */
 export const timeDayMonYear = (ts: number, dateFormatString: string, zone: TimeZone): string =>
-  inZone(ts, zone).format(dateFormatString);
+  written(ts, zone, dateFormatString);
 
 export const timeDateAndTime = (
   ts: number,
   dateFormatString: string,
   hour24Clock: boolean,
   zone: TimeZone
-): string =>
-  `${timeDayMonYear(ts, dateFormatString, zone)} ${timeHourMinute(ts, hour24Clock, zone)}`;
+): string => written(ts, zone, dateFormatString, clockFormat(hour24Clock));
 
-/** "Mar 8", in the browser's language. */
+/** Those parts of a moment, as the browser's language writes them. */
+const inOwnLanguage = (ts: number, zone: TimeZone, parts: Intl.DateTimeFormatOptions): string =>
+  new Date(ts).toLocaleString(undefined, { ...parts, timeZone: known(zone) });
+
+/** "Mar 8". */
 export const timeShortDate = (ts: number, zone: TimeZone): string =>
-  new Date(ts).toLocaleDateString(undefined, {
-    month: 'short',
-    day: 'numeric',
-    timeZone: known(zone),
-  });
+  inOwnLanguage(ts, zone, { month: 'short', day: numeric });
 
-/** A time with its seconds, in the browser's language. */
+/** "3:04:05 PM". */
 export const timeLocaleClock = (ts: number, zone: TimeZone): string =>
-  new Date(ts).toLocaleTimeString(undefined, { timeZone: known(zone) });
+  inOwnLanguage(ts, zone, { hour: numeric, minute: numeric, second: numeric });
 
 /** A duration in its two largest units: "45s", "3m 20s", "4h", "3d 2h". */
 export const formatDurationShort = (ms: number): string => {

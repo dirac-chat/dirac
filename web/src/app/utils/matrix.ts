@@ -13,23 +13,9 @@ import {
   readWithin,
   servedType,
 } from './media/mediaClient';
-import { isServerName as isHost } from './serverName';
 
 export { MediaTooLargeError };
-
-/**
- * Whether a text names a server, as the commands about people take it: its
- * last part is of letters, such as "org", so that neither an IP address nor
- * "localhost" is one. It may have a `*` or `?`, as in a room's server list.
- */
-export const isServerName = (serverName: string): boolean => {
-  const name = serverName.replace(/[*?]/g, 'x');
-  if (!isHost(name)) return false;
-  const [host] = name.split(':', 1);
-  const labels = host.split('.').filter(Boolean);
-  // The letters of other scripts are written as "xn--" and more.
-  return labels.length > 1 && /^(?:[a-z]{2,}|xn--[a-z0-9-]+)$/i.test(labels[labels.length - 1]);
-};
+export { isServerName } from './serverName';
 
 /** The name and the server of an ID; undefined for what is no such ID. */
 const partsOf = (id: string): { localPart: string; server: string } | undefined => {
@@ -120,26 +106,27 @@ export const downloadMedia = async (
   src: string,
   accessToken?: string | null,
   signal?: AbortSignal,
-  maxBytes?: number
+  maxBytes = Infinity
 ): Promise<Blob> => {
-  const response = await fetchNative(
-    maxBytes === undefined ? src : nativeWithin(src, maxBytes),
-    requestInit(accessToken, signal)
-  );
-  if (response.status === MEDIA_TOO_LARGE && isNativeMediaSrc(src)) throw new MediaTooLargeError();
-  if (!response.ok) throw refused(response);
-  return maxBytes === undefined ? response.blob() : readWithin(response, maxBytes);
+  const bounded = maxBytes < Infinity;
+  const address = bounded ? nativeWithin(src, maxBytes) : src;
+  const answer = await fetchNative(address, requestInit(accessToken, signal));
+  if (answer.ok) return bounded ? readWithin(answer, maxBytes) : answer.blob();
+  // The apps' backend looks at the size itself.
+  const tooLarge = answer.status === MEDIA_TOO_LARGE && isNativeMediaSrc(src);
+  throw tooLarge ? new MediaTooLargeError() : refused(answer);
 };
 
-export const downloadEncryptedMedia = async (
+/** A file that `decryptContent` makes readable. */
+export const downloadEncryptedMedia = (
   src: string,
   decryptContent: (buf: ArrayBuffer) => Promise<Blob>,
   accessToken?: string | null,
   maxBytes?: number
-): Promise<Blob> => {
-  const encrypted = await downloadMedia(src, accessToken, undefined, maxBytes);
-  return decryptContent(await encrypted.arrayBuffer());
-};
+): Promise<Blob> =>
+  downloadMedia(src, accessToken, undefined, maxBytes)
+    .then((sealed) => sealed.arrayBuffer())
+    .then(decryptContent);
 
 /** Decrypts a file; one that was changed on its way rejects. */
 export const decryptFile = async (
@@ -159,18 +146,17 @@ export const downloadDecryptedMedia = async (
   accessToken?: string | null,
   maxBytes?: number
 ): Promise<Blob> => {
-  const thumbnailSrc = nativeDecryptingThumbnailSrc(src, encInfo);
-  const decryptedSrc = thumbnailSrc ?? nativeDecryptingSrc(src, encInfo);
-  if (decryptedSrc) {
-    const blob = await downloadMedia(decryptedSrc, null, undefined, maxBytes);
-    return blob.slice(0, blob.size, servedType(type, blob.type, thumbnailSrc !== undefined));
-  }
-  return downloadEncryptedMedia(
-    src,
-    (buffer) => decryptFile(buffer, type, encInfo),
-    accessToken,
-    maxBytes
-  );
+  const fromBackend = async (address: string, isThumbnail: boolean) => {
+    const readable = await downloadMedia(address, undefined, undefined, maxBytes);
+    return new Blob([readable], { type: servedType(type, readable.type, isThumbnail) });
+  };
+  const thumbnail = nativeDecryptingThumbnailSrc(src, encInfo);
+  if (thumbnail) return fromBackend(thumbnail, true);
+  const whole = nativeDecryptingSrc(src, encInfo);
+  if (whole) return fromBackend(whole, false);
+
+  const decrypt = (sealed: ArrayBuffer) => decryptFile(sealed, type, encInfo);
+  return downloadEncryptedMedia(src, decrypt, accessToken, maxBytes);
 };
 
 /** How many bytes have come, of how many if the server says so. */
@@ -183,6 +169,24 @@ type DownloadMediaOptions = {
   fetchImpl?: (src: string, init?: RequestInit) => Promise<Response>;
 };
 
+/** All of a body, telling the size of each piece as it comes, and 0 before the first. */
+const readPieces = async (
+  body: ReadableStream<Uint8Array<ArrayBuffer>>,
+  onPiece: (size: number) => void
+): Promise<BlobPart[]> => {
+  const pieces: BlobPart[] = [];
+  const reader = body.getReader();
+  onPiece(0);
+  let step = await reader.read();
+  while (!step.done) {
+    pieces.push(step.value);
+    onPiece(step.value.byteLength);
+    // eslint-disable-next-line no-await-in-loop
+    step = await reader.read();
+  }
+  return pieces;
+};
+
 export const downloadMediaWithProgress = async (
   src: string,
   { accessToken, signal, onProgress, fetchImpl = fetchNative }: DownloadMediaOptions = {}
@@ -190,26 +194,21 @@ export const downloadMediaWithProgress = async (
   const response = await fetchImpl(src, requestInit(accessToken, signal));
   if (!response.ok) throw refused(response);
 
-  const reader = response.body?.getReader();
-  if (!reader) {
-    const blob = await response.blob();
-    onProgress?.({ received: blob.size, total: blob.size });
-    return blob;
+  if (!response.body) {
+    const whole = await response.blob();
+    onProgress?.({ received: whole.size, total: whole.size });
+    return whole;
   }
-
-  const total = Number(response.headers.get('Content-Length')) || undefined;
-  const parts: BlobPart[] = [];
-  let received = 0;
-  onProgress?.({ received, total });
-  for (;;) {
-    // eslint-disable-next-line no-await-in-loop
-    const { done, value } = await reader.read();
-    if (done) break;
-    parts.push(value);
-    received += value.byteLength;
-    onProgress?.({ received, total });
-  }
-  return new Blob(parts, { type: response.headers.get('Content-Type') ?? '' });
+  const { body, headers } = response;
+  const progress: DownloadProgress = {
+    received: 0,
+    total: Number(headers.get('Content-Length')) || undefined,
+  };
+  const pieces = await readPieces(body, (size) => {
+    progress.received += size;
+    onProgress?.({ ...progress });
+  });
+  return new Blob(pieces, { type: headers.get('Content-Type') ?? '' });
 };
 
 const wait = (ms: number): Promise<void> =>

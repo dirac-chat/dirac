@@ -9,22 +9,22 @@ import {
   normalize,
 } from '../utils/AsyncSearch';
 
-export type UseAsyncSearchOptions = AsyncSearchOption & {
-  matchOptions?: MatchQueryOption;
+/** How many items are looked for, and how their texts are compared. */
+export interface UseAsyncSearchOptions extends AsyncSearchOption {
   normalizeOptions?: NormalizeOption;
+  matchOptions?: MatchQueryOption;
+}
+
+/** Gives what an item is found by: one text, or several, the first to match counting. */
+export type SearchItemStrGetter<TSearchItem extends object | string | number> = {
+  (searchItem: TSearchItem, query: string): string | string[];
 };
 
-/** The text, or the texts, an item is found by. */
-export type SearchItemStrGetter<TSearchItem extends object | string | number> = (
-  searchItem: TSearchItem,
-  query: string
-) => string | string[];
-
-type UseAsyncSearchResult<TSearchItem extends object | string | number> = {
-  /** The query as it was compared (`normalize`). */
-  query: string;
+/** What a search found, for the query as it was compared (`normalize`). */
+interface Found<TSearchItem> {
   items: TSearchItem[];
-};
+  query: string;
+}
 
 /** The first of an item's texts that matches the query, as it was compared. */
 const matchingText = <TSearchItem extends object | string | number>(
@@ -113,35 +113,34 @@ export const useAsyncSearch = <TSearchItem extends object | string | number>(
   getItemStr: SearchItemStrGetter<TSearchItem>,
   options?: UseAsyncSearchOptions,
   scope?: unknown
-): [UseAsyncSearchResult<TSearchItem> | undefined, AsyncSearchHandler, () => void] => {
-  type Found = { scope: unknown; result: UseAsyncSearchResult<TSearchItem> };
-  const [found, setFound] = useState<Found>();
-  const [kept] = useState(() => new KeptSearch<TSearchItem, Found>(setFound));
-  const normalizeOptions = options?.normalizeOptions;
+): [Found<TSearchItem> | undefined, AsyncSearchHandler, () => void] => {
+  const [shown, show] = useState<Found<TSearchItem> & { scope: unknown }>();
+  const [{ kept, clear }] = useState(() => {
+    const search = new KeptSearch<TSearchItem, NonNullable<typeof shown>>(show);
+    return { kept: search, clear: () => search.reset() };
+  });
 
   useEffect(() => {
-    kept.source(
-      list,
-      (item, query) => matchingText(item, query, getItemStr, options) !== undefined,
-      (items, query) => ({
-        scope,
-        result: { query, items: orderSearchItems(query, items, getItemStr, options) },
-      }),
-      options
-    );
+    const matches = (item: TSearchItem, query: string) =>
+      matchingText(item, query, getItemStr, options) !== undefined;
+    const inOrder = (items: TSearchItem[], query: string) => ({
+      items: orderSearchItems(query, items, getItemStr, options),
+      query,
+      scope,
+    });
+    kept.source(list, matches, inOrder, options);
     return () => kept.stop();
   }, [kept, list, getItemStr, options, scope]);
 
-  const reset = useCallback(() => kept.reset(), [kept]);
-  const search: AsyncSearchHandler = useCallback(
-    (query) => {
-      const text = normalize(query, normalizeOptions);
+  const comparedBy = options?.normalizeOptions;
+  const ask = useCallback(
+    (typed: string) => {
+      const query = normalize(typed, comparedBy);
       // Nothing but blanks asks for nothing.
-      if (text === '') kept.reset();
-      else kept.search(text);
+      return query ? kept.search(query) : clear();
     },
-    [kept, normalizeOptions]
+    [kept, clear, comparedBy]
   );
 
-  return [found && Object.is(found.scope, scope) ? found.result : undefined, search, reset];
+  return [Object.is(shown?.scope, scope) ? shown : undefined, ask, clear];
 };

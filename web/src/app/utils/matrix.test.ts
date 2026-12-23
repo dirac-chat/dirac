@@ -30,11 +30,19 @@ import {
 
 const FILE = 'https://matrix.example.org/_matrix/client/v1/media/download/example.org/file';
 
-test('a server name has a dot and letters after the last one', () => {
-  ['example.org', 'chat.example.org', 'example.org:8448', 'EXAMPLE.ORG', '*.example.org'].forEach(
-    (name) => assert.equal(isServerName(name), true, name)
-  );
-  ['', 'localhost', 'example.', '192.0.2.1', 'example.o', 'a b'].forEach((name) =>
+test('a server name is a DNS name or an IP address, with or without a port', () => {
+  [
+    'example.org',
+    'chat.example.org',
+    'example.org:8448',
+    'EXAMPLE.ORG',
+    'localhost',
+    'localhost:8448',
+    '192.0.2.1',
+    '[2001:db8::1]:8448',
+    'example.o',
+  ].forEach((name) => assert.equal(isServerName(name), true, name));
+  ['', '*.example.org', 'a b', '192.0.2.1:0', '[2001:db8]'].forEach((name) =>
     assert.equal(isServerName(name), false, name)
   );
 });
@@ -422,8 +430,8 @@ test('an address or an ID with a server in it is no server name', () => {
     'example.org,example.com',
     'example..org',
   ].forEach((name) => assert.equal(isServerName(name), false, name));
-  ['example.org.', 'xn--e1afmkfd.xn--p1ai', 'evil*.example.org', 'my-server.example.org'].forEach(
-    (name) => assert.equal(isServerName(name), true, name)
+  ['example.org.', 'xn--e1afmkfd.xn--p1ai', 'my-server.example.org'].forEach((name) =>
+    assert.equal(isServerName(name), true, name)
   );
 });
 

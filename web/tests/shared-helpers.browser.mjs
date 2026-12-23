@@ -513,6 +513,21 @@ for (const name of /** @type {const} */ (['copyToClipboard', 'copyText'])) {
   });
 }
 
+/** @type {Promise<unknown>} */
+let clipboardFree = Promise.resolve();
+/**
+ * Runs `use` once no other check uses the browser's clipboard: all pages have
+ * the same one.
+ *
+ * @template T
+ * @param {() => Promise<T>} use
+ */
+const withClipboard = (use) => {
+  const turn = clipboardFree.then(use);
+  clipboardFree = turn.catch(() => undefined);
+  return turn;
+};
+
 check('the older way of copying copies, in a page without a clipboard', async (page) => {
   await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
   await stage(page, '<button id="copy">Copy</button><button id="link">Link</button>');
@@ -529,12 +544,14 @@ check('the older way of copying copies, in a page without a clipboard', async (p
       window.done.push(await copyToClipboard('from copyToClipboard'));
     });
   });
-  await page.click('#copy');
-  await page.waitForFunction(() => window.done.length === 1);
-  assert.equal(await page.evaluate(() => window.lookup()), 'from copyText');
-  await page.click('#link');
-  await page.waitForFunction(() => window.done.length === 2);
-  assert.equal(await page.evaluate(() => window.lookup()), 'from copyToClipboard');
+  await withClipboard(async () => {
+    await page.click('#copy');
+    await page.waitForFunction(() => window.done.length === 1);
+    assert.equal(await page.evaluate(() => window.lookup()), 'from copyText');
+    await page.click('#link');
+    await page.waitForFunction(() => window.done.length === 2);
+    assert.equal(await page.evaluate(() => window.lookup()), 'from copyToClipboard');
+  });
   assert.deepEqual(await page.evaluate(() => window.done), [true, true]);
 });
 
@@ -1102,18 +1119,90 @@ check('the set of joined rooms is the same until the rooms change', async (page)
 
 // Edge cases
 
-check('a file picker closed without a file says so', async (page) => {
-  for (const many of [false, true]) {
-    const opened = page.waitForEvent('filechooser');
-    const picked = page.evaluate(
-      async (multiple) => (await window.sharedHelperTests.dom.selectFile('', multiple)) ?? 'none',
-      many
-    );
-    const chooser = await opened;
-    // The browser tells the input of it by this event.
-    await chooser.element().evaluate((input) => input.dispatchEvent(new Event('cancel')));
-    assert.equal(await picked, 'none');
-  }
+check('a browser that says "canceled" before it gives the file loses none', async (page) => {
+  const opened = page.waitForEvent('filechooser');
+  const picked = page.evaluate(async () => {
+    const file = await window.sharedHelperTests.dom.selectFile('');
+    return file instanceof File ? file.name : 'none';
+  });
+  const chooser = await opened;
+  await chooser.element().evaluate((input) => input.dispatchEvent(new Event('cancel')));
+  await chooser.setFiles(upload('a.txt', 'late'));
+  assert.equal(await picked, 'a.txt');
+});
+
+/**
+ * Loads a video made in the page: how long that took, and what came of it.
+ *
+ * @param {Page} page
+ * @param {'nothing' | 'sound'} of
+ */
+const loadMade = (page, of) =>
+  page.evaluate(async (what) => {
+    const { loadVideoElement, getThumbnail } = window.sharedHelperTests.dom;
+    const url = URL.createObjectURL(await window.sharedHelperTests.makeVideo(what));
+    const start = performance.now();
+    const video = await loadVideoElement(url);
+    const took = performance.now() - start;
+    const none = (await getThumbnail(video, 32, 24)) === undefined;
+    return { size: [video.videoWidth, video.videoHeight], took, none };
+  }, of);
+
+check('a video with sound alone is given without a wait for a picture', async (page) => {
+  const { size, took, none } = await loadMade(page, 'sound');
+  assert.deepEqual({ size, none }, { size: [0, 0], none: true });
+  assert.ok(took < 2000, `took ${took} ms`);
+});
+
+check('a video that begins transparent is not waited for as long as one to come', async (page) => {
+  const { size, took, none } = await loadMade(page, 'nothing');
+  assert.deepEqual({ size, none }, { size: [64, 48], none: true });
+  assert.ok(took < 2000, `took ${took} ms`);
+});
+
+check('a video is in the page, unseen, only while its picture is taken', async (page) => {
+  const seen = await page.evaluate(async () => {
+    const { loadVideoElement } = window.sharedHelperTests.dom;
+    const { drawImage } = CanvasRenderingContext2D.prototype;
+    const url = URL.createObjectURL(await window.sharedHelperTests.makeVideo());
+    /** @type {unknown[]} */
+    const drawnFrom = [];
+    CanvasRenderingContext2D.prototype.drawImage = function draw(/** @type {any[]} */ ...given) {
+      const box = given[0].getBoundingClientRect();
+      const { opacity } = getComputedStyle(given[0]);
+      drawnFrom.push([given[0].isConnected, box.width, box.height, opacity].join(' '));
+      Reflect.apply(drawImage, this, given);
+    };
+    await loadVideoElement(url);
+    await loadVideoElement('data:video/webm,none').catch(() => undefined);
+    return { drawnFrom: [...new Set(drawnFrom)], left: document.querySelectorAll('video').length };
+  });
+  assert.deepEqual(seen, { drawnFrom: ['true 1 1 0'], left: 0 });
+});
+
+check('a browser that draws videos in its page alone sends the picture, too', async (page) => {
+  const seen = await page.evaluate(async () => {
+    const { drawImage } = CanvasRenderingContext2D.prototype;
+    const file = await window.sharedHelperTests.makeVideo();
+    CanvasRenderingContext2D.prototype.drawImage = function draw(/** @type {any[]} */ ...given) {
+      if (given[0] instanceof HTMLVideoElement && !given[0].isConnected) return;
+      Reflect.apply(drawImage, this, given);
+    };
+    const { content, thumbnail } = await window.sharedHelperTests.prepareVideo(file);
+    const bitmap = thumbnail && (await createImageBitmap(thumbnail.blob));
+    const context = document.createElement('canvas').getContext('2d');
+    if (bitmap) context?.drawImage(bitmap, 0, 0);
+    const [red = 0] = context?.getImageData(16, 12, 1, 1).data ?? [];
+    const info = /** @type {any} */ (content.info);
+    return { red: red > 200, hash: info.thumbnail_info['xyz.amorgan.blurhash'] };
+  });
+  assert.equal(seen.red, true);
+  // The average color follows the size and the strongest part: red is all of
+  // the first of its three.
+  const digits =
+    '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz#$%*+,-.:;=?@[]^_{|}~';
+  const average = [...seen.hash.slice(2, 6)].reduce((sum, c) => sum * 83 + digits.indexOf(c), 0);
+  assert.ok(average >= 0xf00000, `the average color is ${average.toString(16)}`);
 });
 
 check('a thumbnail taken as soon as the video is given has its picture', async (page) => {
@@ -1159,22 +1248,24 @@ check('a video whose picture never comes has a size, and no black thumbnail', as
  */
 const copyTheOlderWay = async (page, text) => {
   await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
-  await page.evaluate(async (given) => {
-    const real = navigator.clipboard;
-    await real.writeText('from before');
-    window.lookup = () => real.readText();
-    window.done = [];
-    Object.defineProperty(navigator, 'clipboard', { value: undefined, configurable: true });
-    document.getElementById('copy')?.addEventListener('click', async () => {
-      window.done.push(await window.sharedHelperTests.dom.copyToClipboard(given));
+  return withClipboard(async () => {
+    await page.evaluate(async (given) => {
+      const real = navigator.clipboard;
+      await real.writeText('from before');
+      window.lookup = () => real.readText();
+      window.done = [];
+      Object.defineProperty(navigator, 'clipboard', { value: undefined, configurable: true });
+      document.getElementById('copy')?.addEventListener('click', async () => {
+        window.done.push(await window.sharedHelperTests.dom.copyToClipboard(given));
+      });
+    }, text);
+    await page.click('#copy');
+    await page.waitForFunction(() => window.done.length === 1);
+    return page.evaluate(async () => {
+      const answer = window.done[0];
+      const field = document.querySelectorAll('textarea').length;
+      return { answer, copied: await window.lookup(), left: field };
     });
-  }, text);
-  await page.click('#copy');
-  await page.waitForFunction(() => window.done.length === 1);
-  return page.evaluate(async () => {
-    const answer = window.done[0];
-    const field = document.querySelectorAll('textarea').length;
-    return { answer, copied: await window.lookup(), left: field };
   });
 };
 

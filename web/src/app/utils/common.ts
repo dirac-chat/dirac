@@ -37,18 +37,20 @@ export const waitInWords = (milliseconds: number | undefined): string => {
   const [count, unit] =
     milliseconds < 60_000
       ? [String(Math.ceil(milliseconds / 1000)), 'second']
-      : [millisecondsToMinutes(milliseconds), 'minute'];
+      : // To the nearest minute.
+        [millisecondsToMinutes(milliseconds + 30_000), 'minute'];
   return `${count} ${unit}${count === '1' ? '' : 's'}`;
 };
 
-/** The icon of a file, by the first part of its media type. */
-export const getFileTypeIcon = (icons: Record<IconName, IconSrc>, fileType: string): IconSrc => {
-  const type = fileType.toLowerCase();
-  if (type.startsWith('audio')) return icons.Play;
-  if (type.startsWith('video')) return icons.Vlc;
-  if (type.startsWith('image')) return icons.Photo;
-  return icons.File;
-};
+const MEDIA_ICONS = new Map<string, IconName>([
+  ['image', 'Photo'],
+  ['video', 'Vlc'],
+  ['audio', 'Play'],
+]);
+
+/** The icon of a file, by the first five letters of its media type. */
+export const getFileTypeIcon = (icons: Record<IconName, IconSrc>, fileType: string): IconSrc =>
+  icons[MEDIA_ICONS.get(fileType.slice(0, 5).toLowerCase()) ?? 'File'];
 
 /** A random whole number from `min` to `max`, both included. */
 export const randomNumberBetween = (min: number, max: number): number =>
@@ -112,10 +114,8 @@ export const suffixRename = (name: string, validator: (newName: string) => boole
   return `${name}${suffix}`;
 };
 
-export const replaceSpaceWithDash = (str: string): string => str.replace(/ /g, '-');
+export const replaceSpaceWithDash = (str: string): string => str.split(' ').join('-');
 
-/** The words after a slash command. */
-export const splitWithSpace = (content: string): string[] => {
-  const words = content.trim();
-  return words ? words.split(' ') : [];
-};
+/** The words after a slash command: none where there are only blanks. */
+export const splitWithSpace = (content: string): string[] =>
+  /\S/.test(content) ? content.trim().split(' ') : [];

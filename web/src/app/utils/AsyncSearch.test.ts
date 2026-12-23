@@ -78,6 +78,24 @@ test('a list is searched without regard to case, spaces or the form of letters',
   assert.equal(normalize(' \t '), '');
 });
 
+test('the four letters i of Turkish are one, however they are typed', () => {
+  // With and without a dot, large and small; and a large one's dot by itself.
+  const names = ['\u0130stanbul', 'I\u0307STANBUL', 'istanbul', 'Istanbul', '\u0131stanbul'];
+  names.forEach((name) => {
+    assert.equal(normalize(name), 'istanbul', name);
+    assert.equal(normalize(name, { normalizeUnicode: false }), 'istanbul', name);
+    names.forEach((query) => assert.ok(matchQuery(normalize(name), normalize(query))));
+    // A name another program put in lower case.
+    assert.equal(normalize(name.toLowerCase()), 'istanbul', name);
+    assert.equal(normalize(name.toLocaleLowerCase('tr')), 'istanbul', name);
+    assert.equal(normalize(name.toLocaleUpperCase('tr')), 'istanbul', name);
+  });
+  assert.equal(normalize('DI\u015EARI'), normalize('d\u0131\u015Far\u0131'));
+  assert.equal(normalize('\u0130', { caseSensitive: true }), '\u0130');
+  // Other accents stay.
+  assert.notEqual(normalize('\u00EE'), 'i');
+});
+
 test('what is ignored in a search can be chosen', () => {
   assert.equal(normalize('Ann  Lee', { ignoreWhitespace: false }), 'ann  lee');
   assert.equal(normalize('Ann Lee', { caseSensitive: true }), 'AnnLee');

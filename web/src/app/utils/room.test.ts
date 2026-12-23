@@ -127,6 +127,7 @@ test("a room's icon tells its kind and who may join", () => {
     ['m.space', 'knock', 'SpaceLock'],
     ['m.space', 'private', 'SpaceLock'],
     ['m.space', 'restricted', 'Space'],
+    ['m.space', 'knock_restricted', 'Space'],
     ['m.space', undefined, 'Space'],
     // A voice room looks the same whoever may join.
     ['org.matrix.msc3417.call', 'public', 'VolumeHigh'],
@@ -179,6 +180,12 @@ test('a sticker or a poll without a body is named', () => {
   assert.equal(getEventDisplayBody('m.poll.response', {}), undefined);
 });
 
+test('an event of a type made up to confuse is not named', () => {
+  ['constructor', 'toString', '__proto__', ''].forEach((type) =>
+    assert.equal(getEventDisplayBody(type, {}), undefined, type)
+  );
+});
+
 test('mentions name the people and the room only where there are any', () => {
   assert.deepEqual(getMentionContent([], false), {});
   assert.deepEqual(getMentionContent(['@ann:example.org'], false), {
@@ -189,6 +196,29 @@ test('mentions name the people and the room only where there are any', () => {
     user_ids: ['@bo:example.org', '@ann:example.org'],
     room: true,
   });
+});
+
+test('the spaces of a room come in its order, each before the next with all around it', () => {
+  const map = new Map([
+    ['!room', new Set(['!first', '!second', '!third'])],
+    ['!first', new Set(['!around first', '!third'])],
+    ['!second', new Set(['!around second', '!around first'])],
+    ['!third', new Set(['!around third'])],
+  ]);
+  assert.deepEqual(Array.from(getAllParents(map, '!room')), [
+    '!first',
+    '!around first',
+    '!third',
+    '!around third',
+    '!second',
+    '!around second',
+  ]);
+  // The room opens in the first of these.
+  assert.deepEqual(getOrphanParents(map, '!room'), [
+    '!around first',
+    '!around third',
+    '!around second',
+  ]);
 });
 
 test('a space that lists itself does not get lost inside itself', () => {

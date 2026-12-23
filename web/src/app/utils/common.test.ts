@@ -216,7 +216,10 @@ test('a wait is told in seconds or minutes, and never as none', () => {
     [20_000, '20 seconds'],
     [59_000, '59 seconds'],
     [60_000, '1 minute'],
-    [119_000, '1 minute'],
+    // To the nearest minute.
+    [89_000, '1 minute'],
+    [90_000, '2 minutes'],
+    [119_000, '2 minutes'],
     [180_000, '3 minutes'],
   ];
   cases.forEach(([ms, words]) => assert.equal(waitInWords(ms), words, String(ms)));
