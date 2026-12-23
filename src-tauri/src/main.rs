@@ -15,6 +15,8 @@ mod linux_notifications;
 mod linux_tray;
 #[cfg(target_os = "macos")]
 mod mac_notifications;
+#[cfg(target_os = "macos")]
+mod mac_quit;
 mod media_permission;
 #[cfg(target_os = "macos")]
 mod menu;

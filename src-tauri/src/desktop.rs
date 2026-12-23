@@ -734,6 +734,8 @@ pub fn setup(app: &mut App) -> tauri::Result<()> {
         proxy_supported: webview_proxy_supported(),
     });
     answer_tabs(&app_handle);
+    #[cfg(target_os = "macos")]
+    crate::mac_quit::ask_first(&app_handle);
     #[cfg(target_os = "linux")]
     {
         leave_when_told(&app_handle);
@@ -1468,10 +1470,9 @@ fn request_app_leave(app: &AppHandle, state: &DesktopState, leave: Leave) {
 }
 
 /// For an exit the app did not ask for itself (on macOS, the event loop
-/// ending without a code): when it would lose a message the web client is
-/// still preparing, asks as a Quit does, and says to hold the exit. Quit
-/// from the Dock never comes here: the windowing library ends the app
-/// without an exit request, so that Quit cannot ask.
+/// ending without a code, a Quit from the Dock or the end of the session,
+/// see `mac_quit`): when it would lose a message the web client is still
+/// preparing, asks as a Quit does, and says to hold the exit.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn hold_exit_request(app: &AppHandle) -> bool {
     let Some(state) = app.try_state::<DesktopState>() else {

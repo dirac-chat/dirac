@@ -16,6 +16,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - On Windows, Dirac's window comes back on a screen that is there, and no larger than the screens, after one was unplugged or its scale changed. Its title bar could be out of reach, or the message box below the edge of the screen.
 - On Windows, Dirac loads its window again, in the room you had open, when the page in it stopped working. An error page stayed until you restarted Dirac, and no notifications came any more.
 - On macOS, Dirac's notifications go when you quit it, as on Windows and Linux.
+- On macOS, Quit in the Dock's menu and logging out ask first while a message is still being prepared, as Quit in Dirac's own menu does. The message was lost.
 - A click on a notification opens its room also when Dirac is only just starting or loading its window again. It only brought the window up.
 - A desktop setting that could not be saved, for example because the disk is full, stays as it was. It took effect although Dirac said it had failed, and the tray menu showed it as changed.
 - Quitting no longer asks about a message being sent when there is none any more, after the window had loaded its page again.
