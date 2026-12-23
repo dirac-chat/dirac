@@ -2,15 +2,25 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   dateFor,
+  daysInMonth,
+  daysToMs,
   formatDateTimeLocal,
+  formatDurationShort,
   getToday,
   getYesterday,
+  hour12to24,
+  hour24to12,
+  hoursToMs,
   inSameDay,
   inZone,
+  isKnownTimeZone,
+  minuteDifference,
+  minutesToMs,
   parseDateTimeLocal,
   timeDateAndTime,
   timeDayMonYear,
   timeHourMinute,
+  timeLocaleClock,
   timeShortDate,
   today,
   utcOffsetLabel,
@@ -178,4 +188,139 @@ test('the zones offered are known, with their offsets, and found by name', () =>
   assert.ok(pago && matchesTimeZone(pago, 'pago pago'));
   assert.ok(pago && matchesTimeZone(pago, '-11'));
   assert.ok(pago && !matchesTimeZone(pago, 'kathmandu'));
+});
+
+test('midnight and noon are 12 on a 12-hour clock', () => {
+  assert.equal(timeHourMinute(utc('2026-03-04T00:07'), false, 'UTC'), '12:07 AM');
+  assert.equal(timeHourMinute(utc('2026-03-04T12:07'), false, 'UTC'), '12:07 PM');
+  assert.equal(timeHourMinute(utc('2026-03-04T00:07'), true, 'UTC'), '00:07');
+  for (let hour = 0; hour < 24; hour += 1) {
+    const shown = hour24to12(hour);
+    assert.ok(shown >= 1 && shown <= 12, String(hour));
+    assert.equal(hour12to24(shown, hour >= 12), hour);
+  }
+  assert.equal(hour24to12(0), 12);
+  assert.equal(hour24to12(12), 12);
+  assert.equal(hour24to12(13), 1);
+});
+
+test('only a zone the engine knows is known', () => {
+  ['UTC', KATHMANDU, NEW_YORK].forEach((zone) => {
+    assert.equal(isKnownTimeZone(zone), true, zone);
+    assert.equal(isKnownTimeZone(zone), true, zone);
+  });
+  ['Not/AZone', '', 'Asia/Kathmandu2'].forEach((zone) => {
+    assert.equal(isKnownTimeZone(zone), false, zone);
+    assert.equal(isKnownTimeZone(zone), false, zone);
+  });
+  const ts = new Date(2026, 2, 4, 15, 7).getTime();
+  assert.equal(parseDateTimeLocal('2026-03-04T15:07', 'Not/AZone'), ts);
+  assert.equal(formatDateTimeLocal(ts, 'Not/AZone'), '2026-03-04T15:07');
+  assert.equal(timeShortDate(ts, 'Not/AZone'), 'Mar 4');
+});
+
+test('the seconds and part seconds of a moment do not change its offset', () => {
+  [0, 1, 999, 1000, 59_999].forEach((more) => {
+    assert.equal(zoneOffsetMinutes(utc('2026-03-04T15:07') + more, KATHMANDU), 345);
+    // Before 1970 as well.
+    assert.equal(zoneOffsetMinutes(utc('1969-03-04T15:07') + more, 'UTC'), 0);
+  });
+});
+
+test('the time a retry is due has its seconds, in the zone', () => {
+  const clock = timeLocaleClock(utc('2026-03-04T15:07:05'), KATHMANDU);
+  assert.equal(clock.replace(/\s/g, ' '), '8:52:05 PM');
+  const local = new Date(2026, 2, 4, 9, 7, 5).getTime();
+  [undefined, 'Not/AZone'].forEach((zone) =>
+    assert.equal(timeLocaleClock(local, zone).replace(/\s/g, ' '), '9:07:05 AM')
+  );
+});
+
+test('a month has its days, leap years included', () => {
+  const months = Array.from({ length: 12 }, (_, i) => daysInMonth(i + 1, 2026));
+  assert.deepEqual(months, [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]);
+  assert.equal(daysInMonth(2, 2024), 29);
+  assert.equal(daysInMonth(2, 2000), 29);
+  assert.equal(daysInMonth(2, 2100), 28);
+});
+
+test('days, hours and minutes are counted in milliseconds', () => {
+  assert.equal(minutesToMs(2), 120_000);
+  assert.equal(hoursToMs(2), 7_200_000);
+  assert.equal(daysToMs(2), 172_800_000);
+  assert.equal(daysToMs(0), 0);
+});
+
+test('the minutes between two moments are rounded, whichever is first', () => {
+  const ts = utc('2026-03-04T15:07');
+  assert.equal(minuteDifference(ts, ts), 0);
+  assert.equal(minuteDifference(ts, ts + 29_000), 0);
+  assert.equal(minuteDifference(ts, ts + 31_000), 1);
+  assert.equal(minuteDifference(ts, ts + 89_000), 1);
+  assert.equal(minuteDifference(ts, ts + 91_000), 2);
+  assert.equal(minuteDifference(ts + 600_000, ts), 10);
+});
+
+test('a duration is told in its two largest units', () => {
+  const cases: [number, string][] = [
+    [0, '0s'],
+    [999, '0s'],
+    [45_000, '45s'],
+    [60_000, '1m'],
+    [90_500, '1m 30s'],
+    [3_600_000, '1h'],
+    // The unit after the largest is left out where it is none.
+    [3_605_000, '1h'],
+    [15_300_000, '4h 15m'],
+    [86_400_000, '1d'],
+    [86_400_000 + 300_000, '1d'],
+    [266_400_000, '3d 2h'],
+    [-5_000, '0s'],
+  ];
+  cases.forEach(([ms, text]) => assert.equal(formatDurationShort(ms), text));
+});
+
+test('two moments of the device are on the same day by its own calendar', () => {
+  const at = (day: number, hour: number, minute: number) =>
+    new Date(2026, 2, day, hour, minute).getTime();
+  assert.equal(inSameDay(at(4, 0, 0), at(4, 23, 59), undefined), true);
+  assert.equal(inSameDay(at(4, 23, 59), at(5, 0, 0), undefined), false);
+  // Asked again, and the other way round.
+  assert.equal(inSameDay(at(5, 0, 0), at(4, 23, 59), undefined), false);
+  assert.equal(inSameDay(at(4, 0, 0), at(4, 23, 59), undefined), true);
+});
+
+test('the same moment is on different days of different zones, asked in turn', () => {
+  const nine = utc('2026-03-04T09:00');
+  const eleven = utc('2026-03-04T11:00');
+  for (let i = 0; i < 2; i += 1) {
+    assert.equal(inSameDay(nine, eleven, 'UTC'), true);
+    assert.equal(inSameDay(nine, eleven, KIRITIMATI), false);
+  }
+});
+
+test('the days of a long timeline are told apart quickly, also when asked again', () => {
+  const start = utc('2026-01-01T00:00');
+  const began = performance.now();
+  for (let round = 0; round < 10; round += 1) {
+    for (let i = 1; i < 5000; i += 1) {
+      const changed = !inSameDay(start + (i - 1) * 600_000, start + i * 600_000, KATHMANDU);
+      // Midnight in Kathmandu is 18:15 UTC, which is between two of these.
+      if (round === 0) assert.equal(changed, i % 144 === 110, String(i));
+    }
+  }
+  assert.ok(performance.now() - began < 1500);
+});
+
+test('a date and time as a person enters it may have seconds or no time', () => {
+  assert.equal(parseDateTimeLocal('2026-03-05', KATHMANDU), utc('2026-03-04T18:15'));
+  assert.equal(parseDateTimeLocal('2026-03-05T00:00:30', KATHMANDU), utc('2026-03-04T18:15:30'));
+  assert.equal(parseDateTimeLocal('2026-03-05T00:00:30.5', KATHMANDU), utc('2026-03-04T18:15:30'));
+  assert.equal(parseDateTimeLocal(' 2026-03-05T00:00 ', KATHMANDU), utc('2026-03-04T18:15'));
+  ['2026-3-5', '05/03/2026', '2026-03-05 00:00', '2026-03-05T0:00', '2026-03-05T00:00Z'].forEach(
+    (value) => assert.equal(parseDateTimeLocal(value, KATHMANDU), undefined, value)
+  );
+  // The first moment of 1970 is a moment, not nothing.
+  assert.equal(formatDateTimeLocal(0, 'UTC'), '1970-01-01T00:00');
+  assert.equal(parseDateTimeLocal('1970-01-01T00:00', 'UTC'), 0);
 });
