@@ -274,7 +274,7 @@ await mainViewSuite((check) => {
       await view.button('Start chat').click();
       await card(view).getByText('They are not here').waitFor();
       await view.button('Start chat').click();
-      await card(view).getByText('Too many requests. Try again in 2 minutes.').waitFor();
+      await card(view).getByText('example.org asks you to wait 2 minutes.').waitFor();
       assert.equal(await card(view).getByRole('switch').getAttribute('aria-checked'), 'false');
       await even(view, 'beside a problem');
       await view.button('Start chat').click();

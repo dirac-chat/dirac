@@ -10,6 +10,7 @@ import { useRoomNavigate } from '../../hooks/useRoomNavigate';
 import { useRoomList } from '../../hooks/useRooms';
 import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
 import { useSetMobileNavOpen } from '../../state/mobileNav';
+import { getMxIdServer } from '../../utils/matrix';
 import { Person, PeopleFinder, usePeopleFinder } from '../people-finder';
 import { addressIn, knownPeople, personOf } from '../people-finder/people';
 import { PersonFace } from '../preferences/faces';
@@ -25,6 +26,7 @@ import * as css from './newChat.css';
 
 /** The person picked, and what the chat will be. */
 function Chosen({ person, onOther }: { person: Person; onOther: () => void }) {
+  const own = useAccount();
   const start = useStartChat();
   const card = useRef<HTMLFormElement>(null);
   const running = useRef(false);
@@ -43,7 +45,7 @@ function Chosen({ person, onOther }: { person: Person; onOther: () => void }) {
     try {
       await start(person.userId, encrypted);
     } catch (error) {
-      setProblem(newChatProblem(error));
+      setProblem(newChatProblem(error, getMxIdServer(own) ?? own));
     }
     running.current = false;
     setBusy(false);

@@ -55,10 +55,11 @@ test('a limit says how long to wait', () => {
         code: 'matrix',
         message: 'Too Many Requests',
         matrix: { errcode: 'M_LIMIT_EXCEEDED', status: 429, retryAfterMs },
-      })
+      }),
+      'harbor.example'
     );
-  assert.equal(limited(180_000), 'Too many requests. Try again in 3 minutes.');
-  assert.equal(limited(20_000), 'Too many requests. Try again in 20 seconds.');
-  assert.equal(limited(), 'Too many requests. Try again in a moment.');
-  assert.equal(newChatProblem(new Error('Not allowed')), 'Not allowed');
+  assert.equal(limited(180_000), 'harbor.example asks you to wait 3 minutes.');
+  assert.equal(limited(20_000), 'harbor.example asks you to wait 20 seconds.');
+  assert.equal(limited(), 'harbor.example asks you to wait a moment.');
+  assert.equal(newChatProblem(new Error('Not allowed'), 'harbor.example'), 'Not allowed');
 });

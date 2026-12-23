@@ -33,10 +33,10 @@ export const newChatRequest = (userId: string, encrypted: boolean): JsonValue =>
   initial_state: encrypted ? [encryptionState()] : [],
 });
 
-/** Why the chat was not made: the server's words, or how long to wait. */
-export const newChatProblem = (error: unknown): string => {
+/** Why no chat was made: what the homeserver said, or how long it wants to be left alone. */
+export const newChatProblem = (error: unknown, server: string): string => {
   if (error instanceof BackendError && error.errcode === ErrorCode.M_LIMIT_EXCEEDED) {
-    return `Too many requests. Try again in ${waitInWords(error.matrix?.retryAfterMs)}.`;
+    return `${server} asks you to wait ${waitInWords(error.matrix?.retryAfterMs)}.`;
   }
   return error instanceof Error ? error.message : String(error);
 };
