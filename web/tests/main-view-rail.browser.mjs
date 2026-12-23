@@ -338,6 +338,74 @@ await mainViewSuite((check) => {
     }
   );
 
+  const notSaved = 'The new order could not be saved. Try again.';
+  /** How often the page says it: in a notice, and to a screen reader. */
+  const told = async (page) => [
+    await page.getByRole('button', { name: 'Dismiss' }).count(),
+    await page.getByRole('status').filter({ hasText: notSaved }).count(),
+  ];
+
+  check(
+    'an order of the accounts that is refused goes back, and it says so',
+    { world: threeAccounts },
+    async (view) => {
+      const { page } = view;
+      const old = ['Robin Vale', 'Robin at Work', 'Rowing Club'];
+      const work = tile(view, 'Robin at Work: Home');
+      await tile(view, 'West Wing').waitFor();
+      assert.deepEqual(await groups(view), old);
+      await view.world('refuse', 'accounts.reorder', 'Not now');
+      const from = await middle(work);
+      await page.mouse.move(from.x, from.y);
+      await page.mouse.down();
+      await page.mouse.move(from.x, from.y - 10, { steps: 3 });
+      const gap = await page.getByTestId('account-drop-gap').first().boundingBox();
+      await page.mouse.move(gap.x + gap.width / 2, gap.y + gap.height / 2, { steps: 8 });
+      await page.waitForTimeout(80);
+      await page.mouse.up();
+      await eventually(() => told(page), [1, 1], 'after the drag');
+      await eventually(() => groups(view), old);
+      await page.getByRole('button', { name: 'Dismiss' }).click();
+      await eventually(() => told(page), [0, 0], 'put away');
+      // By the keyboard too, and each time anew.
+      await work.focus();
+      await page.keyboard.press('Alt+ArrowUp');
+      await eventually(() => told(page), [1, 1], 'after the keys');
+      await eventually(() => groups(view), old);
+      // Once an order is saved nothing says otherwise.
+      await view.world('allow', 'accounts.reorder');
+      await work.focus();
+      await page.keyboard.press('Alt+ArrowUp');
+      await eventually(() => groups(view), ['Robin at Work', 'Robin Vale', 'Rowing Club']);
+      await eventually(() => told(page), [0, 0], 'after a saved order');
+    }
+  );
+
+  check(
+    'the sheet for the order of accounts says it by itself when one is refused',
+    { world: threeAccounts, phone: true },
+    async (view) => {
+      const { page } = view;
+      await view.world('refuse', 'accounts.reorder', 'Not now');
+      await tile(view, 'Robin at Work: Home').waitFor();
+      const at0 = await middle(tile(view, 'Robin at Work: Home'));
+      const cdp = await page.context().newCDPSession(page);
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [at0] });
+      await page.locator('[data-drag-source="true"]').first().waitFor();
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+      await page.getByRole('button', { name: 'Reorder Accounts' }).tap();
+      const sheet = page.getByTestId('reorder-accounts');
+      await sheet.getByRole('button', { name: /^Move Robin at Work/ }).focus();
+      await page.keyboard.press('ArrowUp');
+      await sheet.getByRole('alert').filter({ hasText: notSaved }).waitFor();
+      assert.deepEqual(await told(page), [0, 0], 'beside the sheet');
+      await page.keyboard.press('Escape');
+      await sheet.waitFor({ state: 'detached' });
+      await page.waitForTimeout(100);
+      assert.deepEqual(await told(page), [0, 0], 'after the sheet');
+    }
+  );
+
   check(
     'a finger opens, moves and lets go of a space',
     { world: grove, phone: true },

@@ -3,6 +3,7 @@ import React, {
   ReactNode,
   RefObject,
   useCallback,
+  useContext,
   useEffect,
   useMemo,
   useRef,
@@ -85,7 +86,8 @@ import {
   useTouchDrag,
   useTouchReorder,
 } from './touchReorder';
-import { useAccountOrder } from './accountOrder';
+import { ReadFailuresContext } from '../../../features/room/NoticeToasts';
+import { ORDER_NOT_SAVED, useAccountOrder } from './accountOrder';
 import { ReorderAccounts } from './ReorderAccounts';
 import { isPhoneTouchScreen } from '../../../hooks/useScreenSize';
 import * as css from './AccountRail.css';
@@ -680,6 +682,16 @@ export function AccountRail({ scrollRef }: { scrollRef: RefObject<HTMLDivElement
   }, [accounts]);
   const [reordering, setReordering] = useState(false);
   const openReorder = useCallback(() => setReordering(true), []);
+  // A move on the rail that was refused went back. The sheet says so itself,
+  // and what it said is not said again as it closes.
+  const reportFailure = useContext(ReadFailuresContext);
+  const saidInSheet = useRef(false);
+  useEffect(() => {
+    if (!failed) saidInSheet.current = false;
+    else if (reordering) saidInSheet.current = true;
+    const told = failed && !saidInSheet.current;
+    reportFailure('account order', told ? { message: ORDER_NOT_SAVED } : undefined);
+  }, [failed, reordering, reportFailure]);
   useEffect(() => {
     const element = scrollRef.current;
     if (!element) return undefined;
