@@ -9,7 +9,7 @@ use std::{
 };
 
 use super::{
-    support::{Seen, tokio},
+    support::{Seen, tokio, wait_closed},
     *,
 };
 use dirac_protocol::rooms::{ArrangeParams, ArrangedList, ArrangedPlace, SetPinnedParams};
