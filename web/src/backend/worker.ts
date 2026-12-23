@@ -257,6 +257,7 @@ const attach = (port: TabPort) => {
   // A tab that comes while this worker waits hears why.
   if (toldBlocked) port.postMessage({ t: 'blocked', call: olderInCall, sends: olderSending });
   let connected = false;
+  let gone = false;
   /** The tab's key exports under way, for `faults`. */
   const exports = new Set<number>();
   const connect = () => {
@@ -323,6 +324,7 @@ const attach = (port: TabPort) => {
       if (typeof message.build === 'number') tabBuilds.set(port, message.build);
       tellIndexScript(port);
       scope.navigator.locks?.request(message.lock, () => {
+        gone = true;
         ports.delete(port);
         tabBuilds.delete(port);
         if (renewing) tellRenewing();
@@ -402,6 +404,9 @@ const attach = (port: TabPort) => {
   const start = () => {
     connect();
     queued.splice(0).forEach(handle);
+    // It closed while the backend started: its commands are taken in, as
+    // those of any tab that closes, and nothing of it stays open.
+    if (gone) backend?.disconnect(id);
   };
   if (backend || failure !== undefined) start();
   else early.push(start);
