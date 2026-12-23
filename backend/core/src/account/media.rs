@@ -7,13 +7,17 @@ use dirac_protocol::{
 use eyeball::SharedObservable;
 use matrix_sdk::{
     TransmissionProgress,
-    media::{MediaFormat, MediaRequestParameters},
+    media::{MediaFormat, MediaRequestParameters, store::IgnoreMediaRetentionPolicy},
     reqwest::Method,
     ruma::{OwnedMxcUri, events::room::MediaSource},
 };
 
 use super::Active;
 use crate::error::{Context, Result};
+
+/// The largest file put into the media cache: the cache's own default for
+/// one file. A larger one is not copied to be cached.
+const CACHED_WITHIN: usize = 20 * 1024 * 1024;
 
 impl Active {
     /// Uploads a file, telling `progress` how much of it went.
@@ -86,15 +90,48 @@ impl Active {
         if let Some(body) = self.prefetched(request).await? {
             return Ok(body);
         }
+        // The cache is read and written here, not by the SDK's request, which
+        // fails where the cache does: on a full disk, which takes no note of
+        // a read either, no picture would be shown at all.
+        match self.client.media().get_cached_media_content(request).await {
+            Ok(Some(body)) => return Ok(body),
+            Ok(None) => {}
+            Err(error) => tracing::warn!(%error, "could not read the media cache"),
+        }
         let mut resends = crate::error::RESENDS.iter();
-        loop {
-            match self.client.media().get_media_content(request, true).await {
+        let body = loop {
+            match self.client.media().get_media_content(request, false).await {
                 Err(error) if crate::error::dropped_sdk(&error) => match resends.next() {
                     Some(pause) => matrix_sdk::sleep::sleep(*pause).await,
                     None => return Err(error).context("fetching media"),
                 },
-                answer => return answer.context("fetching media"),
+                answer => break answer.context("fetching media")?,
             }
+        };
+        self.cache_media(request, &body).await;
+        Ok(body)
+    }
+
+    /// Puts what the homeserver gave for `request` into the media cache, if
+    /// it is small enough, unless its event was deleted meanwhile. A cache
+    /// that takes no writes, as on a full disk, only means that it is asked
+    /// for again.
+    pub(super) async fn cache_media(&self, request: &MediaRequestParameters, body: &[u8]) {
+        if body.len() > CACHED_WITHIN {
+            return;
+        }
+        let kept = async {
+            let store = (self.client.media_store().lock().await).map_err(|e| e.to_string())?;
+            if self.client.media().is_deleted_media(&request.source) {
+                return Ok(());
+            }
+            store
+                .add_media_content(request, body.to_vec(), IgnoreMediaRetentionPolicy::No)
+                .await
+                .map_err(|e| e.to_string())
+        };
+        if let Err(error) = kept.await {
+            tracing::warn!(%error, "could not write to the media cache");
         }
     }
 
@@ -223,6 +260,63 @@ pub(super) fn as_served(request: &MediaRequestParameters) -> MediaRequestParamet
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Makes every write to the media cache of the account in `dir` fail,
+    /// as a full disk does.
+    #[cfg(not(target_family = "wasm"))]
+    fn fill_the_disk(dir: &std::path::Path) {
+        let mut folders = vec![dir.to_owned()];
+        let mut found = 0;
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(folder).unwrap().flatten() {
+                if entry.path().is_dir() {
+                    folders.push(entry.path());
+                } else if entry.file_name() == "matrix-sdk-media.sqlite3" {
+                    found += 1;
+                    let db = rusqlite::Connection::open(entry.path()).unwrap();
+                    for what in ["INSERT", "UPDATE"] {
+                        db.execute_batch(&format!(
+                            "CREATE TRIGGER no_{what} BEFORE {what} ON media
+                             BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END;"
+                        ))
+                        .unwrap();
+                    }
+                }
+            }
+        }
+        assert_eq!(found, 1, "the media cache");
+    }
+
+    /// The SDK's cache notes when a file was read, so that a full disk
+    /// fails its reads too: also a picture kept from before is asked for.
+    #[cfg(not(target_family = "wasm"))]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn on_a_full_disk_pictures_are_still_shown() {
+        let (_account, active, dir, _) = crate::account::auth::tests::signed_in(|received| {
+            received
+                .path
+                .contains("/media/")
+                .then(|| (200, serde_json::json!("pixels")))
+        })
+        .await;
+        let file = |uri: &str| MediaRequestParameters {
+            source: MediaSource::Plain(uri.into()),
+            format: MediaFormat::File,
+        };
+        let kept = file("mxc://example.org/kept");
+        active.media_content(&kept).await.unwrap();
+        assert!(active.kept_media(&kept).await.unwrap().is_some());
+        fill_the_disk(&dir);
+        for request in [kept, file("mxc://example.org/new")] {
+            let body = active.media_content(&request).await;
+            assert_eq!(body.unwrap(), b"\"pixels\"");
+            let read = active.media_content_within(&request, 1024, None).await;
+            assert!(matches!(
+                read.unwrap(),
+                crate::account::download::Within::Body(body) if body == b"\"pixels\""
+            ));
+        }
+    }
 
     #[test]
     fn a_thumbnail_of_an_encrypted_file_is_asked_for_as_the_file() {

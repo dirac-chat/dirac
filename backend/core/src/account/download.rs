@@ -17,7 +17,6 @@ use aes::{
     cipher::{KeyIvInit, StreamCipher},
 };
 use dirac_protocol::{BackendError, ErrorCode, MatrixErrorInfo};
-use matrix_sdk::media::store::IgnoreMediaRetentionPolicy;
 use matrix_sdk::{
     HttpClient,
     encryption::MediaEncryptionInfo,
@@ -134,11 +133,6 @@ impl Budget {
             .expect("the budget is never closed")
     }
 }
-
-/// The largest file put into the media cache by [`Active::media_content_within`]:
-/// the cache's own default for one file. A larger one is not copied to be
-/// cached.
-const CACHED_WITHIN: u64 = 20 * 1024 * 1024;
 
 /// Reads the rest of `download` into `body`, which never takes more than
 /// `limit` bytes: `false` once the file proved larger, with what was read
@@ -735,7 +729,14 @@ impl Active {
                 Within::Body(body)
             });
         }
-        match cached_within(&self.client, request, limit).await? {
+        // A cache that cannot be read, as on a full disk, holds nothing.
+        let cached = cached_within(&self.client, request, limit)
+            .await
+            .unwrap_or_else(|error| {
+                tracing::warn!(%error.message, "could not read the media cache");
+                Cached::None
+            });
+        match cached {
             Cached::Body(body) => return Ok(Within::Body(body)),
             // A file the send queue holds is on this device only.
             Cached::Larger(size)
@@ -780,22 +781,7 @@ impl Active {
         if !read_within(&mut download, &mut body, limit).await? {
             return Ok(Within::TooLarge(download.total()));
         }
-        if body.len() as u64 > CACHED_WITHIN {
-            return Ok(Within::Body(body));
-        }
-        let store = self
-            .client
-            .media_store()
-            .lock()
-            .await
-            .map_err(|e| BackendError::internal(format!("locking the media cache: {e}")))?;
-        // The media of an event deleted while this was read are not kept.
-        if !self.client.media().is_deleted_media(&request.source) {
-            store
-                .add_media_content(request, body.clone(), IgnoreMediaRetentionPolicy::No)
-                .await
-                .map_err(|e| BackendError::internal(format!("writing the media cache: {e}")))?;
-        }
+        self.cache_media(request, &body).await;
         Ok(Within::Body(body))
     }
 

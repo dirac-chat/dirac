@@ -13,6 +13,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ### Pictures and files
 
+- While the disk is full, pictures, profile pictures and small files are still shown. None of them was, not even those already on your device.
 - A picture loaded ahead of time whose file was cut short, as by a power cut, is loaded again. It stayed broken.
 - Loading pictures ahead of time works again after its database was damaged, or its very first start was cut short. It stayed off for good, and a server of your own did not start.
 
