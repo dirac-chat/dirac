@@ -710,7 +710,7 @@ pub fn setup(app: &mut App) -> tauri::Result<()> {
 
     if let Some(main) = app.get_webview_window(MAIN_WINDOW_LABEL) {
         enable_media(&main);
-        #[cfg(target_os = "linux")]
+        #[cfg(not(target_os = "macos"))]
         reload_when_page_ends(&main);
     }
 
@@ -730,11 +730,9 @@ pub fn setup(app: &mut App) -> tauri::Result<()> {
 /// again. The address keeps the room that was open, and drafts are in the
 /// page's storage. A page that ends again soon after is loaded again after a
 /// growing pause, so one that cannot start does not spin.
-#[cfg_attr(windows, allow(dead_code))]
 #[derive(Default)]
 struct PageEnds(Vec<Instant>);
 
-#[cfg_attr(windows, allow(dead_code))]
 impl PageEnds {
     /// The page's process ended `now`: how long to wait before the page is
     /// loaded again.
@@ -752,7 +750,7 @@ impl PageEnds {
 }
 
 /// Loads the page again when WebKitGTK's page process ends on its own (see
-/// [`PageEnds`]; on macOS `web_content_gone` does).
+/// [`PageEnds`]; elsewhere `web_content_gone` does).
 #[cfg(target_os = "linux")]
 fn reload_when_page_ends(window: &tauri::WebviewWindow) {
     let page = window.as_ref().clone();
@@ -773,6 +771,22 @@ fn reload_when_page_ends(window: &tauri::WebviewWindow) {
                 webkit2gtk::glib::timeout_add_local_once(pause, move || view.reload());
             });
     }) {
+        eprintln!("failed to watch the page's process: {err}");
+    }
+}
+
+/// Loads the page again when WebView2's process of the page ended.
+#[cfg(windows)]
+fn reload_when_page_ends(window: &tauri::WebviewWindow) {
+    let page = window.as_ref().clone();
+    let followed = window.with_webview(move |webview| {
+        let followed = unsafe { webview.controller().CoreWebView2() }
+            .and_then(|core| crate::webview2_ends::follow(&core, move || web_content_gone(&page)));
+        if let Err(err) = followed {
+            eprintln!("failed to watch the page's process: {err}");
+        }
+    });
+    if let Err(err) = followed {
         eprintln!("failed to watch the page's process: {err}");
     }
 }
@@ -1086,14 +1100,16 @@ fn page_gone<R: tauri::Runtime>(webview: &tauri::Webview<R>) {
     apply_screen_gate(webview, |_| {});
 }
 
-/// A window's page is gone with its web content process (macOS): its grants
-/// end with it, and it is loaded again (see [`PageEnds`]), which Tauri does
-/// only for an app that does not ask to be told.
-#[cfg(target_os = "macos")]
+/// A window's page is gone with its process (macOS and Windows): its grants
+/// end with it, and it is loaded again (see [`PageEnds`]). On macOS Tauri
+/// does that only for an app that does not ask to be told; on Windows nothing
+/// does.
+#[cfg(not(target_os = "linux"))]
 pub fn web_content_gone<R: tauri::Runtime>(webview: &tauri::Webview<R>) {
     static ENDS: Mutex<PageEnds> = Mutex::new(PageEnds(Vec::new()));
     crate::media_permission::page_started(webview.label());
     sends_gone(webview);
+    #[cfg(target_os = "macos")]
     page_gone(webview);
     let pause = ENDS
         .lock()
@@ -1101,19 +1117,13 @@ pub fn web_content_gone<R: tauri::Runtime>(webview: &tauri::Webview<R>) {
         .pause(Instant::now());
     eprintln!("the page's process ended; loading the page again");
     let webview = webview.clone();
-    let reload = move || {
+    // Not here, where the webview is still telling of the end.
+    std::thread::spawn(move || {
+        std::thread::sleep(pause);
         if let Err(err) = webview.reload() {
             eprintln!("the page could not be loaded again: {err}");
         }
-    };
-    if pause.is_zero() {
-        reload();
-    } else {
-        std::thread::spawn(move || {
-            std::thread::sleep(pause);
-            reload();
-        });
-    }
+    });
 }
 
 /// Whether the main window's page would be given `kind` (`microphone`,

@@ -37,6 +37,8 @@ mod updates;
 #[cfg(windows)]
 mod webview2_capture;
 #[cfg(windows)]
+mod webview2_ends;
+#[cfg(windows)]
 mod windows_notifications;
 #[cfg(target_os = "macos")]
 mod wkwebview_capture;
