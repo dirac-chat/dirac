@@ -187,7 +187,8 @@ export function RoomView({
     (targetId?: string, follow?: TimelineLiveHandoff) => {
       // What a thread does not hold is shown in the room.
       if (threadRootId) {
-        if (targetId) navigateRoom(roomId, targetId);
+        // Also asked for by an effect, which cannot draw at once.
+        if (targetId) navigateRoom(roomId, targetId, { flushSync: false });
         else if (eventId) {
           navigateRoom(roomId, undefined, { replace: true, flushSync: true }, threadRootId);
         }

@@ -9,7 +9,7 @@ import { useAccount, useReadStreamValue } from '../../backend/hooks';
 import { RoomDetails } from '../../backend/protocol.gen';
 import { aliasOrRoomId, roomIdForAlias } from '../state/rooms';
 import { chooseRoom, forgetChoice } from '../state/leftRoom';
-import { sideSearchKept } from '../features/room/side-search/sideSearch';
+import { isAddressOf, sideSearchKept } from '../features/room/side-search/sideSearch';
 import { useRooms } from './useRooms';
 import { roomToParentsAtom } from '../state/room/roomToParents';
 import { RoomToParents } from '../../types/matrix/room';
@@ -58,19 +58,22 @@ export const useRoomNavigate = (spaceGraph?: RoomToParents) => {
   // Within the room already open, the search beside it stays: every way back
   // to its newest messages, out of a thread or to another message keeps it,
   // without having to know of it. `keep` says otherwise what stays.
+  // Within it, a message is gone to at once: what is typed and sent next would
+  // otherwise keep it waiting on a slow machine, and be scrolled away by it.
   const navigateRoom = useCallback(
     (
       roomId: string,
       eventId?: string,
-      opts?: NavigateOptions,
+      givenOpts?: NavigateOptions,
       threadRootId?: string,
-      keep: RoomAddressSuffix = {
-        search: sideSearchKept(
-          window.location.href,
-          (idOrAlias) => idOrAlias === roomId || roomIdForAlias(rooms, idOrAlias) === roomId
-        ),
-      }
+      givenKeep?: RoomAddressSuffix
     ) => {
+      const isRoom = (idOrAlias: string) =>
+        idOrAlias === roomId || roomIdForAlias(rooms, idOrAlias) === roomId;
+      const { href } = window.location;
+      const keep = givenKeep ?? { search: sideSearchKept(href, isRoom) };
+      const opts =
+        eventId && isAddressOf(href, isRoom) ? { flushSync: true, ...givenOpts } : givenOpts;
       const current = gate.begin();
       forgetChoice();
       const roomIdOrAlias = aliasOrRoomId(rooms, roomId);

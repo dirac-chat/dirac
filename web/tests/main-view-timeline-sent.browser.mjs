@@ -51,6 +51,24 @@ await mainViewSuite((check) => {
     });
   });
 
+  check('a message sent right after a jump to another', slowMachine, async (view) => {
+    const { keyboard } = view.page;
+    await view.openRoom('Trail Notes');
+    await view.sees(view.message('Trail note 260'));
+    await view.world('patch', TRAIL, '$note-215', { highlighted: true });
+    await view.button('Recent mentions').click();
+    const mention = view.button('Go to the message of Bram Tenfold');
+    await mention.waitFor();
+    await slow(view, 6);
+    await mention.click();
+    await view.composer.click();
+    await keyboard.type('On my', { delay: 60 });
+    assert.equal(await view.inSight(view.message('Trail note 215')), true, 'there while typing');
+    await keyboard.type(' way', { delay: 60 });
+    await keyboard.press('Enter');
+    await seenSent(view, 'On my way');
+  });
+
   check('a message sent as older ones come in', slowMachine, async (view) => {
     await view.world('hold', 'timeline.paginate');
     await view.openRoom('Trail Notes');

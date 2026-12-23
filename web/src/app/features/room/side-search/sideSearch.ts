@@ -156,6 +156,19 @@ export const coverRoom = (): (() => void) => {
   };
 };
 
+/** Whether the address `href` is that of a room, with or without a message or thread in it. */
+export const isAddressOf = (href: string, isRoom: (idOrAlias: string) => boolean): boolean =>
+  addressOf(href)
+    .split('?', 1)[0]
+    .split('/')
+    .some((segment) => {
+      try {
+        return isRoom(decodeURIComponent(segment));
+      } catch {
+        return false;
+      }
+    });
+
 /**
  * The query of a room's new address when that room is the one already open:
  * what is open beside it, as the address `href` holds it now (the cursor of
@@ -165,24 +178,12 @@ export const coverRoom = (): (() => void) => {
  * beside it, and goes for the message jumped to.
  */
 export const sideSearchKept = (href: string, isRoom: (idOrAlias: string) => boolean): string => {
-  const address = addressOf(href);
-  const queryAt = address.indexOf('?');
-  if (queryAt < 0) return '';
+  if (!addressOf(href).includes('?')) return '';
   let params = addressParams(href);
   if (covers > 0) params = withBeside(params);
   if (params.get(SIDE_PARAM) !== '1' && !besideOf(params)) return '';
   const query = `?${params.toString()}`;
-  const open = address
-    .slice(0, queryAt)
-    .split('/')
-    .some((segment) => {
-      try {
-        return isRoom(decodeURIComponent(segment));
-      } catch {
-        return false;
-      }
-    });
-  return open ? sideSearchCarried(query) : '';
+  return isAddressOf(href, isRoom) ? sideSearchCarried(query) : '';
 };
 
 /**
