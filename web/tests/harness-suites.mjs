@@ -144,6 +144,7 @@ const SUITES = {
   'card-parts': { prefix: 'CARD_PARTS', html: ['tests/card-parts.html'] },
   'page-parts': { prefix: 'PAGE_PARTS', html: ['tests/page-parts.html'] },
   'top-banner': { prefix: 'TOP_BANNER', html: ['tests/top-banner.html'] },
+  'app-questions': { prefix: 'APP_QUESTIONS', html: ['tests/app-questions.html'] },
   'notification-highlights': {
     prefix: 'NOTIFICATION',
     html: ['tests/notification-highlights.html'],

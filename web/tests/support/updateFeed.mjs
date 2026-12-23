@@ -35,7 +35,7 @@ const makeKey = () => {
 
 /**
  * Starts the feed. `offer` is the version it names, with `file` as the
- * update; `forge()` signs with another key; `hold()` keeps every answer
+ * update and `changes`, if set, as the changelog section; `forge()` signs with another key; `hold()` keeps every answer
  * (`'feed'`) or download (`'file'`) back until `release()`. `looks` and
  * `downloads` count what was asked for. `stop()` refuses connections until
  * `start()`.
@@ -45,6 +45,8 @@ export const startUpdateFeed = async (file) => {
   const feed = {
     key: key.publicKey,
     offer: '0.0.1',
+    /** @type {string | undefined} */
+    changes: undefined,
     looks: 0,
     downloads: 0,
   };
@@ -88,7 +90,12 @@ export const startUpdateFeed = async (file) => {
         );
         response.writeHead(200, { 'Content-Type': 'application/json' });
         response.end(
-          JSON.stringify({ version: feed.offer, notes: 'Notes of the release.', platforms })
+          JSON.stringify({
+            version: feed.offer,
+            notes: 'Notes of the release.',
+            changes: feed.changes,
+            platforms,
+          })
         );
         return;
       }
