@@ -67,6 +67,8 @@ export const focusComposer = () => {
 
 /** Set while the search column is open beside the room. */
 export const SIDE_PARAM = 'search';
+/** A search was sent from the bar, and the results beside the room are to have the keyboard. */
+export const resultsToFocusAtom = atom(false);
 /** Rises each time the search the column shows is sent again, to be read anew. */
 export const searchAgainAtom = atom(0);
 /** Set to open the column with its full filters showing. */

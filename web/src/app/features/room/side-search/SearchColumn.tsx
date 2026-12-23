@@ -1,6 +1,6 @@
-import React, { KeyboardEvent, useCallback, useMemo, useRef, useState } from 'react';
+import React, { KeyboardEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Box, Icon, IconButton, Icons, Scroll, Text, config } from 'folds';
-import { useAtomValue } from 'jotai';
+import { useAtom, useAtomValue } from 'jotai';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { useRoomSummary, useRooms } from '../../../hooks/useRooms';
 import { allOfScope } from '../../message-search/filterValues';
@@ -15,6 +15,7 @@ import {
   SEARCH_COLUMN_WIDTH,
   focusComposer,
   fullPageSearch,
+  resultsToFocusAtom,
   searchAgainAtom,
   useGlobalRooms,
   useSideSearchRooms,
@@ -63,6 +64,14 @@ export function SearchColumn({ room }: SearchColumnProps) {
   // open over them (a menu, the filters, a picker) takes it; the bar above
   // handles its own.
   const columnRef = useRef<HTMLDivElement>(null);
+  // After a search was sent the keyboard goes on from its results: they stand
+  // behind the whole timeline otherwise, which nobody tabs through.
+  const [toFocus, setToFocus] = useAtom(resultsToFocusAtom);
+  useEffect(() => {
+    if (!toFocus) return;
+    setToFocus(false);
+    if (document.activeElement === document.body) columnRef.current?.focus({ preventScroll: true });
+  }, [toFocus, setToFocus]);
   const overOpen = useRef(false);
   const noteOverlay = (event: KeyboardEvent) => {
     if (event.key === 'Escape') overOpen.current = overlayOpen();
@@ -122,9 +131,13 @@ export function SearchColumn({ room }: SearchColumnProps) {
       shrink="No"
       data-testid="search-column"
       ref={columnRef}
+      role="region"
+      aria-label="Search results"
+      tabIndex={-1}
       onKeyDownCapture={noteOverlay}
       onKeyDown={onKeyDown}
       style={{
+        outline: 'none',
         width: SEARCH_COLUMN_WIDTH,
         height: '100%',
         paddingBottom: 'var(--column-inset-bottom, 0px)',

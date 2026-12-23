@@ -60,6 +60,7 @@ import {
   chipsFitting,
   focusComposer,
   fullPageSearch,
+  resultsToFocusAtom,
   searchAgainAtom,
   sideSearchFits,
   sideSearchId,
@@ -223,6 +224,7 @@ export function HeaderSearchBar({ room, direct, autoFocus, onDone }: HeaderSearc
     return next;
   };
   const askAgain = useSetAtom(searchAgainAtom);
+  const focusResults = useSetAtom(resultsToFocusAtom);
   const submit = (withFilters = false) => {
     const next = searchParamsOf(draft, withFilters);
     setAnchor(undefined);
@@ -238,6 +240,7 @@ export function HeaderSearchBar({ room, direct, autoFocus, onDone }: HeaderSearc
       navigate(`${path}?${fullPageSearch(next)}`);
       return;
     }
+    if (!withFilters) focusResults(true);
     // The same search once more: what came since is found.
     if (sent && !withFilters && sideSearchId(`?${next.toString()}`) === search) {
       askAgain((count) => count + 1);

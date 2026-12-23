@@ -101,6 +101,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Results from the search index of this device show within two seconds, also when your homeserver is slow or away. They waited until it had told the names of people who had left a room.
 - After Escape closed the filters under the search bar of a room, a click in the bar opens them again.
 - A message search started in a direct chat searches that chat, also on a phone and in the full search. There it searched every other room and left the chat out. When you leave the only room you had chosen for a search, its results go and those of all other rooms no longer come in their place.
+- After a search from the bar of a room, the Tab key goes on from the results. They stood behind every message of the room.
 - In Safari, in the Mac app and on an iPad, a room, pin or space can be dragged again right after one was let go outside its list. That next drag did nothing.
 - In a space's lobby, the first spaces and rooms on the screen can always be dragged to another place. They often stayed where they were, in Safari almost always.
 - On a slow device, what you open from a menu stays open. It could close again at once, as if nothing had happened.

@@ -132,6 +132,43 @@ await mainViewSuite((check) => {
     await view.ready();
   });
 
+  check('the keyboard goes on from the results of a search', { at }, async (view) => {
+    const { page } = view;
+    const focused = () =>
+      page.evaluate(() => {
+        const { activeElement: element } = document;
+        const result = element.closest('[data-testid="search-result"]');
+        return `${element.getAttribute('aria-label') ?? element.innerText.trim()} ${
+          result?.getAttribute('data-event-id') ?? ''
+        }`.trim();
+      });
+    await field(view).focus();
+    await page.keyboard.type('note 7');
+    await page.keyboard.press('Enter');
+    await count(view, '11 results');
+    assert.equal(await focused(), 'Search results');
+    let steps = 0;
+    while ((await focused()) !== 'Open $note-79' && steps < 8) {
+      await page.keyboard.press('Tab');
+      steps += 1;
+    }
+    assert.equal(await focused(), 'Open $note-79');
+    await page.keyboard.press('Enter');
+    await view.sees(view.message('Trail note 79'));
+
+    // A letter typed still goes to the message box, and none is lost.
+    await field(view).focus();
+    await page.keyboard.press('Enter');
+    await eventually(focused, 'Search results');
+    await page.keyboard.type('hi');
+    await eventually(() => view.composer.innerText(), 'hi');
+    // Escape in the results closes them.
+    await column(view).getByRole('button', { name: 'Open' }).first().focus();
+    await page.keyboard.press('Escape');
+    await column(view).waitFor({ state: 'detached' });
+    await view.ready();
+  });
+
   check('a late answer never takes the place of a later search', { at }, async (view) => {
     await view.world('holdSearch', 'note 7');
     await view.world('holdSearch', 'note 25');
