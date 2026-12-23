@@ -69,7 +69,9 @@ export const ALLOWED_BLOB_MIME_TYPES = [
 
 export const FALLBACK_MIMETYPE = 'application/octet-stream';
 
-export const normalizeMimeType = (mimeType?: string) => mimeType?.split(';')[0]?.trim().toLowerCase();
+/** A type without its parameters; what a message gives for one may be no text at all. */
+export const normalizeMimeType = (mimeType?: string): string | undefined =>
+  typeof mimeType === 'string' ? mimeType.split(';')[0]?.trim().toLowerCase() : undefined;
 
 /** Whether a type names an SVG: a document that draws a picture, not a picture. */
 export const isPictureDocumentMimeType = (mimeType?: unknown): boolean =>

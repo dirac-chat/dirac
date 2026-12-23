@@ -232,6 +232,12 @@ export function MNotice({ edited, content, renderBody, renderUrlsPreview }: MNot
   );
 }
 
+/** The first of the values that is a text: a message can hold anything in any place. */
+const firstText = (...values: unknown[]): string | undefined =>
+  values.find((value): value is string => typeof value === 'string');
+const nameOfFile = (content: { filename?: unknown; body?: unknown }, unnamed: string): string =>
+  firstText(content.filename, content.body, unnamed) ?? unnamed;
+
 type RenderImageContentProps = {
   packMedia?: boolean;
   body: string;
@@ -282,7 +288,7 @@ export function MImage({ content, renderImageContent, outlined }: MImageProps) {
           body: plainBodyOf({ ...content }) || 'Image',
           filename: typeof content.filename === 'string' ? content.filename : undefined,
           info: imgInfo,
-          mimeType: imgInfo?.mimetype,
+          mimeType: firstText(imgInfo?.mimetype),
           url: mxcUrl,
           encInfo: content.file,
           markedAsSpoiler: content[MATRIX_SPOILER_PROPERTY_NAME] === true,
@@ -320,7 +326,7 @@ export function MVideo({ content, renderAsFile, renderVideoContent, outlined }: 
     return <BrokenContent />;
   }
 
-  const filename = content.filename ?? content.body ?? 'Video';
+  const filename = nameOfFile(content, 'Video');
 
   return (
     <Attachment outlined={outlined}>
@@ -377,7 +383,7 @@ export function MAudio({ content, renderAsFile, renderAudioContent, outlined }: 
     return <BrokenContent />;
   }
 
-  const filename = content.filename ?? content.body ?? 'Audio';
+  const filename = nameOfFile(content, 'Audio');
   return (
     <Attachment outlined={outlined}>
       <AttachmentHeader>
@@ -423,6 +429,7 @@ type MFileProps = {
 export function MFile({ content, renderFileContent, outlined }: MFileProps) {
   const fileInfo = content?.info;
   const mxcUrl = content.file?.url ?? content.url;
+  const mimeType = firstText(fileInfo?.mimetype) ?? FALLBACK_MIMETYPE;
 
   if (typeof mxcUrl !== 'string') {
     return <BrokenContent />;
@@ -431,17 +438,14 @@ export function MFile({ content, renderFileContent, outlined }: MFileProps) {
   return (
     <Attachment outlined={outlined}>
       <AttachmentHeader>
-        <FileHeader
-          body={content.filename ?? content.body ?? 'Unnamed File'}
-          mimeType={fileInfo?.mimetype ?? FALLBACK_MIMETYPE}
-        />
+        <FileHeader body={nameOfFile(content, 'Unnamed File')} mimeType={mimeType} />
       </AttachmentHeader>
       <AttachmentBox>
         <AttachmentContent>
           {renderFileContent({
-            body: content.filename ?? content.body ?? 'File',
+            body: nameOfFile(content, 'File'),
             info: fileInfo ?? {},
-            mimeType: fileInfo?.mimetype ?? FALLBACK_MIMETYPE,
+            mimeType,
             url: mxcUrl,
             encInfo: content.file,
           })}
@@ -496,7 +500,7 @@ export function MSticker({ content, renderImageContent }: MStickerProps) {
         packMedia: true,
         body: plainBodyOf({ ...content }) || 'Sticker',
         info: imgInfo,
-        mimeType: imgInfo?.mimetype,
+        mimeType: firstText(imgInfo?.mimetype),
         url: mxcUrl,
         encInfo: content.file,
         markedAsSpoiler: content[MATRIX_SPOILER_PROPERTY_NAME] === true,

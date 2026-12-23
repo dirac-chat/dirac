@@ -41,6 +41,7 @@ import {
   Username,
   UsernameBold,
 } from '../../components/message';
+import { TimelineEventErrorBoundary } from '../../components/error-boundary';
 import { RenderMessageContent } from '../../components/RenderMessageContent';
 import { Image } from '../../components/media';
 import { ImageViewer } from '../../components/image-viewer';
@@ -631,21 +632,23 @@ function SearchResultGroupView({
                     </Chip>
                   </Box>
                 </Box>
-                {showReply && (
-                  <ResultReply
-                    roomId={room.roomId}
-                    eventId={replyId}
-                    threadRootId={threadRootId}
-                    onOpen={onOpen}
-                    senderLook={senderLook}
-                  />
-                )}
-                <MediaShownForProvider roomId={room.roomId} eventId={event.event_id}>
-                  {renderBody(event, displayName)}
-                </MediaShownForProvider>
-                {item.indexed && item.indexed.reactions.length > 0 && (
-                  <SearchResultReactions reactions={item.indexed.reactions} />
-                )}
+                <TimelineEventErrorBoundary eventType={event.type} inset="0">
+                  {showReply && (
+                    <ResultReply
+                      roomId={room.roomId}
+                      eventId={replyId}
+                      threadRootId={threadRootId}
+                      onOpen={onOpen}
+                      senderLook={senderLook}
+                    />
+                  )}
+                  <MediaShownForProvider roomId={room.roomId} eventId={event.event_id}>
+                    {renderBody(event, displayName)}
+                  </MediaShownForProvider>
+                  {item.indexed && item.indexed.reactions.length > 0 && (
+                    <SearchResultReactions reactions={item.indexed.reactions} />
+                  )}
+                </TimelineEventErrorBoundary>
               </ModernLayout>
             </SequenceCard>
           );

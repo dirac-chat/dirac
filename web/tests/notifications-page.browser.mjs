@@ -516,6 +516,53 @@ await mainViewSuite((check) => {
     await eventually(() => view.title.innerText(), 'Harbor Plans');
   });
 
+  check('each message stands for itself, whatever the others hold', {}, async (view) => {
+    const { page } = view;
+    const file = { msgtype: 'm.file', url: 'mxc://x.org/f', body: 'plan.pdf' };
+    const picture = { msgtype: 'm.image', url: 'mxc://x.org/p', body: 'bay.png' };
+    const said = {
+      first: { msgtype: 'm.text', body: 'The first one' },
+      type: { ...file, info: { mimetype: 5 } },
+      name: { ...file, filename: { of: 'a plan' } },
+      nameless: { ...file, body: 7 },
+      film: { ...file, msgtype: 'm.video', info: { mimetype: {} } },
+      picture: { ...picture, info: { mimetype: [], thumbnail_info: { mimetype: 5 } } },
+      raised: {
+        msgtype: 'm.text',
+        body: 'a2',
+        format: 'org.matrix.custom.html',
+        formatted_body: 'a<sup>2</sup>',
+      },
+      last: { msgtype: 'm.text', body: 'The last one' },
+    };
+    const ids = Object.keys(said).map((name) => `$${name}`);
+    await view.link('Notifications').waitFor();
+    for (const [name, content] of Object.entries(said)) {
+      const body = { t: 'message', eventType: 'm.room.message', content };
+      await write(view, HARBOR, { id: `$${name}`, sender: ADA, body }, { messages: ids.length });
+    }
+    // One element that cannot be made, so that its message cannot be drawn.
+    await page.evaluate(() => {
+      const make = document.createElement.bind(document);
+      document.createElement = (name, options) => {
+        if (name === 'sup') throw new Error('No such element here');
+        return make(name, options);
+      };
+    });
+    await open(view, [ids.map((id) => ({ roomId: HARBOR, id }))]);
+    await row(view, '$first').getByText('The first one').waitFor();
+    await row(view, '$last').getByText('The last one').waitFor();
+    await row(view, '$type').getByText('plan.pdf').waitFor();
+    await row(view, '$name').getByText('plan.pdf').first().waitFor();
+    await row(view, '$nameless').getByText('Unnamed File').waitFor();
+    await row(view, '$film').getByText('plan.pdf').waitFor();
+    const failed = says(view, "Couldn't display this message (m.room.message)");
+    assert.equal(await failed.count(), 1);
+    // Who wrote it and the way to it are still there.
+    await row(view, '$raised').getByText('Ada Quill').waitFor();
+    await row(view, '$raised').getByRole('button', { name: 'Open: Ada Quill' }).waitFor();
+  });
+
   const looks = { wide: {}, narrow: { viewport: { width: 760, height: 900 } }, phone: PHONE };
   Object.entries(looks).forEach(([name, screen]) => {
     check(`lines, headings and buttons keep their measure, ${name}`, { screen }, async (view) => {
