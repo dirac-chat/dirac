@@ -13,7 +13,7 @@ fn key(first: u8, identity: &str) -> Key {
 }
 
 fn content() -> Value {
-    json!({ "v": 1, "account": { "keyword:tea": { "v": true, "t": 5 } }, "you": {} })
+    json!({ "v": 1, "account": { "keyword:teapot": { "v": true, "t": 5 } }, "you": {} })
 }
 
 #[test]
@@ -21,7 +21,8 @@ fn what_is_sealed_opens_with_the_same_key_and_shows_nothing() {
     let (me, key) = (user_id!("@me:example.org"), key(1, "identity"));
     let event = seal(&content(), me, &key).unwrap();
     let text = event.to_string();
-    assert!(!text.contains("tea") && !text.contains("keyword"));
+    // Words too long to stand in it by chance.
+    assert!(!text.contains("teapot") && !text.contains("keyword"));
     let opened = open(&text, me, &key).unwrap();
     assert_eq!(opened.len(), STEP);
     assert_eq!(serde_json::from_str::<Value>(&opened).unwrap(), content());

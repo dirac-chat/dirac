@@ -117,7 +117,7 @@ const NOTES = {
     'Some settings stored on this device were damaged. Dirac took them from your account instead.',
 };
 
-/** Something that is said once: of the encrypted settings on Privacy, else wherever it matters. */
+/** Something that is said once: of the encrypted settings on Privacy, else on every page. */
 function SaidOnce({ page }: { page: PageId }) {
   const { note, noted } = useSettingsSet('you');
   if (!note || (page !== 'privacy' && note !== 'startedOver')) return null;
@@ -135,7 +135,7 @@ export function PageNotices({ page, who }: { page: PageId; who: AccountSummary }
   return (
     <>
       <Differs page={page} />
-      {(yours || accounts) && <SaidOnce page={page} />}
+      <SaidOnce page={page} />
       {yours && <NotTaken names={PARTS.yours} />}
       {accounts && <NotTaken names={PARTS.accounts} account={who.account} />}
     </>
