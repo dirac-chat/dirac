@@ -49,7 +49,10 @@ if (!phone) throw new Error(serial ? `no Android device ${serial}` : 'no Android
 await phone.shell(`pm grant ${pkg} android.permission.POST_NOTIFICATIONS`).catch(() => undefined);
 const page = await (await phone.webView({ pkg })).page();
 const errors = [];
-page.on('pageerror', (error) => errors.push(error.message));
+page.on('pageerror', ({ message }) => {
+  // The shell answers what the page asked before a reload, in one that is not there yet.
+  if (!message.endsWith("(reading 'runCallback')")) errors.push(message);
+});
 const capture = async (name) => {
   if (shots) writeFileSync(`${shots}/${name}.png`, await phone.screenshot());
 };
