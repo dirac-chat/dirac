@@ -31,11 +31,11 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: true
           persist-credentials: false
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
           cache: npm
@@ -45,7 +45,7 @@ jobs:
       - name: Install the web client's dependencies
         run: npm ci --prefix web
       - uses: ./.github/actions/backend-web
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: desktop-smoke-wasm-${{ github.run_attempt }}
           path: web/backend-pkg
@@ -58,10 +58,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 110
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
       - name: Start disposable Synapse, peer and quick tunnel
@@ -92,7 +92,7 @@ jobs:
           done
           test -s "$fixture/lease.json"
       - name: Publish the lease while the fixture is running
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: desktop-smoke-lease-${{ github.run_attempt }}
           path: ${{ runner.temp }}/desktop-smoke-fixture/lease.json
@@ -141,11 +141,11 @@ jobs:
         run: |
           echo "SMOKE_LEASE=$RUNNER_TEMP/desktop-smoke-lease/lease.json" >> "$GITHUB_ENV"
           echo "SMOKE_RESULTS=$RUNNER_TEMP/desktop-smoke-result.json" >> "$GITHUB_ENV"
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: true
           persist-credentials: false
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
           cache: npm
@@ -159,7 +159,7 @@ jobs:
           if [[ "$RUNNER_OS" == macOS ]]; then
             rustup target add aarch64-apple-darwin x86_64-apple-darwin
           fi
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: src-tauri
           cache-on-failure: true
@@ -167,7 +167,7 @@ jobs:
         run: |
           npm ci
           npm ci --prefix web
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: desktop-smoke-wasm-${{ github.run_attempt }}
           path: web/backend-pkg
@@ -246,7 +246,7 @@ jobs:
           "$tools/node_modules/.bin/appium" driver install --source npm appium-mac2-driver@5.2.1
           echo "APPIUM_HOME=$APPIUM_HOME" >> "$GITHUB_ENV"
           echo "SMOKE_APPIUM=$tools/node_modules/.bin/appium" >> "$GITHUB_ENV"
-      - uses: actions/setup-go@v6
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         if: runner.os == 'macOS'
         id: go
         continue-on-error: true
@@ -286,7 +286,7 @@ jobs:
           echo "SMOKE_LIVEKIT=$executable" >> "$GITHUB_ENV"
       # Both jobs are already running. A dependency on the fixture would wait
       # for its job to finish and tear down the tunnel before we can use it.
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: always()
         id: lease
         continue-on-error: true
@@ -297,7 +297,7 @@ jobs:
         if: always() && steps.lease.outcome == 'failure'
         shell: bash
         run: sleep 30
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: always() && steps.lease.outcome == 'failure'
         continue-on-error: true
         with:
@@ -386,7 +386,7 @@ jobs:
           fi
           rm -f "$RUNNER_TEMP/desktop-smoke-lease/lease.json" "$RUNNER_TEMP/desktop-smoke-livekit.yaml"
           cat "$SMOKE_RESULTS"
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: desktop-smoke-${{ matrix.platform }}-${{ github.run_attempt }}
@@ -403,11 +403,11 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: true
           persist-credentials: false
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
           cache: npm
@@ -418,14 +418,14 @@ jobs:
         run: |
           rustup show active-toolchain || rustup toolchain install
           rustup target add aarch64-apple-darwin x86_64-apple-darwin
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: src-tauri
       - name: Install dependencies
         run: |
           npm ci
           npm ci --prefix web
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: desktop-smoke-wasm-${{ github.run_attempt }}
           path: web/backend-pkg
@@ -451,7 +451,7 @@ jobs:
           done
           grep -a -q -- '_setScreenCaptureEnabled' "$app/Contents/MacOS/Dirac"
           echo 'universal, signed ad hoc, chat.dirac, no probe, screen gate present'
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: macos-release-bundle-${{ github.run_attempt }}
           path: src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg

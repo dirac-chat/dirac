@@ -4,9 +4,12 @@
 
 version: 2
 updates:
-  # Workflow actions are pinned by major version, so every update is grouped.
+  # Workflow actions are pinned by commit, with the version in a comment that is
+  # updated with it, so every update is grouped.
   - package-ecosystem: github-actions
-    directory: /
+    directories:
+      - /
+      - /.github/actions/*
     schedule:
       interval: monthly
     open-pull-requests-limit: 2

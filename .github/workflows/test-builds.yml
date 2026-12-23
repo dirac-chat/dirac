@@ -51,7 +51,7 @@ jobs:
             echo "::error::Test builds are made from master only"
             exit 1
           fi
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: refs/heads/master
           fetch-depth: 0
@@ -64,7 +64,7 @@ jobs:
             exit 1
           fi
           git checkout --detach "$GITHUB_SHA"
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
       - name: Test version
@@ -106,11 +106,11 @@ jobs:
     if: inputs.android || needs.check.outputs.desktop-count != '0'
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: true
           persist-credentials: false
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
           cache: npm
@@ -118,7 +118,7 @@ jobs:
       - name: Install the web client's dependencies
         run: npm ci --prefix web
       - uses: ./.github/actions/backend-web
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: backend-web
           path: web/backend-pkg
@@ -141,11 +141,11 @@ jobs:
       TEST_VERSION: ${{ needs.check.outputs.version }}
       TEST_VERSION_CODE: ${{ needs.check.outputs.version-code }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: true
           persist-credentials: false
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
           cache: npm
@@ -156,7 +156,7 @@ jobs:
         env:
           ANDROID_GOOGLE_SERVICES_JSON: ${{ secrets.ANDROID_GOOGLE_SERVICES_JSON }}
         run: node scripts/prepare-android-firebase-ci.mjs
-      - uses: actions/setup-java@v6
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: '17'
@@ -170,14 +170,14 @@ jobs:
         run: |
           rustup show active-toolchain || rustup toolchain install
           rustup target add aarch64-linux-android armv7-linux-androideabi
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: src-tauri
       - name: Install dependencies
         run: |
           npm ci
           npm ci --prefix web
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: backend-web
           path: web/backend-pkg
@@ -191,7 +191,7 @@ jobs:
       # Gradle's downloads, kept between runs. Here, after the generated project exists: the cache
       # key is the hash of its build files. The MIT-licensed provider over the Actions cache; only
       # runs on master write to it.
-      - uses: gradle/actions/setup-gradle@v6
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
         with:
           cache-provider: basic
           add-job-summary: on-failure
@@ -279,7 +279,7 @@ jobs:
             echo
             echo "The unstripped native libraries, for symbolizing a crash of this build, are in \`dirac-test-android-symbols\`."
           } >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dirac-test-android
           path: out/dirac-test-*.apk
@@ -287,7 +287,7 @@ jobs:
           retention-days: 7
       # The APK's libraries are stripped. Cargo's own output keeps the symbols, which turn the
       # offsets of a crash report into function names (llvm-symbolizer, ndk-stack).
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dirac-test-android-symbols
           path: |
@@ -314,11 +314,11 @@ jobs:
       PLATFORM: ${{ matrix.name }}
       CARGO_PROFILE_RELEASE_STRIP: ${{ matrix.name != 'windows' && 'symbols' || 'none' }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: true
           persist-credentials: false
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
           cache: npm
@@ -347,14 +347,14 @@ jobs:
             rustup target add aarch64-apple-darwin x86_64-apple-darwin
           fi
           rustc --version
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: src-tauri
       - name: Install dependencies
         run: |
           npm ci
           npm ci --prefix web
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: backend-web
           path: web/backend-pkg
@@ -450,7 +450,7 @@ jobs:
               echo "Binary: $symbols."
             fi
           } >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dirac-test-${{ matrix.name }}
           path: out/

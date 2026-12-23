@@ -36,8 +36,9 @@ jobs:
     outputs:
       build: ${{ steps.publication.outputs.build }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           ref: refs/heads/master
           fetch-depth: 0
       - name: Require the triggering commit to be on master
@@ -49,7 +50,7 @@ jobs:
             exit 1
           fi
           git checkout --detach "$GITHUB_SHA"
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
       - name: Check whether this tag is already published
@@ -70,10 +71,11 @@ jobs:
       windows-signing: ${{ steps.signing.outputs.windows-signing }}
       macos-signing: ${{ steps.signing.outputs.macos-signing }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           submodules: true
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
       - name: Version fields and changelog match the release version
@@ -123,7 +125,7 @@ jobs:
         if: steps.signing.outputs.windows-signing == 'true'
         run: |
           printf '\n[Code signing policy](https://github.com/%s/blob/master/docs/code-signing.md)\n' "$GITHUB_REPOSITORY" >> notes.md
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: notes
           path: notes.md
@@ -140,10 +142,11 @@ jobs:
       web-artifact: ${{ steps.production-web.outputs.artifact-id }}
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           submodules: true
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
           cache: npm
@@ -160,7 +163,7 @@ jobs:
           npm run build --prefix web
           printf '/assets/*\n  Cache-Control: public, max-age=31536000, immutable\n' >> web/dist/_headers
           node scripts/check-web-dist.mjs
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         id: production-web
         with:
           name: production-web-${{ github.run_attempt }}
@@ -168,7 +171,7 @@ jobs:
           include-hidden-files: true
           if-no-files-found: error
           retention-days: ${{ github.event_name == 'push' && 30 || 7 }}
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: backend-web
           path: web/backend-pkg
@@ -208,10 +211,11 @@ jobs:
             os: macos-15
             args: --target universal-apple-darwin --bundles app,dmg
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           submodules: true
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
           cache: npm
@@ -240,7 +244,7 @@ jobs:
             rustup target add aarch64-apple-darwin x86_64-apple-darwin
           fi
           rustc --version
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         # What SignPath signs is built from the source alone.
         if: env.SIGN_WINDOWS != 'true'
         with:
@@ -249,7 +253,7 @@ jobs:
         run: |
           npm ci
           npm ci --prefix web
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: backend-web
           path: web/backend-pkg
@@ -303,7 +307,7 @@ jobs:
         if: env.SIGN_WINDOWS == 'true'
         shell: bash
         run: node scripts/os-signing.mjs windows-done collect "$RUNNER_TEMP/unsigned-app"
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         id: unsigned-app
         if: env.SIGN_WINDOWS == 'true'
         with:
@@ -342,7 +346,7 @@ jobs:
           # The updater's signature of this one is worthless: the next signature changes the file.
           rm src-tauri/target/release/bundle/nsis/*-setup.exe.sig
           mv src-tauri/target/release/bundle/nsis/*-setup.exe "$RUNNER_TEMP/unsigned-setup/Dirac_x64-setup.exe"
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         id: unsigned-setup
         if: env.SIGN_WINDOWS == 'true'
         with:
@@ -448,7 +452,7 @@ jobs:
                -o -name '*.deb' -o -name '*.deb.sig' -o -name '*.rpm' -o -name '*.rpm.sig' -o -name '*.dmg' -o -name '*.app.tar.gz' -o -name '*.app.tar.gz.sig' \) \
             -exec cp -v {} out/ \;
           test -n "$(ls out)"
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: desktop-${{ matrix.name }}
           path: out/
@@ -465,10 +469,11 @@ jobs:
       BUILD_TOOLS: 36.0.0
       DIRAC_REQUIRE_FIREBASE: ${{ vars.DIRAC_REQUIRE_FIREBASE }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           submodules: true
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
           cache: npm
@@ -479,7 +484,7 @@ jobs:
         env:
           ANDROID_GOOGLE_SERVICES_JSON: ${{ secrets.ANDROID_GOOGLE_SERVICES_JSON }}
         run: node scripts/prepare-android-firebase-ci.mjs
-      - uses: actions/setup-java@v6
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: '17'
@@ -493,14 +498,14 @@ jobs:
         run: |
           rustup show active-toolchain || rustup toolchain install
           rustup target add aarch64-linux-android armv7-linux-androideabi
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: src-tauri
       - name: Install dependencies
         run: |
           npm ci
           npm ci --prefix web
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: backend-web
           path: web/backend-pkg
@@ -514,7 +519,7 @@ jobs:
       # Gradle's downloads, kept between runs. Here, after the generated project exists: the cache
       # key is the hash of its build files. The MIT-licensed provider over the Actions cache; only
       # runs on master write to it.
-      - uses: gradle/actions/setup-gradle@v6
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
         with:
           cache-provider: basic
           add-job-summary: on-failure
@@ -583,7 +588,7 @@ jobs:
             "$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-objdump"
           # Stripped native libraries, and nothing grown past its bound.
           node scripts/check-android-size.mjs out/Dirac.apk
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: android
           path: out/Dirac.apk
@@ -687,7 +692,7 @@ jobs:
             exit 1
           }
           echo "The app bundle is signed with the upload key."
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: steps.bundle-check.outcome == 'success'
         continue-on-error: true
         with:
@@ -705,11 +710,13 @@ jobs:
     needs: [check, desktop, android]
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: '{desktop-*,android,notes}'
           path: built
@@ -732,7 +739,7 @@ jobs:
             printf '%s' "$encoded" | base64 -d > "$signature"
             minisign -Vm "release/${url##*/}" -p "$key" -x "$signature"
           done <<< "$signatures"
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-files
           path: release/
@@ -750,15 +757,17 @@ jobs:
     outputs:
       web-artifact: ${{ needs.backend.outputs.web-artifact }}
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-files
           path: release
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: notes
           path: built/notes

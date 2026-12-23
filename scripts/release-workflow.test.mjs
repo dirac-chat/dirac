@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import test from 'node:test';
@@ -11,6 +11,16 @@ import { ASSETS } from './release-assets.mjs';
 import { hostedDigest, releaseMarker } from './release-publication.mjs';
 
 const workflow = (name) => readFileSync(new URL(`../.github/workflows/${name}.yml`, import.meta.url), 'utf8');
+
+// Every use of an action, in the workflows and the repository's own actions.
+const USES = [
+  ...readdirSync(new URL('../.github/workflows/', import.meta.url)).map((name) => `workflows/${name}`),
+  ...readdirSync(new URL('../.github/actions/', import.meta.url)).map((name) => `actions/${name}/action.yml`),
+].flatMap((file) =>
+  [...readFileSync(new URL(`../.github/${file}`, import.meta.url), 'utf8').matchAll(/\buses: (.+)$/gm)]
+    .map(([, use]) => ({ file, use })));
+/** The line that uses `action`, which every workflow writes the same. */
+const use = (action) => `uses: ${USES.find((each) => each.use.startsWith(`${action}@`))?.use}`;
 
 function jobs(workflowText) {
   const [, body] = workflowText.split(/^jobs:\n/m);
@@ -34,6 +44,34 @@ function scratch(t) {
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   return dir;
 }
+
+test('every action is pinned to one commit, the same everywhere, with its version beside it', () => {
+  assert.ok(USES.length > 60);
+  const pins = new Map();
+  for (const { file, use: used } of USES) {
+    if (used.startsWith('./')) continue;
+    const [, action, pin] = used.match(/^([\w.-]+\/[\w./-]+)@([a-f0-9]{40} # v\d+(?:\.\d+)+)$/) ?? [];
+    assert.ok(action, `${file}: ${used}`);
+    assert.equal(pins.get(action) ?? pin, pin, `${file}: ${action}`);
+    pins.set(action, pin);
+  }
+});
+
+test('no workflow gives its jobs more than reading the code, and no checkout keeps the token', () => {
+  const writes = new Map([['release publish', ['contents']], ['cla cla', ['actions', 'contents', 'pull-requests']]]);
+  for (const file of readdirSync(new URL('../.github/workflows/', import.meta.url))) {
+    const name = file.replace(/\.yml$/, '');
+    const text = workflow(name);
+    assert.match(text, /^permissions:(?: \{\}|\n  contents: read)\n\n/m, name);
+    for (const [job, body] of jobs(text)) {
+      const granted = [...body.matchAll(/^      ([\w-]+): write\b/gm)].map(([, scope]) => scope);
+      assert.deepEqual(granted, writes.get(`${name} ${job}`) ?? [], `${name} ${job}`);
+      for (const step of body.split(/^      - /m).filter((each) => each.startsWith('uses: actions/checkout@'))) {
+        assert.match(step, /^          persist-credentials: false$/m, `${name} ${job}`);
+      }
+    }
+  }
+});
 
 test('a rehearsal and a tag use the same gated builds, with publication reserved for the tag', () => {
   const release = workflow('release');
@@ -400,10 +438,10 @@ test('the app bundle for Google Play comes from the same build and cannot hold u
   const android = jobs(workflow('release')).get('android');
   const steps = android.split(/^      - /m);
   const at = (start) => steps.findIndex((step) => step.startsWith(start));
-  const apk = at('uses: actions/upload-artifact@v7\n        with:\n          name: android\n');
+  const apk = at(`${use('actions/upload-artifact')}\n        with:\n          name: android\n`);
   const build = at('name: Build the app bundle for Google Play\n');
   const check = at('name: Check and sign the app bundle\n');
-  const upload = at('uses: actions/upload-artifact@v7\n        if: steps.bundle-check.outcome');
+  const upload = at(`${use('actions/upload-artifact')}\n        if: steps.bundle-check.outcome`);
   assert.ok(apk > 0 && apk < build && build < check && check < upload, 'the bundle comes after the APK is uploaded');
   for (const index of [build, check, upload]) {
     assert.match(steps[index], /^        continue-on-error: true$/m);
@@ -437,7 +475,7 @@ test('the app bundle for Google Play comes from the same build and cannot hold u
 test('both Android builds cache Gradle and retry only a repository or network failure', () => {
   for (const name of ['release', 'test-builds']) {
     const android = jobs(workflow(name)).get('android');
-    const cache = android.indexOf('      - uses: gradle/actions/setup-gradle@v6\n        with:\n          cache-provider: basic\n');
+    const cache = android.indexOf(`      - ${use('gradle/actions/setup-gradle')}\n        with:\n          cache-provider: basic\n`);
     assert.ok(cache > android.indexOf('bash scripts/prepare-android-icons.sh'), name);
     assert.ok(cache < android.indexOf('name: Build the APK'), name);
     assert.doesNotMatch(android, /cache-read-only: false|cache-write-only|cache-provider: enhanced/, name);
@@ -524,7 +562,7 @@ test('the push gateway deploys only from master and keeps its secrets out of pul
   assert.ok(deploy.includes("    needs: test\n    if: github.ref == 'refs/heads/master' && github.event_name != 'pull_request'\n"));
   for (const [name, job] of gatewayJobs) {
     assert.equal(job.match(/uses: actions\/checkout@/g).length, 1, name);
-    assert.match(job, /uses: actions\/checkout@\S+(?: # v\d+)?\n        with:\n          persist-credentials: false\n/, name);
+    assert.match(job, /uses: actions\/checkout@\S+(?: # v[\d.]+)?\n        with:\n          persist-credentials: false\n/, name);
   }
   const uses = [...deploy.matchAll(/uses: [^@\s]+@(\S+)/g)].map(([, ref]) => ref);
   assert.equal(uses.length, 3);
@@ -687,8 +725,8 @@ test("Windows is signed inside out, and the updater's signature comes last", () 
   };
   const order = [
     'name: Build and sign\n', 'name: The installer\'s programs are there to be signed\n',
-    'uses: actions/upload-artifact@v7\n        id: unsigned-app\n', 'name: Have SignPath sign the installer\'s programs\n',
-    'name: Make the installer again, with the signed files\n', 'uses: actions/upload-artifact@v7\n        id: unsigned-setup\n',
+    `${use('actions/upload-artifact')}\n        id: unsigned-app\n`, 'name: Have SignPath sign the installer\'s programs\n',
+    'name: Make the installer again, with the signed files\n', `${use('actions/upload-artifact')}\n        id: unsigned-setup\n`,
     'name: Have SignPath sign the installer\n', 'name: Windows accepts the signatures\n',
     'name: Everything the installer installs is signed\n',
     'name: Sign the signed installer for the updater\n', 'name: Collect installers and updater payloads\n',
