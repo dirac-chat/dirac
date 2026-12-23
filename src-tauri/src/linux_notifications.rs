@@ -42,6 +42,8 @@ const SHOWN_FILE: &str = "linux-notifications.json";
 const DEADLINE: Duration = Duration::from_secs(5);
 /// How long a server that let a call run out its deadline is left alone.
 const COOL_DOWN: Duration = Duration::from_secs(30);
+/// How long the app's end waits for its notifications to be closed.
+const LAST_CLOSES: Duration = Duration::from_secs(1);
 /// How many notifications are shown at once at most; past it the oldest
 /// is closed.
 pub(crate) const MAX_LIVE: usize = 10;
@@ -322,6 +324,20 @@ pub fn start(app: &AppHandle) {
             async move { dirac_host_tauri::connect_native(&app, move |down| sink(down)).await },
         )
     }));
+}
+
+/// Takes away every notification as the app ends: no one answers a click on
+/// one any more, and a call's would stay until the next start. What the
+/// server does not take in time, the next start closes.
+pub fn clear(app: &AppHandle) {
+    let Some(output) = app.try_state::<Arc<LinuxNotifications>>() else {
+        return;
+    };
+    let output = output.inner().clone();
+    let closing = tauri::async_runtime::spawn(async move {
+        tokio::time::timeout(LAST_CLOSES, output.close_matching(|_| true)).await
+    });
+    let _ = tauri::async_runtime::block_on(closing);
 }
 
 impl Output for LinuxNotifications {

@@ -80,6 +80,8 @@ pub fn let_go_as_the_app_ends(app: &AppHandle) {
     let _ = app.remove_tray_by_id(TRAY_ID);
     #[cfg(windows)]
     crate::windows_notifications::clear(app);
+    #[cfg(target_os = "linux")]
+    crate::linux_notifications::clear(app);
 }
 const TRAY_DISABLE_PROXY_ID: &str = "tray-disable-proxy";
 const TRAY_OPEN_IN_BROWSER_ID: &str = "tray-open-in-browser";

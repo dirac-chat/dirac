@@ -41,6 +41,7 @@ import { startRtcProxy } from './support/rtcProxy.mjs';
 import { checkFrame, probeFrame, startOldService } from './support/legacyFrame.mjs';
 import { scrubber } from './support/scrub.mjs';
 import { elementId, eventually, webdriver } from './support/webdriver.mjs';
+import { nativeUi } from './support/nativeUi.mjs';
 import { startNotificationServer } from './support/notificationServer.mjs';
 import { askWindowToClose } from './support/x11.mjs';
 import { checkStarts } from './support/desktopStart.mjs';
@@ -2560,25 +2561,40 @@ const run = async () => {
     });
     await waitFor(`[data-room-id="${talk}"]`);
 
-    // What the app showed when it quit is closed at the next start: nothing
-    // would answer a click on it.
+    // What the app shows goes as it quits: nothing would answer a click on
+    // it.
+    before = daemon.notifications.length;
+    await mentionMe('on the screen at the end');
+    const lastShown = await newNotification(before);
+    const pids = () => {
+      try {
+        return execFileSync('pgrep', ['-f', app], { encoding: 'utf8' })
+          .split('\n')
+          .filter(Boolean)
+          .map(Number);
+      } catch {
+        return [];
+      }
+    };
+    // A second start while the first is still quitting would hand over to
+    // it and leave (single instance).
+    const appToEnd = () =>
+      eventually(() => pids().length === 0 || undefined, { ...PATIENCE, what: 'the app to quit' });
+    nativeUi().choose(Math.min(...pids()), 'Quit');
+    await appToEnd();
+    assert.ok(daemon.closed.includes(lastShown.id), 'a notification stayed after the app quit');
+    await session.end().catch(() => undefined);
+
+    // What one that was killed left is closed at the next start.
+    session = await startSession();
+    await waitFor(`[data-room-id="${talk}"]`);
     before = daemon.notifications.length;
     await mentionMe('left on the screen');
     const leftOver = await newNotification(before);
-    await session.end();
-    // A second start while the first is still quitting would hand over to
-    // it and leave (single instance).
-    await eventually(
-      () => {
-        try {
-          execFileSync('pgrep', ['-f', app]);
-          return undefined;
-        } catch {
-          return true;
-        }
-      },
-      { ...PATIENCE, what: 'the app to quit' }
-    );
+    process.kill(Math.min(...pids()), 'SIGKILL');
+    await appToEnd();
+    await session.end().catch(() => undefined);
+    assert.ok(!daemon.closed.includes(leftOver.id));
     session = await startSession();
     await eventually(() => daemon.closed.includes(leftOver.id) || undefined, {
       ...PATIENCE,
