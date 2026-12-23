@@ -38,6 +38,14 @@ updates:
           - minor
           - patch
 
+  # Cloudflare's deployment tool, which the web and gateway workflows run.
+  - package-ecosystem: npm
+    directory: /scripts/wrangler
+    schedule:
+      interval: monthly
+    open-pull-requests-limit: 2
+    labels: []
+
   # The Rust code in src-tauri is not listed. Dependabot cannot resolve it: the
   # two local plugins declare `links` and need their build scripts, which it
   # does not fetch for path dependencies. Rust dependencies are updated by hand.

@@ -1,0 +1,9 @@
+{
+  "name": "dirac-wrangler",
+  "private": true,
+  "description": "Cloudflare's deployment tool, with every dependency at a fixed version (web.yml, gateway.yml)",
+  "license": "AGPL-3.0-only",
+  "dependencies": {
+    "wrangler": "4.146.0"
+  }
+}

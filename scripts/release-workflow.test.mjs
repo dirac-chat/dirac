@@ -104,7 +104,7 @@ test('a rehearsal and a tag use the same gated builds, with publication reserved
     if (['publish', 'web'].includes(name)) {
       assert.ok(job.split('\n').includes(`    if: ${tagPush}`), name);
     } else {
-      assert.doesNotMatch(job, /contents: write|wrangler-action|release-publication\.mjs publish|uses: .*workflows\/web\.yml/, name);
+      assert.doesNotMatch(job, /contents: write|wrangler|release-publication\.mjs publish|uses: .*workflows\/web\.yml/, name);
     }
   }
   assert.match(releaseJobs.get('publish'), /^    needs: \[assemble, backend\]$/m);
@@ -116,8 +116,9 @@ test('a rehearsal and a tag use the same gated builds, with publication reserved
   const deployments = jobs(workflow('web'));
   for (const name of ['staging', 'production']) {
     const job = deployments.get(name);
-    assert.ok(job.includes(`    needs: route\n    if: needs.route.outputs.target == '${name}'\n`));
-    assert.ok(job.includes(`          command: deploy --env ${name}\n`));
+    const needs = name === 'staging' ? '[route, staging-build]' : 'route';
+    assert.ok(job.includes(`    needs: ${needs}\n    if: needs.route.outputs.target == '${name}'\n`));
+    assert.ok(shellStep(job, 'Deploy to Cloudflare').endsWith(` deploy --env ${name}`));
   }
   assert.match(deployments.get('production'), /^    name: Deploy production$/m);
   assert.match(deployments.get('production'), /^          artifact-ids: \$\{\{ inputs\.web_artifact_id \}\}$/m);
@@ -149,6 +150,42 @@ test('release and staging use the existing repository secrets without environmen
     assert.ok(web.includes(`      ${name}:\n        required: true\n`));
     assert.ok(releaseJobs.get('web').includes(`      ${name}: ${secret}\n`));
   }
+});
+
+test("jobs with Cloudflare's token build nothing and install only the locked Wrangler, without install scripts", () => {
+  const locked = 'npm ci --ignore-scripts --prefix scripts/wrangler';
+  const manifest = JSON.parse(readFileSync(new URL('./wrangler/package.json', import.meta.url), 'utf8'));
+  const lock = JSON.parse(readFileSync(new URL('./wrangler/package-lock.json', import.meta.url), 'utf8'));
+  assert.match(manifest.dependencies.wrangler, /^\d+\.\d+\.\d+$/);
+  assert.equal(lock.packages['node_modules/wrangler'].version, manifest.dependencies.wrangler);
+  for (const [path, { resolved, integrity }] of Object.entries(lock.packages)) {
+    if (!path) continue;
+    assert.ok(resolved.startsWith('https://registry.npmjs.org/') && integrity.startsWith('sha512-'), path);
+  }
+  const deploying = [];
+  for (const file of readdirSync(new URL('../.github/workflows/', import.meta.url))) {
+    const text = workflow(file.replace(/\.yml$/, ''));
+    assert.doesNotMatch(text, /uses: cloudflare\/|npx [^\n]*wrangler|wrangler@/, file);
+    for (const [name, job] of jobs(text)) {
+      // "check" only looks whether it is set; "web" hands it to web.yml.
+      if (!job.includes('secrets.CLOUDFLARE_API_TOKEN') || (file === 'release.yml' && ['check', 'web'].includes(name))) continue;
+      deploying.push(`${file} ${name}`);
+      const installs = [...job.matchAll(/\b(?:npm|npx|cargo) .+/g)].map(([command]) => command);
+      assert.deepEqual(installs, [locked], `${file} ${name}`);
+      assert.doesNotMatch(job, /uses: \.\//);
+      assert.equal(shellStep(job, 'Install Wrangler'), locked);
+      const deploy = job.split(/^      - /m).find((step) => step.startsWith('name: Deploy to Cloudflare\n'));
+      assert.match(deploy, /^        run: node \S*scripts\/wrangler\/node_modules\/wrangler\/bin\/wrangler\.js"? deploy /m);
+    }
+  }
+  assert.deepEqual(deploying, ['gateway.yml deploy', 'web.yml staging', 'web.yml production']);
+
+  // Staging's builds are made, and so deployed, one after the other, from the run's own artifact.
+  const web = jobs(workflow('web'));
+  assert.match(web.get('staging-build'), /^    concurrency:\n(?:      #.*\n)*      group: web-staging-build\n      cancel-in-progress: false$/m);
+  assert.match(web.get('staging-build'), /^      artifact: \$\{\{ steps\.web\.outputs\.artifact-id \}\}$/m);
+  assert.match(web.get('staging-build'), /^        id: web\n        with:\n          name: staging-web-\$\{\{ github\.run_attempt \}\}\n          path: web\/dist\n          include-hidden-files: true$/m);
+  assert.match(web.get('staging'), /^          artifact-ids: \$\{\{ needs\.staging-build\.outputs\.artifact \}\}\n          path: web\/dist$/m);
 });
 
 test('production deploy shell steps work in a checkout with no installed packages', {
@@ -547,14 +584,14 @@ test('a test build run must choose a platform', { skip: process.platform === 'wi
 test('the push gateway deploys only from master and keeps its secrets out of pull requests', () => {
   const text = workflow('gateway');
   assert.match(text, /^permissions:\n  contents: read\n/m);
-  assert.match(text, /^  pull_request:\n    paths: \[gateway\/\*\*, \.github\/workflows\/gateway\.yml\]$/m);
+  assert.match(text, /^  pull_request:\n    paths: \[gateway\/\*\*, scripts\/wrangler\/\*\*, \.github\/workflows\/gateway\.yml\]$/m);
   assert.doesNotMatch(text, /pull_request_target|secrets: inherit|contents: write/);
   const gatewayJobs = jobs(text);
   assert.deepEqual([...gatewayJobs.keys()], ['test', 'deploy']);
   const testJob = gatewayJobs.get('test');
   assert.doesNotMatch(testJob, /secrets\./);
   const dryRun = shellStep(testJob, 'Dry-run the Worker with a fixture secret');
-  assert.ok(dryRun.includes('npx --yes wrangler@4.146.0 deploy --dry-run --secrets-file'));
+  assert.ok(dryRun.includes('node ../../scripts/wrangler/node_modules/wrangler/bin/wrangler.js deploy --dry-run --secrets-file'));
   for (const binding of ['FCM_SERVICE_ACCOUNT_JSON', 'ADDRESS_LIMITER', 'PUSHKEY_LIMITER']) {
     assert.ok(dryRun.includes(`grep -F 'env.${binding}' "$RUNNER_TEMP/dirac-push-dry-run.log"`), binding);
   }
@@ -565,7 +602,7 @@ test('the push gateway deploys only from master and keeps its secrets out of pul
     assert.match(job, /uses: actions\/checkout@\S+(?: # v[\d.]+)?\n        with:\n          persist-credentials: false\n/, name);
   }
   const uses = [...deploy.matchAll(/uses: [^@\s]+@(\S+)/g)].map(([, ref]) => ref);
-  assert.equal(uses.length, 3);
+  assert.equal(uses.length, 2);
   for (const ref of uses) assert.match(ref, /^[a-f0-9]{40}$/);
   assert.ok(shellStep(deploy, 'Prepare Worker secret')
     .startsWith('test -n "$FCM_SERVICE_ACCOUNT_JSON" || { echo "::error::The repository secret FCM_SERVICE_ACCOUNT_JSON is missing or empty'));
@@ -575,7 +612,7 @@ test('the push gateway deploys only from master and keeps its secrets out of pul
   assert.ok(edge > deploy.indexOf('name: Prepare Worker secret'));
   assert.ok(deploy.includes('        run: node gateway/push.dirac.chat/edge-rules.mjs\n'));
   const note = deploy.indexOf("      - name: Note missing edge rules\n        if: steps.edge.outcome == 'failure'\n        run: echo \"::warning::");
-  assert.ok(note > edge && note < deploy.indexOf('uses: cloudflare/wrangler-action@'));
+  assert.ok(note > edge && note < deploy.indexOf('name: Deploy to Cloudflare\n'));
   assert.equal(deploy.match(/continue-on-error/g).length, 1);
   assert.match(deploy, /name: Remove temporary Worker secret\n        if: always\(\)\n        run: rm -f "\$RUNNER_TEMP\/dirac-push-secrets\.json"\n/);
 });
