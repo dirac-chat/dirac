@@ -85,7 +85,7 @@ export const hiddenRoomMediaKey = (roomId: string): string =>
 export const HIDE_USER_MEDIA_TITLE =
   'Blur all media and link previews this user posts, everywhere, until revealed per item. ' +
   'Softer than blocking — their messages still arrive. Manage the list under ' +
-  'Settings → Account → Hidden Media Users.';
+  'Settings → Privacy.';
 export const UNHIDE_USER_MEDIA_TITLE = "Stop blurring this user's media and link previews.";
 
 /**

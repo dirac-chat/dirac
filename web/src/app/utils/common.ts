@@ -107,13 +107,6 @@ export const nameInitials = (str: string | undefined | null, len = 1): string =>
 export const randomStr = (len = 12): string =>
   Array.from({ length: len }, () => String.fromCharCode(randomNumberBetween(65, 90))).join('');
 
-/** `name` with the first number after it that `validator` does not call taken. */
-export const suffixRename = (name: string, validator: (newName: string) => boolean): string => {
-  let suffix = 1;
-  while (validator(`${name}${suffix}`)) suffix += 1;
-  return `${name}${suffix}`;
-};
-
 export const replaceSpaceWithDash = (str: string): string => str.split(' ').join('-');
 
 /** The words after a slash command: none where there are only blanks. */

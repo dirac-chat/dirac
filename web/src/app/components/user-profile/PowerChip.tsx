@@ -18,7 +18,6 @@ import {
 } from 'folds';
 import React, { MouseEventHandler, useCallback, useState } from 'react';
 import { FocusTrap } from 'focus-trap-react';
-import { useAtomValue } from 'jotai';
 import { isKeyHotkey } from 'is-hotkey';
 import {
   drawerAwareAllowOutsideClick,
@@ -39,12 +38,8 @@ import { useMediaUrl } from '../../hooks/useMediaClient';
 import { useRoomPermissions } from '../../hooks/useRoomPermissions';
 import { useAccount, useCommand } from '../../../backend/hooks';
 import { useProfileRoom } from './context';
-import { useOpenRoomSettings } from '../../state/hooks/roomSettings';
-import { RoomSettingsPage } from '../../state/roomSettings';
-import { useOpenSpaceSettings } from '../../state/hooks/spaceSettings';
-import { SpaceSettingsPage } from '../../state/spaceSettings';
+import { useOpenSettings } from '../../features/preferences/useSettingsPlace';
 import { useCloseUserRoomProfile } from '../../state/hooks/userRoomProfile';
-import { userRoomProfileAtom } from '../../state/userRoomProfile';
 import { useMemberPowerCompare } from '../../hooks/useMemberPowerCompare';
 import { PopOut } from '../popout';
 
@@ -162,13 +157,9 @@ export const withUserPower = (
 export function PowerChip({ userId }: { userId: string }) {
   const command = useCommand();
   const mediaUrl = useMediaUrl();
-  const { roomId, details, powerLevels, creators } = useProfileRoom();
-  const openRoomSettings = useOpenRoomSettings();
-  const openSpaceSettings = useOpenSpaceSettings();
+  const { roomId, powerLevels, creators } = useProfileRoom();
+  const openSettings = useOpenSettings();
   const closeProfile = useCloseUserRoomProfile();
-  // The space the profile was opened in, which settings keep for the room's
-  // access options, as before.
-  const spaceId = useAtomValue(userRoomProfileAtom)?.spaceId;
 
   const permissions = useRoomPermissions(creators, powerLevels);
   const getMemberPowerLevel = useGetMemberPowerLevel(powerLevels);
@@ -314,11 +305,7 @@ export function PowerChip({ userId }: { userId: string }) {
                   size="300"
                   radii="300"
                   onClick={() => {
-                    if (details?.summary.isSpace) {
-                      openSpaceSettings(roomId, spaceId, SpaceSettingsPage.PermissionsPage);
-                    } else {
-                      openRoomSettings(roomId, spaceId, RoomSettingsPage.PermissionsPage);
-                    }
+                    openSettings({ room: roomId, page: 'permissions' });
                     close();
                     closeProfile();
                   }}

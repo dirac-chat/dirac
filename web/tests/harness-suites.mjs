@@ -44,6 +44,7 @@ const SUITES = {
   'main-view-dialogs': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'main-view-members': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   christmas: { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
+  'settings-ways': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'icon-button-names': {
     prefix: 'ICON_NAMES',
     html: [

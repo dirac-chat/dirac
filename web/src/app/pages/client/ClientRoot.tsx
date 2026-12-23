@@ -80,7 +80,7 @@ import {
   RemoveFailedText,
   SessionSince,
   unresolvedDeletion,
-} from '../../features/settings/account/DeletionNotKnown';
+} from '../../features/preferences/account/DeletionNotKnown';
 import { clearCacheAndReload } from '../../utils/clearCache';
 import { listenForChatLogCopies } from '../../utils/copyChatLog';
 import { forgetAccountMessages, openMessageCache } from '../../plugins/message-cache';

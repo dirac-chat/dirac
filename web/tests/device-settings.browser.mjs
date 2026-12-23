@@ -1,4 +1,4 @@
-// What Settings > Devices sends the backend: every command of the page and of
+// What the settings' Devices & Encryption page sends the backend: every command of the page and of
 // the dialogs behind it, with its exact parameters and how often, on the mock
 // backend (`device-settings.harness.tsx`). Run it through
 // `node tests/harness-suites.mjs device-settings`, or with a dev server:
@@ -22,30 +22,38 @@ const PASSWORD = 'the account password';
 const controls = (page) => {
   const button = (within, name) => within.getByRole('button', { name, exact: true });
   const press = (within, name) => button(within, name).click(PATIENCE);
-  const row = (id) => page.locator(`[data-device-id="${id}"]`);
+  /** A row says the ID only opened; each device's name has it here. */
+  const nameOf = (id) => `Device ${id}`;
+  const setting = (id) => page.locator(`[data-setting="${id}"]`);
   const dialog = page.getByRole('dialog');
-  const localBackup = page.getByTestId('local-backup');
-  const backupMenu = () => press(page, 'Backup Options');
-  const verificationMenu = async (name) => {
-    await press(page, 'Verification Options');
-    await press(page, name);
+  const exporting = page.getByTestId('export-keys');
+  const importing = page.getByTestId('import-keys');
+  const backup = page.getByTestId('message-backup');
+  const deviceName = () => page.getByRole('textbox', { name: /^Name of / });
+  const pick = (id) => press(page, `Log out ${nameOf(id)}`);
+  const recoveryMenu = async (name) => {
+    await setting('recovery')
+      .getByRole('button', { name: /^Recovery key/ })
+      .click(PATIENCE);
+    await page.getByRole('menuitemradio', { name }).click(PATIENCE);
   };
   return {
     says: (text) => page.getByText(text, { exact: false }).first().waitFor(PATIENCE),
-    ready: () => button(row('PHONE'), 'Sign Out').and(page.locator(':enabled')).waitFor(PATIENCE),
-    openRename: (id) => press(row(id), 'Rename'),
-    typeDeviceName: (id, name) => row(id).locator('input[name="nameInput"]').fill(name),
-    typedDeviceName: (id) => row(id).locator('input[name="nameInput"]').inputValue(),
-    saveDeviceName: (id) => press(row(id), 'Save'),
-    renameClosed: (id) =>
-      row(id)
-        .locator('input[name="nameInput"]')
-        .waitFor({ state: 'detached', ...PATIENCE }),
-    verifyDevice: (id) => press(row(id), 'Verify'),
-    pickForSignOut: (id) => press(row(id), 'Sign Out'),
-    keepDevice: (id) => press(row(id), 'Keep'),
-    signOutPicked: () => press(page.getByTestId('sign-out-bar'), 'Sign Out'),
-    signOutOver: () => page.getByTestId('sign-out-bar').waitFor({ state: 'detached', ...PATIENCE }),
+    ready: () => button(page, 'Choose devices to log out').waitFor(PATIENCE),
+    openRename: (id) => press(page, `Name and details of ${nameOf(id)}`),
+    typeDeviceName: (name) => deviceName().fill(name, PATIENCE),
+    typedDeviceName: () => deviceName().inputValue(),
+    saveDeviceName: () => deviceName().press('Enter', PATIENCE),
+    renameClosed: () => deviceName().waitFor({ state: 'detached', ...PATIENCE }),
+    verifyDevice: (id) => press(page, `Verify ${nameOf(id)}`),
+    chooseDevices: () => press(page, 'Choose devices to log out'),
+    pickForSignOut: pick,
+    keepDevice: pick,
+    signOutPicked: async () => {
+      await page.getByRole('button', { name: /^Log out \d+$/ }).click(PATIENCE);
+      await press(page.getByTestId('settings-question'), 'Log out');
+    },
+    signOutOver: () => button(page, 'Cancel').waitFor({ state: 'detached', ...PATIENCE }),
     /** The homeserver's question for the password, whatever asked for it. */
     answerPassword: async (password) => {
       await page.locator('input[name="passwordInput"]').last().fill(password, PATIENCE);
@@ -55,27 +63,26 @@ const controls = (page) => {
       await page.getByText('asks for your password', { exact: false }).waitFor(PATIENCE);
       await page.keyboard.press('Escape');
     },
-    readDevicesAgain: () => press(page.getByTestId('device-security'), 'Try Again'),
-    openBackupMenu: backupMenu,
-    backupRead: (version) => page.getByText(`Version: ${version}`).waitFor(PATIENCE),
-    canRestoreBackup: () =>
-      page.getByRole('button', { name: 'Restore Backup' }).isEnabled(PATIENCE),
-    restoreBackup: () => page.getByRole('button', { name: 'Restore Backup' }).click(PATIENCE),
-    closeMenu: () => page.keyboard.press('Escape'),
-    openBackupSetup: () => press(page, 'Set Up Message Backup'),
+    readDevicesAgain: () => press(page, 'Try again'),
+    openBackup: () => press(setting('backup'), 'Details of the message backup'),
+    backupRead: (version) => backup.getByText(version, { exact: true }).waitFor(PATIENCE),
+    canRestoreBackup: async () => (await button(backup, 'Restore to this device').count()) > 0,
+    restoreBackup: () => press(backup, 'Restore to this device'),
+    closeBackup: () => press(backup, 'Close'),
+    openBackupSetup: () => press(setting('backup'), 'Set up the message backup'),
     sendBackupSetup: () => press(dialog, 'Set Up'),
-    startVerification: () => press(page.getByTestId('device-security'), 'Verify'),
+    startVerification: () => press(setting('verified'), 'Verify this device'),
     /** The field of the Recovery Key, in the dialog that asks for it. */
     typeRecoveryKey: (key) => dialog.locator('input[name="keyInput"]').fill(key, PATIENCE),
     sendRecoveryKey: () => press(dialog, 'Verify'),
     askAnotherDevice: () => press(dialog, 'Use Another Device'),
-    openRecoverySetup: () => press(page.getByTestId('device-security'), 'Set Up Recovery'),
-    openKeyChange: () => verificationMenu('Change Recovery Key'),
-    openReset: () => verificationMenu('Reset'),
-    openDamagedReset: () => press(page.getByTestId('device-security'), 'Reset'),
+    openRecoverySetup: () => press(setting('recovery'), 'Set up a recovery key'),
+    openKeyChange: () => recoveryMenu(/^Replace the recovery key/),
+    openReset: () => recoveryMenu(/^Reset your identity/),
+    openDamagedReset: () => press(setting('verified'), 'Reset…'),
     confirmReset: () => press(dialog, 'Reset'),
     openFirstSetup: async () => {
-      await press(page.getByTestId('device-security'), 'Verify');
+      await press(setting('verified'), 'Verify this device');
       await press(dialog, 'Set Up');
     },
     /** Goes on with a new Recovery Key, with a passphrase when one is given. */
@@ -92,23 +99,24 @@ const controls = (page) => {
     keyLater: () => press(dialog, 'Not Now'),
     discardKey: () => press(dialog, 'Discard the New Key'),
     dialogGone: () => dialog.waitFor({ state: 'detached', ...PATIENCE }),
-    openExport: () => press(localBackup, 'Expand'),
+    openExport: () => press(page, 'Export message keys'),
     typeExportPasswords: async (password, again) => {
-      await localBackup.locator('input[name="passwordInput"]').fill(password);
-      await localBackup.locator('input[name="confirmPasswordInput"]').fill(again);
+      await exporting.getByLabel('New password').fill(password);
+      await exporting.getByLabel('The password again').fill(again);
     },
-    exportPassword: () => localBackup.locator('input[name="passwordInput"]').inputValue(),
-    sendExport: () => press(localBackup, 'Export'),
-    exportSaved: () => localBackup.getByText('Saved.', { exact: true }).waitFor(PATIENCE),
+    exportPassword: () => exporting.getByLabel('New password').inputValue(),
+    sendExport: () => press(exporting, 'Export'),
+    exportSaved: () => exporting.getByText('Saved.', { exact: true }).waitFor(PATIENCE),
     pickImport: async (name, content) => {
+      await press(page, 'Import message keys');
       const chooser = page.waitForEvent('filechooser', PATIENCE);
-      await press(localBackup, 'Import');
+      await press(importing, 'Choose a file');
       const buffer = Buffer.from(content, 'utf8');
       await (await chooser).setFiles({ name, mimeType: 'text/plain', buffer });
     },
     sendImport: async (password) => {
-      await localBackup.locator('input[name="passwordInput"]').fill(password, PATIENCE);
-      await press(localBackup, 'Decrypt');
+      await importing.getByLabel('Password of the file').fill(password, PATIENCE);
+      await press(importing, 'Import');
     },
     inVerification: (name) => press(dialog, name),
   };
@@ -173,26 +181,26 @@ const CHECKS = {
   'a device is renamed once, by its trimmed name': async () => {
     const { ui, sent, nothing, run, done } = await open();
     await ui.openRename('PHONE');
-    await ui.saveDeviceName('PHONE');
+    await ui.saveDeviceName();
     await nothing('the name it has already is not sent');
-    await ui.typeDeviceName('PHONE', '   ');
-    await ui.saveDeviceName('PHONE');
+    await ui.typeDeviceName('   ');
+    await ui.saveDeviceName();
     await nothing('a blank name is not sent');
     await run('fail', 'devices.rename', 'matrix', 'The name is refused.');
-    await ui.typeDeviceName('PHONE', '  My  phone ');
-    await ui.saveDeviceName('PHONE');
+    await ui.typeDeviceName('  My  phone ');
+    await ui.saveDeviceName();
     const rename = ['devices.rename', { deviceId: 'PHONE', displayName: 'My  phone' }];
     assert.deepEqual(await sent(), [rename]);
     await ui.says('The name is refused.');
-    assert.equal(await ui.typedDeviceName('PHONE'), '  My  phone ', 'what was typed stays');
+    assert.equal(await ui.typedDeviceName(), '  My  phone ', 'what was typed stays');
     await run('fail', 'devices.rename');
-    await ui.saveDeviceName('PHONE');
+    await ui.saveDeviceName();
     assert.deepEqual(await sent(), [rename]);
-    await ui.renameClosed('PHONE');
+    await ui.renameClosed();
     await ui.says('My  phone');
     await ui.openRename('MOCKDEVICE');
-    await ui.typeDeviceName('MOCKDEVICE', 'This one');
-    await ui.saveDeviceName('MOCKDEVICE');
+    await ui.typeDeviceName('This one');
+    await ui.saveDeviceName();
     assert.deepEqual(await sent(), [
       ['devices.rename', { deviceId: 'MOCKDEVICE', displayName: 'This one' }],
     ]);
@@ -220,13 +228,14 @@ const CHECKS = {
       [{ deviceIds: ['LAPTOP', 'PHONE', 'TABLET'] }],
       'the pages of a provider are asked for once, for the other devices'
     );
+    await ui.chooseDevices();
     await ui.pickForSignOut('TABLET');
     await ui.pickForSignOut('LAPTOP');
     await ui.pickForSignOut('PHONE');
     await ui.keepDevice('LAPTOP');
     await nothing('picking sends nothing');
     await ui.signOutPicked();
-    const request = ['devices.delete', { deviceIds: ['TABLET', 'PHONE'] }];
+    const request = ['devices.delete', { deviceIds: ['PHONE', 'TABLET'] }];
     assert.deepEqual(await sent(), [request]);
     await ui.giveUpPassword();
     await ui.dialogGone();
@@ -249,25 +258,25 @@ const CHECKS = {
   'a device list that failed is read again on request': async () => {
     const { ui, sent, nothing, run, done } = await open();
     await run('devicesStatus', 'error');
-    await ui.says('Unexpected Error!');
+    await ui.says('Dirac could not read the list of your devices');
     await nothing('not by itself');
     await ui.readDevicesAgain();
     assert.deepEqual(await sent(), [['devices.refresh', {}]]);
     await done();
   },
 
-  'the backup is read again as its menu opens, and restored only when its key fits': async () => {
+  'the backup is read again as it is opened, and restored only when its key fits': async () => {
     const { ui, sent, nothing, run, reads, done } = await open();
     const atFirst = (await reads('crypto.backupInfo')).length;
     assert.ok(atFirst > 0);
     await run('backupInfo', { version: '8', keyMatches: false });
-    await ui.openBackupMenu();
+    await ui.openBackup();
     await ui.backupRead('8');
     assert.equal((await reads('crypto.backupInfo')).length, atFirst + 1);
     assert.equal(await ui.canRestoreBackup(), false, 'this device has no key for that backup');
-    await ui.closeMenu();
+    await ui.closeBackup();
     await run('backupInfo', { version: '9', keyMatches: true });
-    await ui.openBackupMenu();
+    await ui.openBackup();
     await ui.backupRead('9');
     await nothing('reading the backup restores nothing');
     await ui.restoreBackup();
@@ -470,10 +479,10 @@ const CHECKS = {
     await nothing('picking a file imports nothing');
     await run('fail', 'crypto.importKeys', 'bad_request', 'wrong passphrase');
     await ui.sendImport('first');
-    await ui.says('That is not the password of this file.');
+    await ui.says('That is not the password of this file');
     await run('fail', 'crypto.importKeys', 'bad_request', 'no export');
     await ui.sendImport('second');
-    await ui.says('This file is not an export of encryption data.');
+    await ui.says('This file is not an export of message keys.');
     await run('fail', 'crypto.importKeys');
     await ui.sendImport(' third ');
     await ui.says('Imported 2 new keys of 5 in the file.');

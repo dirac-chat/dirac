@@ -56,8 +56,7 @@ import { CallStatusRenderer } from './CallStatusRenderer';
 import { IncomingCalls } from '../features/call/IncomingCalls';
 import { CreateRoomModalRenderer } from '../features/create-room';
 import { UserRoomProfileRenderer } from '../components/UserRoomProfileRenderer';
-import { RoomSettingsRenderer } from '../features/room-settings';
-import { SpaceSettingsRenderer } from '../features/space-settings';
+import { SettingsLayer } from '../features/preferences/SettingsLayer';
 import { OutboxManager } from '../features/outbox';
 import { RestoreMovedTexts } from '../features/room/message/RestoreMovedTexts';
 import { OwnPresence } from '../features/presence/OwnPresence';
@@ -248,6 +247,7 @@ export const createRouter = (
                               </PanelErrorBoundary>
                             </MobileFriendlyClientNav>
                           }
+                          over={<SettingsLayer />}
                           call={<CallFrame />}
                         >
                           <PanelErrorBoundary label="This page">
@@ -306,12 +306,6 @@ export const createRouter = (
                         <CreateSpaceModalRenderer />
                       </FeatureErrorBoundary>
                       <UserRoomProfileRenderer />
-                      <FeatureErrorBoundary label="Room settings">
-                        <RoomSettingsRenderer />
-                      </FeatureErrorBoundary>
-                      <FeatureErrorBoundary label="Space settings">
-                        <SpaceSettingsRenderer />
-                      </FeatureErrorBoundary>
                     </ClientCapabilities>
                   </ClientRoomsNotificationPreferences>
                 </ClientBindAtoms>

@@ -955,6 +955,7 @@ export class World {
       if (method !== 'GET') throw this.backend.unsupported(`raw.request ${method} ${path}`);
       if (path === '/_matrix/client/v3/capabilities') return { capabilities: {} };
       if (path === '/_matrix/client/v1/media/config') return {};
+      if (path === '/_matrix/client/v3/account/3pid') return { threepids: [] };
       if (path.startsWith('/_matrix/client/v3/directory/list/room/')) {
         return { visibility: 'private' };
       }
@@ -981,6 +982,7 @@ export class World {
     this.on('room.prepareToEncrypt', () => false);
     this.on('room.checkMembership', done);
     this.on('notifications.setRules', done);
+    this.on('profile.refresh', done);
     this.on('notifications.muteRoom', ({ roomId, muted }) => {
       if (muted) this.muted.add(roomId);
       else this.muted.delete(roomId);

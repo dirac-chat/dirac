@@ -1,7 +1,6 @@
 import { useAtomValue } from 'jotai';
 import { useMemo } from 'react';
 import { selectAtom } from 'jotai/utils';
-import { useSetSetting } from '../state/hooks/settings';
 import { Settings, settingsAtom } from '../state/settings';
 import {
   useRoomNotificationOverrides,
@@ -10,12 +9,8 @@ import {
 import {
   GlobalNotificationSettings,
   NotificationSettings,
-  NotificationTarget,
   RoomNotificationOverride,
   RoomNotificationOverrides,
-  SpecialNotificationKind,
-  RegularNotificationLevel,
-  SpecialNotificationLevel,
 } from '../notifications/types';
 
 const notificationSettingsSelector = (settings: Settings) => settings.notificationSettings;
@@ -40,37 +35,6 @@ export const useNotificationSettings = (): NotificationSettings => {
     [globalSettings, roomOverrides]
   );
 };
-
-/**
- * Writer for the global half only. Per-room overrides are not reachable from
- * here — they are written through the `UPDATE` action on the per-account atom
- * (`state/hooks/roomNotificationOverrides.ts`).
- */
-export const useSetNotificationSettings = () => useSetSetting(settingsAtom, 'notificationSettings');
-
-export const updateNotificationDefault = (
-  settings: GlobalNotificationSettings,
-  target: NotificationTarget,
-  value: RegularNotificationLevel
-): GlobalNotificationSettings => ({
-  ...settings,
-  defaults: {
-    ...settings.defaults,
-    [target]: value,
-  },
-});
-
-export const updateSpecialNotificationDefault = (
-  settings: GlobalNotificationSettings,
-  kind: SpecialNotificationKind,
-  value: SpecialNotificationLevel
-): GlobalNotificationSettings => ({
-  ...settings,
-  specials: {
-    ...settings.specials,
-    [kind]: value,
-  },
-});
 
 const EMPTY_ROOM_OVERRIDE: RoomNotificationOverride = {};
 

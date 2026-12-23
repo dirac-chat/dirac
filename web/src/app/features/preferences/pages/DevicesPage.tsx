@@ -11,7 +11,6 @@ import {
 import { useKeptRead } from '../../../hooks/useKeptRead';
 import {
   ChangeRecoveryKey,
-  DamagedIdentityNotice,
   DeleteMessageBackup,
   FinishReset,
   ResetIdentity,
@@ -76,7 +75,7 @@ function Dialogs({
     case 'unverified':
       return <UnverifiedNotice onClose={close} />;
     case 'damaged':
-      return <DamagedIdentityNotice onClose={close} />;
+      return <ResetIdentity onClose={close} onlyIfDamaged />;
     case 'setUp':
       return <SetUpRecovery onClose={close} />;
     case 'change':
@@ -275,7 +274,14 @@ function BackupRow({ encryption, backup, show }: RowProps & { backup: Backup }) 
         </Act>
       )}
       {(there || failed) && (
-        <Act label="Details of the message backup" onClick={() => show('backup')}>
+        <Act
+          label="Details of the message backup"
+          onClick={() => {
+            // Another device may have changed it since.
+            backup.refresh().catch(() => undefined);
+            show('backup');
+          }}
+        >
           Details
         </Act>
       )}

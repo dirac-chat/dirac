@@ -53,7 +53,7 @@ import {
   sidebarContent,
   sidebarItemWithout,
 } from '../../../hooks/useSidebarItems';
-import { useOpenSpaceSettings } from '../../../state/hooks/spaceSettings';
+import { useOpenSettings } from '../../../features/preferences/useSettingsPlace';
 import { spaceInviteAtom } from '../../../state/spaceInvite';
 import { InviteUserPrompt } from '../../../components/invite-user-prompt';
 import { HomeTab } from './HomeTab';
@@ -444,10 +444,11 @@ function OtherAccountGroup({ onReorderAccounts, withAdd, ...props }: ListedGroup
     [account]
   );
   // What the menu of a space does as this account: Unpin writes its order
-  // here; Invite and Space Settings need it on the screen, so they open the
-  // space there first (the one-click switch) and then do what they say.
+  // here, and Space Settings shows it as this account over what is open.
+  // Invite needs the space on the screen, so it opens it there first (the
+  // one-click switch).
   const command = useCommand();
-  const openSpaceSettings = useOpenSpaceSettings();
+  const openSettings = useOpenSettings();
   const requestInvite = useSetAtom(spaceInviteAtom);
   const openThen = useCallback(
     (spaceId: string, then: () => void) => {
@@ -480,7 +481,7 @@ function OtherAccountGroup({ onReorderAccounts, withAdd, ...props }: ListedGroup
     pinned: pins.has(spaceId),
     togglePin: () => togglePin(spaceId),
     invite: () => openThen(spaceId, () => requestInvite({ roomId: spaceId })),
-    settings: () => openThen(spaceId, () => openSpaceSettings(spaceId)),
+    settings: () => openSettings({ room: spaceId, account }),
   });
   const homeMenu = useTileMenu((close, mobile) => (
     <OtherTileMenu

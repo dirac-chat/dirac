@@ -31,7 +31,7 @@ import { LeaveSpacePrompt } from '../../components/leave-space-prompt';
 import { stopPropagation } from '../../utils/keyboard';
 import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
 import { useSetMobileNavOpen } from '../../state/mobileNav';
-import { useOpenSpaceSettings } from '../../state/hooks/spaceSettings';
+import { useOpenSettings } from '../preferences/useSettingsPlace';
 import { RoomPermissionsAPI } from '../../hooks/useRoomPermissions';
 import { InviteUserPrompt } from '../../components/invite-user-prompt';
 import { PopOut } from '../../components/popout';
@@ -49,7 +49,7 @@ const LobbyMenu = forwardRef<HTMLDivElement, LobbyMenuProps>(
     const spaceId = useSpaceId();
 
     const canInvite = !!permissions?.action('invite', userId);
-    const openSpaceSettings = useOpenSpaceSettings();
+    const openSettings = useOpenSettings();
 
     const [invitePrompt, setInvitePrompt] = useState(false);
 
@@ -58,7 +58,7 @@ const LobbyMenu = forwardRef<HTMLDivElement, LobbyMenuProps>(
     };
 
     const handleRoomSettings = () => {
-      openSpaceSettings(spaceId);
+      openSettings({ room: spaceId });
       requestClose();
     };
 

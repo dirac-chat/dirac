@@ -25,9 +25,7 @@ import { UseStateProvider } from '../../components/UseStateProvider';
 import { LeaveSpacePrompt } from '../../components/leave-space-prompt';
 import { LeaveRoomPrompt } from '../../components/leave-room-prompt';
 import { stopPropagation } from '../../utils/keyboard';
-import { useOpenRoomSettings } from '../../state/hooks/roomSettings';
-import { useSpaceIdOptionally } from '../../hooks/useSpaceRooms';
-import { useOpenSpaceSettings } from '../../state/hooks/spaceSettings';
+import { useOpenSettings } from '../preferences/useSettingsPlace';
 import { useOwnPermissions, useRoomDetails } from '../../hooks/useRoomDetails';
 import { InviteUserPrompt } from '../../components/invite-user-prompt';
 import { PopOut } from '../../components/popout';
@@ -190,16 +188,10 @@ function SettingsMenuItem({
   requestClose: () => void;
   disabled?: boolean;
 }) {
-  const openRoomSettings = useOpenRoomSettings();
-  const openSpaceSettings = useOpenSpaceSettings();
-  const spaceId = useSpaceIdOptionally();
+  const openSettings = useOpenSettings();
 
   const handleSettings = () => {
-    if ('space' in item) {
-      openSpaceSettings(item.roomId, item.parentId);
-    } else {
-      openRoomSettings(item.roomId, spaceId ?? undefined);
-    }
+    openSettings({ room: item.roomId });
     requestClose();
   };
 

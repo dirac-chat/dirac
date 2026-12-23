@@ -5,8 +5,7 @@ import { SidebarAvatar, SidebarItem, SidebarItemTooltip } from '../../../compone
 import * as css from './UnverifiedTab.css';
 import * as railCss from './AccountRail.css';
 import { useAccount, useShownSessionVerification, useStreamValue } from '../../../../backend/hooks';
-import { SettingsModal } from '../../../components/SettingsModal';
-import { Settings, SettingsPages } from '../../../features/settings';
+import { useOpenSettings } from '../../../features/preferences/useSettingsPlace';
 import {
   DamagedIdentityNotice,
   MessageKeysDialog,
@@ -72,7 +71,7 @@ function SignInMark({ expired, onClick }: { expired: boolean; onClick: () => voi
 
 /**
  * Once this device needs nothing, points to the other devices of the account
- * that are not verified, with their count, and opens Settings > Devices.
+ * that are not verified, with their count, and opens Devices & Encryption.
  * Devices whose trust is not known are told only there.
  */
 function UnverifiedOthersTab({ account }: { account: string | undefined }) {
@@ -81,37 +80,28 @@ function UnverifiedOthersTab({ account }: { account: string | undefined }) {
   const list = useStreamValue('devices', {}, account);
   const count = list ? unverifiedOtherDevices(list.devices) : 0;
   const label = `Other Devices to Verify: ${count}`;
-  const [settings, setSettings] = useState(false);
-  const closeSettings = () => setSettings(false);
+  const openSettings = useOpenSettings();
   const openVerification = useSetAtom(openVerificationAtom);
   const verification = useStreamValue('verification', {}, account);
   const request = signInRequest(verification, account);
-  if (request && account && !settings) {
+  if (request && account) {
     return (
       <SignInMark expired={request === 'expired'} onClick={() => openVerification({ account })} />
     );
   }
+  if (count === 0) return null;
   return (
-    <>
-      {count > 0 && (
-        <button
-          type="button"
-          className={railCss.OtherDevice}
-          data-testid="unverified-devices-tab"
-          data-count={count}
-          aria-label={label}
-          title={label}
-          onClick={() => setSettings(true)}
-        >
-          <Icon size="50" src={Icons.Monitor} filled />
-        </button>
-      )}
-      {settings && (
-        <SettingsModal requestClose={closeSettings}>
-          <Settings initialPage={SettingsPages.DevicesPage} requestClose={closeSettings} />
-        </SettingsModal>
-      )}
-    </>
+    <button
+      type="button"
+      className={railCss.OtherDevice}
+      data-testid="unverified-devices-tab"
+      data-count={count}
+      aria-label={label}
+      title={label}
+      onClick={() => openSettings({ page: 'devices' })}
+    >
+      <Icon size="50" src={Icons.Monitor} filled />
+    </button>
   );
 }
 
@@ -134,7 +124,8 @@ export function UnverifiedTab() {
 
   // The dialog outlives the need: setting recovery up ends the need while
   // the dialog is still showing the key.
-  const [dialog, setDialog] = useState<RecoveryNeed | 'keys' | 'devices'>();
+  const [dialog, setDialog] = useState<RecoveryNeed | 'keys'>();
+  const openSettings = useOpenSettings();
   // The first setup makes the device verified while its dialog still has
   // the new key to show: it stays until the user is done with it.
   const [settingUp, setSettingUp] = useState(false);
@@ -201,12 +192,10 @@ export function UnverifiedTab() {
       )}
       {dialog === 'damaged' && <DamagedIdentityNotice onClose={close} />}
       {(dialog === 'keys' || (dialog === 'unverified' && verified && !settingUp)) && (
-        <MessageKeysDialog onClose={close} openDevices={() => setDialog('devices')} />
-      )}
-      {dialog === 'devices' && (
-        <SettingsModal requestClose={close}>
-          <Settings initialPage={SettingsPages.DevicesPage} requestClose={close} />
-        </SettingsModal>
+        <MessageKeysDialog onClose={close} openDevices={() => {
+            close();
+            openSettings({ page: 'devices' });
+          }} />
       )}
     </>
   );

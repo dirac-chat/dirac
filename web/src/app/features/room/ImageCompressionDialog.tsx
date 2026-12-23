@@ -227,7 +227,7 @@ export function ImageCompressionDialog({
             )}
           </Box>
           <Text size="T200" priority="300">
-            You can change this in Settings.
+            You can change this in Settings → Media.
           </Text>
         </Box>
 

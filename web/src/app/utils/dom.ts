@@ -1,5 +1,4 @@
 import { hostFileUrl } from '../../backend/hostFile';
-import { jsonMistake } from './jsonMistake';
 import { pageCovered } from './pageCover';
 
 // Events, focus and what lies over the page
@@ -398,16 +397,6 @@ export const tryDecodeURIComponent = (encodedURIComponent: string): string => {
     // A `%` that begins no character: it is meant as it stands.
   }
   return text;
-};
-
-/**
- * Where the mistake is that `JSON.parse` found: in `text` if it is given, or
- * else where the browser's message says, which many do not.
- */
-export const syntaxErrorPosition = (error: SyntaxError, text?: string): number | undefined => {
-  if (text !== undefined) return jsonMistake(text);
-  const [, position] = /\bposition (\d+)/.exec(error.message) ?? [];
-  return position === undefined ? undefined : Number(position);
 };
 
 /** Whether the browser's present permission to notify is this one. */

@@ -55,7 +55,7 @@ import {
 } from '../../hooks/useRoomsNotificationPreferences';
 import { RoomMediaAutoLoadItem } from '../../components/RoomMediaAutoLoadItem';
 import { RoomNotificationModeSwitcher } from '../../components/RoomNotificationSwitcher';
-import { useOpenRoomSettings } from '../../state/hooks/roomSettings';
+import { useOpenSettings } from '../preferences/useSettingsPlace';
 import { useSpaceIdOptionally } from '../../hooks/useSpaceRooms';
 import { usePinnedRooms, usePinnedRoomsActions } from '../../hooks/usePinnedRooms';
 import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
@@ -69,7 +69,6 @@ import { RoomSummary } from '../../../backend/protocol.gen';
 import { useRoomSummary, useRooms } from '../../hooks/useRooms';
 import { useMarkAsRead } from '../../hooks/useMarkAsRead';
 import { aliasOrRoomId, isCallRoom, roomAvatarMxc } from '../../state/rooms';
-import { RoomSettingsPage } from '../../state/roomSettings';
 import { useEncryptedSearchAvailability } from '../message-search/searchIndex';
 import { useOwnPermissions, useRoomDetails } from '../../hooks/useRoomDetails';
 import { InviteUserPrompt } from '../../components/invite-user-prompt';
@@ -140,10 +139,10 @@ const RoomNavItemMenu = forwardRef<HTMLDivElement, RoomNavItemMenuProps>(
       requestClose();
     };
 
-    const openSettings = useOpenRoomSettings();
+    const openSettings = useOpenSettings();
     const spaceId = useSpaceIdOptionally();
     const handleOpenSettings = () => {
-      openSettings(room.roomId, spaceId ?? undefined);
+      openSettings({ room: room.roomId });
       requestClose();
     };
     const { encryptedSearchEnabled, unavailableReason: searchUnavailable } =
@@ -204,7 +203,7 @@ const RoomNavItemMenu = forwardRef<HTMLDivElement, RoomNavItemMenuProps>(
           {room.encrypted && encryptedSearchEnabled && (
             <MenuItem
               onClick={() => {
-                openSettings(room.roomId, undefined, RoomSettingsPage.SearchIndexPage);
+                openSettings({ room: room.roomId, page: 'mine-media' });
                 requestClose();
               }}
               size="300"

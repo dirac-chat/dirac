@@ -13,19 +13,10 @@ export type Theme = {
 
 export const LightTheme: Theme = { id: lightTheme, kind: ThemeKind.Light };
 export const DarkTheme: Theme = { id: darkTheme, kind: ThemeKind.Dark };
-
-const themes = [LightTheme, DarkTheme];
-const themeNames: Record<string, string> = {
-  [LightTheme.id]: 'Light',
-  [DarkTheme.id]: 'Dark',
-};
 const byKind = {
   [ThemeKind.Light]: LightTheme,
   [ThemeKind.Dark]: DarkTheme,
 };
-
-export const useThemes = (): Theme[] => themes;
-export const useThemeNames = (): Record<string, string> => themeNames;
 export const getTheme = (id: string | undefined, fallback: ThemeKind): Theme =>
   byKind[resolveThemeId(id, fallback)];
 

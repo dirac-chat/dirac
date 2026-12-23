@@ -8,8 +8,6 @@ import { mDirectAtom } from '../mDirectList';
 import { roomToUnreadAtom } from '../room/roomToUnread';
 import { roomToParentsAtom } from '../room/roomToParents';
 import { roomToParentsOf, roomToUnreadOf, sameRoomToParents, sameRoomToUnread } from '../rooms';
-import { roomSettingsAtom } from '../roomSettings';
-import { spaceSettingsAtom } from '../spaceSettings';
 import { spaceInviteAtom } from '../spaceInvite';
 import { createRoomModalAtom } from '../createRoomModal';
 import { createSpaceModalAtom } from '../createSpaceModal';
@@ -20,8 +18,6 @@ import { createSpaceModalAtom } from '../createSpaceModal';
  * another sign-in's clears them first.
  */
 const retireAccountRequests = (store: ReturnType<typeof useStore>) => {
-  store.set(roomSettingsAtom, undefined);
-  store.set(spaceSettingsAtom, undefined);
   store.set(spaceInviteAtom, undefined);
   store.set(createRoomModalAtom, undefined);
   store.set(createSpaceModalAtom, undefined);
@@ -103,7 +99,7 @@ export const useBindAtoms = () => {
     };
 
     // Another sign-in's client was on the screen: what it asked to open (a
-    // settings or creation dialog) is closed, never opened as this one.
+    // creation dialog) is closed, never opened as this one.
     const previous = store.get(boundAtomsOwnerAtom);
     const key = atomsOwnerKey(account, signIn);
     if (previous !== undefined && previous !== key) retireAccountRequests(store);
