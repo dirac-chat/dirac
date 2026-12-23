@@ -99,6 +99,8 @@ test('a picture has a height whatever its message says of its size', () => {
     assert.equal(shownHeight({ w: side, h: side }, 300), 300, String(side));
   });
   assert.equal(shownHeight(undefined, 152), 152);
+  assert.equal(shownHeight({ w: 1, h: 1e300 }, 300), 10_000);
+  assert.equal(shownHeight({ w: 1e-300, h: 1e300 }, 300), 10_000);
   assert.equal(shownHeight({ w: 600, h: 'high' }, 300), 150);
 });
 

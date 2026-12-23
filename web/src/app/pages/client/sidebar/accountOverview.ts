@@ -61,6 +61,7 @@ const withInvites = (unread: Unread | undefined, invites: number): Unread | unde
   return {
     total: (unread?.total ?? 0) + invites,
     highlight: (unread?.highlight ?? 0) + invites,
+    invites,
     from: unread?.from ?? null,
   };
 };
@@ -75,7 +76,9 @@ const allParentsOfEach = (
 export const accountOverview = (
   rooms: readonly RoomSummary[],
   spaces: readonly SpaceNode[],
-  content: InCinnySpacesContent | undefined
+  content: InCinnySpacesContent | undefined,
+  /** Whether that is the arrangement: no space is listed before. */
+  known = true
 ): AccountOverview => {
   const byId = new Map(rooms.map((room) => [room.roomId, room]));
   const lookup: Rooms = { get: (roomId) => byId.get(roomId), all: () => rooms };
@@ -103,7 +106,7 @@ export const accountOverview = (
     roomsIn: (spaceId) =>
       [...allParentsOfEach(roomToParents, chatRooms, spaceId)].filter((id) => chatIds.has(id)),
     unreadOfAll: (spaceIds) => unreadOfSpaces(spaceIds, roomToUnread),
-    items: parseSidebarItems(lookup, orphanSpaces, content),
+    items: known ? parseSidebarItems(lookup, orphanSpaces, content) : [],
     unreadOf: (roomId) => roomToUnread.get(roomId),
     isOrphan: (spaceId) => orphans.has(spaceId),
     home: withInvites(aggregateNotificationUnread(homeRooms, roomToUnread), invites),

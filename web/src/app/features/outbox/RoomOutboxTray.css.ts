@@ -45,8 +45,10 @@ export const OutboxCardFailed = style({
   filter: 'none',
 });
 
+// On a narrow phone the words and the button go below the pictures.
 export const OutboxCardRow = style({
   display: 'flex',
+  flexWrap: 'wrap',
   alignItems: 'center',
   gap: config.space.S200,
 });
@@ -79,6 +81,15 @@ export const OutboxSpoilerThumb = style({
   filter: 'blur(8px)',
 });
 
+export const OutboxWords = style({
+  display: 'flex',
+  alignItems: 'center',
+  gap: config.space.S200,
+  flexGrow: 1,
+  flexBasis: toRem(160),
+  minWidth: 0,
+});
+
 export const OutboxCaption = style({
   flexGrow: 1,
   minWidth: 0,
@@ -93,6 +104,12 @@ export const OutboxStatus = style({
 
 export const OutboxFailedStatus = style({
   color: color.Critical.Main,
+});
+
+// As many lines as the reason takes: the homeserver words it, at any length.
+export const OutboxFailureText = style({
+  minWidth: 0,
+  overflowWrap: 'anywhere',
 });
 
 export const OutboxActions = style({

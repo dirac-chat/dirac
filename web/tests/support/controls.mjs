@@ -80,7 +80,8 @@ export const sameNames = (page) =>
           names.push(at.getAttribute('aria-label') ?? '');
         }
         // Two messages of one person are not beside each other.
-        if (at.dataset.itemId) names.push(at.dataset.itemId);
+        const { itemId, besideRow } = at.dataset;
+        if (itemId ?? besideRow) names.push(itemId ?? besideRow);
       }
       return names.join(' < ');
     };

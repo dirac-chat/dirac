@@ -17,6 +17,7 @@ import {
   Chip,
   RectCords,
 } from 'folds';
+import { Announced } from '../../../components/Announced';
 import { OverlayCenter } from '../../../components/OverlayCenter';
 import { DialogTrap } from '../../../components/DialogTrap';
 import {
@@ -260,11 +261,13 @@ export function JumpToTime({ roomId, onCancel, onSubmit }: JumpToTimeProps) {
             </Chip>
           </Box>
         </Box>
-        {timestampState.status === AsyncStatus.Error && (
-          <Text style={{ color: color.Critical.Main }} size="T300">
-            {timestampState.error.message}
-          </Text>
-        )}
+        <Announced>
+          {timestampState.status === AsyncStatus.Error && (
+            <Text style={{ color: color.Critical.Main }} size="T300">
+              {timestampState.error.message}
+            </Text>
+          )}
+        </Announced>
         <Button
           {...DIALOG_START}
           type="submit"

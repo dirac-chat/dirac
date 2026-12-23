@@ -6,7 +6,7 @@ use dirac_protocol::{
     Json,
     search::{
         EmojiAlias, EmojiParams, IndexState, MessageParams, SearchFilter, SearchHit, SearchPage,
-        SearchParams, SuggestParams,
+        SearchParams, SuggestKind,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -426,7 +426,21 @@ pub enum Op {
     },
     Search(SearchParams),
     Count(SearchFilter),
-    Suggest(SuggestParams),
+    /// The domains linked in `rooms` that contain `query`, the most linked
+    /// first: `Reply::Strings`.
+    Domains {
+        rooms: Vec<String>,
+        query: String,
+        limit: u32,
+    },
+    /// Who was active in `rooms` as `kind` says, each once, where and when
+    /// they were last, the most recent first: `Reply::People`.
+    People {
+        kind: SuggestKind,
+        rooms: Vec<String>,
+        #[serde(default)]
+        limit: Option<u32>,
+    },
     /// Custom emoji reacted with in `rooms`, the rooms the account is in.
     Emoji {
         params: EmojiParams,
@@ -438,6 +452,15 @@ pub enum Op {
     /// Writes out what is pending and closes the index, for the end of the
     /// account's run.
     Close,
+}
+
+/// Where and when someone was last active.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LastActive {
+    pub user_id: String,
+    pub room_id: String,
+    pub ts: u64,
 }
 
 /// The answer to an [`Op`], of the kind the op asks for.
@@ -453,6 +476,7 @@ pub enum Reply {
     Page(SearchPage),
     Count(u64),
     Strings(Vec<String>),
+    People(Vec<LastActive>),
     Emoji(Vec<EmojiAlias>),
     Hit(Option<SearchHit>),
     /// A time, `None` where there is none.

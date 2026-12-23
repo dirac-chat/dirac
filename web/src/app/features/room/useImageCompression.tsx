@@ -202,8 +202,9 @@ export const useImageCompression = ({
     });
   }, [selectedFiles, settings, findItem, runTrial, activateVariant, resolveItem]);
 
-  const buildItems = useCallback(async (files: File[]): Promise<TUploadItem[]> => {
-    const items = await Promise.all(
+  // What cannot be read (a file that is gone, a folder) gives no item in its place.
+  const buildItems = useCallback(async (files: File[]): Promise<(TUploadItem | undefined)[]> => {
+    const items = await Promise.allSettled(
       files.map(async (raw): Promise<TUploadItem> => {
         const file = safeFile(raw);
         const baseId = window.crypto.randomUUID();
@@ -347,7 +348,7 @@ export const useImageCompression = ({
       })
     );
 
-    return items;
+    return items.map((item) => (item.status === 'fulfilled' ? item.value : undefined));
   }, []);
 
   const toggleVariant = useCallback(

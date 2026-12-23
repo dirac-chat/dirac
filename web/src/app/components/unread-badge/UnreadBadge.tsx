@@ -6,6 +6,8 @@ import { diracColor } from '../../../colors.css';
 type UnreadBadgeProps = {
   highlight?: boolean;
   count: number;
+  /** What the badge says (`unreadWords`), unless what it is on has it in its name. */
+  label?: string;
 };
 const styles: CSSProperties = {
   minWidth: toRem(16),
@@ -16,21 +18,6 @@ const mentionStyle: CSSProperties = {
   backgroundColor: diracColor.MentionCount,
   color: diracColor.OnMentionCount,
 };
-/**
- * What a badge and its color say, as the description of the control it is on:
- * a tile's name leaves its badge out, and a row under the focus shows none.
- */
-export const unreadDescription = (unread?: {
-  total: number;
-  highlight: number;
-}): string | undefined => {
-  if (!unread) return undefined;
-  if (unread.total === 0) return 'Unread';
-  if (unread.highlight === 0) return `${unread.total} unread`;
-  // A mention, or an invite.
-  return `${unread.total} unread, ${unread.highlight} of them for you`;
-};
-
 export function UnreadBadgeCenter({ children }: { children: ReactNode }) {
   return (
     <Box as="span" style={styles} shrink="No" alignItems="Center" justifyContent="Center">
@@ -39,9 +26,17 @@ export function UnreadBadgeCenter({ children }: { children: ReactNode }) {
   );
 }
 
-export function UnreadBadge({ highlight, count }: UnreadBadgeProps) {
+/** What an unread mark says, where the mark itself is not always shown. It takes no place. */
+export function UnreadWords({ children }: { children: string | undefined }) {
+  return children && <span role="img" aria-label={children} />;
+}
+
+export function UnreadBadge({ highlight, count, label }: UnreadBadgeProps) {
   return (
     <Badge
+      role={label ? 'img' : undefined}
+      aria-label={label}
+      aria-hidden={!label || undefined}
       variant={highlight ? 'Critical' : 'Secondary'}
       size={count > 0 ? '400' : '200'}
       fill="Solid"

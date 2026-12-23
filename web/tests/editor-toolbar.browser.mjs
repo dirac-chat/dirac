@@ -70,9 +70,28 @@ await textEditorSuite((check) => {
     assert.deepEqual(await tooltip(editor, 'Markdown'), ['Disable Markdown']);
     await editor.page.mouse.move(5, 5);
     await eventually(() => editor.over.getByRole('tooltip').count(), 0);
+    // Timed by the page: a slow machine may be late to look at it.
+    const waited = editor.page.evaluate(
+      () =>
+        new Promise((resolve) => {
+          let came = 0;
+          document.addEventListener(
+            'pointerover',
+            () => {
+              came = performance.now();
+            },
+            { capture: true, once: true }
+          );
+          new MutationObserver((_, watch) => {
+            if (!document.querySelector('[role="tooltip"]')) return;
+            watch.disconnect();
+            resolve(performance.now() - came);
+          }).observe(document.body, { childList: true, subtree: true });
+        })
+    );
     await editor.button('Bold').hover();
-    await editor.page.waitForTimeout(200);
-    assert.equal(await editor.over.getByRole('tooltip').count(), 0, 'not at once');
+    const after = await waited;
+    assert.ok(after > 450, `not at once, but after ${Math.round(after)} ms`);
   });
 
   check(

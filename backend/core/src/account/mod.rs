@@ -2,11 +2,15 @@
 //! act on it. On the web each account runs in a worker of its own; on native
 //! hosts every account lives in the same process.
 
+mod arranged;
 mod auth;
 #[cfg(all(test, not(target_family = "wasm")))]
 pub(crate) use auth::store_config;
+#[cfg(not(target_family = "wasm"))]
+mod back;
 mod backup;
 mod blocked_mentions;
+mod brief;
 mod cache;
 mod call;
 mod call_bridge;
@@ -43,6 +47,7 @@ mod members_told;
 mod membership;
 mod mentions;
 mod notifications;
+mod people;
 mod pins;
 mod placement;
 #[cfg(not(target_family = "wasm"))]
@@ -81,6 +86,7 @@ mod unread;
 mod verification;
 mod walks;
 mod warm;
+mod web_page;
 
 #[cfg(all(test, debug_assertions, target_arch = "x86_64", target_os = "linux"))]
 mod frames;
@@ -92,13 +98,13 @@ use std::{
 };
 
 use dirac_protocol::{
-    AccountDeactivate, AccountDeletionCheck, AccountFinishDeletion, AccountListData,
-    AccountNotePageDeletion, AccountSetData, AuthDiscover, AuthLoginPassword, AuthLoginQr,
-    AuthLoginSso, AuthLoginToken, AuthLogout, AuthQrCancel, AuthQrCheckCode, AuthRegister,
-    AuthRegisterFlows, AuthResetPassword, AuthSsoUrl, BackendError, CallDecline, CallFromWidget,
-    CallTransports, Command, CryptoBackupDeletionPlan, CryptoBackupInfo, CryptoCancelReset,
-    CryptoChangeRecoveryKey, CryptoDeleteBackup, CryptoDropRecoveryKey, CryptoEnableRecovery,
-    CryptoExportKeys, CryptoImportKeys, CryptoKeepRecoveryKey, CryptoRecover,
+    AccountArrange, AccountDeactivate, AccountDeletionCheck, AccountFinishDeletion,
+    AccountListData, AccountNotePageDeletion, AccountSetData, AuthDiscover, AuthLoginPassword,
+    AuthLoginQr, AuthLoginSso, AuthLoginToken, AuthLogout, AuthQrCancel, AuthQrCheckCode,
+    AuthRegister, AuthRegisterFlows, AuthResetPassword, AuthSsoUrl, BackendError, CallDecline,
+    CallFromWidget, CallTransports, Command, CryptoBackupDeletionPlan, CryptoBackupInfo,
+    CryptoCancelReset, CryptoChangeRecoveryKey, CryptoDeleteBackup, CryptoDropRecoveryKey,
+    CryptoEnableRecovery, CryptoExportKeys, CryptoImportKeys, CryptoKeepRecoveryKey, CryptoRecover,
     CryptoRequestDeviceVerification, CryptoResetIdentity, CryptoRestoreBackup, CryptoSetUpBackup,
     CryptoStagedRecoveryKey, DevicesDelete, DevicesLink, DevicesLinkCancel, DevicesLinkCheckCode,
     DevicesLinkSupport, DevicesRename, EmojiImportUsage, ErrorCode, EventDecryptionInfo,
@@ -360,6 +366,8 @@ pub(crate) struct Active {
     pub kept: Arc<kept::Kept>,
     /// The changes of the rooms' pinned messages under way.
     pub pins: pins::Pins,
+    /// The lists the user arranges, with the moves under way.
+    pub arranged: Arc<arranged::Arranged>,
     /// The last complete answer of the homeserver about the account's own
     /// keys, from any of this backend's key queries, and the ticket of the
     /// query it answered: an answer that contradicts this device's own keys
@@ -433,6 +441,8 @@ pub(crate) struct Active {
     pub emoji: emoji::Usage,
     /// Who spoke in each room lately, and whom the account mentioned.
     pub recency: recency::Recency,
+    /// Who wrote, was mentioned and reacted lately, and their names.
+    pub people: people::People,
     /// The user's own typing notices.
     pub own_typing: typing::OwnTyping,
     /// Where the account's other devices show the user.
@@ -458,6 +468,8 @@ pub(crate) struct Active {
     pub preparations: Arc<tokio::sync::RwLock<bool>>,
     /// Whether the app is in the background, see `Inner::set_background`.
     pub background_now: watch::Receiver<bool>,
+    /// The account's brief syncs in the background, after pushes.
+    pub(crate) briefly: Arc<brief::Briefly>,
     /// How many windows of the app can be seen, see
     /// `Active::in_view_stream`.
     pub in_view: Mutex<usize>,
@@ -588,6 +600,7 @@ impl Active {
 
     fn stop_tasks(&self) {
         self.tasks.stop();
+        self.kept.stop();
     }
 
     /// The system is short of memory: lets go of the timelines no screen
@@ -643,50 +656,6 @@ pub(crate) async fn stop_sync(sync: &SyncService) -> bool {
     stop_within(sync.stop(), STOP_PATIENCE).await
 }
 
-/// Stops the sync while the app is in the background and starts it again
-/// when the app is back. Runs for as long as the account is logged in.
-pub(super) async fn follow_background(active: Arc<Active>, background: watch::Receiver<bool>) {
-    follow_background_state(
-        background,
-        || active.ended.get(),
-        || async {
-            // The system may end the app from here on without a word.
-            active.save_kept(true).await;
-            active.sync.stop().await;
-        },
-        || {
-            // Before the first request, so that its answer counts.
-            active.client.was_away();
-            active.sync.start()
-        },
-    )
-    .await;
-}
-
-async fn follow_background_state<Stop: Future<Output = ()>, Start: Future<Output = ()>>(
-    mut background: watch::Receiver<bool>,
-    ended: impl Fn() -> bool,
-    stop: impl Fn() -> Stop,
-    start: impl Fn() -> Start,
-) {
-    while background.changed().await.is_ok() {
-        let away = *background.borrow_and_update();
-        if ended() {
-            continue;
-        }
-        if away {
-            tracing::info!("the app is in the background; stopping the sync");
-            // The account owns this task and can abort it on logout.
-            // Keep the stop alive here so a foreground request starts only
-            // after the SDK supervisor has finished stopping.
-            stop().await;
-        } else {
-            tracing::info!("the app is back; starting the sync");
-            start().await;
-        }
-    }
-}
-
 async fn stop_within(
     stop: impl std::future::Future<Output = ()>,
     patience: std::time::Duration,
@@ -720,6 +689,9 @@ pub(crate) struct Inner {
     closing: watch::Sender<Closing>,
     /// Drained before another worker can restore the stored session.
     refresh_gate: matrix_sdk::authentication::RefreshGate,
+    /// See `back`.
+    #[cfg(not(target_family = "wasm"))]
+    connected: crate::transport::Connected,
     /// What `auth.discover` found, by server, kept for the login that
     /// follows. Lookups of several servers can be in flight at once and
     /// finish in any order, so a login names the server it is for.
@@ -1095,6 +1067,8 @@ impl AccountBackend {
             lifecycle,
             closing: watch::channel(Closing::Open).0,
             refresh_gate: Default::default(),
+            #[cfg(not(target_family = "wasm"))]
+            connected: Default::default(),
             discovered: Mutex::new(Vec::new()),
             summary: SharedObservable::new(summary),
             sso_waiting: Mutex::new(None),
@@ -1234,6 +1208,39 @@ impl AccountBackend {
             active.catch_up(tag, rooms, deadline).await
         })
         .await
+    }
+
+    /// Has the account sync for a moment, if it is still signed in as
+    /// `sign_in` (`Backend::sync_briefly_within`); as `push`.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) async fn sync_briefly(
+        &self,
+        sign_in: &str,
+        deadline: matrix_sdk::ruma::time::Instant,
+    ) -> crate::push::BriefSync {
+        use crate::push::{BriefSync, PushOutcome};
+        let mut came_to = None;
+        let outcome = self
+            .for_push(sign_in, deadline, |active| {
+                let came_to = &mut came_to;
+                async move {
+                    *came_to = Some(active.sync_briefly(deadline).await);
+                    PushOutcome::Nothing
+                }
+            })
+            .await;
+        came_to.unwrap_or(match outcome {
+            PushOutcome::UnknownAccount => BriefSync::UnknownAccount,
+            _ => BriefSync::Failed,
+        })
+    }
+
+    /// Ends the account's brief sync under way, if any.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn end_brief_sync(&self) {
+        if let Phase::Active(active) = &*self.inner.phase.borrow() {
+            active.briefly.end();
+        }
     }
 
     /// Runs `work` for a push on the account, if it is still signed in as
@@ -2455,6 +2462,9 @@ impl Inner {
             Request::AccountSetData(p) => op!(reply::<AccountSetData>(
                 self.bound(bound).await?.set_account_data(p).await?
             )),
+            Request::AccountArrange(p) => op!(reply::<AccountArrange>(
+                self.bound(bound).await?.arrange(p).await?
+            )),
             Request::AccountListData(p) => op!(reply::<AccountListData>(
                 self.bound(bound).await?.list_account_data(p).await?
             )),
@@ -2733,7 +2743,7 @@ mod tests {
 
     use matrix_sdk::executor::spawn;
 
-    use super::{STOP_PATIENCE, Tasks, Uploads, follow_background_state, stop_within};
+    use super::{Tasks, Uploads, stop_within};
 
     #[test]
     fn an_upload_that_ends_leaves_a_later_one_under_its_name_alone() {
@@ -2836,50 +2846,6 @@ mod tests {
             late_watch.is_finished(),
             "a task kept after the stop runs on"
         );
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn resume_waits_for_a_slow_background_stop() {
-        let (background, state) = tokio::sync::watch::channel(false);
-        let (stopping, mut stops) = tokio::sync::mpsc::unbounded_channel();
-        let (release, released) = tokio::sync::watch::channel(false);
-        let (starting, mut starts) = tokio::sync::mpsc::unbounded_channel();
-        let watcher = spawn(follow_background_state(
-            state,
-            || false,
-            move || {
-                let mut released = released.clone();
-                let stopping = stopping.clone();
-                async move {
-                    stopping.send(()).unwrap();
-                    released.wait_for(|done| *done).await.unwrap();
-                }
-            },
-            move || {
-                let starting = starting.clone();
-                async move {
-                    starting.send(()).unwrap();
-                }
-            },
-        ));
-        background.send(true).unwrap();
-        stops.recv().await.unwrap();
-        background.send(false).unwrap();
-        assert!(
-            tokio::time::timeout(STOP_PATIENCE + Duration::from_millis(100), starts.recv())
-                .await
-                .is_err(),
-            "a start while the supervisor is still stopping can do nothing"
-        );
-        release.send(true).unwrap();
-        assert_eq!(
-            tokio::time::timeout(Duration::from_secs(2), starts.recv())
-                .await
-                .unwrap(),
-            Some(())
-        );
-        drop(background);
-        watcher.await.unwrap();
     }
 
     #[tokio::test]

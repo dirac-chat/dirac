@@ -1,5 +1,6 @@
 import { inLeftRoom } from '../state/leftRoom';
 import { touchFocusUi } from './touchFocusGuard';
+import { typingRest, whenTypingRests } from './typingRest';
 
 /**
  * Where the focus goes when a dialog opens and when it closes. A dialog takes
@@ -101,6 +102,38 @@ export const dialogStart = (frame: HTMLElement, onlyFrame = false): HTMLElement 
     ) ??
     frame
   );
+};
+
+/** How long a pause in what is written has to be for a dialog to take the focus. */
+const PAUSE_MS = 1000;
+
+/** Whether the user writes in a field right now, a letter only a moment ago. */
+export const inTheMiddleOfWriting = (): boolean => typing() && typingRest() < PAUSE_MS;
+
+/**
+ * For a dialog that opens by itself and cannot wait: leaves the focus in the
+ * field the user writes in, so that nothing typed as it opens is lost. Calls
+ * `end` when the dialog is to take it: once they pause, press something or want
+ * to leave with Escape. The function returned stops that.
+ */
+export const letWritingGoOn = (end: () => void): (() => void) => {
+  const onKeyDown = (event: KeyboardEvent) => {
+    if (event.key !== 'Escape' || event.isComposing) return;
+    // For the dialog, not for the field.
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    end();
+  };
+  const giveUp = whenTypingRests(PAUSE_MS, end);
+  window.addEventListener('keydown', onKeyDown, true);
+  window.addEventListener('pointerdown', end, true);
+  window.addEventListener('focusout', end, true);
+  return () => {
+    giveUp();
+    window.removeEventListener('keydown', onKeyDown, true);
+    window.removeEventListener('pointerdown', end, true);
+    window.removeEventListener('focusout', end, true);
+  };
 };
 
 /** The open dialogs' frames, the one on top last. */

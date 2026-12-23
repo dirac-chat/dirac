@@ -319,6 +319,63 @@ pub extern "system" fn Java_chat_dirac_backend_DiracBackend_nativeCatchUp<'local
     .resolve::<ThrowRuntimeExAndDefault>()
 }
 
+/// `DiracBackend.nativeSyncBriefly(tag, done, budgetMs)`: the pushes so far
+/// are handled, and the account of `tag` syncs for a moment
+/// (`Backend::sync_briefly_within`). `done` hears false when a newer push
+/// cut it short, and true otherwise: it is not tried again.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_chat_dirac_backend_DiracBackend_nativeSyncBriefly<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    tag: JString<'local>,
+    done: JObject<'local>,
+    budget_ms: jlong,
+) {
+    let deadline = std::time::Instant::now()
+        + std::time::Duration::from_millis(u64::try_from(budget_ms).unwrap_or(0));
+    env.with_env(|env| -> Result<(), jni::errors::Error> {
+        let tag = tag.try_to_string(env)?;
+        let done = Done(
+            (!done.is_null())
+                .then(|| env.new_global_ref(&done))
+                .transpose()?,
+        );
+        tauri::async_runtime::spawn(async move {
+            let started = std::time::Instant::now();
+            let outcome = match process::current() {
+                Some(process) => match process.backend().await {
+                    Ok(backend) => {
+                        let budget = deadline.saturating_duration_since(std::time::Instant::now());
+                        backend.sync_briefly_within(tag, budget).await
+                    }
+                    Err(_) => dirac_core::push::BriefSync::Failed,
+                },
+                None => dirac_core::push::BriefSync::Failed,
+            };
+            tracing::info!(?outcome, took = ?started.elapsed(), "a brief sync after pushes");
+            done.tell(outcome != dirac_core::push::BriefSync::Cut);
+        });
+        Ok(())
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+/// `DiracBackend.nativeEndBriefSyncs()`: Android's time for the push
+/// worker's run is over (`Backend::end_brief_syncs`).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_chat_dirac_backend_DiracBackend_nativeEndBriefSyncs<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+) {
+    env.with_env(|_env| -> Result<(), jni::errors::Error> {
+        if let Some(backend) = process::current().and_then(|process| process.started().cloned()) {
+            backend.end_brief_syncs();
+        }
+        Ok(())
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
+}
+
 /// The order of the last token change the backend was given: one handed
 /// over earlier but arriving later is dropped.
 static TOKEN_ORDER: tokio::sync::Mutex<i64> = tokio::sync::Mutex::const_new(0);

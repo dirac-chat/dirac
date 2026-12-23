@@ -37,68 +37,12 @@ export const sound = (seconds, rate = 8000) => {
 };
 
 /**
- * What the page's browser records in `seconds`: a film of a moving square, or
- * only its tone. As every recording of a browser, the file does not say how
- * long it is.
- *
- * @param {import('playwright-core').Page} page
+ * A film of a moving square with a tone, 320 by 180, of one second or two, as
+ * Chromium's `MediaRecorder` made it: WebKit records none. As every recording
+ * of a browser, the file does not say how long it is.
  */
-export const recording = async (
-  page,
-  { width = 320, height = 180, seconds = 1, onlySound = false } = {}
-) => {
-  const encoded = await page.evaluate(
-    async ({ w, h, ms, tone }) => {
-      const audio = new AudioContext();
-      const oscillator = audio.createOscillator();
-      const heard = audio.createMediaStreamDestination();
-      oscillator.connect(heard);
-      oscillator.start();
-      const canvas = document.createElement('canvas');
-      canvas.width = w;
-      canvas.height = h;
-      const context = canvas.getContext('2d');
-      let at = 0;
-      const draw = () => {
-        context.fillStyle = '#246';
-        context.fillRect(0, 0, w, h);
-        context.fillStyle = '#fc4';
-        context.fillRect(at % w, h / 3, h / 3, h / 3);
-        at += 6;
-      };
-      draw();
-      const timer = setInterval(draw, 40);
-      const tracks = [
-        ...heard.stream.getAudioTracks(),
-        ...(tone ? [] : canvas.captureStream(25).getVideoTracks()),
-      ];
-      const recorder = new MediaRecorder(new MediaStream(tracks), {
-        mimeType: tone ? 'audio/webm' : 'video/webm;codecs=vp8,opus',
-      });
-      const parts = [];
-      recorder.ondataavailable = ({ data }) => parts.push(data);
-      const ended = new Promise((resolve) => {
-        recorder.onstop = resolve;
-      });
-      recorder.start();
-      await new Promise((resolve) => {
-        setTimeout(resolve, ms);
-      });
-      recorder.stop();
-      await ended;
-      clearInterval(timer);
-      await audio.close();
-      const bytes = new Uint8Array(await new Blob(parts).arrayBuffer());
-      let text = '';
-      for (let from = 0; from < bytes.length; from += 0x8000) {
-        text += String.fromCharCode(...bytes.subarray(from, from + 0x8000));
-      }
-      return btoa(text);
-    },
-    { w: width, h: height, ms: seconds * 1000, tone: onlySound }
-  );
-  return Buffer.from(encoded, 'base64');
-};
+export const recordedFilm = (seconds = 1) =>
+  readFileSync(new URL(`../fixtures/video/film-${seconds}.webm`, import.meta.url));
 
 /**
  * A PDF whose pages say their number, each `width` by `height` points.

@@ -420,7 +420,10 @@ async function publishedPackage({ name, version, url }) {
   try {
     writeFileSync(join(folder, 'package.tgz'), Buffer.from(await answer.arrayBuffer()));
     // Without its remarks on header fields npm once wrote.
-    execFileSync('tar', ['-xzf', 'package.tgz'], { cwd: folder, stdio: ['ignore', 'ignore', 'pipe'] });
+    // Some were packed with folders their owner may not open: closed last, and opened again.
+    const unpack = ['--delay-directory-restore', '-xzf', 'package.tgz'];
+    execFileSync('tar', unpack, { cwd: folder, stdio: ['ignore', 'ignore', 'pipe'] });
+    execFileSync('chmod', ['-R', 'u+rwX', folder]);
     const inside = readdirSync(folder, { withFileTypes: true }).find((it) => it.isDirectory());
     const directory = join(folder, inside.name);
     const manifest = JSON.parse(readFileSync(join(directory, 'package.json'), 'utf8'));

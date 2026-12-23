@@ -39,7 +39,7 @@ use matrix_sdk::{
     Client, EncryptionHold, QueueWedgeError, Room,
     ruma::{
         EventId, MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedRoomId, OwnedTransactionId, RoomId,
-        TransactionId, api::error::ErrorKind,
+        TransactionId, api::error::ErrorKind, time::Instant,
     },
     send_queue::{GIVEN_UP, LocalEcho, LocalEchoContent, RoomSendQueueUpdate},
     sleep::sleep,
@@ -694,7 +694,7 @@ async fn waiting_edits(client: &Client) -> Vec<(OwnedRoomId, EditTarget, Option<
         // The newest edit of a message is the one it goes out with.
         waiting.sort_by_key(|request| request.created_at);
         for request in waiting {
-            let DependentQueuedRequestKind::EditEvent { new_content } = request.kind else {
+            let DependentQueuedRequestKind::EditEvent { new_content, .. } = request.kind else {
                 continue;
             };
             let Some(content) = raw_value(&new_content.into_raw().0) else {
@@ -883,12 +883,18 @@ pub(super) async fn follow_sync(active: Arc<Active>) {
     let mut reach = active.reach.subscribe();
     // By the app, while it is in the background.
     let mut stopped = false;
+    // Since when a sync gets no answer, or since the last one there was.
+    let mut troubled: Option<Instant> = None;
     loop {
         // The syncs go on asking through refusals without going offline.
-        let troubled = reach.get() != Reach::Well;
+        // Trouble that is only told by now is the same trouble.
+        troubled = (reach.get() != Reach::Well).then(|| troubled.unwrap_or_else(Instant::now));
+        let left = troubled.map(|since| SYNC_WAIT.saturating_sub(since.elapsed()));
         tokio::select! {
             Some(_) = reach.next() => {}
-            () = sleep(SYNC_WAIT), if troubled && !gate.behind.load(Ordering::SeqCst) => {
+            () = sleep(left.unwrap_or_default()),
+                if left.is_some() && !gate.behind.load(Ordering::SeqCst) =>
+            {
                 lost();
             }
             () = sleep(SYNC_WAIT), if stopped => {
@@ -902,6 +908,7 @@ pub(super) async fn follow_sync(active: Arc<Active>) {
             },
             () = &mut response => {
                 gate.catch_up();
+                troubled = None;
                 response = Box::pin(active.client.next_sync_response());
             }
         }
@@ -984,6 +991,64 @@ fn failure(error: &matrix_sdk::Error, recoverable: bool) -> Option<SendFailure> 
     })
 }
 
+/// Whether a send was refused with a web page, which the network may have
+/// answered instead of the homeserver.
+fn with_a_page(error: &matrix_sdk::Error) -> bool {
+    (error.as_client_api_error()).is_some_and(|answer| !crate::error::by_homeserver(answer))
+}
+
+/// Has what the network, and not the homeserver, refused with a web page of
+/// its own go again: `false` when it was the homeserver, or it is gone.
+async fn not_refused(active: &Active, room_id: &RoomId, message: &TransactionId) -> bool {
+    let Some(room) = active.client.get_room(room_id) else {
+        return false;
+    };
+    if super::web_page::homeserver_answers(&active.client).await {
+        return false;
+    }
+    let echoes = match active.client.send_queue().local_echoes().await {
+        Ok(mut echoes) => echoes.remove(room_id).unwrap_or_default(),
+        Err(error) => {
+            tracing::warn!(%error, "could not read what the network refused");
+            return false;
+        }
+    };
+    let Some(echo) = echoes.iter().find(|echo| echo.transaction_id == *message) else {
+        return false;
+    };
+    // Stopped first, as after any other failure of the network: it goes
+    // after a pause.
+    room.send_queue().set_enabled(false);
+    match send_handle(echo).unwedge().await {
+        Ok(()) => true,
+        Err(error) => {
+            tracing::warn!(%error, "could not try again what the network refused");
+            room.send_queue().set_enabled(true);
+            false
+        }
+    }
+}
+
+/// The queue's word, with a refusal that was the network's own taken for the
+/// failure of the network it is.
+async fn judged(
+    active: &Active,
+    room_id: &RoomId,
+    mut update: RoomSendQueueUpdate,
+) -> RoomSendQueueUpdate {
+    if let RoomSendQueueUpdate::SendError {
+        transaction_id,
+        error,
+        is_recoverable,
+    } = &mut update
+        && !*is_recoverable
+        && with_a_page(error)
+    {
+        *is_recoverable = Box::pin(not_refused(active, room_id, transaction_id)).await;
+    }
+    update
+}
+
 /// Why a message waits, from the error it was not sent with, as far as it
 /// tells.
 fn wait_reason(error: &matrix_sdk::Error) -> SendWaitReason {
@@ -1006,6 +1071,9 @@ fn wait_reason(error: &matrix_sdk::Error) -> SendWaitReason {
         error = inner;
     }
     if let Some(answer) = error.as_client_api_error() {
+        if answer.status_code.is_client_error() && !crate::error::by_homeserver(answer) {
+            return SendWaitReason::NoConnection;
+        }
         let code = answer.status_code.as_u16();
         return if matches!(code, 429 | 503) {
             SendWaitReason::Refused
@@ -1056,7 +1124,12 @@ pub(super) fn shown_state(
             error,
             is_recoverable,
         } => {
-            if let Some(reason) = failure(error, *is_recoverable) {
+            let held = message
+                .is_some_and(|message| queue.held_by.iter().any(|held| held.message == *message));
+            // Refused with a web page: failed once it is known that the
+            // homeserver meant it (`keep_going`).
+            let known = held || !with_a_page(error);
+            if let Some(reason) = failure(error, *is_recoverable).filter(|_| known) {
                 // A timeline opened since has the failure without its reason.
                 let known = queue
                     .held_by
@@ -1146,22 +1219,70 @@ fn restart_after(active: &Active, room: &Room, pause: Duration) -> Duration {
 /// response, as for a file uploaded straight away. `ticket`: the wait, begun
 /// by [`Waits::start`], which shows it meanwhile. Says whether the queue may
 /// start again: not when the session ended, nor when a retry or a later stop
-/// replaced this wait.
+/// replaced this wait. `heard`: once it is over, the rest of the pause is not
+/// waited for.
 async fn may_restart(
     gate: &Gate,
     room_id: &RoomId,
     ticket: u64,
     pause: Duration,
+    heard: impl Future<Output = ()>,
     limit: Duration,
-) -> bool {
-    sleep(pause).await;
+) -> Option<Restart> {
+    let restart = tokio::select! {
+        () = sleep(pause) => Restart::Due,
+        () = heard => Restart::Sooner,
+    };
     if !limit.is_zero()
         && gate.behind.load(Ordering::SeqCst)
         && gate.waits.for_homeserver(room_id, ticket, limit)
     {
         let _ = gate.caught_up_within(limit).await;
     }
-    gate.waits.end(room_id, Some(ticket)) && gate.open()
+    (gate.waits.end(room_id, Some(ticket)) && gate.open()).then_some(restart)
+}
+
+/// Why a stopped queue starts again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Restart {
+    /// Its pause is over.
+    Due,
+    /// The homeserver was heard of before that.
+    Sooner,
+}
+
+/// How long after it was heard of what waited is sent to the homeserver.
+const HEARD_FOR: Duration = Duration::from_millis(300);
+
+/// The restarts of a room's queue before their pause was over, since
+/// something last went out: a connection that comes and goes every few
+/// seconds, or one that only the syncs get through, does not have a message
+/// sent without a pause.
+#[derive(Clone, Copy, Debug)]
+struct Sooner {
+    last: Instant,
+    times: u32,
+}
+
+/// The least time between two such restarts, doubled with each up to
+/// [`SOONER_AT_MOST`].
+const SOONER_EVERY: Duration = Duration::from_secs(15);
+const SOONER_AT_MOST: Duration = Duration::from_secs(120);
+
+impl Sooner {
+    /// Counts one more.
+    fn again(before: Option<Self>) -> Self {
+        Self {
+            last: Instant::now(),
+            times: before.map_or(0, |before| before.times) + 1,
+        }
+    }
+
+    /// Whether there may be another by now.
+    fn may(&self) -> bool {
+        let every = SOONER_EVERY * (1 << (self.times - 1).min(8));
+        self.last.elapsed() >= every.min(SOONER_AT_MOST)
+    }
 }
 
 /// Sets `redactions` to the redactions the queue holds, by transaction, and
@@ -1373,8 +1494,10 @@ pub(super) async fn keep_going(active: Arc<Active>) {
     let mut updates = queue.subscribe();
     // Recoverable failures in a row, by room.
     let mut failures: HashMap<OwnedRoomId, u32> = HashMap::new();
-    let mut waiting: FuturesUnordered<matrix_sdk::BoxFuture<'static, (OwnedRoomId, bool)>> =
-        FuturesUnordered::new();
+    let mut sooner: HashMap<OwnedRoomId, Sooner> = HashMap::new();
+    let mut waiting: FuturesUnordered<
+        matrix_sdk::BoxFuture<'static, (OwnedRoomId, Option<Restart>)>,
+    > = FuturesUnordered::new();
     // The redactions queued, by transaction: what each removes. Those an
     // earlier run queued are read from the queue's store, after subscribing,
     // so that none is missed between the two.
@@ -1410,13 +1533,13 @@ pub(super) async fn keep_going(active: Arc<Active>) {
                     *scheduled.entry(room_id.clone()).or_default() += 1;
                     let active = active.clone();
                     waiting.push(Box::pin(async move {
-                        let restart = may_restart(&active.queue_gate, &room_id, ticket, delay, SYNC_WAIT).await;
+                        let restart = may_restart(&active.queue_gate, &room_id, ticket, delay, std::future::pending(), SYNC_WAIT).await;
                         (room_id, restart)
                     }));
                 }
             }
             update = updates.recv() => match update {
-                Ok(update) => match update.update {
+                Ok(update) => match judged(&active, &update.room_id, update.update).await {
                     RoomSendQueueUpdate::NewLocalEvent(echo) => {
                         if let LocalEchoContent::Redaction { redacts, .. } = &echo.content {
                             let _ = active
@@ -1458,6 +1581,36 @@ pub(super) async fn keep_going(active: Arc<Active>) {
                             None => past_refusal(&active, delay),
                         };
                         let limit = if encryption { Duration::ZERO } else { SYNC_WAIT };
+                        // What the network failed goes as soon as sync is
+                        // answered again, which shows that it is back.
+                        let network = with_a_page(&error)
+                            || matches!(
+                                wait_reason(&error),
+                                SendWaitReason::NoConnection
+                                    | SendWaitReason::NoAnswer
+                                    | SendWaitReason::EncryptionCheck
+                                    | SendWaitReason::Unknown
+                            );
+                        let heard = network && sooner.get(&room_id).is_none_or(Sooner::may);
+                        let answer = active.client.next_sync_response();
+                        let least = match &room {
+                            Some(room) => restart_after(&active, room, Duration::ZERO),
+                            None => past_refusal(&active, Duration::ZERO),
+                        };
+                        // A send that was cut may end after sync was
+                        // answered again: nothing is waited for then.
+                        let back = cfg!(not(target_family = "wasm"))
+                            && active.reach.get() == Reach::Well
+                            && active.client.http_client().unreachable_since().is_none();
+                        let heard = async move {
+                            if !heard {
+                                return std::future::pending().await;
+                            }
+                            if !back {
+                                answer.await;
+                            }
+                            sleep(least.max(HEARD_FOR)).await;
+                        };
                         *count = count.saturating_add(1);
                         // One that failed by itself lets the messages behind
                         // it go on.
@@ -1470,7 +1623,7 @@ pub(super) async fn keep_going(active: Arc<Active>) {
                         *scheduled.entry(room_id.clone()).or_default() += 1;
                         let active = active.clone();
                         waiting.push(Box::pin(async move {
-                            let restart = may_restart(&active.queue_gate, &room_id, ticket, delay, limit).await;
+                            let restart = may_restart(&active.queue_gate, &room_id, ticket, delay, heard, limit).await;
                             (room_id, restart)
                         }));
                     }
@@ -1525,6 +1678,7 @@ pub(super) async fn keep_going(active: Arc<Active>) {
                     }
                     RoomSendQueueUpdate::SentEvent { transaction_id, event_id } => {
                         failures.remove(&update.room_id);
+                        sooner.remove(&update.room_id);
                         active.queue_gate.waits.went_out(&update.room_id);
                         active.queue_gate.waits.let_go(&update.room_id, &transaction_id, true);
                         // An edit kept for the message by its transaction
@@ -1568,7 +1722,11 @@ pub(super) async fn keep_going(active: Arc<Active>) {
                         scheduled.remove(&room_id);
                     }
                 }
-                if restart
+                if restart == Some(Restart::Sooner) {
+                    let before = sooner.get(&room_id).copied();
+                    sooner.insert(room_id.clone(), Sooner::again(before));
+                }
+                if restart.is_some()
                     && let Some(room) = active.client.get_room(&room_id)
                 {
                     room.send_queue().set_enabled(true);
@@ -2313,6 +2471,7 @@ mod tests {
                 old,
                 DependentQueuedRequestKind::EditEvent {
                     new_content: text("second"),
+                    extra_content: None,
                 },
             )
             .await
@@ -2726,13 +2885,25 @@ mod tests {
             tokio::spawn(async move {
                 let pause = Duration::from_millis(10);
                 let ticket = gate.waits.start(&room(), true, Some(refused()), pause);
-                may_restart(&gate, &room(), ticket, pause, Duration::from_secs(10)).await
+                may_restart(
+                    &gate,
+                    &room(),
+                    ticket,
+                    pause,
+                    std::future::pending(),
+                    Duration::from_secs(10),
+                )
+                .await
             })
         };
         // Not released yet: the release starts the queue.
-        assert!(!restart(&gate).await.unwrap());
+        assert!(restart(&gate).await.unwrap().is_none());
         gate.released.store(true, Ordering::SeqCst);
-        assert!(restart(&gate).await.unwrap(), "never offline");
+        assert_eq!(
+            restart(&gate).await.unwrap(),
+            Some(Restart::Due),
+            "never offline"
+        );
         assert!(trying(&gate), "tried now, not forgotten");
 
         gate.fall_behind();
@@ -2750,7 +2921,7 @@ mod tests {
             .await
             .expect("a response lets the queue start")
             .unwrap();
-        assert!(restarted);
+        assert_eq!(restarted, Some(Restart::Due));
         assert!(trying(&gate));
     }
 
@@ -2766,7 +2937,15 @@ mod tests {
             tokio::spawn(async move {
                 let pause = Duration::from_millis(50);
                 let ticket = gate.waits.start(&room(), true, Some(refused()), pause);
-                may_restart(&gate, &room(), ticket, pause, Duration::from_millis(300)).await
+                may_restart(
+                    &gate,
+                    &room(),
+                    ticket,
+                    pause,
+                    std::future::pending(),
+                    Duration::from_millis(300),
+                )
+                .await
             })
         };
         // First the pause, then the wait for sync, each shown with its end.
@@ -2787,7 +2966,10 @@ mod tests {
             .await
             .expect("the wait for sync has an end")
             .unwrap();
-        assert!(restarted, "without a response, the send itself is the test");
+        assert!(
+            restarted.is_some(),
+            "without a response, the send itself is the test"
+        );
         assert!(started.elapsed() >= Duration::from_millis(350));
         assert!(trying(&gate));
         assert!(
@@ -2804,6 +2986,38 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_queue_the_network_stopped_goes_on_once_the_homeserver_is_heard_of() {
+        let gate = Gate::default();
+        gate.released.store(true, Ordering::SeqCst);
+        let pause = Duration::from_secs(60);
+        let ticket = gate.waits.start(&room(), true, Some(refused()), pause);
+        let started = std::time::Instant::now();
+        let heard = sleep(Duration::from_millis(100));
+        assert_eq!(
+            may_restart(&gate, &room(), ticket, pause, heard, SYNC_WAIT).await,
+            Some(Restart::Sooner)
+        );
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(trying(&gate));
+    }
+
+    #[test]
+    fn a_connection_that_flaps_does_not_have_a_message_sent_over_and_over() {
+        let ago = |seconds, times| Sooner {
+            last: Instant::now() - Duration::from_secs(seconds),
+            times,
+        };
+        assert!(!Sooner::again(None).may());
+        assert!(!ago(14, 1).may());
+        assert!(ago(15, 1).may());
+        assert!(!ago(29, 2).may());
+        assert!(ago(30, 2).may());
+        assert!(!ago(119, 40).may());
+        assert!(ago(120, 40).may(), "still soon on a long flight");
+        assert_eq!(Sooner::again(Some(ago(20, 1))).times, 2);
+    }
+
+    #[tokio::test]
     async fn a_retry_ends_the_wait_it_replaces() {
         let gate = Arc::new(Gate::default());
         gate.released.store(true, Ordering::SeqCst);
@@ -2813,7 +3027,15 @@ mod tests {
             tokio::spawn(async move {
                 let pause = Duration::from_millis(50);
                 let ticket = gate.waits.start(&room(), true, Some(refused()), pause);
-                may_restart(&gate, &room(), ticket, pause, Duration::from_secs(10)).await
+                may_restart(
+                    &gate,
+                    &room(),
+                    ticket,
+                    pause,
+                    std::future::pending(),
+                    Duration::from_secs(10),
+                )
+                .await
             })
         };
         let mut follow = gate.waits.follow();
@@ -2830,7 +3052,7 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(
-            !restarted,
+            restarted.is_none(),
             "the replaced wait starts nothing: the retry did"
         );
         assert!(trying(&gate), "nor changes what is shown");

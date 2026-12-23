@@ -269,7 +269,6 @@ function SpaceHeader() {
       {menuAnchor && (
         <PopOut
           anchor={menuAnchor}
-          givesFocusBack
           position="Bottom"
           align="End"
           offset={6}
@@ -551,7 +550,6 @@ export function Space() {
             </NavItem>
           </NavCategory>
           <PinnedRoomsCategory
-            allPinnedRoomIds={pinnedRoomIds}
             roomIds={pinnedSpaceRooms}
             visibleRoomIds={visiblePinnedRooms}
             selectedRoomId={selectedRoomId ?? undefined}

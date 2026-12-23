@@ -272,6 +272,8 @@ const textEditor = {
     editor.history = { undos: [], redos: [] };
     ReactEditor.focus(editor);
   },
+  /** Gives the box the focus, as the app does for a reply. */
+  focus: () => ReactEditor.focus(open()),
   select(anchor: { path: number[]; offset: number }, focus: { path: number[]; offset: number }) {
     Transforms.select(open(), { anchor, focus });
   },

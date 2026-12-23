@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { MenuItem, configClass, varsClass } from 'folds';
 import 'folds/dist/style.css';
+import { flushSync } from 'react-dom';
 import { createRoot } from 'react-dom/client';
 import { Editor, Node, Transforms } from 'slate';
 import { EDITOR_TO_PENDING_SELECTION, IS_ANDROID } from 'slate-dom';
@@ -28,6 +29,7 @@ function Harness() {
   const [autocomplete, setAutocomplete] = useState(false);
   const [inlineEmojiOpen, setInlineEmojiOpen] = useState(false);
   const [viewer, setViewer] = useState(false);
+  const [redraws, setRedraws] = useState(0);
   const handleCloseAutocomplete = () => {
     setAutocomplete(false);
     ReactEditor.focus(editor);
@@ -78,6 +80,9 @@ function Harness() {
         moveCursor(editor);
       },
       focus: () => ReactEditor.focus(editor),
+      deselect: () => Transforms.deselect(editor),
+      /** Draws the field again before anything else happens, as what loads around it does. */
+      redraw: () => flushSync(() => setRedraws((count) => count + 1)),
       openAutocomplete: () => setAutocomplete(true),
       openInlineEmoji() {
         ReactEditor.blur(editor);
@@ -114,7 +119,7 @@ function Harness() {
       <CustomEditor
         editor={editor}
         focusOnInlineVoidTap={!inlineEmojiOpen}
-        placeholder="Write a message"
+        placeholder={redraws % 2 === 0 ? 'Write a message' : 'Write a message…'}
         onKeyDown={() => {
           (window as unknown as { editorTests: { keyDown: () => void } }).editorTests.keyDown();
         }}

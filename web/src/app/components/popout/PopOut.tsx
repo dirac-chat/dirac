@@ -1,63 +1,64 @@
-import React, {
-  ComponentProps,
-  FocusEvent,
-  ReactNode,
-  useEffect,
-  useLayoutEffect,
-  useRef,
-  useState,
-} from 'react';
+import React, { ComponentProps, useEffect, useLayoutEffect, useState } from 'react';
 import { PopOut as FoldsPopOut } from 'folds';
 
 import { useMenuInDrawer } from '../../hooks/usePointerInput';
-import { giveFocusBack } from '../../utils/focusBack';
+import { focusInRow } from '../../utils/focusBack';
 import { MobileActionMenu } from '../mobile-action-menu';
-
-/**
- * A menu that the keyboard was in gives the focus back as it closes to what
- * had it as it opened. The mouse leaves it as it is: a row that got the focus
- * back would show its button in place of its count.
- */
-function GivesFocusBack({ children }: { children: ReactNode }) {
-  const before = useRef<Element | null | undefined>(undefined);
-  if (before.current === undefined) before.current = document.activeElement;
-  /** What had the focus last in the menu, or in a dialog it opened. */
-  const last = useRef<{ element: Element; byKeyboard: boolean }>(undefined);
-  useLayoutEffect(
-    () => () => {
-      const active = document.activeElement;
-      if (!last.current?.byKeyboard) return;
-      if (active !== last.current.element && active !== document.body) return;
-      giveFocusBack(before.current ?? null);
-    },
-    []
-  );
-  const handleFocus = ({ target }: FocusEvent) => {
-    last.current = { element: target, byKeyboard: target.matches(':focus-visible') };
-  };
-  return (
-    <div style={{ display: 'contents' }} onFocus={handleFocus}>
-      {children}
-    </div>
-  );
-}
 
 type PopOutProps = ComponentProps<typeof FoldsPopOut> & {
   /** Whether it spans a tablet's window where it opens as a sheet (`Drawer`). */
   wideSheet?: boolean;
-  /** For a menu worked with the arrow keys: `GivesFocusBack`. */
-  givesFocusBack?: boolean;
 };
 
-export function PopOut({
-  anchor,
-  content,
-  children,
-  wideSheet,
-  givesFocusBack,
-  ...props
-}: PopOutProps) {
+const FOCUSABLE = 'a[href], button:not(:disabled), input:not(:disabled), [tabindex="0"]';
+
+/**
+ * What was opened and closed with keys gives the focus back to what had it
+ * before: else it is nowhere, and Tab starts over at the top of the window.
+ * A mouse leaves the focus alone, as does whatever took it meanwhile.
+ */
+const useFocusBack = (open: boolean) => {
+  useLayoutEffect(() => {
+    if (!open) return undefined;
+    // The opener, and what it is in: the buttons of a row can go with the focus.
+    const trail: Element[] = [];
+    for (let at = document.activeElement; at && trail.length < 6; at = at.parentElement) {
+      trail.push(at);
+    }
+    let byKey = false;
+    const onKey = () => {
+      byKey = true;
+    };
+    const onPointer = () => {
+      byKey = false;
+    };
+    window.addEventListener('keydown', onKey, true);
+    window.addEventListener('pointerdown', onPointer, true);
+    return () => {
+      window.removeEventListener('keydown', onKey, true);
+      window.removeEventListener('pointerdown', onPointer, true);
+      if (!byKey) return;
+      // A room's row can be in another place by now, or gone.
+      const inRow = focusInRow(trail[0]);
+      requestAnimationFrame(() => {
+        const nowhere = document.activeElement === document.body;
+        if (nowhere && !trail[0].isConnected && inRow()) return;
+        trail.some((near) => {
+          if (document.activeElement !== document.body) return true;
+          const back = near.matches(FOCUSABLE) ? near : near.querySelector(FOCUSABLE);
+          if (near !== document.body && back instanceof HTMLElement) {
+            back.focus({ preventScroll: true });
+          }
+          return false;
+        });
+      });
+    };
+  }, [open]);
+};
+
+export function PopOut({ anchor, content, children, wideSheet, ...props }: PopOutProps) {
   const inDrawer = useMenuInDrawer(anchor);
+  useFocusBack(!!anchor && !inDrawer);
   const [dismissedAnchor, setDismissedAnchor] = useState<typeof anchor>();
 
   useEffect(() => {
@@ -70,11 +71,7 @@ export function PopOut({
   // when a finger opens it after the mouse did.
   return (
     <>
-      <FoldsPopOut
-        anchor={inDrawer ? undefined : anchor}
-        content={givesFocusBack ? <GivesFocusBack>{content}</GivesFocusBack> : content}
-        {...props}
-      >
+      <FoldsPopOut anchor={inDrawer ? undefined : anchor} content={content} {...props}>
         {children}
       </FoldsPopOut>
       {inDrawer && anchor && dismissedAnchor !== anchor && (

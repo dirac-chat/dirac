@@ -1,7 +1,7 @@
 import React from 'react';
 import { Avatar, Box, Icon, Icons, Text, toRem } from 'folds';
 import { NavButton, NavItem, NavItemContent } from '../../components/nav';
-import { UnreadBadge, UnreadBadgeCenter, unreadDescription } from '../../components/unread-badge';
+import { UnreadBadge, UnreadBadgeCenter, unreadWords } from '../../components/unread-badge';
 import { UserAvatar } from '../../components/user-avatar';
 
 type ThreadNavItemProps = {
@@ -38,10 +38,10 @@ export function ThreadNavItem({
       title={title}
       style={{ minHeight: toRem(54) }}
     >
-      <NavButton onClick={onClick} aria-description={unreadDescription(unread)}>
+      <NavButton onClick={onClick}>
         <NavItemContent>
           <Box as="span" grow="Yes" alignItems="Center" gap="200" style={{ minWidth: 0 }}>
-            <Avatar size="300" radii="Pill">
+            <Avatar size="300" radii="Pill" aria-hidden>
               {latestSenderId ? (
                 <UserAvatar
                   userId={latestSenderId}
@@ -92,7 +92,11 @@ export function ThreadNavItem({
             </Box>
             {unread && (
               <UnreadBadgeCenter>
-                <UnreadBadge highlight={unread.highlight > 0} count={unread.total} />
+                <UnreadBadge
+                  highlight={unread.highlight > 0}
+                  count={unread.total}
+                  label={unreadWords(unread)}
+                />
               </UnreadBadgeCenter>
             )}
           </Box>

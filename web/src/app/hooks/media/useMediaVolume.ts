@@ -43,7 +43,8 @@ export const useMediaVolume = (
 
       setVolumeData({
         mute: targetEl.muted,
-        volume: Math.max(0, Math.min(targetEl.volume, 1)),
+        // WebKit gives 0.9 back as 0.8999999761581421, which a screen reader reads.
+        volume: Math.round(targetEl.volume * 100) / 100,
       });
     };
     targetEl?.addEventListener('volumechange', handleChange);

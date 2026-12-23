@@ -1,10 +1,8 @@
 import React, { KeyboardEvent, useCallback, useMemo, useRef, useState } from 'react';
-import { Box, Icon, IconButton, Icons, Scroll, Text, config, toRem } from 'folds';
+import { Box, Icon, IconButton, Icons, Scroll, Text, config } from 'folds';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
-import { memberName, useMembers } from '../../../hooks/useMembers';
 import { useRoomSummary, useRooms } from '../../../hooks/useRooms';
 import { allOfScope } from '../../message-search/filterValues';
-import { SearchNamesContext } from '../../message-search/SearchFilters';
 import { useSpaceIdOptionally } from '../../../hooks/useSpaceRooms';
 import { aliasOrRoomId } from '../../../state/rooms';
 import { getHomeSearchPath, getSpaceSearchPath } from '../../../pages/pathUtils';
@@ -13,24 +11,13 @@ import { MergedSearch } from './MergedSearch';
 import { overlayOpen } from '../../../utils/dom';
 import { escapeTaken, takeEscape } from '../../../utils/escapeTaken';
 import {
-  SEARCH_COLUMN_MAX,
-  SEARCH_COLUMN_MIN,
-  TIMELINE_MIN,
+  SEARCH_COLUMN_WIDTH,
   focusComposer,
   fullPageSearch,
   useGlobalRooms,
   useSideSearchRooms,
   withoutSideSearch,
 } from './sideSearch';
-
-/**
- * Wider than the member list, whose place it takes: results need the room.
- * It narrows before the timeline does, down to its least, and the timeline
- * then down to its own.
- */
-const SEARCH_COLUMN_WIDTH = `clamp(${toRem(SEARCH_COLUMN_MIN)}, calc(100% - ${toRem(
-  TIMELINE_MIN
-)}), ${toRem(SEARCH_COLUMN_MAX)})`;
 
 type SearchColumnProps = {
   room: RoomSummary;
@@ -63,18 +50,7 @@ export function SearchColumn({ room }: SearchColumnProps) {
     const within = global ? globalRooms : rooms;
     return within.includes(room.roomId) ? within : [...within, room.roomId];
   }, [global, globalRooms, rooms, room.roomId]);
-  const members = useMembers(room.roomId);
-  const people = useMemo(() => members.map((member) => member.userId), [members]);
   const space = useRoomSummary(spaceId ?? '');
-  // People picked as filters, by the names the room knows them by.
-  const nameOf = useCallback(
-    (userId: string) =>
-      memberName(
-        members.find((member) => member.userId === userId),
-        userId
-      ),
-    [members]
-  );
   const close = () =>
     navigate(
       { pathname: location.pathname, search: `?${withoutSideSearch(params).toString()}` },
@@ -123,19 +99,16 @@ export function SearchColumn({ room }: SearchColumnProps) {
   );
   if (params.has('mode')) {
     body = (
-      <SearchNamesContext.Provider value={nameOf}>
-        <MergedSearch
-          rooms={scope}
-          scope={scopeName === 'space' ? `space:${spaceId ?? ''}` : scopeName}
-          defaultRoomsFilterName={allOfScope(
-            scopeName === 'space' ? space?.name || 'this space' : 'Home'
-          )}
-          people={people}
-          scrollRef={scrollRef}
-          onClose={close}
-          onFullPage={fullPage}
-        />
-      </SearchNamesContext.Provider>
+      <MergedSearch
+        rooms={scope}
+        scope={scopeName === 'space' ? `space:${spaceId ?? ''}` : scopeName}
+        defaultRoomsFilterName={allOfScope(
+          scopeName === 'space' ? space?.name || 'this space' : 'Home'
+        )}
+        scrollRef={scrollRef}
+        onClose={close}
+        onFullPage={fullPage}
+      />
     );
   }
 

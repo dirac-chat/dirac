@@ -7,7 +7,8 @@
 // - from a cold start, a PNG: picked for the first account's room, it is
 //   sent from that account, by its copy, with its name;
 // - a video: the share screen and its card in the composer show a picture
-//   from it, not a black box;
+//   from it, not a black box, and what is sent does not say where it was
+//   filmed;
 // - while the app is in the background, two files chosen in the system's
 //   Files app and shared from there (`ACTION_SEND_MULTIPLE`): both arrive in
 //   the room and account picked;
@@ -25,6 +26,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { _android as android } from 'playwright-core';
 import { device, eventually, goOnUnverified, png } from './support/homeserver.mjs';
 import { androidDevices } from './support/androidDevice.mjs';
+import { PLACED_FILM, tells } from './support/placedPicture.mjs';
 
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
 const accounts = JSON.parse(process.env.DIRAC_TEST_ACCOUNTS ?? '[]');
@@ -38,8 +40,10 @@ const shots = process.env.ANDROID_TEST_SCREENSHOTS;
 const PATIENCE = { timeout: 90_000 };
 // A picture drawn for the tests (a gradient), no camera, no metadata.
 const heic = readFileSync(new URL('./fixtures/share/gradient.heic', import.meta.url));
-// A test pattern, two seconds, no sound.
-const clip = readFileSync(new URL('./fixtures/share/pattern.mp4', import.meta.url));
+// A test pattern, two seconds, no sound, that says where it was filmed and
+// with what.
+const clip = PLACED_FILM;
+assert.deepEqual(tells(clip), { camera: true, place: true });
 const tag = Date.now().toString(36).slice(-5);
 const QUAY = `Quay ${tag}`;
 const HARBOR = `Harbor ${tag}`;
@@ -325,16 +329,19 @@ const run = async () => {
   await capture('android-share-video-card');
   await page.locator('[data-editable-name="RoomInput"]').click();
   await page.keyboard.press('Enter');
-  await eventually(
-    async () =>
-      (await messages(me, quay)).filter((event) => event.content.msgtype === 'm.video').length ===
-      1,
-    PATIENCE
-  );
+  const film = await eventually(async () => {
+    const films = (await messages(me, quay)).filter((event) => event.content.msgtype === 'm.video');
+    return films.length === 1 ? films[0] : undefined;
+  }, PATIENCE);
+  // The place is written over in the app's own copy: the rest is as it was.
+  const [, filmServer, filmId] = /^mxc:\/\/([^/]+)\/(.+)$/.exec(film.content.url);
+  const filmSent = Buffer.from(await me.downloadBytes(filmServer, filmId));
+  assert.equal(tells(filmSent).place, false, 'the video went out with its place');
+  assert.equal(filmSent.length, clip.length, 'the video was sent as another file');
   console.log(
     `CASE a video: a picture from it on the share screen and on its card (brightness ${Math.round(
       brightness
-    )}), sent: pass`
+    )}), sent without its place: pass`
   );
 
   // In the background: two files shared from the Files app.
@@ -603,7 +610,7 @@ try {
   throw error;
 } finally {
   await shell(
-    `rm -rf ${FOLDER}-a ${FOLDER}-b ${FOLDER}-c ${FOLDER}-d /sdcard/dirac-share-ui.xml`
+    `rm -rf ${FOLDER}-a ${FOLDER}-b ${FOLDER}-c ${FOLDER}-d ${FOLDER}-v /sdcard/dirac-share-ui.xml`
   ).catch(() => {});
   await shell('am force-stop com.android.documentsui').catch(() => {});
   await sleep(100);

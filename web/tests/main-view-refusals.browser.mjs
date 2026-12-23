@@ -34,7 +34,7 @@ await mainViewSuite((check) => {
     assert.equal(await joy.count(), 1, 'it is still given');
   });
 
-  check('a pin not set or not taken off says so, in the menu too', { at }, async (view) => {
+  check('a pin not set or not taken off says so, in their list too', { at }, async (view) => {
     const { page } = view;
     await view.hear(TIDES);
     await view.world('refuse', 'room.setPinned', REASON);
@@ -48,19 +48,21 @@ await mainViewSuite((check) => {
     await view.saidOnce('The message was not unpinned: Not now.');
 
     await view.world('refuse', 'room.setPinned', REASON);
-    await view.button('Pinned messages').click();
-    const menu = page.getByTestId('pin-menu');
-    await menu.getByRole('button', { name: 'Unpin', exact: true }).click();
+    await view.button('Pinned messages, 1').click();
+    const pins = page.getByRole('complementary', { name: 'Pinned Messages' });
+    await pins.getByRole('button', { name: /^Unpin / }).click();
     await view.saidOnce(`The message was not unpinned: ${REASON}`);
     await view.world('allow', 'room.setPinned');
-    await menu.getByRole('button', { name: 'Unpinning failed, try again' }).click();
-    await menu.getByText(TIDES).waitFor({ state: 'detached' });
+    await pins.getByRole('button', { name: 'Retry', exact: true }).click();
+    await pins.getByText(TIDES).waitFor({ state: 'detached' });
   });
 
   check('a link to a message that is gone says so and shows the newest', {}, async (view) => {
     const { page } = view;
-    await page.goto(`${page.url().split('#')[0]}#${at}/$gone`);
-    await page.reload();
+    // From another page: the app that is open would answer first, and go on from there.
+    const app = page.url().split('#')[0];
+    await page.goto('about:blank');
+    await page.goto(`${app}#${at}/$gone`);
     await page.getByText(NOT_FOUND, { exact: true }).waitFor();
     await view.sees(view.message('See you at the pier'));
 
@@ -106,7 +108,7 @@ await mainViewSuite((check) => {
     await page.getByText(`The thread could not be opened: ${REASON}`).waitFor();
     // It is tried again by itself, which is not told of again.
     await page.waitForTimeout(3000);
-    await view.saidOnce(`The thread could not be opened: ${REASON}`);
+    await view.wasSaidOnce(`The thread could not be opened: ${REASON}`);
     await view.world('refuseThreads');
     await timeline.getByText('Noon it is').waitFor({ timeout: 30_000 });
   });

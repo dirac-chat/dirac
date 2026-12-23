@@ -11,9 +11,12 @@ import {
   OFFICE,
   ROBIN,
   idOf,
+  railTile as tile,
   roomsNamed,
   spaceOf,
   threeAccounts,
+  unreadOn,
+  withoutUnread,
 } from './support/spaceTree.mjs';
 
 const at = '/home/!harbor:example.org';
@@ -27,10 +30,6 @@ const folderOf = (content, account = ROBIN) => [
   null,
   account,
 ];
-
-/** A button of the rail, by its whole name. */
-const tile = (view, name) =>
-  view.page.getByTestId('rail-scroll').getByRole('button', { name, exact: true });
 
 /** Four spaces of the open account, in no arrangement of its own, and two more accounts. */
 const TREES = ['Alder', 'Birch', 'Cedar', 'Dogwood'];
@@ -56,11 +55,10 @@ const oddNames = [
 ]);
 
 /** The spaces and folders on the rail, from top to bottom. */
-const listedTiles = (view) =>
-  view.page
-    .getByTestId('rail-scroll')
-    .locator('[data-id]')
-    .evaluateAll((all) => all.map((one) => one.ariaLabel));
+const listedTiles = async (view) => {
+  const tiles = view.page.getByTestId('rail-scroll').locator('[data-id]');
+  return (await tiles.evaluateAll((all) => all.map((one) => one.ariaLabel))).map(withoutUnread);
+};
 
 const without = (all, ...some) => all.filter((one) => !some.includes(one));
 
@@ -68,8 +66,8 @@ const without = (all, ...some) => all.filter((one) => !some.includes(one));
 const groups = (view) =>
   view.page
     .getByTestId('account-group')
-    .locator('button[aria-label$=": Home"]')
-    .evaluateAll((all) => all.map((one) => one.ariaLabel?.replace(': Home', '')));
+    .locator('button[aria-label*=": Home"]')
+    .evaluateAll((all) => all.map((one) => one.ariaLabel?.replace(/: Home.*/, '')));
 
 const middle = async (locator) => {
   const { x, y, width, height } = await locator.boundingBox();
@@ -174,29 +172,32 @@ await mainViewSuite((check) => {
     { world: threeAccounts },
     async (view) => {
       const { page } = view;
-      const told = (locator, words) =>
-        eventually(() => locator.first().getAttribute('aria-description'), words);
+      const told = (locator, words) => eventually(() => unreadOn(locator), words);
       const guild = tile(view, 'Makers Guild');
       const floor = tile(view, 'Second Floor');
-      const harbor = page.getByRole('link', { name: 'Harbor Plans' });
+      const harbor = (words = '') =>
+        page.getByRole('link', { name: `Harbor Plans${words}`, exact: true });
       await guild.waitFor();
-      for (const one of [guild, floor, harbor]) await told(one, null);
+      for (const one of [guild, floor]) await told(one, null);
+      await harbor().waitFor();
       await view.world('unread', KILNS, { messages: 2 });
-      await told(guild, '2 unread');
+      await told(guild, '2 unread messages');
       await view.world('unread', KILNS, { messages: 3, mentions: 1 });
-      await told(guild, '3 unread, 1 of them for you');
+      await told(guild, '3 unread messages, 1 mention');
       await view.world('unread', '!plans:example.net', { messages: 1 });
-      await told(floor, '1 unread');
+      await told(floor, '1 unread message');
       await view.world('unread', '!harbor:example.org', { messages: 4 });
-      await told(harbor, '4 unread');
+      await harbor(' 4 unread messages').waitFor();
       // With the two and the four that wait in other rooms.
-      await told(tile(view, 'Robin Vale: Home'), '10 unread, 1 of them for you');
+      await told(tile(view, 'Robin Vale: Home'), '10 unread messages, 1 mention');
       // The focus takes the count off the row, not out of what is said.
-      await harbor.focus();
-      await told(harbor, '4 unread');
+      await harbor(' 4 unread messages').focus();
+      await page.waitForTimeout(100);
+      await view.sees(harbor(' 4 unread messages'), 'the row with its words');
       for (const id of [KILNS, '!plans:example.net', '!harbor:example.org'])
         await view.world('unread', id, {});
-      for (const one of [guild, floor, harbor]) await told(one, null);
+      for (const one of [guild, floor]) await told(one, null);
+      await harbor().waitFor();
     }
   );
 
@@ -311,7 +312,7 @@ await mainViewSuite((check) => {
       await view.seesNot(tile(view, 'Second Floor'), 'the other space');
       await view.world('unread', '!lunch:example.net', { messages: 2 });
       const work = tile(view, 'Robin at Work: Home');
-      await eventually(() => work.getAttribute('aria-description'), '2 unread');
+      await eventually(() => unreadOn(work), '2 unread messages');
       // By its picture, onto the line above the first.
       const from = await middle(work);
       await page.mouse.move(from.x, from.y);

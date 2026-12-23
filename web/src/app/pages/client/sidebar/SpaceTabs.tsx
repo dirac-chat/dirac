@@ -47,9 +47,8 @@ import {
   useRecursiveChildScope,
   useSpaceChildren,
 } from '../../../state/hooks/roomSelectors';
-import { useCommand } from '../../../../backend/hooks';
-import { RoomSummary } from '../../../../backend/protocol.gen';
-import { useAccountDataContent, useRoomSummary, useRooms } from '../../../hooks/useRooms';
+import { ArrangedPlace, RoomSummary } from '../../../../backend/protocol.gen';
+import { useRoomSummary, useRooms } from '../../../hooks/useRooms';
 import { MarkAsReadMenuItem } from '../../../components/MarkAsReadMenuItem';
 import { aliasOrRoomId } from '../../../state/rooms';
 import { roomToParentsAtom } from '../../../state/room/roomToParents';
@@ -66,20 +65,17 @@ import {
   SidebarFolderDropTarget,
 } from '../../../components/sidebar';
 import { useSelectedSpace } from '../../../hooks/router/useSelectedSpace';
-import { UnreadBadge, unreadDescription } from '../../../components/unread-badge';
+import { UnreadBadge, nameWithUnread } from '../../../components/unread-badge';
 import { RoomAvatar } from '../../../components/room-avatar';
 import { nameInitials, randomStr } from '../../../utils/common';
 import {
   ISidebarFolder,
-  InCinnySpacesContent,
   SidebarItems,
   TSidebarItem,
-  parseSidebarItems,
-  sidebarContent,
   sidebarItemWithout,
   useSidebarItems,
 } from '../../../hooks/useSidebarItems';
-import { AccountDataEvent } from '../../../../types/matrix/accountData';
+import { useArrangeSpaces } from '../../../hooks/useArrangeSpaces';
 import { ScreenSize, useScreenSizeContext } from '../../../hooks/useScreenSize';
 import { useMenuInDrawer } from '../../../hooks/usePointerInput';
 import { useNavToActivePathAtom } from '../../../state/hooks/navToActivePath';
@@ -258,6 +254,23 @@ type SidebarDraggable = string | FolderDraggable;
 const SIDEBAR_DRAG_TYPE = 'sidebar-item';
 const isSidebarDragSource = (data: Record<string, unknown>): boolean =>
   data.type === SIDEBAR_DRAG_TYPE;
+
+/** What the backend calls an item: its space, or else its folder. */
+const arrangedIdOf = (item: SidebarDraggable): string =>
+  typeof item === 'string' ? item : item.spaceId ?? item.folder.id;
+/** Where an item goes that is dropped on `target`. */
+const arrangedPlaceOf = (
+  target: SidebarDraggable,
+  instruction: InstructionType,
+  newFolderId: string
+): ArrangedPlace => {
+  const other = arrangedIdOf(target);
+  if (instruction === 'reorder-above') return { t: 'before', other };
+  if (instruction === 'reorder-below') return { t: 'after', other };
+  return typeof target === 'string'
+    ? { t: 'together', other, folder: newFolderId }
+    : { t: 'into', folder: target.folder.id };
+};
 
 /** The scope of the spaces' touch reordering (`touchReorder`). */
 const TOUCH_SCOPE = 'spaces';
@@ -509,8 +522,7 @@ function SpaceTabView({
         ref={(node) => {
           targetRef.current = node;
         }}
-        aria-label={space.name}
-        aria-description={unreadDescription(unread)}
+        aria-label={nameWithUnread(space.name, unread)}
         aria-disabled={disabled || touch.lifted}
         data-drag-source={dragging || touch.lifted}
         {...(still ? {} : touchItem(TOUCH_SCOPE, touchKey))}
@@ -556,7 +568,6 @@ function SpaceTabView({
       {menuAnchor && !mobileMenu && (
         <PopOut
           anchor={menuAnchor}
-          givesFocusBack
           position="Right"
           align="Start"
           content={
@@ -678,8 +689,7 @@ function ClosedSpaceFolder({
       ref={(node) => {
         handlerRef.current = node;
       }}
-      aria-label={tooltipName}
-      aria-description={unreadDescription(unread)}
+      aria-label={nameWithUnread(tooltipName, unread)}
       aria-disabled={disabled || touch.lifted}
       data-drag-source={dragging || touch.lifted}
       {...touchItem(TOUCH_SCOPE, touchKey)}
@@ -730,24 +740,22 @@ type SpaceTabsProps = {
 export function SpaceTabs({ scrollRef, embedded }: SpaceTabsProps) {
   const navigate = useNavigate();
   const rooms = useRooms();
-  const command = useCommand();
-  const spacesContent = useAccountDataContent<InCinnySpacesContent>(AccountDataEvent.CinnySpaces);
   const screenSize = useScreenSizeContext();
   const roomToParents = useAtomValue(roomToParentsAtom);
   const orphanSpaces = useOrphanSpaces(rooms, allRoomsAtom, roomToParents);
 
-  // Shows the new arrangement at once and stores it in the account data.
-  const saveSidebar = useCallback(
-    (items: SidebarItems, showNow: (items: SidebarItems) => void) => {
-      const content = sidebarContent(spacesContent, items);
-      showNow(parseSidebarItems(rooms, orphanSpaces, content));
-      command('account.setData', { type: AccountDataEvent.CinnySpaces, content }).catch(
-        () => undefined
-      );
-    },
-    [rooms, command, spacesContent, orphanSpaces]
-  );
   const [sidebarItems, localEchoSidebarItem] = useSidebarItems(orphanSpaces);
+  const arrangeSpaces = useArrangeSpaces(orphanSpaces);
+  // Shows what a move makes of the arrangement at once, and has it made.
+  const moveItem = useCallback(
+    (item: string, to: ArrangedPlace, shown: SidebarItems) => {
+      localEchoSidebarItem(shown);
+      arrangeSpaces(item, to).then((made) => {
+        if (!made) localEchoSidebarItem(sidebarItems);
+      });
+    },
+    [arrangeSpaces, localEchoSidebarItem, sidebarItems]
+  );
   const navToActivePath = useAtomValue(useNavToActivePathAtom());
   const [openedFolder, setOpenedFolder] = useAtom(useOpenedSidebarFolderAtom());
   const [draggingItem, setDraggingItem] = useState<SidebarDraggable>();
@@ -755,6 +763,7 @@ export function SpaceTabs({ scrollRef, embedded }: SpaceTabsProps) {
   const reorder = useCallback(
     (item: SidebarDraggable, containerItem: SidebarDraggable, instructionType: InstructionType) => {
       const newItems: SidebarItems = [];
+      const newFolderId = randomStr();
 
       const matchDest = (sI: TSidebarItem, dI: SidebarDraggable): boolean => {
         if (typeof sI === 'string' && typeof dI === 'string') {
@@ -804,7 +813,7 @@ export function SpaceTabs({ scrollRef, embedded }: SpaceTabsProps) {
             const child: string[] = itemAsFolderContent(item);
             if (typeof containerItem === 'string') {
               const folder: ISidebarFolder = {
-                id: randomStr(),
+                id: newFolderId,
                 content: [containerItem].concat(child),
               };
               newItems.push(folder);
@@ -874,9 +883,13 @@ export function SpaceTabs({ scrollRef, embedded }: SpaceTabsProps) {
         newItems.push(i);
       });
 
-      saveSidebar(newItems, localEchoSidebarItem);
+      moveItem(
+        arrangedIdOf(item),
+        arrangedPlaceOf(containerItem, instructionType, newFolderId),
+        newItems
+      );
     },
-    [sidebarItems, setOpenedFolder, localEchoSidebarItem, saveSidebar]
+    [sidebarItems, setOpenedFolder, moveItem]
   );
   useDnDMonitor(scrollRef, setDraggingItem, reorder);
 
@@ -964,9 +977,9 @@ export function SpaceTabs({ scrollRef, embedded }: SpaceTabsProps) {
   const handleUnpin = useCallback(
     (roomId: string) => {
       if (orphanSpaces.includes(roomId)) return;
-      saveSidebar(sidebarItemWithout(sidebarItems, roomId), localEchoSidebarItem);
+      moveItem(roomId, { t: 'out' }, sidebarItemWithout(sidebarItems, roomId));
     },
-    [sidebarItems, orphanSpaces, localEchoSidebarItem, saveSidebar]
+    [sidebarItems, orphanSpaces, moveItem]
   );
 
   if (sidebarItems.length === 0) return null;

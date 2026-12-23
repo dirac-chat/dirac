@@ -6,6 +6,23 @@ export const CRAFTS = '!crafts:example.org';
 export const LOOMS = '!looms:example.org';
 export const KILNS = '!kilns:example.org';
 
+const UNREAD = '(, \\d+ (unread message|mention|invite)s?)*$';
+
+/** A button of the rail by its name, whatever it says of what is unread. */
+export const railTile = (view, name) => {
+  const exactly = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return view.page
+    .getByTestId('rail-scroll')
+    .getByRole('button', { name: new RegExp(`^${exactly}${UNREAD}`) });
+};
+
+/** What the name of a tile says of what is unread; null for nothing. */
+export const unreadOn = async (locator) =>
+  (await locator.first().getAttribute('aria-label')).match(new RegExp(UNREAD))[0].slice(2) || null;
+
+/** The name of a tile without that. */
+export const withoutUnread = (label) => label?.replace(new RegExp(UNREAD), '');
+
 /** The page of a space, for a suite's `at`. */
 export const inSpace = (spaceId, page = 'lobby') => `/${encodeURIComponent(spaceId)}/${page}/`;
 

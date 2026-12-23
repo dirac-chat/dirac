@@ -23,6 +23,7 @@ import type { Pan } from '../../hooks/usePan';
 import { useMediaDownload } from '../../hooks/useMediaDownload';
 import { bytesToSize } from '../../utils/common';
 import { copyToClipboard } from '../../utils/dom';
+import { isWebKit } from '../../utils/user-agent';
 import { useSetting, useTimeZone } from '../../state/hooks/settings';
 import { TimeZone, timeDateAndTime } from '../../utils/time';
 import { ImageViewerMetadataPanelTab, settingsAtom } from '../../state/settings';
@@ -194,9 +195,9 @@ type TouchGestureState =
   | {
       mode: 'pinch';
       startDistance: number;
-      startCenter: TouchPoint;
+      /** The point of the picture between the fingers, from its middle, in its own pixels. */
+      held: TouchPoint;
       startZoom: number;
-      startPan: Pan;
     };
 
 /**
@@ -227,6 +228,9 @@ const useNonPassiveWheel = (
 const WHEEL_STEP = 50;
 /** The same for two fingers drawn apart on a touchpad, which tell of less. */
 const PINCH_STEP = 8;
+
+/** Steps of the wheel within this time of each other are shown at once in WebKit. */
+const WHEEL_REST_MS = 150;
 
 /** How far a wheel was turned, in pixels: some browsers count lines or pages. */
 const wheelWay = ({ deltaY, deltaMode }: WheelEvent): number =>
@@ -495,7 +499,22 @@ export const ImageViewer = as<'div', ImageViewerProps>(
     const compactControls = useMediaQuery(IMAGE_VIEWER_COMPACT_CONTROLS_QUERY);
     const galleryItemHeight = compactControls ? GALLERY_ITEM_HEIGHT_COMPACT : GALLERY_ITEM_HEIGHT;
     const { zoom, zoomIn, zoomOut, setZoom } = useZoom(0.2);
-    const { pan, setPan, cursor, onMouseDown } = usePan(zoom);
+    // Fingers on the picture: it goes where they go, at once.
+    const [touched, setTouched] = useState(false);
+    // The wheel or a touchpad turns on before the last step is shown.
+    const [hurried, setHurried] = useState(false);
+    const { pan, setPan, cursor, onMouseDown } = usePan(zoom, touched);
+    // What is shown, also between a movement and its render.
+    const viewRef = useRef({ zoom, pan });
+    viewRef.current = { zoom, pan };
+    const showView = useCallback(
+      (next: { zoom: number; pan: Pan }) => {
+        viewRef.current = next;
+        setZoom(next.zoom);
+        setPan(next.pan);
+      },
+      [setZoom, setPan]
+    );
     // Another picture is shown whole, wherever the one before was looked at.
     useLayoutEffect(() => {
       setZoom(1);
@@ -1221,22 +1240,30 @@ export const ImageViewer = as<'div', ImageViewerProps>(
       setZoom((z) => (z === 1 ? 2 : 1));
     };
 
-    const beginPinchGesture = useCallback(
-      (touches: React.TouchList) => {
-        const firstTouch = touches[0];
-        const secondTouch = touches[1];
-        if (!firstTouch || !secondTouch) return;
+    /** From where the middle of the picture is as long as it is not moved. */
+    const fromMiddle = (point: TouchPoint): TouchPoint => {
+      const box = mainContentRef.current?.getBoundingClientRect();
+      if (!box) return { x: 0, y: 0 };
+      return { x: point.x - box.left - box.width / 2, y: point.y - box.top - box.height / 2 };
+    };
 
-        touchGestureRef.current = {
-          mode: 'pinch',
-          startDistance: getTouchDistance(firstTouch, secondTouch),
-          startCenter: getTouchCenter(firstTouch, secondTouch),
-          startZoom: zoom,
-          startPan: pan,
-        };
-      },
-      [pan, zoom]
-    );
+    const beginPinchGesture = (touches: React.TouchList) => {
+      const firstTouch = touches[0];
+      const secondTouch = touches[1];
+      if (!firstTouch || !secondTouch) return;
+
+      const { zoom: startZoom, pan: startPan } = viewRef.current;
+      const center = fromMiddle(getTouchCenter(firstTouch, secondTouch));
+      touchGestureRef.current = {
+        mode: 'pinch',
+        startDistance: getTouchDistance(firstTouch, secondTouch),
+        held: {
+          x: center.x / startZoom - startPan.translateX,
+          y: center.y / startZoom - startPan.translateY,
+        },
+        startZoom,
+      };
+    };
 
     // React registers touchstart/touchmove/wheel as *passive* root listeners, so
     // calling preventDefault() from these handlers is a no-op that only logs
@@ -1246,6 +1273,7 @@ export const ImageViewer = as<'div', ImageViewerProps>(
     // preventDefault at all; the wheel handlers, which do need to cancel the
     // default, are attached below as native `{ passive: false }` listeners.
     const handleContentTouchStart: React.TouchEventHandler<HTMLDivElement> = (evt) => {
+      setTouched(true);
       if (evt.touches.length >= 2) {
         beginPinchGesture(evt.touches);
         return;
@@ -1255,7 +1283,7 @@ export const ImageViewer = as<'div', ImageViewerProps>(
       if (!firstTouch) return;
       const point = getTouchPoint(firstTouch);
       touchGestureRef.current = {
-        mode: zoom === 1 ? 'swipe' : 'pan',
+        mode: viewRef.current.zoom === 1 ? 'swipe' : 'pan',
         start: point,
         last: point,
       };
@@ -1276,17 +1304,17 @@ export const ImageViewer = as<'div', ImageViewerProps>(
         if (!firstTouch || !secondTouch || gesture.startDistance === 0) return;
 
         const nextDistance = getTouchDistance(firstTouch, secondTouch);
-        const nextCenter = getTouchCenter(firstTouch, secondTouch);
+        const nextCenter = fromMiddle(getTouchCenter(firstTouch, secondTouch));
         const nextZoom = clampImageViewerZoom(
           gesture.startZoom * (nextDistance / gesture.startDistance)
         );
 
-        setZoom(nextZoom);
-        setPan({
-          translateX:
-            gesture.startPan.translateX + (nextCenter.x - gesture.startCenter.x) / nextZoom,
-          translateY:
-            gesture.startPan.translateY + (nextCenter.y - gesture.startCenter.y) / nextZoom,
+        showView({
+          zoom: nextZoom,
+          pan: {
+            translateX: nextCenter.x / nextZoom - gesture.held.x,
+            translateY: nextCenter.y / nextZoom - gesture.held.y,
+          },
         });
         return;
       }
@@ -1296,12 +1324,14 @@ export const ImageViewer = as<'div', ImageViewerProps>(
 
       const point = getTouchPoint(firstTouch);
       if (gesture.mode === 'pan') {
-        const deltaX = (point.x - gesture.last.x) / zoom;
-        const deltaY = (point.y - gesture.last.y) / zoom;
-        setPan((current) => ({
-          translateX: current.translateX + deltaX,
-          translateY: current.translateY + deltaY,
-        }));
+        const { zoom: shownZoom, pan: shownPan } = viewRef.current;
+        showView({
+          zoom: shownZoom,
+          pan: {
+            translateX: shownPan.translateX + (point.x - gesture.last.x) / shownZoom,
+            translateY: shownPan.translateY + (point.y - gesture.last.y) / shownZoom,
+          },
+        });
         touchGestureRef.current = {
           ...gesture,
           last: point,
@@ -1316,9 +1346,16 @@ export const ImageViewer = as<'div', ImageViewerProps>(
       };
     };
 
+    /** No finger is left. About as large as at first, the picture is so again. */
+    const letGo = () => {
+      setTouched(false);
+      touchGestureRef.current = null;
+      const { zoom: shownZoom, pan: shownPan } = viewRef.current;
+      if (Math.round(shownZoom * 100) === 100) showView({ zoom: 1, pan: shownPan });
+    };
+
     const handleContentTouchEnd: React.TouchEventHandler<HTMLDivElement> = (evt) => {
       const gesture = touchGestureRef.current;
-      if (!gesture) return;
 
       if (evt.touches.length >= 2) {
         beginPinchGesture(evt.touches);
@@ -1326,16 +1363,14 @@ export const ImageViewer = as<'div', ImageViewerProps>(
       }
 
       if (evt.touches.length === 1) {
+        // The finger left over from a pinch moves the picture, and does not turn to the next.
         const point = getTouchPoint(evt.touches[0]);
-        touchGestureRef.current = {
-          mode: zoom === 1 ? 'swipe' : 'pan',
-          start: point,
-          last: point,
-        };
+        touchGestureRef.current = { mode: 'pan', start: point, last: point };
         return;
       }
 
-      touchGestureRef.current = null;
+      letGo();
+      if (!gesture) return;
 
       if (gesture.mode !== 'swipe' || navigationBusy) return;
 
@@ -1358,10 +1393,11 @@ export const ImageViewer = as<'div', ImageViewerProps>(
     };
 
     const handleContentTouchCancel: React.TouchEventHandler<HTMLDivElement> = () => {
-      touchGestureRef.current = null;
+      letGo();
     };
 
-    const wheelRef = useRef({ way: 0, at: 0 });
+    const wheelRef = useRef<{ way: number; at: number; rest?: number }>({ way: 0, at: 0 });
+    useEffect(() => () => window.clearTimeout(wheelRef.current.rest), []);
     const handleWheel = useCallback(
       (e: WheelEvent) => {
         e.preventDefault();
@@ -1378,6 +1414,13 @@ export const ImageViewer = as<'div', ImageViewerProps>(
         if (wheel.way < 0) zoomIn();
         else zoomOut();
         wheel.way = 0;
+        if (!isWebKit()) return;
+        setHurried(wheel.rest !== undefined);
+        window.clearTimeout(wheel.rest);
+        wheel.rest = window.setTimeout(() => {
+          wheel.rest = undefined;
+          setHurried(false);
+        }, WHEEL_REST_MS);
       },
       [zoomIn, zoomOut]
     );
@@ -1686,6 +1729,10 @@ export const ImageViewer = as<'div', ImageViewerProps>(
                 style={{
                   cursor,
                   transform: `scale(${zoom}) translate(${pan.translateX}px, ${pan.translateY}px)`,
+                  // Begun anew with each movement of the hand, a transition
+                  // stays behind it, and WebKit shows the picture now where it
+                  // was, now where it goes.
+                  transition: touched || hurried || cursor === 'grabbing' ? 'none' : undefined,
                 }}
                 src={src}
                 alt={alt}
@@ -1772,8 +1819,9 @@ export const ImageViewer = as<'div', ImageViewerProps>(
               <div className={css.ImageViewerMetaPanelScroll}>
                 <Box className={css.ImageViewerMetaPanelInner} direction="Column" gap="300">
                   <Text size="L400">Image Metadata</Text>
-                  <Box wrap="Wrap" gap="100">
+                  <Box wrap="Wrap" gap="100" role="tablist" aria-label="Image Metadata">
                     <Chip
+                      role="tab"
                       variant={activeMetadataTab === 'metadata' ? 'SurfaceVariant' : 'Secondary'}
                       outlined={activeMetadataTab !== 'metadata'}
                       radii="300"
@@ -1784,6 +1832,7 @@ export const ImageViewer = as<'div', ImageViewerProps>(
                     </Chip>
                     {showCharacterCardTab && (
                       <Chip
+                        role="tab"
                         variant={
                           activeMetadataTab === 'character-card' ? 'SurfaceVariant' : 'Secondary'
                         }
@@ -1797,6 +1846,7 @@ export const ImageViewer = as<'div', ImageViewerProps>(
                     )}
                     {showGenerationMetadataTab && (
                       <Chip
+                        role="tab"
                         variant={
                           activeMetadataTab === 'generation-metadata'
                             ? 'SurfaceVariant'

@@ -165,8 +165,10 @@ const run = async () => {
 
   // 3) Check Recent Mentions BEFORE blocking: shows both noisy and friend.
   await page.getByRole('button', { name: 'Recent mentions', exact: true }).click();
-  await page.getByText(noisyText).nth(1).waitFor(PATIENCE);
+  const mentions = page.getByRole('complementary', { name: 'Recent Mentions' });
+  await mentions.getByText(noisyText).waitFor(PATIENCE);
   await page.keyboard.press('Escape');
+  await mentions.waitFor({ state: 'detached', ...PATIENCE });
 
   // 4) Block noisy via Settings > Notifications > Blocked Mentions!
   await page.getByTestId('account-tab').click();
@@ -218,10 +220,8 @@ const run = async () => {
 
   //    c) Recent Mentions: noisy's mention is GONE, friend's mention STAYS!
   await page.getByRole('button', { name: 'Recent mentions', exact: true }).click();
-  await page.getByRole('tablist').waitFor(PATIENCE);
   await eventually(async () => {
-    const popout = page.getByRole('tablist').locator('..').locator('..');
-    const text = await popout.innerText();
+    const text = await mentions.innerText();
     return text.includes(friendText) && !text.includes(noisyText);
   }, PATIENCE);
   await page.keyboard.press('Escape');

@@ -508,4 +508,67 @@ class DiracPushWorkTest {
         assertTrue("about a day", pauses.sum() in 23 * 60L..25 * 60L)
         assertEquals(null, DiracReadLooks.pauseMinutes(pauses.size + 5))
     }
+
+    @Test
+    fun aSyncIsOwedForMessagesOnlyAndOnceForAnAccount() = runBlocking {
+        val store = DiracPendingPushes(journal())
+        val synced = mutableListOf<String>()
+        var ended = 0
+        val syncs = DiracBriefSync({ tag, budget ->
+            assertEquals(10_000L, budget)
+            synced.add(tag)
+            true
+        }, { ended++ })
+        for (push in listOf(count("counts"), clear("clears"), wake("wakes"))) syncs.handled(store.add(push))
+        assertTrue(syncs.hasNone)
+        syncs.close()
+        assertEquals("nothing was asked", 0, ended)
+        for (push in listOf(event("first", 1), event("second", 2), event("first", 3))) syncs.handled(store.add(push))
+        while (store.arrivals.tryReceive().isSuccess) Unit
+        assertFalse(syncs.run(store.arrivals) { 60_000 })
+        assertEquals(listOf("first", "second"), synced)
+        assertTrue(syncs.hasNone)
+    }
+
+    @Test
+    fun aPushThatArrivesDuringASyncIsHandedOverFirstAndTheSyncOwedStill() = runBlocking {
+        val store = DiracPendingPushes(journal())
+        val asked = CompletableDeferred<Unit>()
+        val tries = mutableListOf<String>()
+        var ended = 0
+        val syncs = DiracBriefSync({ tag, _ ->
+            tries.add(tag)
+            if (tries.size == 1) {
+                asked.complete(Unit)
+                delay(60_000)
+            }
+            true
+        }, { ended++ })
+        syncs.handled(store.add(event("account", 1)))
+        while (store.arrivals.tryReceive().isSuccess) Unit
+        launch {
+            asked.await()
+            store.add(event("other", 2))
+        }
+        withTimeout(5_000) { assertTrue(syncs.run(store.arrivals) { 60_000 }) }
+        assertFalse(syncs.hasNone)
+        withTimeout(5_000) { assertFalse(syncs.run(store.arrivals) { 60_000 }) }
+        assertEquals(listOf("account", "account"), tries)
+        syncs.close()
+        syncs.close()
+        assertEquals(1, ended)
+    }
+
+    @Test
+    fun aSyncCutShortByAPushIsOwedAndNoneBeginsWithoutTime() = runBlocking {
+        val store = DiracPendingPushes(journal())
+        val budgets = mutableListOf<Long>()
+        val syncs = DiracBriefSync({ _, budget -> budgets.add(budget); false }, {})
+        syncs.handled(store.add(event("account", 1)))
+        while (store.arrivals.tryReceive().isSuccess) Unit
+        assertTrue(syncs.run(store.arrivals) { 5_000 })
+        assertFalse(syncs.hasNone)
+        assertFalse(syncs.run(store.arrivals) { 900 })
+        assertEquals(listOf(4_000L), budgets)
+    }
 }

@@ -28,7 +28,7 @@ try {
         await page.getByRole('button', { name: 'Open mentions', exact: true }).click();
         const result = page.getByText(`ChannelAlias mention ${indexed ? 44 : 9}`, { exact: true });
         await result.waitFor();
-        // A membership update changes both the mounted timeline text and the open menu.
+        // A membership update changes both the mounted timeline text and the open list.
         await page.evaluate(() => window.mentionHarness.rename('RenamedAlias'));
         await highlights.locator('mark').filter({ hasText: 'RenamedAlias' }).waitFor();
         assert.deepEqual(await highlights.locator('mark').allTextContents(), [
@@ -36,17 +36,19 @@ try {
           'RenamedAlias',
         ]);
         await result.waitFor({ state: 'detached' });
-        assert.equal(await page.getByRole('tablist').isVisible(), true);
+        const column = page.getByRole('complementary', { name: 'Recent Mentions' });
+        assert.equal(await column.isVisible(), true);
         await page.evaluate(() => window.mentionHarness.rename('ChannelAlias'));
         await result.waitFor();
         // Clearing the room override uses the global profile, while keeping username matches.
         await page.evaluate(() => window.mentionHarness.rename(''));
         await highlights.locator('mark').filter({ hasText: 'GlobalAlias' }).waitFor();
-        // The open menu no longer lists what matched only the nickname taken away.
+        // The open list no longer lists what matched only the nickname taken away.
         await result.waitFor({ state: 'detached' });
         assert.deepEqual(await highlights.locator('mark').allTextContents(), ['GlobalAlias', 'me']);
+        await column.getByRole('switch').focus();
         await page.keyboard.press('Escape');
-        await page.getByRole('tablist').waitFor({ state: 'detached' });
+        await column.waitFor({ state: 'detached' });
         assert.deepEqual(errors, []);
         console.log(
           JSON.stringify({ mobile, indexed, roomProfile: true, rename: true, fallback: true })
@@ -57,7 +59,7 @@ try {
     }
   }
   // The nickname taken away while a history page asked for under it is still
-  // on its way: the menu starts over without that page, and finds what
+  // on its way: the list starts over without that page, and finds what
   // mentions the global profile's name.
   for (const mobile of [false, true]) {
     const context = await browser.newContext(

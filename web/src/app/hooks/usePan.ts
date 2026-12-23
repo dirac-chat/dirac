@@ -14,9 +14,10 @@ const INITIAL_PAN = {
 
 /**
  * Moves a picture that is shown `zoom` times its size with the mouse, as far
- * as the pointer goes. At its own size it stays where it is.
+ * as the pointer goes. At its own size it stays where it is, and goes back
+ * there from elsewhere, once it is not `held` by something else.
  */
-export const usePan = (zoom: number) => {
+export const usePan = (zoom: number, held = false) => {
   const active = zoom !== 1;
   const [pan, setPan] = useState<Pan>(INITIAL_PAN);
   const [cursor, setCursor] = useState<'grab' | 'grabbing' | 'initial'>(
@@ -29,8 +30,11 @@ export const usePan = (zoom: number) => {
 
   useEffect(() => {
     setCursor(active ? 'grab' : 'initial');
-    if (!active) setPan(INITIAL_PAN);
   }, [active]);
+
+  useEffect(() => {
+    if (!active && !held) setPan(INITIAL_PAN);
+  }, [active, held]);
 
   useEffect(() => () => dropRef.current?.(), []);
 

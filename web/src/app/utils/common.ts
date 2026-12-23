@@ -64,6 +64,9 @@ const sideOr = (side: unknown, other: number): number => {
   return typeof length === 'number' && length > 0 && length < Infinity ? length : other;
 };
 
+/** Far beyond every screen. Firefox takes a height of many more digits for none. */
+const MAX_HEIGHT = 10_000;
+
 /**
  * How high a picture stands that is shown `width` wide, by the size its
  * message gives. A side that is missing or no length counts as `width`.
@@ -71,7 +74,10 @@ const sideOr = (side: unknown, other: number): number => {
 export const shownHeight = (
   size: { w?: unknown; h?: unknown } | undefined,
   width: number
-): number => Math.max(48, scaleYDimension(sideOr(size?.w, width), width, sideOr(size?.h, width)));
+): number => {
+  const height = scaleYDimension(sideOr(size?.w, width), width, sideOr(size?.h, width));
+  return Math.min(Math.max(48, height), MAX_HEIGHT);
+};
 
 /** The place a `geo:` address names; undefined where it names none. */
 export const parseGeoUri = (

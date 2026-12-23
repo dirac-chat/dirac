@@ -33,7 +33,12 @@ import {
   drawerAwareClickOutsideDeactivates,
 } from '../../components/drawer/focusTrap';
 import { NavItem, NavItemContent, NavItemOptions, NavLink } from '../../components/nav';
-import { UnreadBadge, UnreadBadgeCenter, unreadDescription } from '../../components/unread-badge';
+import {
+  UnreadBadge,
+  UnreadBadgeCenter,
+  UnreadWords,
+  unreadWords,
+} from '../../components/unread-badge';
 import { RoomAvatar, RoomIcon } from '../../components/room-avatar';
 import { nameInitials } from '../../utils/common';
 import { giveFocusBack } from '../../utils/focusBack';
@@ -453,7 +458,7 @@ function RoomNavRow({
   };
 
   const avatarNode = (
-    <Avatar size="200" radii="400">
+    <Avatar size="200" radii="400" aria-hidden>
       {showAvatar ? (
         <RoomAvatar
           roomId={room.roomId}
@@ -486,6 +491,8 @@ function RoomNavRow({
         <Text priority={unread ? '500' : '300'} as="span" size="Inherit" truncate>
           {room.name}
         </Text>
+        {/* Here, not on the count: that gives way to the buttons under the focus. */}
+        <UnreadWords>{unreadWords(unread)}</UnreadWords>
       </Box>
       {!optionsVisible && !hideRoomActivity && !unread && !selected && !!typing && (
         <Badge
@@ -547,7 +554,6 @@ function RoomNavRow({
           </Box>
           <NavLink
             to={linkPath}
-            aria-description={unreadDescription(unread)}
             replace={replaceHistory}
             onClick={callRoom ? handleStartCall : undefined}
           >
@@ -559,7 +565,6 @@ function RoomNavRow({
       ) : (
         <NavLink
           to={linkPath}
-          aria-description={unreadDescription(unread)}
           replace={replaceHistory}
           onClick={callRoom ? handleStartCall : undefined}
         >
@@ -576,7 +581,6 @@ function RoomNavRow({
           {optionsVisible && (
             <PopOut
               anchor={menuAnchor}
-              givesFocusBack
               offset={menuAnchor?.width === 0 ? 0 : undefined}
               alignOffset={menuAnchor?.width === 0 ? 0 : -5}
               position="Bottom"

@@ -1,27 +1,23 @@
-// The Recent Mentions menu on the mock backend, in its popout on desktop and
-// its drawer on mobile, with the real focus trap. `room.mentions` answers
+// Recent Mentions on the mock backend, as the column beside a room or, with
+// `?mobile`, as the page over it, both without the room. `room.mentions` answers
 // from a short history in which another member mentions the user. With
 // `?indexed` the room is encrypted and picked for indexing: its mentions come
 // from the backend's index, which this page plays, and no live scan is asked.
 import React, { useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import FocusTrap from 'focus-trap-react';
 import { MemoryRouter } from 'react-router-dom';
 import { Provider, createStore } from 'jotai';
+import { QueryClientProvider } from '@tanstack/react-query';
 import { configClass, varsClass, OverlayContainerProvider } from 'folds';
 import 'folds/dist/style.css';
 import '../src/index.css';
 import { ThemeContextProvider, LightTheme } from '../src/app/hooks/useTheme';
 import { ScreenSize, ScreenSizeProvider } from '../src/app/hooks/useScreenSize';
-import { PopOut } from '../src/app/components/popout/PopOut';
-import {
-  drawerAwareAllowOutsideClick,
-  drawerAwareClickOutsideDeactivates,
-} from '../src/app/components/drawer/focusTrap';
-import { RoomMentionsMenu } from '../src/app/features/room/room-mentions-menu/RoomMentionsMenu';
+import { MentionsColumn } from '../src/app/features/room/beside/MentionsColumn';
 import { NotificationText, NotificationTextProvider } from '../src/app/components/NotificationText';
 import { RoomNotificationOverridesProvider } from '../src/app/state/hooks/roomNotificationOverrides';
 import { makeRoomNotificationOverridesAtom } from '../src/app/state/roomNotificationOverrides';
+import { queryClient } from '../src/app/state/queryClient';
 import { settingsAtom } from '../src/app/state/settings';
 import { HiddenMediaProvider } from '../src/app/state/hooks/hiddenMedia';
 import { makeHiddenMediaAtom } from '../src/app/state/hiddenMedia';
@@ -41,10 +37,10 @@ const indexed = params.has('indexed');
 const roomName = params.has('roomname');
 let alias = 'ChannelAlias';
 const namesNow = () => [alias || 'GlobalAlias', 'me'];
-// With `?offline` the homeserver cannot be reached: the menu has only what
+// With `?offline` the homeserver cannot be reached: the list has only what
 // this device holds.
 const offline = params.has('offline');
-// With `?opening` the index is still opening when the menu opens, and ready
+// With `?opening` the index is still opening when the list opens, and ready
 // a moment later.
 const opening = params.has('opening');
 // With `?hold` the homeserver's history pages wait for `mentionHarness.release()`,
@@ -55,7 +51,7 @@ const globalOnly = (n: number) => params.has('hold') && n === 1;
 // With `?blocking` a third member sends every fifth mention, and
 // `mentionHarness.block(users)` sets who is blocked from mentioning the user,
 // as another device would: what the backend reads then leaves their mentions
-// out, and each card takes a while to read. The index holds 250 mentions,
+// out, and each row takes a while to read. The index holds 250 mentions,
 // several pages (ten with `few`, one page); a history page asked for down
 // to the scan's top holds nothing new.
 const blocking = params.has('blocking');
@@ -106,7 +102,7 @@ const history = Array.from({ length: 10 }, (_, index) => {
     ),
   }) as EventItem;
 });
-// Messages deleted while the menu is open.
+// Messages deleted while the list is open.
 const deleted = new Set<string>();
 const mentionsUser = (n: number, names: boolean) =>
   !deleted.has(`$mention${n}`) &&
@@ -143,7 +139,7 @@ const indexedEvents: IndexedEvent[] = indexed
   : [];
 // The index's one session, and nothing narrowed: replies hold. Once
 // `withholdMentions` was called, the room waits for a deletion to be applied:
-// the stamp moves on and every card is withheld.
+// the stamp moves on and every row is withheld.
 let withheldNow = false;
 let stamp = { revision: 1, session: 'harness' };
 const indexState = (): IndexState => ({
@@ -333,53 +329,39 @@ if (roomName)
 document.body.classList.add(configClass, varsClass);
 document.documentElement.classList.add(LightTheme.id);
 
+const NONE_UNREAD = { unread: new Set<string>(), seen: () => undefined };
+
 function Harness() {
-  const [anchor, setAnchor] = useState<DOMRect>();
+  const [open, setOpen] = useState(false);
   return (
-    <>
-      {roomName && (
-        <div data-testid="room-name-highlights">
-          <NotificationTextProvider roomId={roomId} senderId="@other:example.org">
-            <NotificationText
-              text="ChannelAlias GlobalAlias me RenamedAlias"
-              render={(text) => text}
-            />
-          </NotificationTextProvider>
-        </div>
+    <div style={{ height: '100vh', display: 'flex', position: 'relative' }}>
+      <div style={{ flexGrow: 1 }}>
+        {roomName && (
+          <div data-testid="room-name-highlights">
+            <NotificationTextProvider roomId={roomId} senderId="@other:example.org">
+              <NotificationText
+                text="ChannelAlias GlobalAlias me RenamedAlias"
+                render={(text) => text}
+              />
+            </NotificationTextProvider>
+          </div>
+        )}
+        <button type="button" onClick={() => setOpen(!open)}>
+          Open mentions
+        </button>
+      </div>
+      {open && (
+        <MentionsColumn
+          room={summary}
+          direct={false}
+          page={mobile}
+          away={false}
+          onClose={() => setOpen(false)}
+          onOpen={() => undefined}
+          unread={NONE_UNREAD}
+        />
       )}
-      <button
-        type="button"
-        onClick={(event) => setAnchor(event.currentTarget.getBoundingClientRect())}
-      >
-        Open mentions
-      </button>
-      <button type="button" style={{ position: 'fixed', bottom: 0, left: 0 }}>
-        Outside
-      </button>
-      <PopOut
-        anchor={anchor}
-        position="Bottom"
-        content={
-          <FocusTrap
-            focusTrapOptions={{
-              initialFocus: false,
-              returnFocusOnDeactivate: false,
-              onDeactivate: () => setAnchor(undefined),
-              clickOutsideDeactivates: drawerAwareClickOutsideDeactivates,
-              allowOutsideClick: drawerAwareAllowOutsideClick,
-              isKeyForward: (event: KeyboardEvent) => event.key === 'ArrowDown',
-              isKeyBackward: (event: KeyboardEvent) => event.key === 'ArrowUp',
-            }}
-          >
-            <RoomMentionsMenu
-              room={summary}
-              direct={false}
-              requestClose={() => setAnchor(undefined)}
-            />
-          </FocusTrap>
-        }
-      />
-    </>
+    </div>
   );
 }
 
@@ -387,19 +369,21 @@ createRoot(document.getElementById('root')!).render(
   <Provider store={store}>
     <MemoryRouter>
       <MockBackendProvider backend={backend} media={fixtureMediaClient(backend.account)}>
-        <ThemeContextProvider value={LightTheme}>
-          <ScreenSizeProvider value={mobile ? ScreenSize.Mobile : ScreenSize.Desktop}>
-            <OverlayContainerProvider value={document.getElementById('portalContainer')!}>
-              <HiddenMediaProvider value={makeHiddenMediaAtom(backend.account)}>
-                <RoomNotificationOverridesProvider
-                  value={makeRoomNotificationOverridesAtom(backend.account)}
-                >
-                  <Harness />
-                </RoomNotificationOverridesProvider>
-              </HiddenMediaProvider>
-            </OverlayContainerProvider>
-          </ScreenSizeProvider>
-        </ThemeContextProvider>
+        <QueryClientProvider client={queryClient}>
+          <ThemeContextProvider value={LightTheme}>
+            <ScreenSizeProvider value={mobile ? ScreenSize.Mobile : ScreenSize.Desktop}>
+              <OverlayContainerProvider value={document.getElementById('portalContainer')!}>
+                <HiddenMediaProvider value={makeHiddenMediaAtom(backend.account)}>
+                  <RoomNotificationOverridesProvider
+                    value={makeRoomNotificationOverridesAtom(backend.account)}
+                  >
+                    <Harness />
+                  </RoomNotificationOverridesProvider>
+                </HiddenMediaProvider>
+              </OverlayContainerProvider>
+            </ScreenSizeProvider>
+          </ThemeContextProvider>
+        </QueryClientProvider>
       </MockBackendProvider>
     </MemoryRouter>
   </Provider>

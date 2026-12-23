@@ -9,6 +9,10 @@
 // - outage: the homeserver cannot be reached for 15 seconds (connections
 //   cut, then answered 503 as by a proxy whose homeserver is down): once it
 //   answers again, every picture shows, without a press of Retry;
+// - long: the homeserver cannot be reached for 40 seconds, longer than a
+//   picture is tried again by itself: its place says that there is no
+//   connection, with no Retry to press, and once the homeserver answers
+//   again, every picture shows by itself;
 // - refused: media answered 429 "Server is unavailable" and 503 for 6
 //   seconds: every picture shows after;
 // - truncated: every media answer cut short (a clean end after 40 bytes, as a
@@ -188,6 +192,7 @@ const run = async (page) => {
   const rooms = {};
   for (const [index, step] of [
     'outage',
+    'long',
     'refused',
     'truncated',
     'renewal',
@@ -275,6 +280,20 @@ const run = async (page) => {
     const failed = await opened;
     if (failed instanceof Error) await open(page, rooms.outage);
     await settle('outage');
+  }
+
+  if (runs('long')) {
+    // Opened before, so that the room's messages are there without a
+    // connection; its pictures are not.
+    proxy.faults = { resetShare: 1, paths: MEDIA };
+    await open(page, rooms.long);
+    proxy.faults = { resetShare: 1 };
+    proxy.drop();
+    await page.getByText('No connection. This loads by itself later.').first().waitFor(PATIENCE);
+    await sleep(20_000);
+    assert.equal(await pressedRetry(page), 0, 'long: a picture asks for a Retry');
+    proxy.faults = {};
+    await settle('long');
   }
 
   if (runs('refused')) {

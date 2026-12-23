@@ -6,7 +6,7 @@ import { returnPlace } from './dialogFocus';
  * Looked up now, while the row is still there; the function returned does it
  * later, and says whether there was a row.
  */
-const focusInRow = (place: Element | null): (() => boolean) => {
+export const focusInRow = (place: Element | null): (() => boolean) => {
   const row = place?.closest('[data-room-id]');
   const list = row?.closest('[data-room-list]');
   if (!row || !list) return () => false;

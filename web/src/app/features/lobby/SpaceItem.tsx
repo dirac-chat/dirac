@@ -435,7 +435,7 @@ export const SpaceItemCard = as<'div', SpaceItemCardProps>(
     const joinedSpace = useRoomSummary(roomId);
     const space = getRoom(roomId) ? joinedSpace : undefined;
     const targetRef = useRef<HTMLDivElement>(null);
-    useDraggableItem(item, targetRef, onDragging);
+    useDraggableItem(item, canReorder, targetRef, onDragging);
 
     return (
       <Box

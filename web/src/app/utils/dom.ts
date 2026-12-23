@@ -1,5 +1,6 @@
 import { hostFileUrl } from '../../backend/hostFile';
 import { jsonMistake } from './jsonMistake';
+import { isMacWebKit, isWebKit } from './user-agent';
 
 // Events, focus and what lies over the page
 
@@ -88,6 +89,26 @@ export const scrollToBottom = (
   behavior: 'auto' | 'instant' | 'smooth' = 'instant'
 ): void => scrollEl.scrollTo({ top: scrollEl.scrollHeight, behavior });
 
+/** Whether `scrollBy` moves the view from where it is (`scrollWithRows`). */
+export const takesRelativeMoves = (): boolean => !isWebKit() || isMacWebKit();
+
+/**
+ * Moves the view along with rows that moved by `by` px. Browsers scroll while
+ * the page is busy, and the position the page knows is behind then: Firefox,
+ * and WebKit on a Mac, drop what was scrolled meanwhile when `scrollTop` is
+ * set, but add what `scrollBy` is given to where the view is. To Chromium the
+ * two are the same. WebKit on Linux can apply `scrollBy` twice as a touchpad
+ * scrolls, and is not given it; nor is an iPad, where neither lasts.
+ */
+export const scrollWithRows = (scrollEl: HTMLElement, by: number): void => {
+  if (!takesRelativeMoves()) {
+    // eslint-disable-next-line no-param-reassign
+    scrollEl.scrollTop += by;
+    return;
+  }
+  scrollEl.scrollBy({ top: by, behavior: 'instant' });
+};
+
 // Files
 
 /** The picker that is open. Safari forgets an input that nothing holds. */
@@ -121,9 +142,23 @@ export const selectFile = <M extends boolean | undefined = undefined>(
     input.click();
   });
 
+/** What was dropped or pasted: files, or the folders the browser lists among them. */
+const transferred = (dataTransfer: DataTransfer, folders: boolean): File[] => {
+  const isFolder = Array.from(dataTransfer.items)
+    .filter(({ kind }) => kind === 'file')
+    .map((item) => item.webkitGetAsEntry?.()?.isDirectory === true);
+  return Array.from(dataTransfer.files).filter((_, index) => !!isFolder[index] === folders);
+};
+
 /** The files that were dropped or pasted; undefined when there are none. */
-export const getDataTransferFiles = (dataTransfer: DataTransfer): File[] | undefined =>
-  dataTransfer.files.length > 0 ? Array.from(dataTransfer.files) : undefined;
+export const getDataTransferFiles = (dataTransfer: DataTransfer): File[] | undefined => {
+  const files = transferred(dataTransfer, false);
+  return files.length > 0 ? files : undefined;
+};
+
+/** The names of the folders that were dropped or pasted. */
+export const getDataTransferFolders = (dataTransfer: DataTransfer): string[] =>
+  transferred(dataTransfer, true).map(({ name }) => name);
 
 const getFileUrl = (fileOrBlob: File | Blob): string =>
   hostFileUrl(fileOrBlob) ?? URL.createObjectURL(fileOrBlob);

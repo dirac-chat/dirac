@@ -6,6 +6,7 @@
 import assert from 'node:assert/strict';
 import { eventually, mainViewSuite } from './support/mainView.mjs';
 import { mediaServer, message, picture, pictureContent, say } from './support/mediaFiles.mjs';
+import { fingerOn } from './support/touch.mjs';
 
 const at = '/home/!harbor:example.org';
 const TIDES = 'High tide is at noon';
@@ -287,15 +288,10 @@ await mainViewSuite((check) => {
   });
 
   check('by finger: closer, aside, and on to the next', { at, phone: true }, async (view) => {
-    const { page, context } = view;
+    const { page } = view;
     const pictures = { one: [1200, 800], two: [900, 600] };
     const { inMessage, settled, shows, zoom } = await viewerOn(view, pictures);
-    const cdp = await context.newCDPSession(page);
-    const touch = (type, ...points) =>
-      cdp.send('Input.dispatchTouchEvent', {
-        type,
-        touchPoints: points.map(([x, y], id) => ({ x, y, id })),
-      });
+    const touch = await fingerOn(page);
     const swipe = async ([x, y], [toX, toY]) => {
       await touch('touchStart', [x, y]);
       for (let step = 1; step <= 5; step += 1) {
@@ -304,15 +300,23 @@ await mainViewSuite((check) => {
       await touch('touchEnd');
     };
     const [x, y] = await settled();
+    // The fingers are at whole pixels, the middle of the picture may be between two.
+    const middleAt = async (...wanted) => {
+      const seen = await settled();
+      assert.ok(
+        wanted.every((value, index) => Math.abs(seen[index] - value) <= 1),
+        `${seen.slice(0, 2)} instead of ${wanted}`
+      );
+    };
     // Two fingers drawn apart, twice as far.
     await touch('touchStart', [x - 40, y], [x + 40, y]);
     for (const way of [50, 60, 70, 80]) await touch('touchMove', [x - way, y], [x + way, y]);
     await touch('touchEnd');
     await zoom(200);
-    assert.deepEqual((await settled()).slice(0, 2), [x, y]);
+    await middleAt(x, y);
     // One finger moves it, as far as the finger goes.
     await swipe([x, y], [x + 40, y + 30]);
-    assert.deepEqual((await settled()).slice(0, 2), [x + 40, y + 30]);
+    await middleAt(x + 40, y + 30);
     await shows('one');
     // Together again it is whole, and a finger turns to the next.
     await touch('touchStart', [x - 80, y], [x + 80, y]);
@@ -327,6 +331,76 @@ await mainViewSuite((check) => {
     await page.goBack();
     await view.sees(inMessage);
     await page.getByRole('dialog', { name: 'Attachment' }).waitFor({ state: 'detached' });
+  });
+
+  check('two fingers hold the picture where they are', { at, phone: true }, async (view) => {
+    const { page } = view;
+    const { large, settled, shows, zoom } = await viewerOn(view, {
+      one: [1200, 800],
+      two: [900, 600],
+    });
+    const touch = await fingerOn(page);
+    const [x, y, width] = await settled();
+    // Two frames after the fingers moved: the picture does not come after them.
+    const now = () =>
+      large.evaluate(
+        (one) =>
+          new Promise((resolve) => {
+            requestAnimationFrame(() =>
+              requestAnimationFrame(() => {
+                const box = one.getBoundingClientRect();
+                resolve([box.x + box.width / 2, box.y + box.height / 2, box.width]);
+              })
+            );
+          })
+      );
+    const near = (seen, wanted, what) =>
+      seen.forEach((value, index) =>
+        assert.ok(Math.abs(value - wanted[index]) < 1.5, `${what}: ${seen} instead of ${wanted}`)
+      );
+    /** Where the picture is once the point `from` of it is at `to`, `times` as large. */
+    const held = (seen, from, to, times) => [
+      to[0] + (seen[0] - from[0]) * times,
+      to[1] + (seen[1] - from[1]) * times,
+      seen[2] * times,
+    ];
+    const around = (middle, way, turn = 0) => [
+      [middle[0] - way, middle[1] - turn],
+      [middle[0] + way, middle[1] + turn],
+    ];
+
+    // Beside its middle, apart and aside at once, with a turn.
+    const first = [x + 50, y + 30];
+    const start = [x, y, width];
+    await touch('touchStart', ...around(first, 40));
+    for (const step of [1, 2, 3, 4, 5]) {
+      const middle = [first[0] - 6 * step, first[1] + 4 * step];
+      const [way, turn] = [40 + 8 * step, 5 * step];
+      await touch('touchMove', ...around(middle, way, turn));
+      const times = Math.hypot(way, turn) / 40;
+      near(await now(), held(start, first, middle, times), `step ${step}`);
+    }
+    const large1 = await now();
+    await touch('touchEnd');
+    near(await settled(), large1, 'let go, it stays');
+
+    // Put down again elsewhere, nothing jumps, and it is held there.
+    const second = [x - 30, y - 20];
+    await touch('touchStart', ...around(second, 60));
+    near(await now(), large1, 'taken again');
+    await touch('touchMove', ...around(second, 45));
+    near(await now(), held(large1, second, second, 0.75), 'smaller');
+
+    // One finger moves it as soon as it is alone, and turns to no other picture.
+    await touch('touchEnd');
+    await touch('touchStart', [x, y], [x + 60, y]);
+    const [, , wide] = await now();
+    const back = (60 * width) / wide;
+    await touch('touchMove', [x, y], [x + back, y]);
+    await touch('touchEnd');
+    await zoom(100);
+    near(await settled(), start, 'whole again');
+    await shows('one');
   });
 
   check('what the picture is, beside it, and copying it', { at }, async (view) => {

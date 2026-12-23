@@ -163,42 +163,13 @@ const nameColors = (theme: 'light' | 'dark') => {
   return { colors: Object.fromEntries(colors), text };
 };
 
-/** A short video: of a red picture, 64 by 48, of a transparent one, or of sound alone. */
-const makeVideo = async (of: 'red' | 'nothing' | 'sound' = 'red'): Promise<Blob> => {
-  const canvas = document.createElement('canvas');
-  canvas.width = 64;
-  canvas.height = 48;
-  const context = canvas.getContext('2d')!;
-  const draw = () => {
-    context.fillStyle = 'rgb(255, 0, 0)';
-    if (of === 'red') context.fillRect(0, 0, 64, 48);
-    else context.clearRect(0, 0, 64, 48);
-  };
-  draw();
-  let stream = canvas.captureStream(20);
-  if (of === 'sound') {
-    const audio = new AudioContext();
-    const output = audio.createMediaStreamDestination();
-    const tone = audio.createOscillator();
-    tone.connect(output);
-    tone.start();
-    stream = output.stream;
-  }
-  const recorder = new MediaRecorder(stream, {
-    mimeType: of === 'sound' ? 'audio/webm' : 'video/webm',
-  });
-  const parts: Blob[] = [];
-  recorder.addEventListener('dataavailable', (evt) => parts.push(evt.data));
-  const stopped = new Promise((resolve) => {
-    recorder.addEventListener('stop', resolve);
-  });
-  recorder.start();
-  const drawing = setInterval(draw, 40);
-  setTimeout(() => recorder.stop(), 400);
-  await stopped;
-  clearInterval(drawing);
-  return new Blob(parts, { type: 'video/webm' });
-};
+/**
+ * A short video of 64 x 48 pixels, which the suite answers from its fixtures
+ * (not every browser can record one): red all along, transparent, or sound
+ * alone.
+ */
+const makeVideo = async (of: 'red' | 'nothing' | 'sound' = 'red'): Promise<Blob> =>
+  (await fetch(`/made-videos/${of}.webm`)).blob();
 
 const api = {
   dom,

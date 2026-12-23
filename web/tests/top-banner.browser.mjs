@@ -6,6 +6,7 @@
 // Needs no homeserver. `TOP_BANNER_SHOTS` names a folder for screenshots.
 
 import assert from 'node:assert/strict';
+import { stopClock } from './support/clock.mjs';
 import { openHarnessBrowser } from './support/harnessBrowser.mjs';
 
 const base = process.env.TOP_BANNER_TEST_URL ?? 'http://127.0.0.1:8099';
@@ -38,7 +39,7 @@ const VARIANTS = {
     atOnce: true,
   },
   unreachable: {
-    text: "Can't connect: this device does not trust the homeserver's certificate.",
+    text: "Can't connect: this device does not trust the homeserver's certificate. If this Wi-Fi has a sign-in page, sign in there first; Dirac then connects by itself.",
     session: {
       sync: 'offline',
       unreachable: {
@@ -106,12 +107,15 @@ try {
 
     for (const [name, variant] of variants) {
       const what = `${screen.name}, ${theme}, ${name}`;
+      // From here on the page's clock goes only as far as the suite says.
+      if (!variant.atOnce) await stopClock(page);
       if (variant.session) await say(page, variant.session);
       else await page.evaluate(() => window.topBanner.serverLost(true));
       if (!variant.atOnce) {
         await page.clock.runFor(3_500);
         assert.equal(await banner(page).count(), 0, `${what}: not shown for a short loss`);
         await page.clock.runFor(1_600);
+        await page.clock.resume();
       }
       const text = page.getByText(variant.text, { exact: true });
       await text.waitFor(PATIENCE);
@@ -177,9 +181,7 @@ try {
       Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' });
       document.dispatchEvent(new Event('visibilitychange'));
     });
-    const now = await page.evaluate(() => Date.now());
-    // A moment ahead: the page's clock has moved on since it was read.
-    await page.clock.pauseAt(now + 1_000);
+    await stopClock(page);
     await page.clock.fastForward(ms);
     await page.evaluate(() => {
       Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' });

@@ -3,6 +3,7 @@ import { Box, Button, Dialog, Header, Overlay, OverlayBackdrop, Text, config } f
 import { OverlayCenter } from './OverlayCenter';
 import { DialogTrap } from './DialogTrap';
 import { onSessionLeft } from '../utils/accountRemoval';
+import { usePromptTurn } from '../state/surfacesAbove';
 import { SessionLeft, sessionLeftText, sessionLeftTitle } from '../utils/sessionLeft';
 
 /**
@@ -17,7 +18,8 @@ export function SessionLeftNotice() {
   useEffect(() => onSessionLeft((one) => setLeft((all) => [...all, one])), []);
 
   const [current] = left;
-  if (!current) return null;
+  const turn = usePromptTurn(current !== undefined);
+  if (!current || !turn) return null;
   const close = () => setLeft((all) => all.slice(1));
   const title = sessionLeftTitle(current);
   return (

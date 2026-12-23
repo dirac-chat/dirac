@@ -184,18 +184,75 @@ pub(crate) fn configure_where(
     builder: ClientBuilder,
     proxy: Option<String>,
 ) -> Result<ClientBuilder> {
+    configure_with(https_only, builder, proxy, Connected::default())
+}
+
+/// The HTTP clients of an account's next renewal, with a connection to the
+/// homeserver each, where one was found before the SDK's own clients had it
+/// (`account::back`).
+#[derive(Clone, Default)]
+pub(crate) struct Connected(std::sync::Arc<std::sync::Mutex<Option<Clients>>>);
+
+/// The HTTP client of an account, and the one for the requests that carry a
+/// body.
+pub(crate) type Clients = (reqwest::Client, reqwest::Client);
+
+impl Connected {
+    pub(crate) fn keep(&self, clients: Clients) {
+        *self.0.lock().unwrap() = Some(clients);
+    }
+
+    fn take(&self) -> Option<Clients> {
+        self.0.lock().unwrap().take()
+    }
+}
+
+/// [`configure`], with `connected` for the clients of the next renewal.
+pub(crate) fn configure_with(
+    https_only: bool,
+    builder: ClientBuilder,
+    proxy: Option<String>,
+    connected: Connected,
+) -> Result<ClientBuilder> {
     let builder = builder
         .http_client(client_where(https_only, proxy.clone(), false)?)
         .http_client_for_bodies(client_where(https_only, proxy.clone(), true)?);
     // The same two again, with no connection open yet ([`fresh_for_push`],
     // [`matrix_sdk::Client::renew_sync`]).
     let builder = builder.renew_http_clients_with(move || {
-        Some((
-            client_where(https_only, proxy.clone(), false).ok()?,
-            client_where(https_only, proxy.clone(), true).ok()?,
-        ))
+        connected
+            .take()
+            .or_else(|| clients_where(https_only, proxy.clone()))
     });
     Ok(builder)
+}
+
+/// The HTTP clients of an account, with no connection open yet.
+pub(crate) fn clients_where(https_only: bool, proxy: Option<String>) -> Option<Clients> {
+    Some((
+        client_where(https_only, proxy.clone(), false).ok()?,
+        client_where(https_only, proxy, true).ok()?,
+    ))
+}
+
+/// Clients to the homeserver at `base`, once both reached it; `None` when
+/// they did not within `wait`, or something else answered (a network that
+/// wants a sign-in first).
+pub(crate) async fn connect(
+    base: &str,
+    proxy: Option<String>,
+    wait: std::time::Duration,
+) -> Option<Clients> {
+    let url = versions_url(HTTPS_ONLY, base).ok()??;
+    let clients = clients_where(HTTPS_ONLY, proxy)?;
+    let asked = async |client: &reqwest::Client| {
+        let answer = client.get(url.clone()).timeout(wait).send().await.ok()?;
+        let body = answer.bytes().await.ok()?;
+        let body: serde_json::Value = crate::util::from_json_slice(&body).ok()?;
+        body.get("versions").map(|_| ())
+    };
+    let (first, second) = futures_util::join!(asked(&clients.0), asked(&clients.1));
+    first.and(second).map(|()| clients)
 }
 
 /// A client for discovering the homeserver of `server` (what the user
@@ -1163,6 +1220,66 @@ mod tests {
             }
         }
         assert!(started.elapsed() >= std::time::Duration::from_millis(100));
+    }
+
+    /// A homeserver that gives `answer` to every request and keeps each
+    /// connection open, its address, and how many were made to it.
+    async fn keeps_connections(
+        answer: &'static str,
+    ) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        let made = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = made.clone();
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                tokio::spawn(async move {
+                    let mut request = [0u8; 4096];
+                    while socket.read(&mut request).await.is_ok_and(|read| read > 0) {
+                        let answer = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{answer}",
+                            answer.len()
+                        );
+                        if socket.write_all(answer.as_bytes()).await.is_err() {
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+        (address, made)
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_clients_that_reached_the_homeserver_first_are_the_accounts_next() {
+        use matrix_sdk::ruma::api::client::discovery::get_supported_versions;
+        use std::sync::atomic::Ordering::SeqCst;
+        let wait = std::time::Duration::from_secs(5);
+        let (address, made) = keeps_connections(r#"{"versions":["v1.11"]}"#).await;
+        let connected = Connected::default();
+        let client = configure_with(
+            false,
+            matrix_sdk::Client::builder().homeserver_url(&address),
+            None,
+            connected.clone(),
+        )
+        .unwrap()
+        .build()
+        .await
+        .unwrap();
+        let clients = connect(&address, None, wait).await.expect("it answers");
+        assert_eq!(made.load(SeqCst), 2, "a connection for each");
+        connected.keep(clients);
+        client.renew_sync();
+        let asked = get_supported_versions::Request::new();
+        client.send(asked).await.unwrap();
+        assert_eq!(made.load(SeqCst), 2, "no other connection was made");
+
+        // What answers with a page of its own is not the homeserver.
+        let (page, _) = keeps_connections("<!DOCTYPE html><html>Sign in</html>").await;
+        assert!(connect(&page, None, wait).await.is_none());
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -1033,6 +1033,15 @@ pub(super) async fn reconcile_task(active: Arc<Active>) {
             return;
         }
     };
+    // For someone who uses the app: a sync that runs briefly in the
+    // background brings what is new and asks for nothing more.
+    active.until_in_front().await;
+    if let RoomListLoadingState::Loaded {
+        maximum_number_of_rooms,
+    } = loading.get()
+    {
+        count = maximum_number_of_rooms;
+    }
     active.witness_now().await;
     let mut urgent = rooms_missing(&active, count, None);
     let mut next = Instant::now() + if urgent { NUDGE } else { SETTLE };

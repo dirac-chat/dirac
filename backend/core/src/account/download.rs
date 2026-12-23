@@ -963,6 +963,11 @@ impl Active {
             let (response, sent) = send(http, client, request, ANSWER_WAIT).await?;
             let status = response.status();
             if status == StatusCode::OK {
+                if super::web_page::may_be_a_page(&response)
+                    && !super::web_page::homeserver_answers(&self.client).await
+                {
+                    return Err(super::web_page::not_the_homeserver());
+                }
                 return Ok(response);
             }
             if status.is_success() {

@@ -3,7 +3,7 @@
 // and the ways a person writes in it and looks at it.
 
 import assert from 'node:assert/strict';
-import { openHarnessBrowser } from './harnessBrowser.mjs';
+import { isChromium, openHarnessBrowser } from './harnessBrowser.mjs';
 
 const ANDROID =
   'Mozilla/5.0 (Linux; Android 14; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Mobile Safari/537.36';
@@ -187,12 +187,15 @@ class TextEditor {
 
 /**
  * Runs a suite's checks one after another, each on a new page, and closes the
- * browser. The first that fails ends the suite. `TEXT_EDITOR_ONLY` runs only
- * the checks whose name contains it.
+ * browser. The suite fails if one of them does, after the others ran too.
+ * A check whose options name what it needs of Chromium is left out in other
+ * browsers, and says so. `TEXT_EDITOR_ONLY` runs only the checks whose name
+ * contains it.
  *
  * @param {(check: (name: string, options: {
  *   device?: keyof typeof DEVICES, view?: string, theme?: 'dark' | 'light', few?: boolean,
  *   threshold?: boolean, settings?: object, screen?: object, platform?: string,
+ *   chromium?: string,
  * }, run: (editor: TextEditor) => Promise<void>) => void) => void} define
  */
 export async function textEditorSuite(define) {
@@ -201,9 +204,14 @@ export async function textEditorSuite(define) {
   const browser = await openHarnessBrowser(process.env.TEXT_EDITOR_TEST_BROWSER ?? 'msedge');
   const checks = [];
   define((name, options, run) => checks.push({ name, options, run }));
+  const failed = [];
   try {
     for (const { name, options, run } of checks) {
       if (only && !name.includes(only)) continue;
+      if (options.chromium && !isChromium(browser)) {
+        console.log(`SKIP ${name}: it needs ${options.chromium}`);
+        continue;
+      }
       const { device = 'computer', view = 'room', theme = 'dark', settings, platform } = options;
       const context = await browser.newContext({
         ...DEVICES[device],
@@ -239,13 +247,14 @@ export async function textEditorSuite(define) {
         await run(editor);
         await editor.finish();
       } catch (error) {
-        console.error(`FAIL ${name}`);
-        throw error;
+        failed.push(name);
+        console.error(`FAIL ${name}`, error);
       }
       await context.close();
-      console.log(`PASS ${name} (${Date.now() - started} ms)`);
+      if (failed.at(-1) !== name) console.log(`PASS ${name} (${Date.now() - started} ms)`);
     }
   } finally {
     await browser.close();
   }
+  if (failed.length > 0) throw new Error(`Failed: ${failed.join('; ')}`);
 }

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { useConnected } from '../state/hooks/connectionState';
 
 /**
  * The waits before a picture that could not be had or shown is asked for
@@ -14,6 +15,8 @@ export type MediaRetry = {
   waiting: boolean;
   /** No try is left: the view offers Retry. */
   exhausted: boolean;
+  /** The account has no connection: the load runs again once it has one. */
+  disconnected: boolean;
   /** Tries again after the next wait; false when none is left. */
   schedule: () => boolean;
   /** Starts over (a Retry by hand, a picture that showed). */
@@ -23,9 +26,12 @@ export type MediaRetry = {
 /**
  * Tries `run` again a bounded number of times, a while apart, for the
  * picture named `key`; a new key starts over. The browser coming back
- * online starts over as well, for a picture that gave up.
+ * online starts over as well, for a picture that gave up, and so does the
+ * account reaching its homeserver again, for one that is `lacking`: a
+ * network can be there all along with nothing behind it.
  */
-export const useMediaRetry = (key: string, run: () => void): MediaRetry => {
+export const useMediaRetry = (key: string, run: () => void, lacking: () => boolean): MediaRetry => {
+  const connected = useConnected();
   const [tries, setTries] = useState(0);
   const [waiting, setWaiting] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -74,5 +80,16 @@ export const useMediaRetry = (key: string, run: () => void): MediaRetry => {
     return () => window.removeEventListener('online', again);
   }, [exhausted]);
 
-  return { tries, waiting, exhausted, schedule, reset };
+  const lackingRef = useRef(lacking);
+  lackingRef.current = lacking;
+  const wasConnected = useRef(connected);
+  useEffect(() => {
+    if (connected && !wasConnected.current && lackingRef.current()) {
+      reset();
+      runRef.current();
+    }
+    wasConnected.current = connected;
+  }, [connected, reset]);
+
+  return { tries, waiting, exhausted, disconnected: !connected, schedule, reset };
 };

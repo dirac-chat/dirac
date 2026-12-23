@@ -94,7 +94,7 @@ await mainViewSuite((check) => {
     await eventually(() => view.title.innerText(), 'Attic');
 
     // An unread room is read by being opened, and its count goes.
-    await view.openRoom('Garden Club 2');
+    await view.openRoom('Garden Club 2 unread messages');
     await view.message('Rain is due tonight').waitFor();
     const read = HOME.map((row) => (row === 'Garden Club 2' ? 'Garden Club' : row));
     await lists(view, [...read, 'THREADS IN THIS ROOM'], 'the count is gone');
@@ -120,7 +120,7 @@ await mainViewSuite((check) => {
     // They are still closed when the app is opened again.
     await page.reload();
     await lists(view, [...PAGES, 'PEOPLE', 'ROOMS', 'Garden Club 2', 'Ledger 4']);
-    await view.openRoom('Ledger 4');
+    await view.openRoom('Ledger 4 unread messages, 1 mention');
     await view.message('The audit is done').waitFor();
     const opened = [...PAGES, 'PEOPLE', 'ROOMS', 'Garden Club 2', 'Ledger', 'THREADS IN THIS ROOM'];
     await lists(view, opened, 'read, it stays while it is open');
@@ -215,10 +215,7 @@ await mainViewSuite((check) => {
 
   check('pinned rooms stand on top, in the order they are dragged to', {}, async (view) => {
     const { page } = view;
-    const pins = (...rooms) => ({
-      type: 'chat.dirac.pinned_rooms',
-      content: { room_ids: rooms },
-    });
+    const moved = (item, to) => ({ list: 'pinnedRooms', item, to });
     await view.actOn('Attic', 'Pin Room');
     await view.actOn('Dov Ashby', 'Pin Room');
     await away(view);
@@ -244,18 +241,18 @@ await mainViewSuite((check) => {
       }
       await page.mouse.up();
     };
-    const asked = [pins(ATTIC), pins(ATTIC, '!dov:example.org')];
+    const asked = [moved(ATTIC, { t: 'on' }), moved('!dov:example.org', { t: 'on' })];
 
     // Let go beside the list, it stays where it was.
     await drag(700, 300);
     await lists(view, pinned('Attic', 'Dov Ashby'), 'let go elsewhere');
-    await view.askedFor('account.setData', ...asked);
+    await view.askedFor('account.arrange', ...asked);
 
     const row = await view.row('Dov Ashby').elementHandle();
     await drag(x, to.y + 6);
     await lists(view, pinned('Dov Ashby', 'Attic'), 'dragged');
-    asked.push(pins('!dov:example.org', ATTIC));
-    await view.askedFor('account.setData', ...asked);
+    asked.push(moved('!dov:example.org', { t: 'before', other: ATTIC }));
+    await view.askedFor('account.arrange', ...asked);
     assert.ok(await row.evaluate((element) => element.isConnected), 'the same row, moved');
     await away(view);
 
@@ -266,13 +263,14 @@ await mainViewSuite((check) => {
     await view.actOn('Attic', 'Unpin Room');
     await away(view);
     await lists(view, HOME);
-    assert.deepEqual((await view.asked('account.setData')).at(-1), pins());
+    asked.push(moved('!dov:example.org', { t: 'out' }), moved(ATTIC, { t: 'out' }));
+    await view.askedFor('account.arrange', ...asked);
   });
 
   check('a muted room goes to the end, and comes back', {}, async (view) => {
     const { page, over } = view;
     await view.actOn('Attic', 'Notifications');
-    await view.choose('Mute Room');
+    await over.getByRole('switch', { name: 'Mute Room' }).click();
     await view.askedFor('notifications.muteRoom', { roomId: ATTIC, muted: true });
     await page.keyboard.press('Escape');
     await over.getByText('Mute Room').waitFor({ state: 'detached' });
@@ -286,7 +284,7 @@ await mainViewSuite((check) => {
     await lists(view, [...rest, 'MUTED']);
     await view.button('Muted').click();
     await view.actOn('Attic', 'Notifications');
-    await view.choose('Mute Room');
+    await over.getByRole('switch', { name: 'Mute Room' }).click();
     await view.askedFor(
       'notifications.muteRoom',
       { roomId: ATTIC, muted: true },
@@ -357,7 +355,7 @@ await mainViewSuite((check) => {
     });
     const invited = HOME.map((row) => (row === 'Invites' ? 'Invites 1' : row));
     await lists(view, invited);
-    await view.link('Invites 1').click();
+    await view.link('Invites 1 invite').click();
     await page.getByText('Night Watch').first().waitFor();
 
     await view.button('Direct Message').click();
@@ -387,7 +385,7 @@ await mainViewSuite((check) => {
     await invite('museum', 'Torture Museum', wren);
     await invite('tour', 'Torture Tour', wren);
     await invite('tales', 'Torture Tales', odd);
-    await view.link('Invites 4').click();
+    await view.link('Invites 4 invites').click();
     await view.button('Spam 3').click();
     await page.getByText('3 Spam Invites', { exact: true }).waitFor();
 
@@ -498,6 +496,49 @@ await mainViewSuite((check) => {
     await lists(view, HOME, 'back at home');
   });
 
+  // Whether a space may be moved is known only after the first of them show.
+  check('the spaces first on the screen of a lobby can be dragged', {}, async (view) => {
+    const { page } = view;
+    const child = (roomId, order) => ({
+      roomId,
+      via: ['example.org'],
+      order,
+      suggested: false,
+      ts: 0,
+    });
+    const idOf = (name) => `!${name.toLowerCase().replace(' ', '')}:example.org`;
+    for (const hall of ['Hall 1', 'Hall 2']) {
+      await view.world('addRoom', { roomId: idOf(hall), name: hall, isSpace: true });
+      await view.world('addRoom', { roomId: idOf(`${hall}a`), name: `Bench ${hall}a` });
+    }
+    await view.world('setSpaces', [
+      {
+        roomId: '!guild:example.org',
+        children: ['Hall 1', 'Hall 2'].map((hall) => child(idOf(hall), hall)),
+      },
+      ...['Hall 1', 'Hall 2'].map((hall) => ({
+        roomId: idOf(hall),
+        children: [child(idOf(`${hall}a`), 'a')],
+      })),
+    ]);
+    await page
+      .getByRole('button', { name: /^Makers Guild/ })
+      .first()
+      .click();
+    await view.link('Lobby').click();
+    const lobby = page.getByTestId('space-lobby');
+    const bench = lobby.getByText('Bench Hall 1a', { exact: true });
+    await bench.waitFor();
+    const { x, y, width, height } = await lobby.getByText('Hall 2', { exact: true }).boundingBox();
+    await page.mouse.move(x + width / 2, y + height / 2);
+    await page.mouse.down();
+    await page.mouse.move(x + width / 2, y + height / 2 + 12, { steps: 4 });
+    // While a space is dragged, the rooms of all are folded away.
+    await bench.waitFor({ state: 'detached' });
+    await page.mouse.up();
+    await bench.waitFor();
+  });
+
   check('a space dragged in a long lobby and let go comes back', {}, async (view) => {
     const { page } = view;
     const via = ['example.org'];
@@ -538,7 +579,7 @@ await mainViewSuite((check) => {
       return false;
     }, true);
 
-    const { x, y, width, height } = await hall.boundingBox();
+    const { x, y, width, height } = await view.atRest(hall);
     await page.mouse.move(x + width / 2, y + height / 2);
     await page.mouse.down();
     await page.mouse.move(x + width / 2, y + height / 2 + 12, { steps: 4 });

@@ -21,7 +21,7 @@ import {
   SidebarItemBadge,
   SidebarItemTooltip,
 } from '../../../components/sidebar';
-import { UnreadBadge, unreadDescription } from '../../../components/unread-badge';
+import { UnreadBadge, nameWithUnread } from '../../../components/unread-badge';
 import { RoomAvatar } from '../../../components/room-avatar';
 import { MarkAsReadMenuItem } from '../../../components/MarkAsReadMenuItem';
 import { MobileActionMenu } from '../../../components/mobile-action-menu';
@@ -72,7 +72,6 @@ export function useTileMenu(render: (close: () => void, mobile: boolean) => Reac
     menu = (
       <PopOut
         anchor={anchor}
-        givesFocusBack
         position="Right"
         align="Start"
         content={
@@ -361,8 +360,7 @@ export function OtherSpaceTile({ space, picture, unread, rooms, onOpen, actions 
         type="button"
         data-id={space.roomId}
         data-pinned={actions.pinned || undefined}
-        aria-label={space.name}
-        aria-description={unreadDescription(unread)}
+        aria-label={nameWithUnread(space.name, unread)}
         onClick={onOpen}
         onContextMenu={onContextMenu}
       >
@@ -433,8 +431,7 @@ export function OtherFolder({
       type="button"
       data-id={folder.id}
       data-folder-id={folder.id}
-      aria-label={name}
-      aria-description={unreadDescription(unread)}
+      aria-label={nameWithUnread(name, unread)}
       onClick={() => onToggle(folder.id)}
     >
       <SidebarItemTooltip tooltip={name}>

@@ -65,6 +65,12 @@ try {
       return { context, page, errors };
     };
     const activate = (locator) => (mobile ? locator.tap() : locator.click());
+    // Playwright's own Back does nothing in Firefox now and then, right after
+    // another step: the page hears of none.
+    const back = (page) =>
+      browser.browserType().name() === 'firefox'
+        ? page.evaluate(() => window.history.back())
+        : page.goBack();
 
     // --- Populated index: layout, stable paging, picker flow.
     {
@@ -109,7 +115,7 @@ try {
       const search = page.getByPlaceholder('Search encrypted rooms and DMs…');
       await activate(indexButton);
       await search.waitFor();
-      if (mobile) await page.goBack();
+      if (mobile) await back(page);
       else await page.keyboard.press('Escape');
       await search.waitFor({ state: 'detached' });
       assert.equal(await page.getByTestId('settings-state').textContent(), 'open');
@@ -176,13 +182,13 @@ try {
       await page.evaluate(() => window.searchHarness.holdFailures());
       await activate(page.getByRole('button', { name: /November no timeline/ }));
       await page.getByText('Starting to index November no timeline…').waitFor();
-      if (mobile) await page.goBack();
+      if (mobile) await back(page);
       else await page.keyboard.press('Escape');
       await search.waitFor({ state: 'detached' });
       await page.evaluate(() => window.searchHarness.failHeld());
       await page.getByText(/Couldn.t index November no timeline/).waitFor({ timeout: 10_000 });
       assert.equal(await search.isVisible(), true, 'picker reopens to show the error');
-      if (mobile) await page.goBack();
+      if (mobile) await back(page);
       else await page.keyboard.press('Escape');
       await search.waitFor({ state: 'detached' });
       assert.equal(await page.getByTestId('settings-state').textContent(), 'open');
@@ -202,7 +208,7 @@ try {
 
       // Back from the page still behaves as before on mobile: page -> menu -> closed.
       if (mobile) {
-        await page.goBack();
+        await back(page);
         // The mobile shell keeps the page mounted, slides it aside and makes it inert.
         await page.waitForFunction(() =>
           [...document.querySelectorAll('p')].some(
@@ -210,7 +216,7 @@ try {
           )
         );
         assert.equal(await page.getByTestId('settings-state').textContent(), 'open');
-        await page.goBack();
+        await back(page);
         await page.getByTestId('settings-state').filter({ hasText: 'closed' }).waitFor();
       }
 

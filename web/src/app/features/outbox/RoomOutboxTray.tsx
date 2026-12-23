@@ -4,6 +4,7 @@ import classNames from 'classnames';
 import { Badge, Box, Icon, IconButton, Icons, ProgressBar, Scroll, Spinner, Text } from 'folds';
 
 import * as css from './RoomOutboxTray.css';
+import { Announced } from '../../components/Announced';
 import { useFilePreview } from '../../hooks/useFilePreview';
 import {
   MediaOutboxEntry,
@@ -125,6 +126,8 @@ function OutboxEntryCard({ entry, waiting, threadBadge, onDiscard }: OutboxEntry
     <div
       className={classNames(css.OutboxCard, failed && css.OutboxCardFailed)}
       data-outbox-entry={entry.kind}
+      // A failure is announced, not each percent on the way.
+      aria-live={failed ? undefined : 'off'}
     >
       <div className={css.OutboxCardRow}>
         <Box className={css.OutboxThumbs} shrink="No">
@@ -137,31 +140,33 @@ function OutboxEntryCard({ entry, waiting, threadBadge, onDiscard }: OutboxEntry
             </Box>
           )}
         </Box>
-        <Box className={css.OutboxCaption} direction="Column">
-          <Text size="T200" truncate>
-            {entry.caption?.body || entry.items.map((item) => fileName(item.file)).join(', ')}
-          </Text>
-        </Box>
-        {threadBadge && (
-          <Badge variant="Secondary" fill="Soft" radii="Pill">
-            <Text size="L400">{threadBadge}</Text>
-          </Badge>
-        )}
-        <IconButton
-          onClick={handleDiscard}
-          aria-label="Cancel message"
-          variant="SurfaceVariant"
-          radii="Pill"
-          size="300"
-        >
-          <Icon src={Icons.Cross} size="100" />
-        </IconButton>
+        <div className={css.OutboxWords}>
+          <Box className={css.OutboxCaption} direction="Column">
+            <Text size="T200" truncate>
+              {entry.caption?.body || entry.items.map((item) => fileName(item.file)).join(', ')}
+            </Text>
+          </Box>
+          {threadBadge && (
+            <Badge variant="Secondary" fill="Soft" radii="Pill">
+              <Text size="L400">{threadBadge}</Text>
+            </Badge>
+          )}
+          <IconButton
+            onClick={handleDiscard}
+            aria-label="Cancel message"
+            variant="SurfaceVariant"
+            radii="Pill"
+            size="300"
+          >
+            <Icon src={Icons.Cross} size="100" />
+          </IconButton>
+        </div>
       </div>
       {failed && (
         <div className={classNames(css.OutboxStatus, css.OutboxFailedStatus)}>
-          <Box alignItems="Center" gap="100" shrink="No">
+          <Box alignItems="Center" gap="100">
             <Icon size="50" src={Icons.Warning} />
-            <Text as="span" size="T200">
+            <Text as="span" size="T200" className={css.OutboxFailureText}>
               {failureText()}
             </Text>
           </Box>
@@ -212,7 +217,7 @@ function OutboxEntryCard({ entry, waiting, threadBadge, onDiscard }: OutboxEntry
 type RoomOutboxTrayProps = {
   roomId: string;
   threadRootId?: string;
-  /** Cheap undo: hands the canceled entry's composer text and reply back. */
+  /** Cheap undo: hands the canceled entry's composer text, reply and files back. */
   onRestoreEntry: (entry: MediaOutboxEntry) => void;
   onCardsChanged?: () => void;
 };
@@ -258,25 +263,29 @@ export function RoomOutboxTray({
     onCardsChanged?.();
   }, [onCardsChanged, visibleCardIds]);
 
-  if (visibleEntries.length === 0) return null;
-
   return (
-    <div className={css.OutboxTray}>
-      <Scroll className={css.OutboxTrayScroll} size="300" hideTrack visibility="Hover">
-        <div className={css.OutboxTrayContent}>
-          {visibleEntries.map(({ entry, waiting }) => (
-            <OutboxEntryCard
-              key={entry.id}
-              entry={entry}
-              waiting={waiting}
-              // Badge in both directions: a thread entry seen from main, and a
-              // main-timeline entry seen from a thread view.
-              threadBadge={threadBadgeFor(entry, threadRootId)}
-              onDiscard={onRestoreEntry}
-            />
-          ))}
+    // There without a card too: a send can fail before it has one. Another
+    // room has its own, as what failed there before is not news.
+    <Announced key={roomId} aria-atomic={false}>
+      {visibleEntries.length > 0 && (
+        <div className={css.OutboxTray}>
+          <Scroll className={css.OutboxTrayScroll} size="300" hideTrack visibility="Hover">
+            <div className={css.OutboxTrayContent}>
+              {visibleEntries.map(({ entry, waiting }) => (
+                <OutboxEntryCard
+                  key={entry.id}
+                  entry={entry}
+                  waiting={waiting}
+                  // Badge in both directions: a thread entry seen from main, and a
+                  // main-timeline entry seen from a thread view.
+                  threadBadge={threadBadgeFor(entry, threadRootId)}
+                  onDiscard={onRestoreEntry}
+                />
+              ))}
+            </div>
+          </Scroll>
         </div>
-      </Scroll>
-    </div>
+      )}
+    </Announced>
   );
 }

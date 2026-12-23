@@ -1,6 +1,7 @@
 import { Dispatch, SetStateAction, useEffect, useState } from 'react';
 import { AccountDataEvent } from '../../types/matrix/accountData';
-import { useAccountDataContent, useRooms } from './useRooms';
+import { useAccount, useStreamStatus, useStreamValue } from '../../backend/hooks';
+import { useRooms } from './useRooms';
 import { Rooms } from '../state/rooms';
 
 export type ISidebarFolder = {
@@ -66,6 +67,21 @@ export const parseSidebarItems = (
 };
 
 /**
+ * An account's own arrangement of its spaces; `known` is false until the
+ * backend said what it is, or that it cannot. The spaces are not shown before
+ * that: they would stand in another order for a moment.
+ */
+export const useSpacesArrangement = (account: string | undefined) => {
+  const params = { type: AccountDataEvent.CinnySpaces };
+  const content = useStreamValue('accountData', params, account) as
+    | InCinnySpacesContent
+    | null
+    | undefined;
+  const known = useStreamStatus('accountData', params, account) !== 'loading';
+  return { content: content ?? undefined, known };
+};
+
+/**
  * The spaces and folders of the sidebar. The setter shows a new arrangement
  * at once, before the account data that stores it has come back.
  */
@@ -73,15 +89,15 @@ export const useSidebarItems = (
   orphanSpaces: string[]
 ): [SidebarItems, Dispatch<SetStateAction<SidebarItems>>] => {
   const rooms = useRooms();
-  const content = useAccountDataContent<InCinnySpacesContent>(AccountDataEvent.CinnySpaces);
+  const { content, known } = useSpacesArrangement(useAccount());
 
   const [sidebarItems, setSidebarItems] = useState(() =>
-    parseSidebarItems(rooms, orphanSpaces, content)
+    known ? parseSidebarItems(rooms, orphanSpaces, content) : []
   );
 
   useEffect(() => {
-    setSidebarItems(parseSidebarItems(rooms, orphanSpaces, content));
-  }, [rooms, orphanSpaces, content]);
+    setSidebarItems(known ? parseSidebarItems(rooms, orphanSpaces, content) : []);
+  }, [rooms, orphanSpaces, content, known]);
 
   return [sidebarItems, setSidebarItems];
 };
@@ -108,11 +124,14 @@ export const sidebarItemWithout = (items: SidebarItems, roomId: string) => {
   return newItems;
 };
 
-/** The account data content that stores a sidebar arrangement. */
-export const sidebarContent = (
-  current: InCinnySpacesContent | undefined,
-  items: SidebarItems
-): InCinnySpacesContent => ({
-  ...(current ?? {}),
-  sidebar: items,
-});
+/**
+ * The spaces that show behind the arrangement without being in it. Moving
+ * anything puts them in it too, so that they stay where they show.
+ */
+export const looseSpaces = (orphanSpaces: string[], content?: InCinnySpacesContent): string[] => {
+  const stored: unknown = content?.sidebar ?? content?.shortcut;
+  const known = new Set(
+    (Array.isArray(stored) ? stored : []).flatMap((item) => item?.content ?? item)
+  );
+  return orphanSpaces.filter((spaceId) => !known.has(spaceId));
+};

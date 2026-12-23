@@ -1,26 +1,45 @@
 import { useCallback, DragEventHandler, RefObject, useState, useEffect, useRef } from 'react';
-import { getDataTransferFiles } from '../utils/dom';
+import { getDataTransferFiles, getDataTransferFolders } from '../utils/dom';
 
-export const useFileDropHandler = (onDrop: (file: File[]) => void): DragEventHandler =>
-  useCallback(
-    (evt) => {
-      const files = getDataTransferFiles(evt.dataTransfer);
-      if (files) onDrop(files);
-    },
-    [onDrop]
-  );
+/** Takes the files that were dropped, and the names of the folders. */
+type OnDrop = (files: File[], folders: string[]) => void;
+
+const handDrop = (dataTransfer: DataTransfer, onDrop: OnDrop) => {
+  const files = getDataTransferFiles(dataTransfer) ?? [];
+  const folders = getDataTransferFolders(dataTransfer);
+  if (files.length + folders.length > 0) onDrop(files, folders);
+};
+
+export const useFileDropHandler = (onDrop: OnDrop): DragEventHandler =>
+  useCallback((evt) => handDrop(evt.dataTransfer, onDrop), [onDrop]);
+
+const isFileDrag = (dataTransfer: DataTransfer | null | undefined): boolean =>
+  !!dataTransfer && Array.from(dataTransfer.types).includes('Files');
+
+/** Files dropped where nothing takes them are left alone: a browser would open one in place of the app. */
+export const useRefuseStrayFiles = (): void => {
+  useEffect(() => {
+    const refuse = (evt: DragEvent) => {
+      if (evt.defaultPrevented || !evt.dataTransfer || !isFileDrag(evt.dataTransfer)) return;
+      evt.preventDefault();
+      // eslint-disable-next-line no-param-reassign
+      evt.dataTransfer.dropEffect = 'none';
+    };
+    window.addEventListener('dragover', refuse);
+    window.addEventListener('drop', refuse);
+    return () => {
+      window.removeEventListener('dragover', refuse);
+      window.removeEventListener('drop', refuse);
+    };
+  }, []);
+};
 
 export const useFileDropZone = (
   zoneRef: RefObject<HTMLElement | null>,
-  onDrop: (file: File[]) => void
+  onDrop: OnDrop
 ): boolean => {
   const dragCounterRef = useRef(0);
   const [active, setActive] = useState(false);
-
-  const isFileDrag = useCallback((dataTransfer: DataTransfer | null | undefined): boolean => {
-    if (!dataTransfer) return false;
-    return Array.from(dataTransfer.types).includes('Files');
-  }, []);
 
   const resetDropState = useCallback(() => {
     dragCounterRef.current = 0;
@@ -32,9 +51,7 @@ export const useFileDropZone = (
     const handleDrop = (evt: DragEvent) => {
       evt.preventDefault();
       resetDropState();
-      if (!evt.dataTransfer) return;
-      const files = getDataTransferFiles(evt.dataTransfer);
-      if (files) onDrop(files);
+      if (evt.dataTransfer) handDrop(evt.dataTransfer, onDrop);
     };
 
     const handleGlobalDragEnd = () => {
@@ -106,7 +123,7 @@ export const useFileDropZone = (
       target?.removeEventListener('dragleave', handleDragLeave);
       target?.removeEventListener('dragover', handleDragOver);
     };
-  }, [zoneRef, isFileDrag]);
+  }, [zoneRef]);
 
   return active;
 };

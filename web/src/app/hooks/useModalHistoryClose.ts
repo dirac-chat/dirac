@@ -74,8 +74,10 @@ const afterPendingPop = (run: () => void): void => {
   else run();
 };
 
-// A browser that does not take a step must not hold up the app for good.
-const LOST_STEP_MS = 1000;
+// A browser that does not take a step must not hold up the app for good. A slow
+// device takes seconds over one: given up too soon, it lands later all the same
+// and closes what was opened since.
+const LOST_STEP_MS = 10_000;
 
 /** Goes back over `entries` entries, then says whether that led anywhere. */
 const stepBack = (entries: number, landed: (arrived: boolean) => void): void => {

@@ -10,6 +10,14 @@ const browser = await openHarnessBrowser(process.env.SHARED_HELPERS_TEST_BROWSER
 const base = process.env.SHARED_HELPERS_TEST_URL ?? 'http://127.0.0.1:8082';
 const only = process.env.SHARED_HELPERS_ONLY;
 const graphic = await readFile(new URL('./fixtures/pack-media/graphic.png', import.meta.url));
+const video = (/** @type {string} */ name) =>
+  readFile(new URL(`./fixtures/video/${name}.webm`, import.meta.url));
+/** Recorded by Chromium's `MediaRecorder` from a canvas and an oscillator. */
+const VIDEOS = {
+  red: await video('red'),
+  nothing: await video('nothing'),
+  sound: await video('sound'),
+};
 /** Another origin, as the apps' host is to the page that shows its files. */
 const OTHER = 'https://files.example.org';
 
@@ -315,11 +323,7 @@ check('a picture is given once loaded, also from another origin, to draw', async
 });
 
 check('a video is given at its first frame, still and silent, to draw', async (page) => {
-  const bytes = await page.evaluate(async () => {
-    const video = await window.sharedHelperTests.makeVideo();
-    return Array.from(new Uint8Array(await video.arrayBuffer()));
-  });
-  await serve(page, 'video/webm', Buffer.from(bytes));
+  await serve(page, 'video/webm', VIDEOS.red);
   const seen = await page.evaluate(async (other) => {
     const { loadVideoElement, getThumbnail } = window.sharedHelperTests.dom;
     const look = async (/** @type {string} */ url) => {
@@ -528,13 +532,33 @@ const withClipboard = (use) => {
   return turn;
 };
 
+/**
+ * What is on the browser's own clipboard, by pasting it into a page beside
+ * this one: only Chromium lets a test read it. A `text` is put there first.
+ *
+ * @param {Page} page
+ * @param {string} [text]
+ */
+const clipboardByHand = async (page, text) => {
+  const beside = await page.context().newPage();
+  await beside.setContent('<textarea></textarea>');
+  const field = beside.locator('textarea');
+  if (text !== undefined) {
+    await field.fill(text);
+    await field.press('ControlOrMeta+a');
+    await field.press('ControlOrMeta+c');
+    await field.fill('');
+  }
+  await field.press('ControlOrMeta+v');
+  const pasted = await field.inputValue();
+  await beside.close();
+  return pasted;
+};
+
 check('the older way of copying copies, in a page without a clipboard', async (page) => {
-  await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
   await stage(page, '<button id="copy">Copy</button><button id="link">Link</button>');
   await page.evaluate(() => {
-    const real = navigator.clipboard;
     window.done = [];
-    window.lookup = () => real.readText();
     Object.defineProperty(navigator, 'clipboard', { value: undefined });
     const { copyText, copyToClipboard } = window.sharedHelperTests.dom;
     document.getElementById('copy')?.addEventListener('click', async () => {
@@ -547,10 +571,10 @@ check('the older way of copying copies, in a page without a clipboard', async (p
   await withClipboard(async () => {
     await page.click('#copy');
     await page.waitForFunction(() => window.done.length === 1);
-    assert.equal(await page.evaluate(() => window.lookup()), 'from copyText');
+    assert.equal(await clipboardByHand(page), 'from copyText');
     await page.click('#link');
     await page.waitForFunction(() => window.done.length === 2);
-    assert.equal(await page.evaluate(() => window.lookup()), 'from copyToClipboard');
+    assert.equal(await clipboardByHand(page), 'from copyToClipboard');
   });
   assert.deepEqual(await page.evaluate(() => window.done), [true, true]);
 });
@@ -1154,11 +1178,18 @@ check('a video with sound alone is given without a wait for a picture', async (p
   assert.ok(took < 2000, `took ${took} ms`);
 });
 
-check('a video that begins transparent is not waited for as long as one to come', async (page) => {
-  const { size, took, none } = await loadMade(page, 'nothing');
-  assert.deepEqual({ size, none }, { size: [64, 48], none: true });
-  assert.ok(took < 2000, `took ${took} ms`);
-});
+const checkTransparent =
+  browser.browserType().name() === 'firefox'
+    ? (/** @type {string} */ name) => console.log(`SKIP ${name}: Firefox shows it black`)
+    : check;
+checkTransparent(
+  'a video that begins transparent is not waited for as long as one to come',
+  async (page) => {
+    const { size, took, none } = await loadMade(page, 'nothing');
+    assert.deepEqual({ size, none }, { size: [64, 48], none: true });
+    assert.ok(took < 2000, `took ${took} ms`);
+  }
+);
 
 check('a video is in the page, unseen, only while its picture is taken', async (page) => {
   const seen = await page.evaluate(async () => {
@@ -1178,6 +1209,33 @@ check('a video is in the page, unseen, only while its picture is taken', async (
     return { drawnFrom: [...new Set(drawnFrom)], left: document.querySelectorAll('video').length };
   });
   assert.deepEqual(seen, { drawnFrom: ['true 1 1 0'], left: 0 });
+});
+
+check('a video that was prepared, or could not be, is let go of', async (page) => {
+  const left = await page.evaluate(async () => {
+    const { createObjectURL, revokeObjectURL } = URL;
+    const video = await window.sharedHelperTests.makeVideo();
+    /** @type {Set<string>} */
+    const kept = new Set();
+    URL.createObjectURL = (of) => {
+      const url = createObjectURL.call(URL, of);
+      kept.add(url);
+      return url;
+    };
+    URL.revokeObjectURL = (url) => {
+      kept.delete(url);
+      revokeObjectURL.call(URL, url);
+    };
+    await window.sharedHelperTests.prepareVideo(video);
+    const afterOne = kept.size;
+    await window.sharedHelperTests.prepareVideo(
+      new File(['no video'], 'broken.webm', { type: 'video/webm' })
+    );
+    URL.createObjectURL = createObjectURL;
+    URL.revokeObjectURL = revokeObjectURL;
+    return [afterOne, kept.size];
+  });
+  assert.deepEqual(left, [0, 0]);
 });
 
 check('a browser that draws videos in its page alone sends the picture, too', async (page) => {
@@ -1247,12 +1305,9 @@ check('a video whose picture never comes has a size, and no black thumbnail', as
  * @param {string} text
  */
 const copyTheOlderWay = async (page, text) => {
-  await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
   return withClipboard(async () => {
+    assert.equal(await clipboardByHand(page, 'from before'), 'from before');
     await page.evaluate(async (given) => {
-      const real = navigator.clipboard;
-      await real.writeText('from before');
-      window.lookup = () => real.readText();
       window.done = [];
       Object.defineProperty(navigator, 'clipboard', { value: undefined, configurable: true });
       document.getElementById('copy')?.addEventListener('click', async () => {
@@ -1261,11 +1316,11 @@ const copyTheOlderWay = async (page, text) => {
     }, text);
     await page.click('#copy');
     await page.waitForFunction(() => window.done.length === 1);
-    return page.evaluate(async () => {
-      const answer = window.done[0];
-      const field = document.querySelectorAll('textarea').length;
-      return { answer, copied: await window.lookup(), left: field };
-    });
+    const seen = await page.evaluate(() => ({
+      answer: window.done[0],
+      left: document.querySelectorAll('textarea').length,
+    }));
+    return { ...seen, copied: await clipboardByHand(page) };
   });
 };
 
@@ -1344,6 +1399,10 @@ try {
       /** @type {ReturnType<typeof setTimeout> | undefined} */
       let limit;
       try {
+        await page.route(`${base}/made-videos/*`, (route) => {
+          const [name] = /[a-z]+(?=\.webm$)/.exec(route.request().url()) ?? [];
+          return route.fulfill({ contentType: 'video/webm', body: VIDEOS[name ?? ''] });
+        });
         await page.goto(`${base}/tests/shared-helpers.html`);
         await page.waitForFunction(() => window.sharedHelperTests);
         // A promise of the page that never settles fails its check alone.

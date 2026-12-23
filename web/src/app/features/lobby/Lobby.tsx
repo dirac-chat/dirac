@@ -34,16 +34,10 @@ import { StateEvent } from '../../../types/matrix/room';
 import { CanDropCallback, useDnDMonitor } from './DnD';
 import { ASCIILexicalTable, orderKeys } from '../../utils/ASCIILexicalTable';
 import { useClosedLobbyCategoriesAtom } from '../../state/hooks/closedLobbyCategories';
-import {
-  InCinnySpacesContent,
-  parseSidebarItems,
-  sidebarContent,
-  sidebarItemWithout,
-  useSidebarItems,
-} from '../../hooks/useSidebarItems';
+import { sidebarItemWithout, useSidebarItems } from '../../hooks/useSidebarItems';
 import { useOrphanSpaces } from '../../state/hooks/roomSelectors';
 import { roomToParentsAtom } from '../../state/room/roomToParents';
-import { AccountDataEvent } from '../../../types/matrix/accountData';
+import { useArrangeSpaces } from '../../hooks/useArrangeSpaces';
 import { SpaceHierarchy } from './SpaceHierarchy';
 import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
 import { getRoomPermissionsAPI, RoomPermissionsAPI } from '../../hooks/useRoomPermissions';
@@ -54,7 +48,7 @@ import {
   useRoomDetails,
   useRoomsDetails,
 } from '../../hooks/useRoomDetails';
-import { useAccountDataContent, useRooms } from '../../hooks/useRooms';
+import { useRooms } from '../../hooks/useRooms';
 import { useSpaceId } from '../../hooks/useSpaceRooms';
 import { useAccount, useCommand } from '../../../backend/hooks';
 import { JsonValue } from '../../../backend/protocol.gen';
@@ -191,8 +185,8 @@ function LobbyContent({ onTopChange }: { onTopChange: (onTop: boolean) => void }
   const [closedCategories, setClosedCategories] = useAtom(useClosedLobbyCategoriesAtom());
   const roomToParents = useAtomValue(roomToParentsAtom);
   const orphanSpaces = useOrphanSpaces(rooms, allRoomsAtom, roomToParents);
-  const spacesContent = useAccountDataContent<InCinnySpacesContent>(AccountDataEvent.CinnySpaces);
   const [sidebarItems, localEchoSidebarItems] = useSidebarItems(orphanSpaces);
+  const arrangeSpaces = useArrangeSpaces(orphanSpaces);
   const sidebarSpaces = useMemo(() => {
     const sideSpaces = sidebarItems.flatMap((item) => {
       if (typeof item === 'string') return item;
@@ -495,24 +489,16 @@ function LobbyContent({ onTopChange }: { onTopChange: (onTop: boolean) => void }
   const togglePinToSidebar = useCallback(
     (rId: string) => {
       const newItems = sidebarItemWithout(sidebarItems, rId);
-      if (!sidebarSpaces.has(rId)) {
+      // One in no other space always shows: behind the others.
+      if (!sidebarSpaces.has(rId) || orphanSpaces.includes(rId)) {
         newItems.push(rId);
       }
-      const content = sidebarContent(spacesContent, newItems);
-      localEchoSidebarItems(parseSidebarItems(rooms, orphanSpaces, content));
-      command('account.setData', { type: AccountDataEvent.CinnySpaces, content }).catch(
-        () => undefined
-      );
+      localEchoSidebarItems(newItems);
+      arrangeSpaces(rId, { t: sidebarSpaces.has(rId) ? 'out' : 'on' }).then((made) => {
+        if (!made) localEchoSidebarItems(sidebarItems);
+      });
     },
-    [
-      sidebarItems,
-      sidebarSpaces,
-      spacesContent,
-      localEchoSidebarItems,
-      rooms,
-      orphanSpaces,
-      command,
-    ]
+    [sidebarItems, sidebarSpaces, orphanSpaces, localEchoSidebarItems, arrangeSpaces]
   );
 
   return (

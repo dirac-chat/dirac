@@ -1,11 +1,14 @@
 import { useCallback, ClipboardEventHandler } from 'react';
-import { getDataTransferFiles } from '../utils/dom';
+import { getDataTransferFiles, getDataTransferFolders } from '../utils/dom';
 
-export const useFilePasteHandler = (onPaste: (file: File[]) => void): ClipboardEventHandler =>
+export const useFilePasteHandler = (
+  onPaste: (files: File[], folders: string[]) => void
+): ClipboardEventHandler =>
   useCallback(
     (evt) => {
-      const files = getDataTransferFiles(evt.clipboardData);
-      if (files) onPaste(files);
+      const files = getDataTransferFiles(evt.clipboardData) ?? [];
+      const folders = getDataTransferFolders(evt.clipboardData);
+      if (files.length + folders.length > 0) onPaste(files, folders);
     },
     [onPaste]
   );

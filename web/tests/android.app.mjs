@@ -1575,9 +1575,12 @@ const run = async () => {
     const composerEdges = () =>
       composer.evaluate((editor) => {
         // The app's first element with a box of its own: what only groups the
-        // app under a banner has none.
-        let first = document.getElementById('root').firstElementChild;
-        while (getComputedStyle(first).display === 'contents') first = first.firstElementChild;
+        // app under a banner has none, nor has the banner's place without one.
+        const boxOf = (el) =>
+          getComputedStyle(el).display === 'contents'
+            ? [...el.children].map(boxOf).find(Boolean)
+            : el;
+        const first = [...document.getElementById('root').children].map(boxOf).find(Boolean);
         const { bottom } = first.getBoundingClientRect();
         // The phone's page reaches under the navigation bar and pads itself
         // clear of it.
@@ -1820,8 +1823,11 @@ const run = async () => {
         // What the app draws its content in. On a phone the layers reach
         // under the bars and pad themselves clear of them: the rail's padding
         // box gives the top, the bottom and the left, the page's the right.
-        let first = document.getElementById('root').firstElementChild;
-        while (getComputedStyle(first).display === 'contents') first = first.firstElementChild;
+        const boxOf = (el) =>
+          getComputedStyle(el).display === 'contents'
+            ? [...el.children].map(boxOf).find(Boolean)
+            : el;
+        const first = [...document.getElementById('root').children].map(boxOf).find(Boolean);
         const whole = first.getBoundingClientRect();
         const rail = document.querySelector('[data-testid="client-rail"]');
         const page = document.querySelector('[data-testid="client-content"]');

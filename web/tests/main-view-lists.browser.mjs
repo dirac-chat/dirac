@@ -15,9 +15,12 @@ import {
   inSpace,
   mutedRules,
   numbered,
+  railTile as tileOf,
   roomsNamed,
   spaceOf,
   threeAccounts,
+  unreadOn,
+  withoutUnread,
 } from './support/spaceTree.mjs';
 
 const QUAYS = numbered('Quay', 40);
@@ -144,6 +147,9 @@ const refreshed = {
 /** The list of a space, or Home's. */
 const listOf = (view) => view.page.getByTestId(/^(space|home)-room-list$/);
 
+/** Opens or closes a section of the list; the lobby beside it can have the same. */
+const toggle = (view, name) => listOf(view).getByRole('button', { name, exact: true }).click();
+
 /**
  * What a person sees of the list from its upper to its lower edge, with
  * "nothing" where more than a row's height is empty.
@@ -166,10 +172,6 @@ const inView = (view) =>
     }
     return seen;
   });
-
-/** A button of the rail, by its whole name. */
-const tileOf = (view, name) =>
-  view.page.getByTestId('rail-scroll').getByRole('button', { name, exact: true });
 
 /** The words of what has the focus. */
 const focused = (page) => page.evaluate(() => document.activeElement.innerText.trim());
@@ -246,13 +248,15 @@ await mainViewSuite((check) => {
           .getByTestId(/^(space|home)-room-list$/)
           .getByRole(role, options)
           .evaluateAll((all) => all.map((one) => one.innerText.trim()));
-      await view.button('Crafts').click();
+      await toggle(view, 'Crafts');
       await eventually(() => told('button', { expanded: false }), ['CRAFTS']);
       assert.deepEqual(await told('button', { expanded: true }), ['ROOMS']);
-      const current = () =>
-        page
+      const current = async () => {
+        const all = await page
           .locator('[aria-current]')
-          .evaluateAll((all) => all.map((one) => one.ariaLabel ?? one.innerText.trim()));
+          .evaluateAll((open) => open.map((one) => one.ariaLabel ?? one.innerText.trim()));
+        return all.map(withoutUnread);
+      };
       await eventually(current, ['Makers Guild', 'Lobby']);
       await view.openRoom('Looms');
       await eventually(current, ['Makers Guild', 'Looms']);
@@ -359,25 +363,22 @@ await mainViewSuite((check) => {
     assert.equal(await page.locator('[aria-current="page"]').count(), 3);
     await view.link('Lobby').click();
     // A closed section keeps what is unread, and the space counts it once.
-    await view.button('Dyes').click();
-    await view.button('Crafts').click();
+    await toggle(view, 'Dyes');
+    await toggle(view, 'Crafts');
     await eventually(() => view.listed(), [LOBBY, SEARCH, 'ROOMS', 'Looms', 'CRAFTS', 'DYES']);
     await view.world('unread', LOOMS, { messages: 2 });
     await eventually(
       () => view.listed(),
       [LOBBY, SEARCH, 'ROOMS', 'Looms 2', 'CRAFTS', 'Looms 2', 'DYES', 'Looms 2']
     );
-    await eventually(
-      () => tileOf(view, 'Makers Guild').getAttribute('aria-description'),
-      '2 unread'
-    );
+    await eventually(() => unreadOn(tileOf(view, 'Makers Guild')), '2 unread messages');
     // Closed sections, and the space, are as they were after a reload.
     await page.reload();
     await view.row('Looms').first().waitFor();
     assert.deepEqual(await view.listed(), [LOBBY, SEARCH, 'ROOMS', 'Looms', 'CRAFTS', 'DYES']);
     // The space in the middle is left: what is below it goes with it.
-    await view.button('Crafts').click();
-    await view.button('Dyes').click();
+    await toggle(view, 'Crafts');
+    await toggle(view, 'Dyes');
     await view.row('Indigo').waitFor();
     await view.world('leaveSpace', CRAFTS);
     await eventually(() => view.listed(), [LOBBY, SEARCH, 'ROOMS', 'Looms']);
@@ -418,27 +419,27 @@ await mainViewSuite((check) => {
     };
     const others = ['Attic', 'Garden Club 2', 'Harbor Plans', 'Ledger 4', 'Notices', 'Trail Notes'];
     await eventually(rooms, others);
-    const home = () => tileOf(view, 'Robin Vale: Home').getAttribute('aria-description');
-    assert.equal(await home(), '6 unread, 1 of them for you');
+    const home = () => unreadOn(tileOf(view, 'Robin Vale: Home'));
+    assert.equal(await home(), '6 unread messages, 1 mention');
     await view.world('unread', HARBOR, { messages: 120, mentions: 2 });
     await eventually(rooms, others.with(2, 'Harbor Plans 120'));
-    await eventually(home, '126 unread, 3 of them for you');
+    await eventually(home, '126 unread messages, 3 mentions');
     // Muted on another device: it goes below the rest, and the backend counts
     // it no more.
     await view.world('setAccountData', 'm.push_rules', mutedRules([HARBOR]));
     await view.world('unread', HARBOR, { messages: 120, notifications: 0, muted: true });
     const rest = ['Attic', 'Garden Club 2', 'Ledger 4', 'Notices', 'Trail Notes'];
     await eventually(rooms, [...rest, 'MUTED', 'Harbor Plans']);
-    await eventually(home, '6 unread, 1 of them for you');
+    await eventually(home, '6 unread messages, 1 mention');
     await view.world('setAccountData', 'm.push_rules', mutedRules([]));
     // Set to ignore its messages, it counts in its own row only.
     await view.world('unread', HARBOR, { messages: 120, local: true });
     await eventually(rooms, others.with(2, 'Harbor Plans 120'));
-    await eventually(home, '6 unread, 1 of them for you');
+    await eventually(home, '6 unread messages, 1 mention');
     await view.world('unread', HARBOR, {});
     await view.world('unread', garden, {});
     await eventually(rooms, others.with(1, 'Garden Club'));
-    await eventually(home, '4 unread, 1 of them for you');
+    await eventually(home, '4 unread messages, 1 mention');
     // Under the pointer a row shows its button instead of the count.
     await view.row('Ledger').hover();
     await eventually(rooms, others.with(1, 'Garden Club').with(3, 'Ledger'));

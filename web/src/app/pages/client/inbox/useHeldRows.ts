@@ -1,4 +1,5 @@
 import { RefObject, useEffect, useLayoutEffect, useRef } from 'react';
+import { scrollWithRows } from '../../../utils/dom';
 
 const ROW = '[data-testid="search-result"][data-event-id]';
 
@@ -122,7 +123,7 @@ export function useHeldRows(scrollRef: RefObject<HTMLElement | null>, view: stri
         const moved =
           node.getBoundingClientRect().top - scroller.getBoundingClientRect().top - held.top;
         if (Math.abs(moved) >= 1) {
-          scroller.scrollTop += moved;
+          scrollWithRows(scroller, moved);
           ownScroll.current = scroller.scrollTop;
           if (atTop) heldAtTop.current = true;
         }

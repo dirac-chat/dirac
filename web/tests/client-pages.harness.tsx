@@ -56,10 +56,11 @@ const call: RoomCall = {
   mine: false,
   members: [{ userId: FRIEND, deviceId: 'FRIEND', audioOnly: false }],
 };
+const VOICE = '!voice:example.org';
 const summaries: RoomSummary[] = [
   roomSummary({ roomId: '!lounge:example.org', name: 'Lounge', joinRule: 'invite' }),
   roomSummary({
-    roomId: '!voice:example.org',
+    roomId: VOICE,
     name: 'Voice Deck',
     joinRule: 'invite',
     roomType: CALL_ROOM_TYPE,
@@ -137,9 +138,11 @@ backend.onStream('readers', (_params, _account, on) => new ValueFixture(on, []))
 backend.onStream('mentionRecency', (_params, _account, on) => new ValueFixture(on, []));
 backend.onStream('room', ({ roomId }, _account, on) => {
   const summary = rooms.get(roomId);
-  return summary
-    ? new ValueFixture(on, roomDetails(summary, { powerLevels: { users: { [ME]: 100 } } }))
-    : undefined;
+  if (!summary) return undefined;
+  const details = roomDetails(summary, { powerLevels: { users: { [ME]: 100 } } });
+  // The message of the call's room is pinned.
+  if (roomId === VOICE) details.pinnedEventIds = [`$${VOICE}-1`];
+  return new ValueFixture(on, details);
 });
 summaries.forEach(({ roomId, name }) => {
   backend.keyed('members', { roomId }, [
@@ -148,14 +151,15 @@ summaries.forEach(({ roomId, name }) => {
   ]);
   backend.keyed('threads', { roomId }, []);
   backend.keyed('roomState', { roomId, type: StateEvent.PowerLevelTags }, []);
-  backend.list('timeline', { roomId, focus: { t: 'live' }, showHidden: false }, [
-    eventItem({
-      id: `${roomId}-1`,
-      eventId: `$${roomId}-1`,
-      sender: FRIEND,
-      body: textBody(`Welcome to ${name}`),
-    }),
-  ]);
+  const welcome = eventItem({
+    id: `${roomId}-1`,
+    eventId: `$${roomId}-1`,
+    sender: FRIEND,
+    body: textBody(`Welcome to ${name}`),
+  });
+  const shown = { roomId, showHidden: false };
+  backend.list('timeline', { ...shown, focus: { t: 'live' } }, [welcome]);
+  if (roomId === VOICE) backend.list('timeline', { ...shown, focus: { t: 'pinned' } }, [welcome]);
 });
 
 // The driver of a call, as far as the app needs one: it lets the widget
@@ -197,6 +201,7 @@ backend.handle('notifications.inFront', async () => null);
 backend.handle('presence.inUse', async () => null);
 backend.handle('search.setIndexing', async () => null);
 backend.handle('room.warm', async () => null);
+backend.handle('room.prepareToEncrypt', async () => false);
 backend.handle('timeline.markRead', async () => null);
 backend.handle('notifications.list', async () => ({ notifications: [] }));
 backend.handle('notifications.local', async () => []);
