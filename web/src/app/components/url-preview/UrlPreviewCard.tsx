@@ -540,6 +540,13 @@ function getYouTubeStartSeconds(url: string): number | null {
 }
 
 /**
+ * A player takes the whole width a card can have, whatever else the card
+ * holds: its still image comes later, and would widen the card and make the
+ * player, and with it the message, higher.
+ */
+const PLAYER_WIDTH: React.CSSProperties = { width: '400px', maxWidth: '100%' };
+
+/**
  * Click-to-play facade for YouTube links: shows a lightweight thumbnail + play
  * button until clicked, avoiding mounting a full YouTube player iframe (tens
  * of MB per card) for every scrolled YouTube link in a timeline.
@@ -575,7 +582,7 @@ function YouTubeFacade({
         referrerPolicy="strict-origin-when-cross-origin"
         loading="lazy"
         style={{
-          width: '100%',
+          ...PLAYER_WIDTH,
           aspectRatio: '16/9',
           border: 'none',
           borderRadius: '4px',
@@ -597,7 +604,7 @@ function YouTubeFacade({
       style={{
         position: 'relative',
         display: 'block',
-        width: '100%',
+        ...PLAYER_WIDTH,
         aspectRatio: '16/9',
         padding: 0,
         marginTop: '4px',
@@ -1009,7 +1016,7 @@ const webPoster = (url: string | undefined): PosterSource | null =>
 const POSTER_PATIENCE_MS = 3000;
 
 const previewVideoFrameStyle = (maxHeight: number): React.CSSProperties => ({
-  width: '100%',
+  ...PLAYER_WIDTH,
   aspectRatio: '16/9',
   maxHeight: `${maxHeight}px`,
   border: 'none',
