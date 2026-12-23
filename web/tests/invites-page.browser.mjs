@@ -327,6 +327,19 @@ await mainViewSuite((check) => {
     assert.equal((await row(view, QUIZ).boundingBox()).height, before);
   });
 
+  check('of a topic without end its start is drawn until it is opened', {}, async (view) => {
+    const topic = `${'\n'.repeat(3000)}Begin ${'🎲'.repeat(15_000)} and end`;
+    await open(view, { ...QUIZ, topic });
+    const drawn = () => row(view, QUIZ).evaluate((one) => one.querySelectorAll('*').length);
+    const words = () => row(view, QUIZ).locator('[data-topic]').innerText();
+    await row(view, QUIZ).getByRole('button', { name: /^more/ }).waitFor();
+    assert.match(await words(), /^\s*Begin 🎲/);
+    assert.ok((await drawn()) < 1500, `${await drawn()} elements`);
+    await row(view, QUIZ).getByRole('button', { name: /^more/ }).click();
+    assert.match(await words(), /🎲 and end\s+less$/);
+    assert.ok((await drawn()) < 5000, `${await drawn()} elements`);
+  });
+
   const looks = {
     wide: {},
     narrow: { viewport: { width: 760, height: 900 } },

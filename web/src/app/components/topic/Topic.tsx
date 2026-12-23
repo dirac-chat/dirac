@@ -20,6 +20,14 @@ const watchSize = (element: Element, changed: () => void) => {
   };
 };
 
+/** More than two lines hold, however wide the page is. */
+const START = 1000;
+/** As much of a topic as is drawn while it is cut, where a line break is a space. */
+const startOf = (topic: string): string => {
+  const line = topic.replace(/[ \t\r\n]+/g, ' ');
+  return line.length > START ? line.slice(0, START).replace(/[\uD800-\uDBFF]$/, '') : topic;
+};
+
 /**
  * A topic cut after `lines` lines. Where that leaves something out, "more"
  * opens the rest right there, with its links, and "less" closes it again.
@@ -41,6 +49,7 @@ export function Topic({
   const more = useRef<HTMLButtonElement>(null);
   const [cut, setCut] = useState(false);
   const [open, setOpen] = useState(false);
+  const start = startOf(topic);
 
   useLayoutEffect(() => {
     if (open || !box.current) return undefined;
@@ -50,12 +59,12 @@ export function Topic({
       if (!shown || shown.clientWidth === 0) return;
       // As it is without the button, which takes some of the width itself.
       if (button) button.style.display = 'none';
-      setCut(shown.scrollHeight > shown.clientHeight + 1);
+      setCut(start !== topic || shown.scrollHeight > shown.clientHeight + 1);
       if (button) button.style.display = '';
     };
     measure();
     return watchSize(box.current, measure);
-  }, [topic, lines, open]);
+  }, [topic, start, lines, open]);
 
   return (
     <div ref={box} className={classNames(css.Topic, className)} data-topic>
@@ -69,7 +78,7 @@ export function Topic({
         {open ? (
           <Linkify options={LINKIFY_OPTS}>{scaleSystemEmoji(topic)}</Linkify>
         ) : (
-          scaleSystemEmoji(topic)
+          scaleSystemEmoji(start)
         )}
       </Text>
       {(cut || open) && (

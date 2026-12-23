@@ -213,6 +213,13 @@ test('each emoji is a piece of its own that says its name', () => {
   assert.match(shown('a 🎉 b'), /^a <span><span title="[^"]+">🎉<\/span><\/span> b$/);
 });
 
+test('a text of very many emoji keeps them all and needs few elements', () => {
+  const html = shown('🎉'.repeat(15_000));
+  assert.equal(html.replace(/<[^>]*>/g, ''), '🎉'.repeat(15_000));
+  assert.ok(html.split('<').length < 5000, 'not two elements for each');
+  assert.equal(shown('🎉'.repeat(300)).match(/title=/g)?.length, 300);
+});
+
 test('the highlight of a search takes the words as they are', () => {
   const regex = reader.makeHighlightRegex(['a.b', '']);
   assert.ok(regex);

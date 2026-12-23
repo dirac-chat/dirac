@@ -203,11 +203,14 @@ export const factoryRenderLinkifyWithMention = (
   return render;
 };
 
+/** So many emoji of a text have elements of their own; the others stay in its words. */
+const MOST_SCALED = 1000;
+
 export const scaleSystemEmoji = (text: string): (string | React.JSX.Element)[] => {
   const parts: (string | React.JSX.Element)[] = [];
   let end = 0;
   Array.from(text.matchAll(ADDRESS_OR_EMOJI_REG_G)).forEach(({ 1: emoji, index = 0 }) => {
-    if (!emoji) return;
+    if (!emoji || parts.length >= 2 * MOST_SCALED) return;
     parts.push(text.slice(end, index));
     parts.push(
       <span key={`scaleSystemEmoji-${parts.length}`} className={css.EmoticonBase}>
