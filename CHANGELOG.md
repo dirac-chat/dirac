@@ -48,6 +48,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Commands that take server names, such as `/kick` and `/ban`, also take `localhost` and IP addresses.
 - A message search in one room suggests the people, sites and reactions of that room, no longer those of the whole space.
 - In rooms whose permissions do not spell out the level of ordinary members, they are called Member and stand in one group. Each stood alone as "Team 0". Levels a room leaves at their usual value can now be chosen on the permissions page and in a profile.
+- With hidden events shown, the lines about changed roles and permissions in a room use the room's own names for its levels, and the same usual names as the member list, such as Muted.
 
 ### Everything else
 

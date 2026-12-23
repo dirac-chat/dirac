@@ -1131,6 +1131,14 @@ export class World {
     );
   }
 
+  /** Changes an event of a room's state, by its type and state key. */
+  setState(roomId: string, type: string, stateKey: string, content: JsonValue) {
+    const { state } = this.room(roomId);
+    const event: RoomStateEvent = { stateKey, sender: ADA, content };
+    state[type] = [...(state[type] ?? []).filter((had) => had.stateKey !== stateKey), event];
+    this.backend.fixture('roomState', { roomId, type })?.upsert(event);
+  }
+
   /** Adds a room to the world, as when the account joins it elsewhere. */
   addRoom(fields: Partial<RoomSummary> & Pick<RoomSummary, 'roomId' | 'name'>) {
     this.add({ summary: fields });
@@ -1225,6 +1233,7 @@ export type WorldControl = Pick<
   | 'type'
   | 'verify'
   | 'setMembers'
+  | 'setState'
   | 'addRoom'
   | 'forget'
   | 'setPresence'
@@ -1255,6 +1264,7 @@ export const controlOf = (world: World): WorldControl => ({
   type: world.type.bind(world),
   verify: world.verify.bind(world),
   setMembers: world.setMembers.bind(world),
+  setState: world.setState.bind(world),
   addRoom: world.addRoom.bind(world),
   forget: world.forget.bind(world),
   setPresence: world.setPresence.bind(world),

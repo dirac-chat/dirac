@@ -94,8 +94,9 @@ import {
   TimedRead,
   withRead,
 } from './timelineRead';
-import { getPowerLevelTag, PowerLevelTags } from '../../hooks/usePowerLevelTags';
-import { SenderLook, useSenderLook } from '../../hooks/usePowerTags';
+import { getPowerLevelTag } from '../../hooks/usePowerLevelTags';
+import { IPowerLevels } from '../../hooks/usePowerLevels';
+import { SenderLook, usePowerTags, useSenderLook } from '../../hooks/usePowerTags';
 import {
   EventItem,
   Focus,
@@ -933,12 +934,6 @@ const TimelineRowView = memo(
     prev.ctx === next.ctx
 );
 
-const DEFAULT_POWER_TAGS: PowerLevelTags = {
-  100: { name: 'Admin' },
-  50: { name: 'Moderator' },
-  0: { name: 'Member' },
-};
-
 // The place reading stopped that the user was already offered, by sign-in
 // and room: it
 // is not offered again when the room's timeline is built anew.
@@ -1055,6 +1050,7 @@ export function RoomTimeline({
   // Names in the color of their power tag; in a direct chat, and with the
   // legacy setting, in a color of each user's own.
   const senderLook = useSenderLook(roomId, details, direct);
+  const powerTags = usePowerTags(roomId, details.powerLevels as IPowerLevels);
 
   // ---- what the room holds
 
@@ -2984,12 +2980,12 @@ export function RoomTimeline({
       makeStateEventParser({
         memberName: nameOf,
         roomName: (id) => rooms.get(id)?.name,
-        powerName: (power) => getPowerLevelTag(DEFAULT_POWER_TAGS, power).name,
+        powerName: (power) => getPowerLevelTag(powerTags, power).name,
         renderEvents: (eventIds) => (
           <EventPreviewList roomId={roomId} eventIds={eventIds} onClick={handleOpenReply} />
         ),
       }),
-    [nameOf, rooms, roomId, handleOpenReply]
+    [nameOf, rooms, powerTags, roomId, handleOpenReply]
   );
 
   const handleJumpToUnread = () => {

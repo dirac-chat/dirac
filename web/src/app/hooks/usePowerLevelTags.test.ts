@@ -115,3 +115,12 @@ test('ordinary members stand in one group where the room names no level for them
     ]
   );
 });
+
+test('a level nothing uses now has the name it has where it is used', () => {
+  const powerLevels = { users_default: 10, events_default: 10, invite: 10 };
+  const tags = makePowerLevelTags({ 50: { name: 'Mate' } }, powerLevels);
+  assert.deepEqual(
+    [150, 100, 60, 50, 5, 0, -1].map((power) => getPowerLevelTag(tags, power).name),
+    ['Manager', 'Admin', 'Moderator 60', 'Mate', 'Member 5', 'Member', 'Muted']
+  );
+});
