@@ -1,5 +1,8 @@
 import { ComplexStyleRule } from "@vanilla-extract/css";
 import { RecipeVariants } from "@vanilla-extract/recipes";
+declare const FontSize: `var(--${string})`;
+declare const LineHeight: `var(--${string})`;
+declare const LetterSpacing: `var(--${string})`;
 export declare const Input: import("@vanilla-extract/recipes").RuntimeFn<{
     variant: {
         Background: ComplexStyleRule;
@@ -14,32 +17,38 @@ export declare const Input: import("@vanilla-extract/recipes").RuntimeFn<{
     size: {
         "300": {
             vars: {
-                [x: string]: `var(--${string})` | `var(--${string}, ${string})` | `var(--${string}, ${number})`;
+                [FontSize]: `var(--${string})`;
+                [LineHeight]: `var(--${string})`;
+                [LetterSpacing]: `var(--${string})`;
             };
-            padding: `0 var(--${string})` | `0 var(--${string}, ${string})` | `0 var(--${string}, ${number})`;
-            gap: `var(--${string})` | `var(--${string}, ${string})` | `var(--${string}, ${number})`;
+            padding: `0 var(--${string})`;
+            gap: `var(--${string})`;
             height: string;
         };
         "400": {
             vars: {
-                [x: string]: `var(--${string})` | `var(--${string}, ${string})` | `var(--${string}, ${number})`;
+                [FontSize]: `var(--${string})`;
+                [LineHeight]: `var(--${string})`;
+                [LetterSpacing]: `var(--${string})`;
             };
-            padding: `0 var(--${string})` | `0 var(--${string}, ${string})` | `0 var(--${string}, ${number})`;
-            gap: `var(--${string})` | `var(--${string}, ${string})` | `var(--${string}, ${number})`;
+            padding: `0 var(--${string})`;
+            gap: `var(--${string})`;
             height: string;
         };
         "500": {
             vars: {
-                [x: string]: `var(--${string})` | `var(--${string}, ${string})` | `var(--${string}, ${number})`;
+                [FontSize]: `var(--${string})`;
+                [LineHeight]: `var(--${string})`;
+                [LetterSpacing]: `var(--${string})`;
             };
-            padding: `0 var(--${string})` | `0 var(--${string}, ${string})` | `0 var(--${string}, ${number})`;
-            gap: `var(--${string})` | `var(--${string}, ${string})` | `var(--${string}, ${number})`;
+            padding: `0 var(--${string})`;
+            gap: `var(--${string})`;
             height: string;
         };
     };
     outlined: {
         true: {
-            boxShadow: `inset 0 0 0 var(--${string}) var(--${string})` | `inset 0 0 0 var(--${string}) var(--${string}, ${string})` | `inset 0 0 0 var(--${string}) var(--${string}, ${number})` | `inset 0 0 0 var(--${string}, ${string}) var(--${string})` | `inset 0 0 0 var(--${string}, ${string}) var(--${string}, ${string})` | `inset 0 0 0 var(--${string}, ${string}) var(--${string}, ${number})` | `inset 0 0 0 var(--${string}, ${number}) var(--${string})` | `inset 0 0 0 var(--${string}, ${number}) var(--${string}, ${string})` | `inset 0 0 0 var(--${string}, ${number}) var(--${string}, ${number})`;
+            boxShadow: `inset 0 0 0 var(--${string}) var(--${string})`;
         };
     };
     radii: {
@@ -51,8 +60,9 @@ export declare const Input: import("@vanilla-extract/recipes").RuntimeFn<{
         Pill: string;
     };
 }>;
-export declare type InputVariants = RecipeVariants<typeof Input>;
+export type InputVariants = RecipeVariants<typeof Input>;
 export declare const InputInput: string;
 export declare const InputPlaceholderField: string;
 export declare const InputPlaceholderInput: string;
 export declare const InputPlaceholder: string;
+export {};

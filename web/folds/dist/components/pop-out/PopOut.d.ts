@@ -11,4 +11,4 @@ export interface PopOutProps {
     content: ReactNode;
     container?: Element | DocumentFragment;
 }
-export declare const PopOut: <T extends React.ElementType<any, keyof React.JSX.IntrinsicElements> = "div">(props: import("..").AsOutProps<T, PopOutProps>) => React.ReactElement<unknown, string | React.JSXElementConstructor<any>> | null;
+export declare const PopOut: <T extends React.ElementType = "div">(props: import("..").AsOutProps<T, PopOutProps>) => ReturnType<(props: import("..").AsInProps<"div", PopOutProps>, ref: React.Ref<HTMLDivElement> | undefined) => React.ReactElement | null>;

@@ -21,19 +21,19 @@ export declare const ProgressBar: import("@vanilla-extract/recipes").RuntimeFn<{
     };
     fill: {
         Solid: {
-            backgroundColor: `var(--${string})` | `var(--${string}, ${string})` | `var(--${string}, ${number})`;
-            borderColor: `var(--${string})` | `var(--${string}, ${string})` | `var(--${string}, ${number})`;
-            color: `var(--${string})` | `var(--${string}, ${string})` | `var(--${string}, ${number})`;
+            backgroundColor: `var(--${string})`;
+            borderColor: `var(--${string})`;
+            color: `var(--${string})`;
         };
         Soft: {
-            backgroundColor: `var(--${string})` | `var(--${string}, ${string})` | `var(--${string}, ${number})`;
-            borderColor: `var(--${string})` | `var(--${string}, ${string})` | `var(--${string}, ${number})`;
-            color: `var(--${string})` | `var(--${string}, ${string})` | `var(--${string}, ${number})`;
+            backgroundColor: `var(--${string})`;
+            borderColor: `var(--${string})`;
+            color: `var(--${string})`;
         };
         None: {
             backgroundColor: "inherit";
-            borderColor: `var(--${string})` | `var(--${string}, ${string})` | `var(--${string}, ${number})`;
-            color: `var(--${string})` | `var(--${string}, ${string})` | `var(--${string}, ${number})`;
+            borderColor: `var(--${string})`;
+            color: `var(--${string})`;
         };
     };
     radii: {
@@ -46,9 +46,9 @@ export declare const ProgressBar: import("@vanilla-extract/recipes").RuntimeFn<{
     };
     outlined: {
         true: {
-            borderWidth: `var(--${string})` | `var(--${string}, ${string})` | `var(--${string}, ${number})`;
+            borderWidth: `var(--${string})`;
         };
     };
 }>;
-export declare type ProgressBarVariant = RecipeVariants<typeof ProgressBar>;
+export type ProgressBarVariant = RecipeVariants<typeof ProgressBar>;
 export declare const ProgressBarFill: string;

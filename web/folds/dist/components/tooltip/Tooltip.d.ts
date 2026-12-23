@@ -1,11 +1,9 @@
 import React, { ReactNode, RefCallback } from "react";
 import { Align, Position } from "../util";
+import * as css from "./Tooltip.css";
 export declare const TooltipContainerProvider: React.Provider<Element | DocumentFragment | undefined>;
 export declare const useTooltipContainer: () => Element | DocumentFragment | undefined;
-export declare const Tooltip: <T extends React.ElementType<any, keyof React.JSX.IntrinsicElements> = "div">(props: Omit<React.PropsWithChildren<React.ComponentPropsWithRef<T>>, "as"> & {
-    variant?: "Background" | "Surface" | "SurfaceVariant" | "Primary" | "Secondary" | "Success" | "Warning" | "Critical" | undefined;
-    radii?: "0" | "300" | "400" | "500" | "Pill" | "Inherit" | undefined;
-} & import("..").AsProp<T>) => React.ReactElement<unknown, string | React.JSXElementConstructor<any>> | null;
+export declare const Tooltip: <T extends React.ElementType = "div">(props: import("..").AsOutProps<T, css.TooltipVariants>) => ReturnType<(props: import("..").AsInProps<"div", css.TooltipVariants>, ref: React.Ref<HTMLDivElement> | undefined) => React.ReactElement | null>;
 interface TooltipProviderProps {
     position?: Position;
     align?: Align;
@@ -16,5 +14,5 @@ interface TooltipProviderProps {
     children: (triggerRef: RefCallback<HTMLElement | SVGElement>) => ReactNode;
     container?: Element | DocumentFragment;
 }
-export declare const TooltipProvider: <T extends React.ElementType<any, keyof React.JSX.IntrinsicElements> = "div">(props: import("..").AsOutProps<T, TooltipProviderProps>) => React.ReactElement<unknown, string | React.JSXElementConstructor<any>> | null;
+export declare const TooltipProvider: <T extends React.ElementType = "div">(props: import("..").AsOutProps<T, TooltipProviderProps>) => ReturnType<(props: import("..").AsInProps<"div", TooltipProviderProps>, ref: React.Ref<HTMLDivElement> | undefined) => React.ReactElement | null>;
 export {};

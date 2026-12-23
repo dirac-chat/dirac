@@ -1,8 +1,3 @@
 import React from "react";
-export declare const Badge: <T extends React.ElementType<any, keyof React.JSX.IntrinsicElements> = "span">(props: Omit<React.PropsWithChildren<React.ComponentPropsWithRef<T>>, "as"> & {
-    size?: "200" | "300" | "400" | "500" | undefined;
-    variant?: "Primary" | "Secondary" | "Success" | "Warning" | "Critical" | undefined;
-    fill?: "Solid" | "Soft" | "None" | undefined;
-    outlined?: boolean | undefined;
-    radii?: "0" | "300" | "400" | "500" | "Pill" | "Inherit" | undefined;
-} & import("..").AsProp<T>) => React.ReactElement<unknown, string | React.JSXElementConstructor<any>> | null;
+import * as css from "./Badge.css";
+export declare const Badge: <T extends React.ElementType = "span">(props: import("..").AsOutProps<T, css.BadgeVariants>) => ReturnType<(props: import("..").AsInProps<"span", css.BadgeVariants>, ref: React.Ref<HTMLSpanElement> | undefined) => React.ReactElement | null>;

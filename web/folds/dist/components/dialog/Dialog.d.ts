@@ -1,4 +1,3 @@
 import React from "react";
-export declare const Dialog: <T extends React.ElementType<any, keyof React.JSX.IntrinsicElements> = "div">(props: Omit<React.PropsWithChildren<React.ComponentPropsWithRef<T>>, "as"> & {
-    variant?: "Background" | "Surface" | "SurfaceVariant" | "Primary" | "Secondary" | "Success" | "Warning" | "Critical" | undefined;
-} & import("..").AsProp<T>) => React.ReactElement<unknown, string | React.JSXElementConstructor<any>> | null;
+import * as css from "./Dialog.css";
+export declare const Dialog: <T extends React.ElementType = "div">(props: import("..").AsOutProps<T, css.DialogVariants>) => ReturnType<(props: import("..").AsInProps<"div", css.DialogVariants>, ref: React.Ref<HTMLDivElement> | undefined) => React.ReactElement | null>;

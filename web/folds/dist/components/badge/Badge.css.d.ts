@@ -5,7 +5,7 @@ export declare const Badge: import("@vanilla-extract/recipes").RuntimeFn<{
         "500": {
             height: string;
             minWidth: string;
-            padding: `0 var(--${string})` | `0 var(--${string}, ${string})` | `0 var(--${string}, ${number})`;
+            padding: `0 var(--${string})`;
         };
         "400": {
             height: string;
@@ -29,27 +29,27 @@ export declare const Badge: import("@vanilla-extract/recipes").RuntimeFn<{
     };
     fill: {
         Solid: {
-            backgroundColor: `var(--${string})` | `var(--${string}, ${string})` | `var(--${string}, ${number})`;
-            color: `var(--${string})` | `var(--${string}, ${string})` | `var(--${string}, ${number})`;
-            borderColor: `var(--${string})` | `var(--${string}, ${string})` | `var(--${string}, ${number})`;
-            outlineColor: `var(--${string})` | `var(--${string}, ${string})` | `var(--${string}, ${number})`;
+            backgroundColor: `var(--${string})`;
+            color: `var(--${string})`;
+            borderColor: `var(--${string})`;
+            outlineColor: `var(--${string})`;
         };
         Soft: {
-            backgroundColor: `var(--${string})` | `var(--${string}, ${string})` | `var(--${string}, ${number})`;
-            color: `var(--${string})` | `var(--${string}, ${string})` | `var(--${string}, ${number})`;
-            borderColor: `var(--${string})` | `var(--${string}, ${string})` | `var(--${string}, ${number})`;
-            outlineColor: `var(--${string})` | `var(--${string}, ${string})` | `var(--${string}, ${number})`;
+            backgroundColor: `var(--${string})`;
+            color: `var(--${string})`;
+            borderColor: `var(--${string})`;
+            outlineColor: `var(--${string})`;
         };
         None: {
             backgroundColor: "inherit";
-            color: `var(--${string})` | `var(--${string}, ${string})` | `var(--${string}, ${number})`;
-            borderColor: `var(--${string})` | `var(--${string}, ${string})` | `var(--${string}, ${number})`;
-            outlineColor: `var(--${string})` | `var(--${string}, ${string})` | `var(--${string}, ${number})`;
+            color: `var(--${string})`;
+            borderColor: `var(--${string})`;
+            outlineColor: `var(--${string})`;
         };
     };
     outlined: {
         true: {
-            outlineWidth: `var(--${string})` | `var(--${string}, ${string})` | `var(--${string}, ${number})`;
+            outlineWidth: `var(--${string})`;
             outlineStyle: "solid";
         };
     };
@@ -62,4 +62,4 @@ export declare const Badge: import("@vanilla-extract/recipes").RuntimeFn<{
         Pill: string;
     };
 }>;
-export declare type BadgeVariants = RecipeVariants<typeof Badge>;
+export type BadgeVariants = RecipeVariants<typeof Badge>;
