@@ -1,6 +1,14 @@
 import React, { ReactNode } from 'react';
 import { IconSrc, Icons } from 'folds';
-import { IRoomCreateContent, RoomType, StateEvent } from '../../../types/matrix/room';
+import {
+  IRoomCreateContent,
+  MessageEvent,
+  RoomType,
+  StablePollEnd,
+  StablePollStart,
+  StateEvent,
+} from '../../../types/matrix/room';
+import { readPowerLevel } from '../../hooks/usePowerLevels';
 
 export type ParsedStateEventResult = {
   icon: IconSrc;
@@ -232,6 +240,47 @@ const POWER_EVENT_LABELS: Record<string, string> = {
   [StateEvent.GroupCallMemberPrefix]: 'Join calls',
 };
 
+// The types that are sent as messages, of those the app knows.
+const MESSAGE_TYPES: readonly string[] = [
+  ...Object.values(MessageEvent),
+  StablePollStart,
+  StablePollEnd,
+  'm.room.encrypted',
+];
+
+/** Whether a type is one of a room's state, as far as its name tells. */
+const isStateType = (type: string): boolean =>
+  !MESSAGE_TYPES.includes(type) &&
+  (type in POWER_EVENT_LABELS || /^m\.(room|space|policy)\./.test(type));
+
+/** What each action takes; a level that is left out has its default from the specification. */
+const POWER_ACTION_READERS: Record<string, (content: IPowerLevelsContent) => number> = {
+  ban: (content) => readPowerLevel.action(content, 'ban'),
+  kick: (content) => readPowerLevel.action(content, 'kick'),
+  invite: (content) => readPowerLevel.action(content, 'invite'),
+  redact: (content) => readPowerLevel.action(content, 'redact'),
+  events_default: (content) => readPowerLevel.event(content, undefined),
+  state_default: (content) => readPowerLevel.state(content, undefined),
+  users_default: (content) => readPowerLevel.user(content, undefined),
+};
+
+/** The level sending a type takes: its own, else the one for messages or for state. */
+const getEventPower = (content: IPowerLevelsContent, type: string): number =>
+  isStateType(type) ? readPowerLevel.state(content, type) : readPowerLevel.event(content, type);
+
+const DESCRIBED_KEYS = [...Object.keys(POWER_ACTION_LABELS), 'events', 'users', 'notifications'];
+
+/** Whether anything differs that no line here is about. */
+const changedElsewhere = (
+  content: Record<string, unknown>,
+  prevContent: Record<string, unknown>
+): boolean =>
+  Object.keys({ ...content, ...prevContent }).some(
+    (key) =>
+      !DESCRIBED_KEYS.includes(key) &&
+      JSON.stringify(content[key]) !== JSON.stringify(prevContent[key])
+  );
+
 type UserPowerChange = { userId: string; from: number; to: number };
 type SettingPowerChange = { label: string; from: number; to: number };
 
@@ -264,47 +313,32 @@ const getSettingPowerChanges = (
 ): SettingPowerChange[] => {
   const changes: SettingPowerChange[] = [];
 
-  Object.keys(POWER_ACTION_LABELS).forEach((key) => {
-    const to = content[key as keyof IPowerLevelsContent];
-    const from = prevContent[key as keyof IPowerLevelsContent];
-    if (typeof to !== 'number' && typeof from !== 'number') return;
-    if (to === from) return;
-    changes.push({
-      label: POWER_ACTION_LABELS[key],
-      from: numberOr(from, 0),
-      to: numberOr(to, 0),
-    });
-  });
+  const add = (label: string, from: number, to: number) => {
+    if (from !== to) changes.push({ label, from, to });
+  };
 
-  const eventKeys = new Set([
-    ...Object.keys(content.events ?? {}),
-    ...Object.keys(prevContent.events ?? {}),
-  ]);
-  eventKeys.forEach((key) => {
-    const to = content.events?.[key];
-    const from = prevContent.events?.[key];
-    if (to === from) return;
-    changes.push({
-      label: POWER_EVENT_LABELS[key] ?? humanizeEventType(key),
-      from: numberOr(from, numberOr(prevContent.events_default, 0)),
-      to: numberOr(to, numberOr(content.events_default, 0)),
-    });
-  });
+  Object.entries(POWER_ACTION_READERS).forEach(([key, read]) =>
+    add(POWER_ACTION_LABELS[key], read(prevContent), read(content))
+  );
 
-  const notificationKeys = new Set([
-    ...Object.keys(getObjectContent(content.notifications)),
-    ...Object.keys(getObjectContent(prevContent.notifications)),
-  ]);
-  notificationKeys.forEach((key) => {
-    const to = getObjectContent(content.notifications)[key];
-    const from = getObjectContent(prevContent.notifications)[key];
-    if (to === from) return;
-    changes.push({
-      label: key === 'room' ? 'Ping @room' : `Notify ${key}`,
-      from: numberOr(from, 50),
-      to: numberOr(to, 50),
-    });
-  });
+  Object.keys({ ...content.events, ...prevContent.events }).forEach((type) =>
+    add(
+      POWER_EVENT_LABELS[type] ?? humanizeEventType(type),
+      getEventPower(prevContent, type),
+      getEventPower(content, type)
+    )
+  );
+
+  const notifications = getObjectContent(content.notifications);
+  const prevNotifications = getObjectContent(prevContent.notifications);
+  Object.keys({ ...notifications, ...prevNotifications }).forEach((key) =>
+    // The specification names a default for `room` alone; others are taken alike.
+    add(
+      key === 'room' ? 'Ping @room' : `Notify ${key}`,
+      numberOr(prevNotifications[key], 50),
+      numberOr(notifications[key], 50)
+    )
+  );
 
   return changes;
 };
@@ -468,6 +502,12 @@ export const makeStateEventParser = (context: StateEventParserContext): StateEve
 
       const userChanges = getUserPowerChanges(content, prevContent);
       const settingChanges = getSettingPowerChanges(content, prevContent);
+
+      const nothing = userChanges.length === 0 && settingChanges.length === 0;
+      if (nothing && !changedElsewhere({ ...content }, { ...prevContent })) {
+        // Only written down differently, such as its defaults for the first time.
+        return { icon: Icons.Lock, body: null, hide: true };
+      }
 
       if (userChanges.length === 1 && settingChanges.length === 0) {
         const [change] = userChanges;
