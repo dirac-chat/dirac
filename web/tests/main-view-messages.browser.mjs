@@ -1,0 +1,468 @@
+// What is done with a message in the whole app, on the mock backend: its menu
+// and toolbar, reactions, replies, edits, deletions, copying, pinning, and
+// what a message that is not sent yet offers. Each check looks at what the
+// room shows afterwards and at what the backend was asked for.
+
+import assert from 'node:assert/strict';
+import { eventually, mainViewSuite } from './support/mainView.mjs';
+
+const HARBOR = '!harbor:example.org';
+const ADA = '@ada:example.org';
+const BRAM = '@bram:example.org';
+const ME = '@robin:example.org';
+const at = `/home/${HARBOR}`;
+const live = { roomId: HARBOR, focus: { t: 'live' }, showHidden: false };
+
+const TIDES = 'High tide is at noon';
+const PIER = 'See you at the pier';
+const QUICK = ['thumbsup', 'heart', 'joy', 'tada'];
+
+/** The last message sent, without the ID the app made up for it. */
+const sent = async (view) => {
+  const { txnId, ...rest } = (await view.asked('timeline.send')).at(-1) ?? {};
+  return rest;
+};
+
+await mainViewSuite((check) => {
+  check("a message's menu offers what can be done with it", { at }, async (view) => {
+    const { page } = view;
+    await view.openMenu(TIDES);
+    assert.deepEqual(await view.offered(), [
+      ...QUICK,
+      'Add Reaction',
+      'View Reactions',
+      'Reply',
+      'Reply in Thread',
+      'Read Receipts',
+      'Copy Text',
+      "Hide User's Media",
+      'Copy Link',
+      'Pin Message',
+      'Delete',
+      'Report',
+    ]);
+    await page.keyboard.press('Escape');
+    await view.button('Copy Text').waitFor({ state: 'detached' });
+
+    // One's own can be edited, and not reported.
+    await view.press(PIER, 'Message options');
+    await view.button('Copy Text').waitFor();
+    assert.deepEqual(await view.offered(), [
+      ...QUICK,
+      'Add Reaction',
+      'Reply',
+      'Reply in Thread',
+      'Edit Message',
+      'Read Receipts',
+      'Copy Text',
+      'Copy Link',
+      'Pin Message',
+      'Delete',
+    ]);
+    // A press beside it closes it, and does nothing else.
+    await page.mouse.click(700, 5);
+    await view.button('Copy Text').waitFor({ state: 'detached' });
+
+    // With Alt, the browser's own menu opens instead.
+    await view.message(PIER).click({ button: 'right', modifiers: ['Alt'] });
+    await page.waitForTimeout(150);
+    assert.equal(await view.button('Copy Text').count(), 0);
+  });
+
+  check('the menu is worked with the arrow keys', { at }, async (view) => {
+    const { page } = view;
+    const focused = () =>
+      page.evaluate(
+        () =>
+          document.activeElement?.getAttribute('aria-label') ?? document.activeElement?.innerText
+      );
+    await view.openMenu(PIER);
+    await page.keyboard.press('ArrowDown');
+    const first = await focused();
+    await page.keyboard.press('ArrowDown');
+    assert.notEqual(await focused(), first);
+    await page.keyboard.press('ArrowUp');
+    assert.equal(await focused(), first);
+    for (let step = 0; step < 12 && (await focused()) !== 'Reply'; step += 1) {
+      await page.keyboard.press('ArrowDown');
+    }
+    await page.keyboard.press('Enter');
+    await view.button('Cancel reply').waitFor();
+  });
+
+  check(
+    'only what the room allows is offered',
+    { at: '/home/!notices:example.org' },
+    async (view) => {
+      await view.openMenu('Gates close at six');
+      const offered = await view.offered();
+      for (const denied of [...QUICK, 'Add Reaction', 'Pin Message', 'Delete', 'Edit Message']) {
+        assert.ok(!offered.includes(denied), denied);
+      }
+      assert.ok(offered.includes('Report'));
+      await view.page.keyboard.press('Escape');
+      await view.page.getByText('You do not have permission to post in this room').waitFor();
+      assert.equal(await view.button('Send').count(), 0);
+    }
+  );
+
+  check('reactions are given, joined, taken back and looked at', { at }, async (view) => {
+    const { page } = view;
+    const thumbs = view.timeline.getByRole('button', { name: /^👍/ });
+    const heart = view.timeline.getByRole('button', { name: /^❤️/ });
+    assert.equal(await thumbs.getAttribute('aria-pressed'), 'false');
+
+    await view.press(TIDES, 'React with heart');
+    await heart.waitFor();
+    assert.equal(await heart.getAttribute('aria-pressed'), 'true');
+    assert.deepEqual(await view.linesFrom(TIDES).then((lines) => lines.slice(0, 5)), [
+      TIDES,
+      '👍',
+      '2',
+      '❤️',
+      '1',
+    ]);
+
+    await thumbs.click();
+    await view.timeline.getByRole('button', { name: '👍 3', exact: true }).waitFor();
+    assert.equal(await thumbs.getAttribute('aria-pressed'), 'true');
+    // The press put its tooltip away: the pointer comes back for it.
+    await page.mouse.move(700, 5);
+    await thumbs.hover();
+    await view.over
+      .getByText('Bram Tenfold, Cleo Marsh and Robin Vale reacted with :thumbsup:')
+      .waitFor();
+
+    await heart.click();
+    await heart.waitFor({ state: 'detached' });
+    await view.askedFor(
+      'timeline.react',
+      { ...live, itemId: '$tides', key: '❤️', shortcode: 'heart' },
+      { ...live, itemId: '$tides', key: '👍', join: true },
+      { ...live, itemId: '$tides', key: '❤️', shortcode: 'heart', join: true }
+    );
+
+    // Someone else's arrives.
+    await view.world('patch', HARBOR, '$pier', {
+      reactions: [{ key: '🎉', senders: [{ userId: ADA, ts: 0, pending: false }] }],
+    });
+    await view.timeline.getByRole('button', { name: '🎉 1', exact: true }).waitFor();
+
+    // Who reacted, with each of them.
+    await thumbs.click({ button: 'right' });
+    await view.over.getByText('Reacted with :thumbsup:').waitFor();
+    assert.deepEqual(await view.offered(), [
+      '👍\n3',
+      'Close reactions',
+      'Bram Tenfold',
+      'Cleo Marsh',
+      'Robin Vale',
+    ]);
+    await view.choose('Close reactions');
+    await view.button('Close reactions').waitFor({ state: 'detached' });
+    await view.act(TIDES, 'View Reactions');
+    await view.over.getByText('Reacted with :thumbsup:').waitFor();
+    await page.keyboard.press('Escape');
+    await view.button('Close reactions').waitFor({ state: 'detached' });
+  });
+
+  check('any emoji can be found and reacted with', { at }, async (view) => {
+    const { page } = view;
+    await view.act(PIER, 'Add Reaction');
+    const search = view.over.getByRole('textbox', { name: 'Search or Text Reaction' });
+    await search.waitFor();
+    await search.pressSequentially('rocket');
+    await view.over.getByText('Search Results').waitFor();
+    await view.over.getByRole('button', { name: 'rocket emoji', exact: true }).first().click();
+    await view.timeline.getByRole('button', { name: '🚀 1', exact: true }).waitFor();
+    await search.waitFor({ state: 'detached' });
+    const [{ key, itemId }] = await view.asked('timeline.react');
+    assert.deepEqual([key, itemId], ['🚀', '$pier']);
+
+    // A reaction the homeserver refuses says so.
+    await view.world('refuse', 'timeline.react');
+    await view.press(TIDES, 'React with joy');
+    await page.getByText('Failed to react to the message').waitFor();
+    assert.equal(await view.timeline.getByRole('button', { name: /^😂 1/ }).count(), 0);
+  });
+
+  check('a reply quotes its message, and says what it answers', { at }, async (view) => {
+    const { page } = view;
+    await view.press(TIDES, 'Reply');
+    await view.button('Cancel reply').waitFor();
+    await eventually(() => page.getByText(TIDES, { exact: true }).count(), 2, 'quoted below');
+    await view.ready();
+    await page.keyboard.type('Then we wait');
+    await page.keyboard.press('Enter');
+    await view.sees(view.message('Then we wait'));
+    assert.deepEqual(await sent(view), {
+      ...live,
+      replyTo: '$tides',
+      content: {
+        msgtype: 'm.text',
+        body: 'Then we wait',
+        format: 'org.matrix.custom.html',
+        formatted_body: 'Then we wait',
+        'm.mentions': { user_ids: [ADA] },
+      },
+    });
+    await view.button('Cancel reply').waitFor({ state: 'detached' });
+    await view.timeline.getByRole('button', { name: `Ada Quill ${TIDES}`, exact: true }).waitFor();
+
+    // Double-clicking beside a message replies too; Escape and the cross drop it.
+    const box = await view.message(PIER).boundingBox();
+    await page.mouse.dblclick(box.x + 420, box.y + box.height / 2);
+    await view.button('Cancel reply').waitFor();
+    await view.ready();
+    await page.keyboard.press('Escape');
+    await view.button('Cancel reply').waitFor({ state: 'detached' });
+    await view.act(PIER, 'Reply');
+    await view.button('Cancel reply').click();
+    await view.button('Cancel reply').waitFor({ state: 'detached' });
+    await view.composer.click();
+    await page.keyboard.type('On its own');
+    await page.keyboard.press('Enter');
+    await view.message('On its own').waitFor();
+    assert.equal((await sent(view)).replyTo, undefined);
+  });
+
+  check('a reply in a thread opens it and is sent there', { at }, async (view) => {
+    const { page } = view;
+    await view.world('push', HARBOR, {
+      id: '$root',
+      sender: ADA,
+      text: 'Who brings tools?',
+      threadSummary: { count: 1, latest: { t: 'unavailable' } },
+    });
+    await view.world('push', HARBOR, {
+      id: '$first',
+      sender: BRAM,
+      text: 'I have a saw',
+      threadRoot: '$root',
+    });
+    await view.sees(view.message('Who brings tools?'));
+    assert.equal(await view.message('I have a saw').count(), 0, 'its replies are not in the room');
+    await view.button('1 reply').click();
+    await view.sees(view.message('I have a saw'));
+    assert.equal(await view.message(PIER).count(), 0);
+    await view.composer.click();
+    await page.keyboard.type('And I a drill');
+    await page.keyboard.press('Enter');
+    await view.sees(view.message('And I a drill'));
+    const { focus, content } = await sent(view);
+    assert.deepEqual(focus, { t: 'thread', rootId: '$root' });
+    assert.equal(content.body, 'And I a drill');
+    await page.goBack();
+    await view.sees(view.message(PIER));
+    assert.equal(await view.message('And I a drill').count(), 0);
+  });
+
+  check("one's own message is edited where it stands", { at }, async (view) => {
+    const { page } = view;
+    await view.act(PIER, 'Edit Message');
+    await view.button('Save').waitFor();
+    await page.keyboard.press('End');
+    await page.keyboard.type(' at two');
+    await page.keyboard.press('Enter');
+    const edited = view.message('See you at the pier at two (edited)');
+    await view.sees(edited);
+    await view.button('Save').waitFor({ state: 'detached' });
+    const [edit] = await view.asked('timeline.edit');
+    assert.equal(edit.itemId, '$pier');
+    assert.equal(edit.roomId, HARBOR);
+    assert.deepEqual(edit.content, {
+      msgtype: 'm.text',
+      body: 'See you at the pier at two',
+      'm.mentions': {},
+    });
+
+    // What it said before can be read, and put away again.
+    await edited.click({ button: 'right' });
+    await view.choose('Show Hidden Content');
+    await view.message(PIER).waitFor();
+    await edited.click({ button: 'right' });
+    await view.choose('Hide Hidden Content');
+    await view.message(PIER).waitFor({ state: 'detached' });
+
+    // Up in the empty composer edits the newest; Escape leaves it as it is.
+    await view.composer.click();
+    await page.keyboard.press('ArrowUp');
+    await view.button('Save').waitFor();
+    await page.keyboard.type(' or three');
+    await page.keyboard.press('Escape');
+    await view.button('Save').waitFor({ state: 'detached' });
+    await view.sees(edited);
+    assert.equal((await view.asked('timeline.edit')).length, 1);
+  });
+
+  check('an edit that is refused keeps its text to try again', { at }, async (view) => {
+    const { page } = view;
+    await view.press(PIER, 'Edit message');
+    await view.button('Save').waitFor();
+    await view.world('refuse', 'timeline.edit');
+    await page.keyboard.press('End');
+    await page.keyboard.type(' again');
+    await view.button('Save').click();
+    await page.getByText('Failed to save edit').waitFor();
+    await view.world('allow', 'timeline.edit');
+    await view.button('Save').click();
+    await view.sees(view.message('See you at the pier again (edited)'));
+    assert.deepEqual(
+      (await view.asked('timeline.edit')).map(({ content }) => content.body),
+      ['See you at the pier again', 'See you at the pier again']
+    );
+  });
+
+  check('a message is deleted once it is confirmed, with its reason', { at }, async (view) => {
+    const { page, over } = view;
+    await view.act(PIER, 'Delete');
+    await over.getByText('This action is irreversible!').waitFor();
+    await page.keyboard.press('Escape');
+    await over.getByText('This action is irreversible!').waitFor({ state: 'detached' });
+    assert.deepEqual(await view.asked('timeline.redact'), []);
+
+    await view.world('refuse', 'timeline.redact');
+    await view.act(TIDES, 'Delete');
+    await over.getByRole('textbox').fill('Wrong day');
+    await view.choose('Delete');
+    await over.getByText('Failed to delete message! Please try again.').waitFor();
+    assert.equal(await view.message(TIDES).count(), 1, 'refused, it is still there');
+    await view.world('allow', 'timeline.redact');
+    await over.getByRole('textbox').press('Enter');
+    await over.getByRole('textbox').waitFor({ state: 'detached' });
+    await view.sees(view.message('This message has been deleted. Wrong day'));
+    assert.equal(await view.message(TIDES).count(), 0);
+    assert.equal(await view.timeline.getByRole('button', { name: /^👍/ }).count(), 0);
+    const ask = { ...live, itemId: '$tides', reason: 'Wrong day' };
+    await view.askedFor('timeline.redact', ask, ask);
+
+    // This device still has the words, for whoever wants to see them.
+    await view.message('This message has been deleted. Wrong day').click({ button: 'right' });
+    await view.choose('Show Hidden Content');
+    await view.message(TIDES).waitFor();
+
+    await view.act(PIER, 'Delete');
+    await view.choose('Delete');
+    await view.sees(view.message('This message has been deleted'));
+    assert.deepEqual((await view.asked('timeline.redact')).at(-1), { ...live, itemId: '$pier' });
+  });
+
+  check(
+    'text and link are copied, pins kept, receipts and source read',
+    {
+      at,
+      settings: { developerTools: true },
+    },
+    async (view) => {
+      const { page, over } = view;
+      await view.act(TIDES, 'Copy Text');
+      await view.copies(TIDES);
+      await view.act(TIDES, 'Copy Link');
+      await view.copies(`https://matrix.to/#/${HARBOR}/$tides?via=example.org`);
+
+      await view.act(TIDES, 'Pin Message');
+      const pins = (pinned) => ({
+        roomId: HARBOR,
+        type: 'm.room.pinned_events',
+        stateKey: '',
+        content: { pinned },
+      });
+      await view.askedFor('room.setState', pins(['$tides']));
+      await view.act(TIDES, 'Unpin Message');
+      await view.askedFor('room.setState', pins(['$tides']), pins([]));
+      await view.world('refuse', 'room.setState');
+      await view.act(TIDES, 'Pin Message');
+      await page.getByText('Could not pin the message.').waitFor();
+
+      await view.world('patch', HARBOR, '$pier', { receipts: [{ userId: BRAM, ts: 0 }] });
+      await view.act(PIER, 'Read Receipts');
+      await over.getByText('Seen by').waitFor();
+      await over.getByText('Bram Tenfold').waitFor();
+      await page.keyboard.press('Escape');
+      await over.getByText('Seen by').waitFor({ state: 'detached' });
+
+      await view.act(TIDES, 'View Source');
+      await over.getByText('"event_id": "$tides"').waitFor();
+      await page.keyboard.press('Escape');
+      await over.getByText('Source Code').waitFor({ state: 'detached' });
+    }
+  );
+
+  check('a message is reported to the homeserver', { at }, async (view) => {
+    const { over } = view;
+    await view.act(TIDES, 'Report');
+    await over.getByRole('textbox').fill('Not nice');
+    await view.choose('Report');
+    await eventually(
+      async () => (await view.asked('raw.request')).filter(({ method }) => method === 'POST'),
+      [
+        {
+          method: 'POST',
+          path: `/_matrix/client/v3/rooms/${encodeURIComponent(HARBOR)}/report/%24tides`,
+          body: { reason: 'Not nice', score: -100 },
+        },
+      ]
+    );
+  });
+
+  check(
+    'a message that is not sent says so, and is sent again or dropped',
+    { at },
+    async (view) => {
+      const failed = { t: 'failed', reason: { t: 'other' }, error: '' };
+      await view.world(
+        'push',
+        HARBOR,
+        { id: 'one', eventId: null, sender: ME, text: 'Never left', sendState: failed },
+        { id: 'two', eventId: null, sender: ME, text: 'Nor did this', sendState: failed },
+        { id: 'three', eventId: null, sender: ME, text: 'Leave this one', sendState: failed },
+        {
+          id: 'four',
+          eventId: null,
+          sender: ME,
+          text: 'On its way',
+          sendState: { t: 'pending', since: (await view.page.evaluate(() => Date.now())) - 60_000 },
+        }
+      );
+      await view.sees(view.message('On its way'));
+      assert.equal(
+        (await view.lines()).filter((line) => line.startsWith('Failed to send')).length,
+        3
+      );
+      await view.openMenu('Never left');
+      assert.deepEqual(await view.offered(), ['Resend', 'Delete', 'Edit Message', 'Copy Text']);
+      await view.choose('Resend');
+      await view.askedFor('timeline.retry', { ...live, itemId: 'one' });
+      await view.button('Retry').first().click();
+      await view.askedFor('timeline.retry', { ...live, itemId: 'one' }, { ...live, itemId: 'two' });
+      await eventually(() => view.button('Delete').count(), 1, 'one is left unsent');
+      await view.button('Delete').click();
+      await view.message('Leave this one').waitFor({ state: 'detached' });
+
+      assert.ok((await view.lines()).some((line) => line.startsWith('Sending…')));
+      await view.button('Cancel').click();
+      await view.message('On its way').waitFor({ state: 'detached' });
+      await view.askedFor(
+        'timeline.cancel',
+        { ...live, itemId: 'three' },
+        { ...live, itemId: 'four' }
+      );
+      await view.sees(view.message('Never left'));
+    }
+  );
+
+  check("a sender's name mentions them, their picture shows who they are", { at }, async (view) => {
+    const { page, over } = view;
+    const ada = view.timeline.getByRole('button', { name: 'Ada Quill', exact: true }).last();
+    await ada.click();
+    await view.composer.getByText('@Ada Quill').waitFor();
+    await page.keyboard.type('look');
+    await page.keyboard.press('Enter');
+    await eventually(async () => (await sent(view)).content?.['m.mentions'], { user_ids: [ADA] });
+    await ada.click({ button: 'right' });
+    await view.over.getByText('@ada', { exact: true }).waitFor();
+    await over.getByRole('button', { name: 'Message', exact: true }).waitFor();
+    await page.keyboard.press('Escape');
+    await over.getByText('@ada', { exact: true }).waitFor({ state: 'detached' });
+  });
+});
