@@ -273,6 +273,46 @@ await callSuite((check) => {
     await view.seesNot(elsewhere);
   });
 
+  check('a call that cannot start says so', inHarbor, async (view, call) => {
+    const trouble = view.page
+      .getByText('The call in Harbor Plans could not start. Try again in a moment.')
+      .last();
+    await call.calls('refuse', 'internal', 'the store is gone');
+    await view.button('Start Call').click();
+    await view.sees(trouble);
+    await call.over();
+    await view.sees(view.message(PIER));
+    // The next start takes it back.
+    await call.calls('refuse');
+    await call.start();
+    await view.seesNot(trouble);
+  });
+
+  check('a call that is cut off says so, wherever one is', inHarbor, async (view, call) => {
+    const trouble = view.page.getByText('The call in Harbor Plans was cut off.', { exact: false });
+    await call.start();
+    await view.row('Garden Club').click();
+    await view.sees(view.message(RAIN));
+    await call.calls('end');
+    await call.over();
+    await view.sees(trouble.last());
+    await view.button('Dismiss').click();
+    await view.seesNot(trouble.last());
+
+    // One the user ends, or that ends with its room, needs no word.
+    await call.start();
+    await call.plan({ leaves: false });
+    await call.bar.getByText('End', { exact: true }).click();
+    await call.calls('end');
+    await call.over();
+    await call.plan({});
+    await call.start();
+    await call.calls('end', 'bad_request', 'no longer in the room');
+    await call.over();
+    await view.page.waitForTimeout(150);
+    assert.equal(await view.page.getByText('was cut off', { exact: false }).count(), 0);
+  });
+
   check('a call that does not get through is tried three times', inHarbor, async (view, call) => {
     await call.plan({ failures: 3 });
     await view.button('Start Call').click();
