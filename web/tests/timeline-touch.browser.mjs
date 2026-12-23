@@ -22,6 +22,8 @@ await page.goto(
 );
 await page.waitForFunction(() => window.timelineTests);
 await page.clock.install();
+// Time stands still between the steps: how long a slow machine takes over one is no part of a touch.
+await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 1000);
 const advance = (ms = 550) => page.clock.runFor(ms);
 const counts = () => page.evaluate(() => window.timelineTests.counts());
 const reset = async () => {
