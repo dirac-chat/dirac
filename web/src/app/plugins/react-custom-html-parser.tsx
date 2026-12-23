@@ -29,6 +29,7 @@ import {
   spoilerReason,
 } from './htmlNodes';
 import { CustomEmoji } from '../components/message/CustomEmoji';
+import { InlinePicture } from '../components/message/InlinePicture';
 import { NotificationText, useMentionHighlightSuppressed } from '../components/NotificationText';
 import * as css from '../styles/CustomHtml.css';
 import { getMxIdLocalPart } from '../utils/matrix';
@@ -587,7 +588,11 @@ export const getHtmlParser = (
           if (htmlSrc && 'data-mx-emoticon' in props) {
             return <CustomEmoji {...props} mxc={props.src} size={64} roomId={roomId} />;
           }
-          if (htmlSrc) return <img {...props} className={css.Img} src={htmlSrc} />;
+          if (htmlSrc) {
+            const { src, alt, title, width, height } = props;
+            const picture = { mxc: src, alt, title, width, height, roomId };
+            return <InlinePicture key={src} {...picture} />;
+          }
         }
       }
 
