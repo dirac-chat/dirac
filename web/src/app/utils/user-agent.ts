@@ -121,6 +121,15 @@ export const systemName = (): string => {
 
 export const isAndroid = () => ua().os.name === 'Android';
 
+/** An iPhone or iPad, by what the browser or the app's webview says. */
+export const isIOS = () => ua().os.name === 'iOS';
+
+/** WebKit on an iPhone or iPad, also in Safari, where an iPad calls itself a Mac. */
+export const onTouchWebKit = (): boolean =>
+  isIOS() || (isMacOS() && window.navigator.maxTouchPoints > 1);
+
+export const isTablet = () => ua().device.type === 'tablet';
+
 export const mobileOrTablet = (): boolean => {
   const { os, device } = ua();
   if (device.type === 'mobile' || device.type === 'tablet') return true;

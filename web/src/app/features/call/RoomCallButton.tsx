@@ -5,7 +5,7 @@ import { useRoomCall } from '../../hooks/useCall';
 import { useLivekitSupport } from '../../hooks/useLivekitSupport';
 import { useDesktopSettings } from '../../hooks/useDesktopSettings';
 import { useCallPreferences } from '../../state/hooks/callPreferences';
-import { areCallsDisabled, webrtcMissing } from '../../utils/desktop';
+import { areCallsDisabled, callsLeftOut, webrtcMissing } from '../../utils/desktop';
 import { ownerCallMode } from '../../../backend/serverHost';
 
 type RoomCallButtonProps = {
@@ -49,6 +49,7 @@ export function RoomCallButton({ roomId, direct, canCall }: RoomCallButtonProps)
   else if (!ongoing && !livekitSupported) reason = 'Your homeserver does not support calling';
   const label = ongoing ? 'Join Call' : 'Start Call';
 
+  if (callsLeftOut()) return null;
   return (
     <TooltipProvider
       position="Bottom"

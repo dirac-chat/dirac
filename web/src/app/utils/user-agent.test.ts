@@ -92,3 +92,13 @@ test('parseUserAgent honors navigator.userAgentData hints', () => {
     { os: { name: 'Android' }, browser: { name: 'Edge' }, device: { type: 'mobile' } }
   );
 });
+
+test('the iPad app is a tablet, by the user agent the shell gives it', () => {
+  // src-tauri/src/ios_webview.rs
+  assert.deepEqual(
+    parseUserAgent(
+      'Mozilla/5.0 (iPad; CPU OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148'
+    ),
+    { os: { name: 'iOS' }, browser: { name: undefined }, device: { type: 'tablet' } }
+  );
+});
