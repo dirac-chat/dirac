@@ -1,17 +1,14 @@
 /* eslint-disable jsx-a11y/no-noninteractive-element-interactions */
-import React, { ComponentProps, HTMLAttributes, Suspense, forwardRef } from 'react';
+import React, { ComponentProps, HTMLAttributes, forwardRef } from 'react';
 import classNames from 'classnames';
 import { Box, Chip, Header, Icon, IconButton, Icons, Scroll, Text, as } from 'folds';
 import { ErrorBoundary } from 'react-error-boundary';
 import * as css from './TextViewer.css';
 import { copyToClipboard } from '../../utils/dom';
+import { CodeText } from '../../plugins/code-colors/CodeText';
 
-import { LazyPartCatcher, lazyPart } from '../lazy-part';
-import type ReactPrismComponent from '../../plugins/react-prism/ReactPrism';
-
-const ReactPrism = lazyPart<ComponentProps<typeof ReactPrismComponent>>(() =>
-  import('../../plugins/react-prism/ReactPrism').then((module) => module.default)
-);
+/** As many lines as a large screen shows; the rest are colored as they are reached. */
+const FIRST_LINES = 80;
 
 type TextViewerContentProps = {
   text: string;
@@ -23,17 +20,17 @@ export const TextViewerContent = forwardRef<HTMLPreElement, TextViewerContentPro
     <Text
       as="pre"
       size={size}
-      className={classNames(css.TextViewerPre, `language-${langName}`, className)}
+      className={classNames(css.TextViewerPre, 'code-wraps', className)}
       {...props}
       ref={ref}
     >
       <ErrorBoundary fallback={<code>{text}</code>}>
-        {/* Without the highlighter's code the text shows plain; the next view loads it again. */}
-        <LazyPartCatcher fallback={() => <code>{text}</code>}>
-          <Suspense fallback={<code>{text}</code>}>
-            <ReactPrism key={text}>{(codeRef) => <code ref={codeRef}>{text}</code>}</ReactPrism>
-          </Suspense>
-        </LazyPartCatcher>
+        <CodeText
+          className={`language-${langName}`}
+          code={text}
+          language={langName}
+          firstLines={FIRST_LINES}
+        />
       </ErrorBoundary>
     </Text>
   )
@@ -81,7 +78,7 @@ export const TextViewer = as<'div', TextViewerProps>(
           justifyContent="Center"
           alignItems="Center"
         >
-          <Scroll hideTrack variant="Background" visibility="Hover">
+          <Scroll hideTrack variant="Background" visibility="Hover" data-code-scroll>
             <TextViewerContent
               className={css.TextViewerPrePadding}
               text={text}

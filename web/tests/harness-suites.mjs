@@ -59,6 +59,7 @@ const SUITES = {
     html: ['tests/notification-highlights.html'],
   },
   'sticker-animation': { prefix: 'PACK', html: ['tests/pack-media.html'] },
+  'code-blocks': { prefix: 'CODE_BLOCKS', html: ['tests/code-blocks.html'] },
   'timeline-touch': { prefix: 'TOUCH', html: ['tests/timeline-touch.html'] },
   'client-layout': { prefix: 'CLIENT_LAYOUT', html: ['tests/client-layout.html'] },
   'error-boundaries': { prefix: 'ERROR_BOUNDARY', html: ['tests/error-boundaries.html'] },

@@ -4,6 +4,8 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+- Code shows with its colors from the first moment you see it, however long it is, in messages and in opened files, also on phones and in rooms with many code blocks. Long code blocks have their colors again.
+- More languages have colors, among them Vue, Svelte, Astro, Prisma, Thrift, Starlark, Blade and Typst, and all are found by the short names people write, such as `jsonc`, `console`, `ps1`, `bat`, `c++`, `golang`, `proto`, `tf` or `psql`.
 - Long messages with your name or one of your keywords in them show faster.
 
 ## [v2.0.0-alpha.16] - 2026-12-22

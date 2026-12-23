@@ -1,10 +1,8 @@
 /* eslint-disable jsx-a11y/alt-text */
 import React, {
-  ComponentProps,
   ComponentPropsWithoutRef,
   ReactEventHandler,
   ReactNode,
-  Suspense,
   useMemo,
   useState,
 } from 'react';
@@ -22,12 +20,7 @@ import { Box, Chip, config, Header, Icon, IconButton, Icons, Scroll, Text, toRem
 import { IntermediateRepresentation, Opts as LinkifyOpts, OptFn } from 'linkifyjs';
 import { ErrorBoundary } from 'react-error-boundary';
 import { ChildNode } from 'domhandler';
-import {
-  codeBlockAttribs,
-  codeBlocksAround,
-  extractTextFromChildren,
-  spoilerReason,
-} from './htmlNodes';
+import { codeBlockAttribs, extractTextFromChildren, spoilerReason } from './htmlNodes';
 import { CustomEmoji } from '../components/message/CustomEmoji';
 import { NotificationText, useMentionHighlightSuppressed } from '../components/NotificationText';
 import * as css from '../styles/CustomHtml.css';
@@ -45,12 +38,8 @@ import {
 import { onEnterOrSpace } from '../utils/keyboard';
 import { copyToClipboard, tryDecodeURIComponent } from '../utils/dom';
 import { useTimeoutToggle } from '../hooks/useTimeoutToggle';
-import { LazyPartCatcher, lazyPart } from '../components/lazy-part';
-import type { NotificationPrism } from './react-prism/ReactPrism';
-
-const ReactPrism = lazyPart<ComponentProps<typeof NotificationPrism>>(() =>
-  import('./react-prism/ReactPrism').then((module) => module.NotificationPrism)
-);
+import { CodeText } from './code-colors/CodeText';
+import { countLines } from './code-colors/colored';
 
 export const LINKIFY_OPTS: LinkifyOpts = {
   attributes: {
@@ -300,18 +289,18 @@ export const highlightText = (
     );
   });
 
+/** The name of the language in the class of a `code` element. */
+const languageOfClass = (className: string | undefined): string | undefined =>
+  className?.split(' ')[0].replace(/^language-/, '') || undefined;
+
 export function CodeBlock({ children, content }: { children: ChildNode[]; content: ReactNode }) {
   const attribs = codeBlockAttribs(children);
-  const languageClass = attribs?.class;
   const customLabel = attribs?.['data-label'];
-  const language =
-    languageClass && languageClass.startsWith('language-')
-      ? languageClass.replace('language-', '')
-      : languageClass;
+  const language = languageOfClass(attribs?.class);
 
   const LINE_LIMIT = 14;
   const largeCodeBlock = useMemo(
-    () => extractTextFromChildren(children).split('\n').length > LINE_LIMIT,
+    () => countLines(extractTextFromChildren(children), LINE_LIMIT + 1) > LINE_LIMIT,
     [children]
   );
 
@@ -360,6 +349,7 @@ export function CodeBlock({ children, content }: { children: ChildNode[]; conten
         </Box>
       </Header>
       <Scroll
+        data-code-scroll
         style={{
           maxHeight: largeCodeBlock && !expanded ? toRem(300) : undefined,
           paddingBottom: largeCodeBlock ? config.space.S400 : undefined,
@@ -393,43 +383,16 @@ export const getHtmlParser = (
   params: HtmlParserParams
 ): HTMLReactParserOptions => {
   const renderPlainText = (text: string) => text;
-  const renderBlockCode = (
-    block: Element,
-    code: string,
-    props: ComponentPropsWithoutRef<'code'>
-  ) => {
-    const { nodes, parts } = codeBlocksAround(block);
-    let lang = props.className;
-    if (lang === 'language-rs') lang = 'language-rust';
-    else if (lang === 'language-js') lang = 'language-javascript';
-    else if (lang === 'language-ts') lang = 'language-typescript';
-    const fallback = (
-      <code {...props}>
-        <NotificationText
-          text={code}
-          render={renderPlainText}
-          highlightRegex={params.highlightRegex}
-        />
-      </code>
-    );
-    return (
-      <ErrorBoundary fallback={fallback}>
-        {/* Without the highlighter's code the block shows plain; the next block loads it again. */}
-        <LazyPartCatcher fallback={() => fallback}>
-          <Suspense fallback={fallback}>
-            <ReactPrism
-              code={code}
-              parts={parts}
-              index={nodes.indexOf(block)}
-              codeProps={{ ...props, className: lang }}
-              renderText={renderPlainText}
-              highlightRegex={params.highlightRegex}
-            />
-          </Suspense>
-        </LazyPartCatcher>
-      </ErrorBoundary>
-    );
-  };
+  const renderBlockCode = (code: string, props: ComponentPropsWithoutRef<'code'>) => (
+    <ErrorBoundary fallback={<code {...props}>{code}</code>}>
+      <CodeText
+        {...props}
+        code={code}
+        language={languageOfClass(props.className)}
+        highlightRegex={params.highlightRegex}
+      />
+    </ErrorBoundary>
+  );
   const opts: HTMLReactParserOptions = {
     replace: (domNode) => {
       if (domNode instanceof Element && 'name' in domNode) {
@@ -500,9 +463,7 @@ export const getHtmlParser = (
           const codeAttribs = codeBlockAttribs(children);
           const codeProps = codeAttribs ? attributesToProps(codeAttribs) : {};
           return (
-            <CodeBlock
-              content={renderBlockCode(domNode, extractTextFromChildren(children), codeProps)}
-            >
+            <CodeBlock content={renderBlockCode(extractTextFromChildren(children), codeProps)}>
               {children}
             </CodeBlock>
           );
