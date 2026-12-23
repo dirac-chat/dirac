@@ -26,6 +26,37 @@ export const codeBlockAttribs = (children: ChildNode[]): Record<string, string> 
   return code instanceof Element && code.name === 'code' ? code.attribs : undefined;
 };
 
+/** The code blocks of a message, in their order. */
+export type CodeBlocks = { nodes: ChildNode[]; parts: { language: string; code: string }[] };
+
+const codeBlocksOf = new WeakMap<ChildNode, CodeBlocks>();
+
+/** The code blocks of the message a node is in, itself among them when it is one. */
+export const codeBlocksAround = (node: ChildNode): CodeBlocks => {
+  let first = node;
+  while (first.parent) first = first.parent as ChildNode;
+  while (first.prev) first = first.prev;
+  const known = codeBlocksOf.get(first);
+  if (known) return known;
+
+  const blocks: CodeBlocks = { nodes: [], parts: [] };
+  const visit = (current: ChildNode) => {
+    if (!(current instanceof Element)) return;
+    if (current.name !== 'pre') {
+      current.children.forEach(visit);
+      return;
+    }
+    blocks.nodes.push(current);
+    blocks.parts.push({
+      language: codeBlockAttribs(current.children)?.class?.replace(/^language-/, '') ?? '',
+      code: extractTextFromChildren(current.children),
+    });
+  };
+  for (let top: ChildNode | null = first; top; top = top.next) visit(top);
+  codeBlocksOf.set(first, blocks);
+  return blocks;
+};
+
 /** A spoiler's reason (empty when it gives none), or undefined for anything but a spoiler. */
 export const spoilerReason = (node: DOMNode): string | undefined =>
   node instanceof Element && node.name === 'span' && 'data-mx-spoiler' in node.attribs

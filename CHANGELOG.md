@@ -73,6 +73,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - An invite from someone who left the last room you shared moves out of "Known", and a room you were removed from while your homeserver was refusing requests is noticed soon after.
 - Escape closes the emoji picker also while it loads.
 - Long messages show faster, and a message that quotes an older one further down no longer loses its first words.
+- Long code blocks in some languages are shown without colors, so that rooms with them open faster.
 
 ## [v2.0.0-alpha.15] - 2026-12-21
 

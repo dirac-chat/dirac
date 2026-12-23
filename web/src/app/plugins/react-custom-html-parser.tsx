@@ -22,7 +22,12 @@ import { Box, Chip, config, Header, Icon, IconButton, Icons, Scroll, Text, toRem
 import { IntermediateRepresentation, Opts as LinkifyOpts, OptFn } from 'linkifyjs';
 import { ErrorBoundary } from 'react-error-boundary';
 import { ChildNode } from 'domhandler';
-import { codeBlockAttribs, extractTextFromChildren, spoilerReason } from './htmlNodes';
+import {
+  codeBlockAttribs,
+  codeBlocksAround,
+  extractTextFromChildren,
+  spoilerReason,
+} from './htmlNodes';
 import { CustomEmoji } from '../components/message/CustomEmoji';
 import { NotificationText, useMentionHighlightSuppressed } from '../components/NotificationText';
 import * as css from '../styles/CustomHtml.css';
@@ -388,7 +393,12 @@ export const getHtmlParser = (
   params: HtmlParserParams
 ): HTMLReactParserOptions => {
   const renderPlainText = (text: string) => text;
-  const renderBlockCode = (code: string, props: ComponentPropsWithoutRef<'code'>) => {
+  const renderBlockCode = (
+    block: Element,
+    code: string,
+    props: ComponentPropsWithoutRef<'code'>
+  ) => {
+    const { nodes, parts } = codeBlocksAround(block);
     let lang = props.className;
     if (lang === 'language-rs') lang = 'language-rust';
     else if (lang === 'language-js') lang = 'language-javascript';
@@ -409,6 +419,8 @@ export const getHtmlParser = (
           <Suspense fallback={fallback}>
             <ReactPrism
               code={code}
+              parts={parts}
+              index={nodes.indexOf(block)}
               codeProps={{ ...props, className: lang }}
               renderText={renderPlainText}
               highlightRegex={params.highlightRegex}
@@ -488,7 +500,9 @@ export const getHtmlParser = (
           const codeAttribs = codeBlockAttribs(children);
           const codeProps = codeAttribs ? attributesToProps(codeAttribs) : {};
           return (
-            <CodeBlock content={renderBlockCode(extractTextFromChildren(children), codeProps)}>
+            <CodeBlock
+              content={renderBlockCode(domNode, extractTextFromChildren(children), codeProps)}
+            >
               {children}
             </CodeBlock>
           );

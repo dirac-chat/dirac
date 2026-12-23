@@ -11,6 +11,7 @@ import React, {
 
 import Prism from 'prismjs';
 import { NotificationText } from '../../components/NotificationText';
+import { CodePart, colorsFile, colorsPart } from './colorLimit';
 import { createPrismLoader, isPrismLanguageLoaded } from './prismLoader';
 
 import './ReactPrism.css';
@@ -43,6 +44,7 @@ export default function ReactPrism({
     const el = codeRef.current;
     if (!el) return undefined;
     const lang = getElementLanguage(el);
+    if (lang && !colorsFile(lang, el.textContent ?? '')) return undefined;
     const known = !lang || lang === 'none' || Prism.languages[lang];
     if (known) Prism.highlightElement(el);
     if (!lang || lang === 'none' || isPrismLanguageLoaded(lang)) return undefined;
@@ -61,16 +63,22 @@ export default function ReactPrism({
 /** Render syntax and notification emphasis together without mutating React-owned text. */
 export function NotificationPrism({
   code,
+  parts,
+  index,
   codeProps,
   renderText,
   highlightRegex,
 }: {
   code: string;
+  /** The code blocks of the message, and which of them this is. */
+  parts: CodePart[];
+  index: number;
   codeProps: ComponentProps<'code'>;
   renderText: (text: string) => ReactNode;
   highlightRegex?: RegExp;
 }) {
-  const language = codeProps.className?.replace(/^language-/, '') ?? '';
+  const written = codeProps.className?.replace(/^language-/, '') ?? '';
+  const language = colorsPart(parts, index) ? written : '';
   const [grammarReady, setGrammarReady] = useState(0);
 
   useEffect(() => {
@@ -84,7 +92,7 @@ export function NotificationPrism({
     };
   }, [language]);
 
-  const grammar = Prism.languages[language];
+  const grammar = language ? Prism.languages[language] : undefined;
   const content = useMemo(() => {
     if (!grammar) {
       return <NotificationText text={code} render={renderText} highlightRegex={highlightRegex} />;

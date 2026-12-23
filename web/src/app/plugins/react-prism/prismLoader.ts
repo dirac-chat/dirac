@@ -1,6 +1,9 @@
 import Prism from 'prismjs';
 import prismComponents from 'prismjs/components.json';
 
+// Else Prism colors every code block on the page by itself once it has loaded.
+Prism.manual = true;
+
 type LanguageMeta = {
   require?: string | string[];
   alias?: string | string[];
