@@ -170,6 +170,16 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - A message whose formatting cannot be read shows its plain text instead of nothing.
 - Editing a message keeps the indentation of a code block's first line, and the numbers of a list.
 
+### New chats, invitations and the start page
+
+- New chat finds people by their name: those you write with show at once, and one press looks for others on your homeserver. A whole address or a link to a person works as before.
+- Choosing someone you already have a chat with opens that chat instead of making a second one.
+- A new chat says before it starts whether its messages are encrypted. Encryption is on unless you turn it off.
+- You can copy the link to your own address on the New chat page, to send it to someone.
+- Invite people says which room or space it invites to, finds people by name, and invites several at once. It shows who is already there, invited or banned, and who could not be invited and why.
+- While no room is open, Home shows your unread rooms from all spaces and the ones active last, each with its last message.
+- With a new account, Home offers what to do first: write to someone, find or create a room, join one by its address, or set your name and picture.
+
 ### Everything else
 
 - Screen readers now say what a button does when it shows only an icon or a picture, such as Close, Back, Delete, the microphone, sound and camera buttons of a call, the groups of the emoji board, the formatting toolbar and the pictures beside messages. They also say the names of switches, checkboxes, fields and drop-downs, in the settings and elsewhere, and in the settings the explanation beside them.
