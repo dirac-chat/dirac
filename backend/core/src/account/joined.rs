@@ -40,7 +40,7 @@
 //! this device meanwhile).
 
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     pin::pin,
     sync::{
         Arc, Mutex,
@@ -276,20 +276,24 @@ impl Active {
         // The device holds the room from the join on and what was said just
         // before it, whichever the sync brought: Continuwuity's answer that
         // crosses the join can leave the join out, and Tuwunel gives a room
-        // just joined the join alone. The room list and the timeline read
-        // the event cache.
+        // just joined the join alone, or with some of what is before it. The
+        // room list and the timeline read the event cache.
         if let Some((cache, _handles)) = crate::util::room_event_cache(&room).await {
-            let (mut join_held, mut more_held) = (false, before.is_empty());
+            let mut missing: HashSet<&EventId> = before
+                .iter()
+                .filter_map(|event| event.event_id())
+                .chain([&*join_id])
+                .collect();
             cache
                 .rfind_map_event_in_memory_by(|event| {
-                    let id = event.event_id();
-                    join_held |= id == Some(&*join_id);
-                    more_held |= id.is_some() && before.iter().any(|b| b.event_id() == id);
-                    (join_held && more_held).then_some(())
+                    if let Some(id) = event.event_id() {
+                        missing.remove(id);
+                    }
+                    missing.is_empty().then_some(())
                 })
                 .await
                 .context("reading what the room holds")?;
-            if !(join_held && more_held) {
+            if !missing.is_empty() {
                 let _ = cache
                     .pagination()
                     .run_backwards_once(LOOK_BACK as u16)
