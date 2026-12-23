@@ -4,6 +4,7 @@ import {
   QueryKey,
   QueryObserverOptions,
   QueryObserverResult,
+  useQueries,
   useQuery,
   useQueryClient,
 } from '@tanstack/react-query';
@@ -36,6 +37,11 @@ export type KeptReadOptions<T> = {
    * within it reads nothing (by default every mount reads again).
    */
   fresh?: number;
+  /**
+   * How long an answer nothing shows is kept, in milliseconds (by default
+   * what the query cache does: five minutes).
+   */
+  keep?: number;
 };
 
 export type KeptRead<T> = {
@@ -129,7 +135,7 @@ const ensureEvictionListener = (client: QueryClient): void => {
 /** The query options of a kept read, for `useQuery` or a `QueryObserver`. */
 export const keptReadOptions = <T>(
   client: QueryClient,
-  { view, revision, read, enabled = true, retry = false, fresh }: KeptReadOptions<T>
+  { view, revision, read, enabled = true, retry = false, fresh, keep }: KeptReadOptions<T>
 ): QueryObserverOptions<T, Error, T, T, QueryKey> => {
   ensureEvictionListener(client);
   return {
@@ -138,6 +144,7 @@ export const keptReadOptions = <T>(
     enabled,
     retry,
     ...(fresh !== undefined ? { staleTime: fresh } : {}),
+    ...(keep !== undefined ? { gcTime: keep } : {}),
     // What makes an answer old is its revision, not the window's focus.
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
@@ -179,4 +186,13 @@ export const useKeptRead = <T>(options: KeptReadOptions<T>): KeptRead<T> => {
   const client = useQueryClient();
   const result = useQuery<T, Error, T, QueryKey>(keptReadOptions(client, options));
   return keptAnswer(client, options.view, result);
+};
+
+/** Several kept reads at once, however many there are; each as `useKeptRead` has it. */
+export const useKeptReads = <T>(reads: ReadonlyArray<KeptReadOptions<T>>): KeptRead<T>[] => {
+  const client = useQueryClient();
+  const results = useQueries({ queries: reads.map((read) => keptReadOptions(client, read)) });
+  return reads.map((read, index) =>
+    keptAnswer(client, read.view, results[index] as QueryObserverResult<T>)
+  );
 };

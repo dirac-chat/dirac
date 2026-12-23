@@ -137,6 +137,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - On a Mac with several users, each of them can have Dirac open at the same time.
 - `/acl` works in a room that has no server rules yet. Before, homeservers refused it, as it left no server allowed. It now changes only what you name, and says why when a change would let no server in or would shut out your own.
 - `/kick` and `/ban` say so, and for whom, when the homeserver refuses them. Before, nothing was said.
+- Explore Rooms replaces Explore Community. It opens from your Home list, which stays beside it, and starts with your own server. The servers are tabs: what you search for goes along from one to the next, a server you add stays until you remove it, and lists go on as you scroll. You can also paste a room's address or link into its search field.
 
 ## [v2.0.0-alpha.16] - 2026-12-22
 

@@ -64,6 +64,7 @@ const SUITES = {
   },
   'device-settings': { prefix: 'DEVICE_SETTINGS', html: ['tests/device-settings.html'] },
   'mobile-surfaces': { prefix: 'MOBILE_SURFACES', html: ['tests/mobile-surfaces.html'] },
+  'explore-rooms': { prefix: 'EXPLORE_ROOMS', html: ['tests/explore-rooms.html'] },
   'search-settings': { prefix: 'SEARCH_SETTINGS', html: ['tests/search-settings.html'] },
   'search-filters': { prefix: 'WHOLE_APP', html: ['tests/whole-app.html'] },
   'settings-stored': { prefix: 'SETTINGS_VALUES', html: ['tests/settings-values.html'] },

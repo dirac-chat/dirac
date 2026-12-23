@@ -189,8 +189,8 @@ try {
   // Message Search follows Invites in Home's list; Back returns to Home.
   const entries = await list()
     .getByRole('link')
-    .evaluateAll((links) => links.slice(0, 3).map((link) => link.innerText.split('\n')[0]));
-  assert.deepEqual(entries, ['Notifications', 'Invites', 'Message Search']);
+    .evaluateAll((links) => links.slice(0, 4).map((link) => link.innerText.split('\n')[0]));
+  assert.deepEqual(entries, ['Notifications', 'Invites', 'Message Search', 'Explore Rooms']);
   await page.getByTestId('home-message-search').click();
   await page.waitForURL(/#\/home\/search\/$/, PATIENCE);
   await eventuallyOnScreen(page.locator('input[name="searchInput"]'));

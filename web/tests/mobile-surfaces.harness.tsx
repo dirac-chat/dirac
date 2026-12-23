@@ -1,7 +1,13 @@
 import React, { useState } from 'react';
 import FocusTrap from 'focus-trap-react';
 import { createRoot } from 'react-dom/client';
-import { BrowserRouter, HashRouter, MemoryRouter, useLocation } from 'react-router-dom';
+import {
+  BrowserRouter,
+  HashRouter,
+  MemoryRouter,
+  useLocation,
+  useNavigate,
+} from 'react-router-dom';
 import { Provider, useSetAtom } from 'jotai';
 import {
   Box,
@@ -26,7 +32,6 @@ import { SettingsModal } from '../src/app/components/SettingsModal';
 import { RoomTopicViewer } from '../src/app/components/room-topic-viewer';
 import { JoinAddressPrompt } from '../src/app/components/join-address-prompt';
 import { Search } from '../src/app/features/search';
-import { AddServer } from '../src/app/pages/client/explore/Explore';
 import { PWAInstallPrompt } from '../src/app/components/pwa-install/PWAInstallPrompt';
 import { pwaInstallAtom, BeforeInstallPromptEvent } from '../src/app/state/pwaInstall';
 import { MessageSourceCodeItem, MessageReportItem } from '../src/app/features/room/message/Message';
@@ -193,6 +198,7 @@ function Harness() {
   const [openedAddress, setOpenedAddress] = useState('');
   const setPWA = useSetAtom(pwaInstallAtom);
   const location = useLocation();
+  const navigate = useNavigate();
   const close = () => setSurface('');
   const messageMenu = (
     <Menu>
@@ -213,7 +219,6 @@ function Harness() {
         )}
         <Button onClick={() => create({ kind: 'room' })}>create-room</Button>
         <Button onClick={() => create({ kind: 'space' })}>create-space</Button>
-        <AddServer />
         <Button
           onClick={() =>
             setPWA({
@@ -249,6 +254,7 @@ function Harness() {
           onOpen={(address) => {
             setOpenedAddress(address);
             close();
+            navigate(`/opened/${encodeURIComponent(address)}`);
           }}
         />
       )}

@@ -116,7 +116,7 @@ export function ServerChip({ server }: { server: string }) {
                   });
                 }}
               >
-                <Text size="B300">Explore Community</Text>
+                <Text size="B300">Rooms on {server}</Text>
               </MenuItem>
             </div>
             <Line size="300" />

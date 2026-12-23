@@ -34,6 +34,8 @@ export const accountStorageKeys = (account: string): string[] =>
     'hiddenMedia',
     'roomNotificationOverrides',
     'spaceRooms',
+    // The servers added to Explore Rooms (`useExploreServers`).
+    'exploreServers',
   ]
     .map((prefix) => `${prefix}${account}`)
     .concat([
@@ -60,9 +62,9 @@ const draftKeys = (account: string, storage: KeyStorage): string[] => {
         )
       : Object.keys(storage);
   return keys.filter(
-    (key) =>
-      key.startsWith(`dirac.draft.text:${draftOwner}`) ||
-      key.startsWith(`dirac.draft.reply:${draftOwner}`)
+    (one) =>
+      one.startsWith(`dirac.draft.text:${draftOwner}`) ||
+      one.startsWith(`dirac.draft.reply:${draftOwner}`)
   );
 };
 

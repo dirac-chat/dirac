@@ -16,13 +16,13 @@ import { AuthLayout, Login, Register, ResetPassword } from './auth';
 import {
   CREATE_PATH,
   EXPLORE_PATH,
+  EXPLORE_SERVER_PATH,
   HOME_PATH,
   LOGIN_PATH,
   REGISTER_PATH,
   RESET_PASSWORD_PATH,
   SPACE_PATH,
   _CREATE_PATH,
-  _FEATURED_PATH,
   _INVITES_PATH,
   _JOIN_PATH,
   _LOBBY_PATH,
@@ -30,11 +30,9 @@ import {
   _NOTIFICATIONS_PATH,
   _ROOM_PATH,
   _SEARCH_PATH,
-  _SERVER_PATH,
 } from './paths';
 import {
   getAppPathFromHref,
-  getExploreFeaturedPath,
   getHomePath,
   getLoginPath,
   getOriginBaseUrl,
@@ -47,7 +45,7 @@ import { ClientBindAtoms, ClientLayout, ClientRoot } from './client';
 import { Home } from './client/home';
 import { DirectCreate } from './client/direct';
 import { Invites, Notifications } from './client/inbox';
-import { Explore, FeaturedRooms, PublicRooms } from './client/explore';
+import { ExploreRooms } from '../features/explore-rooms';
 import { SpacePage } from '../features/space-rooms';
 import { CreateBox } from '../features/create';
 import { ClientCapabilities } from './client/ClientCapabilities';
@@ -330,8 +328,9 @@ export const createRouter = (
           </AuthRouteThemeManager>
         }
       >
+        {/* Explore Rooms has the Home list beside it: one element for both, so
+            that the list stays as it is on the way there and back. */}
         <Route
-          path={HOME_PATH}
           element={
             <PageRoot
               nav={
@@ -344,23 +343,27 @@ export const createRouter = (
             </PageRoot>
           }
         >
-          {mobile ? null : <Route index element={<WelcomePage />} />}
-          <Route path={_CREATE_PATH} loader={createLoader('room')} element={null} />
-          <Route
-            path={_SEARCH_PATH}
-            element={
-              <LazyPartBoundary label="Search" show="message">
-                <Suspense fallback={null}>
-                  <HomeSearch />
-                </Suspense>
-              </LazyPartBoundary>
-            }
-          />
-          <Route path={_JOIN_PATH} loader={aliasLoader} element={null} />
-          <Route path={_NOTIFICATIONS_PATH} element={<Notifications />} />
-          <Route path={_INVITES_PATH} element={<Invites />} />
-          <Route path={_NEW_CHAT_PATH} element={<DirectCreate />} />
-          <Route path={_ROOM_PATH} element={<Room scope="home" />} />
+          <Route path={HOME_PATH}>
+            {mobile ? null : <Route index element={<WelcomePage />} />}
+            <Route path={_CREATE_PATH} loader={createLoader('room')} element={null} />
+            <Route
+              path={_SEARCH_PATH}
+              element={
+                <LazyPartBoundary label="Search" show="message">
+                  <Suspense fallback={null}>
+                    <HomeSearch />
+                  </Suspense>
+                </LazyPartBoundary>
+              }
+            />
+            <Route path={_JOIN_PATH} loader={aliasLoader} element={null} />
+            <Route path={_NOTIFICATIONS_PATH} element={<Notifications />} />
+            <Route path={_INVITES_PATH} element={<Invites />} />
+            <Route path={_NEW_CHAT_PATH} element={<DirectCreate />} />
+            <Route path={_ROOM_PATH} element={<Room scope="home" />} />
+          </Route>
+          <Route path={EXPLORE_PATH} element={<ExploreRooms />} />
+          <Route path={EXPLORE_SERVER_PATH} element={<ExploreRooms />} />
         </Route>
         {/* Direct and Inbox are parts of Home; their old addresses lead there. */}
         {LEGACY_ROUTE_PATHS.map((path) => (
@@ -409,30 +412,6 @@ export const createRouter = (
           <Route path={_ROOM_PATH} element={<Room scope="space" />} />
         </Route>
         <Route path={CREATE_PATH} loader={createLoader('space')} element={null} />
-        <Route
-          path={EXPLORE_PATH}
-          element={
-            <PageRoot
-              nav={
-                <MobileFriendlyPageNav>
-                  <Explore />
-                </MobileFriendlyPageNav>
-              }
-            >
-              <Outlet />
-            </PageRoot>
-          }
-        >
-          {mobile ? null : (
-            <Route
-              index
-              loader={() => leadOn(getExploreFeaturedPath())}
-              element={<WelcomePage />}
-            />
-          )}
-          <Route path={_FEATURED_PATH} element={<FeaturedRooms />} />
-          <Route path={_SERVER_PATH} element={<PublicRooms />} />
-        </Route>
       </Route>
       <Route path="/*" element={<p>Page not found</p>} />
     </Route>

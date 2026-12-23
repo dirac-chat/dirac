@@ -26,12 +26,8 @@ import { SettingTile } from '../../../components/setting-tile';
 import { ContainerColor } from '../../../styles/ContainerColor.css';
 import {
   encodeSearchParamValueArray,
-  getExploreFeaturedPath,
-  getExplorePath,
-  getExploreServerPath,
   getSpaceLobbyPath,
   getSpacePath,
-  joinPathComponent,
   withSearchParam,
 } from '../../pathUtils';
 import { useOpenCreateBox } from '../../../state/createBox';
@@ -44,8 +40,8 @@ import { PopOut } from '../../../components/popout';
 import { useSwitchAccount } from '../../../hooks/useSwitchAccount';
 import { useAccount } from '../../../../backend/hooks';
 import { useClientConfig } from '../../../hooks/useClientConfig';
-import { readNavToActivePath } from '../../../state/navToActivePath';
-import { getMxIdServer } from '../../../utils/matrix';
+import { useSetMobileNavOpen } from '../../../state/mobileNav';
+import { EXPLORE_ROOMS, exploreStartPath } from '../../../features/explore-rooms';
 
 export type AddChoice = { account: string; name: string; picture: ReactNode };
 
@@ -75,6 +71,7 @@ export function CreateTab({ account: fixed, choices }: CreateTabProps = {}) {
   const screenSize = useScreenSizeContext();
 
   const navigate = useNavigate();
+  const setMobileNavOpen = useSetMobileNavOpen();
   const [menuCords, setMenuCords] = useState<RectCords>();
   const mobileMenu = useMenuInDrawer(menuCords);
   const [joinAddress, setJoinAddress] = useState(false);
@@ -106,18 +103,10 @@ export function CreateTab({ account: fixed, choices }: CreateTabProps = {}) {
   };
 
   const clientConfig = useClientConfig();
-  /** Where Explore opens in the account: where it was left, else its server. */
-  const explorePath = (target: string): string => {
-    if (screenSize === ScreenSize.Mobile) return getExplorePath();
-    const saved = readNavToActivePath(target, 'explore');
-    if (saved) return joinPathComponent(saved);
-    if (clientConfig.featuredCommunities?.openAsDefault) return getExploreFeaturedPath();
-    const server = getMxIdServer(target);
-    return server ? getExploreServerPath(server) : getExplorePath();
-  };
-
   const handleExplore = () => {
-    openPage(explorePath(account ?? open));
+    openPage(exploreStartPath(clientConfig, account ?? open));
+    // Asked for from the list lying over that very page.
+    if (account === undefined) setMobileNavOpen(false);
     setMenuCords(undefined);
   };
 
@@ -215,7 +204,7 @@ export function CreateTab({ account: fixed, choices }: CreateTabProps = {}) {
         data-testid="explore-tab"
       >
         <SettingTile before={<Icon size="400" src={Icons.Explore} />}>
-          <Text size="H6">Explore Community</Text>
+          <Text size="H6">{EXPLORE_ROOMS}</Text>
           <Text size="T300" priority="300">
             Find public spaces and rooms to join.
           </Text>

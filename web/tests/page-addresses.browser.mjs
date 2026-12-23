@@ -27,7 +27,6 @@ const LISTS = [
   ['/home', 'Lounge'],
   // Direct was a list of its own once, and leads to Home.
   ['/direct/', 'Lounge'],
-  ['/explore/', 'Featured'],
   ['/!harbor:example.org/', 'Dock'],
   ['/!harbor:example.org', 'Dock'],
 ];
@@ -52,8 +51,10 @@ const PAGES = [
   ['/inbox/', 'Notification Messages'],
   ['/inbox/invites/', 'Invites'],
   ['/direct/create/', 'Create Chat'],
-  ['/explore/featured/', 'Featured by Client'],
-  ['/explore/example.org/', 'example.org'],
+  // The bare one leads on to the account's own server.
+  ['/explore/', 'No public rooms'],
+  ['/explore/example.org/', 'No public rooms'],
+  ['/explore/featured/', 'No rooms found'],
   ['/!harbor:example.org/lobby/', 'Harbor'],
   ['/!harbor:example.org/search/', 'Message Search'],
   ['/home/!lounge:example.org/', 'Welcome to Lounge'],

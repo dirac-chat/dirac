@@ -86,7 +86,6 @@ export const KNOWN = {
   'src/app/components/user-profile/UserRoomProfile.tsx': { [MESSAGES.directQuery]: 1 },
   'src/app/features/room/side-search/MergedSearch.tsx': { [MESSAGES.directQuery]: 1 },
   'src/app/pages/client/ClientCapabilities.tsx': { [MESSAGES.directQuery]: 1 },
-  'src/app/pages/client/explore/Server.tsx': { [MESSAGES.directQuery]: 1 },
   // The homeserver's list, page by page.
   'src/app/pages/client/inbox/Notifications.tsx': { [MESSAGES.directQuery]: 1 },
   // `navigateRoom` itself, which keeps the search beside the open room.

@@ -608,7 +608,7 @@ const run = async (page) => {
   await otherChoice.click();
   await page.getByText(`Add to ${otherName}`).waitFor(PATIENCE);
   const shownBefore = await page.evaluate(() => document.documentElement.dataset.account);
-  await page.getByText('Explore Community', { exact: true }).click();
+  await page.getByTestId('explore-tab').click();
   await page.waitForFunction(
     (userId) => document.documentElement.dataset.account !== userId,
     shownBefore,

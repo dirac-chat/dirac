@@ -59,6 +59,7 @@ import {
 import { useSelectedRoom } from '../../../hooks/router/useSelectedRoom';
 import { useSelectedThread } from '../../../hooks/router/useSelectedThread';
 import { useRoomThreadNavigation } from '../../../hooks/router/useRoomThreadNavigation';
+import { ExploreEntry } from '../../../features/explore-rooms';
 import { useHomeRooms } from './useHomeRooms';
 import { useDirectRooms } from '../direct/useDirectRooms';
 import { useRoomList, useRooms } from '../../../hooks/useRooms';
@@ -674,6 +675,7 @@ export function Home() {
             <NotificationsNavItem />
             <InvitesNavItem />
             <MessageSearchNavItem />
+            <ExploreEntry />
           </NavCategory>
           {noRoomToDisplay ? (
             <HomeEmpty />

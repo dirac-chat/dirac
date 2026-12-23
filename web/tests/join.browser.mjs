@@ -51,11 +51,11 @@ const proxy = await matrixProxy(homeserver, (method, url) => {
   summaryRequests.push({ route, fixture: fixture?.body.name });
   if (!fixture) return undefined;
   fixture.requests.push({ route, via: url.searchParams.getAll('via') });
-  if (route === 1 && fixture.denied) {
-    return { status: 403, body: { errcode: 'M_FORBIDDEN', error: 'Preview denied' } };
-  }
   if (route < fixture.firstSupportedRoute) {
     return { status: 404, body: { errcode: 'M_UNRECOGNIZED', error: 'Unknown endpoint' } };
+  }
+  if (fixture.denied) {
+    return { status: 403, body: { errcode: 'M_FORBIDDEN', error: 'Preview denied' } };
   }
   return { body: fixture.body };
 });
@@ -215,39 +215,43 @@ const run = async (page) => {
   const listed =
     (await friend.get(`/directory/list/room/${encodeURIComponent(square)}`)).visibility ===
     'public';
-  // Explore Community is in the rail's add menu.
+  // Explore Rooms is in the rail's add menu, and opens the own server.
   await page.getByTestId('create-tab').click();
   await page.getByTestId('explore-tab').click();
   await page.waitForURL(/#\/explore\//, PATIENCE);
+  const explore = page.getByTestId('explore-rooms');
+  const listedRoom = (roomId) => explore.locator(`[data-row="${roomId}"]`);
+  await explore.locator('[data-count]').getByText(/room/).waitFor(PATIENCE);
+  assert.equal(featuredRoutes.length, 0, 'the suggestions are not asked about');
   const search = page.locator('input[name="searchInput"]');
-  await search.waitFor(PATIENCE);
+  await search.fill(marker);
+  await page.keyboard.press('Enter');
   if (listed) {
-    await search.fill(marker);
-    await page.keyboard.press('Enter');
-    // The room can be on screen before the search narrows the directory,
-    // among other rooms with their own Join buttons: its own card is used.
-    const town = card(page, `Town ${marker}`);
+    // The room can be on screen before the search narrows the directory.
+    await explore.locator('[data-count]').getByText('1 found').waitFor(PATIENCE);
+    const town = listedRoom(square);
     await town.getByText('Everyone welcome').waitFor(PATIENCE);
-    await town.getByRole('button', { name: 'Join', exact: true }).click();
-    await town.getByRole('button', { name: 'View', exact: true }).click(PATIENCE);
+    await town.getByRole('button', { name: `Join: Town ${marker}`, exact: true }).click();
+    await town.getByText('Joined', { exact: true }).waitFor(PATIENCE);
+    await town.getByRole('button', { name: `Town ${marker}`, exact: true }).click();
     await title.getByText(`Town ${marker}`, { exact: true }).waitFor(PATIENCE);
     await page.getByTestId('timeline').getByText('come on in').waitFor(PATIENCE);
   } else {
-    await search.fill(marker);
-    await page.keyboard.press('Enter');
-    await page.getByText('No communities found!').waitFor(PATIENCE);
+    await explore.getByText('No rooms found', { exact: true }).waitFor(PATIENCE);
   }
 
-  await page.getByTestId('create-tab').click();
-  await page.getByTestId('explore-tab').click();
-  await page.getByRole('link', { name: 'Featured', exact: true }).click();
-  await card(page, 'Featured harbor').getByText('Sail from here').waitFor(PATIENCE);
+  // The suggestions: the first room finds the address of summaries this
+  // homeserver knows, the next one goes there at once.
+  await page.getByTestId('home-explore-rooms').click();
+  await page.getByRole('tab', { name: 'Suggested by Dirac', exact: true }).click();
+  await listedRoom(featured).getByText('Sail from here').waitFor(PATIENCE);
   await eventually(() => deniedRoutes.length > 0, PATIENCE);
   assert.deepEqual(
     featuredRoutes,
     [1, 2].map((route) => ({ route, via: [] }))
   );
-  assert.ok(deniedRoutes.every(({ route }) => route === 1));
+  assert.deepEqual(deniedRoutes, [{ route: 2, via: [] }]);
+  await listedRoom(denied).getByRole('button').waitFor(PATIENCE);
   assert.equal(await page.getByText('Private topic', { exact: true }).count(), 0);
 
   // A room open on screen that the account is kicked from closes into its
