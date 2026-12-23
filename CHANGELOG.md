@@ -99,6 +99,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 - Screen readers are told more: which room, space or choice is the open one, whether a section, menu or toolbar is open and whether a button is busy, what sets two buttons for one person or file apart, how many unread messages, mentions or invites a room, space or account has, and, once each, that a message failed to send, a download or a call failed, something went wrong in a dialog, the connection was lost or a search has results.
 - With the keyboard, pictures in messages and "Read more" in link previews open with Enter, and closing a menu with Escape goes back to where you were instead of to the top of the window.
+- The menu key, or Shift+F10, opens the menu of the message you went to with Tab. It opened the browser's menu, and the menu key moved to the message box.
 
 ### When your homeserver is slow or refuses requests
 

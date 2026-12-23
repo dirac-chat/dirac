@@ -63,6 +63,8 @@ const shouldFocusMessageField = (evt: KeyboardEvent): boolean => {
     code === 'Tab' ||
     code === 'Space' ||
     code === 'Enter' ||
+    // It opens the menu of what has the focus.
+    code === 'ContextMenu' ||
     code === 'NumLock' ||
     code === 'ScrollLock'
   ) {

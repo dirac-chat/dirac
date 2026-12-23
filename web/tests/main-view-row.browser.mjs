@@ -322,6 +322,37 @@ await mainViewSuite((check) => {
 
   // --- With the keyboard alone ----------------------------------------------
 
+  check('the menu key opens the menu of the row with the focus', { at }, async (view) => {
+    const { page } = view;
+    await view.world('push', HARBOR, {
+      id: '$joined',
+      sender: CLEO,
+      body: { t: 'membership', userId: CLEO, change: 'joined', content: {} },
+    });
+    const event = rowOf(view, '$joined');
+    await event.waitFor();
+    for (const key of ['ContextMenu', 'Shift+F10']) {
+      await rowOf(view, '$tides').focus();
+      await page.keyboard.press(key);
+      await view.button('Copy Text').waitFor({ timeout: 3000 });
+      await page.keyboard.press('Escape');
+      await view.button('Copy Text').waitFor({ state: 'detached' });
+      await eventually(() => focused(view), '$tides', 'the focus is back on the row');
+    }
+    await page.keyboard.press('ContextMenu');
+    await page.keyboard.press('ArrowUp');
+    await eventually(() => focused(view), 'Report');
+    await page.keyboard.press('Enter');
+    await view.over.getByText('Report Message').waitFor();
+    await page.keyboard.press('Escape');
+    await view.over.getByText('Report Message').waitFor({ state: 'detached' });
+
+    await event.focus();
+    await page.keyboard.press('ContextMenu');
+    await view.button('Copy Link').waitFor({ timeout: 3000 });
+    assert.deepEqual(await view.offered(), ['Read Receipts', 'Copy Link']);
+  });
+
   check('what a row offers is reached with Tab, and gives the focus back', { at }, async (view) => {
     const { page, over } = view;
     await view.sees(view.message(TIDES));

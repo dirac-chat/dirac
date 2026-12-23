@@ -1337,6 +1337,10 @@ export const Message = as<'div', MessageProps>(
           }
         }}
         data-keyboard-focus={isFocusVisible}
+        // The menu key asks for it on the row itself, which has the focus.
+        onContextMenu={(evt) => {
+          if (evt.target === evt.currentTarget) handleContextMenu(evt);
+        }}
         onTouchStart={handleTouchStart}
         onDoubleClick={handleDoubleClick}
         ref={ref}
@@ -1788,6 +1792,10 @@ export const Event = as<'div', EventProps>(
         {...props}
         {...hoverProps}
         {...focusWithinProps}
+        // As with the menu key on a message.
+        onContextMenu={(evt) => {
+          if (evt.target === evt.currentTarget) handleContextMenu(evt);
+        }}
         ref={ref}
       >
         {(hover || !!menuAnchor) && (
