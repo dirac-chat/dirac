@@ -4,8 +4,7 @@ import { useOwnPermissions, useRoomDetails } from '../../hooks/useRoomDetails';
 import { useOpenRoomSettings } from '../../state/hooks/roomSettings';
 import { useOpenSpaceSettings } from '../../state/hooks/spaceSettings';
 import { InviteUserPrompt } from '../../components/invite-user-prompt';
-import { LeaveRoomPrompt } from '../../components/leave-room-prompt';
-import { LeaveSpacePrompt } from '../../components/leave-space-prompt';
+import { LeavePrompt } from '../../components/leave-prompt';
 import type { Doing } from '../preferences/useAct';
 import { Option, OptionGroup, OptionLine, OptionsButton } from './Options';
 import { usePageActs } from './pageActs';
@@ -55,7 +54,6 @@ export function EntryMenu({
   const joined = standing === 'joined';
   const closePrompt = () => setPrompt(undefined);
   if (!joined && !mayList) return null;
-  const LeavePrompt = space ? LeaveSpacePrompt : LeaveRoomPrompt;
 
   return (
     <>
@@ -66,72 +64,64 @@ export function EntryMenu({
         busy={doing.busy}
         onNear={() => setNear(true)}
       >
-        {(close) => {
-          const then = (act: () => void) => () => {
-            close();
-            act();
-          };
-          return (
-            <>
-              <OptionGroup>
-                {joined && sidebar && (
+        {(then) => (
+          <>
+            <OptionGroup>
+              {joined && sidebar && (
+                <Option
+                  icon={sidebar.has ? Icons.Minus : Icons.Plus}
+                  onClick={then(() => doing.run(() => sidebar.put(!sidebar.has)))}
+                >
+                  {sidebar.has ? 'Remove from sidebar' : 'Add to sidebar'}
+                </Option>
+              )}
+              {joined && <InviteOption roomId={roomId} onClick={then(() => setPrompt('invite'))} />}
+              {joined && (
+                <Option
+                  icon={Icons.Setting}
+                  onClick={then(() =>
+                    (space ? openSpaceSettings : openRoomSettings)(roomId, acts.spaceId)
+                  )}
+                >
+                  {space ? 'Space settings' : 'Room settings'}
+                </Option>
+              )}
+              {mayList && (
+                <>
                   <Option
-                    icon={sidebar.has ? Icons.Minus : Icons.Plus}
-                    onClick={then(() => doing.run(() => sidebar.put(!sidebar.has)))}
-                  >
-                    {sidebar.has ? 'Remove from sidebar' : 'Add to sidebar'}
-                  </Option>
-                )}
-                {joined && (
-                  <InviteOption roomId={roomId} onClick={then(() => setPrompt('invite'))} />
-                )}
-                {joined && (
-                  <Option
-                    icon={Icons.Setting}
+                    icon={Icons.Flag}
                     onClick={then(() =>
-                      (space ? openSpaceSettings : openRoomSettings)(roomId, acts.spaceId)
+                      doing.run(() => acts.suggest(parentId, roomId, !suggested))
                     )}
                   >
-                    {space ? 'Space settings' : 'Room settings'}
+                    {suggested ? 'Not suggested' : 'Make suggested'}
                   </Option>
-                )}
-                {mayList && (
-                  <>
-                    <Option
-                      icon={Icons.Flag}
-                      onClick={then(() =>
-                        doing.run(() => acts.suggest(parentId, roomId, !suggested))
-                      )}
-                    >
-                      {suggested ? 'Not suggested' : 'Make suggested'}
-                    </Option>
-                    <Option
-                      critical
-                      icon={Icons.Cross}
-                      onClick={then(() => doing.run(() => acts.remove(parentId, roomId)))}
-                    >
-                      Remove from {acts.nameOf(parentId)}
-                    </Option>
-                  </>
-                )}
-              </OptionGroup>
-              {joined && (
-                <>
-                  <OptionLine />
-                  <OptionGroup>
-                    <Option
-                      critical
-                      icon={Icons.ArrowGoLeft}
-                      onClick={then(() => setPrompt('leave'))}
-                    >
-                      {space ? 'Leave space' : 'Leave room'}
-                    </Option>
-                  </OptionGroup>
+                  <Option
+                    critical
+                    icon={Icons.Cross}
+                    onClick={then(() => doing.run(() => acts.remove(parentId, roomId)))}
+                  >
+                    Remove from {acts.nameOf(parentId)}
+                  </Option>
                 </>
               )}
-            </>
-          );
-        }}
+            </OptionGroup>
+            {joined && (
+              <>
+                <OptionLine />
+                <OptionGroup>
+                  <Option
+                    critical
+                    icon={Icons.ArrowGoLeft}
+                    onClick={then(() => setPrompt('leave'))}
+                  >
+                    {space ? 'Leave space' : 'Leave room'}
+                  </Option>
+                </OptionGroup>
+              </>
+            )}
+          </>
+        )}
       </OptionsButton>
       {prompt === 'invite' && <InviteUserPrompt roomId={roomId} requestClose={closePrompt} />}
       {prompt === 'leave' && (

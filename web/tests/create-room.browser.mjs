@@ -647,6 +647,26 @@ check('every way out leaves one where one was, and what was typed is gone', asyn
 });
 
 check(
+  'closed, the focus is back where it was',
+  async (view) => {
+    const at = await openBox(view);
+    await at.page.keyboard.press('Escape');
+    await gone(at);
+    await eventually(() => at.page.evaluate(() => document.activeElement?.textContent), 'New room');
+    const inSpace = await openBox(view, { inSpace: true });
+    await inSpace.page.keyboard.press('Escape');
+    await gone(inSpace);
+    await eventually(
+      () => inSpace.page.evaluate(() => document.activeElement?.getAttribute('aria-label')),
+      'Add to Night Sky'
+    );
+    await at.done();
+    await inSpace.done();
+  },
+  ['wide', 'tablet']
+);
+
+check(
   'a window made narrow and wide again keeps what was typed',
   async (view) => {
     const at = await openBox(view);

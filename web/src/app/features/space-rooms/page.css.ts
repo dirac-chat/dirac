@@ -4,6 +4,7 @@ import { diracColor } from '../../../colors.css';
 import { GROUP_HEADING, LINE, LINE_DISTANCE } from '../../styles/listMeasure';
 import { pageWidth } from '../preferences/width.css';
 import { faint, hairline } from '../preferences/tints';
+import * as frame from '../preferences/frame.css';
 import * as rows from '../preferences/rows.css';
 
 /*
@@ -117,16 +118,19 @@ export const Tools = style({
   gap: config.space.S200,
   '@container': { [compact]: { selectors: { '&[data-tools=false]': { display: 'none' } } } },
 });
-export const Find = style({
-  flex: '1 1 0',
-  height: toRem(36),
-  borderRadius: config.radii.R400,
-  '@media': { [coarse]: { height: toRem(44) } },
-});
-export const FindInput = style({
-  fontSize: toRem(15),
-  '@media': { [coarse]: { fontSize: toRem(16) } },
-});
+export const Find = style([
+  frame.SearchField,
+  {
+    flex: '1 1 0',
+    height: toRem(36),
+    borderRadius: config.radii.R400,
+    '@media': { [coarse]: { height: toRem(44) } },
+  },
+]);
+export const FindInput = style([
+  frame.SearchInput,
+  { fontSize: toRem(15), '@media': { [coarse]: { fontSize: toRem(16) } } },
+]);
 export const Notice = style([rows.Notice, { margin: 0 }]);
 export const NoticeAbove = style([rows.Notice, { margin: `${toRem(LINE_DISTANCE)} 0 0` }]);
 export const NoticeInGroup = style([rows.Notice, { margin: `${toRem(LINE_DISTANCE)} 0` }]);

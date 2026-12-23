@@ -40,7 +40,7 @@ import { copyToClipboard } from '../../utils/dom';
 import { copyRoomLinkWithVia } from '../../utils/copyRoomLink';
 import { usePushNotice } from '../../hooks/useNotice';
 import { UseStateProvider } from '../../components/UseStateProvider';
-import { LeaveRoomPrompt } from '../../components/leave-room-prompt';
+import { LeavePrompt } from '../../components/leave-prompt';
 import { stopPropagation } from '../../utils/keyboard';
 import { getMatrixToRoom } from '../../plugins/matrix-to';
 import { isRoomAlias } from '../../utils/matrix';
@@ -290,7 +290,7 @@ const RoomNavItemMenu = forwardRef<HTMLDivElement, RoomNavItemMenuProps>(
                   </Text>
                 </MenuItem>
                 {promptLeave && (
-                  <LeaveRoomPrompt
+                  <LeavePrompt
                     roomId={room.roomId}
                     onDone={requestClose}
                     onCancel={() => setPromptLeave(false)}

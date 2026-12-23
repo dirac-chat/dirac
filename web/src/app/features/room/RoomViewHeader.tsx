@@ -40,7 +40,7 @@ import * as css from './RoomViewHeader.css';
 import { copyToClipboard } from '../../utils/dom';
 import { copyRoomLinkWithVia } from '../../utils/copyRoomLink';
 import { usePushNotice } from '../../hooks/useNotice';
-import { LeaveRoomPrompt } from '../../components/leave-room-prompt';
+import { LeavePrompt } from '../../components/leave-prompt';
 import { InviteUserPrompt } from '../../components/invite-user-prompt';
 import { RoomNotificationModeSwitcher } from '../../components/RoomNotificationSwitcher';
 import {
@@ -817,7 +817,7 @@ export function RoomViewHeader({
             />
           )}
           {dialog === 'leave' && (
-            <LeaveRoomPrompt
+            <LeavePrompt
               roomId={room.roomId}
               onDone={() => setDialog(undefined)}
               onCancel={() => setDialog(undefined)}

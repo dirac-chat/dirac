@@ -351,6 +351,18 @@ check(
   }
 );
 
+check('leaving a space one can only be invited to says so', async (view) => {
+  const at = await open(view, 'rule=invite');
+  await at.main.getByRole('button', { name: 'More options' }).click();
+  await at.page.getByRole('menuitem', { name: 'Leave space' }).click();
+  await at.page.getByRole('heading', { name: 'Leave Night Sky?' }).waitFor();
+  await at.page.getByText('You need a new invitation to come back.', { exact: true }).waitFor();
+  await at.page.getByRole('button', { name: 'Cancel' }).click();
+  await at.page.getByTestId('leave-prompt').waitFor({ state: 'detached' });
+  assert.equal((await at.calls('room.leave')).length, 0);
+  await at.done();
+});
+
 check('a room added by someone else loads and shows; one taken out leaves', async (view) => {
   const at = await open(view, 'admin=1');
   await eventually(at.rows, [...TOP_ROOMS, 'gone']);
@@ -469,12 +481,43 @@ check(
   }
 );
 
+check(
+  'the field to find a room is high enough for a finger',
+  async (view) => {
+    const at = await open(view);
+    const field = at.main.getByPlaceholder(/^Find a room/).locator('..');
+    assert.ok((await field.boundingBox()).height >= 44);
+    await at.done();
+  },
+  ['tablet', 'phone']
+);
+
 check('leaving asks first', async (view) => {
   const at = await open(view);
   await choose(at, 'General', 'Leave room');
   const leave = at.page.getByRole('button', { name: 'Leave', exact: true });
   await leave.waitFor();
-  assert.equal((await at.calls('room.leave')).length, 0);
+  await at.page.getByRole('heading', { name: 'Leave General?' }).waitFor();
+  assert.equal(await at.page.getByText('You need a new invitation').count(), 0);
+  assert.deepEqual(await unevenButtons(at.page), []);
+  if (view === 'wide') {
+    // Neither button has the focus, and it goes back to the menu's button.
+    const focused = () => at.page.evaluate(() => document.activeElement?.getAttribute('role'));
+    assert.equal(await focused(), 'dialog');
+    await at.page.keyboard.press('Escape');
+    await leave.waitFor({ state: 'detached' });
+    const label = () => at.page.evaluate(() => document.activeElement?.getAttribute('aria-label'));
+    await eventually(label, 'Options for General');
+    await choose(at, 'General', 'Leave room');
+  }
+  await at.world(() => {
+    window.spacePage.world.failing.leave = 'Not now.';
+  });
+  await leave.click();
+  await at.page.getByRole('alert').getByText('Not now.').waitFor();
+  await at.world(() => {
+    delete window.spacePage.world.failing.leave;
+  });
   await leave.click();
   await eventually(() => at.row('general').getAttribute('data-standing'), 'open');
   await at.row('general').getByRole('button', { name: 'Join: General' }).waitFor();
@@ -908,6 +951,15 @@ if (shots) {
     await at.page.getByRole('menu').waitFor();
   };
   const find = (words) => (at) => at.main.getByPlaceholder(/^Find a room/).fill(words);
+  const leaveRoom = async (at) => {
+    await choose(at, 'General', 'Leave room');
+    await at.page.getByTestId('leave-prompt').waitFor();
+  };
+  const leaveSpace = async (at) => {
+    await at.main.getByRole('button', { name: 'More options' }).click();
+    await at.page.getByRole('menuitem', { name: 'Leave space' }).click();
+    await at.page.getByTestId('leave-prompt').waitFor();
+  };
   const PICTURES = [
     ['n-lobby.dark', 'wide', 'accounts=3', undefined, members],
     ['n-lobby.light', 'wide', '', undefined, { ...members, colorScheme: 'light' }],
@@ -919,6 +971,9 @@ if (shots) {
     ['n-lobby-many.dark', 'wide', 'more=48', find('comets 4'), members],
     ['n-lobby-slow.dark', 'wide', 'listing=hold', undefined, members],
     ['n-lobby-broken.dark', 'wide', `listing=${BROKEN}`, broken, members],
+    ['n-lobby-leave.dark', 'wide', '', leaveRoom, members],
+    ['n-lobby-leave.phone', 'phone', '', leaveRoom, twice],
+    ['n-lobby-leave-closed.dark', 'wide', 'rule=invite', leaveSpace, members],
     ['n-lobby.phone', 'phone', '', undefined, twice],
     ['n-lobby.phonelight', 'phone', '', undefined, { ...twice, colorScheme: 'light' }],
     ['n-lobby-admin.phone', 'phone', 'admin=1', undefined, twice],

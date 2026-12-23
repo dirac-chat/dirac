@@ -672,6 +672,7 @@ export class SpaceWorld {
       return { roomId: idOrAlias };
     });
     backend.handle('room.leave', async ({ roomId }) => {
+      if (this.failing.leave) throw backendError('network', this.failing.leave);
       this.change(roomId, { membership: 'left' });
       return null;
     });

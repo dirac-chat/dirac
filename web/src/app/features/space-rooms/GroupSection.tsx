@@ -1,6 +1,6 @@
 import React, { ReactNode, useRef, useState } from 'react';
 import classNames from 'classnames';
-import { Icon, Icons, RectCords, Text, config } from 'folds';
+import { Icon, Icons, Text, config } from 'folds';
 import { AddExistingModal } from '../add-existing';
 import { useOpenCreateBox } from '../../state/createBox';
 import { Act } from '../preferences/controls';
@@ -17,7 +17,7 @@ import {
   SuggestedTag,
   WaitingRows,
 } from './EntryParts';
-import { Option, OptionGroup, OptionLine, OptionMenu } from './Options';
+import { Option, OptionGroup, OptionLine, OptionMenu, useMenu } from './Options';
 import { Topic } from './Topic';
 import type { Movable } from './useArranging';
 import type { GroupView, Shown } from './view';
@@ -26,26 +26,23 @@ import * as css from './page.css';
 /** What can be put into a group, made new or taken from the account's rooms. */
 export function AddMenu({ spaceId, name }: { spaceId: string; name: string }) {
   const create = useOpenCreateBox();
-  const button = useRef<HTMLSpanElement>(null);
-  const [cords, setCords] = useState<RectCords>();
+  const button = useRef<HTMLElement>(null);
+  const { cords, open, close, then } = useMenu(button);
   const [existing, setExisting] = useState<'room' | 'space'>();
   const label = `Add to ${name}`;
-  const then = (act: () => void) => () => {
-    setCords(undefined);
-    act();
-  };
   return (
     <>
-      <span ref={button} style={{ display: 'contents' }}>
-        <Act
-          icon={Icons.Plus}
-          label={label}
-          onClick={() => setCords(button.current?.firstElementChild?.getBoundingClientRect())}
-        >
+      <span
+        ref={(span) => {
+          button.current = span?.querySelector('button') ?? null;
+        }}
+        style={{ display: 'contents' }}
+      >
+        <Act icon={Icons.Plus} label={label} onClick={open}>
           Add
         </Act>
       </span>
-      <OptionMenu label={label} cords={cords} onClose={() => setCords(undefined)}>
+      <OptionMenu label={label} cords={cords} onClose={close}>
         <OptionGroup>
           <Option icon={Icons.Plus} onClick={then(() => create({ kind: 'room', spaceId }))}>
             New room

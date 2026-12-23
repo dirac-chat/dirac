@@ -66,7 +66,7 @@ import { useRecursiveChildScope, useSpaceChildren } from '../../../state/hooks/r
 import { roomToParentsAtom } from '../../../state/room/roomToParents';
 import { useRoomsUnread } from '../../../state/hooks/unread';
 import { UseStateProvider } from '../../../components/UseStateProvider';
-import { LeaveSpacePrompt } from '../../../components/leave-space-prompt';
+import { LeavePrompt } from '../../../components/leave-prompt';
 import { copyToClipboard } from '../../../utils/dom';
 import { useClosedNavCategoriesAtom } from '../../../state/hooks/closedNavCategories';
 import { stopPropagation } from '../../../utils/keyboard';
@@ -222,7 +222,7 @@ const SpaceMenu = forwardRef<HTMLDivElement, SpaceMenuProps>(({ spaceId, request
                 </Text>
               </MenuItem>
               {promptLeave && (
-                <LeaveSpacePrompt
+                <LeavePrompt
                   roomId={spaceId}
                   onDone={requestClose}
                   onCancel={() => setPromptLeave(false)}

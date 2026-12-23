@@ -1,0 +1,92 @@
+import React, { useId, useRef } from 'react';
+import { Dialog, Text } from 'folds';
+import classNames from 'classnames';
+import { useCommand } from '../../../backend/hooks';
+import { JoinRule } from '../../../types/matrix/room';
+import { Act } from '../../features/preferences/controls';
+import { Problem, useAct } from '../../features/preferences/useAct';
+import { Reach } from '../../features/space-rooms/page.css';
+import { useRoomSummary } from '../../hooks/useRooms';
+import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
+import { stopPropagation } from '../../utils/keyboard';
+import { mobileOrTablet } from '../../utils/user-agent';
+import { DrawerOrModal } from '../drawer/DrawerOrModal';
+import * as css from './LeavePrompt.css';
+
+/** Asks before a room or a space is left; leaving a space leaves the rooms in it alone. */
+export function LeavePrompt({
+  roomId,
+  onDone,
+  onCancel,
+}: {
+  roomId: string;
+  onDone: () => void;
+  onCancel: () => void;
+}) {
+  const id = useId();
+  const command = useCommand();
+  const room = useRoomSummary(roomId);
+  // Once it is left the list no longer has it: the question keeps its words.
+  const known = useRef(room);
+  if (room) known.current = room;
+  const { name, joinRule, isSpace } = known.current ?? {};
+  const leaving = useAct();
+  const frame = useRef<HTMLDivElement>(null);
+  const sheet = useScreenSizeContext() === ScreenSize.Mobile || mobileOrTablet();
+  const title = `Leave ${name ?? (isSpace ? 'this space' : 'this room')}?`;
+
+  const leave = async () => {
+    if (await leaving.run(() => command('room.leave', { roomId }))) onDone();
+  };
+  const content = (
+    <div className={css.Body} data-testid="leave-prompt">
+      {/* A sheet says its name itself. */}
+      <Text as="h2" id={id} size="H4" className={css.Title} aria-hidden={sheet}>
+        {title}
+      </Text>
+      {joinRule === JoinRule.Invite && (
+        <Text size="T300">You need a new invitation to come back.</Text>
+      )}
+      <Problem>{leaving.problem}</Problem>
+      <div className={classNames(css.Acts, Reach)} data-wide={sheet}>
+        <Act onClick={onCancel}>Cancel</Act>
+        <Act tone="Critical" busy={leaving.busy} onClick={leave}>
+          Leave
+        </Act>
+      </div>
+    </div>
+  );
+  return (
+    <DrawerOrModal
+      open
+      desktopContent
+      scope="leave"
+      label={title}
+      requestClose={onCancel}
+      focusTrapOptions={{
+        // Neither button: Enter pressed twice by mistake leaves nothing.
+        initialFocus: () => frame.current ?? false,
+        fallbackFocus: () => frame.current ?? document.body,
+        returnFocusOnDeactivate: true,
+        clickOutsideDeactivates: true,
+        escapeDeactivates: stopPropagation,
+      }}
+    >
+      {sheet ? (
+        content
+      ) : (
+        <Dialog
+          ref={frame}
+          className={css.Frame}
+          variant="Surface"
+          role="dialog"
+          aria-modal
+          aria-labelledby={id}
+          tabIndex={-1}
+        >
+          {content}
+        </Dialog>
+      )}
+    </DrawerOrModal>
+  );
+}

@@ -1,4 +1,5 @@
-import React, { ReactNode, useState } from 'react';
+import React, { ReactNode, RefObject, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { FocusTrap } from 'focus-trap-react';
 import {
   Box,
@@ -59,6 +60,26 @@ export function OptionLine() {
   return <Line variant="Surface" size="300" />;
 }
 
+/** Makes the handler of something in a menu: the menu closes, and it is done. */
+export type Then = (act: () => void) => () => void;
+
+/**
+ * A menu's place, by the button that opens it. What is chosen in it is done
+ * once the menu is gone and the button has the focus: a dialog it opens gives
+ * the focus back there.
+ */
+export const useMenu = (button: RefObject<HTMLElement | null>) => {
+  const [cords, setCords] = useState<RectCords>();
+  const close = () => setCords(undefined);
+  const open = () => setCords(button.current?.getBoundingClientRect());
+  const then: Then = (act) => () => {
+    flushSync(close);
+    button.current?.focus({ preventScroll: true });
+    act();
+  };
+  return { cords, open, close, then };
+};
+
 /** The menu that `children` make up, at whatever was pressed; a sheet on a phone. */
 export function OptionMenu({
   label,
@@ -116,10 +137,10 @@ export function OptionsButton({
   className?: string;
   /** The pointer or the focus came to it: what the menu needs can be loaded. */
   onNear?: () => void;
-  children: (close: () => void) => ReactNode;
+  children: (then: Then) => ReactNode;
 }) {
-  const [cords, setCords] = useState<RectCords>();
-  const close = () => setCords(undefined);
+  const button = useRef<HTMLButtonElement>(null);
+  const { cords, open, close, then } = useMenu(button);
   const icon = size === 'small' ? '100' : '400';
   return (
     <>
@@ -136,9 +157,8 @@ export function OptionsButton({
         aria-busy={busy || undefined}
         onPointerEnter={onNear}
         onFocus={onNear}
-        onClick={(evt: React.MouseEvent<HTMLButtonElement>) =>
-          setCords(evt.currentTarget.getBoundingClientRect())
-        }
+        onClick={open}
+        ref={button}
       >
         {busy ? (
           <Spinner size="100" variant="Secondary" />
@@ -147,7 +167,7 @@ export function OptionsButton({
         )}
       </IconButton>
       <OptionMenu label={label} cords={cords} onClose={close}>
-        {children(close)}
+        {children(then)}
       </OptionMenu>
     </>
   );
