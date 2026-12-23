@@ -348,6 +348,17 @@ await mainViewSuite((check) => {
     }
   );
 
+  check(
+    'at midnight, the messages of the day are said to be of yesterday',
+    { at, now: Date.UTC(2031, 4, 14, 23, 59, 56) },
+    async (view) => {
+      await view.world('push', HARBOR, { id: '$late', sender: CLEO, text: 'Good night' });
+      const time = rowOf(view, '$late').locator('time');
+      assert.equal(await time.innerText(), '11:59 PM');
+      await eventually(() => time.innerText(), 'Yesterday 11:59 PM');
+    }
+  );
+
   // --- Nothing is drawn anew ------------------------------------------------
 
   check('a row is kept, whatever is told of it or the room', { at }, async (view) => {
