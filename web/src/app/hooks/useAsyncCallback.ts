@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { useAlive } from './useAlive';
 
@@ -109,21 +109,3 @@ export const useAsyncCallback = <TData, TError, TArgs extends unknown[]>(
   const [state, setState] = useState<AsyncState<TData, TError>>({ status: AsyncStatus.Idle });
   return [state, useAsync(asyncCallback, setState)];
 };
-
-/**
- * What `read` answers, for a view that shows it from the start: asked on
- * mounting and for each new `read`. The function asks once more.
- */
-export function useAsyncCallbackValue<TData, TError>(read: AsyncCallback<[], TData>) {
-  const asked = useAsyncCallback<TData, TError, []>(read);
-  const ask = asked[1];
-
-  useEffect(() => {
-    const failed = () => {
-      // Nobody waits for this call: the view finds the error in the state.
-    };
-    ask().then(undefined, failed);
-  }, [ask]);
-
-  return asked;
-}

@@ -6,12 +6,7 @@ import React, { ReactNode, StrictMode, useLayoutEffect } from 'react';
 import { flushSync } from 'react-dom';
 import { Root, createRoot } from 'react-dom/client';
 import { AccountProvider } from '../src/backend/hooks';
-import {
-  AsyncState,
-  useAsync,
-  useAsyncCallback,
-  useAsyncCallbackValue,
-} from '../src/app/hooks/useAsyncCallback';
+import { AsyncState, useAsync, useAsyncCallback } from '../src/app/hooks/useAsyncCallback';
 import { useAlive } from '../src/app/hooks/useAlive';
 import { useDebounce } from '../src/app/hooks/useDebounce';
 import { useDocumentFocusChange } from '../src/app/hooks/useDocumentFocusChange';
@@ -199,9 +194,6 @@ const api = {
   ),
   asyncCallback: new Mounted(({ by }: { by: string }) =>
     useAsyncCallback<unknown, unknown, unknown[]>(readerOf(by))
-  ),
-  asyncValue: new Mounted(({ by }: { by: string }) =>
-    useAsyncCallbackValue<unknown, unknown>(readerOf(by))
   ),
   alive: new Mounted((_: { again?: number }) => useAlive()),
   listFocus: new Mounted(({ size, initial }: { size: number; initial: number }) =>

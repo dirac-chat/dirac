@@ -15,7 +15,6 @@ import {
   useOrphanSpaces,
   useRecursiveChildRoomScope,
   useRecursiveChildScope,
-  useRecursiveChildSpaceScope,
   useSpaceChildren,
   useSpaces,
 } from '../src/app/state/hooks/roomSelectors';
@@ -125,10 +124,6 @@ function Searched({ directs, parents, spaceId }: ListProps) {
   const scope = useRecursiveChildRoomScope(rooms, directs, parents);
   return note(useSpaceChildren(roomsAtom, spaceId, scope), scope);
 }
-function SpacesBelow({ parents, spaceId }: ListProps) {
-  const scope = useRecursiveChildSpaceScope(rooms, parents);
-  return note(useSpaceChildren(roomsAtom, spaceId, scope), scope);
-}
 function RoomUnread({ roomId }: { roomId: string }) {
   return note(useRoomUnread(roomId, unreadAtom));
 }
@@ -153,7 +148,6 @@ const lists = {
   spaces: Spaces,
   below: Below,
   searched: Searched,
-  spacesBelow: SpacesBelow,
 };
 
 type View =

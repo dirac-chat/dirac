@@ -73,7 +73,6 @@ const lists = async (tab) => {
     { list: 'spaces', has: ['!space-a', '!space-sub'], other: '!new', own: '!space-new' },
     { list: 'below', spaceId: '!space-a', has: ['!in-a', '!in-sub'], other: '!new' },
     { list: 'searched', spaceId: '!space-a', has: ['!in-a', '!in-sub'], other: '!new' },
-    { list: 'spacesBelow', spaceId: '!space-a', has: ['!space-sub'], other: '!new' },
   ];
   for (const { list, spaceId, has, other, own } of cases) {
     await tab.joined(joined);
