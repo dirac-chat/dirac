@@ -86,6 +86,7 @@ function ProfileSection({ who }: { who: AccountSummary }) {
           face={<AccountFace who={who} size={64} round={14} />}
           has={!!who.avatarUrl}
           save={(url) => command('profile.setAvatar', { url })}
+          lasts={{ id: 'account', name: nameOf(who) }}
         />
       </EditableProvider>
       {allowed && maySetBanner(allowed) && <BannerRow who={who} />}

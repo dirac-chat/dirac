@@ -417,6 +417,30 @@ check('Overview: another picture, and none', async (view) => {
   await done();
 });
 
+check('Overview: a picture goes to its own room, whatever is open by then', async (view) => {
+  const { page, settings, heading, done } = await open(view, { at: at(ASTRO, 'overview') });
+  await inWorld(page, `world.backend.hold((method) => method === 'media.upload')`);
+  await chooseFiles(
+    page,
+    settings.getByRole('button', { name: 'Change the picture of the room' }),
+    'tests/fixtures/pack-media/small.png'
+  );
+  await eventually(async () => (await asked(page, 'media.upload')).length, 1);
+  await page.evaluate((to) => {
+    window.location.hash = `#/home/!room:harbor.example?${to}`;
+  }, at(SKY, 'overview'));
+  await settings.getByRole('button', { name: 'Change the picture of the space' }).waitFor();
+  await heading('Overview').waitFor();
+  await inWorld(page, 'world.backend.letGo()');
+  await eventually(
+    async () =>
+      (await setBy(page, 'm.room.avatar')).map(({ roomId, content }) => [roomId, content]),
+    [[ASTRO, { url: 'mxc://harbor.example/new-picture' }]]
+  );
+  assert.equal(await settings.getByRole('button', { name: /^Cancel/ }).count(), 0);
+  await done();
+});
+
 // Access.
 
 const RULES = 'm.room.join_rules';

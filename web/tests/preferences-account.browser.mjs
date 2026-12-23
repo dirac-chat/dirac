@@ -984,6 +984,93 @@ check('Account: a picture that did not go up is given up with Remove', async (vi
   await done();
 });
 
+/** Opens another page than the settings, or the settings at `at`. */
+const goTo = (page, at = '') =>
+  page.evaluate((to) => {
+    window.location.hash = `#/home/!room:harbor.example${to}`;
+  }, at);
+const ACCOUNT = '?settings=account';
+const HOLD_UPLOAD = `world.backend.hold((method) => method === 'media.upload')`;
+const LET_GO = 'world.backend.letGo()';
+
+/** Chooses another picture, which stays on its way until `LET_GO`. */
+const chooseSlowly = async ({ page, row }) => {
+  await inWorld(page, HOLD_UPLOAD);
+  await chooseFiles(
+    page,
+    row('picture').getByRole('button', { name: 'Change the picture of Mika Arai' }),
+    'tests/fixtures/pack-media/small.png'
+  );
+  await eventually(async () => (await asked(page, 'media.upload')).length, 1);
+};
+
+check('Account: a picture goes up after its page is left, and shows there again', async (view) => {
+  const at = await open(view, { at: 'settings=account' });
+  const { page, row, settings, done } = at;
+  await chooseSlowly(at);
+  await goTo(page);
+  await settings.waitFor({ state: 'detached' });
+  await goTo(page, ACCOUNT);
+  await row('picture').getByRole('status').getByText('Uploading').waitFor();
+  await goTo(page);
+  await settings.waitFor({ state: 'detached' });
+  await inWorld(page, LET_GO);
+  await eventually(() => asked(page, 'profile.setAvatar'), [{ url: NEW_PICTURE }]);
+  assert.equal((await asked(page, 'media.upload')).length, 1);
+
+  // It can still be given up from there.
+  await goTo(page, ACCOUNT);
+  await chooseFiles(
+    page,
+    row('picture').getByRole('button', { name: 'Change the picture of Mika Arai' }),
+    'tests/fixtures/pack-media/small.png'
+  );
+  await eventually(async () => (await asked(page, 'profile.setAvatar')).length, 2);
+  await inWorld(page, HOLD_UPLOAD);
+  const change = row('picture').getByRole('button', { name: 'Change the picture of Mika Arai' });
+  await chooseFiles(page, change, 'tests/fixtures/pack-media/small.png');
+  await eventually(async () => (await asked(page, 'media.upload')).length, 3);
+  await goTo(page);
+  await settings.waitFor({ state: 'detached' });
+  await goTo(page, ACCOUNT);
+  await row('picture').getByRole('button', { name: 'Cancel' }).click();
+  await change.waitFor();
+  await inWorld(page, LET_GO);
+  await page.waitForTimeout(200);
+  assert.equal((await asked(page, 'profile.setAvatar')).length, 2);
+  await done();
+});
+
+check('Account: a picture that fails after its page is left is told', async (view) => {
+  const at = await open(view, { at: 'settings=account' });
+  const { page, row, settings, done } = at;
+  await inWorld(page, `world.refuse('profile.setAvatar', 'The homeserver is away')`);
+  await chooseSlowly(at);
+  await goTo(page);
+  await settings.waitFor({ state: 'detached' });
+  await inWorld(page, LET_GO);
+  const words = 'The picture of Mika Arai was not changed. The homeserver is away';
+  const told = page.getByText(words, { exact: true });
+  await told.last().waitFor();
+  await page.getByRole('button', { name: 'Retry' }).click();
+  await eventually(async () => (await asked(page, 'profile.setAvatar')).length, 2);
+  await told.last().waitFor();
+
+  // Back on the page it stands there, and only there.
+  await goTo(page, ACCOUNT);
+  await row('picture').getByText('The homeserver is away').waitFor();
+  await eventually(() => told.count(), 0);
+  await inWorld(page, 'world.heal()');
+  await row('picture').getByRole('button', { name: 'Try again' }).click();
+  await eventually(async () => (await asked(page, 'profile.setAvatar')).length, 3);
+  await row('picture')
+    .getByRole('button', { name: /^Change/ })
+    .waitFor();
+  assert.equal(await row('picture').getByRole('alert').count(), 0);
+  assert.equal((await asked(page, 'media.upload')).length, 1);
+  await done();
+});
+
 check('Account: a photo does not say where it was taken', async (view) => {
   const { page, row, done } = await open(view, { at: 'settings=account' });
   await chooseFiles(

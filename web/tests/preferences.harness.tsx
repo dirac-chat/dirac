@@ -45,6 +45,7 @@ import {
   useSettingsPlace,
 } from '../src/app/features/preferences/useSettingsPlace';
 import { MessageKeysProvider } from '../src/app/features/recovery/MessageKeysProvider';
+import { ReadFailureToasts } from '../src/app/features/room/NoticeToasts';
 import { notifierSettingsKeptAtom } from '../src/app/state/notifierSettingsKept';
 import { settings } from '../src/app/state/preferences';
 import { linkSettings } from '../src/app/state/preferences/link';
@@ -242,7 +243,9 @@ createRoot(document.getElementById('root')!).render(
                 <ClientInitStorageAtom>
                   <AuthRouteThemeManager>
                     <MessageKeysProvider>
-                      <Harness />
+                      <ReadFailureToasts>
+                        <Harness />
+                      </ReadFailureToasts>
                     </MessageKeysProvider>
                   </AuthRouteThemeManager>
                 </ClientInitStorageAtom>

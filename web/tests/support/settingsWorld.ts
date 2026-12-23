@@ -445,6 +445,7 @@ export class SettingsWorld {
         return null;
       })
       .handle('media.upload', () => ({ url: 'mxc://harbor.example/new-picture' }))
+      .handle('media.cancelUpload', () => null)
       .handle('crypto.backupInfo', (_, id = MIKA) => ({ ...this.backup[id] }))
       .handle('crypto.backupDeletionPlan', () => ({
         kind: 'delete' as const,

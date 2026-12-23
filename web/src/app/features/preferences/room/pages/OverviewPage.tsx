@@ -111,6 +111,7 @@ export function OverviewPage() {
             />
           }
           has={!!picture}
+          lasts={{ id: room.roomId, name: room.name }}
           save={(url) =>
             // Its size and kind were those of the picture before.
             change(StateEvent.RoomAvatar, (now) => {

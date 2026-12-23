@@ -5,7 +5,7 @@ import { Act } from './controls';
 import { useEditable } from './editable';
 import { Row } from './rows';
 import { Problem, useAct } from './useAct';
-import { usePictureUpload } from './usePictureUpload';
+import { PictureOf, usePictureUpload } from './usePictureUpload';
 
 /** The picture of an account, a room or a space, with what changes it. */
 export function PictureRow({
@@ -16,6 +16,7 @@ export function PictureRow({
   face,
   has,
   save,
+  lasts,
 }: {
   s?: SettingId;
   title?: string;
@@ -27,9 +28,11 @@ export function PictureRow({
   has: boolean;
   /** Keeps a picture by its `mxc:` address, or none. */
   save: (mxc?: string) => Promise<unknown>;
+  /** Where one is saved at once: what is chosen goes on when the page is left. */
+  lasts?: PictureOf;
 }) {
   const editable = useEditable();
-  const upload = usePictureUpload(save);
+  const upload = usePictureUpload(save, lasts);
   const removing = useAct();
   const { step } = upload;
   const problem = upload.problem ?? removing.problem;

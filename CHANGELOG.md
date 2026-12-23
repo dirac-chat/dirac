@@ -93,6 +93,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - When your device has no room left to keep a setting you changed, the settings say that it counts only until you close Dirac.
 - Email notifications and the search index no longer show as off for a moment while Dirac still finds out whether they are on.
 - An account you turn off under "Accounts that notify here" stays quiet until you close Dirac, also when the device has no space to keep that, and Dirac says so.
+- A new picture for yourself, a room or a space goes on uploading when you leave its page. If it fails, Dirac tells you wherever you are, and lets you try again.
 
 ### Messages and pictures
 
