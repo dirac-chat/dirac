@@ -1,2 +1,1 @@
-export * from './InviteUserPrompt';
-export * from './HistoryShareNotice';
+export { InvitePeople as InviteUserPrompt } from '../../features/invite-people';
