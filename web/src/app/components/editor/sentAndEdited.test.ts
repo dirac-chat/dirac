@@ -72,6 +72,13 @@ test('a year at the start of a line, or an escaped number, is text', () => {
   );
 });
 
+test('a long text full of marks is sent, and edits back as it was', () => {
+  const typed = '| my_file | 2 * 3 |\n'.repeat(1500).trimEnd();
+  const html = sent(typed);
+  assert.equal(edited(html), typed);
+  assert.equal(edited(html).split('\n').length, 1500);
+});
+
 test('a spoiler from another app keeps its reason when it is edited', () => {
   const again = (html: string) =>
     trimCustomHtml(

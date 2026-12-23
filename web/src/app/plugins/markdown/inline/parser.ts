@@ -9,7 +9,7 @@ import {
   StrikeRule,
   UnderlineRule,
 } from './rules';
-import { runInlineRule, runInlineRules } from './runner';
+import { runInlineRules } from './runner';
 import { InlineMDParser } from './type';
 
 const LeveledRules = [
@@ -29,12 +29,7 @@ const LeveledRules = [
  * @param text - The markdown text to be parsed.
  * @returns The parsed HTML or the original text if no markdown was found.
  */
-export const parseInlineMD: InlineMDParser = (text) => {
-  if (text === '') return text;
-  let result: string | undefined;
-  if (!result) result = runInlineRule(text, CodeRule, parseInlineMD);
-
-  if (!result) result = runInlineRules(text, LeveledRules, parseInlineMD);
-
-  return result ?? text;
-};
+export const parseInlineMD: InlineMDParser = (text) =>
+  runInlineRules(text, [CodeRule], parseInlineMD, (part) =>
+    runInlineRules(part, LeveledRules, parseInlineMD)
+  );

@@ -125,6 +125,13 @@ test('a backslash before the sign of a line makes it text', () => {
   ]);
 });
 
+test('a text with thousands of marks or blocks is read whole', () => {
+  const many = (text: string) => text.repeat(5000);
+  assert.equal(inline(many('*a* ')), many('<i>a</i> '));
+  assert.equal(block(many('# a\n')), many('<h1>a</h1>'));
+  assert.equal(unescapeMarkdownInlineSequences(many('a\\_')), many('a_'));
+});
+
 /** What makes the text again when it is read as Markdown. */
 const escaped = (text: string) =>
   text

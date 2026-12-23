@@ -1,7 +1,7 @@
 import { findAndReplace } from '../../utils/findAndReplace';
 import { ESC_BLOCK_SEQ, UN_ESC_BLOCK_SEQ } from './block/rules';
 import { EscapeRule, CAP_INLINE_SEQ } from './inline/rules';
-import { runInlineRule } from './inline/runner';
+import { runInlineRules } from './inline/runner';
 import { replaceMatch } from './internal';
 
 /**
@@ -13,10 +13,7 @@ import { replaceMatch } from './internal';
  * @returns The plain-text with markdown escape sequences removed (e.g., `"some *italic*"`)
  */
 export const unescapeMarkdownInlineSequences = (text: string): string =>
-  runInlineRule(text, EscapeRule, (t) => {
-    if (t === '') return t;
-    return unescapeMarkdownInlineSequences(t);
-  }) ?? text;
+  runInlineRules(text, [EscapeRule], (t) => t);
 
 /**
  * Recovers the markdown escape sequences in the given plain-text.
