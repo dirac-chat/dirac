@@ -36,6 +36,7 @@ import { AuthRouteThemeManager } from '../src/app/pages/ThemeManager';
 import { Page, PageHeader, PageNav, PageNavHeader, PageRoot } from '../src/app/components/page';
 import { Sidebar, SidebarAvatar, SidebarItem } from '../src/app/components/sidebar';
 import { ScreenSizeProvider, useScreenSize } from '../src/app/hooks/useScreenSize';
+import { SettingsNews } from '../src/app/features/preferences/SettingsNews';
 import { SettingsLayer } from '../src/app/features/preferences/SettingsLayer';
 import { Platform, PlatformProvider } from '../src/app/features/preferences/platform';
 import {
@@ -44,11 +45,13 @@ import {
 } from '../src/app/features/preferences/useSettingsPlace';
 import { MessageKeysProvider } from '../src/app/features/recovery/MessageKeysProvider';
 import { notifierSettingsKeptAtom } from '../src/app/state/notifierSettingsKept';
+import { settings } from '../src/app/state/preferences';
+import { linkSettings } from '../src/app/state/preferences/link';
 import { settingsAtom } from '../src/app/state/settings';
 import { pageCovered } from '../src/app/utils/pageCover';
 import { ClientInitStorageAtom } from '../src/app/pages/client/ClientInitStorageAtom';
 import { AccountProvider } from '../src/backend/hooks';
-import type { PrefetchState } from '../src/backend/protocol.gen';
+import type { JsonValue, PrefetchState } from '../src/backend/protocol.gen';
 import { MockBackendProvider, exposeMockBackend } from './support/mockBackend';
 import { inventedMedia, mediaAsked } from './support/inventedMedia';
 import { MIKA, SettingsWorld } from './support/settingsWorld';
@@ -148,6 +151,7 @@ const router = createHashRouter(
             <Outlet />
           </ClientLayout>
           <PersonCardRenderer />
+          <SettingsNews />
         </>
       }
     >
@@ -175,12 +179,20 @@ function Harness() {
 }
 
 const store = getDefaultStore();
+// What the accounts have already; then the settings follow them, where the
+// page has that on.
+Object.entries(window.keptAtStart ?? {}).forEach(([id, values]) => world.kept.write(id, values));
+linkSettings(backend.app);
 
 const media = inventedMedia(MIKA);
 
 declare global {
   interface Window {
+    /** What the accounts keep of the settings before the page starts. */
+    keptAtStart?: Record<string, Record<string, JsonValue>>;
     preferences: {
+      /** What a setting is here, whoever keeps it. */
+      get: typeof settings.get;
       /** Today's settings, as this device keeps them. */
       settings: () => ReturnType<typeof store.get<import('../src/app/state/settings').Settings>>;
       covered: () => boolean;
@@ -195,6 +207,7 @@ declare global {
   }
 }
 window.preferences = {
+  get: (name, account) => settings.get(name, account),
   settings: () => store.get(settingsAtom),
   covered: pageCovered,
   notifierKept: (kept) => store.set(notifierSettingsKeptAtom, kept),

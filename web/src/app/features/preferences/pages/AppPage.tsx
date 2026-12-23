@@ -5,13 +5,15 @@ import { backendRuns } from '../../../host/ways';
 import { useDesktopSettings } from '../../../hooks/useDesktopSettings';
 import { useLaunchProxy } from '../../../hooks/useLaunchProxy';
 import { usePWAInstallState } from '../../../hooks/usePWAInstall';
+import { useSetting } from '../../../state/preferences';
 import { pwaInstallAtom } from '../../../state/pwaInstall';
 import { DesktopSettings, setCloseToTrayEnabled } from '../../../utils/desktop';
 import { isMacOS } from '../../../utils/user-agent';
+import { YourPreferences } from '../Kept';
+import type { PageProps } from '../SettingsPlace';
 import { Act, Pick, PlainValue } from '../controls';
 import { usePlatform } from '../platform';
 import { Row, Section, Toggle } from '../rows';
-import { useSetting } from '../../../state/preferences';
 import { Problem, useAct } from '../useAct';
 import { BrowserTabsSettings, SignOutRow } from './BrowserTabsSettings';
 import { NetworkSettings } from './NetworkSettings';
@@ -130,10 +132,11 @@ function DownloadSettings() {
 }
 
 /** What goes by this device's app: its window, its network, where it saves. */
-export function AppPage() {
+export function AppPage({ accounts }: PageProps) {
   const platform = usePlatform();
   return (
     <>
+      <YourPreferences accounts={accounts} />
       {platform === 'web' && <InstallSection />}
       {platform === 'server' && <ServerSection />}
       {platform === 'desktop' && <DesktopSections />}

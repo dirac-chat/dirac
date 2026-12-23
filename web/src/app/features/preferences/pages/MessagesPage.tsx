@@ -1,11 +1,12 @@
 import React from 'react';
 import { fxTwitterAskerNote } from '../../../components/url-preview/twitterUrl';
+import { useSetting } from '../../../state/preferences';
 import { commandShortcuts } from '../../../utils/modKey';
 import type { PageProps } from '../SettingsPlace';
+import { WhyLocked } from '../Kept';
 import { Segments } from '../controls';
 import { useFollow } from '../links';
 import { LinkRow, Row, Section, Toggle } from '../rows';
-import { useSetting } from '../../../state/preferences';
 
 export function MessagesPage({ who, accounts }: PageProps) {
   const [newLine, setNewLine] = useSetting('enterForNewline');
@@ -61,7 +62,12 @@ export function MessagesPage({ who, accounts }: PageProps) {
             }
           />
         )}
-        <Toggle s="askLinks" value={askLinks} onChange={setAskLinks} />
+        <Toggle
+          s="askLinks"
+          value={askLinks}
+          onChange={setAskLinks}
+          under={<WhyLocked name="askBeforeLinks" />}
+        />
       </Section>
     </>
   );

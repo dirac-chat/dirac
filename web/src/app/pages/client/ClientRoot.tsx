@@ -97,6 +97,7 @@ import { isModalHistoryEntry } from '../../hooks/useModalHistoryClose';
 import { isStaleClientEntry, markClientEntry, retireClientHistory } from './clientHistory';
 import { AccountSummary } from '../../../backend/protocol.gen';
 import { ReadFailureToasts } from '../../features/room/NoticeToasts';
+import { SettingsNews } from '../../features/preferences/SettingsNews';
 import { MessageKeysProvider } from '../../features/recovery/MessageKeysProvider';
 import { useOpenVerification } from '../../hooks/useOpenVerification';
 import { useAndroidNotificationTaps } from '../../hooks/useAndroidNotificationTaps';
@@ -701,6 +702,7 @@ function ClientSession({ children }: { children: ReactNode }) {
       <BelowTopBanner>
         <ReadFailureToasts key={signIn ?? account}>
           <DroppedSendNotice />
+          <SettingsNews />
           {children}
         </ReadFailureToasts>
       </BelowTopBanner>

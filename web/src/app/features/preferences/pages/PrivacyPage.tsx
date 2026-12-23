@@ -10,14 +10,15 @@ import {
   HIDDEN_MEDIA_SYNC_COPY,
   useHiddenMediaSyncController,
 } from '../../../state/hooks/hiddenMediaSync';
+import { useSetting } from '../../../state/preferences';
 import { isUserId } from '../../../utils/matrix';
 import type { PageProps } from '../SettingsPlace';
 import { JoinList } from '../JoinList';
+import { SealedMark, WhyLocked } from '../Kept';
 import { Act, Flag } from '../controls';
 import { PersonFace, RoomFace } from '../faces';
 import { useFollow } from '../links';
-import { LinkRow, Mark, Row, Section, Spot, Toggle } from '../rows';
-import { useSetting } from '../../../state/preferences';
+import { LinkRow, Row, Section, Spot, Toggle } from '../rows';
 import { Problem, useAct } from '../useAct';
 import { Person, PersonFlag, usePeople } from '../usePeople';
 import { useRoomsOf } from './OwnRooms';
@@ -40,7 +41,7 @@ function ActivitySections({ who }: { who: AccountSummary }) {
   const presenceNote = usePresenceNote();
   return (
     <>
-      <Section title="What others see" mark={<Mark kind="sealed" />}>
+      <Section title="What others see" mark={<SealedMark name="activity" account={who.account} />}>
         <Toggle s="activity" value={activity} onChange={setActivity} />
       </Section>
       <Section title="What you see">
@@ -54,7 +55,10 @@ function PreviewSection({ who }: { who: AccountSummary }) {
   const follow = useFollow();
   const [previews, setPreviews] = useSetting('encryptedPreviews', who.account);
   return (
-    <Section title="Links in encrypted rooms" mark={<Mark kind="sealed" />}>
+    <Section
+      title="Links in encrypted rooms"
+      mark={<SealedMark name="encryptedPreviews" account={who.account} />}
+    >
       <Toggle
         s="encryptedPreviews"
         value={previews}
@@ -201,6 +205,7 @@ function HiddenRoomsSection({ who }: { who: AccountSummary }) {
 export function PrivacyPage({ who }: PageProps) {
   return (
     <>
+      <WhyLocked name="activity" account={who.account} />
       <ActivitySections who={who} />
       <PreviewSection who={who} />
       <PeopleSection who={who} />

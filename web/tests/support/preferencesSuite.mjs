@@ -208,8 +208,8 @@ export const preferencesSuite = async (prefix) => {
         assert.deepEqual(wide, [0, 0], 'wider than the window');
         assert.deepEqual(await unevenButtons(page), [], 'uneven buttons side by side');
         if (shots) {
-          const file = path.join(shots, `${name}.${view}.png`);
-          await page.screenshot({ path: file });
+          const picture = path.join(shots, `${name}.${view}.png`);
+          await page.screenshot({ path: picture });
           const more = await page.evaluate(() => {
             const scroller = document.querySelector('[data-testid="settings-page"]');
             return scroller ? scroller.scrollHeight - scroller.clientHeight : 0;
@@ -217,11 +217,11 @@ export const preferencesSuite = async (prefix) => {
           if (more > 0) {
             const { width, height } = page.viewportSize();
             await page.setViewportSize({ width, height: height + more });
-            await page.screenshot({ path: file.replace('.png', '.whole.png') });
+            await page.screenshot({ path: picture.replace('.png', '.whole.png') });
           }
           await page.emulateMedia({ colorScheme: 'light' });
           await page.waitForTimeout(100);
-          await page.screenshot({ path: file.replace('.png', '.light.png') });
+          await page.screenshot({ path: picture.replace('.png', '.light.png') });
         }
         await done();
       },
@@ -245,8 +245,8 @@ export const preferencesSuite = async (prefix) => {
           console.log(`FAIL ${next.name}\n${error?.stack ?? error}`);
           // How it looked then, and nothing left open.
           for (const page of pages.filter((one) => !one.isClosed())) {
-            const file = `failed ${next.name.replace(/[^\w() ]/g, '')}.png`;
-            if (shots) await page.screenshot({ path: path.join(shots, file) }).catch(() => {});
+            const picture = `failed ${next.name.replace(/[^\w() ]/g, '')}.png`;
+            if (shots) await page.screenshot({ path: path.join(shots, picture) }).catch(() => {});
             await page.context().close();
           }
         }

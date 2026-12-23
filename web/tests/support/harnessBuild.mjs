@@ -67,16 +67,25 @@ const trackedImports = () => ({
 });
 
 /**
+ * The switch that has settings follow the accounts works in a harness page as
+ * on a dev server, for the suites that turn it on. It goes with the switch.
+ */
+const settingsSwitch = () => ({
+  name: 'settings-switch',
+  enforce: /** @type {const} */ ('pre'),
+  transform: (code, id) =>
+    id.endsWith('/state/preferences/store.ts')
+      ? code.replace('import.meta.env?.DEV !== true', 'false')
+      : undefined,
+});
+
+/**
  * Bundles the requested harness HTML pages once, as files by their name,
  * avoiding per-navigation unbundled ESM overhead and dev-server reloads.
  * `minify` makes them faster to load and slower to build; `development` takes
  * React's development build.
  */
-export const buildHarnesses = async (
-  web,
-  pages,
-  { minify = false, development = false } = {}
-) => {
+export const buildHarnesses = async (web, pages, { minify = false, development = false } = {}) => {
   if (pages.length === 0) return new Map();
   const pkg = JSON.parse(fs.readFileSync(path.join(web, 'package.json'), 'utf8'));
   const built = await build({
@@ -102,6 +111,7 @@ export const buildHarnesses = async (
     },
     css: { postcss: { plugins: [touchHover()] } },
     plugins: [
+      settingsSwitch(),
       trackedImports(),
       compiledEmojiData(),
       vanillaExtractPlugin({ identifiers: 'debug' }),

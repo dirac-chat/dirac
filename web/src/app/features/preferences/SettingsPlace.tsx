@@ -4,7 +4,9 @@ import type { AccountSummary } from '../../../backend/protocol.gen';
 import { PageNav, PageNavHeader } from '../../components/page';
 import { useRoomSummary } from '../../hooks/useRooms';
 import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
+import { useSetting } from '../../state/preferences';
 import { As, AsWithLists } from './As';
+import { PageNotices } from './Kept';
 import { SettingsColumns } from './SettingsColumns';
 import type { SettingsAddress } from './address';
 import {
@@ -32,7 +34,6 @@ import { pageName } from './names';
 import { usePlatform } from './platform';
 import { FoundProvider, Mark, onlyHere, pathOf } from './rows';
 import { SearchField, onResultKeys } from './SearchField';
-import { useSetting } from '../../state/preferences';
 import { useSettingsAccount, useSettingsAccounts } from './useSettingsAccounts';
 import { useSettingsPlace } from './useSettingsPlace';
 import { useShownPage } from './useShownPage';
@@ -298,6 +299,7 @@ export function SettingsPlace({ address }: { address: SettingsAddress }) {
               onMenu={place.toMenu}
               onClose={place.close}
             >
+              <PageNotices page={info.id} who={who} />
               {View && info.layer === 'account' && (
                 <AsWithLists who={who}>
                   <View who={who} accounts={accounts} />

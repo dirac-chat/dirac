@@ -33,6 +33,7 @@ const SUITES = {
   'preferences-account': { prefix: 'PREFERENCES_ACCOUNT', html: ['tests/preferences.html'] },
   'preferences-rooms': { prefix: 'PREFERENCES_ROOMS', html: ['tests/preferences.html'] },
   'preferences-narrow': { prefix: 'PREFERENCES_NARROW', html: ['tests/preferences.html'] },
+  'preferences-kept': { prefix: 'PREFERENCES_KEPT', html: ['tests/preferences.html'] },
   'page-addresses': { prefix: 'CLIENT_PAGES', html: ['tests/client-pages.html'] },
   'crypto-dialogs': { prefix: 'CRYPTO_DIALOGS', html: ['tests/crypto-dialogs.html'] },
   'message-markdown': { prefix: 'WHOLE_APP', html: ['tests/whole-app.html'] },
