@@ -4,7 +4,9 @@
 // provider's sign-in comes back through sso-return.html, which tells the
 // client and closes; one left open is closed by the client. Leaving the page
 // for a provider and coming back keeps what the tab remembers, and Back from
-// the provider leads to the client. Runs a build (`npm run build` first)
+// the provider leads to the client. Other sites are not told the client's
+// address, but for the video player that needs its origin, and the client's
+// own server still knows a form of the client's page as one. Runs a build (`npm run build` first)
 // behind a server that sends the headers the build's `_headers` file gives
 // each path, as the host does, and a second server, on another port and so
 // another origin, that plays the other site and the provider. Needs no
@@ -24,9 +26,14 @@ const PATIENCE = { timeout: 20_000 };
 
 const engines = { chromium, firefox, webkit };
 const browserName = process.env.BACKEND_TEST_BROWSER ?? 'msedge';
-const stop = await serveDist(dist, port);
+/** What each server was sent: method, path and headers. */
+const sent = { app: [], elsewhere: [] };
+const note = (list) => (request) =>
+  list.push({ method: request.method, path: request.url, headers: request.headers });
+const stop = await serveDist(dist, port, note(sent.app));
 // The other site: a page with a link to `?to=`.
 const other = http.createServer((request, response) => {
+  note(sent.elsewhere)(request);
   const to = new URL(request.url, elsewhere).searchParams.get('to') ?? '';
   response.setHeader('Content-Type', 'text/html');
   response.end(
@@ -101,9 +108,8 @@ const checks = {
     await client.goto(`${app}/#/login/`);
     await shown(client);
     await client.evaluate(() => {
-      window.told = [];
       new BroadcastChannel('dirac-add-account-sso').onmessage = ({ data }) =>
-        window.told.push(data);
+        sessionStorage.setItem('told', JSON.stringify(data));
     });
     const provider = await openFrom(client, 'about:blank');
     await client.evaluate((to) => {
@@ -113,10 +119,8 @@ const checks = {
     await provider.waitForURL(`${elsewhere}/**`, PATIENCE);
     assert.equal(await client.evaluate(() => window.held.closed), false);
     await Promise.all([provider.waitForEvent('close', PATIENCE), provider.click('a')]);
-    await client.waitForFunction(() => window.told.length > 0, null, PATIENCE);
-    assert.deepEqual(await client.evaluate(() => window.told), [
-      { attempt: '1-2', loginToken: 'token' },
-    ]);
+    const told = await client.waitForFunction(() => sessionStorage.getItem('told'), null, PATIENCE);
+    assert.deepEqual(JSON.parse(await told.jsonValue()), { attempt: '1-2', loginToken: 'token' });
     await client.waitForFunction(() => window.held.closed, null, PATIENCE);
   },
 
@@ -162,6 +166,62 @@ const checks = {
     await client.waitForURL(`${app}/**`, PATIENCE);
     await shown(client);
     assert.equal(await remembered(), 'attempt');
+  },
+
+  'other sites are not told the address of the client': async (context) => {
+    const client = await context.newPage();
+    const player = 'https://www.youtube-nocookie.com/embed/abc';
+    /** @type {Record<string, string>} */
+    let framed = {};
+    await context.route('https://www.youtube-nocookie.com/**', async (route) => {
+      framed = await route.request().allHeaders();
+      await route.fulfill({ contentType: 'text/html', body: 'player' });
+    });
+    await client.goto(`${app}/?kept=1#/login/`);
+    await shown(client);
+    await client.evaluate(
+      async ({ picture, video }) => {
+        const image = new Image();
+        const loaded = new Promise((resolve) => {
+          image.onerror = resolve;
+        });
+        image.src = picture;
+        await loaded;
+        const frame = document.createElement('iframe');
+        // As the link previews' player has it.
+        frame.referrerPolicy = 'strict-origin-when-cross-origin';
+        const there = new Promise((resolve) => {
+          frame.onload = resolve;
+        });
+        frame.src = video;
+        document.body.append(frame);
+        await there;
+      },
+      { picture: `${elsewhere}/picture.png`, video: player }
+    );
+    const picture = sent.elsewhere.find(({ path }) => path === '/picture.png');
+    assert.equal(picture.headers.referer, undefined);
+    assert.equal(picture.headers.origin, undefined);
+    assert.equal(framed.referer, `${app}/`);
+  },
+
+  "a form of the client's page comes from its own origin": async (context) => {
+    const client = await context.newPage();
+    await client.goto(`${app}/#/login/`);
+    await shown(client);
+    await Promise.all([
+      client.waitForURL(`${app}/_dirac/signout`, PATIENCE),
+      client.evaluate(() => {
+        const form = document.createElement('form');
+        form.method = 'post';
+        form.action = '/_dirac/signout';
+        document.body.append(form);
+        form.submit();
+      }),
+    ]);
+    const posted = sent.app.find(({ method }) => method === 'POST');
+    assert.equal(posted.path, '/_dirac/signout');
+    assert.equal(posted.headers.origin, app);
   },
 };
 
