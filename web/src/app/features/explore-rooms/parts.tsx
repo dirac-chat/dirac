@@ -1,50 +1,7 @@
 import React, { ReactNode } from 'react';
-import { Button, Icon, Icons, Spinner, Text, toRem } from 'folds';
+import { Icon, Icons, Text, toRem } from 'folds';
+import { Act } from '../../components/act';
 import * as css from './explore.css';
-
-/** A button with words, of the one size they all have here. */
-export function Act({
-  children,
-  primary,
-  again,
-  busy,
-  label,
-  submit,
-  onClick,
-}: {
-  children: ReactNode;
-  primary?: boolean;
-  /** It tries once more what failed. */
-  again?: boolean;
-  busy?: boolean;
-  /** Its name for a screen reader, where its words alone do not say what it acts on. */
-  label?: string;
-  submit?: boolean;
-  onClick?: () => void;
-}) {
-  const variant = primary ? 'Primary' : 'Secondary';
-  const fill = primary ? 'Solid' : 'Soft';
-  const icon = again ? <Icon src={Icons.Reload} size="100" /> : undefined;
-  return (
-    <Button
-      className={css.Act}
-      type={submit ? 'submit' : 'button'}
-      size="300"
-      radii="400"
-      variant={variant}
-      fill={fill}
-      before={busy ? <Spinner size="100" variant={variant} fill={fill} /> : icon}
-      aria-label={label}
-      aria-busy={busy || undefined}
-      aria-disabled={busy || undefined}
-      onClick={busy ? undefined : onClick}
-    >
-      <Text as="span" size="B300">
-        {children}
-      </Text>
-    </Button>
-  );
-}
 
 /** Why something is not here, with the way to try again. */
 export function Failed({
@@ -62,7 +19,7 @@ export function Failed({
       <Text as="span" size="T300" className={css.NoticeWords} role="alert">
         {children}
       </Text>
-      <Act again busy={busy} onClick={onRetry}>
+      <Act icon={Icons.Reload} busy={busy} onClick={onRetry}>
         Try again
       </Act>
     </div>

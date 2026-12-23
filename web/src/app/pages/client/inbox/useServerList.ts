@@ -2,7 +2,7 @@ import { useCallback, useMemo, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { BackendError } from '../../../../backend/client';
 import { useAccount, useCommand } from '../../../../backend/hooks';
-import { reasonOf } from '../../../features/explore-rooms/reason';
+import { reasonOf } from '../../../utils/reasonOf';
 import { useBlockedMentionsKnown } from '../../../hooks/useBlockedMentions';
 import { KeptRead, keptReadKey, useKeptRead } from '../../../hooks/useKeptRead';
 import { ServerList, UNSUPPORTED, isReadingMore, withFirstPage, withNextPage } from './serverList';

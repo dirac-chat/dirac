@@ -44,13 +44,6 @@ export const Field = style({ width: toRem(280), maxWidth: '100%' });
 // Text of several lines, as wide as its place; it grows by its corner.
 export const Lines = style({ flexBasis: '100%', display: 'flex', flexDirection: 'column' });
 
-export const RoleDot = style({
-  width: toRem(9),
-  height: toRem(9),
-  borderRadius: '50%',
-  flexShrink: 0,
-});
-
 export const Flag = style({
   display: 'inline-flex',
   alignItems: 'center',

@@ -1,7 +1,8 @@
 import { globalStyle, style } from '@vanilla-extract/css';
 import { color, config, toRem } from 'folds';
-import { diracColor } from '../../../colors.css';
 import { BUTTON, GROUP_HEADING, LINE, LINE_DISTANCE } from '../../styles/listMeasure';
+
+export { Spoken } from '../../styles/Text.css';
 
 /*
  * The page is laid out by its own width, not by the kind of device: beside
@@ -42,26 +43,6 @@ export const Head = style({
   selectors: { '&[data-phone=true]': { paddingLeft: config.space.S100, paddingRight: toRem(12) } },
 });
 export const Title = style({ flex: '1 1 0', minWidth: 0 });
-export const Account = style({
-  display: 'flex',
-  alignItems: 'center',
-  gap: config.space.S200,
-  flexShrink: 0,
-  maxWidth: '40%',
-  padding: toRem(5),
-  borderRadius: config.radii.R400,
-  backgroundColor: color.SurfaceVariant.Container,
-  selectors: { '&[data-named=true]': { paddingRight: toRem(10) } },
-});
-export const AccountFace = style({
-  position: 'relative',
-  overflow: 'hidden',
-  flexShrink: 0,
-  width: toRem(20),
-  height: toRem(20),
-  borderRadius: '25%',
-});
-globalStyle(`${AccountFace} *`, { fontSize: toRem(11) });
 
 // The row of tabs: what does not fit scrolls away under its ends.
 export const Tabs = style({
@@ -440,6 +421,7 @@ globalStyle(`${Count} svg`, smallIcon);
 // Numbers and buttons stand under each other from row to row.
 export const Action = style({
   position: 'relative',
+  zIndex: 1,
   display: 'flex',
   justifyContent: 'flex-end',
   alignItems: 'center',
@@ -448,15 +430,6 @@ export const Action = style({
   minWidth: toRem(70),
   whiteSpace: 'nowrap',
   '@container': { [compact]: { minWidth: 0 } },
-});
-export const Act = style({
-  position: 'relative',
-  zIndex: 1,
-  '@media': {
-    [coarse]: {
-      '::before': { content: '', position: 'absolute', inset: `${toRem(-6)} ${toRem(-3)}` },
-    },
-  },
 });
 /** Says that the account is in the room. */
 export const Joined = style({ display: 'inline-flex', alignItems: 'center', gap: toRem(6) });
@@ -483,50 +456,3 @@ export const WaitingFace = style([
 ]);
 export const WaitingLines = style({ flex: '1 1 0', display: 'grid', gap: toRem(8) });
 export const WaitingLine = style([WaitingShape, { borderRadius: toRem(4) }]);
-
-// A topic: cut after two lines, with a word that opens the rest.
-export const Topic = style({ display: 'flex', minWidth: 0 });
-export const TopicText = style({
-  flex: '1 1 0',
-  minWidth: 0,
-  opacity: config.opacity.P300,
-  overflowWrap: 'anywhere',
-  whiteSpace: 'pre-wrap',
-  selectors: {
-    '&[data-cut="1"], &[data-cut="2"]': {
-      display: '-webkit-box',
-      WebkitBoxOrient: 'vertical',
-      overflow: 'hidden',
-      whiteSpace: 'normal',
-    },
-    '&[data-cut="1"]': { WebkitLineClamp: 1, wordBreak: 'break-all' },
-    '&[data-cut="2"]': { WebkitLineClamp: 2 },
-  },
-});
-export const More = style({
-  display: 'flex',
-  position: 'relative',
-  zIndex: 1,
-  flexShrink: 0,
-  alignSelf: 'flex-end',
-  marginLeft: toRem(10),
-  cursor: 'pointer',
-  color: diracColor.Link,
-  borderRadius: toRem(4),
-  selectors: {
-    '&:hover': { textDecoration: 'underline' },
-    '&:focus-visible': { outline: focusRing },
-    '&::before': { content: '', position: 'absolute', inset: `${toRem(-13)} ${toRem(-10)}` },
-  },
-});
-globalStyle(`${TopicText} a`, { position: 'relative', zIndex: 1 });
-
-// For a screen reader alone.
-export const Spoken = style({
-  position: 'absolute',
-  width: 1,
-  height: 1,
-  overflow: 'hidden',
-  clipPath: 'inset(50%)',
-  whiteSpace: 'nowrap',
-});

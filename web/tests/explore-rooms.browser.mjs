@@ -598,10 +598,10 @@ const CHECKS = {
   'the page says whose it is only where there are several accounts': async () => {
     const alone = await open('wide');
     await alone.row('book-swap').waitFor();
-    assert.equal(await alone.page.getByTestId('explore-account').count(), 0);
+    assert.equal(await alone.page.getByTestId('page-account').count(), 0);
     await alone.close();
     const at = await open('wide', { query: 'accounts=2' });
-    await at.page.getByTestId('explore-account').getByText('Mika Arai', { exact: true }).waitFor();
+    await at.page.getByTestId('page-account').getByText('Mika Arai', { exact: true }).waitFor();
     await at.shot('accounts');
     await at.close();
   },

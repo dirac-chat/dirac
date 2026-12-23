@@ -1,12 +1,12 @@
 import React, { memo, useEffect } from 'react';
 import { Avatar, Icon, Icons, Text } from 'folds';
+import { Act } from '../../components/act';
 import { RoomAvatar } from '../../components/room-avatar';
+import { Topic } from '../../components/topic';
 import { useRoomNavigate } from '../../hooks/useRoomNavigate';
 import { millify } from '../../plugins/millify';
 import { nameInitials } from '../../utils/common';
 import { ListedRoom, nameOfListed } from './listing';
-import { Act } from './parts';
-import { Topic } from './Topic';
 import { Joining, Joins } from './useJoins';
 import { useRoomHere } from './useRoomHere';
 import * as css from './explore.css';

@@ -1,13 +1,14 @@
 import React, { ReactNode, useId, useRef, useState } from 'react';
 import { Icon, Icons, Text } from 'folds';
 import { useCommand } from '../../../../backend/hooks';
-import { reasonOf } from '../../../features/explore-rooms/reason';
+import { Act } from '../../../components/act';
 import { useIgnoredUsers } from '../../../hooks/useIgnoredUsers';
 import { useReportRoomSupported } from '../../../hooks/useReportRoomSupported';
 import { rateLimited } from '../../../utils/rateLimited';
+import { reasonOf } from '../../../utils/reasonOf';
 import { InviteRow } from './InviteRow';
 import { InviteGroup, Invitation, NOBODY } from './invitations';
-import { Act, InboxPage, Nothing, WaitingRows } from './parts';
+import { InboxPage, Nothing, WaitingRows } from './parts';
 import { useInvitations } from './useInvitations';
 import { Answers, useInviteActs } from './useInviteActs';
 import * as css from './inbox.css';
@@ -121,12 +122,12 @@ const useSpamActs = (spam: readonly Invitation[]) => {
   const acts = (
     <>
       {senders.length > 0 && (
-        <Act busy={doing === 'block'} off={doing !== undefined} onClick={block}>
+        <Act busy={doing === 'block'} disabled={doing !== undefined} onClick={block}>
           {`Block${all}`}
         </Act>
       )}
       {reportPath && unreported.length > 0 && (
-        <Act busy={doing === 'report'} off={doing !== undefined} onClick={report}>
+        <Act busy={doing === 'report'} disabled={doing !== undefined} onClick={report}>
           {`Report${all}`}
         </Act>
       )}

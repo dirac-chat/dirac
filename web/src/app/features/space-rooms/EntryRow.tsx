@@ -5,7 +5,7 @@ import { UnreadBadge } from '../../components/unread-badge';
 import { Doing, Problem, useAct } from '../preferences/useAct';
 import { EntryMenu } from './EntryMenu';
 import { Arrows, EntryFace, Grip, JoinAct, MemberCount, SuggestedTag } from './EntryParts';
-import { Topic } from './Topic';
+import { Topic } from '../../components/topic';
 import { usePageActs } from './pageActs';
 import { Entry, sameEntry } from './view';
 import * as css from './page.css';

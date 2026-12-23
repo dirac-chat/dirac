@@ -3,7 +3,7 @@ import { Dialog, Text } from 'folds';
 import classNames from 'classnames';
 import { useCommand } from '../../../backend/hooks';
 import { JoinRule } from '../../../types/matrix/room';
-import { Act } from '../../features/preferences/controls';
+import { Act } from '../act';
 import { Problem, useAct } from '../../features/preferences/useAct';
 import { Reach } from '../../features/space-rooms/page.css';
 import { useRoomSummary } from '../../hooks/useRooms';

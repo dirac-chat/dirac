@@ -1,6 +1,6 @@
 import React, { FormEvent, useRef } from 'react';
 import { Icon, IconButton, Icons } from 'folds';
-import { Act } from './parts';
+import { Act } from '../../components/act';
 import * as css from './explore.css';
 
 /** The one field of the page: it searches the open tab, and takes a room's address. */

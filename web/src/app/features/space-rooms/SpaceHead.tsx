@@ -4,7 +4,7 @@ import { Icon, Icons, Text, config } from 'folds';
 import { RoomAvatar } from '../../components/room-avatar';
 import { nameInitials } from '../../utils/common';
 import { Act } from '../preferences/controls';
-import { Topic } from './Topic';
+import { Topic } from '../../components/topic';
 import { Entry, accessWords } from './view';
 import * as css from './page.css';
 

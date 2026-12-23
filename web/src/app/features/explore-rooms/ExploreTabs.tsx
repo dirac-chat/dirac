@@ -8,7 +8,7 @@ import React, {
   useState,
 } from 'react';
 import { Icon, Icons, Text } from 'folds';
-import { Act } from './parts';
+import { Act } from '../../components/act';
 import { tidyServerName } from './serverNames';
 import type { Tab } from './tabs';
 import * as css from './explore.css';
@@ -69,7 +69,7 @@ function AddServer({ onAdd, onCancel }: { onAdd: (server: string) => void; onCan
           }}
         />
       </label>
-      <Act submit primary>
+      <Act submit tone="Primary">
         <span aria-live="polite">{refused ? 'Not a name' : 'Add'}</span>
       </Act>
       <Act onClick={onCancel}>Cancel</Act>

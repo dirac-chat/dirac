@@ -1,6 +1,5 @@
 import React, {
   KeyboardEvent,
-  MouseEvent,
   ReactNode,
   useEffect,
   useId,
@@ -27,10 +26,13 @@ import {
   config,
   toRem,
 } from 'folds';
+import { BUTTON, BUTTON_TEXT, RoleDot } from '../../components/act';
 import { PopOut } from '../../components/popout';
 import { markSaved, stopPropagation } from '../../utils/keyboard';
 import { useEditable } from './editable';
 import * as css from './controls.css';
+
+export { Act, RoleDot } from '../../components/act';
 
 export type Option<T extends string = string> = {
   value: T;
@@ -138,18 +140,6 @@ export function Segments<T extends string>({
     </RadioGroup>
   );
 }
-
-export function RoleDot({ of }: { of?: string }) {
-  return of ? <span className={css.RoleDot} style={{ backgroundColor: of }} /> : null;
-}
-
-/**
- * Every button with words has this one height, corner and text size: those
- * that stand side by side differ by their color alone. `Flag` has the same in
- * its style.
- */
-const BUTTON = { size: '300', radii: '400' } as const;
-const BUTTON_TEXT = 'B300';
 
 /** A button that shows what is chosen and opens a menu under it; a sheet on a phone. */
 export function Opens({
@@ -418,55 +408,6 @@ export function Stepper({
       </Text>
       {button('more', Icons.Plus, more)}
     </div>
-  );
-}
-
-export function Act({
-  children,
-  icon,
-  tone = 'Secondary',
-  busy,
-  disabled,
-  label,
-  submit,
-  dot,
-  opens,
-  onClick,
-}: {
-  children: ReactNode;
-  icon?: IconSrc;
-  tone?: 'Primary' | 'Secondary' | 'Critical';
-  busy?: boolean;
-  disabled?: boolean;
-  /** Its name for a screen reader, where its words alone do not say what it acts on. */
-  label?: string;
-  /** Sends the form it stands in. */
-  submit?: boolean;
-  /** A color shown before its words. */
-  dot?: string;
-  /** Whether what it opens is open; absent where it opens nothing beside it. */
-  opens?: boolean;
-  onClick?: (evt: MouseEvent<HTMLButtonElement>) => void;
-}) {
-  const before = icon ? <Icon src={icon} size="100" /> : dot && <RoleDot of={dot} />;
-  const fill = tone === 'Primary' ? 'Solid' : 'Soft';
-  return (
-    <Button
-      {...BUTTON}
-      type={submit ? 'submit' : 'button'}
-      variant={tone}
-      fill={fill}
-      before={busy ? <Spinner size="100" variant={tone} fill={fill} /> : before}
-      aria-label={label}
-      aria-expanded={opens}
-      aria-haspopup={opens === undefined ? undefined : 'dialog'}
-      aria-busy={busy || undefined}
-      aria-disabled={busy || undefined}
-      disabled={disabled}
-      onClick={busy ? undefined : onClick}
-    >
-      <Text size={BUTTON_TEXT}>{children}</Text>
-    </Button>
   );
 }
 

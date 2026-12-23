@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useCommand } from '../../../../backend/hooks';
-import { reasonOf } from '../../../features/explore-rooms/reason';
+import { reasonOf } from '../../../utils/reasonOf';
 import { useAlive } from '../../../hooks/useAlive';
 import { useRoomNavigate } from '../../../hooks/useRoomNavigate';
 import { rateLimited } from '../../../utils/rateLimited';

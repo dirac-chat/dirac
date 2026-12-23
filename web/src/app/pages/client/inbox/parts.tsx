@@ -1,6 +1,5 @@
 import React, { ReactNode, RefObject, useLayoutEffect, useRef } from 'react';
 import {
-  Button,
   Icon,
   IconButton,
   IconSrc,
@@ -13,61 +12,14 @@ import {
   toRem,
 } from 'folds';
 import { useLocation, useNavigationType } from 'react-router-dom';
-import { useAccount, useStreamItems } from '../../../../backend/hooks';
+import { Act } from '../../../components/act';
 import { Page, PageHeader } from '../../../components/page';
 import { ScrollTopContainer } from '../../../components/scroll-top-container';
+import { WhosePage } from '../../../components/whose-page';
 import * as page from '../../../features/explore-rooms/explore.css';
 import { ScreenSize, useScreenSizeContext } from '../../../hooks/useScreenSize';
-import { loggedInAccounts } from '../../../state/backend';
 import { useSetMobileNavOpen } from '../../../state/mobileNav';
-import { AccountPicture, nameOf } from '../sidebar/AccountRail';
 import * as css from './inbox.css';
-
-/** A button with words, of the one size they all have. */
-export function Act({
-  children,
-  icon,
-  primary,
-  busy,
-  off,
-  label,
-  onClick,
-}: {
-  children: ReactNode;
-  icon?: IconSrc;
-  primary?: boolean;
-  /** It is doing it. */
-  busy?: boolean;
-  /** There is nothing for it to do now. */
-  off?: boolean;
-  /** Its name for a screen reader, where its words alone do not say what it acts on. */
-  label?: string;
-  onClick: () => void;
-}) {
-  const variant = primary ? 'Primary' : 'Secondary';
-  const fill = primary ? 'Solid' : 'Soft';
-  const before = icon && <Icon src={icon} size="100" />;
-  return (
-    <Button
-      className={css.Act}
-      type="button"
-      size="300"
-      radii="400"
-      variant={variant}
-      fill={fill}
-      before={busy ? <Spinner size="100" variant={variant} fill={fill} /> : before}
-      aria-label={label}
-      aria-busy={busy || undefined}
-      aria-disabled={busy || undefined}
-      disabled={off && !busy}
-      onClick={busy ? undefined : onClick}
-    >
-      <Text as="span" size="B300">
-        {children}
-      </Text>
-    </Button>
-  );
-}
 
 /** One line about the list, above it or at its end. */
 export function Notice({
@@ -138,29 +90,6 @@ export function WaitingRows({
           </div>
         );
       })}
-    </div>
-  );
-}
-
-/** Whose page it is, where there could be a doubt. */
-function PageAccount({ phone }: { phone: boolean }) {
-  const account = useAccount();
-  const accounts = loggedInAccounts(useStreamItems('accounts', {}, undefined));
-  const own = accounts.find((one) => one.account === account);
-  if (!own || accounts.length < 2) return null;
-  const name = nameOf(own);
-  return (
-    <div className={page.Account} data-named={!phone} title={account} data-testid="page-account">
-      <span className={page.AccountFace}>
-        <AccountPicture summary={own} />
-      </span>
-      {phone ? (
-        <span className={page.Spoken}>{name}</span>
-      ) : (
-        <Text as="span" size="T300" truncate>
-          {name}
-        </Text>
-      )}
     </div>
   );
 }
@@ -285,7 +214,7 @@ export function InboxPage({
             {title}
           </Text>
           <div className={css.HeaderEnd}>
-            <PageAccount phone={phone} />
+            <WhosePage phone={phone} />
             {action}
           </div>
         </PageHeader>

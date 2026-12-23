@@ -28,7 +28,6 @@ export const HeaderEnd = style({
   minWidth: 0,
   maxWidth: '50%',
 });
-globalStyle(`${HeaderEnd} > ${page.Account}`, { maxWidth: 'none', minWidth: 0, flexShrink: 1 });
 export const HeaderButton = style({
   position: 'relative',
   flexShrink: 0,
@@ -41,9 +40,6 @@ export const Column = style([page.Column, { paddingTop: 0 }]);
 /** While any of this is in sight, the page counts as at its top. */
 export const Top = style({ height: 0 });
 export const TopReach = style({ width: 1, height: toRem(200), pointerEvents: 'none' });
-
-/** A button with words: every one is as high as the others. */
-export const Act = style([page.Act, { height: BUTTON_HEIGHT, flexShrink: 0 }]);
 
 export const Notice = style({
   display: 'flex',

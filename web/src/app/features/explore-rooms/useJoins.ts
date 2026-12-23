@@ -1,7 +1,7 @@
 import { useCallback, useState } from 'react';
 import { useCommand } from '../../../backend/hooks';
 import { useAlive } from '../../hooks/useAlive';
-import { reasonOf } from './reason';
+import { reasonOf } from '../../utils/reasonOf';
 
 /** A join on its way until the account's rooms have the room, or why it failed. */
 export type Joining = { problem?: string };

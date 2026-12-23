@@ -1,12 +1,13 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { Icons, Spinner, Text } from 'folds';
+import { Act } from '../../../components/act';
 import { useAccount, useStreamItemsByKey } from '../../../../backend/hooks';
 import { useAlive } from '../../../hooks/useAlive';
 import { useMarkAsRead } from '../../../hooks/useMarkAsRead';
 import { useRoomNavigate } from '../../../hooks/useRoomNavigate';
 import { RoomMessages } from './RoomMessages';
-import { Act, HeaderButton, InboxPage, Notice, Nothing, WaitingRows } from './parts';
+import { HeaderButton, InboxPage, Notice, Nothing, WaitingRows } from './parts';
 import { useHeldRows } from './useHeldRows';
 import { useNotificationRows } from './useNotificationRows';
 import * as css from './inbox.css';
@@ -129,7 +130,12 @@ export function Notifications() {
             </button>
           ))}
         </div>
-        <Act icon={Icons.CheckTwice} busy={markingAll} off={unread.length === 0} onClick={markAll}>
+        <Act
+          icon={Icons.CheckTwice}
+          busy={markingAll}
+          disabled={unread.length === 0}
+          onClick={markAll}
+        >
           Mark all as read
         </Act>
       </div>

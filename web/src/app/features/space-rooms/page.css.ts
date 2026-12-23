@@ -7,6 +7,8 @@ import { faint, hairline } from '../preferences/tints';
 import * as frame from '../preferences/frame.css';
 import * as rows from '../preferences/rows.css';
 
+export { Spoken } from '../../styles/Text.css';
+
 /*
  * The page of a space: one flat column on the page itself, laid out by the
  * page's own width, not by the kind of device.
@@ -410,43 +412,6 @@ export const EmptyActs = style({
   paddingTop: toRem(10),
 });
 
-// A topic: cut after a line or two, with a word that opens the rest.
-export const Topic = style({ display: 'flex', minWidth: 0 });
-export const TopicText = style({
-  flex: '1 1 0',
-  minWidth: 0,
-  opacity: config.opacity.P300,
-  overflowWrap: 'anywhere',
-  whiteSpace: 'pre-wrap',
-  selectors: {
-    '&[data-cut="1"], &[data-cut="2"]': {
-      display: '-webkit-box',
-      WebkitBoxOrient: 'vertical',
-      overflow: 'hidden',
-      whiteSpace: 'normal',
-    },
-    '&[data-cut="1"]': { WebkitLineClamp: 1, wordBreak: 'break-all' },
-    '&[data-cut="2"]': { WebkitLineClamp: 2 },
-  },
-});
-export const More = style({
-  display: 'flex',
-  position: 'relative',
-  zIndex: 1,
-  flexShrink: 0,
-  alignSelf: 'flex-end',
-  marginLeft: toRem(10),
-  cursor: 'pointer',
-  color: diracColor.Link,
-  borderRadius: toRem(4),
-  selectors: {
-    '&:hover': { textDecoration: 'underline' },
-    '&:focus-visible': { outline: `2px solid ${color.Other.FocusRing}` },
-    '&::before': { content: '', position: 'absolute', inset: `${toRem(-13)} ${toRem(-10)}` },
-  },
-});
-globalStyle(`${TopicText} a`, { position: 'relative', zIndex: 1 });
-
 /**
  * Buttons with words are 32 px high, as everywhere: on touch what surrounds
  * them belongs to them too.
@@ -458,14 +423,4 @@ globalStyle(`${Reach} button:not(${Small}):not(${GroupName})`, {
 });
 globalStyle(`${Reach} button:not(${Small}):not(${GroupName})::before`, {
   '@media': { [coarse]: { content: '', position: 'absolute', inset: `${toRem(-6)} ${toRem(-3)}` } },
-});
-
-// For a screen reader alone.
-export const Spoken = style({
-  position: 'absolute',
-  width: 1,
-  height: 1,
-  overflow: 'hidden',
-  clipPath: 'inset(50%)',
-  whiteSpace: 'nowrap',
 });

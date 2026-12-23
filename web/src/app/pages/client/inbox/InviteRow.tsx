@@ -2,14 +2,14 @@ import React from 'react';
 import { Avatar, Text } from 'folds';
 import { RoomAvatar } from '../../../components/room-avatar';
 import * as page from '../../../features/explore-rooms/explore.css';
-import { Topic } from '../../../features/explore-rooms/Topic';
+import { Act } from '../../../components/act';
+import { Topic } from '../../../components/topic';
 import { useSetting, useTimeZone } from '../../../state/hooks/settings';
 import { roomAvatarMxc } from '../../../state/rooms';
 import { settingsAtom } from '../../../state/settings';
 import { nameInitials } from '../../../utils/common';
 import { timeDateAndTime, timeHourMinute, today, yesterday } from '../../../utils/time';
 import { InviteGroup, Invitation, NOBODY } from './invitations';
-import { Act } from './parts';
 import { Answering } from './useInviteActs';
 import * as css from './inbox.css';
 
@@ -109,13 +109,18 @@ export function InviteRow({
         )}
       </div>
       <div className={css.RowActs}>
-        <Act busy={answering?.decline} off={busy} label={`Decline: ${name}`} onClick={onDecline}>
+        <Act
+          busy={answering?.decline}
+          disabled={busy}
+          label={`Decline: ${name}`}
+          onClick={onDecline}
+        >
           Decline
         </Act>
         <Act
-          primary={group !== 'spam'}
+          tone={group === 'spam' ? 'Secondary' : 'Primary'}
           busy={answering?.accept}
-          off={busy}
+          disabled={busy}
           label={`Accept: ${name}`}
           onClick={onAccept}
         >

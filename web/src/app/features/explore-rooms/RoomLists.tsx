@@ -4,7 +4,7 @@ import { useClientConfig } from '../../hooks/useClientConfig';
 import { ListedRoom, Listing, countOf, countWords, matchesAsked } from './listing';
 import { Failed, WaitingRows } from './parts';
 import { Asked, Kind, Place, placeId } from './place';
-import { reasonOf } from './reason';
+import { reasonOf } from '../../utils/reasonOf';
 import { RoomAddress } from './roomAddress';
 import { RoomRow } from './RoomRow';
 import { Joins } from './useJoins';

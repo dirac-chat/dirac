@@ -17,6 +17,7 @@ import { Page, PageHeader } from '../../components/page';
 import { PanelErrorBoundary } from '../../components/error-boundary';
 import { DrawerOrModal } from '../../components/drawer/DrawerOrModal';
 import { ScrollTopContainer } from '../../components/scroll-top-container';
+import { WhosePage } from '../../components/whose-page';
 import { InviteUserPrompt } from '../../components/invite-user-prompt';
 import { LeavePrompt } from '../../components/leave-prompt';
 import { AddExistingModal } from '../add-existing';
@@ -36,7 +37,6 @@ import { useDragging } from './useDragging';
 import { useSidebarPlace } from './useSidebarPlace';
 import { useSpacePage } from './useSpacePage';
 import { GroupView, notJoinedCount, roomCount, search } from './view';
-import { WhosePage } from './WhosePage';
 import * as css from './page.css';
 
 /** From this many rooms on there is a field to find one. */

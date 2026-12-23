@@ -3,9 +3,9 @@ import { Text } from 'folds';
 import Linkify from 'linkify-react';
 import classNames from 'classnames';
 import { LINKIFY_OPTS, scaleSystemEmoji } from '../../plugins/react-custom-html-parser';
-import * as css from './page.css';
+import * as css from './topic.css';
 
-// One observer for all: a space can show thousands of topics.
+// One observer for all: a page can show thousands of topics.
 const watched = new Map<Element, () => void>();
 let observer: ResizeObserver | undefined;
 const watchSize = (element: Element, changed: () => void) => {

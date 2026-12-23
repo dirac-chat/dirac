@@ -1,7 +1,10 @@
 import React, { useCallback, useRef, useState } from 'react';
 import { Text } from 'folds';
 import { useAlive } from '../../hooks/useAlive';
+import { reasonOf } from '../../utils/reasonOf';
 import * as css from './controls.css';
+
+export { reasonOf };
 
 /** Something a row does that can take a moment and can fail. */
 export type Doing = {
@@ -13,10 +16,6 @@ export type Doing = {
   /** Forgets the last failure, once what it was about is changed or given up. */
   clear: () => void;
 };
-
-/** The app's commands fail with their words alone, others with an error. */
-export const reasonOf = (error: unknown): string =>
-  error instanceof Error ? error.message : String(error);
 
 export const useAct = (): Doing => {
   const [busy, setBusy] = useState(false);

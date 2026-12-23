@@ -11,7 +11,7 @@ import {
   withNextPage,
 } from './listing';
 import { Asked, placeId } from './place';
-import { reasonOf } from './reason';
+import { reasonOf } from '../../utils/reasonOf';
 import { Network, networksIn } from './tabs';
 
 const FRESH_MS = 5 * 60 * 1000;

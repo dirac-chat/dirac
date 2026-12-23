@@ -18,7 +18,7 @@ import {
   WaitingRows,
 } from './EntryParts';
 import { Option, OptionGroup, OptionLine, OptionMenu, useMenu } from './Options';
-import { Topic } from './Topic';
+import { Topic } from '../../components/topic';
 import type { Movable } from './useArranging';
 import type { GroupView, Shown } from './view';
 import * as css from './page.css';

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useAccount, useCommand } from '../../../../backend/hooks';
 import { ListedNotification, NotifiedMessage } from '../../../../backend/protocol.gen';
-import { reasonOf } from '../../../features/explore-rooms/reason';
+import { reasonOf } from '../../../utils/reasonOf';
 import { useIgnoredUsers } from '../../../hooks/useIgnoredUsers';
 import { useRoomList } from '../../../hooks/useRooms';
 import { RoomRows, groupByRoom } from './groupOrder';

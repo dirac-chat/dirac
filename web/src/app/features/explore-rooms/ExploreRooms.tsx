@@ -8,13 +8,12 @@ import {
   useParams,
   useSearchParams,
 } from 'react-router-dom';
-import { useAccount, useStreamItems } from '../../../backend/hooks';
+import { useAccount } from '../../../backend/hooks';
 import { Page, PageHeader } from '../../components/page';
 import { ScrollTopContainer } from '../../components/scroll-top-container';
+import { WhosePage } from '../../components/whose-page';
 import { clientDisplayName, useClientConfig } from '../../hooks/useClientConfig';
 import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
-import { AccountPicture, nameOf } from '../../pages/client/sidebar/AccountRail';
-import { loggedInAccounts } from '../../state/backend';
 import { useSetMobileNavOpen } from '../../state/mobileNav';
 import { isServerName } from '../../utils/serverName';
 import { EXPLORE_ROOMS } from './ExploreEntry';
@@ -29,26 +28,6 @@ import { useJoins } from './useJoins';
 import { useNetworks } from './useListing';
 import { forgetServer, useVisitedServers, visitServer } from './visitedServers';
 import * as css from './explore.css';
-
-/** Whose page it is, where there could be a doubt. */
-function PageAccount({ phone }: { phone: boolean }) {
-  const account = useAccount();
-  const accounts = loggedInAccounts(useStreamItems('accounts', {}, undefined));
-  const own = accounts.find((one) => one.account === account);
-  if (!own || accounts.length < 2) return null;
-  return (
-    <div className={css.Account} data-named={!phone} title={account} data-testid="explore-account">
-      <span className={css.AccountFace}>
-        <AccountPicture summary={own} />
-      </span>
-      {!phone && (
-        <Text as="span" size="T300" truncate>
-          {nameOf(own)}
-        </Text>
-      )}
-    </div>
-  );
-}
 
 /** How far each page of the history was scrolled, to come back to. */
 const scrolled = new Map<string, number>();
@@ -152,7 +131,7 @@ function ExplorePage({ place, own, asked }: { place: Place; own: string; asked: 
           <Text as="h1" size={phone ? 'H4' : 'H3'} truncate className={css.Title}>
             {EXPLORE_ROOMS}
           </Text>
-          <PageAccount phone={phone} />
+          <WhosePage phone={phone} />
         </PageHeader>
         <ExploreTabs
           tabs={tabs}

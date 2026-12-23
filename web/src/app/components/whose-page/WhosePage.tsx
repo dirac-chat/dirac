@@ -2,10 +2,10 @@ import React from 'react';
 import { Text } from 'folds';
 import { useAccount } from '../../../backend/hooks';
 import { nameOf as accountName } from '../../pages/client/sidebar/AccountRail';
-import { AccountFace } from '../preferences/faces';
-import { useSettingsAccounts } from '../preferences/useSettingsAccounts';
-import * as frame from '../preferences/frame.css';
-import * as css from './page.css';
+import { AccountFace } from '../../features/preferences/faces';
+import { useSettingsAccounts } from '../../features/preferences/useSettingsAccounts';
+import * as frame from '../../features/preferences/frame.css';
+import { Spoken } from '../../styles/Text.css';
 
 /** Whose account the page is for; nothing where there is only one. */
 export function WhosePage({ phone }: { phone: boolean }) {
@@ -19,10 +19,11 @@ export function WhosePage({ phone }: { phone: boolean }) {
       className={frame.Whose}
       style={phone ? { padding: '0 5px' } : undefined}
       title={own.account}
+      data-testid="page-account"
     >
       <AccountFace who={own} size={20} round={6} />
       {phone ? (
-        <span className={css.Spoken}>{name}</span>
+        <span className={Spoken}>{name}</span>
       ) : (
         <Text as="span" size="T300" truncate>
           {name}

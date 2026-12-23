@@ -14,3 +14,13 @@ const firstLines = (count: number) =>
 
 export const LineClamp2 = firstLines(2);
 export const LineClamp3 = firstLines(3);
+
+/** Words for a screen reader alone. */
+export const Spoken = style({
+  position: 'absolute',
+  width: 1,
+  height: 1,
+  overflow: 'hidden',
+  clipPath: 'inset(50%)',
+  whiteSpace: 'nowrap',
+});
