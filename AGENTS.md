@@ -23,6 +23,7 @@ If an untracked file named `AGENTS.local.md` exists next to this one, read it to
 | Desktop app in dev mode | `npm run tauri dev` |
 | Tooling tests | `npm test` |
 | Web client unit tests and type check | `npm test --prefix web`, `npm run typecheck --prefix web` |
+| List of licenses, after a dependency other than the web client's npm packages changes | `npm run licenses`, and commit `web/licenses/gathered.json` |
 | Backend tests, format and lints | in `backend/`: `cargo test --workspace`, `cargo fmt`, `cargo clippy --workspace --all-targets --features dirac-core/live-tests,dirac-host-server/live-tests` |
 | Android on Windows | `npm run android:setup` once, then `npm run android:dev` |
 
