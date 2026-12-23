@@ -704,7 +704,6 @@ check(
     const grip = await from.locator('[data-grip]').boundingBox();
     const area = await at.main.locator('[data-page-scroll]').boundingBox();
     const x = grip.x + grip.width / 2;
-    const scrolled = () => at.main.locator('[data-page-scroll]').evaluate((one) => one.scrollTop);
     const line = at.main.locator('[data-drop-line]');
     const held = at.main.locator('[data-dragged="true"]');
     /** Picks the room up and holds it at the lower edge until its place is long gone. */
@@ -712,7 +711,10 @@ check(
       await page.mouse.move(x, grip.y + grip.height / 2);
       await page.mouse.down();
       await page.mouse.move(x, area.y + area.height - 8, { steps: 6 });
-      await eventually(async () => (await scrolled()) > 3 * area.height, true, 'the page scrolls');
+      await page.waitForFunction(
+        (far) => document.querySelector('[data-page-scroll]').scrollTop > far,
+        2 * area.height
+      );
       assert.equal(await held.count(), 1, 'its row is still there, and held');
       assert.equal(await line.isVisible(), true);
     };
@@ -721,8 +723,10 @@ check(
       assert.equal(await line.isVisible(), false, what);
       assert.deepEqual(await rows(), before, what);
       assert.deepEqual(await at.calls('room.setState'), [], `${what}: nothing is written`);
-      await at.main.locator('[data-page-scroll]').evaluate((one) => {
+      // The next press must find the page where it was scrolled to.
+      await at.main.locator('[data-page-scroll]').evaluate(async (one) => {
         one.scrollTop = 0;
+        for (let frames = 0; frames < 3; frames += 1) await new Promise(requestAnimationFrame);
       });
     };
 

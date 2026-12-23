@@ -29,9 +29,14 @@ export const OnlyCompact = style({
   '@container': { [roomy]: { display: 'none' } },
 });
 
+// Where a style of the settings pages is taken over with a value of its own,
+// `&&` lets that value win in whatever order the stylesheets are loaded.
 export const Body = style([
   rows.Body,
-  { paddingTop: toRem(28), '@container': { [compact]: { paddingTop: config.space.S400 } } },
+  {
+    selectors: { '&&': { paddingTop: toRem(28) } },
+    '@container': { [compact]: { selectors: { '&&': { paddingTop: config.space.S400 } } } },
+  },
 ]);
 export const TopPhone = style({ padding: `0 ${config.space.S200} 0 ${config.space.S100}` });
 export const PageName = style({ minWidth: 0, flex: '1 1 auto' });
@@ -124,18 +129,22 @@ export const Find = style([
   frame.SearchField,
   {
     flex: '1 1 0',
-    height: toRem(36),
-    borderRadius: config.radii.R400,
-    '@media': { [coarse]: { height: toRem(44) } },
+    selectors: { '&&': { height: toRem(36), borderRadius: config.radii.R400 } },
+    '@media': { [coarse]: { selectors: { '&&': { height: toRem(44) } } } },
   },
 ]);
 export const FindInput = style([
   frame.SearchInput,
-  { fontSize: toRem(15), '@media': { [coarse]: { fontSize: toRem(16) } } },
+  {
+    selectors: { '&&': { fontSize: toRem(15) } },
+    '@media': { [coarse]: { selectors: { '&&': { fontSize: toRem(16) } } } },
+  },
 ]);
-export const Notice = style([rows.Notice, { margin: 0 }]);
-export const NoticeAbove = style([rows.Notice, { margin: `${toRem(LINE_DISTANCE)} 0 0` }]);
-export const NoticeInGroup = style([rows.Notice, { margin: `${toRem(LINE_DISTANCE)} 0` }]);
+const notice = (margin: string | number) =>
+  style([rows.Notice, { selectors: { '&&': { margin } } }]);
+export const Notice = notice(0);
+export const NoticeAbove = notice(`${toRem(LINE_DISTANCE)} 0 0`);
+export const NoticeInGroup = notice(`${toRem(LINE_DISTANCE)} 0`);
 
 export const Groups = style({
   position: 'relative',

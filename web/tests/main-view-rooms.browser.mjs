@@ -456,72 +456,71 @@ await mainViewSuite((check) => {
     await lists(view, HOME, 'back at home');
   });
 
-  check('a space dragged in a long lobby and let go comes back', {}, async (view) => {
-    const { page } = view;
-    const via = ['example.org'];
-    const child = (roomId, order) => ({ roomId, via, order, suggested: false, ts: 0 });
-    const halls = Array.from({ length: 30 }, (_, index) => `Hall ${index + 10}`);
-    const idOf = (name) => `!${name.toLowerCase().replace(' ', '')}:example.org`;
-    const benchesOf = (hall) => ['a', 'b', 'c', 'd'].map((bench) => `${hall}${bench}`);
-    await Promise.all(
-      halls.flatMap((hall) => [
-        view.world('addRoom', { roomId: idOf(hall), name: hall, isSpace: true }),
-        ...benchesOf(hall).map((bench) =>
-          view.world('addRoom', { roomId: idOf(bench), name: `Bench ${bench}` })
-        ),
-      ])
-    );
-    await view.world('setSpaces', [
-      { roomId: '!guild:example.org', children: halls.map((hall) => child(idOf(hall), hall)) },
-      ...halls.map((hall) => ({
-        roomId: idOf(hall),
-        children: benchesOf(hall).map((bench) => child(idOf(bench), bench)),
-      })),
-    ]);
-    await page
-      .getByRole('button', { name: /^Makers Guild/ })
-      .first()
-      .click();
-    await view.link('Lobby').click();
-    const lobby = page.getByTestId('space-lobby');
-    const hall = lobby.getByText('Hall 14', { exact: true });
-    const bench = lobby.getByText('Bench Hall 14a', { exact: true });
-    await lobby.getByText('Bench Hall 10a', { exact: true }).waitFor();
-    // Further down, page by page: only what is near the window is there.
-    await page.mouse.move(700, 400);
-    await eventually(async () => {
-      if (await view.inSight(hall)) return true;
-      await page.mouse.wheel(0, 250);
-      await page.waitForTimeout(50);
-      return false;
-    }, true);
+  check(
+    'a space dragged far down Browse Rooms and let go beside it goes back',
+    {},
+    async (view) => {
+      const { page } = view;
+      const via = ['example.org'];
+      const child = (roomId, order) => ({ roomId, via, order, suggested: false, ts: 0 });
+      const halls = Array.from({ length: 30 }, (_, index) => `Hall ${index + 10}`);
+      const idOf = (name) => `!${name.toLowerCase().replace(' ', '')}:example.org`;
+      const benchesOf = (hall) => ['a', 'b', 'c', 'd'].map((bench) => `${hall}${bench}`);
+      await Promise.all(
+        halls.flatMap((hall) => [
+          view.world('addRoom', { roomId: idOf(hall), name: hall, isSpace: true }),
+          ...benchesOf(hall).map((bench) =>
+            view.world('addRoom', { roomId: idOf(bench), name: `Bench ${bench}` })
+          ),
+        ])
+      );
+      await view.world('setSpaces', [
+        { roomId: '!guild:example.org', children: halls.map((hall) => child(idOf(hall), hall)) },
+        ...halls.map((hall) => ({
+          roomId: idOf(hall),
+          children: benchesOf(hall).map((bench) => child(idOf(bench), bench)),
+        })),
+      ]);
+      await page
+        .getByRole('button', { name: /^Makers Guild/ })
+        .first()
+        .click();
+      await view.link('Browse Rooms').click();
+      const browse = page.getByTestId('browse-rooms');
+      const groupOf = (hall) => browse.locator(`[data-group="${idOf(hall)}"]`);
+      const order = () =>
+        browse.locator('[data-group]').evaluateAll((all) => all.map((one) => one.dataset.group));
+      await groupOf('Hall 39').getByText('Bench Hall 39d', { exact: true }).waitFor();
+      await browse.getByRole('button', { name: 'Arrange', exact: true }).click();
+      const before = await order();
+      assert.equal(before.length, 31);
+      const grip = groupOf('Hall 14').locator('[data-heading] [data-grip]');
+      await grip.scrollIntoViewIfNeeded();
+      // What was scrolled is where the pointer finds it a frame later.
+      await page.waitForTimeout(100);
 
-    const { x, y, width, height } = await hall.boundingBox();
-    await page.mouse.move(x + width / 2, y + height / 2);
-    await page.mouse.down();
-    await page.mouse.move(x + width / 2, y + height / 2 + 12, { steps: 4 });
-    // While a space is dragged, the rooms of all are folded away.
-    await bench.waitFor({ state: 'detached' });
-    // Held near the lower edge, the list goes on by itself, far from it.
-    const last = lobby.getByText('Hall 39', { exact: true });
-    let step = 0;
-    await eventually(
-      async () => {
-        step += 1;
-        await page.mouse.move(x + width / 2 + (step % 2), 780);
-        return view.inSight(last);
-      },
-      true,
-      'the end of the list'
-    );
-    await page.mouse.move(700, 5, { steps: 6 });
-    await page.waitForTimeout(100);
-    await page.mouse.up();
-    await lobby
-      .getByText(/^Bench Hall/)
-      .first()
-      .waitFor();
-  });
+      const started = await browse.locator('[data-page-scroll]').evaluate((one) => one.scrollTop);
+      const { x, y, width, height } = await grip.boundingBox();
+      await page.mouse.move(x + width / 2, y + height / 2);
+      await page.mouse.down();
+      // Held near the lower edge, the page goes on by itself, far from it.
+      await page.mouse.move(x + width / 2, 795, { steps: 6 });
+      await browse.locator('[data-dragged="true"]').waitFor();
+      await page.waitForFunction((from) => {
+        const one = document.querySelector('[data-page-scroll]');
+        return one.scrollTop > from + 4 * one.clientHeight;
+      }, started);
+      // Let go beside the page, it goes back to its place.
+      await page.mouse.move(700, 5, { steps: 6 });
+      await page.mouse.up();
+      await browse.locator('[data-dragged="true"]').waitFor({ state: 'detached' });
+      assert.deepEqual(await order(), before);
+      const written = await page.evaluate(() =>
+        window.mockBackend.calls().filter(({ method }) => method === 'room.setState')
+      );
+      assert.deepEqual(written, []);
+    }
+  );
 
   check('an account without rooms is told how to start', {}, async (view) => {
     const { page } = view;
