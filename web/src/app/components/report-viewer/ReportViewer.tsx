@@ -12,6 +12,7 @@ import {
   color,
   config,
 } from 'folds';
+import { Announced } from '../Announced';
 import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
 
 type ReportViewerProps = {
@@ -79,16 +80,18 @@ export function ReportViewer({
             Reason
           </Text>
           <Input id={`${id}reason`} name="reasonInput" variant="Background" required />
-          {reportState.status === AsyncStatus.Error && (
-            <Text style={{ color: color.Critical.Main }} size="T300">
-              {failed(reportState.error)}
-            </Text>
-          )}
-          {reportState.status === AsyncStatus.Success && (
-            <Text style={{ color: color.Success.Main }} size="T300">
-              {done}
-            </Text>
-          )}
+          <Announced>
+            {reportState.status === AsyncStatus.Error && (
+              <Text style={{ color: color.Critical.Main }} size="T300">
+                {failed(reportState.error)}
+              </Text>
+            )}
+            {reportState.status === AsyncStatus.Success && (
+              <Text style={{ color: color.Success.Main }} size="T300">
+                {done}
+              </Text>
+            )}
+          </Announced>
         </Box>
         <Button
           type="submit"

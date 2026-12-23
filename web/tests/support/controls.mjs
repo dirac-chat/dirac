@@ -223,34 +223,49 @@ export const walk = async (page, most = 250) => {
 
 /**
  * Keeps what live regions give a screen reader to say, in `window.said`: the
- * text of a region that was there before, each time it becomes another one
- * while the region is neither off nor busy. A region that comes with its text
- * is an `alert` or stays unsaid.
+ * whole of a region that was there before, or with `aria-atomic="false"` what
+ * is new in it, each time text comes or changes there while it is neither off
+ * nor busy. A region that comes with its text is an `alert` or stays unsaid,
+ * and what is in an inner region belongs to that one alone.
  */
 export const listen = (context) =>
   context.addInitScript(() => {
     window.said = [];
-    const known = new Map();
+    const REGION = '[role="status"], [role="alert"], [aria-live]';
+    const regions = new Set();
+    /** The words that were there already, by their text node. */
+    const known = new WeakMap();
+    const wordsOf = (region) => {
+      const texts = document.createTreeWalker(region, NodeFilter.SHOW_TEXT);
+      /** @type {Text[]} */
+      const words = [];
+      while (texts.nextNode()) {
+        const word = /** @type {Text} */ (texts.currentNode);
+        if (word.parentElement.closest(REGION) === region) words.push(word);
+      }
+      return words;
+    };
     const read = () => {
-      document
-        .querySelectorAll('[role="status"], [role="alert"], [aria-live]')
-        .forEach((region) => {
-          const live =
-            region.getAttribute('aria-live') ??
-            (region.getAttribute('role') === 'alert' ? 'assertive' : 'polite');
-          const text = region.textContent.replace(/\s+/g, ' ').trim();
-          const first = !known.has(region);
-          if (known.get(region) === text) return;
-          // Nothing is said of a busy region until it is done.
-          if (region.getAttribute('aria-busy') === 'true') {
-            if (first) known.set(region, '');
-            return;
-          }
-          known.set(region, text);
-          if (text && live !== 'off' && (!first || live === 'assertive')) {
-            window.said.push({ text, live });
-          }
-        });
+      document.querySelectorAll(REGION).forEach((region) => {
+        const live =
+          region.getAttribute('aria-live') ??
+          (region.getAttribute('role') === 'alert' ? 'assertive' : 'polite');
+        const first = !regions.has(region);
+        regions.add(region);
+        // Nothing is said of a busy region until it is done.
+        if (region.getAttribute('aria-busy') === 'true') return;
+        const words = wordsOf(region);
+        const fresh = words.filter((word) => known.get(word) !== word.data);
+        fresh.forEach((word) => known.set(word, word.data));
+        if (live === 'off' || (first && live !== 'assertive')) return;
+        const whole = region.getAttribute('aria-atomic') !== 'false';
+        const text = (fresh.length > 0 && whole ? words : fresh)
+          .map(({ data }) => data)
+          .join(' ')
+          .replace(/\s+/g, ' ')
+          .trim();
+        if (text) window.said.push({ text, live });
+      });
     };
     new MutationObserver(read).observe(document, {
       subtree: true,

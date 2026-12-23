@@ -363,11 +363,13 @@ const app = [
   {
     url: HARBOR_PAGE,
     names: ['Profile of Ada Quill', 'Ada Quill', 'Start Call', 'Members'],
-    controls: { link: ['Ada Quill', 'Harbor Plans', 'Garden Club 2'] },
+    controls: {
+      link: ['Ada Quill', 'Harbor Plans', 'Garden Club 2 unread messages'],
+    },
     states: [
       ['link', 'Harbor Plans', 'aria-current', 'page'],
       ['link', 'Attic', 'aria-current', null],
-      ['button', 'Robin Vale: Home', 'aria-current', 'true'],
+      ['button', /^Robin Vale: Home/, 'aria-current', 'true'],
       ['button', 'Rooms', 'aria-expanded', 'true'],
       ['button', 'Add', 'aria-expanded', 'false'],
       ['button', 'Joined', 'aria-expanded', 'false'],
@@ -375,6 +377,64 @@ const app = [
       ['button', 'Formatting', 'aria-expanded', 'false'],
       ['button', 'Members', 'aria-pressed', 'true'],
     ],
+  },
+  // A count says what it counts, in its row and on the rail; a mark without a
+  // number says that something is unread.
+  {
+    url: HARBOR_PAGE,
+    run: (page) =>
+      page.evaluate(() => {
+        const { world } = window;
+        world.unread('!attic:example.org', { messages: 1 });
+        world.unread('!dov:example.org', { messages: 2, mentions: 2 });
+        world.unread('!trail:example.org', { messages: 3, notifications: 0 });
+        world.unread('!kilns:example.org', { messages: 5, notifications: 0 });
+        world.addRoom({ roomId: '!fern:example.org', name: 'Fern', membership: 'invited' });
+      }),
+    names: ['Robin Vale: Home, 9 unread messages, 3 mentions, 1 invite', 'Makers Guild, unread'],
+    controls: {
+      link: [
+        'Attic 1 unread message',
+        'Garden Club 2 unread messages',
+        'Ledger 4 unread messages, 1 mention',
+        'Dov Ashby 2 mentions',
+        'Trail Notes unread',
+        'Invites 1 invite',
+      ],
+    },
+  },
+  // Under the focus the count gives way to the row's buttons, but not its words.
+  {
+    url: HARBOR_PAGE,
+    run: async (page) => {
+      await page.getByRole('link', { name: /^Garden Club/ }).focus(PATIENCE);
+      await button(page, 'Room options').waitFor(PATIENCE);
+    },
+    controls: { link: ['Garden Club 2 unread messages'] },
+  },
+  {
+    url: HARBOR_PAGE,
+    run: async (page) => {
+      await page.getByText('See you at the pier').last().waitFor(PATIENCE);
+      await page.keyboard.press('Control+k');
+    },
+    names: ['Garden Club 2 unread messages', 'Ledger 4 unread messages, 1 mention'],
+  },
+  // Settings only lie over the page, and the found members are no choice.
+  {
+    url: HARBOR_PAGE,
+    press: ['Settings'],
+    states: [
+      ['button', 'Settings', 'aria-current', null],
+      ['button', /^Robin Vale: Home/, 'aria-current', 'true'],
+    ],
+  },
+  {
+    url: HARBOR_PAGE,
+    press: ['Find a member'],
+    run: (page) => page.keyboard.type('dov'),
+    names: ['1 Result'],
+    states: [['button', '1 Result', 'aria-pressed', null]],
   },
   { url: HARBOR_PAGE, phone: true, names: ['Back', 'More options', 'Formatting', 'Emoji'] },
   {
@@ -627,8 +687,8 @@ const check = async (scene) => {
 };
 
 /** Opens a page for one of the checks below, and names it in what it finds. */
-const using = async (url, look) => {
-  const context = await browser.newContext({ viewport: COMPUTER });
+const using = async (url, look, viewport = COMPUTER) => {
+  const context = await browser.newContext({ viewport });
   await readyControls(context);
   await listen(context);
   const page = await context.newPage();
@@ -700,6 +760,213 @@ const rowKeepsFocus = () =>
       page.evaluate(() => !!document.activeElement.closest('[data-room-id="!attic:example.org"]'));
     expect(await comesTrue(back), 'the focus does not go back to the room of the menu');
   });
+
+/** Finding a room by its button and leaving it with Escape goes back to the button. */
+const findingGivesBack = () =>
+  using(HARBOR_PAGE, async (page, expect) => {
+    const opener = page.getByRole('button', { name: /^Find a room/ });
+    await opener.press('Enter', PATIENCE);
+    await page.keyboard.type('gard');
+    await button(page, 'Garden Club 2 unread messages').waitFor(PATIENCE);
+    await page.keyboard.press('Escape');
+    const back = () => opener.evaluate((one) => one === document.activeElement);
+    expect(await comesTrue(back), 'the focus does not go back to "Find a room"');
+  });
+
+/**
+ * What goes wrong on the harbor's page, and what is then said of it: once,
+ * and not again when the page is drawn again. `refused` is the command that
+ * the backend refuses.
+ */
+const choose = (page, name) => button(page, name).last().click(PATIENCE);
+const fromRoomMenu = async (page, name) => {
+  await button(page, 'More options').first().click(PATIENCE);
+  await choose(page, name);
+};
+const REFUSALS = [
+  {
+    refused: 'timeline.redact',
+    says: 'Failed to delete message',
+    run: async (page) => {
+      await menuOf(page, 'See you at the pier');
+      await choose(page, 'Delete');
+      await page.getByText('This action is irreversible!').waitFor(PATIENCE);
+      await choose(page, 'Delete');
+    },
+  },
+  {
+    refused: 'room.leave',
+    says: 'Failed to leave room!',
+    run: async (page) => {
+      await fromRoomMenu(page, 'Leave Room');
+      await choose(page, 'Leave');
+    },
+  },
+  {
+    refused: 'raw.request',
+    says: 'Failed to report message!',
+    run: async (page) => {
+      await menuOf(page, 'High tide is at noon');
+      await choose(page, 'Report');
+      await page.getByRole('textbox', { name: 'Reason' }).fill('Spam', PATIENCE);
+      await choose(page, 'Report');
+    },
+  },
+  {
+    refused: 'timeline.send',
+    says: 'The poll was refused',
+    run: async (page) => {
+      await choose(page, 'Poll');
+      await page.getByRole('textbox', { name: 'Question' }).fill('Which day?', PATIENCE);
+      await page.getByPlaceholder('Option 1').fill('Monday');
+      await page.getByPlaceholder('Option 2').fill('Tuesday');
+      await choose(page, 'Create poll');
+    },
+  },
+  {
+    refused: 'room.eventAt',
+    says: 'No message is there',
+    run: async (page) => {
+      await fromRoomMenu(page, 'Jump to Time');
+      await choose(page, 'Open Timeline');
+    },
+  },
+  {
+    refused: 'timeline.edit',
+    says: 'Failed to save edit',
+    run: async (page) => {
+      await menuOf(page, 'See you at the pier');
+      await choose(page, 'Edit Message');
+      await button(page, 'Save').waitFor(PATIENCE);
+      await page.keyboard.press('End');
+      await page.keyboard.type(' again');
+      await choose(page, 'Save');
+    },
+  },
+  {
+    refused: 'timeline.react',
+    says: 'Failed to react to the message',
+    run: async (page) => {
+      await menuOf(page, 'High tide is at noon');
+      await choose(page, 'React with heart');
+    },
+  },
+  // One that fails at once, and one whose card was there before.
+  {
+    refused: 'timeline.send',
+    says: 'Failed — The send was refused',
+    run: async (page) => {
+      await write(page, 'It stays here');
+      await page.keyboard.press('Enter');
+    },
+  },
+  {
+    refused: 'timeline.send',
+    says: 'Failed — Refused after a while',
+    never: 'Sending…',
+    run: async (page) => {
+      await page.evaluate(() => window.world.hold('timeline.send'));
+      await write(page, 'It takes a while');
+      await page.keyboard.press('Enter');
+      await page.locator('[data-outbox-entry]').getByText('Sending…').waitFor(PATIENCE);
+      await page.evaluate(() => window.world.release('timeline.send'));
+    },
+  },
+];
+const refusalSaid = ({ refused, says, never = undefined, run }) =>
+  using(HARBOR_PAGE, async (page, expect) => {
+    await page.getByText('See you at the pier').last().waitFor(PATIENCE);
+    await page.evaluate(
+      ([method, why]) => window.world.refuse(/** @type {any} */ (method), why),
+      [refused, says.replace('Failed — ', '')]
+    );
+    await run(page);
+    await page.getByText(says).waitFor(PATIENCE);
+    expect(await comesTrue(async () => (await saidOf(page, says)) > 0), `"${says}" is not said`);
+    await page.evaluate((room) => window.world.type(room, ['@ada:example.org']), HARBOR);
+    await page.waitForTimeout(300);
+    const times = await saidOf(page, says);
+    expect(times < 2, `"${says}" is said ${times} times`);
+    if (never) expect((await saidOf(page, never)) === 0, `"${never}" is said`);
+  });
+
+/** A second notice, and the first is not said again with it. */
+const noticesSaid = () =>
+  using(HARBOR_PAGE, async (page, expect) => {
+    await page.getByText('High tide is at noon').last().waitFor(PATIENCE);
+    await page.evaluate(() => {
+      window.world.refuse('timeline.react');
+      window.world.refuse('room.setPinned');
+    });
+    await menuOf(page, 'High tide is at noon');
+    await choose(page, 'React with heart');
+    await page.getByText('Failed to react').waitFor(PATIENCE);
+    await menuOf(page, 'High tide is at noon');
+    await choose(page, 'Pin Message');
+    expect(
+      await comesTrue(async () => (await saidOf(page, 'Could not pin the message')) === 1),
+      'the second notice is not said'
+    );
+    const times = await saidOf(page, 'Failed to react');
+    expect(times === 1, `the first notice is said ${times} times`);
+  });
+
+/** How a download ends is said, and not that it is on its way. */
+const downloadSaid = (wait) =>
+  using(HARBOR_PAGE, async (page, expect) => {
+    await page.route('**/_matrix/client/v1/media/**', async (route) => {
+      await new Promise((resolve) => {
+        setTimeout(resolve, wait);
+      });
+      await route.fulfill({ status: 404, body: '{}' });
+    });
+    await arrives(page, '', attached('m.file', 'plan.zip', 'application/zip'));
+    await page.getByRole('button', { name: /^Download/ }).click(PATIENCE);
+    if (wait > 1000) await page.getByText('Downloading plan').waitFor(PATIENCE);
+    await page.getByText('Failed to download').waitFor(PATIENCE);
+    const what = `a download that fails after ${wait} ms`;
+    expect(
+      await comesTrue(async () => (await saidOf(page, 'Failed to download')) > 0),
+      `${what} is not said`
+    );
+    await page.waitForTimeout(300);
+    const times = await saidOf(page, 'Failed to download');
+    expect(times < 2, `${what} is said ${times} times`);
+    expect((await saidOf(page, 'Downloading')) === 0, `${what} is said on its way`);
+  });
+
+/**
+ * A call that cannot connect, on a computer by the bar below the page and on a
+ * phone by the call's own screen: each attempt and the end once.
+ */
+const callErrorSaid = (viewport) =>
+  using(
+    VOICE_PAGE,
+    async (page, expect) => {
+      await page.route('**/public/element-call/index.html**', (route) =>
+        route.fulfill({
+          contentType: 'text/html',
+          body: `<script>
+            const widgetId = new URLSearchParams(location.search).get('widgetId');
+            const say = (action, data) => parent.postMessage(
+              { api: 'fromWidget', widgetId, requestId: action, action, data }, location.origin);
+            say('content_loaded', {});
+            say('set_always_on_screen', { value: false });
+          </script>`,
+        })
+      );
+      await button(page, 'Join').click(PATIENCE);
+      const end = 'Call failed after 3 attempts';
+      await page.getByText(end).first().waitFor(PATIENCE);
+      const where = `on a screen ${viewport.width} wide`;
+      expect(await comesTrue(async () => (await saidOf(page, end)) > 0), `no end said ${where}`);
+      await page.waitForTimeout(300);
+      const said = (await page.evaluate(() => window.said)).map(({ text }) => text);
+      expect(new Set(said).size === said.length, `said again ${where}: ${said.join(' | ')}`);
+      expect((await saidOf(page, 'retrying (attempt 1 of 3)')) === 1, `no attempt said ${where}`);
+    },
+    viewport
+  );
 
 /** Said once, when it happens, and not again when the page draws it again. */
 const failureSaid = () =>
@@ -818,6 +1085,13 @@ try {
     () => byTab(VOICE_PAGE, 'Join'),
     ...OPENERS_BY_KEY.map((name) => () => byKey(name)),
     rowKeepsFocus,
+    findingGivesBack,
+    ...REFUSALS.map((refusal) => () => refusalSaid(refusal)),
+    noticesSaid,
+    () => downloadSaid(0),
+    () => downloadSaid(1500),
+    () => callErrorSaid(COMPUTER),
+    () => callErrorSaid(PHONE),
     failureSaid,
     connectionSaid,
     resultsSaid,

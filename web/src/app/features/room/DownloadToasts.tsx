@@ -3,6 +3,7 @@ import { Box, Icon, IconButton, Icons, Text, Spinner } from 'folds';
 import classNames from 'classnames';
 import { useAtom } from 'jotai';
 import { DownloadTask, abortDownload, downloadTasksAtom } from '../../state/downloads';
+import { Announced } from '../../components/Announced';
 import * as css from './DownloadToasts.css';
 import { statusText } from './downloadStatusText';
 
@@ -20,15 +21,11 @@ function DownloadToastBar({
     : 100;
 
   return (
-    <div className={css.DownloadToast}>
+    // How it ended is announced, not each percent on the way there.
+    <div className={css.DownloadToast} aria-live={downloading ? 'off' : undefined}>
       <div className={css.DownloadToastRow}>
         {downloading && <Spinner size="100" variant="Secondary" />}
-        {/* How it ended is announced, not each percent on the way there. */}
-        <Box
-          className={css.DownloadToastText}
-          role="status"
-          aria-live={downloading ? 'off' : 'polite'}
-        >
+        <Box className={css.DownloadToastText}>
           <Text size="T200" truncate>
             {statusText(task)}
           </Text>
@@ -72,13 +69,16 @@ export function DownloadToasts() {
     [setTasks]
   );
 
-  if (tasks.length === 0) return null;
-
   return (
-    <div className={css.DownloadToasts}>
-      {tasks.map((task) => (
-        <DownloadToastBar key={task.id} task={task} onDismiss={handleDismiss} />
-      ))}
-    </div>
+    // Only the download that ended is announced, not the others again.
+    <Announced aria-atomic={false}>
+      {tasks.length > 0 && (
+        <div className={css.DownloadToasts}>
+          {tasks.map((task) => (
+            <DownloadToastBar key={task.id} task={task} onDismiss={handleDismiss} />
+          ))}
+        </div>
+      )}
+    </Announced>
   );
 }
