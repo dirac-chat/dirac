@@ -8,6 +8,7 @@ import { readFile } from 'node:fs/promises';
 import { chromium, firefox, webkit } from 'playwright-core';
 import { device, eventually, png, say } from './support/homeserver.mjs';
 import { flipSetting } from './support/openSettings.mjs';
+import { invitePerson } from './support/invitePeople.mjs';
 
 /**
  * Home's notifications, from the Notifications row of Home's list. Home is
@@ -868,8 +869,7 @@ const run = async () => {
   await friendTimeline.getByText('the creek rose overnight').waitFor(PATIENCE);
   await friendPage.getByRole('button', { name: 'More options' }).click();
   await friendPage.getByRole('button', { name: 'Invite', exact: true }).click();
-  await friendPage.locator('input[name="userIdInput"]').fill(me.userId);
-  await friendPage.getByRole('button', { name: 'Invite', exact: true }).last().click();
+  await invitePerson(friendPage, me.userId);
   await eventually(async () => {
     const member = await friend
       .get(

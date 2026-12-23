@@ -310,10 +310,9 @@ const run = async (context, page) => {
     await tileOf(b, yard).click({ button: 'right', ...PATIENCE });
     await page.getByRole('button', { name: 'Invite', exact: true }).click(PATIENCE);
     await showsAccount(page, b.userId);
-    const prompt = page.locator('header').filter({ hasText: /^Invite$/ });
+    const prompt = page.getByRole('dialog', { name: 'Invite people' });
     await prompt.waitFor(PATIENCE);
-    // Its own close button: Escape in its focused field stays in the field.
-    await prompt.getByRole('button').click(PATIENCE);
+    await prompt.getByRole('button', { name: 'Close', exact: true }).click(PATIENCE);
     await prompt.waitFor({ state: 'detached', ...PATIENCE });
 
     // Remove from Sidebar: taken off that account's rail at once, as that

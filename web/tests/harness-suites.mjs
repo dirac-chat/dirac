@@ -51,6 +51,8 @@ const SUITES = {
   'notifications-page': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'invites-page': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'profile-card': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
+  'new-chat': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
+  'start-page': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   christmas: { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'settings-ways': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'settings-layout': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },

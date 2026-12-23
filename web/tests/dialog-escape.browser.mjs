@@ -2,7 +2,7 @@
 // it closes the dialog (Invite, Report, Join with Address, Add Account, Jump
 // to Time), the settings of a room and of a space, and the emoji board, also
 // while that loads, as it does with the focus anywhere else in them; a
-// field's open suggestion list closes first and the dialog with the next
+// field to invite someone is emptied first, and the box closed with the next
 // Escape. Escape there never reads the room behind (the room's own reads are
 // held, so that only Escape could read it). It needs what the `app` suite
 // needs; see the README.
@@ -11,6 +11,7 @@ import { launchBackendBrowser } from './support/backendBrowser.mjs';
 import { device, goOnUnverified } from './support/homeserver.mjs';
 import { openPage, openSettings, settingRow, settingsOf } from './support/openSettings.mjs';
 import { installReadControls } from './support/readControls.mjs';
+import { inviteField } from './support/invitePeople.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
@@ -325,28 +326,28 @@ try {
   await eventually(async () => (await overlays()) === 0, 'Report closes from outside the field');
   results['typed Report reason'] = 'kept through composition and plain Escapes';
 
-  // A field's open suggestions close first; the typed text stays.
+  // Inviting: the first Escape empties the field, the next closes the box. One
+  // in a written reason goes back to the field, with the reason kept.
   await openRoom();
   await fromMenu('Invite');
-  const userId = page.locator('input[name="userIdInput"]');
-  await userId.waitFor(PATIENCE);
-  await userId.pressSequentially(contact.userId.slice(1, 8), { delay: 50 });
-  const localpart = contact.userId.slice(1, contact.userId.indexOf(':'));
-  const suggestion = page
-    .locator('#portalContainer')
-    .getByRole('button', { name: new RegExp(localpart) });
-  await suggestion.first().waitFor(PATIENCE);
-  await page.keyboard.press('Escape');
-  await suggestion.first().waitFor({ state: 'detached', ...PATIENCE });
-  await pause(SETTLE);
-  assert.ok((await overlays()) > 0, 'the first Escape closed the suggestions only');
+  const people = inviteField(page);
+  await people.waitFor(PATIENCE);
+  await people.pressSequentially(contact.userId.slice(1, 8), { delay: 50 });
+  await page.getByRole('option', { name: new RegExp(contact.userId) }).waitFor(PATIENCE);
+  await page.keyboard.press('Enter');
+  const why = page.getByPlaceholder('Reason (optional)');
+  await why.fill('For the hatch');
   await page.keyboard.press('Escape');
   await pause(SETTLE);
-  assert.equal(await userId.inputValue(), contact.userId.slice(1, 8), 'the typed ID was kept');
-  await leaveField();
+  assert.equal(await why.inputValue(), 'For the hatch', 'the reason was kept');
+  await people.pressSequentially('someone', { delay: 50 });
   await page.keyboard.press('Escape');
-  await eventually(async () => (await overlays()) === 0, 'Invite closes from outside the field');
-  results['Invite suggestions'] = 'suggestions closed, typed text kept';
+  await pause(SETTLE);
+  assert.equal(await people.inputValue(), '', 'the first Escape emptied the field');
+  assert.ok((await overlays()) > 0, 'and no more');
+  await page.keyboard.press('Escape');
+  await eventually(async () => (await overlays()) === 0, 'Invite closes with the next');
+  results['Invite field'] = 'emptied first, closed with the next Escape';
 
   // The editors with unsaved text: Escape with part of the text selected
   // keeps Settings and the text.

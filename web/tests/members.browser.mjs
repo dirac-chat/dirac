@@ -12,6 +12,7 @@ import { device, eventually } from './support/homeserver.mjs';
 import { watchKeptShown } from './support/keptShown.mjs';
 import { teardown } from './support/teardown.mjs';
 import { closeSettings, openPage, settingsOf } from './support/openSettings.mjs';
+import { invitePerson } from './support/invitePeople.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
@@ -487,9 +488,7 @@ const run = async (page) => {
   // back from their profile.
   await page.getByRole('button', { name: 'More options' }).click();
   await page.getByRole('button', { name: 'Invite', exact: true }).click();
-  await page.locator('input[name="userIdInput"]').fill(stranger.userId);
-  await page.locator('textarea[name="reasonInput"]').fill('come and see');
-  await page.getByRole('button', { name: 'Invite', exact: true }).last().click();
+  await invitePerson(page, stranger.userId, 'come and see');
   await membershipIs(stranger.userId, 'invite');
   await page.keyboard.press('Escape');
   await pickFilter('Kicked', 'Invited');

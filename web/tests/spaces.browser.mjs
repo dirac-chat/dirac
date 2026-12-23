@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import { chromium, firefox, webkit } from 'playwright-core';
 import { device, eventually } from './support/homeserver.mjs';
 import { closeSettings, openPage, settingsOf } from './support/openSettings.mjs';
+import { inviteField, invitePerson } from './support/invitePeople.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
@@ -38,10 +39,9 @@ const run = async (page) => {
   const button = (name, scope = page) => scope.getByRole('button', { name, exact: true });
   const menuItem = (name) => page.getByRole('button', { name, exact: true }).last();
   // A menu stays open behind the invite prompt it opened: both are closed.
-  // Escape in the prompt's field only clears it, so a click outside closes it.
   const closeInvite = async () => {
     await page.mouse.click(2, 2);
-    await page.locator('input[name="userIdInput"]').waitFor({ state: 'detached', ...PATIENCE });
+    await inviteField(page).waitFor({ state: 'detached', ...PATIENCE });
     const invite = page.getByRole('button', { name: 'Invite', exact: true });
     if (await invite.count()) await page.keyboard.press('Escape');
     await eventually(async () => (await invite.count()) === 0, PATIENCE);
@@ -246,8 +246,7 @@ const run = async (page) => {
   // A joined room's row invites to the room and opens its settings.
   await button('Options for Bridge', card(bridge)).click();
   await option('Invite people').click();
-  await page.locator('input[name="userIdInput"]').fill(stranger.userId);
-  await page.locator('input[name="userIdInput"]').press('Enter');
+  await invitePerson(page, stranger.userId);
   await eventually(
     async () => (await stateOf(bridge, 'm.room.member', stranger.userId))?.membership === 'invite',
     PATIENCE
@@ -269,14 +268,13 @@ const run = async (page) => {
 
   // The page itself invites to the space.
   await button('Invite people', browse).click();
-  await page.locator('input[name="userIdInput"]').waitFor(PATIENCE);
+  await inviteField(page).waitFor(PATIENCE);
   await closeInvite();
 
   // The space's own menu, beside its name, invites to it.
   await button('Space options').click();
   await menuItem('Invite').click();
-  await page.locator('input[name="userIdInput"]').fill(stranger.userId);
-  await page.locator('input[name="userIdInput"]').press('Enter');
+  await invitePerson(page, stranger.userId);
   await eventually(
     async () => (await stateOf(fleet, 'm.room.member', stranger.userId))?.membership === 'invite',
     PATIENCE
@@ -286,7 +284,7 @@ const run = async (page) => {
   // The space's menu in the sidebar invites to it and opens its settings.
   await page.locator(`button[data-id="${fleet}"]`).click({ button: 'right' });
   await menuItem('Invite').click();
-  await page.locator('input[name="userIdInput"]').waitFor(PATIENCE);
+  await inviteField(page).waitFor(PATIENCE);
   await closeInvite();
   await page.locator(`button[data-id="${fleet}"]`).click({ button: 'right' });
   await menuItem('Space Settings').click();
@@ -298,8 +296,7 @@ const run = async (page) => {
   await navRow(bridge).hover();
   await button('Room options', navRow(bridge)).click();
   await menuItem('Invite').click();
-  await page.locator('input[name="userIdInput"]').fill(friend.userId);
-  await page.locator('input[name="userIdInput"]').press('Enter');
+  await invitePerson(page, friend.userId);
   await eventually(
     async () => (await stateOf(bridge, 'm.room.member', friend.userId))?.membership === 'invite',
     PATIENCE

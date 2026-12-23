@@ -191,6 +191,9 @@ export type Notified = {
   highlight?: boolean;
 };
 
+/** Why the homeserver turns a request down. */
+type Refusal = { message: string; errcode?: string; retryAfterMs?: number };
+
 type OpenTimeline = {
   params: TimelineParams;
   fixture: ListFixture<'timeline'>;
@@ -260,6 +263,12 @@ export class World {
 
   /** Commands refused until the suite says otherwise, with the message. */
   private readonly refused = new Map<string, string>();
+
+  /** Commands whose next runs fail, one after the other, with these errors. */
+  private readonly failing = new Map<string, Refusal[]>();
+
+  /** Whom the homeserver finds beside those the rooms name. */
+  private directory: Record<string, string> = {};
 
   private nextId = 1;
 
@@ -762,6 +771,11 @@ export class World {
       await this.held.get(method)?.promise;
       const refusal = this.refused.get(method);
       if (refusal !== undefined) throw backendError('matrix', refusal);
+      const failure = this.failing.get(method)?.shift();
+      if (failure) {
+        const { message, errcode = 'M_UNKNOWN', retryAfterMs } = failure;
+        throw backendError('matrix', message, { errcode, status: 400, retryAfterMs });
+      }
       return handler(params, account, id);
     });
   }
@@ -848,6 +862,17 @@ export class World {
       highlight: highlight ?? event.highlighted,
       event: this.raw(roomId, id),
       senderName: event.senderProfile?.displayName,
+    };
+  }
+
+  /** The homeserver's search for people by name or address. */
+  private people(body: JsonValue | undefined): JsonValue {
+    const { search_term: term } = body as { search_term: string };
+    return {
+      limited: false,
+      results: Object.entries(this.directory)
+        .filter((words) => words.some((word) => word.toLowerCase().includes(term.toLowerCase())))
+        .map(([userId, name]) => ({ user_id: userId, display_name: name })),
     };
   }
 
@@ -1040,6 +1065,31 @@ export class World {
       this.setMembership(roomId, userId, 'invited', ME, reason);
       return {};
     });
+    this.on('room.create', ({ request }) => {
+      const {
+        name = '',
+        invite = [],
+        is_direct: isDirect = false,
+        initial_state: state = [],
+      } = request as {
+        name?: string;
+        invite?: string[];
+        is_direct?: boolean;
+        initial_state?: { type: string }[];
+      };
+      const roomId = `!made-${this.nextId}:example.org`;
+      this.nextId += 1;
+      this.addRoom({
+        roomId,
+        name: name || invite.map((userId) => NAMES[userId] ?? userId).join(', '),
+        encrypted: state.some(({ type }) => type === 'm.room.encryption'),
+        isDirect,
+        directTargets: isDirect ? invite : [],
+        ...(isDirect && invite.length === 1 ? { dmPartner: invite[0] } : {}),
+        recencyTs: Date.now(),
+      });
+      return { roomId };
+    });
     this.on('room.kick', ({ roomId, userId, reason }) => {
       this.setMembership(roomId, userId, 'left', ME, reason);
       return null;
@@ -1115,6 +1165,9 @@ export class World {
         }) as Record<string, JsonValue>;
         this.profiles.set(userId, method === 'PUT' ? { ...rest, ...(body as object) } : rest);
         return {};
+      }
+      if (method === 'POST' && path === '/_matrix/client/v3/user_directory/search') {
+        return this.people(body);
       }
       if (method !== 'GET') throw this.backend.unsupported(`raw.request ${method} ${path}`);
       if (path === '/_matrix/client/v3/capabilities') {
@@ -1361,6 +1414,31 @@ export class World {
     this.publishRoom(fields.roomId);
   }
 
+  /** Whom the homeserver finds, by their addresses. */
+  setDirectory(names: Record<string, string>) {
+    this.directory = names;
+  }
+
+  /** Signs in another account beside the one of this world. */
+  addAccount(userId: string, displayName: string) {
+    const accounts = this.backend.fixture('accounts', {}, null);
+    const [first] = accounts?.all() ?? [];
+    accounts?.upsert({
+      ...first,
+      account: userId,
+      userId,
+      displayName,
+      signIn: 'sign-in-2',
+      order: 1,
+    });
+  }
+
+  /** Whether the whole list of rooms has come from the homeserver. */
+  setRoomListLoaded(roomListLoaded: boolean) {
+    const session = this.backend.fixture('session', {});
+    session?.set({ ...session.get()!, roomListLoaded });
+  }
+
   forget(roomId: string) {
     this.roomList.remove(roomId);
   }
@@ -1450,6 +1528,11 @@ export class World {
     this.refused.set(method, message);
   }
 
+  /** Makes the next runs of a command fail, each with its error. */
+  fail(method: CommandName, ...refusals: Refusal[]) {
+    this.failing.set(method, refusals);
+  }
+
   allow(method: CommandName) {
     this.refused.delete(method);
   }
@@ -1494,6 +1577,10 @@ export type WorldControl = Pick<
   | 'setVouch'
   | 'addRoom'
   | 'forget'
+  | 'setDirectory'
+  | 'addAccount'
+  | 'setRoomListLoaded'
+  | 'fail'
   | 'setPresence'
   | 'setAccountData'
   | 'setSpaces'
@@ -1532,6 +1619,10 @@ export const controlOf = (world: World): WorldControl => ({
   setVouch: world.setVouch.bind(world),
   addRoom: world.addRoom.bind(world),
   forget: world.forget.bind(world),
+  setDirectory: world.setDirectory.bind(world),
+  addAccount: world.addAccount.bind(world),
+  setRoomListLoaded: world.setRoomListLoaded.bind(world),
+  fail: world.fail.bind(world),
   setPresence: world.setPresence.bind(world),
   setAccountData: world.setAccountData.bind(world),
   setSpaces: world.setSpaces.bind(world),

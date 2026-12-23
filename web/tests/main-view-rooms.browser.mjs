@@ -302,21 +302,20 @@ await mainViewSuite((check) => {
     const { over } = view;
     await view.actOn('Harbor Plans', 'Invite');
     const invite = over.getByRole('button', { name: 'Invite', exact: true }).last();
-    await over.getByPlaceholder('@username:server').waitFor();
+    const field = over.getByRole('combobox', { name: 'Invite to Harbor Plans' });
+    await field.waitFor();
     assert.ok(await invite.isDisabled(), 'nobody to invite yet');
     await view.world('refuse', 'room.invite', 'They cannot be invited');
-    await over.getByPlaceholder('@username:server').fill('@fern:example.org');
+    await field.fill('@fern:example.org');
+    await field.press('Enter');
     await invite.click();
     await over.getByText('They cannot be invited').waitFor();
     await view.world('allow', 'room.invite');
     await invite.click();
     const fern = { roomId: HARBOR, userId: '@fern:example.org' };
     await view.askedFor('room.invite', fern, fern);
-    await eventually(
-      () => over.getByPlaceholder('@username:server').inputValue(),
-      '',
-      'ready for someone else'
-    );
+    await over.getByText('fern is invited.').waitFor();
+    assert.equal(await field.inputValue(), '', 'ready for someone else');
   });
 
   check('a room is left once it is confirmed', {}, async (view) => {
@@ -361,7 +360,7 @@ await mainViewSuite((check) => {
     await page.getByText('Night Watch').first().waitFor();
 
     await view.button('Direct Message').click();
-    await page.getByText('Start a private, encrypted chat by entering a user ID.').waitFor();
+    await page.getByRole('heading', { name: 'New chat', exact: true }).waitFor();
     await view.button('Add a room').click();
     assert.deepEqual(await view.offered(), ['Create Room', 'Join with Address']);
     await view.choose('Create Room');
@@ -527,7 +526,12 @@ await mainViewSuite((check) => {
     await view.sees(view.row('Harbor Plans'));
     const ids = ['ada', 'attic', 'dov', 'garden', 'harbor', 'ledger', 'notices', 'trail'];
     await Promise.all(ids.map((id) => view.world('forget', `!${id}:example.org`)));
-    await page.getByText('No Rooms', { exact: true }).waitFor();
     await lists(view, [...PAGES, 'Direct Message', 'Create Room', 'Join with Address']);
+    // Out of the rooms of its spaces too, the page beside the list has the ways to start.
+    await Promise.all(['kilns', 'looms'].map((id) => view.world('forget', `!${id}:example.org`)));
+    await page.getByText('No rooms yet', { exact: true }).waitFor();
+    await lists(view, PAGES);
+    await view.link('Invites').click();
+    await page.getByText('No Rooms', { exact: true }).waitFor();
   });
 });

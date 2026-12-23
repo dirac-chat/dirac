@@ -6,6 +6,7 @@
 import assert from 'node:assert/strict';
 import { chromium, firefox, webkit } from 'playwright-core';
 import { device, eventually, png } from './support/homeserver.mjs';
+import { inviteField } from './support/invitePeople.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
@@ -178,7 +179,7 @@ const run = async (page) => {
     .getByText(new RegExp(`^Created by @${escape(creator)} on ${madeOn} \\d{1,2}:\\d{2}`))
     .waitFor(PATIENCE);
   await intro.click();
-  const inviteInput = page.getByPlaceholder('@username:server');
+  const inviteInput = inviteField(page);
   await inviteInput.waitFor(PATIENCE);
   // A click outside the dialog closes it.
   await page.mouse.click(4, 4);

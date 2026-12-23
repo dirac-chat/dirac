@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import { chromium, firefox, webkit } from 'playwright-core';
 import { device, eventually, keepLinkPreviewsOff } from './support/homeserver.mjs';
 import { matrixProxy } from './support/matrixProxy.mjs';
+import { pickByAddress } from './support/invitePeople.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
@@ -151,14 +152,14 @@ const run = async (page) => {
   await page.getByRole('button', { name: 'Decline: Cold call', exact: true }).click();
   await page.getByText('Cold call', { exact: true }).waitFor({ state: 'detached', ...PATIENCE });
 
-  // A direct chat is started with a user ID from People's "+" in Home (the
+  // A direct chat is started with an address from People's "+" in Home (the
   // old Direct address leads there). It opens in Home, and is recorded as a
   // direct chat for the account's other devices.
   await page.goto(`${base}/#/direct/`);
   await page.waitForURL(/#\/home\/$/, PATIENCE);
   await page.getByRole('button', { name: 'Direct Message' }).click();
-  await page.locator('input[name="userIdInput"]').fill(friend.userId);
-  await page.getByRole('button', { name: 'Create', exact: true }).click();
+  await pickByAddress(page.getByRole('combobox', { name: 'Find someone' }), friend.userId);
+  await page.getByRole('button', { name: 'Start chat' }).click();
   await page.waitForURL(/#\/home\/!/, PATIENCE);
   await page.getByTestId('timeline').waitFor(PATIENCE);
   const direct = await eventually(async () => {

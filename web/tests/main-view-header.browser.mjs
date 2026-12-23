@@ -71,11 +71,13 @@ await mainViewSuite((check) => {
 
       await more.click();
       await view.choose('Invite');
-      await over.getByPlaceholder('@username:server').fill('@fern:example.org');
+      const field = over.getByRole('combobox', { name: 'Invite to Ledger' });
+      await field.fill('@fern:example.org');
+      await field.press('Enter');
       await over.getByRole('button', { name: 'Invite', exact: true }).last().click();
       await view.askedFor('room.invite', { roomId: LEDGER, userId: '@fern:example.org' });
       await page.keyboard.press('Escape');
-      await over.getByPlaceholder('@username:server').waitFor({ state: 'detached' });
+      await field.waitFor({ state: 'detached' });
 
       await more.click();
       await leave.click();

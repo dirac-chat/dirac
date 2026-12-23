@@ -85,7 +85,7 @@ async function sample(page, label, action, expected = {}) {
             call: seen('[aria-label="Join Call"]'),
             notificationsLoading: seen('[data-testid="notifications-loading"]'),
             invitesWaiting: seen('[data-testid="inbox-invites"] [data-waiting]'),
-            newChatForm: seen('input[name="userIdInput"]'),
+            newChatForm: seen('[data-testid="new-chat"]'),
             settings: legacyBuild
               ? document.body.innerText.includes('Permissions')
               : !!document.querySelector('[data-testid="settings"]'),

@@ -136,17 +136,17 @@ try {
     [
       `#/direct/create/?userId=${enc(stranger.userId)}`,
       at(`#/home/new-chat/?userId=${enc(stranger.userId)}`),
-      () => page.locator('input[name="userIdInput"]'),
+      () => page.getByRole('button', { name: 'Start chat' }),
     ],
     [
       `#/direct/cr%65ate/?userId=${enc(stranger.userId)}`,
       at(`#/home/new-chat/?userId=${enc(stranger.userId)}`),
-      () => page.locator('input[name="userIdInput"]'),
+      () => page.getByRole('button', { name: 'Start chat' }),
     ],
     [
       `#/direct/create//?userId=${enc(stranger.userId)}`,
       at(`#/home/new-chat/?userId=${enc(stranger.userId)}`),
-      () => page.locator('input[name="userIdInput"]'),
+      () => page.getByRole('button', { name: 'Start chat' }),
     ],
     [
       '#/inbox/',

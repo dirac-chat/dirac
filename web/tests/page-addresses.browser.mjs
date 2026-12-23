@@ -47,10 +47,10 @@ const PAGES = [
   ['/home/search/', 'Message Search'],
   ['/home/notifications/', 'Notifications'],
   ['/home/invites/', 'Invites'],
-  ['/home/new-chat/', 'Create Chat'],
+  ['/home/new-chat/', 'New chat'],
   ['/inbox/', 'Notifications'],
   ['/inbox/invites/', 'Invites'],
-  ['/direct/create/', 'Create Chat'],
+  ['/direct/create/', 'New chat'],
   // The bare one leads on to the account's own server.
   ['/explore/', 'No public rooms'],
   ['/explore/example.org/', 'No public rooms'],
