@@ -1,13 +1,14 @@
 import React, { PointerEvent, useEffect, useRef, useState } from 'react';
 import { Avatar, Icon, Icons, Text } from 'folds';
 import type { AccountSummary } from '../../../backend/protocol.gen';
+import { useReducedMotion } from '../../hooks/useCachedMediaSrc';
 import { nameInitials } from '../../utils/common';
 import { getMxIdLocalPart } from '../../utils/matrix';
 import { Act } from '../act';
 import { useInDrawer } from '../drawer/Drawer';
 import { DrawerOrModal } from '../drawer/DrawerOrModal';
 import { UserAvatar } from '../user-avatar';
-import { OpenPicture, drawCut, openPicture } from './bannerFile';
+import { OpenPicture, cutPicture, openPicture } from './bannerFile';
 import { Cut, MAX_ZOOM, START, moved, rectOf, settled } from './cut';
 import { BannerUpload, useSaveBanner } from './useSaveBanner';
 import * as css from './banner.css';
@@ -172,6 +173,7 @@ function Box({ account, file, onClose }: BannerBoxProps) {
   const [step, setStep] = useState<string>();
   const [problem, setProblem] = useState<string>();
   const save = useSaveBanner();
+  const still = useReducedMotion();
   /** What goes up of the cut as it is, once it was tried. */
   const upload = useRef<BannerUpload>(undefined);
   const running = useRef<AbortController>(undefined);
@@ -179,7 +181,7 @@ function Box({ account, file, onClose }: BannerBoxProps) {
   useEffect(() => {
     let gone = false;
     let opened: OpenPicture | undefined;
-    openPicture(file).then(
+    openPicture(file, still).then(
       (now) => {
         if (gone) now.close();
         else {
@@ -193,7 +195,7 @@ function Box({ account, file, onClose }: BannerBoxProps) {
       gone = true;
       opened?.close();
     };
-  }, [file]);
+  }, [file, still]);
 
   const busy = step !== undefined;
   const change = (next: (cut: Cut) => Cut) => {
@@ -207,7 +209,12 @@ function Box({ account, file, onClose }: BannerBoxProps) {
     setProblem(undefined);
     setStep('Preparing the picture…');
     try {
-      upload.current ??= { file: picture.moving ? file : await drawCut(picture, cut, file) };
+      upload.current ??= {
+        file: await cutPicture(picture, cut, file, controller.signal, (part) =>
+          setStep(`Preparing the picture, ${Math.floor(part * 100)}%`)
+        ),
+        moving: picture.moving !== undefined,
+      };
       await save(upload.current, controller.signal, setStep);
       if (!controller.signal.aborted) onClose();
     } catch (error) {
@@ -219,33 +226,25 @@ function Box({ account, file, onClose }: BannerBoxProps) {
   return (
     <div className={css.Box} data-sheet={useInDrawer()} data-testid="banner-box">
       <h2 className={css.Title}>Banner</h2>
-      <Stage
-        picture={picture}
-        account={account}
-        cut={cut}
-        fixed={busy || !!picture?.moving}
-        onCut={change}
-      />
-      {!picture?.moving && (
-        <div className={css.Zoom}>
-          <Icon src={Icons.Photo} size="50" />
-          <input
-            className={css.Slider}
-            type="range"
-            aria-label="Zoom"
-            min={0}
-            max={1}
-            step={0.01}
-            disabled={busy || !picture}
-            value={Math.log(cut.zoom) / Math.log(MAX_ZOOM)}
-            onChange={(evt) => {
-              const zoom = MAX_ZOOM ** Number(evt.target.value);
-              if (picture) change((now) => settled(picture.size, { ...now, zoom }));
-            }}
-          />
-          <Icon src={Icons.Photo} size="200" />
-        </div>
-      )}
+      <Stage picture={picture} account={account} cut={cut} fixed={busy} onCut={change} />
+      <div className={css.Zoom}>
+        <Icon src={Icons.Photo} size="50" />
+        <input
+          className={css.Slider}
+          type="range"
+          aria-label="Zoom"
+          min={0}
+          max={1}
+          step={0.01}
+          disabled={busy || !picture}
+          value={Math.log(cut.zoom) / Math.log(MAX_ZOOM)}
+          onChange={(evt) => {
+            const zoom = MAX_ZOOM ** Number(evt.target.value);
+            if (picture) change((now) => settled(picture.size, { ...now, zoom }));
+          }}
+        />
+        <Icon src={Icons.Photo} size="200" />
+      </div>
       {problem && (
         <Text size="T300" className={css.Problem} role="alert">
           {problem}
@@ -270,8 +269,7 @@ function Box({ account, file, onClose }: BannerBoxProps) {
 
 /**
  * Asks which part of a picture is the account's banner, and stays until that
- * is saved: closing what lies behind it cannot stop the upload unseen. A
- * moving picture would stand still if it were cut: it is shown as it will be.
+ * is saved: closing what lies behind it cannot stop the upload unseen.
  */
 export function BannerBox(props: BannerBoxProps) {
   const { onClose } = props;

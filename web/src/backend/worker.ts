@@ -16,7 +16,6 @@ import init, { Worker as Backend, attachIndex, detachIndex, failIndex } from 'di
 import {
   BUILD,
   KEEPS_RUNNING,
-  SENDING_LOCK,
   WAITS_FOR_CALL,
   WAITS_FOR_SENDS,
   WORKER_PROTOCOL,
@@ -25,6 +24,7 @@ import {
   type VersionMessage,
   type WorkerControl,
 } from './workerControl';
+import { WorkerYield, letOlderWorkerStop } from './workerYield';
 
 type TabPort = {
   postMessage(message: unknown): void;
@@ -137,14 +137,6 @@ let releaseLock: (() => void) | undefined;
 /** Stops waiting for the lock. */
 const giveUpLock = new AbortController();
 
-/**
- * Tabs that are in a call. A worker does not stop for a newer build while
- * one is: the call would end. The newer build waits for the lock meanwhile.
- */
-const holds = new Set<TabPort>();
-/** A newer build waits for the tabs in a call to let go. */
-let supersedeWaits = false;
-
 /** An older worker keeps running until a call in one of its tabs ends. */
 let olderInCall = false;
 /** An older worker keeps running until a message in hand in its tabs is through. */
@@ -168,8 +160,14 @@ const versions =
 /** This worker's own script, which tabs of older builds may move to. */
 const ownScript = (globalThis as { location?: { href?: string } }).location?.href;
 
-/** The worker waits for the tabs' messages in hand before it stops. */
-let awaitingSends = false;
+/**
+ * The hub and the account workers of this build meet here: the tabs leave
+ * them all once one stops for a newer build (`WorkerYield.left`).
+ */
+const siblings =
+  typeof BroadcastChannel === 'undefined'
+    ? undefined
+    : new BroadcastChannel(`dirac-workers-left:${BUILD}`);
 
 /** The script of the newer build that this worker stops for, once known. */
 let newerScript: string | undefined;
@@ -204,50 +202,23 @@ function stop(reason: WorkerControl) {
 /**
  * A newer build of the app runs, or is about to: this worker stops for it,
  * and its tabs move to the newer build's workers, or, where its script is
- * not known, cannot go on with this backend. Unless `now`, it waits while a
- * tab is in a call.
+ * not known, cannot go on with this backend.
  */
-function supersede(now = false) {
-  if (failure?.t === 'updated') return;
-  if (!now && holds.size > 0) {
-    supersedeWaits = true;
-    // The newer build's tabs say why they wait.
-    versions?.postMessage({ [WAITS_FOR_CALL]: true });
-    return;
-  }
-  const { locks } = scope.navigator;
-  if (now || !locks) {
+const yielding = new WorkerYield<TabPort>({
+  locks: scope.navigator.locks,
+  tellNewer: (message) => versions?.postMessage(message),
+  stop: () => {
     stop({ t: 'updated', script: newerScript });
-    return;
-  }
-  // Not while a tab has a message or an upload in hand: it would be cut
-  // off. The tab moves with the rest once it is through.
-  if (awaitingSends) return;
-  awaitingSends = true;
-  // Said only if it has to wait: the lock comes at once when nothing is in hand.
-  const told = setTimeout(() => versions?.postMessage({ [WAITS_FOR_SENDS]: true }), 1_000);
-  locks
-    .request(SENDING_LOCK, () => {
-      clearTimeout(told);
-      awaitingSends = false;
-      if (holds.size > 0) supersede();
-      else stop({ t: 'updated', script: newerScript });
-    })
-    .catch(() => {
-      clearTimeout(told);
-      awaitingSends = false;
-      stop({ t: 'updated', script: newerScript });
-    });
+    siblings?.postMessage({ script: newerScript });
+  },
+});
+if (siblings) {
+  siblings.onmessage = (event) => {
+    const { script } = (event.data ?? {}) as { script?: unknown };
+    if (typeof script === 'string') newerScript ??= script;
+    yielding.left();
+  };
 }
-
-/** A tab left its call, or is gone. */
-const release = (port: TabPort) => {
-  holds.delete(port);
-  if (supersedeWaits && holds.size === 0) {
-    supersedeWaits = false;
-    supersede();
-  }
-};
 
 const attach = (port: TabPort) => {
   const id = nextId;
@@ -327,7 +298,7 @@ const attach = (port: TabPort) => {
         tabBuilds.delete(port);
         if (renewing) tellRenewing();
         backend?.disconnect(id);
-        release(port);
+        yielding.release(port);
         if (indexTab === port) {
           indexTab = undefined;
           detachIndex();
@@ -335,11 +306,11 @@ const attach = (port: TabPort) => {
       });
       // A tab of a newer build than this worker: only in development, where
       // a worker outlives a restart of the server with the same script.
-      if (typeof message.build === 'number' && isNewer(message.build)) supersede();
+      if (typeof message.build === 'number' && isNewer(message.build)) yielding.supersede();
       return;
     }
     if (message?.t === 'hold') {
-      holds.add(port);
+      yielding.hold(port);
       return;
     }
     if (message?.t === 'index-script') {
@@ -355,7 +326,7 @@ const attach = (port: TabPort) => {
       return;
     }
     if (message?.t === 'release') {
-      release(port);
+      yielding.release(port);
       return;
     }
     if (message?.t === 'index-lost') {
@@ -426,6 +397,7 @@ if (versions) {
     if (event.data?.[WAITS_FOR_SENDS] === true) {
       olderSending = true;
       tellBlocked();
+      if (scope.name.startsWith('dirac-account-')) letOlderWorkerStop(scope.navigator.locks);
       return;
     }
     if (event.data?.[KEEPS_RUNNING] === true) {
@@ -439,7 +411,7 @@ if (versions) {
     if (isNewer(build)) {
       if (protocol === WORKER_PROTOCOL) {
         newerScript = typeof script === 'string' ? script : undefined;
-        supersede();
+        yielding.supersede();
       } else if (failure === undefined) {
         // Its tabs could not move: they keep this backend until they
         // reload, and the newer build waits.
@@ -456,7 +428,7 @@ const announce = () => {
 };
 // The stores this worker had open were upgraded by a newer build.
 // They are closed already: the worker cannot wait for a call to end.
-scope.addEventListener('dirac-store-upgraded', () => supersede(true));
+scope.addEventListener('dirac-store-upgraded', () => yielding.supersede(true));
 // The search index was made again: the tabs start a new index worker.
 scope.addEventListener('dirac-index-wanted', () => tellTabs({ t: 'index-wanted' }));
 // An index worker that did not answer its account's end: the tabs end it.

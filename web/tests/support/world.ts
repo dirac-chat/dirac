@@ -136,6 +136,8 @@ const person = (userId: string, fields: Partial<Member> = {}): Member =>
 export type WorldStart = {
   /** What the homeserver says of what it can. */
   capabilities?: JsonValue;
+  /** Where the homeserver is, for a suite that has a server for its media. */
+  homeserver?: string;
   /** The account's own picture. */
   ownPicture?: string;
   /** Another account that is logged in here. */
@@ -595,7 +597,9 @@ export class World {
     return {
       userId,
       deviceId: 'MOCKDEVICE',
-      homeserver: 'https://matrix.example.org',
+      homeserver:
+        (typeof window === 'undefined' ? undefined : window.worldStart)?.homeserver ??
+        'https://matrix.example.org',
       sync: 'running',
       refused: false,
       roomListLoaded: true,

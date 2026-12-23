@@ -587,6 +587,110 @@ await textEditorSuite((check) => {
     assert.equal(message.formatted_body, 'zero one <strong>two!</strong>');
   });
 
+  /**
+   * Presses keys as a text expander does: each is sent before the box answered
+   * the one before. `text:…` is text that comes without a key.
+   */
+  const pressTogether = (editor, ...keys) =>
+    Promise.all(
+      keys.flatMap((key) => {
+        if (key.startsWith('text:')) return editor.page.keyboard.insertText(key.slice(5));
+        const held = key.split('+');
+        return [
+          ...held.map((one) => editor.page.keyboard.down(one)),
+          ...held.reverse().map((one) => editor.page.keyboard.up(one)),
+        ];
+      })
+    );
+
+  check('keys without any pause each act on what the last one left', {}, async (editor) => {
+    const two = [
+      ['p', 'one two'],
+      ['p', 'three four'],
+    ];
+    for (const [before, keys, after] of [
+      [
+        two,
+        ['ArrowLeft', 'Shift+Home', 'Delete'],
+        [
+          ['p', 'one two'],
+          ['p', 'r'],
+        ],
+      ],
+      [
+        two,
+        ['Backspace', 'Backspace', 'ArrowUp', 'End', 'x', 'Delete'],
+        [['p', 'one twoxthree fo']],
+      ],
+      [
+        [['quote', 'alpha beta', 'gamma']],
+        ['Home', 'ArrowUp', 'ArrowLeft', 'x', 'Delete', 'Shift+End', 'Shift+Home'],
+        [['quote', 'xlpha beta', 'gamma']],
+      ],
+      [[['p', '']], ['a', 'Control+a', 'Delete', 'b', 'Home', 'c'], [['p', 'cb']]],
+      [
+        [['p', 'ab [emoji 🌱]']],
+        ['Backspace', 'x', 'ArrowLeft', 'ArrowLeft', 'Backspace', 'y'],
+        [['p', 'ay x']],
+      ],
+      [
+        [['p', 'one']],
+        ['Shift+ArrowLeft', 'Shift+ArrowLeft', 'x', 'Shift+Home', 'Control+b', 'ArrowRight', 'y'],
+        [['p', 'oxy']],
+      ],
+    ]) {
+      // Now and then the browser draws between two keys all the same.
+      for (let round = 0; round < 4; round += 1) {
+        await editor.fill(before);
+        // The box is at rest: it was told where the caret is.
+        await editor.page.waitForTimeout(160);
+        await pressTogether(editor, ...keys);
+        await editor.has(after, `${keys.join(' ')} in ${JSON.stringify(before)}`);
+        await editor.drawn();
+      }
+    }
+  });
+
+  check('text without a key goes over what was selected just before', {}, async (editor) => {
+    // Dictation and the emoji window of a system write so. Firefox composes it.
+    for (let round = 0; round < 3; round += 1) {
+      await editor.fill([['p', 'ab [emoji 🌱] cd']]);
+      // Playwright's WebKit takes text by another way than keys, and does not
+      // wait there for the keys before it.
+      await pressTogether(editor, 'Backspace', 'Shift+Home', ...(mac ? [] : ['text:é']));
+      if (mac) await editor.page.keyboard.insertText('é');
+      await editor.has([['p', 'é']]);
+      await editor.drawn();
+      await editor.focused();
+    }
+  });
+
+  check('a word is corrected where it stands, not where the caret is', {}, async (editor) => {
+    // As a spelling suggestion or an on-screen keyboard does it.
+    const correct = (caret) =>
+      editor.field.evaluate((field, offset) => {
+        const text = document.createTreeWalker(field, NodeFilter.SHOW_TEXT).nextNode();
+        if (offset !== null) getSelection().collapse(text, offset);
+        const word = { startContainer: text, startOffset: 0, endContainer: text, endOffset: 3 };
+        field.dispatchEvent(
+          new InputEvent('beforeinput', {
+            bubbles: true,
+            cancelable: true,
+            inputType: 'insertReplacementText',
+            data: 'the',
+            targetRanges: [new StaticRange(word)],
+          })
+        );
+      }, caret);
+    // With the caret at rest at the end, and just put behind the word.
+    for (const caret of [null, 3]) {
+      await editor.fill([['p', 'teh cat']]);
+      await editor.page.waitForTimeout(160);
+      await correct(caret);
+      await editor.has([['p', 'the cat']], `the caret at ${caret ?? 'the end'}`);
+    }
+  });
+
   check('Tab leaves the box when nothing is suggested', {}, async (editor) => {
     await editor.fill([['ul', 'one']]);
     await editor.press('Tab');

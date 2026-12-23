@@ -53,6 +53,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 - The profile that opens when you click a person is new: their picture, name, status, role and the rooms you share are on one card, and everything rarer is in its menu. On a phone it opens from the bottom.
 - Profiles have a banner, a wide picture at the top. You see the one a person has set, in Dirac or in another app that has them, and set your own with Add banner on your own profile. It is there if your homeserver takes one.
+- A banner can move: a GIF, WebP or PNG that moves does so for everyone who looks at it in Dirac, whatever homeserver they are on. You choose the part of it to show as with any other picture, and Dirac makes one that is too large smaller. With reduced motion it stands still.
 - Kick, Ban and Report ask first, on the card. Before you give up your own role, or make someone as powerful as you are, Dirac says that you cannot undo it.
 - For someone who was kicked, banned or invited, the profile says by whom, when and why.
 - With several accounts, a profile shows which of them you are looking with.
@@ -105,11 +106,14 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - "Copy All" of a file or a source, and the ID of an event with the developer tools, say so when nothing was copied. They said "Copied".
 - A report that your homeserver refuses keeps the reason you typed. It was gone, and had to be typed again.
 - After midnight, the messages of the day before and the line above them say "Yesterday" by themselves. They stayed as if they were of today.
+- Keys that a text expander, a password manager or a similar tool types into the message box arrive in order and in the right place. A selection it made could be missed, and Delete then took one letter instead of the line.
+- What you dictate, or write with an input method, right after you select something in the message box replaces the selection. In Firefox, the message box could disappear with the text when the selection held an emoji.
 
 ### Everything else
 
 - Turning a tablet, or making the window narrower or wider, no longer starts the room list and the open page over when Dirac changes between its phone layout and the one with everything side by side: where you had scrolled to and what you were typing stay.
 - When someone changes their avatar, or a room its picture, the old one stays until the new one has loaded. Before, initials showed in between.
+- A large moving profile picture shows on every homeserver, standing still. On some only initials stood there, with reduced motion for every moving picture.
 - Dirac starts also when its stored settings are damaged, with the settings that can still be read.
 - Changing different settings in two windows or tabs at the same time keeps both changes.
 - After you sign out of the last account, the next change of a setting no longer brings back all the settings from before.
@@ -148,6 +152,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - A long text with thousands of signs such as `*`, `_` or `|`, for example a pasted log or table, can be sent, and changed later. Pressing Enter did nothing.
 - When a command such as `/invite` fails, what you typed is back in the message box to be corrected. If you have written something else there meanwhile, the notice says what it was and stays until you close it.
 - When you cancel a message, or remove one that failed, after you have begun another one, its words and files are kept above the message box. "Put back" returns them once the box is empty, also after you close Dirac. They were lost.
+- In a browser, a tab that is already open goes on when another tab loads a new version of Dirac. The whole page went blank for a moment and what you typed just then was lost.
 
 ### Rooms and spaces
 

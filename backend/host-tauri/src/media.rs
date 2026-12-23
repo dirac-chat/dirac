@@ -6,6 +6,7 @@
 //! <base>/<account>/thumbnail/<server>/<media ID>?width=96&height=96&method=crop&animated=true
 //! <base>/<account>/encrypted/<server>/<media ID>?file=<the event's `file`, as base64url JSON>
 //! <base>/<account>/encrypted/<server>/<media ID>?file=...&width=600&height=800
+//! <base>/<account>/download/<server>/<media ID>?head=65536
 //! <base>/share/<ID>
 //! ```
 //!
@@ -14,7 +15,8 @@
 //! Android. `<account>` is the MXID, percent-encoded. Encrypted media comes
 //! back decrypted; with a size, as the thumbnail the pre-fetch made of it,
 //! else whole. `share/<ID>` is a file shared to the Android app, from
-//! the copy the share target made of it ([`shared_file`]). The answer honors
+//! the copy the share target made of it ([`shared_file`]). `head` answers only
+//! so many first bytes of a file that is not encrypted. The answer honors
 //! a `Range` header, which video needs to seek.
 
 use std::{
@@ -1073,6 +1075,29 @@ pub(crate) async fn respond(
                 body_response(&body, range, decrypted || queued),
                 WEBVIEW_SKIPS_TO_RANGE,
             )
+        };
+    }
+    // The first bytes alone. Their address says so, and the bodies are kept
+    // here by address: they are never taken for the file, which is another
+    // one. The fetch goes on while the page is told to ask again.
+    if let Some(bytes) = media.head {
+        let fetch = || {
+            let backend = backend.clone();
+            async move {
+                backend
+                    .media_head(&media.account, &media.request, bytes)
+                    .await
+                    .map(Arc::new)
+                    .map_err(|error| Failed::Status(failure_status(&error), error.message))
+            }
+        };
+        return match cache.get_or_fetch_as(key, key, fetch).await {
+            Ok(body) => head_or_get(
+                head,
+                body_response(&body, range, true),
+                WEBVIEW_SKIPS_TO_RANGE,
+            ),
+            Err(failed) => failed.response(),
         };
     }
     // Where memory is short, a file is read only up to what may be held of

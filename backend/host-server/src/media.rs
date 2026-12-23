@@ -444,6 +444,17 @@ pub async fn respond(
             Err(error) => failure(failure_status(&error), &error.message),
         };
     }
+    // The first bytes alone, answered by themselves: they never meet the
+    // bodies kept here, which are whole files.
+    if let Some(bytes) = media.head {
+        return match backend
+            .media_head(&media.account, &media.request, bytes)
+            .await
+        {
+            Ok(body) => body_response(&body, range, true, head),
+            Err(error) => failure(failure_status(&error), &error.message),
+        };
+    }
     let note = async |backend: &Backend| {
         if let Some(owner) = &media.owner
             && !queued

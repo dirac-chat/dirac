@@ -2,13 +2,18 @@ import { useAskUploadLimit } from '../../hooks/useAskUploadLimit';
 import { useMediaClient } from '../../hooks/useMediaClient';
 import { useSetBanner } from '../../hooks/useProfile';
 import { avatarGeneration, avatarSessionActive } from '../../utils/media/avatarSession';
-import { seedAvatarMedia } from '../../utils/media/loadAvatarMedia';
+import { seedBanner } from '../../utils/media/bannerMedia';
 import type { PreparedPackMedia } from '../../utils/media/preparePackMedia';
 import { useUploader } from '../../utils/upload';
 import { prepareBanner } from './bannerFile';
 
 /** A banner on its way to the homeserver; what is done of it is not done twice. */
-export type BannerUpload = { file: File; prepared?: PreparedPackMedia; mxc?: string };
+export type BannerUpload = {
+  file: File;
+  moving: boolean;
+  prepared?: Pick<PreparedPackMedia, 'file' | 'info'>;
+  mxc?: string;
+};
 
 /**
  * Takes a picture all the way to being the account's banner, saying how far
@@ -27,7 +32,7 @@ export const useSaveBanner = () => {
     };
     /* eslint-disable no-param-reassign -- the upload remembers what is done of it */
     check();
-    upload.prepared ??= await prepareBanner(upload.file, signal);
+    upload.prepared ??= await prepareBanner(upload.file, upload.moving, signal);
     check();
     const { file, info } = upload.prepared;
     const limit = await askLimit();
@@ -53,7 +58,7 @@ export const useSaveBanner = () => {
       check();
     }
     // Spares fetching what is here; without it the picture is fetched.
-    await seedAvatarMedia(media, upload.mxc, file, true, generation, true).catch(() => undefined);
+    await seedBanner(media, upload.mxc, file).catch(() => undefined);
     check();
     say('Saving…');
     await set(upload.mxc);

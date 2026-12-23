@@ -14,9 +14,10 @@ import {
   avatarGeneration,
   avatarSessionActive,
 } from './avatarSession';
-import { BANNER_MAX, BANNER_SIZE, avatarSource } from './avatarSource';
+import { avatarSource } from './avatarSource';
 import { validatePackMedia } from './validatePackMedia';
 import { inspectPackMedia } from './inspectPackMedia';
+import { Arrived, firstFrameOf, startOf } from './movingPicture';
 import { rasterAvatarPreview, withNativeAvatar } from './nativeAvatar';
 
 export class AvatarLoadError extends Error {
@@ -52,7 +53,9 @@ const validate = (blob: Blob, original: boolean, animated: boolean): Promise<voi
       (info.animated && pixels * (info.frameCount ?? Infinity) > 64_000_000)
     )
       throw new AvatarLoadError('Avatar exceeds safe decoding limits');
-    if (!animated && info.animated) throw new AvatarLoadError('Static avatar unavailable');
+    // One frame alone does not move, though its file may be made for more.
+    if (!animated && info.animated && info.frameCount !== 1)
+      throw new AvatarLoadError('Static avatar unavailable');
     await validatePackMedia(blob);
   })();
   cached.set(key, validation);
@@ -60,7 +63,15 @@ const validate = (blob: Blob, original: boolean, animated: boolean): Promise<voi
 };
 
 // Bound the actual transfer, including chunked responses without Content-Length.
-const fetchAvatar = async (url: string, token: string | null | undefined, original: boolean) => {
+// Of a preview that moves where a still one is wanted, or that is too large, the
+// first frame is what comes: some homeservers send the file itself for a
+// preview, whatever was asked for.
+const fetchAvatar = async (
+  url: string,
+  token: string | null | undefined,
+  original: boolean,
+  animated: boolean
+) => {
   const controller = new AbortController();
   const still = abortWhenStill(controller, url, 30_000);
   const maxBytes = (original ? 64 : 2) * 1024 * 1024;
@@ -71,12 +82,11 @@ const fetchAvatar = async (url: string, token: string | null | undefined, origin
     });
     if (!response.ok)
       throw new AvatarLoadError(`Avatar request failed (${response.status})`, response.status);
-    if (Number(response.headers.get('content-length')) > maxBytes)
-      throw new AvatarLoadError('Avatar is too large');
+    const declaredTooLarge = Number(response.headers.get('content-length')) > maxBytes;
+    if (declaredTooLarge && original) throw new AvatarLoadError('Avatar is too large');
     if (!response.body) throw new AvatarLoadError('Avatar response is empty');
     const reader = response.body.getReader();
-    const chunks: ArrayBuffer[] = [];
-    let bytes = 0;
+    const arrived = new Arrived();
     try {
       // eslint-disable-next-line no-constant-condition, no-await-in-loop
       while (true) {
@@ -84,14 +94,22 @@ const fetchAvatar = async (url: string, token: string | null | undefined, origin
         const result = await reader.read();
         if (result.done) break;
         still.moved();
-        bytes += result.value.byteLength;
-        if (bytes > maxBytes) throw new AvatarLoadError('Avatar is too large');
-        chunks.push(new Uint8Array(result.value).buffer);
+        arrived.add(result.value);
+        const tooLarge = declaredTooLarge || arrived.length > maxBytes;
+        if (!original && (tooLarge || !animated)) {
+          const { moves } = startOf(arrived.bytes);
+          const frame = moves !== false ? firstFrameOf(arrived.bytes) : undefined;
+          if (frame && frame.size <= maxBytes) return frame;
+          if (declaredTooLarge && moves === false) throw new AvatarLoadError('Avatar is too large');
+        }
+        if (arrived.length > maxBytes) throw new AvatarLoadError('Avatar is too large');
       }
     } finally {
       await reader.cancel().catch(() => undefined);
     }
-    return new Blob(chunks, { type: response.headers.get('content-type')?.split(';')[0] ?? '' });
+    return new Blob([arrived.bytes], {
+      type: response.headers.get('content-type')?.split(';')[0] ?? '',
+    });
   } finally {
     still.end();
     controller.abort();
@@ -103,8 +121,6 @@ export type AvatarOptions = {
   animated: boolean;
   authentication: boolean;
   original?: boolean;
-  /** A profile's banner instead of its picture; `size` says nothing then. */
-  banner?: boolean;
   retry?: boolean;
 };
 export const avatarKeys = (mx: MediaClient, mxc: string, options: AvatarOptions, local = false) => {
@@ -114,18 +130,15 @@ export const avatarKeys = (mx: MediaClient, mxc: string, options: AvatarOptions,
     options.size,
     options.animated,
     options.authentication,
-    options.original,
-    options.banner
+    options.original
   );
-  const pictureSize = local ? 512 : options.size;
-  const representationSize = options.banner ? BANNER_SIZE.width : pictureSize;
-  const thumbnail = [local ? 'local-preview' : 'thumbnail', options.banner ? 'scale' : 'crop'];
+  const representationSize = local ? 512 : options.size;
   const disk = JSON.stringify([
     avatarDiskScope(mx),
     mxc,
-    options.original ? 'original' : thumbnail[0],
+    options.original ? 'original' : ['thumbnail', 'local-preview'][Number(local)],
     options.original ? null : representationSize,
-    options.original ? null : thumbnail[1],
+    options.original ? null : 'crop',
     options.animated,
     1,
   ]);
@@ -201,7 +214,8 @@ export const loadAvatarMedia = async (
             downloaded = await fetchAvatar(
               keys.url,
               options.authentication ? mx.getAccessToken() : undefined,
-              !!options.original
+              !!options.original,
+              animated
             );
           } catch (error) {
             // Cross-origin <img> is supported by older media servers that do not
@@ -253,8 +267,7 @@ export const seedAvatarMedia = async (
   mxc: string,
   blob: Blob,
   authentication: boolean,
-  generation: number,
-  banner = false
+  generation: number
 ) => {
   if (!avatarSessionActive(mx, generation)) return;
   const options = { size: 512, animated: true, authentication, original: true };
@@ -265,17 +278,12 @@ export const seedAvatarMedia = async (
   if (blob.size > 2 * 1024 * 1024) return;
   try {
     const info = inspectPackMedia(new Uint8Array(await blob.arrayBuffer()), blob.type);
-    if (
-      !info.width ||
-      !info.height ||
-      Math.max(info.width, info.height) > (banner ? BANNER_MAX : 512)
-    )
-      return;
+    if (!info.width || !info.height || Math.max(info.width, info.height) > 512) return;
     await validate(blob, false, true);
     await Promise.all(
       [512].flatMap((size) =>
         (info.animated ? [true] : [true, false]).map(async (animated) => {
-          const local = avatarKeys(mx, mxc, { size, animated, authentication, banner }, true);
+          const local = avatarKeys(mx, mxc, { size, animated, authentication }, true);
           const disk = await readAvatarMedia(local.disk);
           if (!avatarSessionActive(mx, generation)) return;
           await loadCachedMedia('avatar', local.memory, async () => blob);

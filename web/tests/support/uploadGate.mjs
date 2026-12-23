@@ -74,6 +74,8 @@ export const uploadGate = async (upstream, { uploadLimit } = {}) => {
     drop() {
       held.splice(0).forEach((held_) => held_.cut());
     },
+    /** The requests not answered yet, with when each came. */
+    open: new Set(),
     /** How many uploads are being held now. */
     get holding() {
       return held.filter((held_) => !held_.outgoing.destroyed).length;
@@ -82,6 +84,9 @@ export const uploadGate = async (upstream, { uploadLimit } = {}) => {
 
   const server = http.createServer((incoming, outgoing) => {
     const target = new URL(incoming.url, upstream);
+    const asked = { at: Date.now(), what: `${incoming.method} ${target.pathname}` };
+    gate.open.add(asked);
+    outgoing.on('close', () => gate.open.delete(asked));
     if (target.pathname.startsWith('/.well-known/')) {
       outgoing.writeHead(404, { 'access-control-allow-origin': '*' });
       outgoing.end();
