@@ -22,11 +22,14 @@ import { serveHarnesses } from './support/harnessBuild.mjs';
 /**
  * Each suite, its `*_TEST_URL`/`*_TEST_BROWSER` prefix, and the harness HTML
  * entries it loads. Heavier suites come first so concurrent workers finish
- * together instead of idling behind one straggler. With `development` its
- * pages run React's development build: only there does strict mode mount
- * everything twice.
+ * together instead of idling behind one straggler. Those that open many pages
+ * at once (page-addresses, icon-button-names, hooks) stand apart from each
+ * other: together they leave the pages of the other suites no processor to
+ * load with. With `development` its pages run React's development build: only
+ * there does strict mode mount everything twice.
  */
 const SUITES = {
+  'page-addresses': { prefix: 'CLIENT_PAGES', html: ['tests/client-pages.html'] },
   'crypto-dialogs': { prefix: 'CRYPTO_DIALOGS', html: ['tests/crypto-dialogs.html'] },
   'main-view-timeline': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'main-view-phone': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
@@ -37,6 +40,23 @@ const SUITES = {
   'main-view-dialogs': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'main-view-members': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   christmas: { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
+  'icon-button-names': {
+    prefix: 'ICON_NAMES',
+    html: [
+      'tests/mobile-surfaces.html',
+      'tests/call-share.html',
+      'tests/copy-chat-log.html',
+      'tests/message-edit.html',
+      'tests/pack-media.html',
+      'tests/pack-management.html',
+      'tests/crypto-dialogs.html',
+      'tests/search-settings.html',
+      'tests/recent-mentions.html',
+      'tests/login-switch.html',
+      'tests/sign-out.html',
+      'tests/settings-pages.html',
+    ],
+  },
   'device-settings': { prefix: 'DEVICE_SETTINGS', html: ['tests/device-settings.html'] },
   'mobile-surfaces': { prefix: 'MOBILE_SURFACES', html: ['tests/mobile-surfaces.html'] },
   'search-settings': { prefix: 'SEARCH_SETTINGS', html: ['tests/search-settings.html'] },
@@ -46,6 +66,8 @@ const SUITES = {
   'settings-questions': { prefix: 'SETTINGS_VALUES', html: ['tests/settings-values.html'] },
   'settings-desktop': { prefix: 'SETTINGS_VALUES', html: ['tests/settings-values.html'] },
   'pack-media': { prefix: 'PACK', html: ['tests/pack-media.html'] },
+  'call-layers': { prefix: 'CLIENT_PAGES', html: ['tests/client-pages.html'] },
+  hooks: { prefix: 'HOOKS', html: ['tests/hooks.html'], development: true },
   'near-viewport': { prefix: 'NEAR_VIEWPORT', html: ['tests/near-viewport.html'] },
   'shared-helpers': { prefix: 'SHARED_HELPERS', html: ['tests/shared-helpers.html'] },
   'inline-preview': { prefix: 'INLINE_PREVIEW', html: ['tests/inline-preview.html'] },
@@ -86,32 +108,12 @@ const SUITES = {
     html: ['tests/uia-fallback.html', 'tests/uia-fallback-page.html'],
   },
   'call-share': { prefix: 'CALL_SHARE', html: ['tests/call-share.html'] },
-  'call-layers': { prefix: 'CLIENT_PAGES', html: ['tests/client-pages.html'] },
-  'page-addresses': { prefix: 'CLIENT_PAGES', html: ['tests/client-pages.html'] },
   'emoji-usage': { prefix: 'EMOJI', html: ['tests/emoji-usage.html'] },
   'login-switch': { prefix: 'LOGIN', html: ['tests/login-switch.html'] },
   'message-markdown': { prefix: 'WHOLE_APP', html: ['tests/whole-app.html'] },
   'message-html': { prefix: 'WHOLE_APP', html: ['tests/whole-app.html'] },
   'slash-commands': { prefix: 'WHOLE_APP', html: ['tests/whole-app.html'] },
   'copy-chat-log': { prefix: 'COPY_LOG', html: ['tests/copy-chat-log.html'] },
-  'icon-button-names': {
-    prefix: 'ICON_NAMES',
-    html: [
-      'tests/mobile-surfaces.html',
-      'tests/call-share.html',
-      'tests/copy-chat-log.html',
-      'tests/message-edit.html',
-      'tests/pack-media.html',
-      'tests/pack-management.html',
-      'tests/crypto-dialogs.html',
-      'tests/search-settings.html',
-      'tests/recent-mentions.html',
-      'tests/login-switch.html',
-      'tests/sign-out.html',
-      'tests/settings-pages.html',
-    ],
-  },
-  hooks: { prefix: 'HOOKS', html: ['tests/hooks.html'], development: true },
   'shared-state': { prefix: 'SHARED_STATE', html: ['tests/shared-state.html'] },
   'room-general': { prefix: 'ROOM_OPTIONS', html: ['tests/room-options.html'] },
   'room-permissions': { prefix: 'ROOM_OPTIONS', html: ['tests/room-options.html'] },
