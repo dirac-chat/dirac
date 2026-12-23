@@ -5,7 +5,7 @@ import * as css from './styles.css';
 import { UserAvatar } from '../user-avatar';
 import colorMXID from '../../../util/colorMXID';
 import { getMxIdLocalPart } from '../../utils/matrix';
-import { BreakWord, LineClamp3 } from '../../styles/Text.css';
+import { BreakWord, LineClamp3, OwnDirection } from '../../styles/Text.css';
 import { UserPresence } from '../../hooks/useUserPresence';
 import { AvatarPresence, PresenceBadge } from '../presence';
 import { useAvatarMedia } from '../../hooks/useAvatarMedia';
@@ -92,7 +92,8 @@ export function UserHeroName({ displayName, userId, avatarUrl }: UserHeroNamePro
       <Box alignItems="Baseline" gap="200" wrap="Wrap">
         <Text
           size="H4"
-          className={classNames(BreakWord, LineClamp3)}
+          dir="auto"
+          className={classNames(BreakWord, LineClamp3, OwnDirection)}
           title={displayName ?? username}
           style={pictureColor ? { color: pictureColor } : undefined}
         >

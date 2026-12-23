@@ -50,6 +50,7 @@ import { MemberSortMenu } from '../../components/MemberSortMenu';
 import { useOpenUserRoomProfile, useUserRoomProfileState } from '../../state/hooks/userRoomProfile';
 import { useSpaceIdOptionally } from '../../hooks/useSpaceRooms';
 import { ContainerColor } from '../../styles/ContainerColor.css';
+import { OwnDirection } from '../../styles/Text.css';
 import { TouchReach } from '../../styles/TouchReach.css';
 import { PopOut } from '../../components/popout';
 import { useTypingUsers } from '../../hooks/useTypingUsers';
@@ -184,7 +185,7 @@ function MemberItem({ member, presence, onClick, pressed, typing }: MemberItemPr
       }
     >
       <Box grow="Yes">
-        <Text size="T400" truncate>
+        <Text size="T400" dir="auto" className={OwnDirection} truncate>
           {name}
         </Text>
       </Box>

@@ -13,6 +13,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Escape closes the field that finds a member, and no longer marks the room as read instead. Everyone is listed again, also when you had just typed, and the keyboard stays at the button that opens it.
 - Once you have kicked or banned somebody with the keyboard and close their profile, the member after them has the focus, not the first of the list.
 - A screen reader tells who in the member list is active, busy, away or typing. The room's name, the member count and the roles are headings, and somebody's profile and a room's topic open as dialogs with a name.
+- Names and topics written from right to left run that way in a room's header, its topic, the member list and a profile: their punctuation stands at their end, and one too long shows how it begins.
 
 ### Recent mentions and pinned messages
 

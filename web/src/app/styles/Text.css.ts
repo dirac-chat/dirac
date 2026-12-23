@@ -4,6 +4,14 @@ export const BreakWord = style({
   wordBreak: 'break-word',
 });
 
+/**
+ * For a name or topic with `dir="auto"` in a row that starts at the left: its
+ * text runs its own way, cut off at its own end, and stands where any other does.
+ */
+export const OwnDirection = style({
+  textAlign: 'left',
+});
+
 export const LineClamp2 = style({
   display: '-webkit-box',
   WebkitLineClamp: 2,

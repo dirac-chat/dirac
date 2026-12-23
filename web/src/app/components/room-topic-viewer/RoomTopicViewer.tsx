@@ -3,6 +3,7 @@ import { as, Box, Header, Icon, IconButton, Icons, Modal, Scroll, Text } from 'f
 import classNames from 'classnames';
 import Linkify from 'linkify-react';
 import * as css from './style.css';
+import { OwnDirection } from '../../styles/Text.css';
 import { LINKIFY_OPTS, scaleSystemEmoji } from '../../plugins/react-custom-html-parser';
 
 export const RoomTopicViewer = as<
@@ -25,7 +26,7 @@ export const RoomTopicViewer = as<
   >
     <Header className={css.ModalHeader} variant="Surface" size="500">
       <Box grow="Yes">
-        <Text as="h2" size="H4" truncate>
+        <Text as="h2" size="H4" dir="auto" className={OwnDirection} truncate>
           {name}
         </Text>
       </Box>

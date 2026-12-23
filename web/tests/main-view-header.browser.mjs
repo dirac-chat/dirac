@@ -28,6 +28,63 @@ await mainViewSuite((check) => {
     await view.button('Berths first').waitFor();
   });
 
+  check('names and topics written from the right run their own way', { at }, async (view) => {
+    const { page, over } = view;
+    const members = page.getByTestId('members-drawer');
+    /** Where a character of the text stands, from the left of the box it is in. */
+    const place = (locator, character) =>
+      locator.evaluate((box, sign) => {
+        const walker = document.createTreeWalker(box, NodeFilter.SHOW_TEXT);
+        for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+          const index = (node.textContent ?? '').indexOf(sign);
+          if (index >= 0) {
+            const range = document.createRange();
+            range.setStart(node, index);
+            range.setEnd(node, index + 1);
+            const { left, right } = range.getBoundingClientRect();
+            const around = box.getBoundingClientRect();
+            return { left: left - around.left, inside: right <= around.right + 1 && left >= 0 };
+          }
+        }
+        return undefined;
+      }, character);
+    // It ends at the left, where its sign stands.
+    const endsLeft = async (locator, what) => {
+      await locator.waitFor();
+      const [first, sign] = [await place(locator, 'ש'), await place(locator, '!')];
+      assert.ok(sign.left < first.left, `${what}: "!" at ${sign.left}, "ש" at ${first.left}`);
+      assert.ok(sign.left < 24, `${what} starts at the left, as any other: ${sign.left}`);
+    };
+    const HELLO = 'שלום לכולם!';
+    await view.world('change', HARBOR, { name: HELLO, topic: 'שיפוצים!' });
+    await view.world('changeMember', HARBOR, BRAM, { displayName: 'שרה!' });
+    await eventually(() => view.title.innerText(), HELLO);
+    await endsLeft(view.title, "the room's name");
+    await endsLeft(view.button('שיפוצים!'), 'the topic');
+    const sara = members.getByText('שרה!', { exact: true });
+    await endsLeft(sara, 'a member');
+    await sara.click();
+    await endsLeft(over.getByText('שרה!', { exact: true }), 'a profile');
+    await page.keyboard.press('Escape');
+    // In the dialog each paragraph has its own direction.
+    await view.world('change', HARBOR, { topic: 'See the plans.\nשיפוצים!' });
+    await view.button('See the plans. שיפוצים!').click();
+    const text = over.getByText('See the plans.');
+    await text.waitFor();
+    assert.ok((await place(text, 'S')).left < 1);
+    assert.ok((await place(text, '!')).left < (await place(text, 'ש')).left, 'the second one');
+    await page.keyboard.press('Escape');
+    // Too long for its place, one sees how it begins.
+    await view.world('change', HARBOR, { name: `שלום ${'רחוק '.repeat(80)}`, topic: 'Berths' });
+    await eventually(async () => (await place(view.title, 'ש')).inside, true, 'its beginning');
+    await view.world('changeMember', HARBOR, BRAM, { displayName: `שרה ${'רחוקה '.repeat(20)}` });
+    await eventually(
+      async () => (await place(members.getByText('רחוקה').first(), 'ש')).inside,
+      true,
+      "a member's beginning"
+    );
+  });
+
   check(
     "the room's menu marks it as read, links to it and leaves it",
     { at: `/home/${LEDGER}` },
