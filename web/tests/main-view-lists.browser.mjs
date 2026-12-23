@@ -182,7 +182,19 @@ await mainViewSuite((check) => {
       await view.button('Crafts').click();
       await eventually(() => told('button', { expanded: false }), ['CRAFTS']);
       assert.deepEqual(await told('button', { expanded: true }), ['ROOMS']);
+      const current = () =>
+        page
+          .locator('[aria-current]')
+          .evaluateAll((all) => all.map((one) => one.ariaLabel ?? one.innerText.trim()));
+      await eventually(current, ['Makers Guild', 'Lobby']);
+      await view.openRoom('Looms');
+      await eventually(current, ['Makers Guild', 'Looms']);
       await tileOf(view, 'Robin Vale: Home').click();
+      await eventually(current, ['Robin Vale: Home']);
+      await view.openRoom('Attic');
+      await eventually(current, ['Robin Vale: Home', 'Attic']);
+      await view.link('Invites').click();
+      await eventually(current, ['Robin Vale: Home', 'Invites']);
       await view.button('People').click();
       await eventually(() => told('button', { expanded: false }), ['PEOPLE']);
       assert.deepEqual(await told('button', { expanded: true }), ['ROOMS']);

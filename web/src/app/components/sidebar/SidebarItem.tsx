@@ -28,6 +28,8 @@ export const SidebarItem = as<'div', css.SidebarItemVariants>(
     <AsSidebarAvatarBox
       className={classNames(css.SidebarItem({ active }), className)}
       data-selected={active ? 'true' : undefined}
+      // Said of the control itself; a tile that only holds one is none.
+      aria-current={active && AsSidebarAvatarBox !== 'div' ? 'true' : undefined}
       {...props}
       ref={ref}
     >

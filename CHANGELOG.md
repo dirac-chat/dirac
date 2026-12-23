@@ -45,6 +45,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - What you choose in the menu of a space or of your picture on the rail no longer opens that space or Home too.
 - A closed folder on the rail counts a room once that is in several of its spaces.
 - Screen readers say whether a section of the room list is open or closed.
+- Screen readers say which room, page and space is the one open.
 
 ## [v2.0.0-alpha.18] - 2026-12-23
 
