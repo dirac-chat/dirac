@@ -2,6 +2,7 @@ import React, {
   KeyboardEvent,
   MouseEvent,
   ReactNode,
+  useEffect,
   useId,
   useMemo,
   useRef,
@@ -12,6 +13,7 @@ import {
   Box,
   Button,
   Icon,
+  IconButton,
   IconSrc,
   Icons,
   Input,
@@ -26,7 +28,7 @@ import {
   toRem,
 } from 'folds';
 import { PopOut } from '../../components/popout';
-import { stopPropagation } from '../../utils/keyboard';
+import { markSaved, stopPropagation } from '../../utils/keyboard';
 import { useEditable } from './editable';
 import * as css from './controls.css';
 
@@ -560,7 +562,7 @@ export function TextField({
 
 /**
  * Text that is kept once the user says so: Save shows while it differs from
- * what is kept, Enter saves, Escape puts back what is kept.
+ * what is kept, with a cross that puts that back; Enter saves too.
  */
 export function TextValue({
   label,
@@ -591,14 +593,39 @@ export function TextValue({
   const editable = useEditable();
   const [typed, setTyped] = useState<string>();
   const noteId = useId();
-  if (!editable) return <PlainValue>{value || placeholder}</PlainValue>;
+  const typing = useRef<HTMLElement>(null);
   const shown = typed ?? value;
+  const changed = shown.trim() !== value;
+  // What is kept is nothing that Escape could lose.
+  useEffect(() => {
+    if (!changed) markSaved(typing.current);
+  }, [changed]);
+  if (!editable) return <PlainValue>{value || placeholder}</PlainValue>;
   const type = (next: string | undefined) => {
     setTyped(next);
     onChange?.(next ?? value);
   };
-  const changed = shown.trim() !== value;
+  const ref = (field: HTMLInputElement | HTMLTextAreaElement | null) => {
+    typing.current = field;
+  };
+  const putBack = changed && !busy && (
+    <IconButton
+      type="button"
+      size="300"
+      radii="300"
+      variant="Secondary"
+      fill="None"
+      aria-label={`${label}: undo what you typed`}
+      onClick={() => {
+        type(undefined);
+        typing.current?.focus();
+      }}
+    >
+      <Icon src={Icons.Cross} size="50" />
+    </IconButton>
+  );
   const field = {
+    ref,
     variant: 'Secondary',
     radii: '400',
     'aria-label': label,
@@ -607,11 +634,6 @@ export function TextValue({
     placeholder,
     value: shown,
     readOnly: busy,
-    onKeyDown: (evt: KeyboardEvent<HTMLElement>) => {
-      if (evt.key !== 'Escape' || !changed || evt.nativeEvent.isComposing) return;
-      evt.stopPropagation();
-      type(undefined);
-    },
   } as const;
   return (
     <form
@@ -635,10 +657,12 @@ export function TextValue({
             autoCapitalize="off"
             autoComplete="off"
             spellCheck={false}
+            after={putBack || undefined}
             onChange={(evt: React.ChangeEvent<HTMLInputElement>) => type(evt.target.value)}
           />
         )}
       </div>
+      {lines && putBack}
       {changed && (
         <Button type="submit" size="400" radii="400" variant="Primary" aria-disabled={busy}>
           {busy && <Spinner size="200" variant="Primary" fill="Solid" />}

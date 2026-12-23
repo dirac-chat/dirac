@@ -198,7 +198,7 @@ Decrypted content used for these counts stays in memory. It is never written to 
 
 Only the per-room overrides sync. Global levels, keywords, the keyword matching mode and the two device switches stay per device.
 
-Sync is controlled by "Sync Across Devices" under Settings, Notifications, Per-Room Overrides (`syncRoomNotificationOverrides`, default on). The switch is itself per device and never syncs. With it off the device neither pushes nor adopts. It can hold its own overrides, for example a room muted on one device only.
+Every device syncs them. One on which an earlier version was told not to (`syncRoomNotificationOverrides` false, a value of the device that never syncs) neither pushes nor adopts, and keeps its own overrides until the user presses "Same as my others" beside the list, in Settings, Notifications.
 
 The overrides travel in two places.
 

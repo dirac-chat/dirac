@@ -31,9 +31,7 @@ import { useRoomNavigate } from '../../../hooks/useRoomNavigate';
 import { useRoomMentions } from '../../../hooks/useRoomMentions';
 import { useSetting } from '../../../state/hooks/settings';
 import { settingsAtom } from '../../../state/settings';
-import { useOpenRoomSettings } from '../../../state/hooks/roomSettings';
-import { RoomSettingsPage } from '../../../state/roomSettings';
-import { useSpaceIdOptionally } from '../../../hooks/useSpaceRooms';
+import { useOpenSettings } from '../../preferences/useSettingsPlace';
 import { useInDrawer } from '../../../components/drawer/Drawer';
 import { formatDurationShort } from '../../../utils/time';
 import * as css from '../room-pin-menu/RoomPinMenu.css';
@@ -212,8 +210,7 @@ const RoomMentionsContent = forwardRef<
     if (focusTab) selectedTabRef.current?.focus();
   }, [focusTab]);
   const { navigateRoom } = useRoomNavigate();
-  const openRoomSettings = useOpenRoomSettings();
-  const spaceId = useSpaceIdOptionally();
+  const openSettings = useOpenSettings();
   const {
     mentions,
     indexedResults: indexMode,
@@ -235,9 +232,9 @@ const RoomMentionsContent = forwardRef<
   const renderer = useRoomEventSummaryRenderer(room.roomId, direct);
 
   const handleOpenSearchSettings = useCallback(() => {
-    openRoomSettings(room.roomId, spaceId ?? undefined, RoomSettingsPage.SearchIndexPage);
+    openSettings({ room: room.roomId, page: 'mine-media' });
     requestClose();
-  }, [openRoomSettings, requestClose, room.roomId, spaceId]);
+  }, [openSettings, requestClose, room.roomId]);
 
   const historyEndLabel = incomplete
     ? ' · reached the oldest indexed message'
@@ -320,7 +317,7 @@ const RoomMentionsContent = forwardRef<
             )}
             {fallbackActive && (
               <NoticeState
-                description="These results use a live history scan, which can be slow. Room Settings has options for indexing encrypted history."
+                description="These results use a live history scan, which can be slow. An index of this room makes them quicker."
                 action={
                   <Button
                     size="300"

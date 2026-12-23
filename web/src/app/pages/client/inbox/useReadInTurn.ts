@@ -11,13 +11,13 @@ export const useReadInTurn = <I extends { revision: string }, T>({
   view,
   input,
   enabled,
-  keep,
+  held,
   read,
 }: {
   view: readonly unknown[];
   input: I;
   enabled?: boolean;
-  keep?: number;
+  held?: number;
   read: (input: I) => Promise<T>;
 }): KeptRead<T> => {
   const of = JSON.stringify(view);
@@ -26,7 +26,7 @@ export const useReadInTurn = <I extends { revision: string }, T>({
     view,
     revision: taken.input.revision,
     enabled,
-    keep,
+    held,
     read: () => read(taken.input),
   });
   const behind = taken.of !== of || taken.input.revision !== input.revision;

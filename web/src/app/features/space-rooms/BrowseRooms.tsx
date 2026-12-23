@@ -12,7 +12,6 @@ import { settingsAtom } from '../../state/settings';
 import { useSetMobileNavOpen } from '../../state/mobileNav';
 import { useClosedLobbyCategoriesAtom } from '../../state/hooks/closedLobbyCategories';
 import { makeLobbyCategoryId } from '../../state/closedLobbyCategories';
-import { useOpenSpaceSettings } from '../../state/hooks/spaceSettings';
 import { useOpenCreateBox } from '../../state/createBox';
 import { Page, PageHeader } from '../../components/page';
 import { PanelErrorBoundary } from '../../components/error-boundary';
@@ -24,6 +23,7 @@ import { AddExistingModal } from '../add-existing';
 import { MembersDrawer } from '../room/MembersDrawer';
 import { LeftOversOfSpaces } from '../create/LeftOverNotice';
 import { Act, Segments } from '../preferences/controls';
+import { useOpenSettings } from '../preferences/useSettingsPlace';
 import * as frame from '../preferences/frame.css';
 import * as rows from '../preferences/rows.css';
 import { BrowseRoomsIcon } from './BrowseRoomsIcon';
@@ -161,7 +161,7 @@ function BrowseRoomsPage({ spaceId }: { spaceId: string }) {
   const desktop = screen === ScreenSize.Desktop;
   const { key } = useLocation();
   const openNav = useSetMobileNavOpen();
-  const openSettings = useOpenSpaceSettings();
+  const openSettings = useOpenSettings();
   const { navigateRoom } = useRoomNavigate();
   const { space, groups, may, mayInvite, mayArrange, retry, arranging, acts } =
     useSpacePage(spaceId);
@@ -319,7 +319,10 @@ function BrowseRoomsPage({ spaceId }: { spaceId: string }) {
                         Arrange rooms
                       </Option>
                     )}
-                    <Option icon={Icons.Setting} onClick={then(() => openSettings(spaceId))}>
+                    <Option
+                      icon={Icons.Setting}
+                      onClick={then(() => openSettings({ room: spaceId }))}
+                    >
                       Space settings
                     </Option>
                   </OptionGroup>

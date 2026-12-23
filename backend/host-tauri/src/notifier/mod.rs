@@ -8,7 +8,8 @@
 //! stream. The notifier decides whether to show it now, and when what it
 //! showed goes:
 //!
-//! - nothing while notifications are off;
+//! - nothing while notifications are off, nor for an account that stays
+//!   quiet on this device;
 //! - in the desktop app the page names each event to show ([`Trigger::Page`]),
 //!   as it does in a browser, and dedupes them as it does there; on Android
 //!   the notifier shows what the backend announces by itself
@@ -431,6 +432,28 @@ impl Settings {
             content: switch("content", false),
         }
     }
+}
+
+/// What a run keeps for the next one: the switches, and the accounts that
+/// stay quiet on this device.
+#[derive(Serialize)]
+struct Kept<'a> {
+    #[serde(flatten)]
+    settings: Settings,
+    quiet: Vec<&'a String>,
+}
+
+/// The accounts that stay quiet, as a run kept them. An account not among
+/// them notifies, also when the list cannot be read.
+fn kept_quiet(bytes: Option<&[u8]>) -> HashSet<String> {
+    #[derive(Deserialize)]
+    struct Quiet {
+        quiet: HashSet<String>,
+    }
+    bytes
+        .and_then(|bytes| serde_json::from_slice(bytes).ok())
+        .map(|Quiet { quiet }| quiet)
+        .unwrap_or_default()
 }
 
 impl Default for Settings {
@@ -876,7 +899,7 @@ fn decide(
     in_front: bool,
     now: u64,
 ) -> Decision {
-    if !state.settings.enabled {
+    if !state.notifies(account) {
         return Decision::Skip;
     }
     let Some(known) = state.accounts.get(account) else {
@@ -1004,10 +1027,17 @@ struct State {
     next_req: u32,
     ledger: Ledger,
     settings: Settings,
+    /// The accounts whose news this device does not show.
+    quiet: HashSet<String>,
     focus: Focus,
 }
 
 impl State {
+    /// Whether the news of `account` shows on this device.
+    fn notifies(&self, account: &str) -> bool {
+        self.settings.enabled && !self.quiet.contains(account)
+    }
+
     fn subscribe(&mut self, sub: Sub) -> u32 {
         self.next_sub += 1;
         let id = self.next_sub;
@@ -1069,8 +1099,11 @@ impl Notifier {
             }
             _ => (None, None),
         };
+        let kept = settings_file
+            .as_ref()
+            .and_then(|file| std::fs::read(file).ok());
         let settings = match (&settings_file, trigger) {
-            (Some(file), _) => Settings::kept(std::fs::read(file).ok().as_deref()),
+            (Some(_), _) => Settings::kept(kept.as_deref()),
             (None, Trigger::Page) => Settings {
                 enabled: false,
                 ..Settings::default()
@@ -1087,6 +1120,7 @@ impl Notifier {
             state: Mutex::new(State {
                 ledger,
                 settings,
+                quiet: kept_quiet(kept.as_deref()),
                 ..State::default()
             }),
             announced: tokio::sync::Notify::new(),
@@ -1119,6 +1153,13 @@ impl Notifier {
                     // text out.
                     this.owed.lock().unwrap().scrub = true;
                     this.pay_owed().await;
+                }
+                let quiet: Vec<String> = {
+                    let state = this.state.lock().unwrap();
+                    state.quiet.iter().cloned().collect()
+                };
+                for account in quiet {
+                    let _ = this.output.close(&Close::Account { account }).await;
                 }
                 // Asked again until Android has done it.
                 let again = this.clone();
@@ -1231,6 +1272,52 @@ impl Notifier {
         }
     }
 
+    /// Takes the accounts that stay quiet on this device, at once: a show
+    /// that waits for its turn finds them so. What is shown of one that
+    /// became quiet then goes.
+    pub async fn set_quiet(&self, accounts: Vec<String>) {
+        let quieted: Vec<String> = {
+            let mut state = self.state.lock().unwrap();
+            let before = std::mem::replace(&mut state.quiet, accounts.into_iter().collect());
+            if before == state.quiet {
+                return;
+            }
+            let State {
+                accounts, quiet, ..
+            } = &mut *state;
+            // Invitations that came while an account was quiet are not news
+            // once it notifies again.
+            for account in before.difference(quiet) {
+                if let Some(known) = accounts.get_mut(account) {
+                    known.see_invites();
+                }
+            }
+            quiet.difference(&before).cloned().collect()
+        };
+        self.settings_unsaved
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        self.keep_settings();
+        let _turn = self.turn.lock().await;
+        for account in quieted {
+            // A later call may have changed it again meanwhile.
+            if self.state.lock().unwrap().quiet.contains(&account) {
+                let _ = self.output.close(&Close::Account { account }).await;
+            }
+        }
+    }
+
+    /// Whether the news of `account` may show now, or why not.
+    fn may_show(&self, account: &str) -> Result<(), String> {
+        let state = self.state.lock().unwrap();
+        if !state.settings.enabled {
+            return Err("notifications are off".to_owned());
+        }
+        if !state.notifies(account) {
+            return Err("the account stays quiet on this device".to_owned());
+        }
+        Ok(())
+    }
+
     /// Whether the switches are kept for the next run.
     pub fn settings_kept(&self) -> bool {
         !self
@@ -1294,27 +1381,35 @@ impl Notifier {
         if !self.settings_unsaved.swap(false, Ordering::SeqCst) {
             return;
         }
-        let settings = self.settings();
-        let written = serde_json::to_vec(&settings)
+        let bytes = {
+            let state = self.state.lock().unwrap();
+            let mut quiet: Vec<&String> = state.quiet.iter().collect();
+            quiet.sort();
+            serde_json::to_vec(&Kept {
+                settings: state.settings,
+                quiet,
+            })
             .map_err(std::io::Error::other)
-            .and_then(|bytes| ledger::write_private(file, &bytes));
+        };
+        let written = bytes
+            .as_ref()
+            .map_err(|error| std::io::Error::other(error.to_string()))
+            .and_then(|bytes| ledger::write_private(file, bytes));
         let Err(error) = written else {
             return;
         };
         tracing::warn!("the notification switches were not kept: {error}");
         // The folder may take no new file while the file itself can still be
         // written over.
-        let in_place = serde_json::to_vec(&settings)
-            .map_err(std::io::Error::other)
-            .and_then(|bytes| {
-                use std::io::Write;
-                let mut out = std::fs::OpenOptions::new()
-                    .write(true)
-                    .truncate(true)
-                    .open(file)?;
-                out.write_all(&bytes)?;
-                out.sync_all()
-            });
+        let in_place = bytes.and_then(|bytes| {
+            use std::io::Write;
+            let mut out = std::fs::OpenOptions::new()
+                .write(true)
+                .truncate(true)
+                .open(file)?;
+            out.write_all(&bytes)?;
+            out.sync_all()
+        });
         if in_place.is_ok() {
             return;
         }
@@ -1611,7 +1706,7 @@ impl Notifier {
     async fn rooms(&self, account: &str, data: Option<Value>, ops: Vec<Value>) {
         let (change, new_invites) = {
             let mut state = self.state.lock().unwrap();
-            let enabled = state.settings.enabled;
+            let enabled = state.notifies(account);
             let Some(known) = state.accounts.get_mut(account) else {
                 return;
             };
@@ -1811,7 +1906,7 @@ impl Notifier {
             let slot = known.slot.clone();
             if known.sign_in_shown.as_ref() == Some(&flow_id)
                 || state.ledger.get(&slot, &flow_id, now).is_some()
-                || !state.settings.enabled
+                || !state.notifies(account)
                 || (in_front && state.focus.account.as_deref() == Some(account))
             {
                 (None, slot)
@@ -1855,15 +1950,14 @@ impl Notifier {
     /// Shows the verification request of `account` that waits for the user,
     /// as the page asks (the desktop app).
     pub async fn show_sign_in(self: &Arc<Self>, account: &str) -> Result<(), String> {
-        if !self.settings().enabled {
-            return Err("notifications are off".to_owned());
-        }
+        self.may_show(account)?;
         let lookup = || sign_in_request(&self.state.lock().unwrap(), account, now_ms());
         let none = || "the account has no verification request".to_owned();
         wait_for_announcement(&self.announced, lookup)
             .await
             .ok_or_else(none)?;
         let _turn = self.turn.lock().await;
+        self.may_show(account)?;
         let settings = self.settings();
         // Looked up again in its turn: it may have been answered meanwhile.
         let shown = lookup().ok_or_else(none)?;
@@ -1937,9 +2031,7 @@ impl Notifier {
         ring: &RingRef,
         title: &str,
     ) -> Result<(), String> {
-        if !self.settings().enabled {
-            return Err("notifications are off".to_owned());
-        }
+        self.may_show(account)?;
         let ends = || {
             let state = self.state.lock().unwrap();
             let known = state.accounts.get(account)?;
@@ -1951,6 +2043,7 @@ impl Notifier {
             .await
             .ok_or_else(none)?;
         let _turn = self.turn.lock().await;
+        self.may_show(account)?;
         let settings = self.settings();
         // Looked up again in its turn: it may have ended meanwhile.
         let ends = ends().ok_or_else(none)?;
@@ -2034,7 +2127,7 @@ impl Notifier {
                     .recent
                     .iter()
                     .any(|recent| recent.event_id == notification.event_id);
-                if !settings.enabled || !settings.content || !stands {
+                if !settings.content || !stands || !state.notifies(&account) {
                     return;
                 }
                 message(
@@ -2201,7 +2294,7 @@ impl Notifier {
         let now = now_ms();
         let shown = {
             let mut state = self.state.lock().unwrap();
-            let enabled = state.settings.enabled;
+            let enabled = state.notifies(account);
             let label = account_label(&state, account);
             let shown_before = |state: &State, slot: &str| {
                 state
@@ -2270,11 +2363,9 @@ impl Notifier {
 
     async fn show_new_invites(&self, account: &str, new: Vec<String>) -> Result<(), String> {
         let _turn = self.turn.lock().await;
+        self.may_show(account)?;
         let shown = {
             let state = self.state.lock().unwrap();
-            if !state.settings.enabled {
-                return Err("notifications are off".to_owned());
-            }
             let Some(known) = state.accounts.get(account) else {
                 return Err("the account is signed out".to_owned());
             };
@@ -2322,9 +2413,7 @@ impl Notifier {
         room_id: &str,
         event_id: &str,
     ) -> Result<(), String> {
-        if !self.settings().enabled {
-            return Err("notifications are off".to_owned());
-        }
+        self.may_show(account)?;
         let lookup = || {
             let state = self.state.lock().unwrap();
             let known = state.accounts.get(account)?;
@@ -2342,10 +2431,8 @@ impl Notifier {
                 "the backend announced no such event".to_owned()
             })?;
         let _turn = self.turn.lock().await;
+        self.may_show(account)?;
         let settings = self.settings();
-        if !settings.enabled {
-            return Err("notifications are off".to_owned());
-        }
         // Looked up again in its turn: a read, a leave or a sign-out that
         // came while it waited wins.
         let shown = lookup().ok_or_else(|| {
@@ -2376,9 +2463,7 @@ impl Notifier {
     /// Shows how many invitations `account` has, when it has new ones, as
     /// the page asks (the desktop app).
     pub async fn show_invites(&self, account: &str) -> Result<(), String> {
-        if !self.settings().enabled {
-            return Err("notifications are off".to_owned());
-        }
+        self.may_show(account)?;
         let new = wait_for_announcement(&self.announced, || {
             let state = self.state.lock().unwrap();
             let new = state.accounts.get(account)?.new_invites();

@@ -51,7 +51,7 @@ import {
 import { RoomPinMenu } from './room-pin-menu';
 import { RoomMentionsMenu } from './room-mentions-menu/RoomMentionsMenu';
 import { JumpToTime } from './jump-to-time';
-import { useOpenRoomSettings } from '../../state/hooks/roomSettings';
+import { useOpenSettings } from '../preferences/useSettingsPlace';
 import { useRoomNavigate } from '../../hooks/useRoomNavigate';
 import { navigateAfterModalHistory } from '../../hooks/useModalHistoryClose';
 import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
@@ -115,10 +115,9 @@ type RoomMenuProps = {
 };
 const RoomMenu = forwardRef<HTMLDivElement, RoomMenuProps>(
   ({ room, phoneItems, via, canInvite, requestClose, openDialog }, ref) => {
-    const openSettings = useOpenRoomSettings();
-    const spaceId = useSpaceIdOptionally();
+    const openSettings = useOpenSettings();
     const handleOpenSettings = () => {
-      openSettings(room.roomId, spaceId ?? undefined);
+      openSettings({ room: room.roomId });
       requestClose();
     };
     const notificationPreferences = useRoomsNotificationPreferencesContext();

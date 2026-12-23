@@ -18,8 +18,7 @@ import { UserAvatar } from '../user-avatar';
 import { EventItem, Focus } from '../../../backend/protocol.gen';
 import { memberName, useMembersOf } from '../../hooks/useMembers';
 import { useMediaUrl } from '../../hooks/useMediaClient';
-import { useOpenUserRoomProfile } from '../../state/hooks/userRoomProfile';
-import { useSpaceIdOptionally } from '../../hooks/useSpaceRooms';
+import { useOpenPersonCard } from '../../state/personCard';
 import { getMouseEventCords } from '../../utils/dom';
 import { useEventReaders } from './readers';
 import { useAccount } from '../../../backend/hooks';
@@ -35,8 +34,7 @@ export type EventReadersProps = {
 type ReaderListProps = { roomId: string; readerIds: string[]; failed: boolean };
 function ReaderList({ roomId, readerIds, failed }: ReaderListProps) {
   const mediaUrl = useMediaUrl();
-  const openProfile = useOpenUserRoomProfile();
-  const spaceId = useSpaceIdOptionally();
+  const openProfile = useOpenPersonCard();
   const memberOf = useMembersOf(roomId, readerIds);
 
   return (
@@ -56,13 +54,7 @@ function ReaderList({ roomId, readerIds, failed }: ReaderListProps) {
             style={{ padding: `0 ${config.space.S200}` }}
             radii="400"
             onClick={(event) => {
-              openProfile(
-                roomId,
-                spaceId ?? undefined,
-                readerId,
-                getMouseEventCords(event.nativeEvent),
-                'Bottom'
-              );
+              openProfile(roomId, readerId, getMouseEventCords(event.nativeEvent), 'Bottom');
             }}
             before={
               <Avatar size="200">

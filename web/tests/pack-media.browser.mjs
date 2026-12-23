@@ -42,10 +42,14 @@ const run = (method, ...args) =>
   page.evaluate(({ method, args }) => window.packTests[method](...args), { method, args });
 const selectFile = async (path) => {
   const chooser = page.waitForEvent('filechooser');
-  await page.getByRole('button', { name: 'Select', exact: true }).click();
+  await page.getByRole('button', { name: 'Add pictures', exact: true }).click();
   await (await chooser).setFiles(path);
 };
-const ready = () => page.getByRole('button', { name: 'Apply Changes', exact: true }).waitFor();
+const save = page.getByRole('button', { name: 'Save', exact: true });
+/** What was chosen is in the pack, and can be saved with it. */
+const ready = () => save.and(page.locator(':enabled')).waitFor();
+/** Made smaller, as far as they could be. */
+const shrunk = () => page.getByText(/^(Made \d of 1|None could be made) smaller\.$/).waitFor();
 try {
   await page.goto(`${base}/tests/pack-media.html`);
   await page.waitForFunction(() => window.packTests);
@@ -68,36 +72,25 @@ try {
   assert.deepEqual(await run('orientation'), { w: 60, h: 120 });
   await run('reset');
   await run('mountPack');
-  assert.equal(
-    await page
-      .getByRole('switch', { name: 'Optimize emojis & stickers' })
-      .getAttribute('aria-checked'),
-    'true'
-  );
   await selectFile(fixture.pathname.replace(/^\/(\w:)/, '$1'));
   await ready();
   assert.ok((await run('uploads'))[0].size < graphic.length);
   assert.equal((await run('applied')).length, 0);
-  await page.getByRole('button', { name: 'Apply Changes', exact: true }).click();
+  await save.click();
   await page.waitForFunction(() => window.packTests.applied().length === 1);
   let saved = (await run('applied'))[0].draft;
   assert.equal(saved.images.graphic.info.w, 256);
   assert.equal(saved.images.graphic.info.is_animated, false);
   assert.equal(await page.getByRole('dialog').count(), 0);
   await run('reset');
-  await run('setting', 'optimizePackImages', false);
-  await run('mountPack');
-  await selectFile(fixture.pathname.replace(/^\/(\w:)/, '$1'));
-  await ready();
-  assert.equal((await run('uploads'))[0].size, graphic.length);
-  await run('reset');
   await run('failUploads', true);
   await run('mountPack');
   await selectFile(fixture.pathname.replace(/^\/(\w:)/, '$1'));
-  await page.getByRole('button', { name: 'Retry', exact: true }).waitFor();
+  const again = page.getByRole('button', { name: 'Try graphic.png again', exact: true });
+  await again.waitFor();
   assert.equal((await run('applied')).length, 0);
   await run('failUploads', false);
-  await page.getByRole('button', { name: 'Retry', exact: true }).click();
+  await again.click();
   await ready();
   await run('reset');
   // The upload waits until the suite releases it, so Cancel always reaches it
@@ -107,28 +100,31 @@ try {
   await selectFile(fixture.pathname.replace(/^\/(\w:)/, '$1'));
   await page.getByRole('status').filter({ hasText: 'Uploading' }).waitFor();
   await page.waitForFunction(() => window.packTests.heldUploads() === 1);
-  await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await page.getByRole('button', { name: 'Cancel graphic.png', exact: true }).click();
   await page.waitForFunction(() => window.packTests.abortedUploads() === 1);
   await run('releaseUploads');
   await page.getByRole('status').filter({ hasText: 'Uploading' }).waitFor({ state: 'detached' });
   assert.equal((await run('uploads')).length, 0);
-  assert.equal(await page.getByRole('button', { name: 'Apply Changes', exact: true }).count(), 0);
+  assert.equal(await save.count(), 0);
   await run('reset');
   await run('mountPack', false, true);
-  assert.equal(await page.getByRole('button', { name: 'Optimize', exact: true }).count(), 0);
-  assert.equal(await page.getByRole('button', { name: 'Optimize existing pack' }).count(), 0);
+  const shrinkAll = page.getByRole('button', { name: 'Make all pictures smaller' });
+  await page.getByText(':smile:').waitFor();
+  assert.equal(await shrinkAll.count(), 0);
   await run('mountPack', true, true);
-  await page.getByRole('button', { name: 'Optimize existing pack' }).click();
+  await shrinkAll.click();
+  await shrunk();
   await ready();
-  await page.getByRole('button', { name: 'Apply Changes', exact: true }).click();
+  await save.click();
   await page.waitForFunction(() => window.packTests.applied().length === 1);
   saved = (await run('applied'))[0].draft;
   assert.equal(saved.images.smile.body, 'Original description');
   assert.equal(saved.images.smile.vendor, 'preserved');
   assert.equal(saved.images.smile.info['vendor.license'], 'CC0');
   const count = (await run('uploads')).length;
-  await page.getByRole('button', { name: 'Optimize existing pack' }).click();
-  await ready();
+  await save.waitFor({ state: 'detached' });
+  await shrinkAll.click();
+  await page.getByText('None could be made smaller.').waitFor();
   assert.equal((await run('uploads')).length, count);
   await run('reset');
   requests = [];
@@ -404,7 +400,7 @@ try {
   await page.setViewportSize({ width: 390, height: 844 });
   await run('reset');
   await run('mountPack');
-  assert.ok(await page.getByRole('switch', { name: 'Optimize emojis & stickers' }).isVisible());
+  assert.ok(await page.getByRole('button', { name: 'Add pictures', exact: true }).isVisible());
   assert.deepEqual(errors, []);
   assert.deepEqual(await page.evaluate(() => window.mockBackend.unhandled()), []);
   console.log(

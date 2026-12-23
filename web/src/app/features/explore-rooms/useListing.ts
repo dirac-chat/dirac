@@ -43,7 +43,7 @@ export const useListing = (
     const page = await request();
     return withFirstPage(client.getQueryData<Listing>(key), page);
   };
-  const kept = useKeptRead({ view, read, fresh: FRESH_MS, keep: FOR_GOOD });
+  const kept = useKeptRead({ view, read, fresh: FRESH_MS, held: FOR_GOOD });
 
   const readMore = useCallback(async () => {
     const now = client.getQueryData<Listing>(key);
@@ -80,6 +80,6 @@ export const useNetworks = (): Network[] | undefined => {
       }
     },
     fresh: FOR_GOOD,
-    keep: FOR_GOOD,
+    held: FOR_GOOD,
   }).data;
 };

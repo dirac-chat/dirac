@@ -24,6 +24,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { launchBackendBrowser } from './support/backendBrowser.mjs';
 import { device, eventually } from './support/homeserver.mjs';
 import { ssoGate } from './support/ssoGate.mjs';
+import { logOut } from './support/openSettings.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
@@ -560,12 +561,7 @@ const ssoAfterSignOut = async (gate) => {
     const elsewhere = watch(await context.newPage());
     await countPrompts(elsewhere);
     await elsewhere.goto(`${base}/#/home/`);
-    await elsewhere.getByTestId('account-tab').click(PATIENCE);
-    await elsewhere.getByRole('button', { name: 'Logout', exact: true }).click(PATIENCE);
-    await elsewhere
-      .getByTestId('logout-dialog')
-      .getByRole('button', { name: 'Logout', exact: true })
-      .click(PATIENCE);
+    await logOut(elsewhere, PATIENCE);
     await elsewhere.getByText('Chores').waitFor(PATIENCE);
     await approveIfOpen(provider);
     await sleep(10_000);

@@ -1,4 +1,5 @@
 import { useCallback, useMemo, useRef, useState } from 'react';
+import { useAskUploadLimit } from '../../hooks/useAskUploadLimit';
 import { useMediaClient } from '../../hooks/useMediaClient';
 import { useObjectURL } from '../../hooks/useObjectURL';
 import { selectFile } from '../../utils/dom';
@@ -6,7 +7,6 @@ import { avatarGeneration } from '../../utils/media/avatarSession';
 import { seedAvatarMedia } from '../../utils/media/loadAvatarMedia';
 import { prepareAvatarMedia } from '../../utils/media/prepareAvatarMedia';
 import { useUploader } from '../../utils/upload';
-import { useAskUploadLimit } from '../preferences/homeserver';
 
 /**
  * A picture for a room that is not there yet: it is shown at once and

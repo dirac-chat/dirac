@@ -11,6 +11,7 @@
 import assert from 'node:assert/strict';
 import { launchBackendBrowser } from './support/backendBrowser.mjs';
 import { device, keepLinkPreviewsOff } from './support/homeserver.mjs';
+import { closeSettings, openRoomSettings, settingsOf } from './support/openSettings.mjs';
 import { installSwitchControls } from './support/switchControls.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
@@ -301,11 +302,8 @@ const run = async (context, page) => {
     // Space Settings: the space opens in its account, with its settings.
     await page.getByRole('button', { name: 'Space Settings', exact: true }).click(PATIENCE);
     await showsAccount(page, b.userId);
-    await page.getByRole('button', { name: 'Permissions', exact: true }).waitFor(PATIENCE);
-    await page.keyboard.press('Escape');
-    await page
-      .getByRole('button', { name: 'Permissions', exact: true })
-      .waitFor({ state: 'detached', ...PATIENCE });
+    await settingsOf(page).getByRole('button', { name: 'Permissions' }).waitFor(PATIENCE);
+    await closeSettings(page, PATIENCE);
 
     // Invite: the same, with the invite prompt.
     await openAs(a.userId);
@@ -387,8 +385,8 @@ const run = async (context, page) => {
   });
 
   await step('phone dialog across switch', async () => {
-    // 4. A settings dialog open on a phone closes with a switch to another
-    // account, instead of reopening as that account.
+    // 4. The settings of a room open on a phone close with a switch to
+    // another account, instead of opening again as that account.
     await page.setViewportSize({ width: 390, height: 844 });
     await page.evaluate(
       (input) => window.diracSwitchAccount(input.account, { kind: 'room', roomId: input.hall }),
@@ -396,11 +394,9 @@ const run = async (context, page) => {
     );
     await showsAccount(page, a.userId);
     await page.getByTestId('room-title').getByText('Shared Hall').first().waitFor(PATIENCE);
-    await page.getByRole('button', { name: 'More options', exact: true }).click();
-    await page.getByRole('button', { name: 'Room Settings', exact: true }).click();
-    // On a phone the settings open full screen, on their list of pages.
-    const settingsShown = page.getByText('Emojis & Stickers', { exact: true });
-    await settingsShown.waitFor(PATIENCE);
+    const settingsShown = await openRoomSettings(page, undefined, PATIENCE);
+    // On a phone they open on their list of pages.
+    await settingsShown.getByRole('button', { name: 'Emojis & Stickers' }).waitFor(PATIENCE);
     await page.evaluate(
       (account) => window.diracSwitchAccount(account, { kind: 'notifications' }),
       b.userId
@@ -408,8 +404,8 @@ const run = async (context, page) => {
     await showsAccount(page, b.userId);
     await page.waitForTimeout(1500);
     assert.equal(
-      await settingsShown.isVisible(),
-      false,
+      await settingsShown.count(),
+      0,
       "the first account's room settings opened as the second account"
     );
     await page.setViewportSize({ width: 1280, height: 900 });
@@ -675,17 +671,9 @@ const run = async (context, page) => {
     try {
       await selectNotes();
       await notesTitle.waitFor(PATIENCE);
-      await page.getByRole('button', { name: 'More options', exact: true }).click(PATIENCE);
-      await page.getByRole('button', { name: 'Room Settings', exact: true }).click();
-      await page.getByRole('button', { name: 'General', exact: true }).click(PATIENCE);
-      await page.getByRole('button', { name: 'Edit', exact: true }).click(PATIENCE);
-      const name = page.locator('input[name="nameInput"]');
+      const settings = await openRoomSettings(page, 'Overview', PATIENCE);
+      const name = settings.getByRole('textbox', { name: 'Name of the room', exact: true });
       await name.fill('An unsaved room name');
-      await page.waitForFunction(
-        () => window.history.state?.__diracModalHistoryToken?.includes('room-settings-page'),
-        null,
-        { timeout: 5000 }
-      );
       await holdAccount({ attention: 'loggedOut', whyEnded: note });
       await page.evaluate(
         (account) => window.diracSwitchAccount(account, { kind: 'notifications' }),

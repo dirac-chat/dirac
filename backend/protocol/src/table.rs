@@ -11,7 +11,7 @@ use crate::typescript::Collector;
 use crate::{
     accounts::*, auth::*, calls::*, common::*, crypto::*, devices::*, media::*, notifications::*,
     prefetch::*, presence::*, profile::*, push::*, qr::*, rooms::*, search::*, session::Session,
-    timeline::*, verification::*,
+    storage::*, timeline::*, verification::*,
 };
 
 /// Whether a command or stream belongs to one account or to the app.
@@ -266,6 +266,9 @@ commands! {
     "prefetch.setSettings" => PrefetchSetSettings(PrefetchSettings) -> (), App;
     /// Deletes everything pre-fetched, for every account.
     "prefetch.clear" => PrefetchClear(Empty) -> (), App;
+    /// How much room the accounts' stores take on this device, as far as
+    /// the host can tell without reading through them.
+    "storage.use" => StorageGetUse(Empty) -> StorageUse, App;
 
     /// Resolves what the user typed to a homeserver and what it offers.
     "auth.discover" => AuthDiscover(DiscoverParams) -> ServerInfo, Account;

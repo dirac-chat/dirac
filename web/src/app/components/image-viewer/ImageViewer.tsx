@@ -73,7 +73,7 @@ const formatDimensions = (width?: number, height?: number): string | undefined =
   return `${width} x ${height}`;
 };
 
-// In the date and time formats and the zone chosen in Settings > General.
+// In the date and time formats and the zone chosen in Settings > Appearance.
 const formatTimestamp = (
   timestamp: number | undefined,
   dateFormatString: string,

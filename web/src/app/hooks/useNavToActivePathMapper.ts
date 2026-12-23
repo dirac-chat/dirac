@@ -6,6 +6,7 @@ import { joinPathComponent } from '../pages/pathUtils';
 import { useAccount, useSignIn } from '../../backend/hooks';
 import { setLastActivePath } from '../pages/lastActivePath';
 import { searchWithoutAddAccount } from '../pages/auth/addAccountPath';
+import { searchWithoutSettings } from '../features/preferences/address';
 
 /**
  * Keeps the address as the place last open under `navId`. Not without one:
@@ -20,8 +21,9 @@ export const useNavToActivePathMapper = (navId: string | undefined) => {
   useEffect(() => {
     if (navId === undefined) return;
     const { pathname, hash } = location;
-    // Add Account over the page is not part of the place kept.
-    const path = { pathname, search: searchWithoutAddAccount(location.search), hash };
+    // Add Account and the settings over the page are not part of the place kept.
+    const search = searchWithoutSettings(searchWithoutAddAccount(location.search));
+    const path = { pathname, search, hash };
     setNavToActivePath({
       type: 'PUT',
       navId,

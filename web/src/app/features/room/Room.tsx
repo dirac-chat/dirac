@@ -38,7 +38,7 @@ import { useSelectedThread } from '../../hooks/router/useSelectedThread';
 import { useRoomNavigate } from '../../hooks/useRoomNavigate';
 import { useAccount, useStreamItems, useStreamStatus } from '../../../backend/hooks';
 import { getSpacePath } from '../../pages/pathUtils';
-import { useCloseUserRoomProfile } from '../../state/hooks/userRoomProfile';
+import { useClosePersonCard } from '../../state/personCard';
 import {
   RoomWidthContext,
   sideSearchFits,
@@ -58,8 +58,8 @@ function JoinedRoom({ room, eventId }: { room: RoomSummary; eventId?: string }) 
   const permissions = useOwnPermissions(details);
   const direct = useAtomValue(mDirectAtom).has(roomId);
   useCheckMembership(roomId);
-  const closeUserProfile = useCloseUserRoomProfile();
-  useLayoutEffect(() => closeUserProfile, [roomId, closeUserProfile]);
+  const closePersonCard = useClosePersonCard();
+  useLayoutEffect(() => closePersonCard, [roomId, closePersonCard]);
 
   // A call room is its call; another room shows its call while the account
   // is in it here, with the chat beside it or, on a phone, instead of it.

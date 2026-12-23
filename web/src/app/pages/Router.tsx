@@ -53,9 +53,8 @@ import { ClientNonUIFeatures } from './client/ClientNonUIFeatures';
 import { CallEmbedProvider, CallFrame } from '../components/CallEmbedProvider';
 import { CallStatusRenderer } from './CallStatusRenderer';
 import { IncomingCalls } from '../features/call/IncomingCalls';
-import { UserRoomProfileRenderer } from '../components/UserRoomProfileRenderer';
-import { RoomSettingsRenderer } from '../features/room-settings';
-import { SpaceSettingsRenderer } from '../features/space-settings';
+import { SettingsLayer } from '../features/preferences/SettingsLayer';
+import { PersonCardRenderer } from '../features/person-card';
 import { OutboxManager } from '../features/outbox';
 import { RestoreMovedTexts } from '../features/room/message/RestoreMovedTexts';
 import { OwnPresence } from '../features/presence/OwnPresence';
@@ -258,6 +257,7 @@ export const createRouter = (
                               </PanelErrorBoundary>
                             </MobileFriendlyClientNav>
                           }
+                          over={<SettingsLayer />}
                           call={<CallFrame />}
                         >
                           <PanelErrorBoundary label="This page">
@@ -312,13 +312,7 @@ export const createRouter = (
                       <FeatureErrorBoundary label="Creating a room or space">
                         <CreateBox />
                       </FeatureErrorBoundary>
-                      <UserRoomProfileRenderer />
-                      <FeatureErrorBoundary label="Room settings">
-                        <RoomSettingsRenderer />
-                      </FeatureErrorBoundary>
-                      <FeatureErrorBoundary label="Space settings">
-                        <SpaceSettingsRenderer />
-                      </FeatureErrorBoundary>
+                      <PersonCardRenderer />
                     </ClientCapabilities>
                   </ClientRoomsNotificationPreferences>
                 </ClientBindAtoms>

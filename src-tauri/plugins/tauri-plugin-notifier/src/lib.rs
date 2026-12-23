@@ -17,11 +17,12 @@ fn notifier() -> Result<std::sync::Arc<notifier::Notifier>, String> {
     notifier::get().ok_or_else(|| "notifications have not started".to_owned())
 }
 
-/// The device's switches, which the notifier keeps for when the page does
-/// not run.
+/// The device's switches, and the accounts that stay quiet on it, which the
+/// notifier keeps for when the page does not run.
 #[tauri::command]
-async fn set_settings(settings: Settings) -> Result<(), String> {
+async fn set_settings(settings: Settings, quiet: Vec<String>) -> Result<(), String> {
     let notifier = notifier()?;
+    notifier.set_quiet(quiet).await;
     notifier.set_settings(settings).await;
     // In force for this run either way; the page hears that a later run
     // may not know them.

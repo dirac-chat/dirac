@@ -33,6 +33,8 @@ export const accountStorageKeys = (account: string): string[] =>
     'callPreferences',
     'hiddenMedia',
     'roomNotificationOverrides',
+    // Whether it stays quiet on this device (`quietAccounts`).
+    'quietAccount',
     'spaceRooms',
     // The servers added to Explore Rooms (`useExploreServers`).
     'exploreServers',

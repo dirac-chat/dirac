@@ -1,6 +1,7 @@
 import { notifier } from '../../host/ways';
 import { useEffect } from 'react';
 import { useSetAtom } from 'jotai';
+import { useQuietHere } from '../../state/hooks/notifiesHere';
 import { useSetting } from '../../state/hooks/settings';
 import { settingsAtom } from '../../state/settings';
 import { useSelectedRoom } from '../../hooks/router/useSelectedRoom';
@@ -56,18 +57,19 @@ export function AndroidNotifier() {
   const [enabled] = useSetting(settingsAtom, 'showNotifications');
   const [sound] = useSetting(settingsAtom, 'isNotificationSounds');
   const [content] = useSetting(settingsAtom, 'showNotificationContent');
+  const quiet = useQuietHere();
   const setKept = useSetAtom(notifierSettingsKeptAtom);
 
   useEffect(() => {
     if (notifier() !== 'android') return;
-    setNotifierSettings({ enabled, sound, content }).then(
+    setNotifierSettings({ enabled, sound, content }, [...quiet]).then(
       () => setKept(true),
       (error) => {
         if (switchesNotKept(error)) setKept(false);
         failed(error);
       }
     );
-  }, [enabled, sound, content, setKept]);
+  }, [enabled, sound, content, quiet, setKept]);
 
   useEffect(() => {
     if (notifier() !== 'android') return;

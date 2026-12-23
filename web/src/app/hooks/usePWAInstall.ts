@@ -62,7 +62,7 @@ export function usePWAInstall(): void {
     if (!shouldHandlePWAInstallPrompt()) return undefined;
 
     const seedFromEvent = (prompt: BeforeInstallPromptEvent) => {
-      // Always store the deferred prompt so the About page button works
+      // Always store the deferred prompt so that the button in the settings works
       setPWA({ deferredPrompt: prompt, visible: false });
 
       // Only auto-show the modal if user hasn't dismissed recently
@@ -106,7 +106,7 @@ export function usePWAInstall(): void {
 
 /**
  * Returns the current PWA install state (or undefined).
- * Use in the About page to show/hide the Install button.
+ * The settings offer to install Dirac by it.
  */
 export function usePWAInstallState(): PWAInstallState | undefined {
   return useAtomValue(pwaInstallAtom);

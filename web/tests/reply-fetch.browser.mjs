@@ -13,6 +13,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { chromium, firefox, webkit } from 'playwright-core';
 import { device, eventually, goOnUnverified } from './support/homeserver.mjs';
 import { holdRequests, matrixProxy } from './support/matrixProxy.mjs';
+import { logOut } from './support/openSettings.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
@@ -419,12 +420,7 @@ const run = async () => {
     rules.set(oldOne, { held: () => teardown.pending });
     await answer('A very late answer', oldOne);
     await eventually(async () => requestsFor(oldOne).length >= 1, PATIENCE);
-    await page.getByTestId('account-tab').click();
-    await page.getByRole('button', { name: 'Logout', exact: true }).click();
-    await page
-      .getByTestId('logout-dialog')
-      .getByRole('button', { name: 'Logout', exact: true })
-      .click();
+    await logOut(page);
     await page.locator('input[name="usernameInput"]').waitFor(PATIENCE);
     teardown.release();
     await delay(2000);

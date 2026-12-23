@@ -13,6 +13,13 @@ import { deflateSync } from 'node:zlib';
 import { launchBackendBrowser } from './support/backendBrowser.mjs';
 import { diracServer, signInToServer } from './support/diracServer.mjs';
 import { device, eventually } from './support/homeserver.mjs';
+import {
+  closeSettings,
+  openPage,
+  openSettings,
+  settingRow,
+  settingsOf,
+} from './support/openSettings.mjs';
 
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
 const accounts = JSON.parse(process.env.DIRAC_TEST_ACCOUNTS ?? '[]');
@@ -84,52 +91,31 @@ const signedIn = async (look = {}) => {
   return { context, page };
 };
 
-/** Closes the settings, which stay open over a change of route. */
-const closeSettings = async (page) => {
-  const open = page.getByText('Pre-fetch media', { exact: true }).first();
-  await eventually(async () => {
-    if (!(await open.isVisible())) return true;
-    await page.keyboard.press('Escape');
-    return false;
-  }, PATIENCE);
+const PICTURES = 'Pictures and stickers';
+const SMALL = 'Thumbnails';
+
+/** Closes the settings, if they are open. */
+const leaveSettings = async (page) => {
+  if ((await settingsOf(page).count()) > 0) await closeSettings(page, PATIENCE);
 };
 
-const openMediaSettings = async (page) => {
-  await closeSettings(page);
+const openStorage = async (page) => {
+  await leaveSettings(page);
   await page.goto(`${base}/#/home/`);
-  await page.getByTestId('account-tab').click(PATIENCE);
-  await page.getByRole('button', { name: 'Media & Uploads', exact: true }).first().click(PATIENCE);
-  // The section loaded, not its placeholder: until then its tile has no
-  // switch, and another setting's would be found in its place.
-  await page
-    .getByText('Fetch the pictures and stickers other people post', { exact: false })
-    .first()
-    .waitFor(PATIENCE);
+  await openSettings(page, 'Storage', PATIENCE);
+  await settingRow(page, 'prefetch').getByRole('switch').waitFor(PATIENCE);
 };
 
-/** The readout of one pool, e.g. "Pictures and stickers". */
-const poolText = async (page, name) =>
-  page
-    .getByText(name, { exact: true })
-    .first()
-    .locator('xpath=..')
-    .innerText()
-    .catch(() => '');
-
-const items = async (page, name) => {
-  const text = await poolText(page, name);
-  const match = /(\d+) items?/.exec(text);
-  return match ? Number(match[1]) : -1;
+/** What a kind of what Dirac keeps takes, as the page says it; nothing for none. */
+const sizeOf = async (page, name) => {
+  const part = settingRow(page, 'used').locator('[data-part]').filter({ hasText: name });
+  if ((await part.count()) === 0) return undefined;
+  return (await part.innerText()).replace(name, '').trim();
 };
 
-/** Switches a setting tile's switch named `title` to `on`. */
-const setSwitch = async (page, title, on) => {
-  const toggle = page
-    .getByText(title, { exact: true })
-    .first()
-    .locator('xpath=ancestor::div[.//*[@role="switch"]][1]')
-    .locator('[role="switch"]')
-    .first();
+/** Switches the setting `id` to `on`. */
+const setSwitch = async (page, id, on) => {
+  const toggle = settingRow(page, id).getByRole('switch');
   // The switch is disabled until the settings have loaded, and while one
   // change is saved: clicked again only once it can take a click and a
   // previous click has had time to show.
@@ -149,28 +135,6 @@ const shoot = async (page, name) => {
   await page.waitForTimeout(600);
   await page.screenshot({ path: join(shots, `${name}.png`) });
 };
-
-/**
- * The space between the rows of the card that holds the setting `title` and
- * the element `last` matches, in CSS pixels, top to bottom.
- */
-const rowGaps = async (page, title, last) =>
-  page
-    .getByText(title, { exact: true })
-    .first()
-    .evaluate((start, lastRow) => {
-      const end = document.evaluate(lastRow, document, null, 9, null).singleNodeValue;
-      if (!end) return [];
-      let card = start.parentElement;
-      while (card && !card.contains(end)) card = card.parentElement;
-      if (!card) return [];
-      const rows = [...card.children].filter((child) => child.getBoundingClientRect().height > 0);
-      return rows
-        .slice(1)
-        .map((row, i) =>
-          Math.round(row.getBoundingClientRect().top - rows[i].getBoundingClientRect().bottom)
-        );
-    }, last);
 
 /**
  * Opens `roomId` from the home list and returns, for each event of
@@ -221,11 +185,11 @@ const run = async () => {
   await page.getByRole('button', { name: 'Login', exact: true }).click();
   await page.waitForURL(/#\/home\//, PATIENCE);
 
-  await openMediaSettings(page);
-  await setSwitch(page, 'Pre-fetch media', true);
-  await page.getByText('Storage for pictures', { exact: true }).waitFor(PATIENCE);
-  await page.getByText('Large public rooms', { exact: true }).waitFor(PATIENCE);
-  assert.equal(await items(page, 'Pictures and stickers'), 0);
+  await openStorage(page);
+  await setSwitch(page, 'prefetch', true);
+  await settingRow(page, 'prefetchSpace').waitFor(PATIENCE);
+  await settingRow(page, 'prefetchPublic').waitFor(PATIENCE);
+  assert.equal(await sizeOf(page, PICTURES), undefined);
 
   // A friend posts a picture while the room is not open.
   const me = await device(homeserver, accounts[0]);
@@ -249,22 +213,22 @@ const run = async () => {
     });
   };
   const ahead = await post('ahead');
-  await openMediaSettings(page);
-  await eventually(async () => (await items(page, 'Pictures and stickers')) === 1, PATIENCE);
-  await eventually(async () => (await items(page, 'Thumbnails')) === 1, PATIENCE);
+  await openStorage(page);
+  await eventually(() => sizeOf(page, PICTURES), PATIENCE);
+  await eventually(() => sizeOf(page, SMALL), PATIENCE);
+  const one = await sizeOf(page, PICTURES);
   console.log('ok: a posted picture and its thumbnail are fetched as they arrive');
-  assert.match(await poolText(page, 'Thumbnails'), / of /);
 
   // Off: the next one is not fetched.
-  await setSwitch(page, 'Pre-fetch media', false);
+  await setSwitch(page, 'prefetch', false);
   const notAhead = await post('not-ahead');
   await page.waitForTimeout(5000);
-  await setSwitch(page, 'Pre-fetch media', true);
-  assert.equal(await items(page, 'Pictures and stickers'), 1);
+  await setSwitch(page, 'prefetch', true);
+  assert.equal(await sizeOf(page, PICTURES), one);
 
   // Click to picture: the one fetched ahead against the other, in the same
   // room and the same opening.
-  await closeSettings(page);
+  await leaveSettings(page);
   const shown = await timeToPictures(page, roomId, name, [ahead, notAhead]);
   console.log(
     `timing: room opened to picture shown: pre-fetched ${Math.round(shown[ahead])} ms, ` +
@@ -272,27 +236,23 @@ const run = async () => {
   );
 
   // The room's own choice: Never deletes what it left.
-  await closeSettings(page);
+  await leaveSettings(page);
   await page.goto(`${base}/#/home/`);
   const roomRow = page.locator(`[data-room-id="${roomId}"]`).first();
   await roomRow.click({ button: 'right' });
   await page.getByRole('button', { name: 'Room Settings' }).click(PATIENCE);
-  const choice = page.getByText('Pre-fetch media', { exact: true }).last();
-  await choice.waitFor(PATIENCE);
+  await openPage(page, 'Media & Search', PATIENCE);
+  const choices = settingsOf(page).getByRole('radiogroup', {
+    name: 'Fetch pictures as they arrive',
+  });
+  await choices.waitFor(PATIENCE);
   await shoot(page, 'room-default-desktop-light');
-  const tile = choice.locator('xpath=ancestor::div[.//button][1]');
-  await tile.getByRole('button', { name: 'Default' }).click();
-  // The menu's options are buttons, in the pop-out after the tile.
-  await page.getByRole('button', { name: 'Never', exact: true }).last().click();
-  // Shown at once; saved when the switcher takes a choice again.
-  const never = tile.getByRole('button', { name: 'Never' });
-  await never.waitFor(PATIENCE);
-  await eventually(async () => never.isEnabled(), PATIENCE);
-  await page.keyboard.press('Escape');
-  await openMediaSettings(page);
-  await eventually(async () => (await items(page, 'Pictures and stickers')) === 0, PATIENCE).catch(
+  await choices.getByRole('radio', { name: 'Never', exact: true }).click(PATIENCE);
+  await settingsOf(page).getByText('What was fetched is deleted.').waitFor(PATIENCE);
+  await openStorage(page);
+  await eventually(async () => (await sizeOf(page, PICTURES)) === undefined, PATIENCE).catch(
     async (cause) => {
-      throw new Error(`still kept: ${await poolText(page, 'Pictures and stickers')}`, { cause });
+      throw new Error(`still kept: ${await sizeOf(page, PICTURES)}`, { cause });
     }
   );
   console.log('ok: a room set to Never loses what was fetched of it');
@@ -301,25 +261,14 @@ const run = async () => {
   await post('cleared');
   // Not from a Never room: nothing comes.
   await page.waitForTimeout(3000);
-  assert.equal(await items(page, 'Pictures and stickers'), 0);
-  await page.getByRole('button', { name: 'Clear', exact: true }).click();
-  await eventually(async () => (await items(page, 'Thumbnails')) === 0, PATIENCE);
-  console.log('ok: Clear');
+  assert.equal(await sizeOf(page, PICTURES), undefined);
+  await settingsOf(page).getByRole('button', { name: 'Delete the pictures kept here' }).click();
+  await eventually(async () => (await sizeOf(page, SMALL)) === undefined, PATIENCE);
+  console.log('ok: deleted at a press');
   if (shots) {
-    // For the captures: Videos on and a network limit, so that every row of
-    // those two cards shows.
-    await setSwitch(page, 'Videos', true);
-    await page.getByText('Storage for videos', { exact: true }).waitFor(PATIENCE);
-    const limitTile = page
-      .getByText('Network limit', { exact: true })
-      .first()
-      .locator('xpath=ancestor::div[.//button][1]');
-    await limitTile.getByRole('button', { name: 'No limit' }).click(PATIENCE);
-    await page.getByRole('button', { name: '5 GB', exact: true }).last().click(PATIENCE);
-    await page
-      .getByText(/ of 5 GB used /)
-      .first()
-      .waitFor(PATIENCE);
+    // For the captures: videos on, so that every row shows.
+    await setSwitch(page, 'prefetchVideos', true);
+    await page.getByRole('button', { name: /^Storage for videos: / }).waitFor(PATIENCE);
   }
   await context.close();
 
@@ -340,33 +289,9 @@ const run = async () => {
           hasTouch: form === 'phone',
         });
         // eslint-disable-next-line no-await-in-loop
-        await openMediaSettings(look.page);
+        await openStorage(look.page);
         // eslint-disable-next-line no-await-in-loop
         await shoot(look.page, `settings-${form}-${colorScheme}`);
-        // The Videos and Network limit cards with all their rows.
-        for (const [title, last, shot] of [
-          ['Videos', '//*[text()="Storage for videos"]', 'videos'],
-          [
-            'Network limit',
-            '//*[text()="Network limit"]/following::*[@role="progressbar"][1]',
-            'network',
-          ],
-        ]) {
-          // eslint-disable-next-line no-await-in-loop
-          await look.page.getByText(title, { exact: true }).first().scrollIntoViewIfNeeded();
-          // eslint-disable-next-line no-await-in-loop
-          const gaps = await rowGaps(look.page, title, last);
-          console.log(`rows: ${title}, ${form} ${colorScheme}: gaps ${gaps.join(', ')} px`);
-          // eslint-disable-next-line no-await-in-loop
-          await shoot(look.page, `settings-${shot}-${form}-${colorScheme}`);
-        }
-        // eslint-disable-next-line no-await-in-loop
-        await look.page
-          .getByText('Pre-fetched media', { exact: true })
-          .scrollIntoViewIfNeeded()
-          .catch(() => undefined);
-        // eslint-disable-next-line no-await-in-loop
-        await shoot(look.page, `settings-usage-${form}-${colorScheme}`);
         // eslint-disable-next-line no-await-in-loop
         await look.context.close();
       }

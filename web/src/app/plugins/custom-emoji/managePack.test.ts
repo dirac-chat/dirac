@@ -54,12 +54,12 @@ test('denied permission prevents reads/writes, and permission is rechecked after
   const f = fixture();
   await assert.rejects(
     deleteRoomPack(f.mx, address, original, () => false),
-    /permission/
+    /may not delete/
   );
   assert.equal(f.reads(), 0);
   await assert.rejects(
     deleteRoomPack(f.mx, address, original, () => f.reads() === 0),
-    /permission/
+    /may not delete/
   );
   assert.equal(f.writes.length, 0);
 });
@@ -131,7 +131,7 @@ test('stale additions and metadata changes cannot resurrect deleted/reset packs'
     ...original,
     images: { ...original.images, dog: { url: 'mxc://example/dog' } },
   };
-  assert.throws(() => mergePackChanges(original, addition, {}), /deleted or reset/);
+  assert.throws(() => mergePackChanges(original, addition, {}), /was deleted elsewhere/);
   assert.throws(
     () =>
       mergePackChanges(
@@ -139,10 +139,23 @@ test('stale additions and metadata changes cannot resurrect deleted/reset packs'
         { ...original, pack: { ...original.pack, attribution: 'Artist' } },
         {}
       ),
-    /deleted or reset/
+    /was deleted elsewhere/
   );
   assert.equal(isPackDeleted(mergePackChanges({}, original, {})), false);
   assert.equal(isPackDeleted(mergePackChanges(original, {}, original)), false);
   const concurrent = { ...original, pack: { display_name: 'Renamed' } };
   assert.equal(mergePackChanges(original, addition, concurrent).pack?.display_name, 'Renamed');
+});
+
+test('favorites of a wrong shape are replaced, not a reason to fail', async () => {
+  const odd = fixture({ extension: 42, rooms: 'none' });
+  await updateFavoritePacks(odd.mx, [address], []);
+  assert.deepEqual(odd.writes, [
+    [AccountDataEvent.PoniesEmoteRooms, { extension: 42, rooms: { [address.roomId]: { '': {} } } }],
+  ]);
+  const oddRoom = fixture({ rooms: { [address.roomId]: 'all' } });
+  await updateFavoritePacks(oddRoom.mx, [], [address]);
+  assert.deepEqual(oddRoom.writes, [
+    [AccountDataEvent.PoniesEmoteRooms, { rooms: { [address.roomId]: 'all' } }],
+  ]);
 });

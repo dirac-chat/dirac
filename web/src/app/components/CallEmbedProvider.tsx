@@ -31,6 +31,7 @@ import { ThemeKind, useTheme } from '../hooks/useTheme';
 import { useSelectedRoom } from '../hooks/router/useSelectedRoom';
 import { ScreenSize, useScreenSizeContext } from '../hooks/useScreenSize';
 import { useDesktopSettings } from '../hooks/useDesktopSettings';
+import { usePageCovered } from '../utils/pageCover';
 
 /** Whether the page on the screen is the call's, and shows it. */
 const CallVisibleContext = createContext(false);
@@ -230,8 +231,10 @@ export function CallEmbedProvider({ children }: CallEmbedProviderProps) {
   // A failed EC shows its own error page (details, Reconnect, Close), which must be seen,
   // except while it is being retried.
   const retrying = callAttempt?.roomId === callEmbed?.roomId && callAttempt?.phase === 'retrying';
+  const covered = usePageCovered();
   const callVisible =
     callEmbed &&
+    !covered &&
     callEmbed.call.account === account &&
     selectedRoom === callEmbed.roomId &&
     (joined || callError) &&

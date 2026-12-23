@@ -1696,7 +1696,7 @@ export function HasButton({ selectedHasTypes, onChange, trigger }: HasButtonProp
   );
 }
 
-// In the date and time formats and the zone chosen in Settings > General: the
+// In the date and time formats and the zone chosen in Settings > Appearance: the
 // value is the wall clock the picker gave, in that zone.
 const formatDateTimeChipLabel = (
   value: string,

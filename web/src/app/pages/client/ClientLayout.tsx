@@ -22,6 +22,7 @@ import { hasEarlierRoute } from '../../hooks/useModalHistoryClose';
 import { setClientBackHandler } from './androidBack';
 import { getHomePath } from '../pathUtils';
 import { useAndroidSafeAreaBackground } from '../../hooks/useAndroidSafeAreaBackground';
+import { usePageCovered } from '../../utils/pageCover';
 import * as css from './MobileLayout.css';
 import * as wideCss from './WideLayout.css';
 
@@ -42,6 +43,12 @@ const createListPlace = () => {
 
 type ClientLayoutProps = {
   nav: ReactNode;
+  /**
+   * What can stand over the page in the window itself: the settings. One
+   * element at every width too, so that a window that grows or shrinks past a
+   * phone's keeps what is open and written in them.
+   */
+  over?: ReactNode;
   children: ReactNode;
   /**
    * The running call's frame (`CallFrame`), which lies over the page: part of
@@ -77,10 +84,11 @@ function useClientBack(phone: boolean, isIndexRoute: boolean) {
  * and the page keep their state, and so does the frame of a running call,
  * which would load again and drop the call if it were moved in the document.
  */
-export function ClientLayout({ nav, children, call }: ClientLayoutProps) {
+export function ClientLayout({ nav, over, children, call }: ClientLayoutProps) {
   const phone = useScreenSizeContext() === ScreenSize.Mobile;
   const isNavOpen = useMobileNavOpenValue() && phone;
   const setNavOpen = useSetMobileNavOpen();
+  const covered = usePageCovered();
 
   // Made here rather than by React, so that it is there for the first render
   // of the list, which would otherwise start over when its place appears.
@@ -133,7 +141,8 @@ export function ClientLayout({ nav, children, call }: ClientLayoutProps) {
   return (
     <MobileNavPortalContext.Provider value={listPlace}>
       <div
-        ref={phone ? rootRef : undefined}
+        // Under the settings nothing slides: their own page and menu do.
+        ref={phone && !covered ? rootRef : undefined}
         className={
           phone ? css.mobileLayoutRoot : classNames(css.wideLayoutRoot, wideCss.wideLayout)
         }
@@ -143,15 +152,24 @@ export function ClientLayout({ nav, children, call }: ClientLayoutProps) {
         {/* Whichever layer is out of sight takes no focus and no input: a
             hidden list cannot be tabbed into, and a room slid aside lets go
             of the keyboard. */}
-        <div className={phone ? css.mobileNavLayer : css.wideRail} inert={phone && !isNavOpen}>
+        <div
+          className={phone ? css.mobileNavLayer : css.wideNav}
+          inert={phone && (!isNavOpen || covered)}
+          data-covered={phone && covered}
+        >
           <Box
             shrink="No"
-            className={phone ? css.mobileRail : wideCss.wideRail}
+            className={phone ? css.mobileRail : classNames(css.wideRail, wideCss.wideRail)}
             data-testid="client-rail"
           >
             {nav}
           </Box>
-          <Box ref={listHostRef} className={phone ? css.mobilePageNavPortal : undefined} />
+          <Box
+            ref={listHostRef}
+            className={phone ? css.mobilePageNavPortal : css.wideList}
+            inert={!phone && covered}
+            data-covered={covered}
+          />
         </div>
 
         {/* Content layer: slides right to reveal nav */}
@@ -159,6 +177,8 @@ export function ClientLayout({ nav, children, call }: ClientLayoutProps) {
           ref={phone ? contentRef : undefined}
           className={phone ? css.mobileContentLayer : css.widePage}
           data-testid={phone ? 'client-content' : undefined}
+          inert={covered}
+          data-covered={covered}
         >
           <Box grow="Yes" direction={phone ? 'Column' : undefined} inert={isNavOpen}>
             {children}
@@ -181,6 +201,7 @@ export function ClientLayout({ nav, children, call }: ClientLayoutProps) {
             />
           )}
         </div>
+        {over}
       </div>
     </MobileNavPortalContext.Provider>
   );

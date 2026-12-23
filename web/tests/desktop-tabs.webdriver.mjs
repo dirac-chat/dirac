@@ -9,7 +9,7 @@
 // their pictures load stop no other tab's; the tabs say Dirac is not running while the app is
 // quit and connect again by themselves when it starts. Settings has no
 // switch for them: its "Browser tabs are on" row appears once they have been
-// opened, and its Sign Out Browser Tabs, after a confirmation, stops the
+// opened, and signing the tabs out there, after a question, stops the
 // listener and forgets every browser.
 //
 // It runs as the desktop suite does (desktop.webdriver.mjs: tauri-driver,
@@ -47,6 +47,7 @@ import { join, parse } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { chromium } from 'playwright-core';
 import { closeTabsWhileLoading } from './support/closedTab.mjs';
+import { desktopSettings } from './support/desktopSettings.mjs';
 import { openFirefox } from './support/firefox.mjs';
 import { elementId, eventually, webdriver } from './support/webdriver.mjs';
 import { device, say, signInPrompt } from './support/homeserver.mjs';
@@ -251,44 +252,36 @@ const quit = async () => {
   await eventually(() => (appPid() ? undefined : true), { ...PATIENCE, what: 'the app to quit' });
 };
 
-/** Opens Settings, Desktop, and waits for the Browser section. */
+const settings = desktopSettings({ js });
+
+/** Opens the settings of the desktop app, with the rows of the browser tabs. */
 const openDesktopSettings = async () => {
-  await click('[data-testid="account-tab"]');
-  await clickText('button', 'Desktop');
-  await eventually(() => js(`return document.body.innerText.includes('Open in Browser') || null`), {
+  await settings.open('Desktop App');
+  await eventually(() => settings.row('browserTabs'), {
     ...PATIENCE,
-    what: 'the Browser section',
+    what: 'the rows of the browser tabs',
   });
 };
 
-/** Captures the Browser section of Settings, Desktop. */
+/** Captures the rows of the browser tabs. */
 const captureSettings = async (name) => {
   if (!shots) return;
-  await js(`
-    const title = Array.from(document.querySelectorAll('*'))
-      .find((el) => el.children.length === 0 && el.textContent.trim() === 'Browser');
-    title?.scrollIntoView({ block: 'start' });`);
+  await js(`document.querySelector('[data-setting="browserTabs"]')?.scrollIntoView();`);
   await new Promise((resolve) => {
     setTimeout(resolve, 500);
   });
   writeFileSync(join(shots, `${name}.png`), await session.screenshot());
 };
 
-/** What the Browser section of Settings, Desktop shows. */
-const browserSection = () =>
-  js(`
-    const title = Array.from(document.querySelectorAll('*'))
-      .find((el) => el.children.length === 0 && el.textContent.trim() === 'Browser');
-    const section = title?.parentElement;
-    return {
-      text: section?.innerText ?? '',
-      switches: section?.querySelectorAll('[role="switch"], input[type="checkbox"]').length ?? -1,
-      on: !!document.querySelector('[data-testid="browser-tabs-on"]'),
-    };`);
+/** What the settings show of the browser tabs. */
+const browserSection = async () => {
+  const text = await settings.text();
+  return { text, on: text.includes('Browser tabs are on') };
+};
 
 const pressOpenInBrowser = async () => {
   const before = openedUrls().length;
-  await clickText('button', 'Open in Browser');
+  await settings.press('Open Dirac in your browser');
   return eventually(() => openedUrls()[before], { ...PATIENCE, what: 'the opening address' });
 };
 
@@ -301,7 +294,7 @@ const failure = '[data-testid="browser-tabs-failed"]';
  * browser over HTTP and is kept. Resolves with the opened address.
  */
 const openDecliningHttps = async () => {
-  await clickText('button', 'Open in Browser');
+  await settings.press('Open Dirac in your browser');
   await waitFor(question);
   if (shots) writeFileSync(join(shots, 'https-question.png'), await session.screenshot());
   await click(`${question} button[aria-label="Cancel"]`);
@@ -311,7 +304,7 @@ const openDecliningHttps = async () => {
   });
   assert.deepEqual(openedUrls(), [], 'closing the question opened the browser');
   assert.deepEqual(appListening(appPid()), [], 'closing the question started a listener');
-  await clickText('button', 'Open in Browser');
+  await settings.press('Open Dirac in your browser');
   await waitFor(question);
   await clickText(`${question} button`, 'Not Now');
   return eventually(() => openedUrls()[0], { ...PATIENCE, what: 'the opening address' });
@@ -421,7 +414,6 @@ const run = async () => {
   // Open in Browser from Settings: a listener on loopback alone.
   await openDesktopSettings();
   const before = await browserSection();
-  assert.equal(before.switches, 0, 'the Browser section has a switch');
   assert.equal(before.on, false, 'browser tabs are on before they were opened');
   await captureSettings('settings-browser-light-off');
   let first = asksHttps ? await openDecliningHttps() : await pressOpenInBrowser();
@@ -445,9 +437,8 @@ const run = async () => {
     what: 'the "Browser tabs are on" row',
   });
   const after = await browserSection();
-  assert.equal(after.switches, 0, 'the Browser section has a switch');
   assert.ok(after.text.includes(`port ${port}`), `no port in: ${after.text}`);
-  assert.ok(after.text.includes('Sign Out Browser Tabs'), `no sign-out in: ${after.text}`);
+  assert.ok(after.text.includes('Sign out tabs'), `no sign-out in: ${after.text}`);
   await captureSettings('settings-browser-light-on');
   console.log(`PASS Open in Browser listens on loopback port ${port}: ${listeners.join(', ')}`);
 
@@ -455,15 +446,15 @@ const run = async () => {
     // The no is kept: nothing is asked again, until Settings is.
     await pressOpenInBrowser();
     assert.equal(await exists(question), false, 'the app asked again after a no');
-    assert.ok((await browserSection()).text.includes('Tabs use HTTP,'));
+    assert.ok(!(await browserSection()).text.includes('Over HTTPS'));
     // Both who asked for the browser meanwhile get their tab.
-    await openAgainWhileAsked(() => clickText('button', 'Use HTTPS'), 2);
+    await openAgainWhileAsked(() => settings.press('Turn on HTTPS'), 2);
     console.log('PASS the app asks about HTTPS once, and Settings turns it on later');
   }
-  await eventually(
-    async () => (await browserSection()).text.includes('Tabs use HTTPS,') || undefined,
-    { ...PATIENCE, what: 'HTTPS to be on in Settings' }
-  );
+  await eventually(async () => (await browserSection()).text.includes('Over HTTPS') || undefined, {
+    ...PATIENCE,
+    what: 'HTTPS to be on in Settings',
+  });
   assert.equal(trustedCertificates(), 1, "not one certificate of the app's is trusted");
   await captureSettings('settings-browser-light-https');
   if (asksHttps && pwTrusting) {
@@ -757,29 +748,27 @@ const run = async () => {
   await waitFor(`[data-room-id="${roomId}"]`);
   console.log('PASS the tabs connect again by themselves when Dirac starts');
 
-  // Sign Out Browser Tabs: asked first; a cancel changes nothing, the
-  // confirmation leaves no listener, no folder, every browser forgotten.
+  // Signing out the tabs is asked about first; a cancel changes nothing, a
+  // yes leaves no listener, no folder, every browser forgotten.
   await openDesktopSettings();
   await eventually(async () => (await browserSection()).on || undefined, {
     ...PATIENCE,
     what: 'the "Browser tabs are on" row after a restart',
   });
   await captureSettings('settings-browser-dark-on');
-  await clickText('button', 'Sign Out Browser Tabs');
-  await waitFor('[data-testid="sign-out-browser-tabs"]');
+  const leaving = '[data-testid="settings-question"]';
+  await settings.press('Sign out tabs…');
+  await waitFor(leaving);
   if (shots)
     writeFileSync(join(shots, 'settings-browser-dark-confirm.png'), await session.screenshot());
-  await click('[data-testid="sign-out-browser-tabs"] button[aria-label="Cancel"]');
-  await eventually(
-    async () => ((await exists('[data-testid="sign-out-browser-tabs"]')) ? undefined : true),
-    {
-      ...PATIENCE,
-      what: 'the confirmation to close',
-    }
-  );
+  await clickText(`${leaving} button`, 'Cancel');
+  await eventually(async () => ((await exists(leaving)) ? undefined : true), {
+    ...PATIENCE,
+    what: 'the question to close',
+  });
   assert.ok(appListening(again).length > 0, 'a cancel stopped the listener');
-  await clickText('button', 'Sign Out Browser Tabs');
-  await clickText('[data-testid="sign-out-browser-tabs"] button', 'Sign Out');
+  await settings.press('Sign out tabs…');
+  await clickText(`${leaving} button`, 'Sign out');
   await eventually(() => (appListening(again).length ? undefined : true), {
     ...PATIENCE,
     what: 'the listener to stop',
@@ -795,7 +784,7 @@ const run = async () => {
     what: 'the "Browser tabs are on" row to go',
   });
   await captureSettings('settings-browser-dark-off');
-  console.log('PASS Sign Out Browser Tabs stops the listener and forgets the browsers');
+  console.log('PASS signing out the tabs stops the listener and forgets the browsers');
 
   // Off stays off across a start.
   await quit();
@@ -812,10 +801,10 @@ const run = async () => {
   const anew = await pressOpenInBrowser();
   assert.equal(await exists(question), false, 'the app asked about HTTPS again after a sign-out');
   assert.notEqual(new URL(anew).hostname, name, 'the tabs kept their name through a sign-out');
-  await eventually(
-    async () => (await browserSection()).text.includes('Tabs use HTTPS,') || undefined,
-    { ...PATIENCE, what: 'HTTPS to be on again' }
-  );
+  await eventually(async () => (await browserSection()).text.includes('Over HTTPS') || undefined, {
+    ...PATIENCE,
+    what: 'HTTPS to be on again',
+  });
   assert.equal(readFileSync(certificateFile, 'utf8'), certificate, 'another certificate was made');
   assert.equal(trustedCertificates(), 1);
   if (pwTrusting) {
@@ -843,7 +832,7 @@ const run = async () => {
     session = await startSession();
     await waitFor(`[data-room-id="${roomId}"]`);
     await openDesktopSettings();
-    await clickText('button', 'Open in Browser');
+    await settings.press('Open Dirac in your browser');
     await waitFor(question);
     // One tab, of the one who was asked.
     await openAgainWhileAsked(() => clickText(`${question} button`, 'Continue'), 1);

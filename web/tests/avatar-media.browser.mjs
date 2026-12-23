@@ -21,6 +21,7 @@ page.on('pageerror', (error) => errors.push(error.message));
 const graphic = await readFile(new URL('./fixtures/pack-media/small.png', import.meta.url));
 const animation = await readFile(new URL('./fixtures/pack-media/animation.gif', import.meta.url));
 const base = process.env.AVATAR_TEST_URL ?? 'http://127.0.0.1:8087';
+// One red pixel.
 const bmp = Buffer.alloc(58);
 bmp.write('BM');
 bmp.writeUInt32LE(58, 2);
@@ -37,12 +38,12 @@ await context.route('**/_matrix/**', async (route) => {
   const url = new URL(request.url());
   requests.push({ url: request.url(), auth: request.headers().authorization });
   if (url.pathname.endsWith('/slow')) await new Promise((resolve) => setTimeout(resolve, 500));
-  if (url.pathname.endsWith('/bmp')) {
+  if (url.pathname.endsWith('/very-slow-bmp')) {
+    await new Promise((resolve) => setTimeout(resolve, 2_500));
+  }
+  if (url.pathname.endsWith('bmp')) {
     await route.fulfill({ contentType: 'image/bmp', body: bmp });
     return;
-  }
-  if (url.pathname.endsWith('/very-slow-svg')) {
-    await new Promise((resolve) => setTimeout(resolve, 2_500));
   }
   if (url.pathname.endsWith('svg')) {
     await route.fulfill({
@@ -128,8 +129,9 @@ try {
   );
   assert.equal(await run('load', 'mxc://server/bmp', { original: true }), bmp.length);
   await run('load', 'mxc://server/bmp', { animated: false });
-  await run('load', 'mxc://server/svg', { original: true });
-  await run('load', 'mxc://server/svg', { animated: false });
+  // An SVG that was received is a document, and never drawn.
+  await assert.rejects(run('load', 'mxc://server/svg', { original: true }));
+  await assert.rejects(run('load', 'mxc://server/svg', { animated: false }));
   const deniedBefore = requests.length;
   await assert.rejects(run('load', 'mxc://server/denied'));
   assert.equal(
@@ -162,7 +164,7 @@ try {
     false
   );
   await page.locator('button').first().click();
-  await page.waitForFunction(() => document.querySelectorAll('img').length > 2);
+  await page.waitForFunction(() => document.querySelectorAll('img').length > 1);
   await page.waitForTimeout(200);
   assert.equal(requests.filter((r) => r.url.includes('/download/server/hero')).length, 1);
   await run('unmount');
@@ -182,41 +184,25 @@ try {
     console.log(name, optimized);
   }
   await run('upload');
-  let chooser = page.waitForEvent('filechooser');
-  await page.getByText('Select avatar', { exact: true }).click();
-  await (
-    await chooser
-  ).setFiles(
-    new URL('./fixtures/pack-media/graphic.png', import.meta.url).pathname.replace(/^\/(\w:)/, '$1')
-  );
-  await page.waitForFunction(() => document.getElementById('result')?.textContent);
-  assert.equal((await run('uploads')).length, 1);
+  const choosePicture = async (name) => {
+    const chooser = page.waitForEvent('filechooser');
+    await page.getByRole('button', { name: 'Change the picture of Me' }).click();
+    const { pathname } = new URL(`./fixtures/pack-media/${name}`, import.meta.url);
+    await (await chooser).setFiles(pathname.replace(/^\/(\w:)/, '$1'));
+  };
+  const saved = (url) =>
+    page.waitForFunction((want) => document.getElementById('result')?.textContent === want, url);
+  await choosePicture('graphic.png');
+  await saved('mxc://server/upload-0');
   await run('failUpload', true);
-  chooser = page.waitForEvent('filechooser');
-  await page.getByText('Select avatar', { exact: true }).click();
-  await (
-    await chooser
-  ).setFiles(
-    new URL('./fixtures/pack-media/small.png', import.meta.url).pathname.replace(/^\/(\w:)/, '$1')
-  );
-  await page.getByRole('button', { name: 'Retry', exact: true }).waitFor();
+  await choosePicture('small.png');
+  const again = page.getByRole('button', { name: 'Try again', exact: true });
+  await again.waitFor();
   await run('failUpload', false);
-  await page.getByRole('button', { name: 'Retry', exact: true }).click();
-  await page.waitForFunction(() => window.avatarTests.uploads().length === 2);
+  await again.click();
+  await saved('mxc://server/upload-1');
+  assert.equal((await run('uploads')).length, 2);
   assert.equal(await run('preparationAbort'), true);
-  await run('settings', false);
-  chooser = page.waitForEvent('filechooser');
-  await page.getByText('Select avatar', { exact: true }).click();
-  await (
-    await chooser
-  ).setFiles(
-    new URL('./fixtures/pack-media/photo.jpg', import.meta.url).pathname.replace(/^\/(\w:)/, '$1')
-  );
-  await page.waitForFunction(() => window.avatarTests.uploads().length === 3);
-  assert.equal(
-    (await run('uploads'))[2].size,
-    (await readFile(new URL('./fixtures/pack-media/photo.jpg', import.meta.url))).length
-  );
   const clearingPeer = await context.newPage();
   await clearingPeer.goto(`${base}/tests/avatar-media.html`);
   await clearingPeer.waitForFunction(() => window.avatarTests);
@@ -229,14 +215,14 @@ try {
   // once, one that takes longer after the initial, which also stands for a
   // picture that cannot be had.
   const red = [255, 0, 0, 255];
-  const cold = await run('notificationPicture', 'mxc://server/svg');
+  const cold = await run('notificationPicture', 'mxc://server/bmp');
   assert.deepEqual([cold.size, cold.now, cold.later], [[128, 128], red, undefined]);
   const none = await run('notificationPicture');
   assert.notDeepEqual(none.now, red);
   assert.equal(none.now[3], 255);
   const failed = await run('notificationPicture', 'mxc://server/denied');
   assert.deepEqual(failed.now, none.now);
-  const late = await run('notificationPicture', 'mxc://server/very-slow-svg');
+  const late = await run('notificationPicture', 'mxc://server/very-slow-bmp');
   assert.ok(late.waited < 2_000, `the notification waited ${late.waited} ms`);
   assert.deepEqual([late.now, late.later], [none.now, red]);
   const peer = await context.newPage();

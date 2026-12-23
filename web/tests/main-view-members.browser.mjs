@@ -124,13 +124,15 @@ await mainViewSuite((check) => {
   check("a member's profile opens, and removes them", { at }, async (view) => {
     const { page, over } = view;
     await view.button('Dov Ashby').click();
-    await over.getByText('@dov', { exact: true }).waitFor();
+    await over.getByText(DOV, { exact: true }).waitFor();
     await over.getByRole('button', { name: 'Message', exact: true }).waitFor();
+    await view.choose('More about Dov Ashby');
+    await page.getByRole('menuitem', { name: 'Kick…' }).click();
     await over.getByRole('textbox', { name: 'Reason' }).fill('Too loud');
     await view.choose('Kick');
     await view.askedFor('room.kick', { roomId: HARBOR, userId: DOV, reason: 'Too loud' });
     await page.keyboard.press('Escape');
-    await over.getByText('@dov', { exact: true }).waitFor({ state: 'detached' });
+    await over.getByText(DOV, { exact: true }).waitFor({ state: 'detached' });
     const rest = ['Member — 2', 'Bram Tenfold', 'Cleo Marsh'];
     await reads(view, ['4 Members', 'Joined', 'A to Z', ...STAFF, ...rest]);
     await view.button('Joined').click();
@@ -141,9 +143,10 @@ await mainViewSuite((check) => {
     await view.button('Kicked').click();
     await view.choose('Joined');
     await view.button('Ada Quill').last().click();
-    await over.getByText('@ada', { exact: true }).waitFor();
-    assert.equal(await over.getByRole('button', { name: 'Kick', exact: true }).count(), 0);
-    assert.equal(await over.getByRole('button', { name: 'Ban', exact: true }).count(), 0);
+    await over.getByText(ADA, { exact: true }).waitFor();
+    await view.choose('More about Ada Quill');
+    await page.getByRole('menuitem', { name: 'Permissions' }).waitFor();
+    assert.equal(await page.getByRole('menuitem', { name: /Kick|Ban/ }).count(), 0);
   });
 
   check('the list is put away and stays away', { at }, async (view) => {

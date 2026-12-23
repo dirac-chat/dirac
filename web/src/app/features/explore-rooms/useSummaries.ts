@@ -24,7 +24,7 @@ export const useSummaries = (rooms: readonly RoomAddress[]): Array<ListedRoom | 
           via
         ),
       fresh: FRESH_MS,
-      keep: Infinity,
+      held: Infinity,
     }))
   ).map(({ data }) => data);
 };

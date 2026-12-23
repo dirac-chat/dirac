@@ -112,7 +112,7 @@ export const useNotificationRows = (mentions: boolean): NotificationRows => {
   const local = useReadInTurn({
     view: [account, 'notifications-local'],
     input: useMemo(() => ({ revision: `${stamp}\n${listedRevision}` }), [stamp, listedRevision]),
-    keep: FOR_GOOD,
+    held: FOR_GOOD,
     read: () => command('notifications.local', {}),
   });
 
@@ -132,7 +132,7 @@ export const useNotificationRows = (mentions: boolean): NotificationRows => {
     view: [account, 'notifications-unread', mentions ? 'mentions' : 'all'],
     input: checkInput,
     enabled: server.data !== undefined,
-    keep: FOR_GOOD,
+    held: FOR_GOOD,
     read: async ({ messages, listedAt }): Promise<StillUnreadAnswer> => {
       const unread =
         messages.length > 0 ? await command('notifications.stillUnread', { messages }) : [];

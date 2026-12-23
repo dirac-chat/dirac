@@ -23,9 +23,7 @@ export type PackClient = {
 
 export class PackChangedError extends Error {
   constructor() {
-    super(
-      'This pack changed since you selected it. Cancel and reopen or reselect it to review the latest contents.'
-    );
+    super('This pack was changed elsewhere just now. Cancel, and look at it again first.');
   }
 }
 
@@ -57,7 +55,7 @@ export async function deleteRoomPack(
   canEdit: () => boolean
 ): Promise<void> {
   const checkPermission = () => {
-    if (!canEdit()) throw new Error('You no longer have permission to delete this pack.');
+    if (!canEdit()) throw new Error('You may not delete this pack any more.');
   };
   checkPermission();
   let current: PackContent;

@@ -65,7 +65,7 @@ export function JumpToTime({ roomId, onCancel, onSubmit }: JumpToTimeProps) {
   const [ts, setTs] = useState(() => Date.now());
 
   const [hour24Clock] = useSetting(settingsAtom, 'hour24Clock');
-  // In the date format chosen in Settings > General, as every date in the app.
+  // In the date format chosen in Settings > Appearance, as every date in the app.
   const [dateFormatString] = useSetting(settingsAtom, 'dateFormatString');
   // The event found is one the timeline shows a row for, by these settings.
   const [showHidden] = useSetting(settingsAtom, 'showHiddenEvents');

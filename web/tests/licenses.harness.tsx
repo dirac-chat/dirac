@@ -9,7 +9,6 @@ import '../src/index.css';
 import '../src/colors.css';
 import { ScreenSize, ScreenSizeProvider } from '../src/app/hooks/useScreenSize';
 import { DarkTheme, LightTheme } from '../src/app/hooks/useTheme';
-import { SettingsModal } from '../src/app/components/SettingsModal';
 import { useLicenses } from '../src/app/components/licenses-view';
 
 const params = new URLSearchParams(window.location.search);
@@ -19,12 +18,15 @@ document.documentElement.classList.add(params.has('dark') ? DarkTheme.id : Light
 function Settings({ close }: { close: () => void }) {
   const licenses = useLicenses();
   return (
-    <SettingsModal requestClose={close}>
+    <section aria-label="Settings">
+      <button type="button" onClick={close}>
+        Close settings
+      </button>
       <button type="button" onClick={licenses.open}>
         All licenses
       </button>
       {licenses.view}
-    </SettingsModal>
+    </section>
   );
 }
 

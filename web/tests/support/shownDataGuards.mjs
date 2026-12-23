@@ -83,9 +83,8 @@ export const guardConfig = {
 export const KNOWN = {
   'src/app/components/RoomSummaryLoader.tsx': { [MESSAGES.directQuery]: 1 },
   'src/app/components/message/EventPreview.tsx': { [MESSAGES.directQuery]: 1 },
-  'src/app/components/user-profile/UserRoomProfile.tsx': { [MESSAGES.directQuery]: 1 },
   'src/app/features/room/side-search/MergedSearch.tsx': { [MESSAGES.directQuery]: 1 },
-  'src/app/pages/client/ClientCapabilities.tsx': { [MESSAGES.directQuery]: 1 },
+  'src/app/hooks/useServerAnswer.ts': { [MESSAGES.directQuery]: 1 },
   // `navigateRoom` itself, which keeps the search beside the open room.
   'src/app/hooks/useRoomNavigate.ts': { [MESSAGES.roomAddress]: 2 },
   // From a page that is no room, into one: nothing is open beside it yet.

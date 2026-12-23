@@ -1,4 +1,5 @@
 import { IconSrc, Icons } from 'folds';
+import { backendRuns } from '../../host/ways';
 import type { Platform } from './platform';
 
 /**
@@ -95,6 +96,8 @@ export type SettingInfo = {
   /** Encrypted before it is kept in the account. */
   sealed?: boolean;
   on?: Platform[];
+  /** Only in a tab of the web browser, not in the desktop app's own window. */
+  inTab?: boolean;
 };
 
 const list = <T extends Record<string, SettingInfo>>(settings: T) => settings;
@@ -434,7 +437,7 @@ export const SETTINGS = list({
     page: 'media',
     section: 'Sending',
     title: 'Offer to shrink large pictures',
-    note: 'Where a picture was taken is always removed, also without this.',
+    note: 'Where pictures and videos were taken is always removed, also without this.',
     words: 'image compression compress upload location gps privacy',
   },
   compressQuality: {
@@ -477,6 +480,15 @@ export const SETTINGS = list({
     title: 'Open in browser',
     words: 'open in browser tabs sign out https port certificate',
     on: ['desktop'],
+  },
+  disconnect: {
+    page: 'app',
+    section: 'Browser tabs',
+    title: 'Disconnect this browser',
+    note: 'Your accounts stay signed in in the app.',
+    words: 'sign out of the desktop app',
+    on: ['desktop'],
+    inTab: true,
   },
   proxy: {
     page: 'app',
@@ -638,7 +650,8 @@ export const layerOf = (id: SettingId): Layer | 'none' =>
   settingInfo(id).layer ?? pageInfo(settingInfo(id).page).layer;
 
 export const offeredOn = (id: SettingId, platform: Platform): boolean =>
-  settingInfo(id).on?.includes(platform) ?? true;
+  (settingInfo(id).on?.includes(platform) ?? true) &&
+  (!settingInfo(id).inTab || backendRuns() === 'server');
 
 export type Found = { id: SettingId; info: SettingInfo; score: number };
 

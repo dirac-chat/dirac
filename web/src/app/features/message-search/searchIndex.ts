@@ -1,24 +1,20 @@
 // The message search index lives in the backend (`search.*` commands and the
 // `searchIndex` stream). This is the UI's side of it: the index's state, and
 // the search page's filters as the backend takes them.
+import { useCallback, useRef, useState } from 'react';
 import { backendRuns } from '../../host/ways';
-import { useCallback, useMemo, useRef, useState } from 'react';
 import { useAccount, useStreamValue } from '../../../backend/hooks';
 import type {
   EmojiAlias,
   HasKind,
   IndexState,
   IndexUnavailable,
-  IndexedRoom,
   MessageHit,
   ReactionPredicate,
   SearchHit,
   SearchFilter,
   SearchStamp,
 } from '../../../backend/protocol.gen';
-
-export const ENCRYPTED_SEARCH_DISABLED_REASON =
-  'Encrypted channel search is turned off. Enable encrypted channel indexing in Settings, then enable continuous backfetching in each room you want to search.';
 
 export const ENCRYPTED_SEARCH_STORAGE_UNAVAILABLE_REASON =
   'Encrypted search is unavailable in this window because Dirac cannot access the private storage it needs to keep the search index. Try a regular browser window if you are browsing privately.';
@@ -42,10 +38,10 @@ export const encryptedSearchFailedReason = (app: boolean): string =>
 export const encryptedSearchUnreadableReason = (app: boolean): string =>
   `Dirac could not read the search index for encrypted rooms. ${
     app ? 'Restart' : 'Reload'
-  } Dirac to try again. If this message stays, reset the index under Settings > Search; Dirac then starts a new index, and you choose again which rooms it fetches the history of.`;
+  } Dirac to try again. If this message stays, delete the index and make it again in Settings → Storage; Dirac then starts a new index, and you choose again which rooms it fetches the history of.`;
 
 export const ENCRYPTED_SEARCH_NEWER_REASON =
-  'The search index on this device was made by a newer version of Dirac, which this one cannot read. Update Dirac, or delete the index and make it again under Settings, Search.';
+  'The search index on this device was made by a newer version of Dirac, which this one cannot read. Update Dirac, or delete the index and make it again in Settings → Storage.';
 
 /**
  * Why the index cannot be used, in words, for the states that last;
@@ -293,18 +289,6 @@ export const useStampedState = <T>(empty: T) => {
 
 /** Whether messages are indexed on this device; yes until the backend says. */
 export const useSearchIndexEnabled = (): boolean => useSearchIndexState()?.enabled ?? true;
-
-/** The room's entry in the latest list, once the backend has read a list. */
-export const useRoomIndexStatus = (
-  roomId: string
-): { status: IndexedRoom | undefined; roomsKnown: boolean } => {
-  const state = useSearchIndexState();
-  const status = useMemo(
-    () => state?.rooms.find((room) => room.roomId === roomId),
-    [state, roomId]
-  );
-  return { status, roomsKnown: state?.roomsKnown === true };
-};
 
 export type EncryptedSearchAvailability = {
   loading: boolean;

@@ -8,7 +8,7 @@ import { removeAccount } from '../utils/accountRemoval';
 import {
   DeletionNotKnown,
   unresolvedDeletion,
-} from '../features/settings/account/DeletionNotKnown';
+} from '../features/preferences/account/DeletionNotKnown';
 
 type LogoutDialogProps = {
   handleClose: () => void;

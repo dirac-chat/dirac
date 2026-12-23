@@ -1,11 +1,10 @@
 import React, { useState } from 'react';
 import { Icons } from 'folds';
 import { useOwnPermissions, useRoomDetails } from '../../hooks/useRoomDetails';
-import { useOpenRoomSettings } from '../../state/hooks/roomSettings';
-import { useOpenSpaceSettings } from '../../state/hooks/spaceSettings';
 import { InviteUserPrompt } from '../../components/invite-user-prompt';
 import { LeavePrompt } from '../../components/leave-prompt';
 import type { Doing } from '../preferences/useAct';
+import { useOpenSettings } from '../preferences/useSettingsPlace';
 import { Option, OptionGroup, OptionLine, OptionsButton } from './Options';
 import { usePageActs } from './pageActs';
 import type { Entry } from './view';
@@ -47,8 +46,7 @@ export function EntryMenu({
 }) {
   const { roomId, parentId, name, standing, suggested } = entry;
   const acts = usePageActs();
-  const openRoomSettings = useOpenRoomSettings();
-  const openSpaceSettings = useOpenSpaceSettings();
+  const openSettings = useOpenSettings();
   const [near, setNear] = useState(false);
   const [prompt, setPrompt] = useState<Prompt>();
   const joined = standing === 'joined';
@@ -77,12 +75,7 @@ export function EntryMenu({
               )}
               {joined && <InviteOption roomId={roomId} onClick={then(() => setPrompt('invite'))} />}
               {joined && (
-                <Option
-                  icon={Icons.Setting}
-                  onClick={then(() =>
-                    (space ? openSpaceSettings : openRoomSettings)(roomId, acts.spaceId)
-                  )}
-                >
+                <Option icon={Icons.Setting} onClick={then(() => openSettings({ room: roomId }))}>
                   {space ? 'Space settings' : 'Room settings'}
                 </Option>
               )}

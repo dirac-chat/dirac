@@ -18,6 +18,7 @@ import {
 } from './support/homeserver.mjs';
 import { asksForHistory } from './support/searchHistory.mjs';
 import { syncGate } from './support/syncGate.mjs';
+import { openRoomSettings } from './support/openSettings.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
@@ -133,24 +134,20 @@ const run = async () => {
   const roomRow = page.locator(`[data-room-id="${log}"]:not([data-testid])`);
   await roomRow.waitFor(PATIENCE);
 
-  /** Opens the room's Search Index settings, if they are not open. */
-  const status = () => page.getByText(/^(\d+) messages indexed/).first();
-  const openSettings = async () => {
-    if (await status().isVisible()) return;
+  /** What the room's settings say of its index. They stay open over a reload. */
+  const status = () => page.getByText(/^[\d,]+ messages\b/).first();
+  const openIndex = async () => {
+    if (page.url().includes('settings=')) return;
     await roomRow.getByText('Logbook', { exact: true }).click(PATIENCE);
     await page.getByTestId('room-title').getByText('Logbook', { exact: true }).waitFor(PATIENCE);
-    const button = (name) => page.getByRole('button', { name, exact: true });
-    await button('More options').click();
-    await button('Room Settings').click();
-    await button('Search Index').click();
-    await page.getByText('Index Status', { exact: true }).waitFor(PATIENCE);
+    await openRoomSettings(page, 'Media & Search', PATIENCE);
   };
   /** The count the room's settings show, once they show one. */
   const count = async () => {
-    await openSettings();
+    await openIndex();
     await status().waitFor(PATIENCE);
     const text = (await status().textContent()) ?? '';
-    return { messages: Number(/^(\d+)/.exec(text)?.[1]), text };
+    return { messages: Number(/^[\d,]+/.exec(text)?.[0].replaceAll(',', '')), text };
   };
   /** Reads the count for a while, and checks it never goes down. */
   const watch = async (from, what, ms = 4_000) => {
@@ -191,9 +188,9 @@ const run = async () => {
   };
 
   // Backfetching on, as the user sets it.
-  await openSettings();
-  await page.getByRole('switch').click();
-  await page.getByText(/messages indexed \(fetching history\)$/).waitFor(PATIENCE);
+  await openIndex();
+  await page.getByRole('button', { name: 'Fetch older messages for the index' }).click();
+  await page.getByText(/^[\d,]+ messages\b.*\. Fetching older ones\.$/).waitFor(PATIENCE);
   let last = await count();
   await eventually(async () => {
     last = await count();
@@ -261,7 +258,7 @@ const run = async () => {
   // Fetching goes on from where it was, to the start of the room, and
   // counts each message once.
   await page
-    .getByText(/messages indexed \(history complete\)$/)
+    .getByText(/^[\d,]+ messages\b.*\. Everything is in\.$/)
     .waitFor(HISTORY_PATIENCE)
     .catch(async () => {
       throw new Error(`history never completed: ${(await count()).text}`);
@@ -273,7 +270,7 @@ const run = async () => {
   await reload();
   last = await check('history complete', last);
   assert.equal(last.messages, TOTAL, last.text);
-  assert.match(last.text, /\(history complete\)$/);
+  assert.match(last.text, /Everything is in\.$/);
 
   assert.deepEqual(errors, []);
   return moments;

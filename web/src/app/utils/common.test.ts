@@ -14,7 +14,6 @@ import {
   scaleYDimension,
   secondsToMinutesAndSeconds,
   splitWithSpace,
-  suffixRename,
   trimLeadingSlash,
   trimTrailingSlash,
   waitInWords,
@@ -141,24 +140,6 @@ test('a random name is of capital letters, as many as asked for', () => {
   assert.notEqual(randomStr(), randomStr());
   // Every letter comes up.
   assert.equal(new Set(randomStr(5000)).size, 26);
-});
-
-test('a name that is taken gets the first number that is free', () => {
-  const taken = new Set(['cat', 'cat1', 'cat2', 'cat4']);
-  assert.equal(
-    suffixRename('cat', (name) => taken.has(name)),
-    'cat3'
-  );
-  // It always gets one: the name alone is not asked about.
-  const asked: string[] = [];
-  assert.equal(
-    suffixRename('dog', (name) => {
-      asked.push(name);
-      return false;
-    }),
-    'dog1'
-  );
-  assert.deepEqual(asked, ['dog1']);
 });
 
 test('each space becomes a dash', () => {

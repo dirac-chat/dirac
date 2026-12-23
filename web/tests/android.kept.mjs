@@ -29,6 +29,7 @@ import { _android as android } from 'playwright-core';
 import { checkRecreatedActivity } from './support/androidStart.mjs';
 import { continueForNow, device, signInPrompt } from './support/homeserver.mjs';
 import { androidDevices } from './support/androidDevice.mjs';
+import { closeSettings, openSettings, settingRow } from './support/openSettings.mjs';
 
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
 const accounts = JSON.parse(process.env.DIRAC_TEST_ACCOUNTS ?? '[]');
@@ -183,17 +184,8 @@ if ((await group(mine.userId).getAttribute('data-active')) !== 'true') {
 await until('the first account', () => usable(rooms.draft));
 console.log('signed in two accounts');
 
-const switchIn = (title) =>
-  page
-    .locator('div')
-    .filter({ has: page.getByText(title, { exact: true }) })
-    .filter({ has: page.getByRole('switch') })
-    .last()
-    .getByRole('switch');
-const openGeneral = async () => {
-  await click(page.getByTestId('account-tab'));
-  await click(page.getByRole('button', { name: 'General', exact: true }));
-};
+const markdown = () => settingRow(page, 'markdown').getByRole('switch');
+const formats = () => markdown().getAttribute('aria-checked');
 
 /* eslint-disable no-await-in-loop */
 for (let round = 1; round <= rounds; round += 1) {
@@ -239,22 +231,16 @@ for (let round = 1; round <= rounds; round += 1) {
   // A switch in the settings.
   await openRoom(rooms.draft);
   await back();
-  await openGeneral();
-  const before = await switchIn('Markdown Formatting').getAttribute('aria-checked');
-  await click(switchIn('Markdown Formatting'));
-  await until(
-    'the switch to turn',
-    async () => (await switchIn('Markdown Formatting').getAttribute('aria-checked')) !== before
-  );
+  await openSettings(page, 'Messages', { timeout: PATIENCE });
+  const before = await formats();
+  await click(markdown());
+  await until('the switch to turn', async () => (await formats()) !== before);
   await killAndStart();
   await page.getByTestId('account-tab').waitFor({ state: 'attached', timeout: PATIENCE });
   if (!(await usable(rooms.draft))) await back();
-  await openGeneral();
-  await switchIn('Markdown Formatting').waitFor({ timeout: PATIENCE });
-  await check(
-    'a switch in the settings',
-    async () => (await switchIn('Markdown Formatting').getAttribute('aria-checked')) !== before
-  );
+  await openSettings(page, 'Messages', { timeout: PATIENCE });
+  await check('a switch in the settings', async () => (await formats()) !== before);
+  await closeSettings(page, { timeout: PATIENCE });
   await killAndStart();
 
   // A collapsed account in the rail, and one opened out again.
@@ -341,11 +327,11 @@ try {
       await shows(system);
       await page.getByTestId('account-tab').waitFor({ state: 'attached', timeout: PATIENCE });
       if (!(await usable(rooms.draft))) await back();
-      await openGeneral();
-      await switchIn('System Theme').waitFor({ timeout: PATIENCE });
+      await openSettings(page, 'Appearance', { timeout: PATIENCE });
       // The WebView has written what follows the system for certain.
       await sleep(8_000);
-      await click(switchIn('System Theme'));
+      const name = chosen === 'dark' ? 'Dark' : 'Light';
+      await click(settingRow(page, 'theme').getByRole('radio', { name, exact: true }));
       await shows(chosen);
       // At once: after a quiet while the WebView writes a lone change soon.
       shell(`am force-stop ${pkg}`);

@@ -18,6 +18,7 @@
 import assert from 'node:assert/strict';
 import { chromium, firefox, webkit } from 'playwright-core';
 import { device, eventually, goOnUnverified, png, say } from './support/homeserver.mjs';
+import { openSettings, settingRow } from './support/openSettings.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
@@ -299,12 +300,11 @@ const run = async (context, page) => {
   );
   await eventually(() => closedFor(regret), PATIENCE);
 
-  // With "Show Message Content" off, the notification on the screen loses its
+  // With "Show what messages say" off, the notification on the screen loses its
   // text, and the next one names only who wrote.
-  const contentSwitch = page.getByRole('switch', { name: 'Show Message Content', exact: true });
+  const contentSwitch = settingRow(page, 'notifyContent').getByRole('switch');
   const openNotificationSettings = async () => {
-    await page.getByTestId('account-tab').click();
-    await page.getByRole('button', { name: 'Notifications', exact: true }).click();
+    await openSettings(page, 'Notifications');
     await contentSwitch.waitFor(PATIENCE);
   };
   const onScreen = await friend.send(chat, 'the code is 4711');
@@ -855,10 +855,9 @@ const run = async (context, page) => {
   ]);
 
   // The settings have the notification page back, with its levels.
-  await page.getByTestId('account-tab').click();
-  await page.getByRole('button', { name: 'Notifications', exact: true }).click();
-  await page.getByText('Desktop Notifications', { exact: true }).waitFor(PATIENCE);
-  await page.getByText('Special Messages', { exact: true }).waitFor(PATIENCE);
+  await openSettings(page, 'Notifications');
+  await settingRow(page, 'notifyHere').waitFor(PATIENCE);
+  await settingRow(page, 'levels').waitFor(PATIENCE);
 
   assert.deepEqual(errors, []);
 };

@@ -7,6 +7,7 @@
 import assert from 'node:assert/strict';
 import { chromium, firefox, webkit } from 'playwright-core';
 import { device, eventually } from './support/homeserver.mjs';
+import { closeSettings, openPage, settingsOf } from './support/openSettings.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
@@ -101,6 +102,13 @@ const run = async (page) => {
   const card = (roomId) => browse.locator(`[data-row="${roomId}"]`);
   const group = (spaceId) => browse.locator(`[data-group="${spaceId}"]`);
   const option = (name) => page.getByRole('menuitem', { name, exact: true });
+  const whoCanJoin = (who) =>
+    settingsOf(page).getByRole('button', { name: `Who can join: ${who}`, exact: true });
+  /** On the open page Access of a room for invited people: lets others in too. */
+  const letIn = async (who) => {
+    await whoCanJoin('Invited people').click(PATIENCE);
+    await page.getByRole('menuitemradio', { name: who, exact: true }).click(PATIENCE);
+  };
   const existingChoice = (roomId) => page.locator(`button[data-room-id="${roomId}"][aria-pressed]`);
 
   // A room the account is not in shows what its homeserver says about it,
@@ -247,9 +255,8 @@ const run = async (page) => {
   await closeInvite();
   await button('Options for Bridge', card(bridge)).click();
   await option('Room settings').click();
-  await page.getByText('Room Access', { exact: true }).waitFor(PATIENCE);
-  await page.keyboard.press('Escape');
-  await page.getByText('Room Access', { exact: true }).waitFor({ state: 'detached', ...PATIENCE });
+  await openPage(page, 'Access', PATIENCE);
+  await closeSettings(page, PATIENCE);
 
   // A space below it is pinned to the sidebar from its heading.
   await button('Options for Engines', group(enginesSpace)).click();
@@ -283,9 +290,8 @@ const run = async (page) => {
   await closeInvite();
   await page.locator(`button[data-id="${fleet}"]`).click({ button: 'right' });
   await menuItem('Space Settings').click();
-  await page.getByText('Space Access', { exact: true }).waitFor(PATIENCE);
-  await page.keyboard.press('Escape');
-  await page.getByText('Space Access', { exact: true }).waitFor({ state: 'detached', ...PATIENCE });
+  await openPage(page, 'Access', PATIENCE);
+  await closeSettings(page, PATIENCE);
 
   // A room's row in the space's list invites to the room, if the account may.
   const navRow = (roomId) => page.locator(`div[data-room-id="${roomId}"]`);
@@ -319,9 +325,8 @@ const run = async (page) => {
   await navRow(hold).first().hover();
   await button('Room options', navRow(hold).first()).click();
   await menuItem('Room Settings').click();
-  await page.getByText('Room Access', { exact: true }).waitFor(PATIENCE);
-  await button('Room Access Invite Only').click();
-  await menuItem('Space Members').click();
+  await openPage(page, 'Access', PATIENCE);
+  await letIn('Members of Engines');
   const rules = await eventually(async () => {
     const found = await stateOf(hold, 'm.room.join_rules');
     return found?.join_rule === 'restricted' && found;
@@ -332,17 +337,12 @@ const run = async (page) => {
     `only the space the room names may join: ${JSON.stringify(rules)} (${enginesSpace}, ${fleet})`
   );
   // The settings name the spaces whose members can now join.
-  await page
-    .getByTestId('room-access-spaces')
-    .filter({ hasText: 'Members of Engines can join.' })
-    .waitFor(PATIENCE);
-  await page.keyboard.press('Escape');
-  await page.getByText('Room Access', { exact: true }).waitFor({ state: 'detached', ...PATIENCE });
+  await whoCanJoin('Members of Engines').waitFor(PATIENCE);
+  await closeSettings(page, PATIENCE);
 
   // A room that names as its parent a space the account is not in: the
-  // account cannot check that the space lists it, so, as before, the space
-  // the settings were opened in, which lists it, is put in its place, and
-  // the settings name it.
+  // account cannot check that the space lists it, so the space that lists it
+  // and that the account is in stands in its place, and the settings name it.
   const wreck = await friend.createRoom({
     name: 'Wreck',
     preset: 'private_chat',
@@ -356,21 +356,16 @@ const run = async (page) => {
   await navRow(keel).first().hover();
   await button('Room options', navRow(keel).first()).click();
   await menuItem('Room Settings').click();
-  await page.getByText('Room Access', { exact: true }).waitFor(PATIENCE);
-  await button('Room Access Invite Only').click();
-  await menuItem('Space Members').click();
-  await page
-    .getByTestId('room-access-spaces')
-    .filter({ hasText: 'Members of Fleet can join.' })
-    .waitFor(PATIENCE);
+  await openPage(page, 'Access', PATIENCE);
+  await letIn('Members of Fleet');
+  await whoCanJoin('Members of Fleet').waitFor(PATIENCE);
   const keelRules = await stateOf(keel, 'm.room.join_rules');
   assert.deepEqual(
     keelRules,
     { join_rule: 'restricted', allow: [{ type: 'm.room_membership', room_id: fleet }] },
     `only the open space may join: ${JSON.stringify(keelRules)} (${fleet}, ${wreck})`
   );
-  await page.keyboard.press('Escape');
-  await page.getByText('Room Access', { exact: true }).waitFor({ state: 'detached', ...PATIENCE });
+  await closeSettings(page, PATIENCE);
 
   // A room whose box was closed before it was created, and that the space
   // refuses, is offered again on the space's page.

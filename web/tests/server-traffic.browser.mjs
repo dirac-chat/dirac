@@ -47,6 +47,7 @@ import {
   say,
   signInPrompt,
 } from './support/homeserver.mjs';
+import { closeSettings, openPage, openSettings, settingRow } from './support/openSettings.mjs';
 import { startRtcProxy } from './support/rtcProxy.mjs';
 import { ssoGate } from './support/ssoGate.mjs';
 import { trafficRecorder } from './support/trafficRecorder.mjs';
@@ -412,25 +413,30 @@ const run = async () => {
 
   await step(page, 'every settings page', async () => {
     await page.goto(`${server.base}/#/home/`);
-    await page.getByTestId('account-tab').click(PATIENCE);
+    await openSettings(page, undefined, PATIENCE);
     for (const name of [
-      'General',
-      'Messages',
-      'Media & Uploads',
       'Account',
-      'Search',
       'Notifications',
+      'Privacy',
+      'Devices & Encryption',
       'Emojis & Stickers',
-      'Devices',
-      'Developer Tools',
+      'Appearance',
+      'Messages',
+      'Media',
+      'This Browser',
+      'Storage',
       'About',
+      'Developer Tools',
     ]) {
       // eslint-disable-next-line no-await-in-loop
-      await page.getByRole('button', { name, exact: true }).first().click({ timeout: 10_000 });
+      await openPage(page, name, { timeout: 10_000 });
+      // The menu has the developer tools once their switch is on.
+      // eslint-disable-next-line no-await-in-loop
+      if (name === 'About') await settingRow(page, 'developer').getByRole('switch').click(PATIENCE);
       // eslint-disable-next-line no-await-in-loop
       await sleep(1500);
     }
-    await page.keyboard.press('Escape');
+    await closeSettings(page, PATIENCE);
   });
 
   await step(page, 'the browser itself refuses the homeserver', async () => {

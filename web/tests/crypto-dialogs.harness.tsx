@@ -10,6 +10,7 @@
 
 import React, { useState } from 'react';
 import { createRoot } from 'react-dom/client';
+import { MemoryRouter } from 'react-router-dom';
 import { Text, configClass, varsClass } from 'folds';
 import 'folds/dist/style.css';
 import '@fontsource/inter/variable.css';
@@ -28,7 +29,7 @@ import { MessageKeysProvider } from '../src/app/features/recovery/MessageKeysPro
 import { SignInVerification } from '../src/app/features/recovery/SignInVerification';
 import { markSignIn, signInToAsk } from '../src/app/features/recovery/signInVerificationState';
 import { BACKUP_DISABLED_EVENT, KEY_BACKUP_EVENT } from '../src/app/features/recovery/backupChoice';
-import { Devices } from '../src/app/features/settings/devices';
+import { DevicesPage } from '../src/app/features/preferences/pages/DevicesPage';
 import { ScreenSize, ScreenSizeProvider } from '../src/app/hooks/useScreenSize';
 import { ThemeKind, getTheme } from '../src/app/hooks/useTheme';
 import { MediaAutoLoadPrompt } from '../src/app/features/media-auto-load/MediaAutoLoadPrompt';
@@ -36,6 +37,7 @@ import { UnverifiedTab } from '../src/app/pages/client/sidebar/UnverifiedTab';
 import { useAccount, useStreamValue } from '../src/backend/hooks';
 import type {
   AccountManagement,
+  AccountSummary,
   BackendError as BackendErrorData,
   Device,
   DeviceListStatus,
@@ -65,6 +67,14 @@ if (theme)
   );
 
 const backend = new MockBackend({ account: '@me:example.org' });
+const ACCOUNT: AccountSummary = {
+  account: '@me:example.org',
+  slot: 'slot-0',
+  phase: 'ready',
+  order: 0,
+  sync: 'running',
+  unread: { notifications: 0, mentions: 0 },
+};
 const baseSession: Session = {
   userId: '@me:example.org',
   deviceId: 'MOCKDEVICE',
@@ -163,7 +173,8 @@ backend.handle('crypto.backupInfo', () =>
   })
 );
 let management: AccountManagement = { remove: {}, unreachable: false };
-let managementHeld = false;
+// `held` keeps the first answer about the identity provider back.
+let managementHeld = params.has('held');
 backend.handle('devices.accountManagement', ({ deviceIds }) =>
   managementHeld
     ? hold('devices.accountManagement')
@@ -346,7 +357,7 @@ function Page() {
   if (view === 'devices') {
     return (
       <MessageKeysProvider>
-        <Devices key={generation} requestClose={() => undefined} />
+        <DevicesPage key={generation} who={ACCOUNT} accounts={[ACCOUNT]} />
       </MessageKeysProvider>
     );
   }
@@ -356,7 +367,9 @@ function Page() {
 createRoot(document.getElementById('root') as HTMLElement).render(
   <MockBackendProvider backend={backend}>
     <ScreenSizeProvider value={phone ? ScreenSize.Mobile : ScreenSize.Desktop}>
-      <Page />
+      <MemoryRouter>
+        <Page />
+      </MemoryRouter>
     </ScreenSizeProvider>
   </MockBackendProvider>
 );

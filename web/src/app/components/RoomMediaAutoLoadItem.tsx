@@ -6,9 +6,8 @@ import { useIsMediaHidden, useSetMediaHidden } from '../state/hooks/hiddenMedia'
 const DISABLE_TITLE =
   'Block media in this room: images, videos and preview media show a ' +
   '"View" button and only load when you click them (link preview text still ' +
-  'loads). Saves bandwidth and keeps unwanted media from ever loading. Synced ' +
-  'across your devices unless list sync is turned off in Settings → Account → ' +
-  'Hidden Media Users.';
+  'loads). Saves bandwidth and keeps unwanted media from ever loading. The same ' +
+  'on all your devices.';
 const ENABLE_TITLE = 'Allow media in this room again: resume auto-loading it.';
 
 type RoomMediaAutoLoadItemProps = {

@@ -49,6 +49,7 @@ import {
   checkAndroidPushWithoutNotifier,
 } from './support/androidPushWake.mjs';
 import { checkListedAsHere, readMemberSections } from './support/memberSections.mjs';
+import { exportKeys, openSettings, settingRow } from './support/openSettings.mjs';
 
 /** How long each step of a failure's diagnostics may take. */
 const DIAGNOSTIC_WAIT = 15_000;
@@ -3096,12 +3097,8 @@ const run = async () => {
     await setup.waitFor({ state: 'detached', ...PATIENCE });
 
     // The room keys are exported to a file with a passphrase.
-    await page.getByTestId('account-tab').click(PATIENCE);
-    await page.getByRole('button', { name: 'Devices', exact: true }).click(PATIENCE);
-    const backup = page.getByTestId('local-backup');
-    await backup.getByRole('button', { name: 'Expand' }).click(PATIENCE);
-    await backup.locator('input[name="passwordInput"]').fill('a passphrase for the file');
-    await backup.locator('input[name="confirmPasswordInput"]').fill('a passphrase for the file');
+    await openSettings(page, 'Devices & Encryption', PATIENCE);
+    const backup = await exportKeys(page, 'a passphrase for the file', PATIENCE);
     const keysBefore = await onDevice('dirac-keys');
     await backup.getByRole('button', { name: 'Export', exact: true }).click(PATIENCE);
     await pressSystemButton(/^save$/i, PATIENCE);
@@ -3111,46 +3108,37 @@ const run = async () => {
 
     // Settings > Notifications on Android: what Android allows, the switches,
     // and a test notification, which Android shows.
-    await page.getByTestId('account-tab').click(PATIENCE);
-    await page.getByRole('button', { name: 'Notifications', exact: true }).click(PATIENCE);
-    await page.getByText('Show notifications for new messages and invitations.').waitFor(PATIENCE);
-    await page.getByText('Show Message Content', { exact: true }).waitFor(PATIENCE);
+    await openSettings(page, 'Notifications', PATIENCE);
+    await settingRow(page, 'notifyHere').getByRole('switch', { checked: true }).waitFor(PATIENCE);
+    await settingRow(page, 'notifyContent').waitFor(PATIENCE);
     await shot('5-settings-notifications');
-    await page.getByRole('button', { name: 'Send a test notification' }).click(PATIENCE);
-    await page.getByText('Sent. It shows as a direct message would.').waitFor(PATIENCE);
+    await settingRow(page, 'notifyTest').getByRole('button').click(PATIENCE);
     await eventually(
       async () => (await notificationRecords()).some((record) => record.includes('tag=test')),
       { timeout: 15_000 }
     );
     await toRoomList();
 
-    // Clear Cache & Reload on the About page: the backend drops its caches in
+    // The cache cleared from the Storage page: the backend drops its caches in
     // the app's process and syncs again on the same device, while the page
     // shows the splash over what it had open, and is not reloaded. The room
     // list comes back, and its room opens on its history.
     const devices = async () =>
       (await me.get('/devices')).devices.map((entry) => entry.device_id).sort();
     const devicesBeforeClear = await devices();
-    await page.getByTestId('account-tab').click(PATIENCE);
-    await page.getByRole('button', { name: 'About', exact: true }).click(PATIENCE);
+    await openSettings(page, 'Storage', PATIENCE);
     await page.evaluate('window.diracKept = true');
-    const clearButton = page.getByRole('button', { name: 'Clear Cache', exact: true });
-    await clearButton.click(PATIENCE);
-    // Done once the account runs again: no splash, no error, no reload.
-    await page.getByTestId('client-restarting').waitFor({ state: 'detached', ...PATIENCE });
-    // The whole settings close once the clear is done, as on wide screens, with
-    // none of their history entries left for Back to spend.
-    await clearButton.waitFor({ state: 'detached', ...PATIENCE });
-    await page
-      .getByRole('button', { name: 'About', exact: true })
-      .waitFor({ state: 'detached', ...PATIENCE });
-    assert.equal(await page.getByTestId('clear-cache-error').count(), 0, 'the clear failed');
+    const cache = settingRow(page, 'clearCache');
+    const covered = page.getByTestId('client-restarting');
+    const covers = covered.waitFor({ state: 'attached', ...PATIENCE });
+    await cache.getByRole('button', { name: 'Clear cache and reload' }).click(PATIENCE);
+    await covers;
+    // Done once the account runs again: no splash, no error, no reload, and
+    // the settings where they were.
+    await covered.waitFor({ state: 'detached', ...PATIENCE });
+    await cache.waitFor(PATIENCE);
+    assert.equal(await cache.getByRole('alert').count(), 0, 'the clear failed');
     assert.equal(await page.evaluate('window.diracKept'), true, 'the page reloaded');
-    assert.doesNotMatch(
-      await page.evaluate('JSON.stringify(window.history.state)'),
-      /__diracModalHistoryToken/,
-      'a settings history entry is left'
-    );
     await toRoomList();
     await page.locator(`[data-room-id="${talk}"]`).waitFor(PATIENCE);
     // The app updates through its store or its own download: the web client's

@@ -46,8 +46,6 @@ import { ScreenSizeProvider, useScreenSize } from '../src/app/hooks/useScreenSiz
 import { ClientInitStorageAtom } from '../src/app/pages/client/ClientInitStorageAtom';
 import { useBindAtoms } from '../src/app/state/hooks/useBindAtoms';
 import { createBoxAtom, useOpenCreateBox } from '../src/app/state/createBox';
-import { roomSettingsAtom } from '../src/app/state/roomSettings';
-import { spaceSettingsAtom } from '../src/app/state/spaceSettings';
 import { BrowseRooms, BrowseRoomsIcon } from '../src/app/features/space-rooms';
 import { CreateBox, LeftOversOfRoom } from '../src/app/features/create';
 import { MockBackendProvider, exposeMockBackend, fixtureMediaClient } from './support/mockBackend';
@@ -149,8 +147,6 @@ function SpacePage() {
 function Asked() {
   const asked = {
     create: useAtomValue(createBoxAtom),
-    roomSettings: useAtomValue(roomSettingsAtom),
-    spaceSettings: useAtomValue(spaceSettingsAtom),
   };
   useLayoutEffect(() => {
     window.spacePage.asked = asked;

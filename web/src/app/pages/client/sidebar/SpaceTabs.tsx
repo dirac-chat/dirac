@@ -99,11 +99,10 @@ import {
 } from './touchReorder';
 import { getMatrixToRoom } from '../../../plugins/matrix-to';
 import { aggregateNotificationUnread } from '../../../hooks/useRoomsNotificationPreferences';
-import { mobileOrTablet } from '../../../utils/user-agent';
 import { MobileActionMenu } from '../../../components/mobile-action-menu';
 import { PopOut } from '../../../components/popout';
 import { useOwnPermissions, useRoomDetails } from '../../../hooks/useRoomDetails';
-import { useOpenSpaceSettings } from '../../../state/hooks/spaceSettings';
+import { useOpenSettings } from '../../../features/preferences/useSettingsPlace';
 import { InviteUserPrompt } from '../../../components/invite-user-prompt';
 import { PinMenuItem, RemoveFromSidebarMenuItem } from './OtherAccountTiles';
 import { RailSlot, useRailGroup } from './RailSlot';
@@ -122,16 +121,13 @@ const SpaceMenu = forwardRef<HTMLDivElement, SpaceMenuProps>(
     const roomToParents = useAtomValue(roomToParentsAtom);
     const permissions = useOwnPermissions(useRoomDetails(room.roomId));
     const canInvite = permissions.action('invite');
-    const openSpaceSettings = useOpenSpaceSettings();
+    const openSettings = useOpenSettings();
     const { pinned, togglePin } = useRailGroup();
 
     const [invitePrompt, setInvitePrompt] = useState(false);
 
-    const stopMenuPropagation = (evt: React.SyntheticEvent) => {
-      if (mobileOrTablet()) {
-        evt.stopPropagation();
-      }
-    };
+    // The menu is a child of the tile, whose own press opens the space.
+    const stopMenuPropagation = (evt: React.SyntheticEvent) => evt.stopPropagation();
 
     const allChild = useSpaceChildren(
       allRoomsAtom,
@@ -160,7 +156,7 @@ const SpaceMenu = forwardRef<HTMLDivElement, SpaceMenuProps>(
     };
 
     const handleRoomSettings = () => {
-      openSpaceSettings(room.roomId);
+      openSettings({ room: room.roomId });
       requestClose();
     };
 

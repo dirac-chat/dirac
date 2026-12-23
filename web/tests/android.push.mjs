@@ -55,6 +55,7 @@ import { openShade, pictureDrawn } from './support/drawnNotification.mjs';
 import { continueForNow, device, png, signInPrompt } from './support/homeserver.mjs';
 import { scrubber } from './support/scrub.mjs';
 import { androidDevices } from './support/androidDevice.mjs';
+import { logOut } from './support/openSettings.mjs';
 
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
 const accounts = JSON.parse(process.env.DIRAC_TEST_ACCOUNTS ?? '[]');
@@ -1585,12 +1586,7 @@ const cases = async (holder, sender) => {
     );
     assert.deepEqual(roomsListed(other), kept, 'the conversations of the other rooms stay');
     passed('left a room: its conversation is gone from Android');
-    await page.getByTestId('account-tab').click({ timeout: PATIENCE });
-    await page.getByRole('button', { name: 'Logout', exact: true }).click({ timeout: PATIENCE });
-    await page
-      .getByTestId('logout-dialog')
-      .getByRole('button', { name: 'Logout', exact: true })
-      .click({ timeout: PATIENCE });
+    await logOut(page, { timeout: PATIENCE });
     await until("the signed-out account's conversations to go", async () => !conversations(other));
     assert.ok(conversations(me), "the other account's conversations stay");
     passed('signed out: its conversations are gone from Android');

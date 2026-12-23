@@ -395,7 +395,10 @@ check('the menus offer what the account may do, and nothing else', async (view) 
   ]);
   await member.page.getByRole('menuitem', { name: 'Room settings' }).click();
   await eventually(
-    () => member.world(() => window.spacePage.asked.roomSettings?.roomId),
+    () =>
+      member.page.evaluate(() =>
+        new URLSearchParams(window.location.hash.split('?')[1]).get('settingsRoom')
+      ),
     room('general')
   );
   assert.deepEqual(await menuOf(member, 'Local groups'), [

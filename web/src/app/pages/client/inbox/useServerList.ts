@@ -51,7 +51,7 @@ export const useServerList = (
     revision,
     read,
     enabled: revision !== undefined && !unsupported,
-    keep: FOR_GOOD,
+    held: FOR_GOOD,
   });
   if (kept.data?.unsupported && kept.current && !kept.refreshing && !unsupported) {
     setUnsupported(true);

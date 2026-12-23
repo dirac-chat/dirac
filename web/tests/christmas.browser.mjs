@@ -295,7 +295,7 @@ await mainViewSuite((check) => {
       await whole('message', 'at the start of the room');
 
       await view.timeline.getByRole('button', { name: 'Ada Quill' }).first().click();
-      await page.getByText('Mutual Rooms').first().waitFor();
+      await page.getByRole('button', { name: /mutual rooms/ }).waitFor();
       await page.waitForTimeout(400);
       await whole('profile', 'on a profile');
       await page.keyboard.press('Escape');

@@ -361,15 +361,17 @@ pub fn release_submissions(app: &AppHandle) {
 }
 
 /// Whether Dirac shows notifications, and whether they say what a message
-/// says (`content`), as the user's settings say; only the main window may say. The app shows its own notifications
-/// (`linux_notifications`, `mac_notifications`, `windows_notifications`),
-/// never the page's.
+/// says (`content`), as the user's settings say, but for the accounts that
+/// stay `quiet` on this device; only the main window may say. The app shows
+/// its own notifications (`linux_notifications`, `mac_notifications`,
+/// `windows_notifications`), never the page's.
 #[tauri::command]
 pub async fn set_notification_settings(
     app: AppHandle,
     webview: tauri::Webview,
     enabled: bool,
     content: bool,
+    quiet: Vec<String>,
 ) -> Result<(), String> {
     from_main_window(&webview)?;
     #[cfg(target_os = "macos")]
@@ -382,6 +384,7 @@ pub async fn set_notification_settings(
         content,
         ..notifier.settings()
     };
+    notifier.set_quiet(quiet).await;
     notifier.set_settings(settings).await;
     Ok(())
 }

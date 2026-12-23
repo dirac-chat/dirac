@@ -1,13 +1,17 @@
 // Drives what the app does about people and rooms beyond the member list:
 // the notice of a room that was replaced, with the text its upgrade left;
 // turning a room into a direct chat with the right person; being kicked and
-// banned while looking at a room; upgrading a room through its settings; and
-// blocking a user, whose messages then leave the open room. It needs what the `app`
-// suite needs, and three accounts.
+// banned while looking at a room; upgrading a room through its settings; the
+// banner of a profile, someone else's and one's own; and blocking a user, whose
+// messages then leave the open room. It needs what the `app` suite needs, and
+// three accounts, on a homeserver that keeps more of a profile than name and
+// picture.
 
 import assert from 'node:assert/strict';
 import { chromium, firefox, webkit } from 'playwright-core';
-import { device, eventually, say } from './support/homeserver.mjs';
+import { drawnPicture } from './support/drawnPicture.mjs';
+import { device, eventually, png, say } from './support/homeserver.mjs';
+import { closeSettings, openRoomSettings } from './support/openSettings.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
@@ -34,6 +38,10 @@ const pause = (ms) =>
 const MOVED = `${'We moved next door, where there is more room for everyone. '.repeat(
   8
 )}${'x'.repeat(400)}`;
+
+/** The banner's name in a profile (MSC4427): to be, and until it is accepted. */
+const ACCEPTED = 'm.banner_url';
+const UNSTABLE = 'chat.commet.profile_banner';
 
 const errors = [];
 const consoleLines = [];
@@ -113,7 +121,12 @@ const run = async (page, restore) => {
     invite: [friend.userId],
   });
   await friend.join(yard);
+  await me.send(yard, 'the garden is quiet');
   await friend.send(yard, 'noise from over the fence');
+  // The friend's app writes their banner under the accepted name alone.
+  const profileOf = (person) => `/profile/${encodeURIComponent(person.userId)}`;
+  const friendsBanner = await friend.upload(png(300, [200, 40, 40]));
+  await friend.put(`${profileOf(friend)}/${ACCEPTED}`, { [ACCEPTED]: friendsBanner });
 
   await page.goto(loginUrl);
   await page.locator('input[name="usernameInput"]').fill(accounts[0].user);
@@ -209,18 +222,16 @@ const run = async (page, restore) => {
   await goHome();
   await page.locator(`[data-room-id="${shed}"]`).getByText('Shed').click(PATIENCE);
   await timeline.getByText('tools go here').waitFor(PATIENCE);
-  await page.getByRole('button', { name: 'More options' }).click();
-  await page.getByText('Room Settings', { exact: true }).click(PATIENCE);
-  await page.getByRole('button', { name: 'Upgrade', exact: true }).click(PATIENCE);
-  const upgradeButton = page.getByRole('button', { name: 'Upgrade Room', exact: true });
-  await upgradeButton.click(PATIENCE);
-  await page.getByRole('button', { name: 'Open New Room' }).first().waitFor(PATIENCE);
-  // The upgrade dialog closes once the homeserver has answered, which can be
+  const settings = await openRoomSettings(page, 'Advanced', PATIENCE);
+  await settings.getByRole('button', { name: 'Upgrade this room' }).click(PATIENCE);
+  const upgrade = page.getByTestId('settings-question');
+  await upgrade.getByRole('button', { name: 'Upgrade', exact: true }).click(PATIENCE);
+  await settings.getByRole('button', { name: 'Open the new room' }).waitFor(PATIENCE);
+  // The question closes once the homeserver has answered, which can be
   // after the replacement already shows (Synapse sends the tombstone before
-  // it finishes): until then Escape would close the dialog, not the settings.
-  await upgradeButton.waitFor({ state: 'detached', ...PATIENCE });
-  await page.keyboard.press('Escape');
-  await page.getByText('Advanced Options', { exact: true }).waitFor({ state: 'detached' });
+  // it finishes): until then Escape would close nothing.
+  await upgrade.waitFor({ state: 'detached', ...PATIENCE });
+  await closeSettings(page, PATIENCE);
   await tombstoneBar.getByRole('button', { name: 'Open New Room' }).click(PATIENCE);
   await page.getByRole('button', { name: 'Open Old Room' }).click(PATIENCE);
   await timeline.getByText('tools go here').waitFor(PATIENCE);
@@ -231,39 +242,74 @@ const run = async (page, restore) => {
   await page.locator(`[data-room-id="${yard}"]`).getByText('Yard').click(PATIENCE);
   const noise = timeline.getByText('noise from over the fence');
   await noise.waitFor(PATIENCE);
-  await timeline
-    .locator(`button[data-user-id="${friend.userId}"]`)
-    .filter({ has: page.locator('svg, img') })
-    .first()
-    .click();
+  const openProfile = (person) =>
+    timeline
+      .locator(`button[data-user-id="${person.userId}"]`)
+      .filter({ has: page.locator('svg, img') })
+      .first()
+      .click();
   const profile = page.getByTestId('user-profile');
+  /** Waits until a banner is drawn, and says how wide the homeserver gave it. */
+  const drawnBanner = async () => {
+    await profile.locator('[data-testid="profile-banner"][data-drawn="true"]').waitFor(PATIENCE);
+    return profile.getByTestId('profile-banner').evaluate((image) => image.naturalWidth);
+  };
+
+  // One's own banner is set on one's own card: first where there is none,
+  // then in place of one that another app keeps under both names.
+  await openProfile(me);
+  const banners = async () => {
+    const kept = await me.get(profileOf(me));
+    return [kept[ACCEPTED], kept[UNSTABLE]];
+  };
+  const setBanner = async (button, color) => {
+    const chooser = page.waitForEvent('filechooser');
+    await profile.getByRole('button', { name: button, exact: true }).click(PATIENCE);
+    const buffer = drawnPicture(1200, 900, () => color);
+    await (await chooser).setFiles({ name: 'garden.png', mimeType: 'image/png', buffer });
+    const box = page.getByTestId('banner-box');
+    await box.getByRole('button', { name: 'Save', exact: true }).click(PATIENCE);
+    await box.waitFor({ state: 'detached', ...PATIENCE });
+    assert.equal(await drawnBanner(), 1200);
+  };
+  await setBanner('Add banner', [40, 60, 200]);
+  const [none, first] = await banners();
+  assert.equal(none, undefined, 'only the usual name is written');
+  assert.match(first, /^mxc:\/\//);
+  await me.put(`${profileOf(me)}/${ACCEPTED}`, { [ACCEPTED]: friendsBanner });
+  await setBanner('Change banner', [40, 160, 80]);
+  const [accepted, unstable] = await banners();
+  assert.equal(accepted, unstable, 'both names have the new banner');
+  assert.ok(![first, friendsBanner].includes(accepted), 'and it is another one');
+  await page.keyboard.press('Escape');
+  await profile.waitFor({ state: 'detached', ...PATIENCE });
+
+  await openProfile(friend);
   await profile.waitFor(PATIENCE);
+  assert.ok((await drawnBanner()) > 0);
   // Reporting the user first: the report reaches the homeserver, or the
-  // dialog says the homeserver does not take reports of users. Closing the
-  // dialog leaves the profile open.
-  await profile.getByRole('button', { name: 'User options' }).click();
-  await page.getByRole('button', { name: 'Report User' }).click();
-  const reportDialog = page
-    .locator('form')
-    .filter({ has: page.locator('input[name="reasonInput"]') });
-  await reportDialog.locator('input[name="reasonInput"]').fill('Noise over the fence at night');
-  await reportDialog.getByRole('button', { name: 'Report', exact: true }).click();
-  const reported = page.getByText('User has been reported to your homeserver.');
-  const unsupported = page.getByText('Your homeserver does not take reports of users.', {
+  // card says the homeserver does not take reports of users.
+  await profile.getByRole('button', { name: /^More about / }).click();
+  await page.getByRole('menuitem', { name: 'Report…' }).click();
+  const question = page.getByTestId('profile-question');
+  await question.getByLabel('Reason').fill('Noise over the fence at night');
+  await question.getByRole('button', { name: 'Report', exact: true }).click();
+  const reported = profile.getByText('Report sent.');
+  const unsupported = profile.getByText('Your homeserver does not take reports of users.', {
     exact: false,
   });
   await reported.or(unsupported).waitFor(PATIENCE);
   userReport = (await reported.isVisible()) ? 'taken' : 'unsupported';
-  await page.keyboard.press('Escape');
-  await reportDialog.waitFor({ state: 'detached', ...PATIENCE });
-  await profile.waitFor(PATIENCE);
-  await profile.getByRole('button', { name: 'User options' }).click();
-  await page.getByRole('button', { name: 'Block User' }).click();
+  await profile
+    .getByRole('button', { name: userReport === 'taken' ? 'Close' : 'Cancel', exact: true })
+    .click();
+  await profile.getByRole('button', { name: /^More about / }).click();
+  await page.getByRole('menuitem', { name: 'Block', exact: true }).click();
   await eventually(async () => {
     const list = await me.getAccountData('m.ignored_user_list').catch(() => ({}));
     return !!list.ignored_users?.[friend.userId];
   }, PATIENCE);
-  await profile.getByText('Blocked User').waitFor(PATIENCE);
+  await profile.getByText('You blocked them').waitFor(PATIENCE);
   await page.keyboard.press('Escape');
   await noise.waitFor({ state: 'detached', ...PATIENCE });
 
@@ -312,6 +358,7 @@ try {
       convertToDm: true,
       removed: true,
       upgrade: true,
+      banner: true,
       userReport,
       block: true,
     })

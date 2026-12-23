@@ -64,7 +64,7 @@ export function MediaAutoLoadPrompt() {
           Images and videos in your chats download as soon as they scroll into view. On mobile data
           — or a Wi-Fi hotspot your phone counts as mobile data — that can get through a lot of your
           allowance. Pick Wi-Fi only to hold them back there and load each one with a tap instead.
-          You can change this anytime in Settings → Messages.
+          You can change this anytime in Settings → Media.
         </Text>
         <Box gap="200" justifyContent="End">
           <Button variant="Secondary" fill="Soft" radii="300" onClick={() => choose('always')}>

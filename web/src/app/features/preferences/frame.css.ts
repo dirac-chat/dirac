@@ -109,12 +109,13 @@ export const Header = style({
   width: '100%',
   minWidth: 0,
 });
-// Whose the page is.
+// Whose the page is. Its name gives way before the page's own.
 export const Whose = style({
   display: 'inline-flex',
   alignItems: 'center',
   gap: toRem(7),
-  minWidth: 0,
+  flexShrink: 9999,
+  minWidth: toRem(56),
   height: toRem(30),
   padding: `0 ${toRem(10)} 0 ${toRem(5)}`,
   borderRadius: toRem(9),

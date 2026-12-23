@@ -114,40 +114,30 @@ const TOOLBAR = [
   'Markdown',
 ];
 
-/** The settings and a room's settings: one page of them each. */
+/** The settings, a page of them each, and those of a room (`?settings=`, `?settingsRoom=`). */
+const ROOM_SETTINGS = 'settingsRoom=!astro:harbor.example&settings=';
 const settings = [
   {
-    query: 'settings=GeneralPage',
-    names: ['Theme Light', 'Time Zone System'],
-    controls: { switch: ['System Theme'], spinbutton: ['Page Zoom'] },
+    at: 'settings=appearance',
+    names: ['Size of everything: less', 'Size of everything: more'],
+    controls: { switch: ['Monochrome'] },
   },
-  { query: 'settings=MessagesPage', names: ['Message Layout Modern'] },
-  { query: 'settings=MediaUploadsPage' },
-  { query: 'settings=SearchPage' },
-  { query: 'settings=EmojisStickersPage' },
-  {
-    query: 'settings=AccountPage',
-    controls: {
-      switch: ['Optimize profile pictures'],
-      textbox: ['Display Name', 'Select User'],
-    },
-  },
-  {
-    query: 'settings=NotificationPage',
-    names: ['Rooms Show Unread', 'Mention @room Notify Silent'],
-    controls: {
-      switch: ['Notification Sound', 'Sync Across Devices'],
-      textbox: ['Select Keyword', 'Block Mentions'],
-    },
-  },
-  { query: 'settings=DeveloperToolsPage' },
-  { query: 'room=GeneralPage' },
-  { query: 'room=PermissionsPage' },
-  { query: 'room=EmojisStickersPage', controls: { textbox: ['Name'] } },
-  { query: 'room=SearchIndexPage' },
-  { query: 'room=DeveloperToolsPage' },
-  { query: 'dialog=poll' },
-  { query: 'dialog=jump' },
+  { at: 'settings=messages' },
+  { at: 'settings=media' },
+  { at: 'settings=storage' },
+  { at: 'settings=emojis' },
+  { at: 'settings=ownPack', controls: { textbox: ['Name of the pack', 'Credits'] } },
+  { at: 'settings=account', controls: { textbox: ['Display name'] } },
+  { at: 'settings=notifications', controls: { textbox: ['Add a word'] } },
+  { at: 'settings=privacy' },
+  { at: 'settings=devices' },
+  { at: 'settings=indexedRooms' },
+  { at: 'settings=about' },
+  ...['overview', 'access', 'members', 'permissions', 'roles', 'emojis', 'advanced'].map(
+    (page) => ({ at: `${ROOM_SETTINGS}${page}` })
+  ),
+  { at: `${ROOM_SETTINGS}mine-notifications` },
+  { at: `${ROOM_SETTINGS}mine-media` },
 ];
 
 /**
@@ -223,33 +213,34 @@ const SCENES = [
   {
     url: 'pack-media.html',
     mount: () => window.packTests.mountPack(true, true),
-    names: ['Delete', 'Edit'],
+    names: ['Take smile out', 'Name and details of smile'],
   },
   {
     url: 'pack-management.html',
     mount: () => window.packManagement.mount('room'),
-    names: ['Close'],
+    names: ['Add pictures', 'Name and details of cat'],
   },
   {
     url: 'pack-management.html',
     mount: () => window.packManagement.mount('favorites'),
-    names: ['View'],
+    controls: { switch: ['Use Cats everywhere'] },
   },
   { url: 'crypto-dialogs.html?view=message-keys', names: ['Close'] },
   { url: 'crypto-dialogs.html?view=set-up-recovery&phone', phone: true, names: ['Close'] },
-  { url: 'crypto-dialogs.html?view=devices', names: ['Close'] },
-  { url: 'crypto-dialogs.html?view=devices&phone', phone: true, names: ['Back'] },
-  { url: 'search-settings.html', names: ['Close'] },
-  { url: 'search-settings.html?mobile', phone: true, names: ['Back'] },
   { url: 'recent-mentions.html', press: ['Open mentions'], names: ['Close'] },
   { url: 'login-switch.html', names: ['Username help', 'Show password'] },
   { url: 'sign-out.html?view=ended', names: ['Log in again'] },
-  ...settings.map(({ query, ...scene }) => ({ url: `settings-pages.html?${query}`, ...scene })),
-  ...settings.map(({ query, ...scene }) => ({
-    url: `settings-pages.html?${query}&mobile`,
-    phone: true,
-    ...scene,
-  })),
+  ...['poll', 'jump'].flatMap((dialog) => [
+    { url: `room-dialogs.html?dialog=${dialog}` },
+    { url: `room-dialogs.html?dialog=${dialog}&mobile`, phone: true },
+  ]),
+  ...settings.flatMap(({ at, ...scene }) => {
+    const url = `preferences.html#/home/!room:harbor.example?${at}`;
+    return [
+      { url, ...scene },
+      { url, phone: true, ...scene },
+    ];
+  }),
 ];
 
 const failures = [];

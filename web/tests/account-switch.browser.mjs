@@ -10,6 +10,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { launchBackendBrowser } from './support/backendBrowser.mjs';
 import { device, goOnUnverified, keepLinkPreviewsOff, png, say } from './support/homeserver.mjs';
+import { logOut } from './support/openSettings.mjs';
 
 // Options also come from `tmp/account-switch.<PORT>.json` or else
 // `tmp/account-switch.json` (in `web/`), for runners that pass no environment
@@ -588,12 +589,7 @@ const checkRailPictureRelease = async (page, { trace, active }) => {
   const group = page.locator(`[data-testid="account-group"][data-account="${active}"]`);
   const urls = await group.locator('img').evaluateAll((images) => images.map((image) => image.src));
   assert.ok(urls.length >= 2 && urls.every((url) => url.startsWith('blob:')));
-  await page.getByTestId('account-tab').click(PATIENCE);
-  await page.getByRole('button', { name: 'Logout', exact: true }).click(PATIENCE);
-  await page
-    .getByTestId('logout-dialog')
-    .getByRole('button', { name: 'Logout', exact: true })
-    .click(PATIENCE);
+  await logOut(page, PATIENCE);
   await group.waitFor({ state: 'detached', ...PATIENCE });
   await until(async () => {
     const { revoked, attachedRevocations } = await trace();

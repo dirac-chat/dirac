@@ -145,8 +145,9 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.`,
   },
 ];
 
-/** Dirac's own pictures: the logo in its sizes. */
-export const OWN_FILES = /^web\/public\/res\/(android|apple|svg)\//;
+/** Dirac's own pictures: the logo in its sizes, and the people in the settings' example chat. */
+export const OWN_FILES =
+  /^web\/(public\/res\/(android|apple|svg)|src\/app\/features\/preferences\/pages\/art)\//;
 
 /**
  * The license of the Android libraries, by the start of their Maven

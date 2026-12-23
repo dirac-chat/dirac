@@ -29,6 +29,10 @@ import { serveHarnesses } from './support/harnessBuild.mjs';
  * there does strict mode mount everything twice.
  */
 const SUITES = {
+  preferences: { prefix: 'PREFERENCES', html: ['tests/preferences.html'] },
+  'preferences-account': { prefix: 'PREFERENCES_ACCOUNT', html: ['tests/preferences.html'] },
+  'preferences-rooms': { prefix: 'PREFERENCES_ROOMS', html: ['tests/preferences.html'] },
+  'preferences-narrow': { prefix: 'PREFERENCES_NARROW', html: ['tests/preferences.html'] },
   'page-addresses': { prefix: 'CLIENT_PAGES', html: ['tests/client-pages.html'] },
   'space-rooms': { prefix: 'SPACE_ROOMS', html: ['tests/space-rooms.html'] },
   // The box opens in the page of a space, which it shares its world with.
@@ -46,7 +50,9 @@ const SUITES = {
   'main-view-members': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'notifications-page': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'invites-page': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
+  'profile-card': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   christmas: { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
+  'settings-ways': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'icon-button-names': {
     prefix: 'ICON_NAMES',
     html: [
@@ -57,22 +63,18 @@ const SUITES = {
       'tests/pack-media.html',
       'tests/pack-management.html',
       'tests/crypto-dialogs.html',
-      'tests/search-settings.html',
       'tests/recent-mentions.html',
       'tests/login-switch.html',
       'tests/sign-out.html',
-      'tests/settings-pages.html',
+      'tests/room-dialogs.html',
+      'tests/preferences.html',
     ],
   },
   'device-settings': { prefix: 'DEVICE_SETTINGS', html: ['tests/device-settings.html'] },
   'mobile-surfaces': { prefix: 'MOBILE_SURFACES', html: ['tests/mobile-surfaces.html'] },
   'explore-rooms': { prefix: 'EXPLORE_ROOMS', html: ['tests/explore-rooms.html'] },
-  'search-settings': { prefix: 'SEARCH_SETTINGS', html: ['tests/search-settings.html'] },
   'search-filters': { prefix: 'WHOLE_APP', html: ['tests/whole-app.html'] },
-  'settings-stored': { prefix: 'SETTINGS_VALUES', html: ['tests/settings-values.html'] },
-  'settings-sent': { prefix: 'SETTINGS_VALUES', html: ['tests/settings-values.html'] },
   'settings-questions': { prefix: 'SETTINGS_VALUES', html: ['tests/settings-values.html'] },
-  'settings-desktop': { prefix: 'SETTINGS_VALUES', html: ['tests/settings-values.html'] },
   'pack-media': { prefix: 'PACK', html: ['tests/pack-media.html'] },
   'call-layers': { prefix: 'CLIENT_PAGES', html: ['tests/client-pages.html'] },
   hooks: { prefix: 'HOOKS', html: ['tests/hooks.html'], development: true },
@@ -121,9 +123,6 @@ const SUITES = {
   'message-html': { prefix: 'WHOLE_APP', html: ['tests/whole-app.html'] },
   'copy-chat-log': { prefix: 'COPY_LOG', html: ['tests/copy-chat-log.html'] },
   'shared-state': { prefix: 'SHARED_STATE', html: ['tests/shared-state.html'] },
-  'room-general': { prefix: 'ROOM_OPTIONS', html: ['tests/room-options.html'] },
-  'room-permissions': { prefix: 'ROOM_OPTIONS', html: ['tests/room-options.html'] },
-  'room-tools': { prefix: 'ROOM_OPTIONS', html: ['tests/room-options.html'] },
   'room-menus': { prefix: 'ROOM_OPTIONS', html: ['tests/room-options.html'] },
 };
 

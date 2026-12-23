@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html>
+  <head>
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Settings</title>
+    <script>
+      // `?host=desktop` or `?host=server`: a page those serve, marked as they
+      // mark it, with the desktop app's own commands answered here.
+      // `?host=window`: that app's own window, with the same commands.
+      // `?host=android`: a page of that app, with its notifier's commands.
+      (() => {
+        const host = new URLSearchParams(window.location.search).get('host');
+        if (!host) return;
+        if (host === 'android') {
+          const phone = {
+            state: { permission: 'granted', enabled: true, blocked: [] },
+            calls: [],
+            failing: {},
+          };
+          const commands = {
+            'plugin:notifier|state': () => phone.state,
+            'plugin:notifier|request_permission': () => {
+              phone.state = { ...phone.state, permission: 'granted' };
+              return { permission: 'granted' };
+            },
+            'plugin:notifier|open_settings': () => null,
+            'plugin:notifier|test': () => null,
+          };
+          window.androidApp = phone;
+          window.__TAURI_INTERNALS__ = {
+            metadata: { currentWindow: { label: 'main' }, currentWebview: { label: 'main' } },
+            transformCallback: () => 0,
+            unregisterCallback: () => undefined,
+            convertFileSrc: (path) => path,
+            invoke: async (name, args) => {
+              phone.calls.push({ name, args });
+              if (phone.failing[name]) throw phone.failing[name];
+              if (!commands[name]) throw `no command ${name}`;
+              return commands[name](args);
+            },
+          };
+          return;
+        }
+        if (host !== 'window') {
+          const mark = document.createElement('meta');
+          mark.name = 'dirac-host';
+          mark.content = host;
+          document.head.append(mark);
+        }
+        if (host === 'server') return;
+
+        const app = {
+          settings: {
+            closeToTrayEnabled: true,
+            traySupported: true,
+            proxyUrl: null,
+            activeProxyUrl: null,
+            proxySupported: true,
+            proxyRestartRequired: false,
+            callsDisabled: false,
+          },
+          tabs: { enabled: true, port: 43917, listening: true, problem: null, https: 'on' },
+          /** Every command, with what it was given. */
+          calls: [],
+          /** A command named here fails with these words. */
+          failing: {},
+          listeners: new Set(),
+          /** What the system says of the app's notifications. */
+          notifications: 'granted',
+          updates: { label: 'Check for Updates', enabled: true },
+          /** Whose developer tools are open. */
+          tools: null,
+          tell(event, payload) {
+            const data = JSON.stringify({ event, payload });
+            this.listeners.forEach((source) => source.onmessage?.({ data }));
+          },
+          change(patch) {
+            Object.assign(this.settings, patch);
+            this.settings.proxyRestartRequired =
+              this.settings.proxyUrl !== this.settings.activeProxyUrl;
+            this.tell('desktop-settings-changed', { ...this.settings });
+            return { ...this.settings };
+          },
+          changeTabs(patch) {
+            Object.assign(this.tabs, patch);
+            this.tell('browser-tabs-changed', { ...this.tabs });
+            return null;
+          },
+        };
+        const commands = {
+          get_desktop_settings: () => ({ ...app.settings }),
+          set_close_to_tray_enabled: ({ enabled }) => app.change({ closeToTrayEnabled: enabled }),
+          set_proxy_url: ({ url }) => app.change({ proxyUrl: url }),
+          set_calls_disabled: ({ disabled }) => app.change({ callsDisabled: disabled }),
+          restart_app: () => null,
+          browser_tabs_status: () => ({ ...app.tabs }),
+          browser_tabs_open: () => 'browser',
+          browser_tabs_use_https: () => app.changeTabs({ https: 'on' }),
+          browser_tabs_set_enabled: ({ enabled }) => app.changeTabs({ enabled }),
+          updates_item: () => app.updates,
+          notification_permission: () => app.notifications,
+          'plugin:app|version': () => '9.8.7',
+          'plugin:dirac-host-tauri|show_developer_tools': ({ account }) => {
+            app.tools = account;
+            return null;
+          },
+          'plugin:dirac-host-tauri|copy_access_token': () => null,
+        };
+        window.desktopApp = app;
+
+        if (host === 'window') {
+          const callbacks = new Map();
+          window.__TAURI_INTERNALS__ = {
+            metadata: { currentWindow: { label: 'main' }, currentWebview: { label: 'main' } },
+            transformCallback: (hear) => {
+              callbacks.set(callbacks.size + 1, hear);
+              return callbacks.size;
+            },
+            unregisterCallback: (id) => callbacks.set(id, undefined),
+            convertFileSrc: (path) => path,
+            invoke: async (name, args) => {
+              if (name === 'plugin:event|listen') {
+                app.listeners.add({
+                  onmessage: ({ data }) => {
+                    const { event, payload } = JSON.parse(data);
+                    if (event === args.event) callbacks.get(args.handler)?.({ event, payload });
+                  },
+                });
+                return args.handler;
+              }
+              if (name.startsWith('plugin:event|')) return null;
+              app.calls.push({ name, args });
+              if (app.failing[name]) throw app.failing[name];
+              if (!commands[name]) throw `no command ${name}`;
+              return commands[name](args ?? {});
+            },
+          };
+          window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener: () => undefined };
+          return;
+        }
+
+        const fetched = window.fetch.bind(window);
+        window.fetch = async (input, init) => {
+          const { pathname } = new URL(input?.url ?? input, window.location.href);
+          const name =
+            pathname.startsWith('/_dirac/app/') &&
+            decodeURIComponent(pathname.slice('/_dirac/app/'.length));
+          if (!name) return fetched(input, init);
+          const args = JSON.parse(init?.body ?? '{}');
+          app.calls.push({ name, args });
+          const answer = (status, body) => new Response(JSON.stringify(body), { status });
+          if (app.failing[name]) return answer(400, { error: app.failing[name] });
+          if (!commands[name]) return answer(404, { error: `no command ${name}` });
+          return answer(200, commands[name](args));
+        };
+        window.EventSource = class extends EventTarget {
+          constructor() {
+            super();
+            app.listeners.add(this);
+            window.setTimeout(() => this.onopen?.());
+          }
+
+          close() {
+            app.listeners.delete(this);
+          }
+        };
+      })();
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <div id="portalContainer"></div>
+    <script type="module" src="/tests/preferences.harness.tsx"></script>
+  </body>
+</html>

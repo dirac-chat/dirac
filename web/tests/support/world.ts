@@ -22,12 +22,14 @@ import type {
   RoomStateEvent,
   RoomSummary,
   RoomThread,
+  Session,
   SpaceNode,
   TimelineItem,
   TimelineParams,
   Unread,
   UserPresence,
   UserRooms,
+  UserVerification,
 } from '../../src/backend/protocol.gen';
 import {
   KeyedFixture,
@@ -91,6 +93,8 @@ type RoomWorld = {
   loaded: number;
   state: Record<string, RoomStateEvent[]>;
   typing: string[];
+  /** Why a member was put out or invited, for those with a reason. */
+  reasons: Record<string, string | undefined>;
 };
 
 type RoomFields = {
@@ -108,6 +112,22 @@ const person = (userId: string, fields: Partial<Member> = {}): Member =>
     powerLevel: 0,
     ...fields,
   });
+
+/** What a suite can have different from the start on (`window.worldStart`). */
+export type WorldStart = {
+  /** What the homeserver says of what it can. */
+  capabilities?: JsonValue;
+  /** The account's own picture. */
+  ownPicture?: string;
+  /** Another account that is logged in here. */
+  otherAccount?: { userId: string; displayName: string };
+};
+
+declare global {
+  interface Window {
+    worldStart?: WorldStart;
+  }
+}
 
 const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
 
@@ -206,6 +226,17 @@ export class World {
   /** The rooms muted by the account's push rules. */
   private readonly muted = new Set<string>();
 
+  /** The profiles the homeserver has, for those that are more than a name. */
+  private readonly profiles = new Map<string, JsonValue>();
+
+  /** With which code the homeserver refuses to keep a change of a profile. */
+  private profileRefusal?: string;
+
+  private uploads = 0;
+
+  /** Whom the account verified, or who has no encryption. */
+  private readonly vouched = new Map<string, UserVerification>();
+
   /** The users on the account's ignored list. */
   private readonly ignored = new Set<string>();
 
@@ -277,6 +308,7 @@ export class World {
       loaded: loaded ?? events.length,
       state: {},
       typing: [],
+      reasons: {},
     });
   }
 
@@ -472,30 +504,51 @@ export class World {
     return room;
   }
 
+  private session(userId: string): Session {
+    return {
+      userId,
+      deviceId: 'MOCKDEVICE',
+      homeserver: 'https://matrix.example.org',
+      sync: 'running',
+      refused: false,
+      roomListLoaded: true,
+      roomCount: userId === ME ? this.rooms.size : 0,
+      recovery: 'enabled',
+      verified: true,
+      verificationError: false,
+      verificationChecking: false,
+      identityReplaced: false,
+      identityDamaged: false,
+      identityMissing: false,
+    };
+  }
+
   private streams() {
     const { backend } = this;
     const accounts = backend.fixture('accounts', {}, null);
     if (accounts) accounts.upsert({ ...accounts.all()[0], signIn: 'sign-in-1' });
-    backend.value(
-      'session',
-      {},
-      {
-        userId: ME,
-        deviceId: 'MOCKDEVICE',
-        homeserver: 'https://matrix.example.org',
-        sync: 'running',
-        refused: false,
-        roomListLoaded: true,
-        roomCount: this.rooms.size,
-        recovery: 'enabled',
-        verified: true,
-        verificationError: false,
-        verificationChecking: false,
-        identityReplaced: false,
-        identityDamaged: false,
-        identityMissing: false,
-      }
-    );
+    const { otherAccount: other, ownPicture } =
+      (typeof window === 'undefined' ? undefined : window.worldStart) ?? {};
+    if (accounts && ownPicture) accounts.upsert({ ...accounts.all()[0], avatarUrl: ownPicture });
+    if (accounts && other) {
+      accounts.upsert({
+        ...accounts.all()[0],
+        account: other.userId,
+        userId: other.userId,
+        displayName: other.displayName,
+        avatarUrl: undefined,
+        slot: 'slot-2',
+        signIn: 'sign-in-2',
+        order: 1,
+      });
+      backend.keyed('rooms', {}, [], other.userId);
+      backend.keyed('spaces', {}, [], other.userId);
+      backend.value('session', {}, this.session(other.userId), other.userId);
+      backend.value('verification', {}, null, other.userId);
+      backend.value('notifications', {}, null, other.userId);
+      backend.value('readElsewhere', {}, null, other.userId);
+    }
+    backend.value('session', {}, this.session(ME));
     backend.onStream('room', ({ roomId }) => {
       const room = this.rooms.get(roomId);
       if (!room) return undefined;
@@ -597,9 +650,13 @@ export class World {
     });
     backend.onStream(
       'userVerification',
-      () => new ValueFixture<'userVerification'>(backend, { hasIdentity: true, verified: false })
+      ({ userId }) => new ValueFixture<'userVerification'>(backend, this.vouchOf(userId))
     );
     backend.onStream('accountData', () => new ValueFixture<'accountData'>(backend, null));
+  }
+
+  private vouchOf(userId: string): UserVerification {
+    return this.vouched.get(userId) ?? { hasIdentity: true, verified: false };
   }
 
   private detailsOf({ summary, details }: RoomWorld): RoomDetails {
@@ -935,12 +992,35 @@ export class World {
         const { pinned } = content as { pinned: string[] };
         this.change(roomId, {}, { pinnedEventIds: pinned });
       }
+      if (type === 'm.room.power_levels') {
+        const { users = {} } = content as { users?: Record<string, number> };
+        const { members } = this.room(roomId);
+        this.setMembers(
+          roomId,
+          members.map((one) => ({ ...one, powerLevel: users[one.userId] ?? 0 }))
+        );
+        this.change(roomId, {}, { powerLevels: content, ownPowerLevel: users[ME] ?? 0 });
+      }
       const eventId = `$state-${this.nextId}`;
       this.nextId += 1;
       return { eventId };
     });
-    this.on('room.getState', ({ roomId, type }) => {
-      const { details, events } = this.room(roomId);
+    this.on('room.getState', ({ roomId, type, stateKey }) => {
+      const { details, events, members, reasons } = this.room(roomId);
+      if (type === 'm.room.power_levels') {
+        return [{ type, state_key: '', sender: ADA, content: details.powerLevels }];
+      }
+      if (type === 'm.room.member') {
+        return members
+          .filter(({ userId }) => userId === stateKey)
+          .map(({ userId, membership, changedBy, membershipTs }) => ({
+            type,
+            state_key: userId,
+            sender: changedBy ?? userId,
+            origin_server_ts: membershipTs ?? 0,
+            content: { membership, ...(reasons[userId] ? { reason: reasons[userId] } : {}) },
+          }));
+      }
       if (type === 'm.room.create') {
         return [{ type, state_key: '', sender: ADA, content: {}, origin_server_ts: events[0]?.ts }];
       }
@@ -956,21 +1036,41 @@ export class World {
       this.roomList.remove(roomId);
       return null;
     });
-    this.on('room.invite', ({ roomId, userId }) => {
-      const { members } = this.room(roomId);
-      this.setMembers(roomId, [...members, person(userId, { membership: 'invited' })]);
+    this.on('room.invite', ({ roomId, userId, reason }) => {
+      this.setMembership(roomId, userId, 'invited', ME, reason);
       return {};
     });
-    this.on('room.kick', ({ roomId, userId }) => {
-      const { members } = this.room(roomId);
-      this.setMembers(
-        roomId,
-        members.map((one) =>
-          one.userId === userId ? { ...one, membership: 'left', changedBy: ME } : one
-        )
-      );
+    this.on('room.kick', ({ roomId, userId, reason }) => {
+      this.setMembership(roomId, userId, 'left', ME, reason);
       return null;
     });
+    this.on('room.ban', ({ roomId, userId, reason }) => {
+      this.setMembership(roomId, userId, 'banned', ME, reason);
+      return null;
+    });
+    this.on('room.unban', ({ roomId, userId }) => {
+      this.setMembership(roomId, userId, 'left', userId);
+      return null;
+    });
+    const ignore = (userIds: string[], on: boolean) => {
+      userIds.forEach((userId) => {
+        if (on) this.ignored.add(userId);
+        else this.ignored.delete(userId);
+      });
+      const users = Object.fromEntries([...this.ignored].map((userId) => [userId, {}]));
+      this.accountData('m.ignored_user_list', { ignored_users: users });
+      return null;
+    };
+    this.on('user.ignore', ({ userIds }) => ignore(userIds, true));
+    this.on('user.unignore', ({ userIds }) => ignore(userIds, false));
+    this.on('notifications.setBlockedMention', ({ userId, blocked }) => {
+      const fixture = this.backend.fixture('blockedMentions', {});
+      const others = (fixture?.get().users ?? []).filter((one) => one !== userId);
+      fixture?.set({ users: blocked ? [...others, userId] : others });
+      return null;
+    });
+    this.on('verification.requestUser', done);
+    this.on('profile.refresh', done);
     const mentions = (roomId: string) => {
       const { events } = this.room(roomId);
       const found = events.flatMap(({ eventId, ts, highlighted }) =>
@@ -1002,13 +1102,38 @@ export class World {
     this.on('raw.request', ({ method, path, body }) => {
       if (method === 'POST' && /\/report(\/|$)/.test(path)) return {};
       if (method === 'POST' && path === '/_matrix/client/v3/search') return this.search(body);
+      if (method === 'POST' && path.startsWith('/_matrix/client/v3/publicRooms')) {
+        return { chunk: [] };
+      }
+      const field = /^\/_matrix\/client\/v3\/profile\/([^/]+)\/([^/]+)$/.exec(path);
+      if (field && method !== 'GET') {
+        const errcode = this.profileRefusal;
+        if (errcode) throw backendError('matrix', `Refused: ${errcode}`, { errcode, status: 403 });
+        const userId = decodeURIComponent(field[1]);
+        const { [field[2]]: before, ...rest } = (this.profiles.get(userId) ?? {
+          displayname: NAMES[userId],
+        }) as Record<string, JsonValue>;
+        this.profiles.set(userId, method === 'PUT' ? { ...rest, ...(body as object) } : rest);
+        return {};
+      }
       if (method !== 'GET') throw this.backend.unsupported(`raw.request ${method} ${path}`);
-      if (path === '/_matrix/client/v3/capabilities') return { capabilities: {} };
+      if (path === '/_matrix/client/v3/capabilities') {
+        return { capabilities: window.worldStart?.capabilities ?? {} };
+      }
+      const profile = /^\/_matrix\/client\/v3\/profile\/([^/]+)$/.exec(path);
+      if (profile) {
+        const userId = decodeURIComponent(profile[1]);
+        const known = this.profiles.get(userId) ?? { displayname: NAMES[userId] };
+        if (this.profiles.has(userId) || NAMES[userId]) return known;
+        throw backendError('matrix', 'No such user', { errcode: 'M_NOT_FOUND', status: 404 });
+      }
       if (path === '/_matrix/client/v1/media/config') return {};
+      if (path === '/_matrix/client/v3/account/3pid') return { threepids: [] };
       if (path.startsWith('/_matrix/client/v3/directory/list/room/')) {
         return { visibility: 'private' };
       }
       if (/\/rooms\/[^/]+\/aliases$/.test(path)) return { aliases: [] };
+      if (path === '/_matrix/client/v3/thirdparty/protocols') return {};
       if (path === '/_matrix/client/v3/joined_rooms') {
         return { joined_rooms: this.roomList.all().map(({ roomId }) => roomId) };
       }
@@ -1024,6 +1149,11 @@ export class World {
       }
       throw this.backend.unsupported(`raw.request ${method} ${path}`);
     });
+    this.on('media.upload', () => {
+      this.uploads += 1;
+      return { url: `mxc://example.org/uploaded-${this.uploads}` };
+    });
+    this.on('media.cancelUpload', done);
     this.on('room.setTyping', done);
     this.on('room.dropTyping', ({ roomId }) => {
       this.type(roomId, []);
@@ -1033,6 +1163,7 @@ export class World {
     this.on('room.prepareToEncrypt', () => false);
     this.on('room.checkMembership', done);
     this.on('notifications.setRules', done);
+    this.on('profile.refresh', done);
     this.on('notifications.muteRoom', ({ roomId, muted }) => {
       if (muted) this.muted.add(roomId);
       else this.muted.delete(roomId);
@@ -1188,6 +1319,42 @@ export class World {
     );
   }
 
+  /** Changes how someone stands to a room, and by whom, when and why. */
+  setMembership(
+    roomId: string,
+    userId: string,
+    membership: Member['membership'],
+    changedBy: string,
+    reason?: string
+  ) {
+    const { members, reasons } = this.room(roomId);
+    reasons[userId] = reason;
+    const before = members.find((one) => one.userId === userId);
+    const changed = {
+      ...(before ?? person(userId)),
+      membership,
+      changedBy: changedBy === userId ? undefined : changedBy,
+      membershipTs: Date.now(),
+    };
+    this.setMembers(roomId, [...members.filter((one) => one !== before), changed]);
+  }
+
+  /** What the homeserver says when it is asked for someone's profile. */
+  setProfile(userId: string, profile: JsonValue) {
+    this.profiles.set(userId, profile);
+  }
+
+  /** Refuses every change of a profile with this code; none allows it again. */
+  refuseProfile(errcode?: string) {
+    this.profileRefusal = errcode;
+  }
+
+  /** Whether the account verified someone, and whether that can be done at all. */
+  setVouch(userId: string, vouch: UserVerification) {
+    this.vouched.set(userId, vouch);
+    this.backend.fixture('userVerification', { userId })?.set(vouch);
+  }
+
   /** Adds a room to the world, as when the account joins it elsewhere. */
   addRoom(fields: Partial<RoomSummary> & Pick<RoomSummary, 'roomId' | 'name'>) {
     this.add({ summary: fields });
@@ -1199,10 +1366,11 @@ export class World {
   }
 
   /** What the homeserver says of who is there, for each user given. */
-  setPresence(states: Record<string, PresenceState>) {
+  setPresence(states: Record<string, PresenceState>, statuses: Record<string, string> = {}) {
     this.presence = Object.entries(states).map(([userId, presence]) => ({
       userId,
       presence,
+      statusMsg: statuses[userId],
       currentlyActive: presence === 'online',
       checkedTs: Date.now(),
       stale: false,
@@ -1320,6 +1488,10 @@ export type WorldControl = Pick<
   | 'history'
   | 'type'
   | 'setMembers'
+  | 'setMembership'
+  | 'setProfile'
+  | 'refuseProfile'
+  | 'setVouch'
   | 'addRoom'
   | 'forget'
   | 'setPresence'
@@ -1354,6 +1526,10 @@ export const controlOf = (world: World): WorldControl => ({
   history: world.history.bind(world),
   type: world.type.bind(world),
   setMembers: world.setMembers.bind(world),
+  setMembership: world.setMembership.bind(world),
+  setProfile: world.setProfile.bind(world),
+  refuseProfile: world.refuseProfile.bind(world),
+  setVouch: world.setVouch.bind(world),
   addRoom: world.addRoom.bind(world),
   forget: world.forget.bind(world),
   setPresence: world.setPresence.bind(world),

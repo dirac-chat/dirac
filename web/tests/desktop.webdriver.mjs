@@ -36,7 +36,7 @@ import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { HIDE_SECRETS, captureFailure, sameSecret } from './support/secrets.mjs';
 import { device, png } from './support/homeserver.mjs';
-import { prefetchSettings } from './support/prefetchSettings.mjs';
+import { desktopSettings } from './support/desktopSettings.mjs';
 import { startRtcProxy } from './support/rtcProxy.mjs';
 import { checkFrame, probeFrame, startOldService } from './support/legacyFrame.mjs';
 import { scrubber } from './support/scrub.mjs';
@@ -167,6 +167,7 @@ const startSession = () =>
 let session = await checkStarts({ startSession, app, shots });
 
 const js = (script, ...args) => session.execute(script, ...args);
+const appSettings = desktopSettings({ js });
 const exists = (css) => js('return !!document.querySelector(arguments[0])', css);
 const waitFor = (css, options = PATIENCE) =>
   eventually(() => exists(css), { ...options, what: css });
@@ -730,15 +731,14 @@ const run = async () => {
   assert.ok(!existsSync(join(downloads, 'probe')), 'a probe file was written');
   assert.ok(!existsSync(join(appConfig, 'probe')), 'a probe file was written');
 
-  // The media pre-fetch, off until it is switched on in Media & Uploads: a
+  // Pictures fetched ahead, off until it is switched on under Storage: a
   // picture posted then is on this computer before its room is opened, and
-  // the room shows it. Clear deletes it again.
+  // the room shows it. They can be deleted again.
   {
     const kept = () => {
       const folder = join(appData, 'backend/media-prefetch/files');
       return existsSync(folder) ? readdirSync(folder).length : 0;
     };
-    const settings = prefetchSettings({ js, clickText });
     const gallery = await me.createRoom({ name: 'Gallery', preset: 'public_chat' });
     await friend.join(gallery);
     await waitFor(`[data-room-id="${gallery}"]`);
@@ -753,26 +753,17 @@ const run = async () => {
       });
     };
     await post('before.png', [200, 40, 40]);
-    await settings.open();
+    await appSettings.open('Storage');
     assert.equal(kept(), 0, 'something was pre-fetched before it was switched on');
-    await settings.set(true);
+    await appSettings.set('prefetch', true);
     const posted = await post('ahead.png', [40, 160, 80]);
     // The picture, and a thumbnail of it from the homeserver.
     await eventually(() => kept() >= 2 || undefined, {
       ...PATIENCE,
       what: 'the picture pre-fetched',
     });
-    await eventually(
-      () =>
-        js(
-          `const name = Array.from(document.querySelectorAll('*')).find(
-             (el) => el.childElementCount === 0 && el.textContent === 'Pictures and stickers');
-           return name && name.parentElement.innerText.includes('1 item') ? true : null;`
-        ),
-      { ...PATIENCE, what: 'the settings to count the picture' }
-    );
     await shot('2-prefetch-settings');
-    await settings.close();
+    await appSettings.close();
     await click(`[data-room-id="${gallery}"]`);
     await eventually(
       () =>
@@ -783,14 +774,15 @@ const run = async () => {
         ),
       { ...PATIENCE, what: 'the pre-fetched picture in its room' }
     );
-    await settings.open();
-    await clickText('button', 'Clear');
+    await appSettings.open('Storage');
+    // Nothing kept is nothing to delete: the button waits for the count.
+    await appSettings.press('Delete the pictures kept here');
     await eventually(() => kept() === 0 || undefined, {
       ...PATIENCE,
-      what: 'the pre-fetched files deleted by Clear',
+      what: 'the pre-fetched files deleted',
     });
-    await settings.set(false);
-    await settings.close();
+    await appSettings.set('prefetch', false);
+    await appSettings.close();
     console.log('ok: the desktop app pre-fetches a picture before its room is opened');
   }
 
@@ -1534,42 +1526,19 @@ const run = async () => {
   );
 
   // The room keys are exported to a file with a passphrase.
-  await click('[data-testid="account-tab"]');
-  await clickText('button', 'Devices');
-  await waitFor('[data-testid="local-backup"]');
-  // The page grows above the section as its lists come (the device
-  // dashboard's card of some homeservers last), and WebDriver clicks where the
-  // button was when it measured it. So the click waits for the section to
-  // hold still, and goes again while the button still offers to expand.
-  const exportToggle = () =>
-    js(
-      `return [...document.querySelectorAll('[data-testid="local-backup"] button')]
-         .map((button) => button.innerText.trim())
-         .find((label) => label === 'Expand' || label === 'Collapse') ?? null`
-    );
-  const backupTop = () =>
-    js(`return document.querySelector('[data-testid="local-backup"]').getBoundingClientRect().top`);
-  await eventually(
-    async () => {
-      if (await exists('input[name="passwordInput"]')) return true;
-      if ((await exportToggle()) !== 'Expand') return undefined;
-      const top = await backupTop();
-      await new Promise((resolve) => {
-        setTimeout(resolve, 300);
-      });
-      if ((await backupTop()) !== top) return undefined;
-      await clickText('[data-testid="local-backup"] button', 'Expand');
-      return undefined;
-    },
-    { ...PATIENCE, interval: 500, what: 'the key export opened' }
+  await appSettings.open('Devices & Encryption');
+  await appSettings.press('Export message keys');
+  await waitFor('[data-testid="export-keys"]');
+  const password = '[data-testid="export-keys"] input[aria-label="New password"]';
+  await typeInto(password, 'a passphrase for the file');
+  await typeInto(
+    '[data-testid="export-keys"] input[aria-label="The password again"]',
+    'a passphrase for the file'
   );
-  await typeInto('input[name="passwordInput"]', 'a passphrase for the file');
-  await typeInto('input[name="confirmPasswordInput"]', 'a passphrase for the file');
   // The export always asks where to save it, and the backend writes it
   // there itself, readable by the user alone: the page never holds it.
-  await clickText('[data-testid="local-backup"] button', 'Export');
+  await click('[data-testid="export-keys"] button[type="submit"]');
   await answerSaveDialog(join(downloads, 'dirac-keys.txt'));
-  await waitFor('[data-testid="keys-exported"]');
   const exported = await eventually(
     () => (downloaded().includes('dirac-keys.txt') ? 'dirac-keys.txt' : undefined),
     { ...PATIENCE, what: 'the exported keys' }
@@ -1584,6 +1553,12 @@ const run = async () => {
     0,
     'the exported keys are readable by others'
   );
+  await waitFor('[data-testid="export-keys"] [role="status"]');
+  await click('[data-testid="export-keys"] button[aria-label="Close"]');
+  await eventually(async () => ((await exists('[data-testid="export-keys"]')) ? undefined : true), {
+    ...PATIENCE,
+    what: 'the export to close',
+  });
 
   // The account's presence follows the user, as Discord's does: online
   // while they are at the window, and once it is hidden in the tray, idle
@@ -1594,8 +1569,9 @@ const run = async () => {
   const idleAfter = Number(process.env.DIRAC_TEST_IDLE_AFTER_SECS ?? 0) * 1000;
   const myPresence = async () =>
     (await friend.get(`/presence/${encodeURIComponent(me.userId)}/status`)).presence;
-  // A click in the settings dialog still open: the user at the window.
-  await clickText('button', 'Devices');
+  // A click in the settings still open: the user at the window.
+  const clickInSettings = () => clickText('[data-settings-menu] button', 'Devices & Encryption');
+  await clickInSettings();
   await eventually(async () => (await myPresence()) === 'online', {
     ...PATIENCE,
     what: 'the account online',
@@ -1612,7 +1588,7 @@ const run = async () => {
     // The homeserver tells the friend before its answer reaches the app,
     // which takes a click for a new start only once it knows it is idle.
     await sleep(3000);
-    await clickText('button', 'Devices');
+    await clickInSettings();
     await eventually(async () => (await myPresence()) === 'online', {
       ...PATIENCE,
       what: 'the account online again with the first click',
@@ -1671,7 +1647,7 @@ const run = async () => {
   await eventually(() => js("return document.visibilityState === 'visible'"), {
     what: 'the page shown with its window',
   });
-  await clickText('button', 'Devices');
+  await clickInSettings();
   await eventually(async () => (await myPresence()) === 'online', {
     ...PATIENCE,
     what: 'the account online once the user is back at its window',
@@ -1714,7 +1690,7 @@ const run = async () => {
   });
   await shot('6-reloaded');
 
-  // Clear Cache & Reload on the About page: the backend in the app's process
+  // The cache cleared from the Storage page: the backend in the app's process
   // drops its caches and syncs again on the same device, while the page
   // shows the splash over what it had open, and is not reloaded. The
   // encrypted picture sent before shows again, decrypted with the keys the
@@ -1722,18 +1698,19 @@ const run = async () => {
   const devices = async () =>
     (await me.get('/devices')).devices.map((entry) => entry.device_id).sort();
   const devicesBeforeClear = await devices();
-  await click('[data-testid="account-tab"]');
-  await clickText('button', 'About');
-  await js('window.__diracKept = true');
-  await clickText('button', 'Clear Cache');
-  // The settings close once the account runs again.
+  await appSettings.open('Storage');
+  await js(`window.__diracKept = true;
+    new MutationObserver(() => {
+      window.__diracCovered ||= !!document.querySelector('[data-testid="client-restarting"]');
+    }).observe(document.body, { childList: true, subtree: true });`);
+  await appSettings.press('Clear cache and reload');
   await eventually(
     () =>
-      js(`return document.querySelector('[data-testid="client-restarting"]') ||
-        [...document.querySelectorAll('button')].some((b) => b.textContent.trim() === 'Clear Cache')
-        ? null : true`),
+      js(`return (window.__diracCovered &&
+        !document.querySelector('[data-testid="client-restarting"]')) || null`),
     { ...PATIENCE, what: 'the account to run again after the clear' }
   );
+  await appSettings.close();
   assert.equal(await js('return window.__diracKept === true'), true, 'the page reloaded');
   await waitFor(`[data-room-id="${vault}"]`);
   await clickText(`[data-room-id="${vault}"] *`, 'Vault');
@@ -2285,53 +2262,25 @@ const run = async () => {
     before = daemon.notifications.length;
     await mentionMe('before notifications go off');
     const beforeOff = await newNotification(before);
-    const setSwitch = async (title, on) => {
-      await click('[data-testid="account-tab"]');
-      await clickText('button', 'Notifications');
-      const toggled = await eventually(
-        () =>
-          js(
-            `const tile = Array.from(document.querySelectorAll('*')).find(
-               (el) => el.childElementCount === 0 && el.textContent === arguments[1]);
-             let box = tile;
-             while (box && !box.querySelector('[aria-checked]')) box = box.parentElement;
-             const toggle = box && box.querySelector('[aria-checked]');
-             if (!toggle) return null;
-             if ((toggle.getAttribute('aria-checked') === 'true') !== arguments[0]) toggle.click();
-             return true;`,
-            on,
-            title
-          ),
-        { ...PATIENCE, what: `the ${title} switch` }
-      );
-      assert.ok(toggled);
-      // The close button of the settings page's header.
-      await js(
-        `const title = Array.from(document.querySelectorAll('header *')).find(
-           (el) => el.childElementCount === 0 && el.textContent === 'Notifications');
-         const header = title && title.closest('header');
-         const buttons = header ? header.querySelectorAll('button') : [];
-         buttons[buttons.length - 1]?.click();`
-      );
-      await eventually(
-        () => js("return !document.body.innerText.includes('Desktop Notifications') || null"),
-        { ...PATIENCE, what: 'the settings to close' }
-      );
+    const setSwitch = async (id, on) => {
+      await appSettings.open('Notifications');
+      await appSettings.set(id, on);
+      await appSettings.close();
     };
-    const setNotifications = (on) => setSwitch('Desktop Notifications', on);
+    const setNotifications = (on) => setSwitch('notifyHere', on);
 
     // With "Show Message Content" off, the notification shown loses its text
     // in place, and the next one names only who wrote.
     assert.match(beforeOff.body, /: .*before notifications go off$/);
     before = daemon.notifications.length;
-    await setSwitch('Show Message Content', false);
+    await setSwitch('notifyContent', false);
     const hidden = await newNotification(before);
     assert.equal(hidden.replacesId, beforeOff.id);
     assert.equal(hidden.body, `New inbox notification from ${friendName}`);
     before = daemon.notifications.length;
     await mentionMe('nobody reads this over a shoulder');
     assert.equal((await newNotification(before)).body, `New inbox notification from ${friendName}`);
-    await setSwitch('Show Message Content', true);
+    await setSwitch('notifyContent', true);
 
     // A deleted message takes its notification along.
     before = daemon.notifications.length;

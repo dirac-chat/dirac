@@ -86,7 +86,7 @@ import { usePinnedRoomIds, usePinnedRooms } from '../../../hooks/usePinnedRooms'
 import { PopOut } from '../../../components/popout';
 import { useCommand } from '../../../../backend/hooks';
 import { useRoomSummary, useRooms } from '../../../hooks/useRooms';
-import { useOpenSpaceSettings } from '../../../state/hooks/spaceSettings';
+import { useOpenSettings } from '../../../features/preferences/useSettingsPlace';
 import { MarkAsReadMenuItem } from '../../../components/MarkAsReadMenuItem';
 import { useJoinedSpaceHierarchy, useSpaceId } from '../../../hooks/useSpaceRooms';
 import { aliasOrRoomId } from '../../../state/rooms';
@@ -116,9 +116,9 @@ const SpaceMenu = forwardRef<HTMLDivElement, SpaceMenuProps>(({ spaceId, request
   );
   const unread = useRoomsUnread(allChild, roomToUnreadAtom);
 
-  const openSettings = useOpenSpaceSettings();
+  const openSettings = useOpenSettings();
   const handleOpenSettings = () => {
-    openSettings(spaceId);
+    openSettings({ room: spaceId });
     requestClose();
   };
 

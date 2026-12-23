@@ -28,7 +28,6 @@ import { CreateBox } from '../src/app/features/create';
 import { ScreenSize, ScreenSizeProvider } from '../src/app/hooks/useScreenSize';
 import { Drawer } from '../src/app/components/drawer/Drawer';
 import { DrawerOrModal } from '../src/app/components/drawer/DrawerOrModal';
-import { SettingsModal } from '../src/app/components/SettingsModal';
 import { RoomTopicViewer } from '../src/app/components/room-topic-viewer';
 import { JoinAddressPrompt } from '../src/app/components/join-address-prompt';
 import { Search } from '../src/app/features/search';
@@ -276,7 +275,7 @@ function Harness() {
           messageMenu
         ))}
       {surface === 'settings' && (
-        <SettingsModal requestClose={close}>
+        <FullScreenView scope="test-settings" title="Settings" requestClose={close}>
           <Box direction="Column">
             <Button onClick={() => setNested(true)}>Open nested confirmation</Button>
             {nested && (
@@ -295,7 +294,7 @@ function Harness() {
               </DrawerOrModal>
             )}
           </Box>
-        </SettingsModal>
+        </FullScreenView>
       )}
       <CreateBox />
       <MessageViewerRenderer />

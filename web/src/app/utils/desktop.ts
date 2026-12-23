@@ -669,12 +669,16 @@ export const shellNotificationPermission = (): Promise<PermissionState> =>
   appCommand('notification_permission');
 
 /**
- * Tells the desktop app whether the user wants notifications, and whether
- * they say what a message says. It shows none while they are off, and closes
- * what it shows when they go off.
+ * Tells the desktop app whether the user wants notifications, whether they
+ * say what a message says, and which accounts stay quiet on this device. It
+ * shows none while they are off or for such an account, and closes what it
+ * shows when that changes.
  */
-export const setShellNotificationSettings = (enabled: boolean, content: boolean): Promise<void> =>
-  invoke('set_notification_settings', { enabled, content });
+export const setShellNotificationSettings = (
+  enabled: boolean,
+  content: boolean,
+  quiet: string[]
+): Promise<void> => invoke('set_notification_settings', { enabled, content, quiet });
 
 /** A notification's picture as the desktop app takes it: the pixels, row by row. */
 const shellPicture = (canvas: HTMLCanvasElement) => {

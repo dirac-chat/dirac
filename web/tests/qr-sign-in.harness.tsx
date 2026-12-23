@@ -12,7 +12,7 @@ import 'folds/dist/style.css';
 import '@fontsource/inter/variable.css';
 import '../src/index.css';
 import '../src/colors.css';
-import { LinkNewDeviceTile } from '../src/app/features/settings/devices/LinkNewDeviceTile';
+import { LinkDevice } from '../src/app/features/preferences/devices/LinkDevice';
 import { Login } from '../src/app/pages/auth/login';
 import { AuthServerProvider } from '../src/app/hooks/useAuthServer';
 import { ClientConfigProvider } from '../src/app/hooks/useClientConfig';
@@ -43,6 +43,26 @@ if (theme)
 const account = login ? 'pending:slot' : '@me:example.org';
 const backend = new MockBackend({ account, pending: login });
 const state = backend.value(login ? 'auth.qr' : 'devices.link', {}, null);
+if (!login)
+  backend.value(
+    'session',
+    {},
+    {
+      userId: account,
+      deviceId: 'DESK',
+      homeserver: 'https://matrix.example.org',
+      sync: 'running',
+      refused: false,
+      roomListLoaded: true,
+      recovery: 'enabled',
+      verified: true,
+      verificationError: false,
+      verificationChecking: false,
+      identityReplaced: false,
+      identityDamaged: false,
+      identityMissing: false,
+    }
+  );
 
 /** The attempts the page started, oldest first, and the answer each waits for. */
 const attempts: { attempt: string; scanned?: number[]; answer: Deferred<never> }[] = [];
@@ -158,7 +178,7 @@ createRoot(document.getElementById('root') as HTMLElement).render(
                 </ServerInfoProvider>
               </AuthServerProvider>
             ) : (
-              <LinkNewDeviceTile verified />
+              <LinkDevice />
             )}
           </div>
         </MemoryRouter>

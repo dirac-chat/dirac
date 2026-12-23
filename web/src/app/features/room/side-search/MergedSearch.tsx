@@ -20,9 +20,8 @@ import { settingsAtom } from '../../../state/settings';
 import { mDirectAtom } from '../../../state/mDirectList';
 import { decodeSearchParamValueArray } from '../../../pages/pathUtils';
 import { DrawerOrModal } from '../../../components/drawer/DrawerOrModal';
-import { SettingsModal } from '../../../components/SettingsModal';
+import { useOpenSettings } from '../../preferences/useSettingsPlace';
 import { PageHero, PageHeroEmpty, PageHeroSection } from '../../../components/page';
-import { Settings, SettingsPages } from '../../settings';
 import {
   MessageSearchParams,
   ResultItem,
@@ -309,7 +308,7 @@ export function MergedSearch({
   const { navigateRoom } = useRoomNavigate();
   const [hour24Clock] = useSetting(settingsAtom, 'hour24Clock');
   const [dateFormatString] = useSetting(settingsAtom, 'dateFormatString');
-  const [settingsOpen, setSettingsOpen] = useState(false);
+  const openSettings = useOpenSettings();
   const [ignoredUsers, ignoredKnown] = useIgnoredUsersKnown();
   const ignoredSenders = useMemo(() => [...ignoredUsers].sort(), [ignoredUsers]);
 
@@ -963,14 +962,6 @@ export function MergedSearch({
 
   return (
     <Box direction="Column" gap="300">
-      {settingsOpen && (
-        <SettingsModal requestClose={() => setSettingsOpen(false)}>
-          <Settings
-            initialPage={SettingsPages.SearchPage}
-            requestClose={() => setSettingsOpen(false)}
-          />
-        </SettingsModal>
-      )}
       {asPage && nothingAsked ? (
         <PageHeroEmpty>
           <PageHeroSection>
@@ -1087,7 +1078,7 @@ export function MergedSearch({
             radii="300"
             variant="Secondary"
             fill="Soft"
-            onClick={() => setSettingsOpen(true)}
+            onClick={() => openSettings({ page: 'storage', at: 'index' })}
           >
             <Text size="B300">Open Search Settings</Text>
           </Button>
@@ -1108,7 +1099,7 @@ export function MergedSearch({
             <button
               type="button"
               className={css.SearchNoticeAction}
-              onClick={() => setSettingsOpen(true)}
+              onClick={() => openSettings({ page: 'indexedRooms' })}
             >
               Choose rooms
             </button>

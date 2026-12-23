@@ -42,6 +42,7 @@ export const REPEAT: { [M in keyof Commands]: Rule<M> } = {
   'accounts.setLabel': 'repeat',
   'accounts.setActive': 'repeat',
   'push.setToken': 'repeat',
+  'storage.use': 'read',
   'prefetch.state': 'read',
   // Replaces the settings, and cleaning to a smaller size again changes nothing.
   'prefetch.setSettings': 'repeat',

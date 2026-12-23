@@ -24,7 +24,7 @@ import type {} from './pack-media.harness';
 import type {} from './received-pictures.harness';
 import type {} from './page-parts.harness';
 import type {} from './room-options.harness';
-import type {} from './search-settings.harness';
+import type {} from './preferences.harness';
 import type {} from './shared-helpers.harness';
 import type {} from './shared-state.harness';
 import type {} from './settings-values.harness';
@@ -77,6 +77,13 @@ declare global {
     diracTestShare: (files: File[], text?: string, receivedAt?: number) => void;
     /** The bundles suite's handle on the `accounts` stream. */
     accountsHandle?: number;
+    /** The stand-ins of the apps' own commands, for the preferences suite. */
+    androidApp: any;
+    desktopApp: any;
+    /** What a stand-in of the browser's question answers. */
+    answer: any;
+    /** The addresses opened in new tabs. */
+    opened: any;
     answerTakeover: any;
     autocompleteBlurs: any;
     avatarTests: any;

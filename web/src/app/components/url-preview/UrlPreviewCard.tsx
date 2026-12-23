@@ -1631,7 +1631,7 @@ function TwitterEmbed({
   // Engagement counts and the post time share one compact "meta" row below the tweet.
   // The timestamp is dimmed and trails the stats so it stays unobtrusive.
   const tweetTimestamp = isProfileLink ? undefined : status?.createdAt;
-  // The post time in the date and time formats chosen in Settings > General.
+  // The post time in the date and time formats chosen in Settings > Appearance.
   const formattedTimestamp = tweetTimestamp
     ? timeDateAndTime(tweetTimestamp, dateFormatString, hour24Clock, timeZone)
     : '';
