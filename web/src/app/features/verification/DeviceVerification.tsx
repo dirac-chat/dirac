@@ -21,12 +21,14 @@ import { IDENTITY_REPLACED_NOTICE, messageKeysDescription } from '../recovery/me
 import { MessageKeysProvider, useMessageKeys } from '../recovery/MessageKeysProvider';
 import { ContainerColor } from '../../styles/ContainerColor.css';
 import {
+  Action,
   deviceOnlyAdvice,
   isLive,
   notVouchedSummary,
   otherDeviceLabel,
   scanFailureText,
   scannerUnverified,
+  stillDue,
 } from './verification';
 import { openVerificationAtom } from '../../state/verificationRequest';
 import { QrCodeView, QrScanner, useCanScan } from './qr';
@@ -39,8 +41,6 @@ const ENDED_ELSEWHERE: Record<EndedElsewhere, string> = {
   canceled: 'Canceled on another device.',
   verified: 'Verified on another device.',
 };
-
-type Action = 'accept' | 'confirm' | 'cancel' | 'mismatch' | 'again' | 'emoji';
 
 function Emojis({ verification }: { verification: Verification }) {
   const { emojis, decimals } = verification;
@@ -311,7 +311,12 @@ export function AccountVerification({ named }: { named: boolean }) {
       </Box>
     );
   }
-  const failed = actedHere && state.status === AsyncStatus.Error;
+  // A failure is told while what failed is still to be done.
+  const failed =
+    actedHere &&
+    state.status === AsyncStatus.Error &&
+    !!last &&
+    stillDue(last.action, verification.phase);
   // A scan that failed: a code that could not be used, or one whose answer
   // did not reach the other side, which stays taken and can be answered
   // again. A cancel after it still shows the dialog.

@@ -7,6 +7,23 @@ export const isLive = (verification: Pick<Verification, 'phase'>): boolean =>
   verification.phase !== 'deviceOnly' &&
   verification.phase !== 'cancelled';
 
+/** What the user can do in a verification. */
+export type Action = 'accept' | 'confirm' | 'cancel' | 'mismatch' | 'again' | 'emoji';
+
+const DUE_IN: Partial<Record<Action, Verification['phase'][]>> = {
+  accept: ['requested', 'ready'],
+  emoji: ['ready'],
+  confirm: ['ready', 'compare', 'confirmed'],
+};
+
+/**
+ * Whether an action is still to be done in this phase: one that failed here
+ * may have gone through after all, as the backend sends it again, and the
+ * verification went on, or ended, without it.
+ */
+export const stillDue = (action: Action, phase: Verification['phase']): boolean =>
+  DUE_IN[action]?.includes(phase) ?? true;
+
 /**
  * What to tell the user when a verification with another user verified only
  * their device: why the account does not vouch for them, and what to do.

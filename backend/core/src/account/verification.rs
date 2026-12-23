@@ -77,7 +77,7 @@ use tokio::sync::watch;
 use super::{Active, walks::asked_again};
 use crate::{
     conn::Emitter,
-    error::{Context, Result, resend_pause},
+    error::{Context, RESENDS, Result, resend_pause},
     util::boxed,
 };
 
@@ -107,6 +107,12 @@ const ANSWERS_PAGES: usize = 4;
 const ANSWERS_AGAIN: Duration = Duration::from_secs(30);
 #[cfg(test)]
 const ANSWERS_AGAIN: Duration = Duration::from_millis(20);
+/// How long at least until what could not be sent in a verification is sent
+/// again without the user, up to ten times that, see `Verifications::insist`.
+#[cfg(not(test))]
+const INSIST: Duration = Duration::from_secs(1);
+#[cfg(test)]
+const INSIST: Duration = Duration::from_millis(20);
 /// How long a request found that way waits at most for the next sync.
 const SETTLE: Duration = Duration::from_secs(3);
 /// How long a request the SDK announces waits before it is followed, by
@@ -499,6 +505,9 @@ struct Flow {
     /// Held while this device's own start of a comparison is on its way: the
     /// other side's is accepted only after it, see `follow_sas`.
     starting: Arc<tokio::sync::Mutex<()>>,
+    /// Held while something that could not be sent is sent again, see
+    /// `Verifications::insist`.
+    insisting: Arc<tokio::sync::Mutex<()>>,
     /// The verification by QR code under way, with its code's content to
     /// tell it apart: the code this device shows, or the other side's once
     /// this device scanned it.
@@ -1312,6 +1321,7 @@ impl Verifications {
                 request: request.clone(),
                 sas: None,
                 starting: Default::default(),
+                insisting: Default::default(),
                 qr: None,
                 can_scan,
                 vouching: false,
@@ -1389,8 +1399,11 @@ impl Verifications {
                             match request.start_sas().await {
                                 Ok(Some(sas)) => return this.follow_sas(&request, sas).await,
                                 Ok(None) => {}
+                                // The request goes by it all the same, and
+                                // nobody is there to try again.
                                 Err(error) => {
                                     tracing::warn!(%error, "could not start the comparison");
+                                    this.insist(&request);
                                 }
                             }
                         }
@@ -1708,6 +1721,7 @@ impl Verifications {
                     let _started = starting.lock().await;
                     if let Err(error) = sas.accept().await {
                         tracing::warn!(%error, "could not accept the comparison");
+                        self.insist(request);
                     }
                 }
                 SasState::KeysExchanged { emojis, decimals } => {
@@ -1901,9 +1915,118 @@ impl Verifications {
         self.update(request, |v| unless_ended(v, change))
     }
 
+    /// Accepts the request.
+    async fn accept(self: &Arc<Self>, flow_id: &str, can_scan: bool) -> Result<()> {
+        let request = self
+            .request_with(flow_id, |flow| flow.can_scan = can_scan)?
+            .request;
+        let accepted = request.accept_with_methods(methods(can_scan)).await;
+        self.sent(&request, accepted)
+            .await
+            .context("accepting the verification")
+    }
+
+    /// The user says that both sides show the same, or that the other side
+    /// shows that it scanned this device's code.
+    async fn confirm(self: &Arc<Self>, flow_id: &str) -> Result<()> {
+        let handles = self.request(flow_id)?;
+        let confirmed = match (handles.sas, handles.qr) {
+            (Some(sas), _) => sas.confirm().await,
+            (None, Some(qr)) if qr.has_been_scanned() => qr.confirm().await,
+            _ => return Err(BackendError::bad_request("nothing to confirm yet")),
+        };
+        self.sent(&handles.request, confirmed)
+            .await
+            .context("confirming the verification")
+    }
+
+    /// The outcome of a step the user took, `step`, which this device has
+    /// taken by now whether the other side could be told or not. If it could
+    /// not, that is sent again at once and a second later, before the user is
+    /// told that it failed.
+    async fn sent(
+        self: &Arc<Self>,
+        request: &VerificationRequest,
+        step: matrix_sdk::Result<()>,
+    ) -> matrix_sdk::Result<()> {
+        let Err(mut error) = step else { return Ok(()) };
+        for pause in RESENDS {
+            sleep(pause).await;
+            match self.send_unsent(request).await {
+                Ok(true) => return Ok(()),
+                // It failed before there was anything to send.
+                Ok(false) => return Err(error),
+                Err(again) => error = again,
+            }
+        }
+        self.insist(request);
+        Err(error)
+    }
+
+    /// Goes on sending what this device could not send in this verification
+    /// until it is sent, or the verification is over: this device moved on
+    /// with it, so the other side would wait for it until it gave up.
+    fn insist(self: &Arc<Self>, request: &VerificationRequest) {
+        let Some(insisting) = self
+            .flow
+            .lock()
+            .unwrap()
+            .as_ref()
+            .filter(|flow| same_flow(&flow.request, request))
+            .map(|flow| flow.insisting.clone())
+        else {
+            return;
+        };
+        let this = self.clone();
+        let request = request.clone();
+        self.keep(spawn(async move {
+            // One at a time: the next finds nothing left to send.
+            let _insisting = insisting.lock().await;
+            for pause in [1, 2, 4, 8].into_iter().chain(std::iter::repeat_n(10, 60)) {
+                sleep(INSIST * pause).await;
+                match this.send_unsent(&request).await {
+                    Ok(_) => return,
+                    Err(error) => {
+                        tracing::debug!(%error, "still cannot send a verification's message");
+                    }
+                }
+            }
+        }));
+    }
+
+    /// Sends what this device could not send in this verification yet, in
+    /// order. Says whether there was anything. What a verification that was
+    /// canceled had to send is dropped.
+    async fn send_unsent(&self, request: &VerificationRequest) -> matrix_sdk::Result<bool> {
+        let Some(starting) = self
+            .flow
+            .lock()
+            .unwrap()
+            .as_ref()
+            .filter(|flow| same_flow(&flow.request, request))
+            .map(|flow| flow.starting.clone())
+        else {
+            return Ok(false);
+        };
+        // A start may be among it, see `follow_comparison`.
+        let _starting = starting.lock().await;
+        let any = request.send_unsent().await?;
+        let sas = self
+            .flow
+            .lock()
+            .unwrap()
+            .as_ref()
+            .filter(|flow| same_flow(&flow.request, request))
+            .and_then(|flow| flow.sas.clone());
+        Ok(match sas {
+            Some(sas) => sas.send_unsent().await? || any,
+            None => any,
+        })
+    }
+
     /// Starts comparing emoji. If the other side's start was taken up first,
     /// the comparison asked for is under way, and there is nothing to start.
-    async fn start_sas(&self, flow_id: &str) -> Result<()> {
+    async fn start_sas(self: &Arc<Self>, flow_id: &str) -> Result<()> {
         let handles = self.request(flow_id)?;
         let request = handles.request;
         // The request moves on to the comparison, which `follow` reports on.
@@ -1914,7 +2037,12 @@ impl Verifications {
         if matches!(started, Ok(Some(_))) || comparison_of(&request.state()).is_some_and(theirs) {
             return Ok(());
         }
-        started.context("starting the comparison")?;
+        if started.is_err() {
+            return self
+                .sent(&request, started.map(|_| ()))
+                .await
+                .context("starting the comparison");
+        }
         Err(BackendError::bad_request(
             "the verification cannot compare emoji now",
         ))
@@ -2311,14 +2439,9 @@ impl Active {
     }
 
     pub(super) async fn accept_verification(&self, params: AcceptVerificationParams) -> Result<()> {
-        let handles = self
-            .verifications
-            .request_with(&params.flow_id, |flow| flow.can_scan = params.can_scan)?;
-        handles
-            .request
-            .accept_with_methods(methods(params.can_scan))
-            .await
-            .context("accepting the verification")?;
+        self.verifications
+            .accept(&params.flow_id, params.can_scan)
+            .await?;
         self.verifications
             .settle_request(&self.client, &params.flow_id)
             .await;
@@ -2411,13 +2534,7 @@ impl Active {
     /// The user says that both devices show the same, or that the other side
     /// shows that it scanned this device's code.
     pub(super) async fn confirm_verification(&self, params: VerificationParams) -> Result<()> {
-        let handles = self.verifications.request(&params.flow_id)?;
-        match (handles.sas, handles.qr) {
-            (Some(sas), _) => sas.confirm().await,
-            (None, Some(qr)) if qr.has_been_scanned() => qr.confirm().await,
-            _ => return Err(BackendError::bad_request("nothing to confirm yet")),
-        }
-        .context("confirming the verification")
+        self.verifications.confirm(&params.flow_id).await
     }
 
     pub(super) async fn cancel_verification(&self, params: CancelVerificationParams) -> Result<()> {
@@ -2445,7 +2562,10 @@ impl Active {
 
 #[cfg(test)]
 mod tests {
-    use matrix_sdk::ruma::{device_id, event_id, room_id, serde::Raw, user_id};
+    use matrix_sdk::{
+        ruma::{device_id, event_id, room_id, serde::Raw, user_id},
+        test_utils::mocks::encryption::Lost,
+    };
     use serde_json::json;
 
     use super::*;
@@ -3190,7 +3310,18 @@ mod tests {
     struct Between {
         server: matrix_sdk::test_utils::mocks::MatrixMockServer,
         sent: Arc<Mutex<matrix_sdk::test_utils::mocks::encryption::PendingToDeviceMessages>>,
+        /// The message that is lost once.
+        losing: Arc<Mutex<Option<Losing>>>,
         _captures: Box<dyn std::any::Any>,
+    }
+
+    /// Which message is lost: the `nth` of its kind, from one, and what of
+    /// it.
+    #[derive(Clone, Copy, Debug)]
+    struct Losing {
+        kind: &'static str,
+        nth: usize,
+        what: Lost,
     }
 
     impl Between {
@@ -3202,7 +3333,18 @@ mod tests {
             let server = MatrixMockServer::new().await;
             server.mock_crypto_endpoints_preset().await;
             let sent = Arc::new(Mutex::new(Default::default()));
-            let captures = server.capture_put_to_device_traffic(sent.clone()).await;
+            let losing: Arc<Mutex<Option<Losing>>> = Default::default();
+            let lost = losing.clone();
+            let captures = server
+                .capture_put_to_device_traffic_losing(sent.clone(), move |kind, _| {
+                    let mut lost = lost.lock().unwrap();
+                    let losing = lost
+                        .as_mut()
+                        .filter(|losing| kind == format!("m.key.verification.{}", losing.kind))?;
+                    losing.nth -= 1;
+                    (losing.nth == 0).then(|| lost.take().unwrap().what)
+                })
+                .await;
             let (alice, bob) = server.set_up_alice_and_bob_for_encryption().await;
             let (smaller, larger) = if one_account {
                 let other = server
@@ -3215,31 +3357,47 @@ mod tests {
             let between = Self {
                 server,
                 sent,
+                losing,
                 _captures: Box::new(captures),
             };
             (between, Side::new(smaller), Side::new(larger))
         }
 
-        /// Brings a side what was sent to it until now.
+        /// Brings a side what was sent to it until now, and a sync with
+        /// nothing, as syncs go on in the app: the SDK sends what it queued
+        /// again with each.
         async fn bring(&self, to: &Side) {
             self.server
                 .sync_back_pending_to_device_messages(self.sent.clone(), &to.client)
                 .await;
+            self.server.mock_sync().ok_and_run(&to.client, |_| {}).await;
         }
 
         /// Brings both sides what they send until `reached`.
         async fn until(&self, what: &str, sides: [&Side; 2], reached: impl Fn() -> bool) {
+            if let Err(shown) = self.reaches(what, sides, reached).await {
+                panic!("{shown}");
+            }
+        }
+
+        /// `until`, or what the sides show if it was never reached.
+        async fn reaches(
+            &self,
+            what: &str,
+            sides: [&Side; 2],
+            reached: impl Fn() -> bool,
+        ) -> std::result::Result<(), String> {
             for _ in 0..200 {
                 for side in sides {
                     self.bring(side).await;
                 }
                 if reached() {
-                    return;
+                    return Ok(());
                 }
                 sleep(Duration::from_millis(20)).await;
             }
             let shown = sides.map(|side| side.shown().phase);
-            panic!("never {what}: the sides show {shown:?}");
+            Err(format!("never {what}: the sides show {shown:?}"))
         }
 
         /// `asks` asks the other side, which accepts, and both can pick how
@@ -3428,5 +3586,112 @@ mod tests {
                 .await;
             assert_eq!(smaller.shown().emojis, larger.shown().emojis);
         }
+    }
+
+    /// What the user does, and once more, as with Try Again, if it failed.
+    async fn act<F: Future<Output = Result<()>>>(
+        action: impl Fn() -> F,
+    ) -> std::result::Result<(), String> {
+        if action().await.is_ok() {
+            return Ok(());
+        }
+        action()
+            .await
+            .map_err(|error| format!("Try Again fails: {}", error.message))
+    }
+
+    /// A verification by emoji from the accept to the end, in which
+    /// `losing` is lost. `picks`: both could scan, and the one that was
+    /// asked picks emoji; otherwise the one that asked starts by itself.
+    async fn verified_losing(losing: Losing, picks: bool) -> std::result::Result<(), String> {
+        let (between, asks, asked) = Between::new(true).await;
+        let sides = [&asks, &asked];
+        let request = asks
+            .client
+            .encryption()
+            .get_device(
+                asked.client.user_id().unwrap(),
+                asked.client.device_id().unwrap(),
+            )
+            .await
+            .unwrap()
+            .unwrap()
+            .request_verification_with_methods(methods(picks))
+            .await
+            .unwrap();
+        let flow_id = request.flow_id();
+        asks.verifications.follow(request.clone(), false, picks);
+        between.bring(&asked).await;
+        let taken = asked
+            .client
+            .encryption()
+            .get_verification_request(asks.client.user_id().unwrap(), flow_id)
+            .await
+            .unwrap();
+        asked.verifications.follow(taken, true, picks);
+
+        *between.losing.lock().unwrap() = Some(losing);
+        act(|| asked.verifications.accept(flow_id, picks)).await?;
+        if picks {
+            let choosing = || sides.iter().all(|side| side.shown().can_scan);
+            between.reaches("ready", sides, choosing).await?;
+            act(|| asked.verifications.start_sas(flow_id)).await?;
+        }
+        let all = |phase| move |sides: [&Side; 2]| sides.iter().all(|s| s.shown().phase == phase);
+        between
+            .reaches("comparing", sides, || {
+                all(VerificationPhase::Compare)(sides)
+            })
+            .await?;
+        assert_eq!(asks.shown().emojis, asked.shown().emojis);
+        act(|| asks.verifications.confirm(flow_id)).await?;
+        act(|| asked.verifications.confirm(flow_id)).await?;
+        between
+            .reaches("done", sides, || {
+                sides.iter().all(|side| side.sas(flow_id).is_done())
+            })
+            .await?;
+        assert!(
+            between.losing.lock().unwrap().is_none(),
+            "{losing:?} was sent"
+        );
+        Ok(())
+    }
+
+    /// Each message of a verification by emoji is lost once, from either
+    /// side: the homeserver did not take it, or took it and its answer was
+    /// lost. With at most one Try Again where the user is told, both sides
+    /// finish.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_message_lost_once_leaves_no_side_waiting() {
+        let mut cases = Vec::new();
+        for (kind, nth) in [
+            ("ready", 1),
+            ("start", 1),
+            ("accept", 1),
+            ("key", 1),
+            ("key", 2),
+            ("mac", 1),
+            ("mac", 2),
+            ("done", 1),
+            ("done", 2),
+        ] {
+            for what in [Lost::Message, Lost::Answer] {
+                for picks in [true, false] {
+                    let losing = Losing { kind, nth, what };
+                    cases.push(async move {
+                        let how = verified_losing(losing, picks).await.err()?;
+                        Some(format!("{losing:?}, picks {picks}: {how}"))
+                    });
+                }
+            }
+        }
+        // Several at a time: each has a server and two devices of its own.
+        let stuck: Vec<_> = stream::iter(cases)
+            .buffer_unordered(6)
+            .filter_map(future::ready)
+            .collect()
+            .await;
+        assert!(stuck.is_empty(), "{}", stuck.join("\n"));
     }
 }

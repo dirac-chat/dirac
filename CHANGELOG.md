@@ -18,6 +18,25 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 - A message you send no longer changes its place for a moment when others write in the room at the same time.
 - In the app on macOS and in Safari, scrolling up through a room keeps its place when older messages join above. The view could jump past a whole page of messages, or stop short.
+### Rooms and search
+
+- The filters of a message search list people by picture and name, those who wrote, were mentioned or reacted lately first, and find them by name as well as by user ID. Nobody moves in the list while you choose.
+- Rooms, sites, kinds of messages, reactions and dates of a message search are chosen in the same box as people. It opens beside the menu instead of over it, ticks what is chosen, and works with the arrow keys. Choose as many as you like: the search starts once the box closes.
+- The filters that are on show the picture of the person or room, or the emoji, and stand beside the filter they belong to.
+- "All filters…" in the menu of the search bar closes the menu.
+### Screen readers and the keyboard
+
+- Screen readers are told more: which room, space or choice is the open one, whether a section, menu or toolbar is open and whether a button is busy, what sets two buttons for one person or file apart, how many unread messages, mentions or invites a room, space or account has, and, once each, that a message failed to send, a download or a call failed, something went wrong in a dialog, the connection was lost or a search has results.
+- With the keyboard, pictures in messages and "Read more" in link previews open with Enter, and closing a menu with Escape goes back to where you were instead of to the top of the window.
+### When your homeserver is slow or refuses requests
+
+- Verifying a device or a person goes on when your homeserver refuses one of its steps or the connection drops for a moment. Dirac sends the step again by itself, and Try Again does so too. Before, one side could wait until the verification ran out.
+- When the answer to setting up your message backup is lost, trying again finishes it. Dirac said that your account has a message backup already until you restarted it.
+- The order and folders of your spaces, and the rooms you pin in your lists, are no longer lost when your homeserver refuses requests or cannot be reached and you close Dirac. What you move or pin there shows at once, and it is added to what you changed on another device meanwhile instead of replacing it.
+- When Dirac starts, your spaces stand in your own order from the first moment. They could show in another order for a blink.
+### Phones and tablets
+
+- On an iPad or iPhone, a flick through a room's history runs on to its end, back and forward. When older or newer messages were added on the way, the view jumped away, at times past hundreds of messages at once.
 - A vote in a poll that could not be sent says so, with the reason, above the message box. Your choice stays on the poll as not counted yet, and you can send it again. Nothing showed that it was lost.
 - A poll that could not be ended says why, and asks again. The question closed as if the poll had ended.
 - A reaction or a pin that failed says why, and whether it was not given or not taken back.
