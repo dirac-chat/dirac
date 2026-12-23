@@ -340,6 +340,11 @@ export const showStore = (list: string, store: ResultStore): void => {
   shownStores.set(list, store);
 };
 
+/** A list opens for another query: it showed nothing yet. */
+export const forgetShown = (list: string): void => {
+  shownStores.delete(list);
+};
+
 /**
  * Forgets the stores of an account, or of one of its logins: identities
  * and lists begin with the account and the login.

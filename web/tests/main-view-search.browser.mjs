@@ -317,6 +317,26 @@ await mainViewSuite((check) => {
     assert.deepEqual(await watched(view), { gone: [], empty: 0 });
   });
 
+  check('a search that was closed leaves nothing to the next one', { at }, async (view) => {
+    await search(view, 'note 7');
+    await count(view, '11 results');
+    await view.button('Close the search').click();
+    await column(view).waitFor({ state: 'detached' });
+    await view.world('holdSearch', 'note 25');
+    await search(view, 'note 25');
+    await count(view, 'Searching…');
+    assert.deepEqual(await shown(view), []);
+    await view.world('answerSearch', 'note 25');
+    await count(view, '11 results');
+    // Asked for once more, the first is there as it was, with nothing asked.
+    await view.button('Close the search').click();
+    await column(view).waitFor({ state: 'detached' });
+    await view.world('holdSearch', 'note 7');
+    await search(view, 'note 7');
+    await count(view, '11 results');
+    assert.deepEqual(await shown(view), [...notes(79, 70), 'note-7']);
+  });
+
   check('a window too narrow for both keeps the search for later', { at }, async (view) => {
     const { page } = view;
     await search(view, 'note');

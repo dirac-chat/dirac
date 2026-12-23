@@ -66,7 +66,14 @@ import type { IndexState } from '../../../../backend/protocol.gen';
 import { useIgnoredUsersKnown } from '../../../hooks/useIgnoredUsers';
 import { scrollWithRows } from '../../../utils/dom';
 import { mergeNewest, mergeTurns, searchDecided } from './mergeSearch';
-import { ResultStore, StoreOrder, lastShownStore, showStore, storeFor } from './resultStore';
+import {
+  ResultStore,
+  StoreOrder,
+  forgetShown,
+  lastShownStore,
+  showStore,
+  storeFor,
+} from './resultStore';
 import { useStoreRemovals } from './useStoreRemovals';
 import { ColumnFilters } from './ColumnFilters';
 import * as css from './MergedSearch.css';
@@ -453,16 +460,17 @@ export function MergedSearch({
   let storeOrder: StoreOrder = 'newest';
   if (order === SearchOrderOldest) storeOrder = 'oldest';
   else if (order === SearchOrderBy.Rank) storeOrder = 'rank';
-  const identity = [
-    account,
-    slot ?? '',
-    scope,
-    term ?? '',
-    storeOrder,
-    queryParams,
-    ignoredSenders.join(' '),
-  ].join('\n');
+  const wanted = [ignoredSenders.join(' '), term ?? '', storeOrder, queryParams].join('\n');
+  const identity = [account, slot ?? '', scope, wanted].join('\n');
   const list = [account, slot ?? '', asPage ? 'page' : 'column'].join('\n');
+  // The rows of a search closed since are not on screen to be kept there. A
+  // list that opens takes over only those of its own query, as in a room of
+  // another space.
+  const listOpen = useRef<string>(undefined);
+  if (listOpen.current !== list) {
+    listOpen.current = list;
+    if (!lastShownStore(list)?.identity.endsWith(`\n${wanted}`)) forgetShown(list);
+  }
   const current = useMemo(() => storeFor(identity, storeOrder), [identity, storeOrder]);
   useSyncExternalStore(current.subscribe, current.getVersion);
   // A new query's store shows once it has something to show (a row, or
