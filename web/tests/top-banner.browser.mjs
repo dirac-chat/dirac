@@ -106,12 +106,17 @@ try {
 
     for (const [name, variant] of variants) {
       const what = `${screen.name}, ${theme}, ${name}`;
+      // From here on the page's clock goes only as far as the suite says.
+      if (!variant.atOnce) {
+        await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 1_000);
+      }
       if (variant.session) await say(page, variant.session);
       else await page.evaluate(() => window.topBanner.serverLost(true));
       if (!variant.atOnce) {
         await page.clock.runFor(3_500);
         assert.equal(await banner(page).count(), 0, `${what}: not shown for a short loss`);
         await page.clock.runFor(1_600);
+        await page.clock.resume();
       }
       const text = page.getByText(variant.text, { exact: true });
       await text.waitFor(PATIENCE);
