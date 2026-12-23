@@ -109,7 +109,8 @@ await mainViewSuite((define) => {
     await page.keyboard.type('note 1');
     await page.keyboard.press('Enter');
     const results = page.getByTestId('search-column');
-    await results.getByText(/^\d+ results$/).waitFor();
+    const found = results.getByText(/^\d+\+ results$/);
+    await found.waitFor();
     await lit(view, undefined);
     const scrolled = () =>
       results.evaluate((column) =>
@@ -148,7 +149,7 @@ await mainViewSuite((define) => {
     await pins.gone();
     await list.button('Close').click();
     await list.gone();
-    await results.getByText(/^\d+ results$/).waitFor();
+    await found.waitFor();
     assert.ok(Math.abs((await scrolled()) - place) <= 1, 'the results are where they were');
     assert.equal(await searches(), asked, 'and were not asked for again');
 
@@ -158,7 +159,7 @@ await mainViewSuite((define) => {
     await page.getByRole('textbox', { name: 'Search messages' }).click();
     await page.keyboard.press('Enter');
     await list.gone();
-    await results.getByText(/^\d+ results$/).waitFor();
+    await found.waitFor();
     await list.toggle.click();
     await list.lists('$note-255');
     await view.button('Members').click();
