@@ -736,17 +736,7 @@ impl Active {
         {
             return;
         }
-        let offline = self.offline();
-        let rooms: Vec<OwnedRoomId> = server
-            .iter()
-            .filter(|room_id| unknown(room_id))
-            // Not one this client is leaving or forgetting.
-            .filter(|room_id| self.membership_actions(room_id).is_multiple_of(2))
-            .filter(|room_id| self.checks().begin(room_id, offline, false))
-            .take(BROUGHT_IN)
-            .cloned()
-            .collect();
-        for room_id in rooms {
+        for room_id in self.to_bring_in(server.iter().filter(|room_id| unknown(room_id))) {
             tracing::info!(room = %room_id, "asking the sync for a room it never sent");
             let active = self.clone();
             self.keep(matrix_sdk::executor::spawn(async move {
@@ -770,6 +760,29 @@ impl Active {
                 tracing::debug!(room = %room_id, "the sync did not send the room");
             }));
         }
+    }
+
+    /// Which of the `unknown` rooms a pass asks for, marked as asked for. Those
+    /// never asked for come first, then the ones asked for longest ago: rooms
+    /// the sync never sends do not keep the others from their turn.
+    fn to_bring_in<'a>(&self, unknown: impl Iterator<Item = &'a OwnedRoomId>) -> Vec<OwnedRoomId> {
+        let offline = self.offline();
+        let mut rooms: Vec<OwnedRoomId> = unknown
+            // Not one this client is leaving or forgetting.
+            .filter(|room_id| self.membership_actions(room_id).is_multiple_of(2))
+            .cloned()
+            .collect();
+        let mut checks = self.checks();
+        rooms.sort_by_key(|room_id| checks.last.get(room_id).copied());
+        rooms.retain({
+            let mut asked = 0;
+            move |room_id| {
+                let asks = asked < BROUGHT_IN && checks.begin(room_id, offline, false);
+                asked += usize::from(asks);
+                asks
+            }
+        });
+        rooms
     }
 
     /// Asks about one room, when the UI asks for the room on screen or the
@@ -2164,6 +2177,29 @@ mod tests {
             unsettled.after(&pass, true, Duration::ZERO),
             (DEFERRED, true)
         );
+        f.end().await;
+    }
+
+    /// Rooms on the homeserver's list that its sync never sends are not asked
+    /// for again and again while others were never asked for.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn rooms_that_never_come_leave_the_others_their_turn() {
+        let f = account_in(&[HALL], |_| nothing(), |_| listing(&[HALL])).await;
+        f.active.checks().apart = Duration::ZERO;
+        let unknown: BTreeSet<OwnedRoomId> = (0..BROUGHT_IN + 5)
+            .map(|n| RoomId::parse(format!("!unknown{n}:example.org")).unwrap())
+            .collect();
+        let pass = || {
+            let rooms = f.active.to_bring_in(unknown.iter());
+            // None of them came.
+            f.active.checks().running.clear();
+            rooms.into_iter().collect::<BTreeSet<_>>()
+        };
+        let first = pass();
+        assert_eq!(first.len(), BROUGHT_IN);
+        let second = pass();
+        assert_eq!(second.len(), BROUGHT_IN);
+        assert_eq!(first.union(&second).count(), unknown.len());
         f.end().await;
     }
 
