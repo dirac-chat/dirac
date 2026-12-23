@@ -1144,6 +1144,17 @@ pub fn bridge<R: Runtime>(app: &AppHandle<R>) {
     );
     tab_command(
         app,
+        "plugin:dirac-host-tauri|copy_secret",
+        |app, arguments| async move {
+            let text: String =
+                serde_json::from_value(arguments.get("text").cloned().unwrap_or_default())
+                    .map_err(|e| e.to_string())?;
+            crate::write_secret(&app, text)?;
+            Ok(serde_json::Value::Null)
+        },
+    );
+    tab_command(
+        app,
         "plugin:dirac-host-tauri|store_encryption",
         |app, _| async move {
             serde_json::to_value(app.state::<HostState>().process.encryption())

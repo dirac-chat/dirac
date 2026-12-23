@@ -355,6 +355,18 @@
           "markdownDescription": "Denies the copy_access_token command without any pre-configured scope."
         },
         {
+          "description": "Enables the copy_secret command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-copy-secret",
+          "markdownDescription": "Enables the copy_secret command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the copy_secret command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-copy-secret",
+          "markdownDescription": "Denies the copy_secret command without any pre-configured scope."
+        },
+        {
           "description": "Enables the discard command without any pre-configured scope.",
           "type": "string",
           "const": "allow-discard",
@@ -595,10 +607,10 @@
           "markdownDescription": "Denies the take_carry command without any pre-configured scope."
         },
         {
-          "description": "Lets the window run the backend: talk to it, check that its answers still come, restart the app when they do not, hand it files, among them the files shared to the app, save files where the user picks or in the download folder, tell how the data on the device is kept, set aside data no key opens, and keep the page's storage and what it is sending.\n#### This default permission set includes:\n\n- `allow-connect`\n- `allow-send`\n- `allow-stage`\n- `allow-discard`\n- `allow-reserve-file`\n- `allow-begin-download`\n- `allow-download`\n- `allow-save`\n- `allow-cancel-save`\n- `allow-stage-share`\n- `allow-amend-share`\n- `allow-store-encryption`\n- `allow-set-aside-unreadable-data`\n- `allow-page-storage-load`\n- `allow-page-storage-write`\n- `allow-page-journal-load`\n- `allow-page-journal-put-part`\n- `allow-page-journal-part`\n- `allow-page-journal-apply`\n- `allow-page-journal-moved`\n- `allow-probe`\n- `allow-restart`\n- `allow-take-carry`",
+          "description": "Lets the window run the backend: talk to it, check that its answers still come, restart the app when they do not, hand it files, among them the files shared to the app, save files where the user picks or in the download folder, copy a secret the page shows (the Recovery Key) marked as one, tell how the data on the device is kept, set aside data no key opens, and keep the page's storage and what it is sending.\n#### This default permission set includes:\n\n- `allow-connect`\n- `allow-send`\n- `allow-stage`\n- `allow-discard`\n- `allow-reserve-file`\n- `allow-copy-secret`\n- `allow-begin-download`\n- `allow-download`\n- `allow-save`\n- `allow-cancel-save`\n- `allow-stage-share`\n- `allow-amend-share`\n- `allow-store-encryption`\n- `allow-set-aside-unreadable-data`\n- `allow-page-storage-load`\n- `allow-page-storage-write`\n- `allow-page-journal-load`\n- `allow-page-journal-put-part`\n- `allow-page-journal-part`\n- `allow-page-journal-apply`\n- `allow-page-journal-moved`\n- `allow-probe`\n- `allow-restart`\n- `allow-take-carry`",
           "type": "string",
           "const": "default",
-          "markdownDescription": "Lets the window run the backend: talk to it, check that its answers still come, restart the app when they do not, hand it files, among them the files shared to the app, save files where the user picks or in the download folder, tell how the data on the device is kept, set aside data no key opens, and keep the page's storage and what it is sending.\n#### This default permission set includes:\n\n- `allow-connect`\n- `allow-send`\n- `allow-stage`\n- `allow-discard`\n- `allow-reserve-file`\n- `allow-begin-download`\n- `allow-download`\n- `allow-save`\n- `allow-cancel-save`\n- `allow-stage-share`\n- `allow-amend-share`\n- `allow-store-encryption`\n- `allow-set-aside-unreadable-data`\n- `allow-page-storage-load`\n- `allow-page-storage-write`\n- `allow-page-journal-load`\n- `allow-page-journal-put-part`\n- `allow-page-journal-part`\n- `allow-page-journal-apply`\n- `allow-page-journal-moved`\n- `allow-probe`\n- `allow-restart`\n- `allow-take-carry`"
+          "markdownDescription": "Lets the window run the backend: talk to it, check that its answers still come, restart the app when they do not, hand it files, among them the files shared to the app, save files where the user picks or in the download folder, copy a secret the page shows (the Recovery Key) marked as one, tell how the data on the device is kept, set aside data no key opens, and keep the page's storage and what it is sending.\n#### This default permission set includes:\n\n- `allow-connect`\n- `allow-send`\n- `allow-stage`\n- `allow-discard`\n- `allow-reserve-file`\n- `allow-copy-secret`\n- `allow-begin-download`\n- `allow-download`\n- `allow-save`\n- `allow-cancel-save`\n- `allow-stage-share`\n- `allow-amend-share`\n- `allow-store-encryption`\n- `allow-set-aside-unreadable-data`\n- `allow-page-storage-load`\n- `allow-page-storage-write`\n- `allow-page-journal-load`\n- `allow-page-journal-put-part`\n- `allow-page-journal-part`\n- `allow-page-journal-apply`\n- `allow-page-journal-moved`\n- `allow-probe`\n- `allow-restart`\n- `allow-take-carry`"
         },
         {
           "description": "Lets the window copy the access token of the account whose Developer Tools page it shows with the switch on, to the system clipboard, without the token reaching the page. Apart from the default set, so that a window is given it on purpose.\n#### This permission set includes:\n\n- `allow-show-developer-tools`\n- `allow-copy-access-token`",

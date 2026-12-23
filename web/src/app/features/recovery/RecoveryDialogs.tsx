@@ -42,7 +42,6 @@ import {
   pageFill,
 } from '../../components/PhonePage';
 import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
-import { copyText } from '../../utils/dom';
 import { saveFile } from '../../utils/desktop';
 import { stopPropagation } from '../../utils/keyboard';
 import {
@@ -53,6 +52,7 @@ import {
   useShownSessionVerification,
 } from '../../../backend/hooks';
 import { BackendError } from '../../../backend/client';
+import { copySecret } from '../../../backend/secretClipboard';
 import type { BackupDeletionPlan, RecoveryKey, ResetProgress } from '../../../backend/protocol.gen';
 import { hasCamera } from '../verification/qr';
 import { BACKUP_DISABLED_EVENT, KEY_BACKUP_EVENT, backupChoice } from './backupChoice';
@@ -605,7 +605,7 @@ function RecoveryKeyDisplay({
   };
 
   const handleCopy = () => {
-    copyText(recoveryKey).then((copied) => attempt({ kind: copied ? 'copied' : 'copyFailed' }));
+    copySecret(recoveryKey).then((copied) => attempt({ kind: copied ? 'copied' : 'copyFailed' }));
   };
 
   return (

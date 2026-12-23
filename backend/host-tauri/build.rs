@@ -6,6 +6,7 @@ const COMMANDS: &[&str] = &[
     "reserve_file",
     "show_developer_tools",
     "copy_access_token",
+    "copy_secret",
     "begin_download",
     "download",
     "save",

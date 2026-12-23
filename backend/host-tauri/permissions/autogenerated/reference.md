@@ -1,6 +1,6 @@
 ## Default Permission
 
-Lets the window run the backend: talk to it, check that its answers still come, restart the app when they do not, hand it files, among them the files shared to the app, save files where the user picks or in the download folder, tell how the data on the device is kept, set aside data no key opens, and keep the page's storage and what it is sending.
+Lets the window run the backend: talk to it, check that its answers still come, restart the app when they do not, hand it files, among them the files shared to the app, save files where the user picks or in the download folder, copy a secret the page shows (the Recovery Key) marked as one, tell how the data on the device is kept, set aside data no key opens, and keep the page's storage and what it is sending.
 
 #### This default permission set includes the following:
 
@@ -9,6 +9,7 @@ Lets the window run the backend: talk to it, check that its answers still come, 
 - `allow-stage`
 - `allow-discard`
 - `allow-reserve-file`
+- `allow-copy-secret`
 - `allow-begin-download`
 - `allow-download`
 - `allow-save`
@@ -163,6 +164,32 @@ Enables the copy_access_token command without any pre-configured scope.
 <td>
 
 Denies the copy_access_token command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`dirac-host-tauri:allow-copy-secret`
+
+</td>
+<td>
+
+Enables the copy_secret command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`dirac-host-tauri:deny-copy-secret`
+
+</td>
+<td>
+
+Denies the copy_secret command without any pre-configured scope.
 
 </td>
 </tr>

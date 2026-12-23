@@ -1172,25 +1172,39 @@ pub(crate) fn copy_token<R: Runtime>(
 ) -> Result<(), String> {
     backend
         .copy_access_token(account, |token| {
-            #[cfg(target_os = "android")]
-            let copied = app
-                .state::<documents::Documents<R>>()
-                .copy_sensitive_text(&token);
-            #[cfg(not(any(target_os = "android", target_os = "ios")))]
-            let copied = {
-                use tauri_plugin_clipboard_manager::ClipboardExt;
-                app.clipboard().write_secret(token)
-            };
-            #[cfg(target_os = "ios")]
-            let copied: Result<(), ()> = {
-                let _ = (app, token);
-                Err(())
-            };
-            copied.map_err(|_| {
-                dirac_protocol::BackendError::internal("could not write to the clipboard")
-            })
+            write_secret(app, token).map_err(dirac_protocol::BackendError::internal)
         })
         .map_err(|error| error.message)
+}
+
+/// Writes a secret to the system clipboard, marked as one: the system
+/// neither previews it nor keeps it in the clipboard's history.
+pub(crate) fn write_secret<R: Runtime>(
+    app: &AppHandle<R>,
+    secret: String,
+) -> Result<(), &'static str> {
+    #[cfg(target_os = "android")]
+    let copied = app
+        .state::<documents::Documents<R>>()
+        .copy_sensitive_text(&secret);
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    let copied = {
+        use tauri_plugin_clipboard_manager::ClipboardExt;
+        app.clipboard().write_secret(secret)
+    };
+    #[cfg(target_os = "ios")]
+    let copied: Result<(), ()> = {
+        let _ = (app, secret);
+        Err(())
+    };
+    copied.map_err(|_| "could not write to the clipboard")
+}
+
+/// Copies a secret the page shows, the Recovery Key, as an access token is
+/// copied (`write_secret`).
+#[tauri::command]
+async fn copy_secret<R: Runtime>(app: AppHandle<R>, text: String) -> Result<(), String> {
+    write_secret(&app, text).map_err(ToOwned::to_owned)
 }
 
 /// Makes a handle to download the attachment at `src`, a `dirac-media`
@@ -1550,6 +1564,7 @@ pub fn init<R: Runtime>(options: Options) -> TauriPlugin<R> {
             reserve_file,
             show_developer_tools,
             copy_access_token,
+            copy_secret,
             begin_download,
             download,
             save,

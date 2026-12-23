@@ -4,6 +4,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+- In the desktop and Android apps, a Recovery Key you copy is marked as a secret, as an access token is: the system shows no preview of it and leaves it out of the clipboard's history.
 - "Copy details" on an error screen says on which kind of page the error came, and names no room, person, message or homeserver, so that you can paste the text into a public report as it is.
 
 ## [v2.0.0-alpha.19] - 2026-12-23

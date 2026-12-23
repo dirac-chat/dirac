@@ -36,7 +36,7 @@ class DocumentsPlugin(private val activity: Activity) : Plugin(activity) {
         try {
             val text = invoke.parseArgs(CopySensitiveTextArgs::class.java).text
                 ?: throw IllegalArgumentException()
-            val clip = ClipData.newPlainText("Access Token", text)
+            val clip = ClipData.newPlainText("Dirac", text)
             clip.description.extras = PersistableBundle().apply {
                 putBoolean("android.content.extra.IS_SENSITIVE", true)
             }
