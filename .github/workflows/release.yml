@@ -5,6 +5,8 @@ name: Release
 # in-app updater reads), and deploys the web client to production.
 # A pre-release (vX.Y.Z-alpha.N, -beta.N, -rc.N; scripts/version.mjs) is released the same
 # way, as a normal release that becomes latest, so the updater carries testers to the next.
+# Everything in a release is compiled in its own run: no job here takes compiled code or
+# Gradle's files from a cache.
 # A manual rehearsal builds and validates those same files and leaves them in Actions artifacts.
 
 on:
@@ -154,6 +156,8 @@ jobs:
       - name: Install the web client's dependencies
         run: npm ci --prefix web
       - uses: ./.github/actions/backend-web
+        with:
+          cache: 'false'
       - name: Every file of the web client fits its deployment
         # Production is deployed after the release is published (the web job below). A file
         # too big for Cloudflare must stop the release here, before anything is public.
@@ -244,11 +248,6 @@ jobs:
             rustup target add aarch64-apple-darwin x86_64-apple-darwin
           fi
           rustc --version
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        # What SignPath signs is built from the source alone.
-        if: env.SIGN_WINDOWS != 'true'
-        with:
-          workspaces: src-tauri
       - name: Install dependencies
         run: |
           npm ci
@@ -531,9 +530,6 @@ jobs:
         run: |
           rustup show active-toolchain || rustup toolchain install
           rustup target add aarch64-linux-android armv7-linux-androideabi
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: src-tauri
       - name: Install dependencies
         run: |
           npm ci
@@ -549,12 +545,11 @@ jobs:
           npx tauri android init
           bash scripts/prepare-android-manifest.sh src-tauri/gen/android
           bash scripts/prepare-android-icons.sh
-      # Gradle's downloads, kept between runs. Here, after the generated project exists: the cache
-      # key is the hash of its build files. The MIT-licensed provider over the Actions cache; only
-      # runs on master write to it.
+      # After the generated project exists, whose Gradle wrapper it checks.
       - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
         with:
           cache-provider: basic
+          cache-disabled: true
           add-job-summary: on-failure
       - name: Build the APK
         env:

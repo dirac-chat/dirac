@@ -511,10 +511,27 @@ test('the app bundle for Google Play comes from the same build and cannot hold u
   assert.ok(!ASSETS.some((asset) => asset.name.endsWith('.aab')));
 });
 
-test('both Android builds cache Gradle and retry only a repository or network failure', () => {
+test('a release takes no compiled code from a cache', () => {
+  const release = workflow('release');
+  assert.doesNotMatch(release, /rust-cache@|actions\/cache/);
+  for (const [name, job] of jobs(release)) {
+    for (const step of job.split(/^      - /m).filter((each) => /setup-gradle@|backend-web$/m.test(each.split('\n')[0]))) {
+      assert.match(step, step.includes('setup-gradle@') ? /^          cache-disabled: true$/m : /^          cache: 'false'$/m, name);
+    }
+  }
+  const action = readFileSync(new URL('../.github/actions/backend-web/action.yml', import.meta.url), 'utf8');
+  assert.match(action, /^inputs:\n  cache:\n    description: .+\n    default: 'true'$/m);
+  const caches = action.split(/^    - /m).filter((step) => /cache@/.test(step));
+  assert.equal(caches.length, 1);
+  assert.match(caches[0], /^      if: inputs\.cache == 'true'$/m);
+  assert.equal(release.match(/uses: \.\/\.github\/actions\/backend-web\n        with:\n          cache: 'false'\n/g).length, 1);
+});
+
+test('both Android builds check the Gradle wrapper and retry only a repository or network failure', () => {
   for (const name of ['release', 'test-builds']) {
     const android = jobs(workflow(name)).get('android');
     const cache = android.indexOf(`      - ${use('gradle/actions/setup-gradle')}\n        with:\n          cache-provider: basic\n`);
+    assert.doesNotMatch(android, /validate-wrappers: false/, name);
     assert.ok(cache > android.indexOf('bash scripts/prepare-android-icons.sh'), name);
     assert.ok(cache < android.indexOf('name: Build the APK'), name);
     assert.doesNotMatch(android, /cache-read-only: false|cache-write-only|cache-provider: enhanced/, name);
