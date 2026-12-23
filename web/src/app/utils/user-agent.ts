@@ -69,6 +69,16 @@ const detectDeviceType = (
   return undefined;
 };
 
+/**
+ * Safari on an iPad asks for pages made for a computer and calls itself a
+ * Mac. A Mac has no touch screen as its main pointer.
+ */
+export const isMacThatIsAnIPad = (
+  userAgent: string,
+  touchPoints: number,
+  fingerFirst: boolean
+): boolean => /Macintosh/.test(userAgent) && touchPoints > 1 && fingerFirst;
+
 export const parseUserAgent = (userAgent = '', uaData?: UserAgentDataHint): ParsedUA => ({
   os: { name: detectOs(userAgent, uaData) },
   browser: { name: detectBrowser(userAgent, uaData) },
@@ -84,7 +94,18 @@ export const ua = (): ParsedUA => {
     const nav = typeof window === 'undefined' ? undefined : window.navigator;
     const uaData = (nav as (Navigator & { userAgentData?: UserAgentDataHint }) | undefined)
       ?.userAgentData;
-    cachedUA = parseUserAgent(nav?.userAgent ?? '', uaData);
+    const userAgent = nav?.userAgent ?? '';
+    cachedUA = parseUserAgent(
+      nav &&
+        isMacThatIsAnIPad(
+          userAgent,
+          nav.maxTouchPoints,
+          !!window.matchMedia?.('(pointer: coarse)').matches
+        )
+        ? userAgent.replace('Macintosh; Intel Mac OS X', 'iPad; CPU OS')
+        : userAgent,
+      uaData
+    );
   }
   return cachedUA;
 };
