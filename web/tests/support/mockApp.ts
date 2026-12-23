@@ -43,6 +43,7 @@ const app = {
               text: null,
               notes: null,
               yes: null,
+              also: null,
               no: 'OK',
               progress: null,
               ...question,

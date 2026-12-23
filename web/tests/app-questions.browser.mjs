@@ -234,6 +234,27 @@ for (const spec of VIEWS) {
     await page.evaluate(() => window.playedApp.tell('update-installing', false));
     await waits.waitFor({ state: 'detached' });
   });
+
+  await check('a third button is an answer of its own', spec, async (at) => {
+    const { dialog, ask, called, until, shot } = at;
+    const seq = await ask({
+      title: 'Keep Dirac running in the background?',
+      text: 'Dirac stays in the tray and opens again from there. You can change this later in Settings.',
+      yes: 'Hide to Tray',
+      also: 'Quit',
+      no: 'Cancel',
+    });
+    await dialog.getByRole('button', { name: 'Hide to Tray' }).waitFor();
+    assert.deepEqual(await dialog.getByRole('button').allInnerTexts(), [
+      'Cancel',
+      'Quit',
+      'Hide to Tray',
+    ]);
+    await fits(at);
+    await shot(`${slug(spec)}-closing`);
+    await dialog.getByRole('button', { name: 'Quit' }).click();
+    await until(() => called('question_answer'), [{ id: 1, rev: seq, yes: false, also: true }]);
+  });
 }
 
 const [WINDOW, , TAB] = VIEWS;

@@ -79,6 +79,8 @@ const linux = () => {
     },
     shown: () => boxes().map(({ title }) => title),
     windows: () => boxes().map(({ title }) => title),
+    /** The window of that title, for `x11.mjs`. */
+    idOf: (title) => Number(boxes().find((one) => one.title === title)?.id),
     width: (title) => {
       const box = boxes().find((one) => one.title === title);
       if (!box) return 0;
@@ -101,8 +103,8 @@ const linux = () => {
       if (!box) throw new Error(`no box "${title}"`);
       const shape = xdotool('getwindowgeometry', '--shell', box.id);
       const size = (name) => Number(new RegExp(`${name}=(\\d+)`).exec(shape)?.[1]);
-      // One or two buttons share the last row, each as wide as the other.
-      const x = Math.round(size('WIDTH') * (yes ? 0.25 : 0.75));
+      // Up to three buttons share the last row, each as wide as the others.
+      const x = Math.round(size('WIDTH') * (yes ? 0.15 : 0.85));
       const y = size('HEIGHT') - 15;
       xdotool('mousemove', '--window', box.id, String(x), String(y), 'click', '1');
     },

@@ -20,6 +20,8 @@ export type AppQuestion = {
   notes: string | null;
   /** The button that says yes; none for what is only to be read. */
   yes: string | null;
+  /** A button for something else than yes and no. */
+  also: string | null;
   no: string;
   /** The share of what is under way that is done, from 0 to 1. */
   progress: number | null;
@@ -127,5 +129,9 @@ export const useToShow = (): number =>
 export const questionOnScreen = followed.onScreen;
 
 /** Answers a question as it stands in this view. */
-export const answerQuestion = ({ id, rev }: AppQuestion, yes: boolean): Promise<boolean> =>
-  appCommand<boolean>('question_answer', { id, rev, yes });
+export const answerQuestion = (
+  { id, rev }: AppQuestion,
+  yes: boolean,
+  also = false
+): Promise<boolean> =>
+  appCommand<boolean>('question_answer', { id, rev, yes, ...(also && { also }) });

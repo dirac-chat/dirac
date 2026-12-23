@@ -552,6 +552,7 @@ fn offer_words(update: &Update) -> Words {
         notes: notes(&update.raw_json, update.body.as_deref()),
         notes_in_box: update.body.as_deref().map(|body| cut(body.trim(), 600)),
         yes: Some("Install".to_owned()),
+        also: None,
         no: "Later".to_owned(),
         progress: None,
     }

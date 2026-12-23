@@ -1,5 +1,5 @@
-//! What the app asks or tells in Dirac's own look: about updates, and before
-//! a restart that would lose a message. A question shows in the views it was
+//! What the app asks or tells in Dirac's own look: about updates, before a
+//! quit or restart that would lose a message, and as its window closes. A question shows in the views it was
 //! asked in: the app's window, a browser tab, or, asked from the tray while
 //! the window is away, a small window of its own (`question_window`). One
 //! answer closes it in all of them.
@@ -99,6 +99,8 @@ pub(crate) struct Words {
     pub(crate) notes_in_box: Option<String>,
     /// The button that says yes; none for what is only to be read.
     pub(crate) yes: Option<String>,
+    /// A button for something else than yes and no.
+    pub(crate) also: Option<String>,
     pub(crate) no: String,
     /// The share of what is under way that is done, when known.
     pub(crate) progress: Option<f64>,
@@ -114,6 +116,7 @@ impl Words {
             notes: None,
             notes_in_box: None,
             yes: None,
+            also: None,
             no: no.to_owned(),
             progress: None,
         }
@@ -128,13 +131,14 @@ impl Words {
             notes: None,
             notes_in_box: None,
             yes: None,
+            also: None,
             no: "OK".to_owned(),
             progress: None,
         }
     }
 
     /// The system's message box with these words.
-    fn boxed(&self) -> Question {
+    fn boxed(&self, id: u64) -> Question {
         Question {
             title: self.title.clone(),
             message: [&self.text, &self.notes_in_box]
@@ -144,10 +148,14 @@ impl Words {
                 .join("\n\n"),
             warning: self.kind == Kind::Warning,
             buttons: match &self.yes {
-                Some(yes) => vec![yes.clone(), self.no.clone()],
+                Some(yes) => [Some(yes), self.also.as_ref(), Some(&self.no)]
+                    .into_iter()
+                    .flatten()
+                    .cloned()
+                    .collect(),
                 None => Vec::new(),
             },
-            update: true,
+            id,
         }
     }
 }
@@ -169,6 +177,24 @@ struct Told {
 pub struct AllTold {
     seq: u64,
     questions: Vec<Told>,
+}
+
+/// What was answered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Pick {
+    Yes,
+    Also,
+    No,
+}
+
+impl Pick {
+    fn of(yes: bool, also: bool) -> Self {
+        match (yes, also) {
+            (true, _) => Self::Yes,
+            (false, true) => Self::Also,
+            (false, false) => Self::No,
+        }
+    }
 }
 
 struct Shown {
@@ -195,9 +221,9 @@ struct Open {
     boxed: Boxed,
     /// Nobody waits for it: the system's box does not take the keyboard.
     unasked: bool,
-    /// Takes the revision that was said yes to, or none.
-    answer: Option<oneshot::Sender<Option<u64>>>,
-    answered: Option<oneshot::Receiver<Option<u64>>>,
+    /// Takes the answer, and the revision it was given to.
+    answer: Option<oneshot::Sender<(Pick, u64)>>,
+    answered: Option<oneshot::Receiver<(Pick, u64)>>,
 }
 
 /// The questions that are open. Only the decisions: the rest of this module
@@ -298,21 +324,26 @@ impl Desk {
     }
 
     /// An answer, to what the question said at `rev`. A yes keeps the
-    /// question on the screen until its owner says what follows; a no closes
-    /// it. Not taken when the question says something else by now, is
+    /// question on the screen until its owner says what follows; anything
+    /// else closes it. Not taken when the question says something else by now, is
     /// answered already or cannot be answered so.
-    fn answer(&mut self, id: u64, rev: u64, yes: bool) -> bool {
+    fn answer(&mut self, id: u64, rev: u64, pick: Pick) -> bool {
         let Some(one) = self.find(id) else {
             return false;
         };
-        if one.rev != rev || (yes && one.words.yes.is_none()) {
+        let offered = match pick {
+            Pick::Yes => one.words.yes.is_some(),
+            Pick::Also => one.words.also.is_some(),
+            Pick::No => true,
+        };
+        if one.rev != rev || !offered {
             return false;
         }
         let Some(answer) = one.answer.take() else {
             return false;
         };
-        let _ = answer.send(yes.then_some(rev));
-        if !yes {
+        let _ = answer.send((pick, rev));
+        if pick != Pick::Yes {
             self.open.retain(|one| one.id != id);
         }
         self.seq += 1;
@@ -348,7 +379,7 @@ impl Desk {
             }
         }
         for (id, rev) in &put_off {
-            self.answer(*id, *rev, false);
+            self.answer(*id, *rev, Pick::No);
         }
         !put_off.is_empty()
     }
@@ -493,7 +524,7 @@ pub(crate) fn show_boxed(app: &AppHandle, id: u64) {
         matches!(one.boxed, Boxed::Open(_))
     };
     if open {
-        message_box::raise(app);
+        message_box::raise(app, id);
     } else {
         ask_in_box(app, id);
     }
@@ -538,15 +569,19 @@ fn ask_in_box(app: &AppHandle, id: u64) {
             let unasked = desk(&app.state::<Questions>())
                 .find(id)
                 .is_some_and(|one| one.unasked);
-            let question = next.1.boxed();
+            let question = next.1.boxed(id);
             let pressed = if unasked && desktop::main_window_on_screen(&app) {
                 message_box::ask(&app, question, Manner::Over { take_focus: false }).await
             } else {
                 message_box::ask_user(&app, question).await
             };
-            let yes = pressed == Some(0) && next.1.yes.is_some();
+            let pick = match pressed {
+                Some(0) if next.1.yes.is_some() => Pick::Yes,
+                Some(1) if next.1.also.is_some() => Pick::Also,
+                _ => Pick::No,
+            };
             let said = desk(&app.state::<Questions>()).box_closed(id);
-            if said.is_some_and(|rev| answer(&app, id, rev, yes, true)) {
+            if said.is_some_and(|rev| answer(&app, id, rev, pick, true)) {
                 return;
             }
             let again = desk(&app.state::<Questions>()).box_words(id);
@@ -568,7 +603,7 @@ pub(crate) fn say(app: &AppHandle, id: u64, words: Words) -> u64 {
     });
     if box_open {
         // It closes, and one with these words opens.
-        message_box::dismiss(app);
+        message_box::dismiss(app, id);
     } else {
         ask_in_box(app, id);
     }
@@ -583,17 +618,38 @@ pub(crate) fn progress(app: &AppHandle, id: u64, share: f64) {
 /// Waits for the answer: the revision that was said yes to, or none when it
 /// was put off or closed.
 pub(crate) async fn answer_to(app: &AppHandle, id: u64) -> Option<u64> {
+    let (pick, rev) = answered(app, id).await?;
+    (pick == Pick::Yes).then_some(rev)
+}
+
+/// The same for a question with three answers, which it closes.
+pub(crate) async fn pick_of(app: &AppHandle, id: u64) -> Pick {
+    let pick = answered(app, id).await.map_or(Pick::No, |(pick, _)| pick);
+    close(app, id);
+    pick
+}
+
+async fn answered(app: &AppHandle, id: u64) -> Option<(Pick, u64)> {
     let answered = desk(&app.state::<Questions>())
         .find(id)
-        .and_then(|one| one.answered.take());
-    match answered {
-        Some(answered) => answered.await.ok().flatten(),
-        None => None,
+        .and_then(|one| one.answered.take())?;
+    answered.await.ok()
+}
+
+/// Brings a question that is open back to someone who did again what it is
+/// about: a page that stopped working since does not keep it.
+pub(crate) fn again(app: &AppHandle, id: u64, view: Option<View>) {
+    let boxed = desk(&app.state::<Questions>())
+        .find(id)
+        .is_some_and(|one| one.boxed != Boxed::No);
+    match view {
+        Some(view) if !boxed => show_in(app, id, view),
+        _ => show_boxed(app, id),
     }
 }
 
 /// Takes an answer from a view, or from the system's box (`by_box`).
-fn answer(app: &AppHandle, id: u64, rev: u64, yes: bool, by_box: bool) -> bool {
+fn answer(app: &AppHandle, id: u64, rev: u64, pick: Pick, by_box: bool) -> bool {
     let box_open = matches!(
         desk(&app.state::<Questions>())
             .find(id)
@@ -601,7 +657,7 @@ fn answer(app: &AppHandle, id: u64, rev: u64, yes: bool, by_box: bool) -> bool {
         Some(Boxed::Open(_))
     );
     let taken = change(app, |desk| {
-        let taken = desk.answer(id, rev, yes);
+        let taken = desk.answer(id, rev, pick);
         // Someone answers in a page again: the box is not needed for what
         // follows.
         if let Some(one) = desk.find(id).filter(|_| taken && !by_box) {
@@ -610,7 +666,7 @@ fn answer(app: &AppHandle, id: u64, rev: u64, yes: bool, by_box: bool) -> bool {
         taken
     });
     if taken && box_open {
-        message_box::dismiss(app);
+        message_box::dismiss(app, id);
     }
     taken
 }
@@ -686,7 +742,7 @@ pub(crate) fn small_closed(app: &AppHandle) {
         .map(|one| (one.id, one.rev))
         .collect();
     for (id, rev) in shown {
-        if !answer(app, id, rev, false, false) {
+        if !answer(app, id, rev, Pick::No, false) {
             change(app, |desk| desk.leave(id, |view| *view == View::Small));
         }
     }
@@ -713,8 +769,9 @@ pub(crate) fn shown_in(app: &AppHandle, view: &View, seq: u64) {
 /// The answer of a page to a question it shows, which says at `rev` what the
 /// person read. Whether it was taken.
 #[tauri::command]
-pub fn question_answer(app: AppHandle, id: u64, rev: u64, yes: bool) -> bool {
-    let taken = answer(&app, id, rev, yes, false);
+pub fn question_answer(app: AppHandle, id: u64, rev: u64, yes: bool, also: Option<bool>) -> bool {
+    let pick = Pick::of(yes, also.unwrap_or(false));
+    let taken = answer(&app, id, rev, pick, false);
     if !taken {
         // The page may have missed what it says now.
         tell(&app);
@@ -734,6 +791,7 @@ mod tests {
             notes: Some("Some notes.".to_owned()),
             notes_in_box: None,
             yes: Some("Install".to_owned()),
+            also: None,
             no: "Later".to_owned(),
             progress: None,
         }
@@ -756,10 +814,10 @@ mod tests {
         assert_eq!(desk.told().questions[0].views, ["window", "one"]);
         let mut answered = desk.find(id).unwrap().answered.take().unwrap();
         let shown = rev(&mut desk, id);
-        assert!(desk.answer(id, shown, false));
-        assert_eq!(answered.try_recv(), Ok(None));
+        assert!(desk.answer(id, shown, Pick::No));
+        assert_eq!(answered.try_recv(), Ok((Pick::No, shown)));
         assert!(desk.told().questions.is_empty());
-        assert!(!desk.answer(id, shown, true), "answered twice");
+        assert!(!desk.answer(id, shown, Pick::Yes), "answered twice");
     }
 
     #[test]
@@ -769,16 +827,16 @@ mod tests {
         desk.show_in(id, View::Window);
         desk.show_in(id, tab("one"));
         let shown = rev(&mut desk, id);
-        assert!(desk.answer(id, shown, true));
-        assert!(!desk.answer(id, shown, true), "installed twice");
-        assert!(!desk.answer(id, shown, false), "put off after the yes");
+        assert!(desk.answer(id, shown, Pick::Yes));
+        assert!(!desk.answer(id, shown, Pick::Yes), "installed twice");
+        assert!(!desk.answer(id, shown, Pick::No), "put off after the yes");
         assert!(desk.told().questions[0].answered);
         // What follows can be answered again.
         desk.say(id, Words::busy("Downloading", "Hide"));
         assert!(!desk.told().questions[0].answered);
         let now = rev(&mut desk, id);
-        assert!(!desk.answer(id, now, true), "nothing to say yes to");
-        assert!(desk.answer(id, now, false));
+        assert!(!desk.answer(id, now, Pick::Yes), "nothing to say yes to");
+        assert!(desk.answer(id, now, Pick::No));
     }
 
     #[test]
@@ -788,11 +846,11 @@ mod tests {
         desk.show_in(id, View::Window);
         let older = rev(&mut desk, id);
         desk.say(id, offer("2.2.0"));
-        assert!(!desk.answer(id, older, true), "a version never shown");
-        assert!(!desk.answer(id, older, false));
+        assert!(!desk.answer(id, older, Pick::Yes), "a version never shown");
+        assert!(!desk.answer(id, older, Pick::No));
         assert_eq!(desk.told().questions[0].words.title, "Dirac 2.2.0");
         let newer = rev(&mut desk, id);
-        assert!(desk.answer(id, newer, true));
+        assert!(desk.answer(id, newer, Pick::Yes));
     }
 
     #[test]
@@ -811,9 +869,9 @@ mod tests {
         assert_eq!(desk.box_words(id), None, "two boxes");
         // A page that comes back shows it too, and its answer is the one.
         desk.show_in(id, View::Window);
-        assert!(desk.answer(id, said, true));
+        assert!(desk.answer(id, said, Pick::Yes));
         assert_eq!(desk.box_closed(id), Some(said));
-        assert!(!desk.answer(id, said, true));
+        assert!(!desk.answer(id, said, Pick::Yes));
         assert_eq!(desk.box_words(id), None);
     }
 
@@ -839,11 +897,28 @@ mod tests {
         // The box did not take the newer words.
         desk.say(id, offer("2.2.0"));
         assert_eq!(desk.box_closed(id), Some(first));
-        assert!(!desk.answer(id, first, true));
+        assert!(!desk.answer(id, first, Pick::Yes));
         let (second, words) = desk.box_words(id).expect("asked again");
         assert_eq!(words.title, "Dirac 2.2.0");
         assert_eq!(desk.box_closed(id), Some(second));
-        assert!(desk.answer(id, second, true));
+        assert!(desk.answer(id, second, Pick::Yes));
+    }
+
+    #[test]
+    fn the_third_button_is_an_answer_only_where_there_is_one() {
+        let mut desk = Desk::default();
+        let id = desk.ask(offer("2.1.0"));
+        assert!(!desk.answer(id, id, Pick::Also));
+        let id = desk.ask(Words {
+            also: Some("Quit".to_owned()),
+            ..offer("2.1.0")
+        });
+        let words = desk.find(id).unwrap().words.boxed(id);
+        assert_eq!(words.buttons, ["Install", "Quit", "Later"]);
+        let mut answered = desk.find(id).unwrap().answered.take().unwrap();
+        assert!(desk.answer(id, id, Pick::Also));
+        assert_eq!(answered.try_recv(), Ok((Pick::Also, id)));
+        assert!(desk.find(id).is_none());
     }
 
     #[test]

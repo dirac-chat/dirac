@@ -17,12 +17,12 @@ export function QuestionBody({
   /** Before the title, where nothing else says whose words these are. */
   mark?: ReactNode;
 }) {
-  const { id, rev, kind, title, text, notes, yes, no, progress, answered } = question;
+  const { id, rev, kind, title, text, notes, yes, also, no, progress, answered } = question;
   const [pressed, setPressed] = useState(false);
   useEffect(() => setPressed(false), [id, rev]);
-  const answer = (say: boolean) => {
+  const answer = (say: boolean, other = false) => {
     if (say) setPressed(true);
-    answerQuestion(question, say).then(
+    answerQuestion(question, say, other).then(
       (taken) => taken || setPressed(false),
       () => setPressed(false)
     );
@@ -58,6 +58,11 @@ export function QuestionBody({
         <Act disabled={answered || pressed} onClick={() => answer(false)}>
           {no}
         </Act>
+        {also && (
+          <Act disabled={answered || pressed} onClick={() => answer(false, true)}>
+            {also}
+          </Act>
+        )}
         {yes && (
           <Act
             tone={kind === 'warning' ? 'Critical' : 'Primary'}

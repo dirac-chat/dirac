@@ -1,7 +1,6 @@
 use crate::{
     after_restart,
-    message_box::{self, Question},
-    questions::{self, Kind, View, Words},
+    questions::{self, Kind, Pick, View, Words},
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -168,7 +167,7 @@ impl DesktopSettingsPayload {
 pub struct DesktopState {
     settings: Mutex<DesktopSettings>,
     is_quitting: AtomicBool,
-    close_prompt_open: AtomicBool,
+    close_question: Mutex<Option<u64>>,
     // Set by the web client while a message it is preparing would be lost by
     // quitting: one this device could not write down, or a file it is
     // uploading straight away.
@@ -181,7 +180,7 @@ pub struct DesktopState {
     // stopped taking submissions, and whether it is still preparing a
     // message that closing the app would lose.
     update_block_ack: Mutex<Option<mpsc::Sender<bool>>>,
-    quit_prompt_open: AtomicBool,
+    leave_question: Mutex<Option<u64>>,
     tray: Option<TrayState>,
     // The proxy the webview was actually created with; differs from the saved
     // setting after an edit, until the app restarts.
@@ -711,7 +710,7 @@ fn answer_tabs(app: &AppHandle) {
         let id = argument(&arguments, "id")?;
         let rev = argument(&arguments, "rev")?;
         let yes = argument(&arguments, "yes")?;
-        answer(questions::question_answer(app, id, rev, yes))
+        answer(questions::question_answer(app, id, rev, yes, None))
     });
     tab_command(app, "set_sends_in_hand", |app, arguments| async move {
         let pending = argument(&arguments, "pending")?;
@@ -750,11 +749,11 @@ pub fn setup(app: &mut App, away: bool) -> tauri::Result<()> {
     app.manage(DesktopState {
         settings: Mutex::new(settings),
         is_quitting: AtomicBool::new(false),
-        close_prompt_open: AtomicBool::new(false),
+        close_question: Mutex::new(None),
         sends_in_hand: AtomicBool::new(false),
         sends_in_tabs: Mutex::new(HashSet::new()),
         update_block_ack: Mutex::new(None),
-        quit_prompt_open: AtomicBool::new(false),
+        leave_question: Mutex::new(None),
         tray,
         launch_proxy_url,
         proxy_supported: webview_proxy_supported(),
@@ -1223,7 +1222,8 @@ pub fn handle_menu_event(app: &AppHandle, event: tauri::menu::MenuEvent) {
     }
 
     if event.id() == TRAY_QUIT_ID || event.id() == APP_QUIT_ID {
-        request_app_leave(app, &state, Leave::Quit, None);
+        let view = questions::from_the_tray(app);
+        request_app_leave(app, &state, Leave::Quit, Some(view));
     }
 }
 
@@ -1302,7 +1302,7 @@ pub fn handle_window_event(window: &Window, event: &WindowEvent) {
         };
 
         if !close_to_tray_enabled {
-            request_app_leave(window.app_handle(), &state, Leave::Quit, None);
+            request_app_leave(window.app_handle(), &state, Leave::Quit, Some(View::Window));
             return;
         }
 
@@ -1318,54 +1318,59 @@ pub fn handle_window_event(window: &Window, event: &WindowEvent) {
             return;
         }
 
-        if state
-            .close_prompt_open
-            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-            .is_err()
-        {
-            return;
-        }
-
         let app = window.app_handle().clone();
+        let Some(question) = ask_once(&app, &state.close_question, Some(View::Window), || {
+            Words {
+            yes: Some(PROMPT_HIDE_LABEL.to_owned()),
+            also: Some(PROMPT_QUIT_LABEL.to_owned()),
+            no: PROMPT_CANCEL_LABEL.to_owned(),
+            ..Words::tell(
+                Kind::Plain,
+                "Keep Dirac running in the background?",
+                "Dirac stays in the tray and opens again from there. You can change this later in Settings.",
+            )
+        }
+        }) else {
+            return;
+        };
         tauri::async_runtime::spawn(async move {
-            let question = Question {
-                title: "Keep Dirac running in the background?".to_owned(),
-                message: "Closing the window will keep Dirac running in the tray so you can reopen it quickly. You can change this later in Desktop settings.".to_owned(),
-                warning: false,
-                buttons: [PROMPT_HIDE_LABEL, PROMPT_QUIT_LABEL, PROMPT_CANCEL_LABEL]
-                    .map(str::to_owned)
-                    .to_vec(),
-                update: false,
-            };
-            let result = message_box::ask_user(&app, question).await;
-
-            let Some(state) = app.try_state::<DesktopState>() else {
+            let pick = questions::pick_of(&app, question).await;
+            if pick == Pick::No {
                 return;
-            };
-
-            state.close_prompt_open.store(false, Ordering::SeqCst);
-
-            match result {
-                Some(0) => {
-                    if let Err(err) = mark_close_warning_seen(&app, &state) {
-                        eprintln!("failed to persist close warning state: {err}");
-                    }
-
-                    if let Err(err) = hide_main_window(&app, &state) {
-                        eprintln!("failed to hide main window after close prompt: {err}");
-                    }
-                }
-                Some(1) => {
-                    if let Err(err) = mark_close_warning_seen(&app, &state) {
-                        eprintln!("failed to persist close warning state: {err}");
-                    }
-
-                    request_app_leave(&app, &state, Leave::Quit, None);
-                }
-                _ => {}
+            }
+            let state = app.state::<DesktopState>();
+            if let Err(err) = mark_close_warning_seen(&app, &state) {
+                eprintln!("failed to persist close warning state: {err}");
+            }
+            if pick == Pick::Also {
+                request_app_leave(&app, &state, Leave::Quit, Some(View::Window));
+            } else if let Err(err) = hide_main_window(&app, &state) {
+                eprintln!("failed to hide main window after close prompt: {err}");
             }
         });
     }
+}
+
+/// Asks in `view`, or without one in the system's box, unless it is asked
+/// already: then the question comes to the front again, and nothing is
+/// returned.
+fn ask_once(
+    app: &AppHandle,
+    asked: &Mutex<Option<u64>>,
+    view: Option<View>,
+    words: impl FnOnce() -> Words,
+) -> Option<u64> {
+    let mut asked = asked.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(open) = asked.filter(|id| questions::is_open(app, *id)) {
+        questions::again(app, open, view);
+        return None;
+    }
+    let id = questions::ask(app, words(), view.as_slice(), false);
+    if view.is_none() {
+        questions::show_boxed(app, id);
+    }
+    *asked = Some(id);
+    Some(id)
 }
 
 fn handle_toggle_visibility(app: &AppHandle) -> tauri::Result<()> {
@@ -1398,27 +1403,15 @@ fn request_app_leave(app: &AppHandle, state: &DesktopState, leave: Leave, view: 
         leave_app(app, state, leave, asked_in);
         return;
     }
-    if state
-        .quit_prompt_open
-        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-        .is_err()
-    {
+    let asked = view.clone();
+    let words = || words_losing_sends(leave, true);
+    let Some(question) = ask_once(app, &state.leave_question, asked, words) else {
         return;
-    }
+    };
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        let confirmed = match (&leave, &view) {
-            (Leave::Restart, Some(view)) => {
-                ask_before_restart(&app, std::slice::from_ref(view), true).await
-            }
-            _ => confirm_losing_sends(&app, leave).await,
-        };
-        let Some(state) = app.try_state::<DesktopState>() else {
-            return;
-        };
-        state.quit_prompt_open.store(false, Ordering::SeqCst);
-        if confirmed {
-            leave_app(&app, &state, leave, view.as_slice());
+        if questions::pick_of(&app, question).await == Pick::Yes {
+            leave_app(&app, &app.state::<DesktopState>(), leave, view.as_slice());
         }
     });
 }
@@ -1436,58 +1429,48 @@ pub fn hold_exit_request(app: &AppHandle) -> bool {
     if state.is_quitting.load(Ordering::SeqCst) || !state.sends_in_hand.load(Ordering::SeqCst) {
         return false;
     }
-    request_app_leave(app, &state, Leave::Quit, None);
+    request_app_leave(
+        app,
+        &state,
+        Leave::Quit,
+        Some(questions::from_the_tray(app)),
+    );
     true
 }
 
-/// Asks whether to quit or restart although a message being prepared is then
-/// lost. Waits until it is answered.
-pub async fn confirm_losing_sends(app: &AppHandle, leave: Leave) -> bool {
-    let (title, message, confirm) = match leave {
-        Leave::Quit => (
+/// The question whether to quit or restart although a message being prepared
+/// is then lost. The app's window did not say whether there is one when it
+/// is not `known`.
+fn words_losing_sends(leave: Leave, known: bool) -> Words {
+    let (title, text, yes) = match (leave, known) {
+        (Leave::Quit, _) => (
             "Quit before the message is sent?",
             "Dirac is still preparing a message to send. If you quit now, the message is lost.",
             PROMPT_QUIT_ANYWAY_LABEL,
         ),
-        Leave::Restart => (
+        (Leave::Restart, true) => (
             "Restart before the message is sent?",
             "Dirac is still preparing a message to send. If you restart now, the message is lost.",
             PROMPT_RESTART_ANYWAY_LABEL,
         ),
-    };
-    let question = Question {
-        title: title.to_owned(),
-        message: message.to_owned(),
-        warning: true,
-        buttons: vec![confirm.to_owned(), PROMPT_CANCEL_LABEL.to_owned()],
-        update: false,
-    };
-    message_box::ask_user(app, question).await == Some(0)
-}
-
-/// The same question about a restart, asked in `views`. The app's window did
-/// not say whether there is such a message when it is not `known`.
-pub async fn ask_before_restart(app: &AppHandle, views: &[View], known: bool) -> bool {
-    let (title, text) = if known {
-        (
-            "Restart before the message is sent?",
-            "Dirac is still preparing a message to send. If you restart now, the message is lost.",
-        )
-    } else {
-        (
+        (Leave::Restart, false) => (
             "Restart without an answer?",
             "Dirac's window does not respond. If it is still preparing a message to send, the message is lost.",
-        )
+            PROMPT_RESTART_ANYWAY_LABEL,
+        ),
     };
-    let words = Words {
-        yes: Some(PROMPT_RESTART_ANYWAY_LABEL.to_owned()),
+    Words {
+        yes: Some(yes.to_owned()),
         no: PROMPT_CANCEL_LABEL.to_owned(),
         ..Words::tell(Kind::Warning, title, text)
-    };
+    }
+}
+
+/// Asks in `views` before an update restarts the app.
+pub async fn ask_before_restart(app: &AppHandle, views: &[View], known: bool) -> bool {
+    let words = words_losing_sends(Leave::Restart, known);
     let id = questions::ask(app, words, views, false);
-    let yes = questions::answer_to(app, id).await.is_some();
-    questions::close(app, id);
-    yes
+    questions::pick_of(app, id).await == Pick::Yes
 }
 
 fn leave_app(app: &AppHandle, state: &DesktopState, leave: Leave, asked_in: &[View]) {

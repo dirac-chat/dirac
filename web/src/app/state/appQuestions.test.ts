@@ -11,6 +11,7 @@ const QUESTION: AppQuestion = {
   text: null,
   notes: null,
   yes: 'Install',
+  also: null,
   no: 'Later',
   progress: null,
 };

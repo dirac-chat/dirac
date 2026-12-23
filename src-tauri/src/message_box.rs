@@ -1,6 +1,5 @@
-//! The desktop app's own message boxes: those that answer something the user
-//! just did (closing the window, quitting while a message is being
-//! prepared), and what `questions` asks when no page shows it.
+//! The desktop app's own message boxes, for what `questions` asks when no
+//! page shows it.
 //! They do not stand in the way: over the main window while it is on screen,
 //! above it whatever else is in front, without disabling it. A box that
 //! comes by itself does not take the keyboard from someone typing; one that
@@ -26,9 +25,10 @@ pub(crate) struct Question {
     pub(crate) warning: bool,
     /// Its buttons, the default first; none for OK alone.
     pub(crate) buttons: Vec<String>,
-    /// One of `questions`, which [`raise`] and [`dismiss`] address: one at
-    /// a time.
-    pub(crate) update: bool,
+    /// The number `questions` gave it, by which [`raise`] and [`dismiss`]
+    /// find its box.
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    pub(crate) id: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -127,49 +127,52 @@ pub(crate) async fn ask_user(app: &AppHandle, question: Question) -> Option<usiz
 
 /// Closes what is open without an answer. It stays on macOS, where its
 /// answer then counts for nothing.
-pub(crate) fn dismiss(app: &AppHandle) {
+pub(crate) fn dismiss(app: &AppHandle, id: u64) {
     #[cfg(windows)]
     {
         let _ = app;
-        win::dismiss();
+        win::dismiss(id);
     }
     #[cfg(target_os = "linux")]
     {
-        let _ = app.run_on_main_thread(gtk_box::dismiss);
+        let _ = app.run_on_main_thread(move || gtk_box::dismiss(id));
     }
     #[cfg(target_os = "macos")]
-    let _ = app;
+    let _ = (app, id);
 }
 
 /// Brings what is open to the front: the user chose the menu item.
-pub(crate) fn raise(app: &AppHandle) {
+pub(crate) fn raise(app: &AppHandle, id: u64) {
     #[cfg(windows)]
     {
-        if win::owned() {
+        if win::owned(id) {
             surface(app);
         }
-        win::raise();
+        win::raise(id);
     }
     #[cfg(target_os = "linux")]
     {
         let raised_by = app.clone();
         let away = !desktop::main_window_on_screen(app);
         let _ = app.run_on_main_thread(move || {
-            if away && gtk_box::owned() {
+            if away && gtk_box::owned(id) {
                 surface(&raised_by);
                 // The window comes up through the event loop, after this:
                 // the box goes above it once it has.
                 gtk::glib::timeout_add_local_once(
                     std::time::Duration::from_millis(200),
-                    gtk_box::raise,
+                    move || gtk_box::raise(id),
                 );
             } else {
-                gtk_box::raise();
+                gtk_box::raise(id);
             }
         });
     }
     #[cfg(target_os = "macos")]
-    surface(app);
+    {
+        let _ = id;
+        surface(app);
+    }
 }
 
 fn surface(app: &AppHandle) {
@@ -182,7 +185,7 @@ fn surface(app: &AppHandle) {
 mod win {
     use std::{
         cell::Cell,
-        sync::atomic::{AtomicIsize, Ordering},
+        sync::{Mutex, MutexGuard, PoisonError},
     };
 
     use windows::{
@@ -214,8 +217,19 @@ mod win {
     /// The first button's ID; the others follow.
     const FIRST: i32 = 100;
 
-    /// The update box that is open; 0 when none is.
-    static OPEN: AtomicIsize = AtomicIsize::new(0);
+    /// The boxes that are open, by their questions.
+    static OPEN: Mutex<Vec<(u64, isize)>> = Mutex::new(Vec::new());
+
+    fn open() -> MutexGuard<'static, Vec<(u64, isize)>> {
+        OPEN.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn box_of(id: u64) -> Option<HWND> {
+        open()
+            .iter()
+            .find(|(one, _)| *one == id)
+            .map(|(_, window)| handle(*window))
+    }
 
     thread_local! {
         /// The main window, for the box shown on this thread.
@@ -227,8 +241,8 @@ mod win {
         /// The main window's thread, whose input this thread shares while
         /// the box is being shown; 0 when it does not.
         static SHARING: Cell<u32> = const { Cell::new(0) };
-        /// Whether the box shown on this thread is the update box.
-        static UPDATE: Cell<bool> = const { Cell::new(false) };
+        /// The question of the box shown on this thread.
+        static ID: Cell<u64> = const { Cell::new(0) };
     }
 
     fn wide(text: &str) -> Vec<u16> {
@@ -282,7 +296,7 @@ mod win {
         OWNER.set(owner.unwrap_or(0));
         QUIET.set(!take_focus);
         IN_FRONT.set(take_focus && owner.is_none());
-        UPDATE.set(question.update);
+        ID.set(question.id);
         // A box that must not take the keyboard is kept from being
         // activated as it is shown (a hook on this thread, the box's). Alone,
         // that left no window active at all, Windows having handed the
@@ -309,9 +323,7 @@ mod win {
         if let Some(hook) = hook {
             let _ = unsafe { UnhookWindowsHookEx(hook) };
         }
-        if question.update {
-            OPEN.store(0, Ordering::SeqCst);
-        }
+        open().retain(|(id, _)| *id != question.id);
         if let Err(err) = shown {
             eprintln!("failed to show the box: {err}");
             return None;
@@ -334,9 +346,7 @@ mod win {
         match notification {
             // Made, not shown yet.
             TDN_CREATED => {
-                if UPDATE.get() {
-                    OPEN.store(window.0 as isize, Ordering::SeqCst);
-                }
+                open().push((ID.get(), window.0 as isize));
                 let owner = OWNER.get();
                 if owner != 0 {
                     unsafe { own(window, handle(owner)) };
@@ -354,7 +364,7 @@ mod win {
                     let _ = unsafe { SetForegroundWindow(window) };
                 }
             }
-            TDN_DESTROYED if UPDATE.get() => OPEN.store(0, Ordering::SeqCst),
+            TDN_DESTROYED => open().retain(|(id, _)| *id != ID.get()),
             _ => {}
         }
         S_OK
@@ -435,24 +445,22 @@ mod win {
         unsafe { CallNextHookEx(None, code, wparam, lparam) }
     }
 
-    pub(super) fn dismiss() {
-        let open = OPEN.load(Ordering::SeqCst);
-        if open != 0 {
-            let _ = unsafe { PostMessageW(Some(handle(open)), WM_CLOSE, WPARAM(0), LPARAM(0)) };
+    pub(super) fn dismiss(id: u64) {
+        if let Some(window) = box_of(id) {
+            let _ = unsafe { PostMessageW(Some(window), WM_CLOSE, WPARAM(0), LPARAM(0)) };
         }
     }
 
     /// Whether the open box has the main window as its owner.
-    pub(super) fn owned() -> bool {
-        let open = OPEN.load(Ordering::SeqCst);
-        open != 0
-            && unsafe { GetWindow(handle(open), GW_OWNER) }.is_ok_and(|owner| !owner.is_invalid())
+    pub(super) fn owned(id: u64) -> bool {
+        box_of(id).is_some_and(|window| {
+            unsafe { GetWindow(window, GW_OWNER) }.is_ok_and(|owner| !owner.is_invalid())
+        })
     }
 
-    pub(super) fn raise() {
-        let open = OPEN.load(Ordering::SeqCst);
-        if open != 0 {
-            let _ = unsafe { SetForegroundWindow(handle(open)) };
+    pub(super) fn raise(id: u64) {
+        if let Some(window) = box_of(id) {
+            let _ = unsafe { SetForegroundWindow(window) };
         }
     }
 }
@@ -466,8 +474,19 @@ mod gtk_box {
     use super::{Manner, Question};
 
     thread_local! {
-        /// The update box that is open, and whether it has an owner.
-        static OPEN: RefCell<Option<(gtk::MessageDialog, bool)>> = const { RefCell::new(None) };
+        /// The boxes that are open, by their questions, and whether each
+        /// has an owner.
+        static OPEN: RefCell<Vec<(u64, gtk::MessageDialog, bool)>> =
+            const { RefCell::new(Vec::new()) };
+    }
+
+    fn box_of(id: u64) -> Option<(gtk::MessageDialog, bool)> {
+        OPEN.with(|open| {
+            open.borrow()
+                .iter()
+                .find(|(one, ..)| *one == id)
+                .map(|(_, dialog, owned)| (dialog.clone(), *owned))
+        })
     }
 
     pub(super) fn show(
@@ -504,7 +523,7 @@ mod gtk_box {
         let take_focus = manner != Manner::Over { take_focus: false };
         dialog.set_focus_on_map(take_focus);
         let done = Cell::new(Some(done));
-        let update = question.update;
+        let id = question.id;
         dialog.connect_response(move |dialog, response| {
             if let Some(done) = done.take() {
                 let pressed = match response {
@@ -513,37 +532,30 @@ mod gtk_box {
                 };
                 let _ = done.send(pressed);
             }
-            if update {
-                OPEN.with(|open| open.borrow_mut().take());
-            }
+            OPEN.with(|open| open.borrow_mut().retain(|(one, ..)| *one != id));
             unsafe { dialog.destroy() };
         });
         dialog.show_all();
         if take_focus {
             dialog.present();
         }
-        if update {
-            OPEN.with(|open| *open.borrow_mut() = Some((dialog, owned)));
-        }
+        OPEN.with(|open| open.borrow_mut().push((id, dialog, owned)));
     }
 
-    pub(super) fn dismiss() {
+    pub(super) fn dismiss(id: u64) {
         // Its answer takes it out of `OPEN`.
-        let open = OPEN.with(|open| open.borrow().as_ref().map(|(dialog, _)| dialog.clone()));
-        if let Some(dialog) = open {
+        if let Some((dialog, _)) = box_of(id) {
             dialog.response(gtk::ResponseType::DeleteEvent);
         }
     }
 
-    pub(super) fn owned() -> bool {
-        OPEN.with(|open| open.borrow().as_ref().is_some_and(|(_, owned)| *owned))
+    pub(super) fn owned(id: u64) -> bool {
+        box_of(id).is_some_and(|(_, owned)| owned)
     }
 
-    pub(super) fn raise() {
-        OPEN.with(|open| {
-            if let Some((dialog, _)) = &*open.borrow() {
-                dialog.present();
-            }
-        });
+    pub(super) fn raise(id: u64) {
+        if let Some((dialog, _)) = box_of(id) {
+            dialog.present();
+        }
     }
 }
