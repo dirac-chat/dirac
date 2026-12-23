@@ -134,6 +134,14 @@ export const List = style([
   },
 ]);
 
+// Lists and quotes further within each other than anyone writes them go no
+// further in, so that there is room for their words on a phone.
+const MOST_INDENTED = 6;
+globalStyle(`:is(${List}, ${BlockQuote}) `.repeat(MOST_INDENTED + 1).trim(), {
+  paddingLeft: 0,
+  borderLeftWidth: 0,
+});
+
 /** A table is as wide as its words need, and scrolls in its message when that is too wide. */
 export const TableScroll = style([MarginSpaced, { maxWidth: '100%', overflowX: 'auto' }]);
 export const Table = style({ borderCollapse: 'collapse' });

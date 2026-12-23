@@ -2,6 +2,7 @@
 // what other apps and bridges write, on a phone and on a computer, in light and
 // in dark, to the eye, to a screen reader and when it is copied. What a message
 // must never do is checked in message-html. See the README.
+/* eslint-disable no-await-in-loop, no-loop-func, no-restricted-syntax */
 
 import assert from 'node:assert/strict';
 import { openHarnessBrowser } from './support/harnessBrowser.mjs';
@@ -396,6 +397,8 @@ const WIDE =
   `<table><tr>${COLUMNS.map((name) => `<th>${name}</th>`).join('')}</tr>` +
   `<tr>${COLUMNS.map(() => '<td>high tide</td>').join('')}</tr></table>`;
 NARROW['a wide table'] = html(WIDE);
+NARROW['a quote deep within others'] = html(`${'<blockquote>'.repeat(40)}deep down`);
+NARROW['a list deep within others'] = html(`${'<ul><li>a'.repeat(40)} deep down`);
 NARROW['a long word in a table'] = html(`<table><tr><td>${LONG}</td><td>b</td></tr></table>`);
 
 await check('a wide table scrolls in its message, its words whole', async () => {
@@ -421,19 +424,34 @@ await check('a wide table scrolls in its message, its words whole', async () => 
 });
 
 for (const width of [320, 414, 768]) {
-  // eslint-disable-next-line no-await-in-loop
   await open(width);
-  // eslint-disable-next-line no-await-in-loop, no-loop-func
   await check(`nothing reaches out of its message at ${width} pixels`, async () => {
-    const messages = await show(...Object.values(NARROW));
-    // What a row has beside its words may stand further out.
-    const usual = await reachOut(rows.first());
-    const out = await Promise.all(messages.map(reachOut));
-    const names = Object.keys(NARROW).filter((_, index) => out[index] > usual + 1);
-    assert.deepEqual(names, [], `${out}`);
+    const kinds = Object.entries(NARROW);
+    const out = [];
+    // A few at a time: the timeline draws only those near the screen.
+    for (let from = 0; from < kinds.length; from += 6) {
+      const some = kinds.slice(from, from + 6);
+      const messages = await show(...some.map(([, message]) => message));
+      // What a row has beside its words may stand further out.
+      const usual = await reachOut(rows.first());
+      const reached = await Promise.all(messages.map(reachOut));
+      some.forEach(([kind], index) => {
+        if (reached[index] > usual + 1) out.push(`${kind}: ${reached[index]}`);
+      });
+    }
+    assert.deepEqual(out, []);
     assert.equal(
       await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth),
       false
+    );
+    // Each level goes further in, and leaves room for words.
+    const [quotes] = await show(html(`${'<blockquote>'.repeat(5)}deep`));
+    const lefts = await quotes
+      .locator('blockquote')
+      .evaluateAll((all) => all.map((e) => e.getBoundingClientRect().left));
+    assert.ok(
+      lefts.every((left, index) => index === 0 || left > lefts[index - 1]),
+      `${lefts}`
     );
   });
 }
@@ -482,9 +500,7 @@ const contrasts = (row) =>
   });
 
 for (const theme of ['light', 'dark']) {
-  // eslint-disable-next-line no-await-in-loop
   await open(1300, theme);
-  // eslint-disable-next-line no-await-in-loop, no-loop-func
   await check(`every kind of text can be read in the ${theme} theme`, async () => {
     const messages = await show(
       text('plain https://example.org'),

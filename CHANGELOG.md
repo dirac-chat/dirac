@@ -26,6 +26,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - A message whose formatted text is empty or cannot be shown keeps its line breaks. All of it stood in one line.
 - Words between two colons, such as `: note to self :`, are as large as any other text. They were taken for a custom emoji and shown larger.
 - A table in a message has lines between its cells, keeps its words whole and scrolls sideways when it is too wide. On a phone its columns shrank to single letters.
+- Quotes and lists many levels deep, as some bridges and mailing lists make them, stay within their message on a phone. The words ran off the screen.
 - A link whose words are an address in bold or italics is one link. It was two, one inside the other.
 - Code within a line looks like code also when the app it comes from names its language.
 - Underscores within a word stay as they are, as in `my_file_name.txt`. A part of the word went out in italics or underlined, without its underscores.
