@@ -26,6 +26,7 @@ import { useOpenVerification } from '../../hooks/useOpenVerification';
 import { signInNotice, signInRequest } from '../../state/verificationRequest';
 import { deviceVerification } from '../../features/recovery/recoveryNeed';
 import { useAlive } from '../../hooks/useAlive';
+import { useRefuseStrayFiles } from '../../hooks/useFileDrop';
 import { accountDeliveryLedger } from '../../notifications/delivery';
 import { claimNotification } from '../../notifications/backend';
 import { isSealed, notificationBody } from '../../notifications/body';
@@ -739,6 +740,7 @@ export function AccountNotifications({
  * notification settings.
  */
 export function ClientNonUIFeatures() {
+  useRefuseStrayFiles();
   return (
     <>
       <PageZoomFeature />
