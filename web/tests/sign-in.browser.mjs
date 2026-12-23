@@ -214,6 +214,50 @@ await signInSuite((check) => {
     }
   );
 
+  check('a homeserver that cannot be reached can be asked again', {}, async (view) => {
+    const again = view.button('Try Again');
+    const failed =
+      'Failed to connect. Either homeserver is unavailable at this moment or does not exist.';
+    await view.logIn('robin', 'horse');
+    await eventually(() => view.alerts(), ['Invalid Username or Password.']);
+    const cases = [
+      [{ code: 'network', message: 'No answer' }, failed],
+      [{ code: 'not_found', message: 'No such server' }, 'Failed to find homeserver.'],
+      [
+        refusal('M_LIMIT_EXCEEDED', 429, 'Slow down', { retryAfterMs: 5000 }),
+        'The homeserver is limiting requests right now. Try again in 5 seconds.',
+      ],
+    ];
+    for (const [refused, said] of cases) {
+      await view.play('refuse', 'auth.discover', refused);
+      // Enter looks it up again.
+      await view.server.press('Enter');
+      await view.text(said).waitFor();
+      assert.deepEqual(await typed(view), ['robin', 'horse'], String(said));
+      await again.click();
+      await view.page.waitForTimeout(100);
+      await view.text(said).waitFor();
+      await view.play('allow', 'auth.discover');
+      await again.click();
+      await view.text(said).waitFor({ state: 'detached' });
+      assert.deepEqual(await typed(view), ['robin', 'horse'], String(said));
+    }
+    await view.logIn();
+    await view.inside();
+  });
+
+  check(
+    'the first lookup that fails can be made again too',
+    { at: '/login/late.example' },
+    async (view) => {
+      await view.text('Failed to find homeserver.').waitFor();
+      assert.deepEqual(await ways(view), ['Try Again']);
+      await view.play('offer', 'late.example', {});
+      await view.button('Try Again').click();
+      await view.username.waitFor();
+    }
+  );
+
   check(
     'only the homeservers of the list, where no other may be typed',
     { at: '/login/elsewhere.example', start: { servers, others: false } },
