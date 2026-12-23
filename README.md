@@ -9,7 +9,7 @@
 
 Dirac is a Matrix chat client for desktop, Android and the web. It supports calls, search in encrypted rooms, a send queue that survives bad connections, and controls for notifications and media.
 
-Dirac's Matrix side is its own backend on [matrix-rust-sdk](https://github.com/matrix-org/matrix-rust-sdk). In the desktop and Android apps it runs natively inside the app. On the web it runs as WebAssembly in workers that all of the app's tabs share, so several tabs use one session.
+Dirac's Matrix side is its own backend on [matrix-rust-sdk](https://github.com/matrix-org/matrix-rust-sdk). In the desktop and Android apps it runs natively inside the app. On the web it runs as WebAssembly in workers that all of the app's tabs share, so several tabs use one session. What Dirac keeps there (your sign-in, encryption keys and messages) lies in the browser's profile and is not encrypted by Dirac, so use it in a browser profile that is yours alone.
 
 ## Get Dirac
 
