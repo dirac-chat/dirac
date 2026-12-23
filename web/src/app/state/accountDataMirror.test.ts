@@ -134,12 +134,15 @@ const setup = async (options: {
   ready?: boolean;
   /** What an earlier run left on the device; the storage is empty without it. */
   stored?: Array<[string, string]>;
+  /** Whether the homeserver takes writes from the start. */
+  reachable?: boolean;
 }) => {
   storage.clear();
   options.stored?.forEach(([key, value]) => storage.set(key, value));
   const { AccountDataMirror, backendAccountDataSource } = await loadMirror();
   const client = new FakeAccountData();
   client.ready = options.ready ?? true;
+  client.failSetAccountData = options.reachable === false;
   if (options.remote !== undefined) client.accountData.set(REMOTE_TYPE, { ids: options.remote });
   if (options.joined) storage.set(MARKER_KEY, 'true');
 
@@ -815,7 +818,7 @@ test('leaving and joining end the record of an unsent change', async () => {
   assert.equal(left.client.setAccountDataCalls.length, 0);
 });
 
-['{', 'null', '7', '{"ids":3}'].forEach((damaged) => {
+['{', 'null', '7', '{"base":["b"]}', '{"base":3,"local":["a"]}'].forEach((damaged) => {
   test(`a damaged record of an unsent change (${damaged}) stops nothing`, async () => {
     const { mirror, client, local } = await setup({
       local: ['a'],
@@ -831,6 +834,50 @@ test('leaving and joining end the record of an unsent change', async () => {
     client.emitAccountData(REMOTE_TYPE, { ids: ['a'] });
     assert.deepEqual(local.read(), ['a']);
   });
+});
+
+test('two tabs: one that is behind takes nothing out', async () => {
+  const first = await setup({ local: ['a'], remote: ['a'], joined: true });
+  first.client.failSetAccountData = true;
+  first.local.edit(['a', 'mine']);
+  await settle();
+  // The other tab shows the change already, and hears of what follows only
+  // through the account: the storage's event comes later.
+  const second = await setup({
+    local: ['a', 'mine'],
+    remote: ['a'],
+    stored: [...storage],
+    reachable: false,
+  });
+  await settle();
+
+  first.client.emitAccountData(REMOTE_TYPE, { ids: ['a', 'theirs'] });
+  assert.deepEqual(first.local.read(), ['a', 'theirs', 'mine']);
+  second.client.failSetAccountData = false;
+  second.client.emitAccountData(REMOTE_TYPE, { ids: ['a', 'theirs'] });
+  await settle();
+
+  assert.deepEqual(second.local.read(), ['a', 'theirs', 'mine']);
+  assert.deepEqual(second.client.setAccountDataCalls, [
+    { type: REMOTE_TYPE, content: { ids: ['a', 'theirs', 'mine'] } },
+  ]);
+  assert.equal(second.waiting(), false);
+  first.mirror.dispose();
+  second.mirror.dispose();
+});
+
+test('two tabs: a change made in the other one while a push is under way stays recorded', async () => {
+  const { client, local, waiting } = await setup({ local: ['a'], remote: ['a'], joined: true });
+  client.held = [];
+  local.edit(['a', 'b']);
+  const theirs = JSON.stringify({ base: ['a'], local: ['a', 'b', 'c'] });
+  storage.set(WAITING_KEY, theirs);
+  client.held.forEach((answer) => answer());
+  await settle();
+
+  assert.equal(client.setAccountDataCalls.length, 1);
+  assert.equal(waiting(), true);
+  assert.equal(storage.get(WAITING_KEY), theirs);
 });
 
 test('a storage that takes nothing keeps an unsent change for this run', async (t) => {

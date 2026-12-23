@@ -252,7 +252,7 @@ A push writes the account data event first, and only if the three controls diffe
 ### Reconcile rules
 
 - **Server-truth gate.** Nothing is adopted or pushed until the first live sync. A sync served from the local cache does not open the gate. The switch cannot be turned on before the gate opens.
-- **Unsent changes.** From a local change until the account has it, the device keeps a record: the account's picture the change was made on, in the local storage key `roomNotificationsSyncWaiting<userId>`. The record outlasts a restart. While it is there the device does not simply adopt the account: it takes the account's picture, makes its own change to it (each control of each room that was changed) and pushes the result. Changes other devices made meanwhile are kept.
+- **Unsent changes.** From a local change until the account has it, the device keeps a record of it, the picture before the change and the one with it, in the local storage key `roomNotificationsSyncWaiting<userId>`. The record outlasts a restart. While it is there the device does not simply adopt the account: it takes the account's picture, makes its own change to it (each control of each room that was changed) and pushes the result. Changes other devices made meanwhile are kept.
 - **Local changes before the gate** are recorded the same way and pushed once it opens. On a device that has not joined, they are pushed only if the reconcile joins it without asking.
 - **Remote change** while synced: the device adopts the whole account picture, with its unsent changes made to it. A change to either `chat.dirac.room_notifications` or `m.push_rules` triggers this.
 - **Local change** while synced: the device pushes.
