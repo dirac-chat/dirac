@@ -1,0 +1,192 @@
+// Which windows keep a hold of each other around the deployed web client. A
+// page of another site that opens the client in a window has no hold of it
+// once it shows. The windows the client opens itself stay its own: a
+// provider's sign-in comes back through sso-return.html, which tells the
+// client and closes; one left open is closed by the client. Leaving the page
+// for a provider and coming back keeps what the tab remembers, and Back from
+// the provider leads to the client. Runs a build (`npm run build` first)
+// behind a server that sends the headers the build's `_headers` file gives
+// each path, as the host does, and a second server, on another port and so
+// another origin, that plays the other site and the provider. Needs no
+// homeserver.
+
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import { fileURLToPath } from 'node:url';
+import { chromium, firefox, webkit } from 'playwright-core';
+import { serveDist } from './support/dist-server.mjs';
+
+const port = Number(process.env.OPENERS_PORT ?? 8097);
+const dist = fileURLToPath(new URL('../dist', import.meta.url));
+const app = `http://127.0.0.1:${port}`;
+const elsewhere = `http://127.0.0.1:${port + 1}`;
+const PATIENCE = { timeout: 20_000 };
+
+const engines = { chromium, firefox, webkit };
+const browserName = process.env.BACKEND_TEST_BROWSER ?? 'msedge';
+const stop = await serveDist(dist, port);
+// The other site: a page with a link to `?to=`.
+const other = http.createServer((request, response) => {
+  const to = new URL(request.url, elsewhere).searchParams.get('to') ?? '';
+  response.setHeader('Content-Type', 'text/html');
+  response.end(
+    `<!doctype html><title>another site</title><a href="${to
+      .replaceAll('&', '&amp;')
+      .replaceAll('"', '&quot;')}">on</a>`
+  );
+});
+await new Promise((resolve) => {
+  other.listen(port + 1, '127.0.0.1', () => resolve(undefined));
+});
+const browser = engines[browserName]
+  ? await engines[browserName].launch({ headless: true })
+  : await chromium.launch({ channel: browserName, headless: true });
+
+const leadingTo = (address) => `${elsewhere}/?to=${encodeURIComponent(address)}`;
+/** Waits until the client itself shows in `page`. */
+const shown = (page) =>
+  page.waitForFunction(
+    () => (document.getElementById('root')?.childElementCount ?? 0) > 0,
+    null,
+    PATIENCE
+  );
+/** Has `page` open `address` in a window it keeps as `held`: that window's page. */
+const openFrom = async (page, address) => {
+  await page.evaluate((to) => {
+    document.addEventListener(
+      'click',
+      (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        window.held = window.open(to, 'opened', 'width=500,height=600');
+      },
+      { once: true, capture: true }
+    );
+  }, address);
+  const [opened] = await Promise.all([
+    page.context().waitForEvent('page', PATIENCE),
+    page.mouse.click(5, 5),
+  ]);
+  return opened;
+};
+
+const checks = {
+  'another site has no hold of the client it opened': async (context) => {
+    const site = await context.newPage();
+    await site.goto(leadingTo(app));
+    // One of its own it does: the check sees a hold where there is one.
+    const own = await openFrom(site, `${elsewhere}/`);
+    await own.waitForLoadState();
+    assert.equal(await site.evaluate(() => window.held.closed), false);
+    await own.close();
+
+    const client = await openFrom(site, `${app}/#/login/`);
+    await shown(client);
+    await site.waitForFunction(() => window.held.closed, null, PATIENCE);
+    assert.equal(await client.evaluate(() => window.opener), null);
+    const before = client.url();
+    await site.evaluate((to) => {
+      try {
+        window.held.location.href = to;
+      } catch {
+        // refused as well
+      }
+    }, `${app}/#/register/`);
+    await client.waitForTimeout(300);
+    assert.equal(client.url(), before);
+  },
+
+  'a sign-in window comes back to the client and closes': async (context) => {
+    const client = await context.newPage();
+    await client.goto(`${app}/#/login/`);
+    await shown(client);
+    await client.evaluate(() => {
+      window.told = [];
+      new BroadcastChannel('dirac-add-account-sso').onmessage = ({ data }) =>
+        window.told.push(data);
+    });
+    const provider = await openFrom(client, 'about:blank');
+    await client.evaluate((to) => {
+      window.held.opener = null;
+      window.held.location.href = to;
+    }, leadingTo(`${app}/sso-return.html?attempt=1-2&loginToken=token`));
+    await provider.waitForURL(`${elsewhere}/**`, PATIENCE);
+    assert.equal(await client.evaluate(() => window.held.closed), false);
+    await Promise.all([provider.waitForEvent('close', PATIENCE), provider.click('a')]);
+    await client.waitForFunction(() => window.told.length > 0, null, PATIENCE);
+    assert.deepEqual(await client.evaluate(() => window.told), [
+      { attempt: '1-2', loginToken: 'token' },
+    ]);
+    await client.waitForFunction(() => window.held.closed, null, PATIENCE);
+  },
+
+  'the client closes a sign-in window that is left': async (context) => {
+    const client = await context.newPage();
+    await client.goto(`${app}/#/login/`);
+    await shown(client);
+    // At the provider, and where the browser did not let it close itself.
+    // eslint-disable-next-line no-restricted-syntax
+    for (const address of [`${elsewhere}/`, `${app}/sso-return.js`]) {
+      // eslint-disable-next-line no-await-in-loop
+      const opened = await openFrom(client, 'about:blank');
+      // eslint-disable-next-line no-await-in-loop
+      await client.evaluate((to) => {
+        window.held.opener = null;
+        window.held.location.href = to;
+      }, address);
+      // eslint-disable-next-line no-await-in-loop
+      await opened.waitForURL(address, PATIENCE);
+      // eslint-disable-next-line no-await-in-loop
+      await Promise.all([
+        opened.waitForEvent('close', PATIENCE),
+        client.evaluate(() => window.held.close()),
+      ]);
+    }
+  },
+
+  'the tab keeps what it remembers on its way to a provider and back': async (context) => {
+    const client = await context.newPage();
+    await client.goto(`${app}/#/login/`);
+    await shown(client);
+    await client.evaluate(() => sessionStorage.setItem('left-for', 'attempt'));
+    const remembered = () => client.evaluate(() => sessionStorage.getItem('left-for'));
+    await client.evaluate((to) => window.location.assign(to), leadingTo(`${app}/#/login/`));
+    await client.waitForURL(`${elsewhere}/**`, PATIENCE);
+    await client.click('a');
+    await client.waitForURL(`${app}/**`, PATIENCE);
+    await shown(client);
+    assert.equal(await remembered(), 'attempt');
+    await client.goBack();
+    await client.waitForURL(`${elsewhere}/**`, PATIENCE);
+    await client.goBack();
+    await client.waitForURL(`${app}/**`, PATIENCE);
+    await shown(client);
+    assert.equal(await remembered(), 'attempt');
+  },
+};
+
+let failed = 0;
+try {
+  // eslint-disable-next-line no-restricted-syntax
+  for (const [name, check] of Object.entries(checks)) {
+    // eslint-disable-next-line no-await-in-loop
+    const context = await browser.newContext();
+    try {
+      // eslint-disable-next-line no-await-in-loop
+      await check(context);
+      console.log(`ok   ${name}`);
+    } catch (error) {
+      failed += 1;
+      console.log(`FAIL ${name}\n${error.stack}`);
+    } finally {
+      // eslint-disable-next-line no-await-in-loop
+      await context.close();
+    }
+  }
+} finally {
+  await browser.close();
+  await stop();
+  other.close();
+}
+if (failed > 0) process.exit(1);
+console.log('openers: ok');
