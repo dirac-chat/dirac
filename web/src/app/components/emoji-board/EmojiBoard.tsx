@@ -6,8 +6,10 @@ import React, {
   RefObject,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
+  useState,
 } from 'react';
 import { Box, config, Icons, Scroll } from 'folds';
 import { FocusTrap } from 'focus-trap-react';
@@ -435,13 +437,23 @@ export function EmojiBoard({
 
   const contentScrollRef = useRef<HTMLDivElement>(null);
   const virtualBaseRef = useRef<HTMLDivElement>(null);
+  // How far down the groups start: below what a search found.
+  const [groupsTop, setGroupsTop] = useState(0);
   const virtualizer = useVirtualizer({
     count: groups.length,
     getScrollElement: () => contentScrollRef.current,
     estimateSize: () => 40,
     overscan: VIRTUAL_OVER_SCAN,
+    scrollMargin: groupsTop,
   });
   const vItems = virtualizer.getVirtualItems();
+  useLayoutEffect(() => {
+    const scrollElement = contentScrollRef.current;
+    const base = virtualBaseRef.current;
+    if (!scrollElement || !base) return;
+    const { top } = scrollElement.getBoundingClientRect();
+    setGroupsTop(Math.round(base.getBoundingClientRect().top - top + scrollElement.scrollTop));
+  }, [result, vItems]);
 
   const handleGroupItemClick: MouseEventHandler = (evt) => {
     const targetEl = targetFromEvent(evt.nativeEvent, 'button');
@@ -481,9 +493,8 @@ export function EmojiBoard({
   useEffect(() => {
     const scrollElement = contentScrollRef.current;
     if (scrollElement) {
-      const scrollTop = scrollElement.offsetTop + scrollElement.scrollTop;
-      const offsetTop = virtualBaseRef.current?.offsetTop ?? 0;
-      const inViewVItem = vItems.find((vItem) => scrollTop < offsetTop + vItem.end);
+      const { scrollTop } = scrollElement;
+      const inViewVItem = vItems.find((vItem) => scrollTop < vItem.end);
 
       const group = inViewVItem ? groups[inViewVItem?.index] : undefined;
       setActiveGroupId(group?.id);
@@ -584,7 +595,7 @@ export function EmojiBoard({
                 return (
                   <VirtualTile
                     virtualItem={vItem}
-                    style={{ paddingTop: config.space.S200 }}
+                    style={{ top: vItem.start - groupsTop, paddingTop: config.space.S200 }}
                     ref={virtualizer.measureElement}
                     key={vItem.index}
                   >
