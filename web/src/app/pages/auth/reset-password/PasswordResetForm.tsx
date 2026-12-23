@@ -20,6 +20,7 @@ import { BackendError } from '../../../../backend/client';
 import { AuthWaiting } from '../AuthWaiting';
 import { useAuthFlow } from '../authFlow';
 import { useKeptFields } from '../keptFields';
+import { useLeaveAddress } from '../useLeaveAddress';
 import { useSentFrom } from '../useSentFrom';
 import { DIALOG_START } from '../../../utils/dialogFocus';
 
@@ -61,6 +62,9 @@ const failureText = (error: unknown, fallback: string): string => {
   if (error instanceof BackendError && error.errcode) return `${error.errcode}: ${error.message}`;
   return (error instanceof Error && error.message) || fallback;
 };
+
+/** What a link to the page fills in. */
+const GIVEN = ['email'];
 
 type PasswordResetFormProps = {
   defaultEmail?: string;
@@ -119,6 +123,7 @@ export function PasswordResetForm({ defaultEmail }: PasswordResetFormProps) {
   const [passwordsDiffer, setPasswordsDiffer] = useState(false);
   // What was typed stays when another homeserver is picked.
   const keepFields = useKeptFields();
+  useLeaveAddress(GIVEN);
   // The homeserver shown is not found yet: nothing is sent.
   const serverPending = useServerPending();
 

@@ -93,6 +93,42 @@ await signInSuite((check) => {
   });
 
   check(
+    'what a link fills in is in the form, and not in the address any more',
+    {
+      at: '/register/example.org?username=fern&email=fern@example.org&token=seedling',
+      start: {
+        servers: { 'example.org': { flows: [[TOKEN, EMAIL]] }, 'other.example': {} },
+      },
+    },
+    async (view) => {
+      const { page } = view;
+      const holds = async () => [
+        await view.username.inputValue(),
+        await view.email.inputValue(),
+        await page.getByLabel('Registration Token', { exact: true }).inputValue(),
+      ];
+      const given = ['fern', 'fern@example.org', 'seedling'];
+      await view.confirm.waitFor();
+      await eventually(() => view.at(), at);
+      assert.deepEqual(await holds(), given);
+      // Looked up again, and after another homeserver, they are still there.
+      await view.server.press('Enter');
+      await eventually(async () => (await view.asked('auth.discover')).length, 2);
+      await eventually(holds, given);
+      await view.server.fill('other.example');
+      await view.server.press('Enter');
+      await eventually(() => view.at(), '/register/other.example');
+      await eventually(() => view.username.inputValue(), 'fern');
+      await page.goBack();
+      await eventually(() => view.at(), at);
+      await eventually(holds, given);
+      await view.open('/reset-password/example.org?email=robin@example.org');
+      await eventually(() => view.email.inputValue(), 'robin@example.org');
+      await eventually(() => view.at(), '/reset-password/example.org');
+    }
+  );
+
+  check(
     'what the form knows goes without asking: a token, an address, the terms',
     { at, start: asks([[TOKEN, EMAIL, TERMS]]) },
     async (view) => {
@@ -515,7 +551,8 @@ await signInSuite((check) => {
     const done = view.page.getByRole('dialog', { name: 'Password reset complete' });
     await done.waitFor();
     await done.getByRole('button', { name: 'Login' }).click();
-    await eventually(() => view.at(), '/login/example.org?email=robin@example.org');
+    await eventually(() => view.at(), '/login/example.org');
+    await eventually(() => view.username.inputValue(), 'robin@example.org');
     assert.equal(await view.username.inputValue(), 'robin@example.org');
     await view.password.fill(PASSWORD);
     await view.button('Login').click();

@@ -21,7 +21,7 @@ import {
   config,
 } from 'folds';
 import { FocusTrap } from 'focus-trap-react';
-import { Link } from 'react-router-dom';
+import { Link, useLocation } from 'react-router-dom';
 
 import {
   drawerAwareAllowOutsideClick,
@@ -51,10 +51,12 @@ import type { LoggedIn } from '../../../../backend/protocol.gen';
 import { PasswordInput } from '../../../components/password-input';
 import { FieldError } from '../FiledError';
 import { AuthWaiting } from '../AuthWaiting';
+import { addAccountRecovery } from '../addAccountPath';
 import { useAuthFlow } from '../authFlow';
 import { stopPropagation } from '../../../utils/keyboard';
 import { PopOut } from '../../../components/popout';
 import { useKeptFields } from '../keptFields';
+import { useLeaveAddress } from '../useLeaveAddress';
 import { useHandOver } from '../leftLogin';
 import { useSignInUnderWay } from '../signInUnderWay';
 import { useSentFrom } from '../useSentFrom';
@@ -128,6 +130,9 @@ function UsernameHint({ server }: { server: string }) {
   );
 }
 
+/** What a link to the page fills in. */
+const GIVEN = ['username', 'email'];
+
 type PasswordLoginFormProps = {
   defaultUsername?: string;
   defaultEmail?: string;
@@ -177,6 +182,9 @@ export function PasswordLoginForm({ defaultUsername, defaultEmail }: PasswordLog
 
   // What was typed stays when another homeserver is picked.
   const keepFields = useKeptFields();
+  // An ended session signed in to again is named in the address anyway.
+  const { search } = useLocation();
+  useLeaveAddress(GIVEN, !addAccountRecovery(search));
 
   // A full Matrix ID may name another server than the one picked above;
   // the login then goes to that server. The backend tells user names,

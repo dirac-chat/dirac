@@ -32,6 +32,7 @@ import {
 import { accountSignedIn } from '../../../plugins/message-cache';
 import { markSignIn } from '../../../features/recovery/signInVerificationState';
 import { useKeptFields } from '../keptFields';
+import { useLeaveAddress } from '../useLeaveAddress';
 import { useHandOver } from '../leftLogin';
 import { useSignInUnderWay } from '../signInUnderWay';
 import { useSentFrom } from '../useSentFrom';
@@ -72,6 +73,9 @@ const pickStages = (flows: string[][], formData: FormData): string[] => {
   if (hasStage(flows, RECAPTCHA)) picked.push(RECAPTCHA);
   return picked;
 };
+
+/** What a link to the page fills in. */
+const GIVEN = ['username', 'email', 'token'];
 
 type PasswordRegisterFormProps = {
   flows: string[][];
@@ -203,6 +207,7 @@ export function PasswordRegisterForm({
   const [passwordsDiffer, setPasswordsDiffer] = useState(false);
   // What was typed stays when another homeserver is picked.
   const keepFields = useKeptFields();
+  useLeaveAddress(GIVEN);
   // The homeserver shown is not found yet: nothing is sent.
   const serverPending = useServerPending();
 
