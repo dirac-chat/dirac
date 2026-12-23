@@ -429,6 +429,82 @@ await mainViewSuite((check) => {
     assert.equal(await inHeader.count(), 0);
   });
 
+  check('namesakes and long names keep their places', { at }, async (view) => {
+    const { page } = view;
+    await view.sees(row(view, 'Cleo Marsh'));
+    const long = `Baroness ${'Wintergreen'.repeat(12)}`;
+    await view.world('changeMember', HARBOR, BRAM, { displayName: long });
+    for (const id of ['sam-1', 'sam-2', 'sam-3']) {
+      await view.world('changeMember', HARBOR, `@${id}:example.org`, { displayName: 'Sam' });
+    }
+    await view.sees(row(view, 'Sam').nth(2));
+    const drawer = await members(view).boundingBox();
+    const box = await row(view, long).boundingBox();
+    assert.ok(box.height <= 40 && box.x + box.width <= drawer.x + drawer.width, 'cut off');
+    const ids = () =>
+      members(view)
+        .locator('[data-user-id]')
+        .evaluateAll((all) =>
+          all
+            .map((one) => ({ id: one.dataset.userId, top: one.getBoundingClientRect().top }))
+            .sort((a, b) => a.top - b.top)
+            .map(({ id }) => id)
+        );
+    let order = 'A to Z';
+    for (const next of ['A to Z', 'Z to A', 'Newest', 'Oldest']) {
+      if (next !== order) {
+        await view.button(order).click();
+        await view.choose(next);
+        await view.button(next).waitFor();
+        order = next;
+      }
+      const before = await ids();
+      await view.world('resendMembers', HARBOR);
+      await page.waitForTimeout(150);
+      assert.deepEqual(await ids(), before, `${next}, sent again`);
+    }
+  });
+
+  check(
+    'who has no power over others changes nothing about them',
+    { at: '/home/!notices:example.org' },
+    async (view) => {
+      const { over } = view;
+      await row(view, 'Ada Quill').click();
+      const profile = view.page.getByRole('dialog', { name: 'Ada Quill', exact: true });
+      await profile.getByRole('button', { name: 'Message', exact: true }).waitFor();
+      assert.equal(await profile.getByRole('button', { name: /^(Invite|Kick|Ban)$/ }).count(), 0);
+      // The powers are shown, and cannot be given.
+      await profile.getByRole('button', { name: 'Admin', exact: true }).click();
+      const moderator = over.getByRole('button', { name: 'Moderator', exact: true });
+      await moderator.waitFor();
+      assert.equal(await moderator.getAttribute('aria-disabled'), 'true');
+      await moderator.click({ force: true });
+      await view.page.waitForTimeout(150);
+      assert.deepEqual(await view.asked('room.setState'), []);
+    }
+  );
+
+  check(
+    'on a phone the list and a profile are left with Back',
+    { at, phone: true },
+    async (view) => {
+      const { page } = view;
+      await view.message(PIER).waitFor();
+      await view.button('More options').tap();
+      await page.getByTestId('room-menu-members').tap();
+      await row(view, 'Dov Ashby').tap();
+      const profile = page.getByTestId('user-profile');
+      await profile.getByText('@dov', { exact: true }).waitFor();
+      await page.goBack();
+      await profile.waitFor({ state: 'detached' });
+      await view.sees(row(view, 'Dov Ashby'));
+      await page.goBack();
+      await members(view).waitFor({ state: 'detached' });
+      await view.sees(view.message(PIER));
+    }
+  );
+
   check('the list is put away and stays away', { at }, async (view) => {
     const { page } = view;
     const members = view.button('Members');
