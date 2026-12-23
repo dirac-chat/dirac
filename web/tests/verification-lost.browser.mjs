@@ -2,9 +2,9 @@
 // against a real homeserver, while a proxy loses one step of it at a time:
 // the homeserver refuses it, or takes it and the connection drops before its
 // answer. A step lost once is sent again without the user, on either side,
-// and both finish. One refused for longer is told, with Try Again, which goes
-// on; and one refused to the end ends the verification on both sides, which
-// both say so.
+// and both finish. One the homeserver fails for longer is told, with Try
+// Again, which goes on; one it fails to the end, or refuses each time, ends
+// the verification on both sides, which both say so.
 // It needs what the `app` suite needs; see the README.
 
 /* eslint-disable no-await-in-loop, no-restricted-syntax */
@@ -42,7 +42,8 @@ const browser = await (engines[browserName]
 const deviceOf = new Map();
 /**
  * What is lost: the step `kind` of the device `from`, `left` times, `how`:
- * `refused`, or `cut` once the homeserver took it.
+ * `refused`, `failed`, as while the homeserver restarts, or `cut` once the
+ * homeserver took it.
  */
 let loss;
 const sent = [];
@@ -61,6 +62,8 @@ const proxy = await matrixProxy(
       cut.add(url.pathname);
       return undefined;
     }
+    if (loss.how === 'failed')
+      return { status: 502, body: { errcode: 'M_UNKNOWN', error: 'Not now' } };
     return { status: 403, body: { errcode: 'M_FORBIDDEN', error: 'Not now' } };
   },
   (method, url) => {
@@ -140,8 +143,8 @@ const run = async () => {
     }
   }
 
-  // Refused until the user tries again.
-  await verify({ kind: 'ready', by: 'first', how: 'refused', left: Infinity }, async (other) => {
+  // Nothing gets through until the user tries again.
+  await verify({ kind: 'ready', by: 'first', how: 'failed', left: Infinity }, async (other) => {
     await askFirst(other, first);
     await failureOf(first).waitFor(PATIENCE);
     loss.left = 0;
@@ -152,7 +155,7 @@ const run = async () => {
     await press(first, 'They Match');
     await finish(other);
   });
-  await verify({ kind: 'mac', by: 'new', how: 'refused', left: Infinity }, async (other) => {
+  await verify({ kind: 'mac', by: 'new', how: 'failed', left: Infinity }, async (other) => {
     await askFirst(other, first);
     await compare(other);
     await press(first, 'They Match');
@@ -163,8 +166,8 @@ const run = async () => {
     await finish(other);
   });
 
-  // Refused to the end: neither side waits for ever.
-  await verify({ kind: 'mac', by: 'new', how: 'refused', left: Infinity }, async (other) => {
+  // Nothing gets through to the end: neither side waits for ever.
+  await verify({ kind: 'mac', by: 'new', how: 'failed', left: Infinity }, async (other) => {
     await askFirst(other, first);
     await compare(other);
     await press(first, 'They Match');
@@ -175,6 +178,23 @@ const run = async () => {
         inPhase(page, 'cancelled').getByTestId('verification-cancelled').waitFor(ends)
       )
     );
+    await press(first, 'Close');
+  });
+
+  // Refused each time: both sides are told at once.
+  await verify({ kind: 'mac', by: 'new', how: 'refused', left: Infinity }, async (other) => {
+    await askFirst(other, first);
+    await compare(other);
+    await press(first, 'They Match');
+    await press(other, 'They Match');
+    await Promise.all(
+      [first, other].map((page) =>
+        inPhase(page, 'cancelled')
+          .getByText('The homeserver did not take a message of this verification.')
+          .waitFor({ timeout: 30_000 })
+      )
+    );
+    assert.equal(sent.filter((step) => step === 'refused').length, 3);
     await press(first, 'Close');
   });
 
