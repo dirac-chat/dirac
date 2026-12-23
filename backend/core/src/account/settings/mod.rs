@@ -54,7 +54,7 @@ use crate::{
     conn::Emitter,
     error::{Context, Result},
     host::Host,
-    util::boxed,
+    util::{boxed, in_own_task},
 };
 
 /// How long a sign-out waits for the last changes to reach the homeserver.
@@ -106,6 +106,9 @@ pub(crate) struct Settings {
     /// The private event as the homeserver last said it: opened again when
     /// this device gets the key, or loses it.
     sealed: Mutex<Option<String>>,
+    /// Held from the reading of the key to what follows from it, so that
+    /// the last word on it is the latest one.
+    opening: tokio::sync::Mutex<()>,
     /// Wakes the task after something the user did.
     changed: Notify,
     host: Arc<dyn Host>,
@@ -139,6 +142,7 @@ impl Settings {
             shown: SharedObservable::new(keeper.shown()),
             keeper: Mutex::new(keeper),
             sealed: Mutex::default(),
+            opening: tokio::sync::Mutex::default(),
             changed: Notify::new(),
             host,
             key,
@@ -312,7 +316,7 @@ pub(super) async fn run(active: Arc<Active>, listening: Listening) {
     let mut answered = false;
     let mut reached = active.reached();
     let mut well = false;
-    let mut writes = FuturesUnordered::<BoxFuture<'_, Written>>::new();
+    let mut writes = FuturesUnordered::<BoxFuture<'static, Written>>::new();
     loop {
         settings.store().await;
         active.rules_follow_settings();
@@ -322,7 +326,11 @@ pub(super) async fn run(active: Arc<Active>, listening: Listening) {
             None => (None, None),
         });
         if let Some((kind, doc)) = write {
-            writes.push(Box::pin(active.write_settings(kind, doc)));
+            // It reads the key under a lock of the encryption, which this
+            // loop, and the sync, may want while it is under way.
+            let active = active.clone();
+            let write = Box::pin(async move { active.write_settings(kind, doc).await });
+            writes.push(Box::pin(in_own_task(write)));
             continue;
         }
         let due = async {
@@ -337,7 +345,12 @@ pub(super) async fn run(active: Arc<Active>, listening: Listening) {
             Some((kind, content)) = arrivals.recv() => active.take_setting(kind, content).await,
             Some(()) = trust.next() => active.open_private_settings().await,
             Some((kind, doc, result)) = writes.next() => {
+                let failed = result.is_err();
                 settings.with(|keeper, now| keeper.written(kind, doc, result, now));
+                if failed && kind == Kind::Private {
+                    // It may have been the key.
+                    active.open_private_settings().await;
+                }
             }
             () = &mut first_sync, if !answered => {
                 answered = true;
@@ -424,8 +437,9 @@ impl Active {
 
     /// Reads the private event with the key this device has now.
     pub(super) async fn open_private_settings(&self) {
-        let (key, can_write) = self.private_settings_key().await;
         let settings = &self.settings;
+        let _opening = settings.opening.lock().await;
+        let (key, can_write) = self.private_settings_key().await;
         settings.with(|keeper, _| keeper.key(can_write));
         let sealed = settings.sealed.lock().unwrap().clone();
         if let Some(event) = sealed {
@@ -486,9 +500,7 @@ impl Active {
         if outdated && self.ask_own_keys().await.is_none() {
             return Err(Failure::ForNow { wait: None });
         }
-        let (key, can_write) = self.private_settings_key().await;
-        self.settings.with(|keeper, _| keeper.key(can_write));
-        match (key, can_write) {
+        match self.private_settings_key().await {
             (Some(key), Ok(())) => seal::seal(content, &self.user_id, &key).ok_or(Failure::Refused),
             _ => Err(Failure::ForNow { wait: None }),
         }

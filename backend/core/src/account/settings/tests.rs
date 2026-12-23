@@ -490,6 +490,40 @@ async fn a_private_choice_is_encrypted_and_read_again() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_change_of_trust_does_not_stop_a_write_under_way() {
+    let home = Shared::default();
+    let of = home.clone();
+    let (account, active, dir, _) = tests::signed_in(move |received| answer(&of, received)).await;
+    known(&active).await;
+    let waiting = || active.settings.current().account_private.waiting;
+    let mut show = false;
+    // The change comes at every moment of the first milliseconds of a write.
+    for step in 0..150 {
+        active
+            .set_settings(change("activity", json!(show)))
+            .await
+            .unwrap();
+        show = !show;
+        let trusted = async {
+            tokio::time::sleep(Duration::from_micros(step % 50 * 100)).await;
+            active.served_own_keys_answers.set(1_000_000 + step);
+        };
+        tokio::join!(active.settings.flush(), trusted);
+        until("written", || !waiting()).await;
+    }
+    assert_eq!(home.lock().unwrap().asked.len(), 150);
+    // Nor what else needs the keys.
+    let encryption = active.client.encryption();
+    let key = encryption.app_data_key("chat.dirac.private", seal::VERSION);
+    let key = tokio::time::timeout(Duration::from_secs(5), key).await;
+    let key = key.expect("nobody keeps it").unwrap();
+    assert!(key.expect("there is an identity").is_ok());
+    account.shutdown().await;
+    drop((account, active));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_private_choice_waits_here_for_an_identity() {
     const PRIVATE: &str = "chat.dirac.private";
     let home = Shared::default();
