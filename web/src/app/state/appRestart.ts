@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from 'react';
 import { BUILD } from '../../backend/workerControl';
 import { backendRuns } from '../host/ways';
-import { onAppRestart, type RestartWord } from '../utils/desktop';
+import { appIsBack, onAppRestart, type RestartWord } from '../utils/desktop';
 import { INSTALL_HOLD_LIMIT_MS } from '../utils/updateHold';
 import { onServerConnection } from './serverConnection';
 import { carryOverAndReload } from './updateCarry';
@@ -28,6 +28,8 @@ type Page = {
   servedBuild: () => Promise<number | undefined>;
   build: number;
   reload: () => void;
+  /** The app is back with the same page, which goes on. */
+  back: () => void;
 };
 
 export const followAppRestart = ({
@@ -36,6 +38,7 @@ export const followAppRestart = ({
   servedBuild,
   build,
   reload,
+  back,
 }: Page) => {
   let state: AppRestart | undefined;
   let away = false;
@@ -71,6 +74,7 @@ export const followAppRestart = ({
     // The same page: it goes on as it is, once it reaches the backend.
     if (answers && !away) {
       end();
+      back();
       return;
     }
     clearTimeout(asking);
@@ -134,6 +138,7 @@ const followed =
         reload: () => {
           carryOverAndReload(true);
         },
+        back: appIsBack,
       })
     : undefined;
 

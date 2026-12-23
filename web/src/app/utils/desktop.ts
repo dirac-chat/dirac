@@ -314,14 +314,24 @@ export { followSendsInHand, isInstallingUpdate } from './updateHold';
 /** The app installs an update (`true`), restarts, or goes on after all (`false`). */
 export type RestartWord = boolean | 'restart';
 
+const restartHearers = new Set<(word: RestartWord) => void>();
+
 /** Hears that the desktop app is about to end to come back, in its window and its tabs. */
 export const onAppRestart = (hear: (word: RestartWord) => void): (() => void) => {
   if (!appAnswers()) return () => undefined;
+  restartHearers.add(hear);
   const unlisten = appListen<RestartWord>(updateInstallingEvent, hear);
   return () => {
+    restartHearers.delete(hear);
     unlisten.then((stop) => stop()).catch(() => undefined);
   };
 };
+
+/**
+ * The app is back, and the page goes on as it is: the app that said it would
+ * end cannot say that this is over.
+ */
+export const appIsBack = () => restartHearers.forEach((hear) => hear(false));
 
 /**
  * Follows the desktop app installing an update (see `followHold`): the app is

@@ -145,7 +145,7 @@ for (const spec of VIEWS) {
     await until(() => called('question_answer'), [{ id: 1, rev: seq, yes: false }]);
     await ask(undefined);
     await dialog.waitFor({ state: 'detached' });
-    assert.match(await focused(), /^Update Ready/);
+    await until(async () => /^Update Ready/.test(await focused()), true);
   });
 
   await check('the notes are text, and scroll', spec, async ({ page, dialog, ask, called }) => {

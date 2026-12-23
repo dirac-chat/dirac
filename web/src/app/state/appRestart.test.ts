@@ -8,7 +8,7 @@ const OWN = 100;
 const tab = () => {
   let word: (word: boolean | 'restart') => void = () => undefined;
   let connection: (state: 'open' | 'lost') => void = () => undefined;
-  const page = { served: OWN as number | undefined | 'away', reloads: 0 };
+  const page = { served: OWN as number | undefined | 'away', reloads: 0, backs: 0 };
   const { state } = followAppRestart({
     hearRestart: (hear) => {
       word = hear;
@@ -23,6 +23,9 @@ const tab = () => {
     build: OWN,
     reload: () => {
       page.reloads += 1;
+    },
+    back: () => {
+      page.backs += 1;
     },
   });
   return {
@@ -81,7 +84,7 @@ test('the same version is gone on with once the backend is reached', async () =>
       // eslint-disable-next-line no-await-in-loop
       await pass(1_000);
       assert.equal(state(), undefined);
-      assert.equal(page.reloads, 0);
+      assert.deepEqual([page.reloads, page.backs], [0, 1]);
     }
   } finally {
     mock.timers.reset();
