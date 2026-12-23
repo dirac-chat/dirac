@@ -198,6 +198,20 @@ await mainViewSuite((check) => {
     await card(view).getByText('@brandt:example.org').waitFor();
   });
 
+  check('what the homeserver found is said to a screen reader', { at: PAGE }, async (view) => {
+    const { page } = view;
+    await introduce(view);
+    const said = page.getByRole('status');
+    await field(view).fill('bra');
+    await looker(view).click();
+    await said.getByText('2 more on example.org').waitFor({ state: 'attached' });
+    await view.world('setDirectory', { [BRAM]: 'Bram Tenfold' });
+    await field(view).fill('bram');
+    assert.equal(await said.getByText(/on example.org/).count(), 0);
+    await looker(view).click();
+    await said.getByText('Nobody else on example.org').waitFor({ state: 'attached' });
+  });
+
   check('a chat there is opens, and no second one is made', { at: PAGE }, async (view) => {
     const { page } = view;
     await introduce(view);
