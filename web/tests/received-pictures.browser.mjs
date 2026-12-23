@@ -70,6 +70,8 @@ try {
     'svg-late': ['image/svg+xml', LATE_SVG],
     'svg-thumb': ['image/png', SVG],
     png: ['image/png', png],
+    'png-in-text': ['image/png', png],
+    'png-in-text-2': ['image/png', png],
     'png-as-html': ['text/html', png],
     'png-as-svg': ['image/svg+xml', png],
     'png-large': ['image/png', blackPng(12_000, 10_000)],
@@ -165,6 +167,34 @@ try {
   await page.evaluate(() => window.receivedPictureTests.emoji('mxc://fixture/png-large'));
   await page.waitForTimeout(1500);
   assert.deepEqual((await seen()).pictures, [], 'an emoji of too many pixels');
+
+  // A picture within the text of a message follows the setting for media that
+  // loads by itself, and is held to the same limits.
+  const asked = [];
+  page.on('request', (request) => {
+    if (request.url().includes('/media/')) asked.push(request.url());
+  });
+  const text = (id, autoLoad) =>
+    page.evaluate(
+      ([src, auto]) =>
+        window.receivedPictureTests.text(`<p>Look <img src="${src}" alt="a tree"></p>`, auto),
+      [`mxc://fixture/${id}`, autoLoad]
+    );
+  await text('png-in-text', false);
+  await page.waitForTimeout(700);
+  assert.deepEqual((await seen()).pictures, [], 'a picture in a text waits');
+  assert.deepEqual(asked, [], 'and is not asked for');
+  await page.getByRole('button', { name: 'Load a tree' }).click();
+  await until('a picture in a text, once pressed', ({ pictures }) => pictures[0] === 48);
+  await text('png-in-text-2', true);
+  await until('a picture in a text, by itself', ({ pictures }) => pictures[0] === 48);
+  for (const id of ['svg', 'png-large']) {
+    await text(id, true);
+    await page.waitForTimeout(1200);
+    const refused = await seen();
+    assert.deepEqual(refused.pictures, [], `${id} in a text`);
+    assert.match(refused.text, /Look a tree/);
+  }
 
   // Custom emoji and avatars: the name or the letter stays.
   for (const id of ['svg', 'svg-as-png']) {

@@ -14,6 +14,9 @@ import { ImageContent } from '../src/app/components/message/content/ImageContent
 import { Image } from '../src/app/components/media';
 import { PackMedia } from '../src/app/components/PackMedia';
 import { UserAvatar } from '../src/app/components/user-avatar';
+import { RenderBody } from '../src/app/components/message/RenderBody';
+import { getHtmlParser } from '../src/app/plugins/react-custom-html-parser';
+import { settingsAtom } from '../src/app/state/settings';
 import { PowerIcon } from '../src/app/components/power';
 import { powerTagIconSrc } from '../src/app/utils/powerTagIcon';
 import { HiddenMediaProvider } from '../src/app/state/hooks/hiddenMedia';
@@ -93,6 +96,29 @@ const api = {
     mount(
       <div key={shown} data-testid="view">
         <PackMedia mxc={mxc} alt="wave" size={64} asked />
+      </div>
+    );
+  },
+  /** A message whose formatted text is `html`, with media loading by itself or not. */
+  text(html: string, autoLoad: boolean) {
+    shown += 1;
+    store.set(settingsAtom, {
+      ...store.get(settingsAtom),
+      mediaAutoLoad: autoLoad ? 'always' : 'never',
+    });
+    const parser = getHtmlParser(
+      {
+        userId: backend.account,
+        room: () => undefined,
+        memberName: () => undefined,
+        mediaUrl: (mxc) => media.mxcUrlToHttp(mxc),
+      },
+      '!room:example.org',
+      { linkifyOpts: {} }
+    );
+    mount(
+      <div key={shown} data-testid="view">
+        <RenderBody body="" customBody={html} htmlReactParserOptions={parser} linkifyOpts={{}} />
       </div>
     );
   },

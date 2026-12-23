@@ -8,6 +8,8 @@ import { Provider, createStore } from 'jotai';
 import { RoomNotificationOverridesProvider } from '../src/app/state/hooks/roomNotificationOverrides';
 import { makeRoomNotificationOverridesAtom } from '../src/app/state/roomNotificationOverrides';
 import { settingsAtom } from '../src/app/state/settings';
+import { HiddenMediaProvider } from '../src/app/state/hooks/hiddenMedia';
+import { makeHiddenMediaAtom } from '../src/app/state/hiddenMedia';
 import { NotificationTextProvider } from '../src/app/components/NotificationText';
 import { RenderBody } from '../src/app/components/message/RenderBody';
 import {
@@ -19,6 +21,7 @@ import {
   renderMention,
 } from '../src/app/plugins/react-custom-html-parser';
 import { useMemberLookup } from '../src/app/hooks/useMembers';
+import type { MediaClient } from '../src/app/utils/media/mediaClient';
 import { MockBackend, MockBackendProvider, exposeMockBackend } from './support/mockBackend';
 import { member } from './support/fixtures';
 
@@ -77,6 +80,14 @@ const fixtures = [
   },
   { id: 'reply', customBody: '<mx-reply><blockquote>release</blockquote></mx-reply>Nothing new.' },
 ];
+
+const hidden = makeHiddenMediaAtom(backend.account);
+const media: MediaClient = {
+  getHomeserverUrl: () => window.location.origin,
+  getUserId: () => backend.account,
+  getAccessToken: () => null,
+  mxcUrlToHttp: () => pixel,
+};
 
 function Messages() {
   const memberOf = useMemberLookup(roomId);
@@ -141,9 +152,11 @@ function Messages() {
 exposeMockBackend(backend);
 createRoot(document.getElementById('root')!).render(
   <Provider store={store}>
-    <MockBackendProvider backend={backend}>
+    <MockBackendProvider backend={backend} media={media}>
       <RoomNotificationOverridesProvider value={makeRoomNotificationOverridesAtom(backend.account)}>
-        <Messages />
+        <HiddenMediaProvider value={hidden}>
+          <Messages />
+        </HiddenMediaProvider>
       </RoomNotificationOverridesProvider>
     </MockBackendProvider>
   </Provider>
