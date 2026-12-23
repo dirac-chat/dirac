@@ -45,6 +45,8 @@ export const useHiddenMediaSyncController = (): SyncController => {
 };
 
 type HiddenMediaSyncProps = {
+  /** Whether lists that differ are asked about at once; off for a settings page, which offers it. */
+  ask?: boolean;
   children: ReactNode;
 };
 
@@ -66,7 +68,7 @@ type HiddenMediaSyncProps = {
  */
 const REMOTE_TYPES = [AccountDataEvent.DiracHiddenMedia];
 
-export function HiddenMediaSync({ children }: HiddenMediaSyncProps) {
+export function HiddenMediaSync({ ask = true, children }: HiddenMediaSyncProps) {
   // The account `ClientInitStorageAtom` builds the mirrored atom for, so the
   // joined marker and the prompt belong to the same account.
   const userId = useAccount();
@@ -84,7 +86,7 @@ export function HiddenMediaSync({ children }: HiddenMediaSyncProps) {
 
   const promptEntry = useMemo(
     () =>
-      controller.status === 'pending-join'
+      ask && controller.status === 'pending-join'
         ? {
             feature: HIDDEN_MEDIA_SYNC_FEATURE,
             priority: SYNC_JOIN_PROMPT_PRIORITY.hiddenMedia,
@@ -92,7 +94,7 @@ export function HiddenMediaSync({ children }: HiddenMediaSyncProps) {
             controller,
           }
         : undefined,
-    [controller]
+    [ask, controller]
   );
   useRegisterSyncJoinPrompt(promptEntry);
 
