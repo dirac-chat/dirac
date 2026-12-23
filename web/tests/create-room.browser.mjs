@@ -321,10 +321,18 @@ check('the address follows the name, is made tidy, and is looked for once', asyn
   const { box, name, submit } = at;
   await at.radio('Public').click();
   const address = box.getByLabel(/^Address/);
-  await name.pressSequentially('Café Owls!', { delay: 20 });
+  // The page's time stands while the name is typed, however slow the machine is.
+  const { clock } = at.page;
+  await clock.install();
+  await clock.pauseAt(Date.now() + 1000);
+  await name.pressSequentially('Café Owls!');
   assert.equal(await address.inputValue(), 'cafe-owls');
   await box.getByText(':harbor.example', { exact: true }).waitFor();
+  await clock.runFor(400);
+  assert.deepEqual(await at.looked(), [], 'not before one stops typing');
+  await clock.runFor(200);
   await eventually(at.looked, ['#cafe-owls:harbor.example']);
+  await clock.resume();
   await address.fill('Books');
   assert.equal(await address.inputValue(), 'books');
   await box.getByText('This address is taken.', { exact: true }).waitFor();
