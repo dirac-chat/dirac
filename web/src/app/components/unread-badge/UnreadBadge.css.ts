@@ -20,10 +20,3 @@ export const Center = style({
   justifyContent: 'center',
   minWidth: toRem(16),
 });
-
-/** Read out, not seen. */
-export const Words = style({
-  position: 'absolute',
-  width: 1,
-  height: 1,
-});

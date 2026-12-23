@@ -1,5 +1,6 @@
 import React, { ReactNode } from 'react';
 import { Badge, Text } from 'folds';
+import { millify } from '../../plugins/millify';
 import * as css from './UnreadBadge.css';
 
 /** The place of an unread mark at the end of a row. */
@@ -12,7 +13,7 @@ export function UnreadBadgeCenter({ children }: { children: ReactNode }) {
  * not text: it is not copied or found with the name beside it.
  */
 export function UnreadWords({ children }: { children?: string }) {
-  return children ? <span className={css.Words} role="img" aria-label={children} /> : null;
+  return children ? <span role="img" aria-label={children} /> : null;
 }
 
 type UnreadBadgeProps = {
@@ -41,7 +42,7 @@ export function UnreadBadge({ highlight, count, label }: UnreadBadgeProps) {
     >
       {count > 0 && (
         <Text as="span" size="L400">
-          {count}
+          {millify(count)}
         </Text>
       )}
     </Badge>

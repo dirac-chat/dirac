@@ -37,13 +37,13 @@ export function SidebarItemTooltip({ tooltip, children }: SidebarItemTooltipProp
     <TooltipProvider
       position="Right"
       delay={400}
+      // An empty one is not read out either.
+      style={tooltip && !touch ? undefined : { display: 'none' }}
       tooltip={
         tooltip &&
         !touch && (
           <Tooltip style={{ maxWidth: toRem(280) }}>
-            <Text size="H5" style={{ minWidth: 0, overflowWrap: 'anywhere' }}>
-              {tooltip}
-            </Text>
+            <Text size="H5">{tooltip}</Text>
           </Tooltip>
         )
       }
