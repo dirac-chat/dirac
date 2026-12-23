@@ -1,10 +1,10 @@
 import { useCallback } from 'react';
 import { useAtomCallback } from 'jotai/utils';
-import { createPath, useLocation, useNavigate } from 'react-router-dom';
+import { useNavigate } from 'react-router-dom';
 import { useAccount, useStreamItems } from '../../../../backend/hooks';
 import { useRooms } from '../../../hooks/useRooms';
 import { ScreenSize, useScreenSizeContext } from '../../../hooks/useScreenSize';
-import { AccountDestination, destinationPath, samePath } from '../../../state/accountSwitch';
+import { AccountDestination, destinationPath } from '../../../state/accountSwitch';
 import { useNavToActivePathAtom } from '../../../state/hooks/navToActivePath';
 
 /**
@@ -13,7 +13,6 @@ import { useNavToActivePathAtom } from '../../../state/hooks/navToActivePath';
  */
 export const useOpenDestination = (): ((destination: AccountDestination) => void) => {
   const navigate = useNavigate();
-  const location = useLocation();
   const rooms = useRooms();
   const spaces = useStreamItems('spaces', {}, useAccount());
   const mobile = useScreenSizeContext() === ScreenSize.Mobile;
@@ -23,10 +22,8 @@ export const useOpenDestination = (): ((destination: AccountDestination) => void
     (destination) => {
       const saved = readSaved();
       const savedPath = (navId: string) => saved.get(navId);
-      const path = destinationPath({ rooms, spaces, savedPath, mobile }, destination);
-      // The place that is open already is not a step Back returns to.
-      navigate(path, { replace: samePath(path, createPath(location)) });
+      navigate(destinationPath({ rooms, spaces, savedPath, mobile }, destination));
     },
-    [navigate, location, rooms, spaces, mobile, readSaved]
+    [navigate, rooms, spaces, mobile, readSaved]
   );
 };

@@ -251,6 +251,11 @@ export type SpaceMenuActions = {
 type SpaceMenuProps = Omit<TileMenuProps, 'ref'> & {
   space: RoomSummary;
   actions: SpaceMenuActions;
+  /**
+   * For a space of the open account: whether it is asked who to invite, which
+   * lies over the menu and leaves it open.
+   */
+  inviting?: boolean;
   ref?: Ref<HTMLDivElement>;
 };
 
@@ -265,8 +270,10 @@ export function OtherSpaceMenu({
   actions,
   close,
   mobile,
+  inviting,
   ref,
 }: SpaceMenuProps) {
+  const own = inviting !== undefined;
   const canInvite = useOwnPermissions(useRoomDetails(space.roomId)).action('invite');
   const copyLink = useCopyRoomLink('space');
   const then = (action: () => void) => () => {
@@ -283,6 +290,7 @@ export function OtherSpaceMenu({
           requestClose={close}
           size={size}
           radii="300"
+          disabled={own && !unread}
           aria-disabled={!unread}
         />
         <PinMenuItem pinned={actions.pinned} size={size} onClick={then(actions.togglePin)} />
@@ -291,7 +299,8 @@ export function OtherSpaceMenu({
       <Line variant="Surface" size="300" />
       <Box direction="Column" gap="100" style={{ padding }}>
         <MenuItem
-          onClick={then(actions.invite)}
+          onClick={own ? actions.invite : then(actions.invite)}
+          aria-pressed={inviting}
           variant="Primary"
           fill="None"
           size={size}

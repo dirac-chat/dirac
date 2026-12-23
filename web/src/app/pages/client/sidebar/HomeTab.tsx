@@ -6,7 +6,6 @@ import { useHomeSelected } from '../../../hooks/router/useHomeSelected';
 import { useRoomsUnread } from '../../../state/hooks/unread';
 import { roomToUnreadAtom } from '../../../state/room/roomToUnread';
 import type { Unread } from '../../../../types/matrix/room';
-import { useDirectRooms } from '../direct/useDirectRooms';
 import { useHomeRooms } from '../home/useHomeRooms';
 import { AccountEverything, OtherTileMenu, UnreadMark, useTileMenu } from './OtherAccountTiles';
 import { useOpenDestination } from './useOpenDestination';
@@ -19,19 +18,14 @@ type HomeMenuProps = {
   ref?: Ref<HTMLDivElement>;
 };
 
-/** The menu of the open account's picture, as those of the others have it. */
+/**
+ * The menu of the open account's picture, as those of the others have it. Its
+ * "Mark as Read" is for the rooms in no space, and leaves the direct chats.
+ */
 function HomeMenu(props: HomeMenuProps) {
-  const directs = useDirectRooms();
-  const others = useHomeRooms();
-  const directsUnread = useRoomsUnread(directs, roomToUnreadAtom);
-  const othersUnread = useRoomsUnread(others, roomToUnreadAtom);
-  return (
-    <OtherTileMenu
-      rooms={[...directs, ...others]}
-      unread={!!directsUnread || !!othersUnread}
-      {...props}
-    />
-  );
+  const rooms = useHomeRooms();
+  const unread = useRoomsUnread(rooms, roomToUnreadAtom);
+  return <OtherTileMenu rooms={rooms} unread={!!unread} {...props} />;
 }
 
 type HomeTabProps = {
