@@ -3,6 +3,7 @@ import { BackendClient } from '../../backend/client';
 import {
   AccountSummary,
   Capability,
+  Commands,
   PROTOCOL_VERSION,
   SessionLeft as SessionLeftNote,
 } from '../../backend/protocol.gen';
@@ -235,6 +236,8 @@ const start = async (
   const lostListeners = new Set<(error: BackendStartError) => void>();
   let lost: BackendStartError | undefined;
   let running = false;
+  /** The start waits for an older version of the app in another tab. */
+  let waitsForTab = false;
   let transport: Transport | undefined;
   let replica: Replica | undefined;
   let closed = false;
@@ -306,6 +309,7 @@ const start = async (
         // tab that runs already (one that moved to a newer build's workers
         // as they start) waits the same way, with what it shows kept.
         if (running) return;
+        waitsForTab = true;
         setStartWait(
           ({ call: 'callElsewhere', sends: 'sendingElsewhere', older: 'olderVersion' } as const)[
             why
@@ -321,8 +325,15 @@ const start = async (
   });
   replica = new Replica(client);
 
-  const hello = await Promise.race([
+  // The other tab may take its time, as one in a call does: the backend is
+  // greeted again for as long as it is waited for.
+  const greet = (): Promise<Commands['app.hello']['result']> =>
     client.request('app.hello', { protocolVersion: PROTOCOL_VERSION }).catch((error) => {
+      if (error?.code === 'timeout' && waitsForTab && !closed) return greet();
+      throw error;
+    });
+  const hello = await Promise.race([
+    greet().catch((error) => {
       // A backend of another version of the app.
       if (error?.code === 'unsupported') {
         if (!native) noteWebReloadRequired();

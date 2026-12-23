@@ -10,6 +10,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ### Everything else
 
+- A tab opened right after an update, while a call or an older version of Dirac goes on in another tab, waits until that ends and then starts. It gave up after a minute with an error.
 - A file whose long name holds emoji can be saved. Shortening the name could cut an emoji in half, and then the app refused to save the file.
 
 ## [v2.0.0-alpha.19] - 2026-12-23

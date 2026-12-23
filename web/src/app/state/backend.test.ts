@@ -40,7 +40,7 @@ class FakeSharedWorker {
 
   constructor(_url: URL, options: { name: string }) {
     this.name = options.name;
-    const answer = (data: unknown) => setTimeout(() => this.port.onmessage?.({ data }));
+    const answer = (data: unknown) => setTimeout(() => this.port.onmessage?.({ data }), 0);
     this.port = {
       onmessage: null,
       postMessage: (message) => {
@@ -139,6 +139,45 @@ test('a start that waits for an older version in another tab goes on once it let
   assert.deepEqual(backend.capabilities, []);
   assert.deepEqual(waits, [undefined, 'callElsewhere', undefined]);
   stop();
+});
+
+test('a start waits for a call in another tab for as long as the call goes on', async (ctx) => {
+  const before = hubs();
+  before[before.length - 1].port.onmessage?.({ data: { t: 'fatal', error: 'done' } });
+  ctx.mock.timers.enable({ apis: ['setTimeout'] });
+  const settled = () =>
+    new Promise<void>((resolve) => {
+      setImmediate(resolve);
+    });
+  FakeSharedWorker.held = [];
+  const starting = startBackend();
+  let outcome = 'waiting';
+  starting.then(
+    () => {
+      outcome = 'started';
+    },
+    (error) => {
+      outcome = `given up: ${error.message}`;
+    }
+  );
+  await settled();
+  const after = hubs();
+  after[after.length - 1].port.onmessage?.({ data: { t: 'blocked', call: true } });
+  for (let minute = 0; minute < 10; minute += 1) {
+    ctx.mock.timers.tick(61_000);
+    // eslint-disable-next-line no-await-in-loop
+    await settled();
+  }
+  assert.equal(outcome, 'waiting');
+  const { held } = FakeSharedWorker;
+  FakeSharedWorker.held = undefined;
+  held.forEach((greet) => greet());
+  for (let step = 0; step < 50 && outcome === 'waiting'; step += 1) {
+    ctx.mock.timers.tick(10);
+    // eslint-disable-next-line no-await-in-loop
+    await settled();
+  }
+  assert.equal(outcome, 'started');
 });
 
 test('a login that never signed anyone in has no session, also while it is removed', () => {
