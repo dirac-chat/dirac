@@ -59,19 +59,36 @@ const FILES = 'files';
 /** Sign-ins that ended, by their ID: nothing of theirs is written again. */
 const RETIRED = 'retired';
 
+/**
+ * How long a step may take. A browser can stop answering for good: what is to
+ * be sent then goes on from the page's memory. A step with files writes them.
+ */
+const STEP_MS = 10_000;
+const STEP_WITH_FILES_MS = 60_000;
+
+const unanswered = () => new Error('the submissions database does not answer');
+
 let dbPromise: Promise<IDBDatabase> | undefined;
 
 const openDb = (): Promise<IDBDatabase> => {
   if (dbPromise) return dbPromise;
   dbPromise = new Promise((resolve, reject) => {
+    const fail = (error: unknown) => {
+      dbPromise = undefined;
+      reject(error);
+    };
     let request: IDBOpenDBRequest;
     try {
       request = indexedDB.open(DB_NAME, DB_VERSION);
     } catch (error) {
-      dbPromise = undefined;
-      reject(error);
+      fail(error);
       return;
     }
+    let late = false;
+    const timer = setTimeout(() => {
+      late = true;
+      fail(unanswered());
+    }, STEP_MS);
     request.onupgradeneeded = (event) => {
       const db = request.result;
       if (event.oldVersion < 2) {
@@ -84,7 +101,12 @@ const openDb = (): Promise<IDBDatabase> => {
       if (event.oldVersion < 3) db.createObjectStore(RETIRED);
     };
     request.onsuccess = () => {
+      clearTimeout(timer);
       const db = request.result;
+      if (late) {
+        db.close();
+        return;
+      }
       // Another tab upgrades or deletes the database: let it.
       db.onversionchange = () => {
         db.close();
@@ -96,12 +118,98 @@ const openDb = (): Promise<IDBDatabase> => {
       resolve(db);
     };
     request.onerror = () => {
-      dbPromise = undefined;
-      reject(request.error ?? new Error('could not open the submissions database'));
+      clearTimeout(timer);
+      if (!late) fail(request.error ?? new Error('could not open the submissions database'));
     };
   });
   return dbPromise;
 };
+
+/** A file as it is kept: its bytes where the browser takes no files. */
+type StoredFile = Blob | ArrayBuffer;
+type FileToStore = { key: FileKey; content: StoredFile };
+
+const runOnce = async (step: Step, added: FileToStore[]): Promise<Map<string, Blob>> => {
+  const db = await openDb();
+  const contents = new Map<string, Blob>();
+  await new Promise<void>((resolve, reject) => {
+    const transaction = db.transaction([RECORDS, FILES, RETIRED], 'readwrite');
+    const records = transaction.objectStore(RECORDS);
+    const files = transaction.objectStore(FILES);
+    const retired = transaction.objectStore(RETIRED);
+    const allRecords = records.getAll();
+    const allFiles = files.getAllKeys();
+    const retiredKeys = retired.getAllKeys();
+    const retiredValues = retired.getAll();
+    let thrown: unknown;
+    let givenUp = false;
+    const timer = setTimeout(
+      () => {
+        givenUp = true;
+        reject(unanswered());
+        // The next step starts over with a connection of its own.
+        dbPromise = undefined;
+        db.close();
+        try {
+          transaction.abort();
+        } catch {
+          // It has ended, without a word.
+        }
+      },
+      added.length > 0 ? STEP_WITH_FILES_MS : STEP_MS
+    );
+    // Requests answer in order: the last one has them all.
+    retiredValues.onsuccess = () => {
+      // WebKit still answers in a transaction that was aborted.
+      if (givenUp) return;
+      try {
+        const changes = step({
+          records: allRecords.result as StoredRecord[],
+          files: allFiles.result as unknown as FileKey[],
+          retired: new Map(
+            retiredKeys.result.map((key, index) => [
+              String(key),
+              (retiredValues.result[index] as { at: number }).at,
+            ])
+          ),
+        });
+        changes.read?.forEach((key) => {
+          const request = files.get(key);
+          request.onsuccess = () => {
+            const content = request.result as StoredFile | undefined;
+            if (content)
+              contents.set(fileId(key), content instanceof Blob ? content : new Blob([content]));
+          };
+        });
+        // The files before anything else is written: WebKit, where it keeps
+        // no files (a private window), ends the transaction properly only
+        // then. After another change it stops the whole database instead.
+        if (changes.keepFiles) added.forEach(({ key, content }) => files.add(content, key));
+        changes.remove?.forEach((key) => records.delete(key));
+        changes.removeFiles?.forEach((key) => files.delete(key));
+        changes.put?.forEach((record) => records.put(record));
+        changes.retire?.forEach((at, signIn) => retired.put({ at }, signIn));
+        changes.forget?.forEach((signIn) => retired.delete(signIn));
+      } catch (error) {
+        thrown = error;
+        transaction.abort();
+      }
+    };
+    // A quota failure aborts at commit, after the request succeeded.
+    transaction.oncomplete = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    transaction.onabort = () => {
+      clearTimeout(timer);
+      reject(thrown ?? transaction.error ?? new Error('the submissions transaction was aborted'));
+    };
+  });
+  return contents;
+};
+
+/** Whether this browser refused a file, and then took its bytes. */
+let keepsBytes = false;
 
 /**
  * The browser's database. What is kept is read and the changes are made in
@@ -109,59 +217,23 @@ const openDb = (): Promise<IDBDatabase> => {
  */
 export const webviewJournal: JournalStore = {
   run: async (step, added = []) => {
-    const db = await openDb();
-    const contents = new Map<string, Blob>();
-    await new Promise<void>((resolve, reject) => {
-      const transaction = db.transaction([RECORDS, FILES, RETIRED], 'readwrite');
-      const records = transaction.objectStore(RECORDS);
-      const files = transaction.objectStore(FILES);
-      const retired = transaction.objectStore(RETIRED);
-      const allRecords = records.getAll();
-      const allFiles = files.getAllKeys();
-      const retiredKeys = retired.getAllKeys();
-      const retiredValues = retired.getAll();
-      let thrown: unknown;
-      // Requests answer in order: the last one has them all.
-      retiredValues.onsuccess = () => {
-        try {
-          const changes = step({
-            records: allRecords.result as StoredRecord[],
-            files: allFiles.result as unknown as FileKey[],
-            retired: new Map(
-              retiredKeys.result.map((key, index) => [
-                String(key),
-                (retiredValues.result[index] as { at: number }).at,
-              ])
-            ),
-          });
-          changes.read?.forEach((key) => {
-            const request = files.get(key);
-            request.onsuccess = () => {
-              if (request.result) contents.set(fileId(key), request.result as Blob);
-            };
-          });
-          // The files before anything else is written: WebKit, where it keeps
-          // no files (a private window), ends the transaction properly only
-          // then. After another change it stops the whole database instead.
-          if (changes.keepFiles) added.forEach(({ key, blob }) => files.add(blob, key));
-          changes.remove?.forEach((key) => records.delete(key));
-          changes.removeFiles?.forEach((key) => files.delete(key));
-          changes.put?.forEach((record) => records.put(record));
-          changes.retire?.forEach((at, signIn) => retired.put({ at }, signIn));
-          changes.forget?.forEach((signIn) => retired.delete(signIn));
-        } catch (error) {
-          thrown = error;
-          transaction.abort();
-        }
-      };
-      // A quota failure aborts at commit, after the request succeeded.
-      transaction.oncomplete = () => resolve();
-      transaction.onabort = () =>
-        reject(thrown ?? transaction.error ?? new Error('the submissions transaction was aborted'));
-      transaction.onerror = () =>
-        reject(transaction.error ?? new Error('the submissions transaction failed'));
-    });
-    return contents;
+    const bytesOf = () =>
+      Promise.all(added.map(async ({ key, blob }) => ({ key, content: await blob.arrayBuffer() })));
+    if (added.length === 0) return runOnce(step, []);
+    if (keepsBytes) return runOnce(step, await bytesOf());
+    try {
+      return await runOnce(
+        step,
+        added.map(({ key, blob }) => ({ key, content: blob }))
+      );
+    } catch (error) {
+      // WebKit's name for a file it will not keep; another failure (no room,
+      // a file that is there already) is the same with bytes.
+      if (!(error instanceof DOMException) || error.name !== 'UnknownError') throw error;
+      const contents = await runOnce(step, await bytesOf());
+      keepsBytes = true;
+      return contents;
+    }
   },
 };
 

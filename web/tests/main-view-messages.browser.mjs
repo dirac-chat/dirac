@@ -385,6 +385,40 @@ await mainViewSuite((check) => {
     await view.timeline.getByText('planks.txt').first().waitFor();
   });
 
+  // Without a question before the page goes: nothing is lost.
+  check('what waits to be sent is sent after a reload, its file too', { at }, async (view) => {
+    const { page } = view;
+    const questions = [];
+    page.on('dialog', (dialog) => {
+      questions.push(dialog.type());
+      dialog.accept();
+    });
+    await view.world('hold', 'timeline.sendAttachment');
+    const chooser = page.waitForEvent('filechooser');
+    await view.button('Attach').click();
+    await (
+      await chooser
+    ).setFiles({ name: 'beams.txt', mimeType: 'text/plain', buffer: Buffer.from('oak and elm') });
+    await page.getByText('beams.txt').first().waitFor();
+    await view.composer.click();
+    await page.keyboard.press('Enter');
+    await eventually(async () => (await view.asked('timeline.sendAttachment')).length, 1);
+    await page.keyboard.type('That is all we have');
+    await page.keyboard.press('Enter');
+    await page.waitForTimeout(300);
+    assert.deepEqual(await view.asked('timeline.send'), [], 'it waits for the file');
+
+    await page.reload();
+    await view.message('That is all we have').waitFor();
+    assert.deepEqual(questions, []);
+    const [file, ...more] = await view.asked('timeline.sendAttachment');
+    assert.deepEqual(more, []);
+    assert.equal(file.filename, 'beams.txt');
+    assert.equal(file.mimeType, 'text/plain');
+    const [bytes] = await page.evaluate(() => window.mockBackend.staged());
+    assert.equal(Buffer.from(bytes).toString(), 'oak and elm');
+  });
+
   check('an edit that is refused keeps its text to try again', { at }, async (view) => {
     const { page } = view;
     await view.press(PIER, 'Edit message');
