@@ -37,7 +37,7 @@ await mainViewSuite((check) => {
       'Reply in Thread',
       'Read Receipts',
       'Copy Text',
-      'Hide media',
+      "Hide User's Media",
       'Copy Link',
       'Pin Message',
       'Delete',
@@ -420,10 +420,10 @@ await mainViewSuite((check) => {
       await view.copies(`https://matrix.to/#/${HARBOR}/$tides?via=example.org`);
 
       await view.act(TIDES, 'Pin Message');
-      const set = (pinned) => ({ roomId: HARBOR, eventId: '$tides', pinned });
-      await view.askedFor('room.setPinned', set(true));
+      const tides = (pinned) => ({ roomId: HARBOR, eventId: '$tides', pinned });
+      await view.askedFor('room.setPinned', tides(true));
       await view.act(TIDES, 'Unpin Message');
-      await view.askedFor('room.setPinned', set(true), set(false));
+      await view.askedFor('room.setPinned', tides(true), tides(false));
       await view.world('refuse', 'room.setPinned');
       await view.act(TIDES, 'Pin Message');
       await page.getByText('Could not pin the message.').waitFor();
@@ -551,9 +551,9 @@ await mainViewSuite((check) => {
     await page.keyboard.press('Enter');
     await eventually(async () => (await sent(view)).content?.['m.mentions'], { user_ids: [ADA] });
     await ada.click({ button: 'right' });
-    await view.over.getByText(ADA, { exact: true }).waitFor();
+    await view.over.getByText('@ada', { exact: true }).waitFor();
     await over.getByRole('button', { name: 'Message', exact: true }).waitFor();
     await page.keyboard.press('Escape');
-    await over.getByText(ADA, { exact: true }).waitFor({ state: 'detached' });
+    await over.getByText('@ada', { exact: true }).waitFor({ state: 'detached' });
   });
 });

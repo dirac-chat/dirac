@@ -1055,13 +1055,8 @@ export class World {
             content: { membership, ...(reasons[userId] ? { reason: reasons[userId] } : {}) },
           }));
       }
-      if (type === 'm.room.create') {
-        return [{ type, state_key: '', sender: ADA, content: {}, origin_server_ts: events[0]?.ts }];
-      }
-      if (type !== 'm.room.pinned_events') return [];
-      return [
-        { type, state_key: '', sender: ADA, content: { pinned: details.pinnedEventIds } },
-      ] as JsonValue[];
+      if (type !== 'm.room.create') return [];
+      return [{ type, state_key: '', sender: ADA, content: {}, origin_server_ts: events[0]?.ts }];
     });
     this.on('room.getStates', ({ roomIds }) => roomIds.map((roomId) => ({ roomId, events: [] })));
     this.on('room.via', () => ['example.org']);
