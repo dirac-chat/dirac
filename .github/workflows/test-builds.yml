@@ -358,6 +358,9 @@ jobs:
         with:
           name: backend-web
           path: web/backend-pkg
+      - name: Prepare the AppImage tools
+        if: matrix.name == 'linux'
+        run: node scripts/prepare-appimage-tools.mjs
       - name: Build
         shell: bash
         env:
