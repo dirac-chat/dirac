@@ -102,6 +102,7 @@ const list = <T extends Record<string, SettingInfo>>(settings: T) => settings;
 export const SETTINGS = list({
   // Account
   picture: { page: 'account', section: 'Profile', title: 'Picture', words: 'avatar photo profile' },
+  banner: { page: 'account', section: 'Profile', title: 'Banner', words: 'cover header profile' },
   displayName: {
     page: 'account',
     section: 'Profile',

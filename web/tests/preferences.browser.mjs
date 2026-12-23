@@ -21,6 +21,7 @@ const {
   open,
   origin,
   run,
+  shoot,
   unevenButtons,
 } = await preferencesSuite('PREFERENCES');
 
@@ -1294,6 +1295,127 @@ check('Account: a picture is uploaded, tried again and removed', async (view) =>
   await done();
 });
 
+/** What the page asked of a profile's fields. */
+const profileCalls = async (page) =>
+  (await asked(page, 'raw.request'))
+    .filter(({ method, path: at }) => method !== 'GET' && at.includes('/profile/'))
+    .map(({ method, path: at, body }) => [method, decodeURIComponent(at.split('/').pop()), body]);
+const PHOTO = 'tests/fixtures/pack-media/photo.jpg';
+const UNSTABLE = 'chat.commet.profile_banner';
+const NEW_PICTURE = 'mxc://harbor.example/new-picture';
+
+check('Account: a banner is cut out of a picture, kept and removed', async (view) => {
+  const { page, row, done } = await open(view, { at: 'settings=account' });
+  const banner = row('banner');
+  const change = banner.getByRole('button', { name: 'Change the banner of Mika Arai' });
+  await change.waitFor();
+  assert.equal(await banner.getByRole('button', { name: /^Remove/ }).count(), 0);
+  await chooseFiles(page, change, [PHOTO]);
+  const box = page.getByTestId('banner-box');
+  const stage = box.getByTestId('banner-stage');
+  await stage.locator('img').first().waitFor();
+  const place = () => stage.locator('img').first().getAttribute('style');
+  // Three to one of 768 by 512: moved to its upper end, and no further.
+  const middle = await place();
+  await stage.press('ArrowDown');
+  assert.notEqual(await place(), middle);
+  for (let step = 0; step < 12; step += 1) await stage.press('ArrowDown');
+  const end = await place();
+  await stage.press('ArrowDown');
+  assert.equal(await place(), end);
+  await stage.press('+');
+  assert.ok(Number(await box.getByRole('slider', { name: 'Zoom' }).inputValue()) > 0);
+  assert.deepEqual(await unevenButtons(page), []);
+  await shoot(page, 'cut-banner', view);
+  // Given up, nothing has happened.
+  await box.getByRole('button', { name: 'Cancel' }).click();
+  await box.waitFor({ state: 'detached' });
+  assert.equal((await asked(page, 'media.upload')).length, 0);
+
+  await chooseFiles(page, change, [PHOTO]);
+  await box.getByRole('button', { name: 'Save' }).click();
+  await banner.getByRole('button', { name: 'Remove the banner of Mika Arai' }).waitFor();
+  assert.equal(await box.count(), 0);
+  assert.deepEqual(await profileCalls(page), [['PUT', UNSTABLE, { [UNSTABLE]: NEW_PICTURE }]]);
+  // What is sent is the cut, drawn anew.
+  const [{ mimeType }] = await asked(page, 'media.upload');
+  assert.match(mimeType, /^image\/(jpeg|webp)$/);
+  await banner.locator('[data-banner]').waitFor();
+  await eventually(
+    () =>
+      banner
+        .locator('[data-banner]')
+        .evaluate((image) => [image.naturalWidth, image.naturalHeight]),
+    [768, 256]
+  );
+  await banner.getByRole('button', { name: 'Remove the banner of Mika Arai' }).click();
+  await banner.locator('[data-banner]').waitFor({ state: 'detached' });
+  assert.deepEqual((await profileCalls(page)).at(-1), ['DELETE', UNSTABLE, undefined]);
+  await done();
+});
+
+check('Account: a moving banner is not cut, and is kept under every name it has', async (view) => {
+  const { page, row, done } = await open(view, {
+    at: 'settings=account',
+    before: () => {
+      const wait = setInterval(() => {
+        const world = window.preferences?.world;
+        if (!world) return;
+        clearInterval(wait);
+        world.profiles['@mika:harbor.example'] = {
+          'm.banner_url': 'mxc://harbor.example/banner-books',
+        };
+        world.refusedFields['chat.commet.profile_banner'] = 'M_PROFILE_TOO_LARGE';
+      });
+    },
+  });
+  const banner = row('banner');
+  await banner.locator('[data-banner]').waitFor();
+  // One size for every width, and still with reduced motion, as the suites ask for.
+  assert.deepEqual(
+    (await page.evaluate(() => window.preferences.mediaAsked)).filter((at) =>
+      at.includes('/banner-')
+    ),
+    ['thumbnail/harbor.example/banner-books?width=800&height=600&method=scale&animated=false']
+  );
+  await shoot(page, 'account-banner', view);
+  await chooseFiles(page, banner.getByRole('button', { name: 'Change the banner of Mika Arai' }), [
+    'tests/fixtures/pack-media/animation.gif',
+  ]);
+  const box = page.getByTestId('banner-box');
+  // There is nothing to choose of it.
+  await box.getByRole('slider').waitFor({ state: 'detached' });
+  await box.getByRole('button', { name: 'Save' }).click();
+  await box.getByText('Your profile is full. Your homeserver takes no more.').waitFor();
+  await inWorld(page, `delete world.refusedFields['chat.commet.profile_banner']`);
+  await box.getByRole('button', { name: 'Try again' }).click();
+  await box.waitFor({ state: 'detached' });
+  await eventually(
+    () => page.evaluate(() => window.preferences.world.profiles['@mika:harbor.example']),
+    { 'm.banner_url': NEW_PICTURE, [UNSTABLE]: NEW_PICTURE }
+  );
+  assert.equal((await asked(page, 'media.upload')).length, 1);
+  await done();
+});
+
+check('Account: without a homeserver that keeps it there is no banner', async (view) => {
+  const { page, row, done } = await open(view, {
+    at: `settings=account&settingsAccount=${encodeURIComponent(OWL)}`,
+  });
+  await row('displayName').waitFor();
+  await eventually(
+    async () =>
+      (await asked(page, 'raw.request')).some(({ path: at }) => at.endsWith('/capabilities')),
+    true
+  );
+  assert.equal(await row('banner').count(), 0);
+  assert.equal(
+    (await asked(page, 'raw.request')).some(({ path: at }) => at.includes('/profile/')),
+    false
+  );
+  await done();
+});
+
 check('Account: what the homeserver fixes cannot be changed', async (view) => {
   const at = await open(view, {
     at: 'settings=account',
@@ -1901,7 +2023,6 @@ check('Developer tools: the token and the diagnostics are copied', async (view) 
 check(
   'a window that passes a phone\u2019s width keeps the page and what is written on it',
   async (view) => {
-    if (view !== 'wide') return;
     const { page, settings, heading, address, done } = await open(view, { at: 'settings=menu' });
     await heading('Account').waitFor();
     await eventually(address, 'settings=account');
@@ -1917,30 +2038,34 @@ check(
     assert.equal(await name.inputValue(), 'Mika, not saved');
     assert.equal(await scroller.evaluate((now, before) => now === before, kept), true);
     await done();
-  }
+  },
+  ['wide']
 );
 
-check('a swipe over the settings moves nothing under them', async (view) => {
-  if (view !== 'phone') return;
-  const { page, settings, done } = await open(view, { at: 'settings=appearance' });
-  const under = page.getByTestId('client-content');
-  const before = await under.evaluate((layer) => layer.style.transform);
-  await settings.evaluate((area) => {
-    const touch = (type, x) => {
-      const at = new Touch({ identifier: 1, target: area, clientX: x, clientY: 300 });
-      const touches = type === 'touchend' ? [] : [at];
-      area.dispatchEvent(
-        new TouchEvent(type, { bubbles: true, cancelable: true, touches, changedTouches: [at] })
-      );
-    };
-    touch('touchstart', 40);
-    [80, 160, 260, 340].forEach((x) => touch('touchmove', x));
-    touch('touchend', 340);
-  });
-  await page.waitForTimeout(400);
-  assert.equal(await under.evaluate((layer) => layer.style.transform), before);
-  await done();
-});
+check(
+  'a swipe over the settings moves nothing under them',
+  async (view) => {
+    const { page, settings, done } = await open(view, { at: 'settings=appearance' });
+    const under = page.getByTestId('client-content');
+    const before = await under.evaluate((layer) => layer.style.transform);
+    await settings.evaluate((area) => {
+      const touch = (type, x) => {
+        const at = new Touch({ identifier: 1, target: area, clientX: x, clientY: 300 });
+        const touches = type === 'touchend' ? [] : [at];
+        area.dispatchEvent(
+          new TouchEvent(type, { bubbles: true, cancelable: true, touches, changedTouches: [at] })
+        );
+      };
+      touch('touchstart', 40);
+      [80, 160, 260, 340].forEach((x) => touch('touchmove', x));
+      touch('touchend', 340);
+    });
+    await page.waitForTimeout(400);
+    assert.equal(await under.evaluate((layer) => layer.style.transform), before);
+    await done();
+  },
+  ['phone']
+);
 
 // What holds on every page.
 

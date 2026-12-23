@@ -10,7 +10,9 @@ import { nameOf } from '../../../pages/client/sidebar/AccountRail';
 import { copyToClipboard } from '../../../utils/dom';
 import { getMxIdLocalPart } from '../../../utils/matrix';
 import type { PageProps } from '../SettingsPlace';
+import { maySetBanner } from '../../places/profileBanner';
 import { DeleteAccount } from '../account/DeleteAccount';
+import { BannerRow } from '../banner/BannerRow';
 import { EditableProvider } from '../editable';
 import { useAllowed } from '../homeserver';
 import { PictureRow } from '../PictureRow';
@@ -82,6 +84,7 @@ function ProfileSection({ who }: { who: AccountSummary }) {
           save={(url) => command('profile.setAvatar', { url })}
         />
       </EditableProvider>
+      {allowed && maySetBanner(allowed) && <BannerRow who={who} />}
       <EditableProvider value={mayName}>
         <Row s="displayName" note={mayName ? undefined : NOT_HERE} below>
           <TextValue
