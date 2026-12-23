@@ -42,6 +42,15 @@ export function nextAsyncState<D, E>(
 }
 
 /**
+ * What a call answers with. Its failure is in the state, so a caller that does
+ * not wait for it, as a button, leaves no uncaught error behind.
+ */
+const reported = <T>(answer: Promise<T>): Promise<T> => {
+  answer.catch(() => undefined);
+  return answer;
+};
+
+/**
  * Wraps `asyncCallback` so that `onStateChange` hears how the newest call goes.
  * A call made before it falls silent, and rejects for whoever waits for it.
  */
@@ -53,7 +62,7 @@ export const useAsync = <TData, TError, TArgs extends unknown[]>(
   const newestCall = useRef(0);
   const answer = useRef<{ of: typeof asyncCallback; data: TData }>(undefined);
 
-  return useCallback(
+  const run: AsyncCallback<TArgs, TData> = useCallback(
     async (...args) => {
       newestCall.current += 1;
       const call = newestCall.current;
@@ -89,6 +98,8 @@ export const useAsync = <TData, TError, TArgs extends unknown[]>(
     },
     [asyncCallback, onStateChange, alive]
   );
+
+  return useCallback((...args: TArgs) => reported(run(...args)), [run]);
 };
 
 /** The state of an asynchronous callback, and the function that calls it. */
