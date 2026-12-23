@@ -1784,21 +1784,22 @@ fn an_account_that_stays_quiet_shows_nothing_and_what_it_showed_goes() {
         let notifier = desktop(&recorder).await;
         announce(&notifier, &notification("!a", "$1")).await;
         notifier.show_event(ANA, "!a", "$1").await.unwrap();
-        // Another account's choice changes nothing for this one.
+        // Another account's choice closes only what that one may have left.
+        let closed = |accounts: &[&str]| -> Vec<Close> {
+            let account = |one: &&str| Close::Account {
+                account: (*one).into(),
+            };
+            accounts.iter().map(account).collect()
+        };
         notifier.set_quiet(vec![BO.into()]).await;
-        assert_eq!(*recorder.closed.lock().unwrap(), []);
+        assert_eq!(*recorder.closed.lock().unwrap(), closed(&[BO]));
         notifier.set_quiet(vec![ANA.into(), BO.into()]).await;
-        assert_eq!(
-            *recorder.closed.lock().unwrap(),
-            [Close::Account {
-                account: ANA.into()
-            }]
-        );
+        assert_eq!(*recorder.closed.lock().unwrap(), closed(&[BO, ANA]));
         announce(&notifier, &notification("!a", "$2")).await;
         assert!(notifier.show_event(ANA, "!a", "$2").await.is_err());
         // Said again it closes nothing more.
         notifier.set_quiet(vec![ANA.into(), BO.into()]).await;
-        assert_eq!(recorder.closed.lock().unwrap().len(), 1);
+        assert_eq!(recorder.closed.lock().unwrap().len(), 2);
         notifier.set_quiet(Vec::new()).await;
         announce(&notifier, &notification("!a", "$3")).await;
         notifier.show_event(ANA, "!a", "$3").await.unwrap();
