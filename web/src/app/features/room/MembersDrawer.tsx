@@ -60,7 +60,12 @@ import { usePrivilegedCreators, useRoomDetails } from '../../hooks/useRoomDetail
 import { useRoomSummary } from '../../hooks/useRooms';
 import { useGetPowerTag } from '../../hooks/usePowerTags';
 import { AvatarPresence, PresenceBadge } from '../../components/presence';
-import { Presence, useOwnPresence, useRoomPresence } from '../../hooks/useUserPresence';
+import {
+  Presence,
+  useOwnPresence,
+  usePresenceLabel,
+  useRoomPresence,
+} from '../../hooks/useUserPresence';
 import { presenceForGrouping } from '../../hooks/presenceState';
 import {
   MEMBER_FILTERS,
@@ -92,7 +97,7 @@ function MemberDrawerHeader({ joinedCount, onClose }: MemberDrawerHeaderProps) {
     <Header className={css.MembersDrawerHeader} variant="Background" size="600">
       <Box grow="Yes" alignItems="Center" gap="200">
         <Box grow="Yes" alignItems="Center" gap="200">
-          <Text title={joinedCount ? `${joinedCount} Members` : label} size="H5" truncate>
+          <Text as="h2" title={joinedCount ? `${joinedCount} Members` : label} size="H5" truncate>
             {label}
           </Text>
         </Box>
@@ -135,11 +140,15 @@ type MemberItemProps = {
 function MemberItem({ member, presence, onClick, pressed, typing }: MemberItemProps) {
   const name = memberName(member, member.userId);
   const offline = presence === Presence.Offline;
+  const presenceLabel = usePresenceLabel();
+  // What the badges show, beside the name and not in it.
+  const description = [presence && presenceLabel[presence], typing && 'Typing'].filter(Boolean);
 
   return (
     <MenuItem
       style={{ padding: `0 ${config.space.S200}`, opacity: offline ? 0.62 : undefined }}
       aria-pressed={pressed}
+      aria-description={description.join(', ') || undefined}
       data-user-id={member.userId}
       variant="Background"
       radii="400"
@@ -147,7 +156,14 @@ function MemberItem({ member, presence, onClick, pressed, typing }: MemberItemPr
       before={
         <AvatarPresence
           variant="Background"
-          badge={!offline && presence && <PresenceBadge presence={presence} size="200" />}
+          badge={
+            !offline &&
+            presence && (
+              <span aria-hidden style={{ display: 'contents' }}>
+                <PresenceBadge presence={presence} size="200" />
+              </span>
+            )
+          }
         >
           <Avatar size="200" aria-hidden>
             <UserAvatar
@@ -381,7 +397,11 @@ function MemberList({
       const looksAt = pointerY.current ?? scroller.getBoundingClientRect().top;
       const down = looksAt - list.getBoundingClientRect().top;
       const at = before.rows.findIndex(({ end }) => end > down);
-      const moved = rowsMoved(before.rows, at, (key) => virtualizer.measurementsCache[indexOfUser(key)]?.start);
+      const moved = rowsMoved(
+        before.rows,
+        at,
+        (key) => virtualizer.measurementsCache[indexOfUser(key)]?.start
+      );
       if (at >= 0 && moved !== 0) scroller.scrollTop += moved;
     }
     const rows = virtualItems.flatMap(({ index, start, end }) => {
@@ -481,7 +501,7 @@ function MemberList({
                 style={{ minHeight: toRem(36), paddingLeft: config.space.S200 }}
               >
                 <Box shrink="Yes" style={{ minWidth: 0 }}>
-                  <Text size="H5" truncate>
+                  <Text as="h2" size="H5" truncate>
                     {countLabel}
                   </Text>
                 </Box>
@@ -669,6 +689,7 @@ function MemberList({
                 if (isMemberListHeader(item)) {
                   return (
                     <Text
+                      as="h3"
                       style={{
                         transform: `translateY(${vItem.start}px)`,
                       }}

@@ -155,6 +155,8 @@ export function UserRoomProfile({ userId }: UserRoomProfileProps) {
       ref={frameRef}
       direction="Column"
       data-testid="user-profile"
+      role="dialog"
+      aria-label={displayName ?? userId}
       tabIndex={-1}
       style={{ outline: 'none' }}
       onClickCapture={onlyMeant}

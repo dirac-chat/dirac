@@ -506,6 +506,7 @@ export function RoomViewHeader({
           )}
           <Box direction="Column">
             <Text
+              as="h2"
               size={topic ? 'H5' : 'H3'}
               truncate
               data-testid="room-title"

@@ -187,6 +187,35 @@ await mainViewSuite((check) => {
     ]);
   });
 
+  check('a screen reader hears who is there, and where it is', { at }, async (view) => {
+    const { page } = view;
+    await view.sees(row(view, 'Cleo Marsh'));
+    await view.world('setPresence', { [ROBIN]: 'online', [CLEO]: 'unavailable', [DOV]: 'offline' });
+    await view.world('type', HARBOR, [ROBIN]);
+    // Said after the name, which stays what it is.
+    const told = (name) => row(view, name).getAttribute('aria-description');
+    await eventually(() => told('Robin Vale'), 'Active, Typing');
+    assert.equal(await told('Cleo Marsh'), 'Busy');
+    assert.equal(await told('Dov Ashby'), 'Away');
+    assert.equal(await told('Bram Tenfold'), null, 'nothing is known of him');
+    await view.world('type', HARBOR, []);
+    await eventually(() => told('Robin Vale'), 'Active');
+    const heading = (level, name) => page.getByRole('heading', { level, name, exact: true });
+    await heading(2, 'Harbor Plans').waitFor();
+    await heading(2, '5 Members').waitFor();
+    await heading(3, 'Moderator — 1').waitFor();
+    await row(view, 'Robin Vale').click();
+    const profile = page.getByRole('dialog', { name: 'Robin Vale', exact: true });
+    await profile.getByRole('img', { name: 'Active', exact: true }).waitFor();
+    await page.keyboard.press('Escape');
+    await profile.waitFor({ state: 'detached' });
+    await view.button('Repairs before the summer season').click();
+    const topic = page.getByRole('dialog', { name: 'Harbor Plans', exact: true });
+    await topic.getByRole('heading', { name: 'Harbor Plans' }).waitFor();
+    await page.keyboard.press('Escape');
+    await topic.waitFor({ state: 'detached' });
+  });
+
   check("a member's profile opens, and removes them", { at }, async (view) => {
     const { page, over } = view;
     await view.button('Dov Ashby').click();

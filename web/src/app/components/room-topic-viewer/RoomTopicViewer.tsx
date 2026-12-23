@@ -16,13 +16,16 @@ export const RoomTopicViewer = as<
   <Modal
     size="300"
     flexHeight
+    role="dialog"
+    aria-modal="true"
+    aria-label={name}
     className={classNames(css.ModalFlex, className)}
     {...props}
     ref={ref}
   >
     <Header className={css.ModalHeader} variant="Surface" size="500">
       <Box grow="Yes">
-        <Text size="H4" truncate>
+        <Text as="h2" size="H4" truncate>
           {name}
         </Text>
       </Box>
