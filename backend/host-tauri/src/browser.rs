@@ -696,18 +696,60 @@ pub fn status<R: Runtime>(app: &AppHandle<R>) -> BrowserTabsStatus {
     status
 }
 
-/// Listens on `port` of 127.0.0.1 (0: one the system picks) and the same
-/// port of ::1, if this machine has it.
-async fn listen<R: Runtime>(app: &AppHandle<R>, dir: &Path, port: u16) -> std::io::Result<Running> {
-    let v4 = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
-    let port = v4.local_addr()?.port();
-    let v6 = match tokio::net::TcpListener::bind(("::1", port)).await {
-        Ok(listener) => Some(listener),
-        Err(error) => {
-            tracing::info!(%error, port, "the browser tabs listen on 127.0.0.1 alone");
-            None
+/// How many ports the system picks are tried for one that is free on both of
+/// loopback's addresses.
+const PICKS: u32 = 16;
+
+/// Whether binding an IPv6 address failed because this machine has no IPv6,
+/// where no program can listen on it.
+fn without_ipv6(error: &std::io::Error) -> bool {
+    #[cfg(unix)]
+    let unknown = [libc::EAFNOSUPPORT, libc::EPROTONOSUPPORT];
+    // WSAEAFNOSUPPORT, WSAEPROTONOSUPPORT.
+    #[cfg(windows)]
+    let unknown = [10047, 10043];
+    error.kind() == ErrorKind::AddrNotAvailable
+        || error
+            .raw_os_error()
+            .is_some_and(|code| unknown.contains(&code))
+}
+
+/// Listens on `port` of 127.0.0.1 (0: one the system picks) and, with `v6`,
+/// on the same port of ::1, which browsers try first: on both, or, on a
+/// machine without IPv6, on the first alone. A port that is free on one of
+/// them only counts as taken.
+async fn both<T>(
+    port: u16,
+    v6: impl AsyncFn(u16) -> std::io::Result<T>,
+) -> std::io::Result<(tokio::net::TcpListener, Option<T>)> {
+    let mut picks = PICKS;
+    loop {
+        let v4 = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
+        let bound = v4.local_addr()?.port();
+        match v6(bound).await {
+            Ok(v6) => return Ok((v4, Some(v6))),
+            Err(error) if without_ipv6(&error) => {
+                tracing::info!(%error, port = bound, "the browser tabs listen on 127.0.0.1 alone");
+                return Ok((v4, None));
+            }
+            Err(error) => {
+                tracing::warn!(%error, port = bound, "the port is not free on ::1");
+                picks -= 1;
+                if port != 0 || picks == 0 {
+                    return Err(std::io::Error::new(ErrorKind::AddrInUse, error));
+                }
+            }
         }
-    };
+    }
+}
+
+/// Listens on `port` of loopback (0: one the system picks).
+async fn listen<R: Runtime>(app: &AppHandle<R>, dir: &Path, port: u16) -> std::io::Result<Running> {
+    let (v4, v6) = both(port, async |port| {
+        tokio::net::TcpListener::bind(("::1", port)).await
+    })
+    .await?;
+    let port = v4.local_addr()?.port();
     let state = app.state::<HostState>();
     let backend = state
         .backend()
@@ -1155,6 +1197,55 @@ pub fn bridge<R: Runtime>(app: &AppHandle<R>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The tabs listen on both of loopback's addresses or, where there is
+    /// no IPv6, on the one there is; never on one while the other is not
+    /// free.
+    #[tokio::test]
+    async fn the_tabs_have_their_port_on_both_loopback_addresses() {
+        let refused = |kind: ErrorKind| async move |_: u16| Err::<(), _>(kind.into());
+        // The kept port: the browser moves to another only when asked to.
+        let kept = both(0, async |_| Ok(())).await.unwrap().0;
+        let port = kept.local_addr().unwrap().port();
+        drop(kept);
+        for kind in [ErrorKind::AddrInUse, ErrorKind::PermissionDenied] {
+            let error = both(port, refused(kind)).await.unwrap_err();
+            assert_eq!(error.kind(), ErrorKind::AddrInUse, "{kind}");
+        }
+        // One the system picks: the next, until one is free on both.
+        let mut left = std::cell::Cell::new(3);
+        let (v4, v6) = both(0, async |port| {
+            left.set(left.get() - 1);
+            if left.get() > 0 {
+                return Err(ErrorKind::AddrInUse.into());
+            }
+            Ok(port)
+        })
+        .await
+        .unwrap();
+        assert_eq!(*left.get_mut(), 0);
+        assert_eq!(v6, Some(v4.local_addr().unwrap().port()));
+        assert!(both(0, refused(ErrorKind::AddrInUse)).await.is_err());
+        // No IPv6.
+        let (_, v6) = both(0, refused(ErrorKind::AddrNotAvailable)).await.unwrap();
+        assert!(v6.is_none());
+
+        // The same with the system's own answers.
+        let bind = async |port| tokio::net::TcpListener::bind(("::1", port)).await;
+        let Ok(held) = bind(0).await else {
+            let (_, v6) = both(0, bind).await.unwrap();
+            assert!(v6.is_none());
+            return;
+        };
+        let port = held.local_addr().unwrap().port();
+        let error = both(port, bind).await.unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::AddrInUse);
+        let (v4, v6) = both(0, bind).await.unwrap();
+        assert_eq!(
+            v6.unwrap().local_addr().unwrap().port(),
+            v4.local_addr().unwrap().port()
+        );
+    }
 
     #[tokio::test]
     async fn the_system_is_asked_by_one_at_a_time() {
