@@ -456,6 +456,19 @@ const signOutAll = async ({ page }, merged, keptIn) => {
       { ...merged, timeZone: left === 2 ? zone : '', exploreServers: [] },
       'the look stays'
     );
+    if (left === 2) {
+      // The other account looks different, and the user goes by it: it says
+      // nothing of a time zone, so this device keeps its own.
+      await stateIs(page, 'undecided', 'the other account is compared');
+      await page.evaluate(async () => {
+        const { settings } = await import('/src/app/state/preferences/store.ts');
+        settings.actsOf('you').join();
+      });
+      await stateIs(page, 'together', 'the user goes by the other account');
+      await pause(WRITTEN);
+      await shows(page, { timeZone: zone }, 'the time zone of this device stays');
+      await change(page, merged);
+    }
     /* eslint-enable no-await-in-loop */
   }
   await page.locator('input[name="usernameInput"]').waitFor(PATIENCE);

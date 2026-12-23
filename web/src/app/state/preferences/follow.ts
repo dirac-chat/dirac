@@ -28,8 +28,8 @@ export type Kept = {
   /** When it was changed here; not known for one from before settings had times. */
   at?: number;
   /**
-   * The account does not have it: it shows on this device alone, and is
-   * offered to an account only when the user says where the settings go.
+   * The account does not have it: it shows on this device alone, and an
+   * account gets it only when the user says that it is to have these.
    */
   mine?: true;
 };
@@ -79,6 +79,7 @@ export type Known = ReadonlyMap<string, AccountSettings>;
 
 const LIST = 'exploreServers';
 const LIST_HALF: HalfName = 'youPrivate';
+const ZONE = 'timeZone';
 const isItem = (key: string): boolean => key.startsWith(EXPLORE_SERVER_PREFIX);
 const itemKey = (item: string): string => `${EXPLORE_SERVER_PREFIX}${item}`;
 /** The items of the list, in their order. */
@@ -226,16 +227,30 @@ const untouched = (you: You, half: HalfName): boolean =>
 const givable = (own: Entries, half: HalfName): string[] =>
   keysOf(half, own).filter((key) => (own[key]?.v ?? null) !== null && !own[key]?.mine);
 
-/** The user says where the settings go: that holds for all that shows. */
-const forAll = (you: You): You => ({
+/**
+ * The user said that an account without settings gets these: that holds for
+ * all of the half that shows, also what is on this device alone.
+ */
+const forAccount = (you: You, half: HalfName): You => ({
   ...you,
   own: Object.fromEntries(
     Object.entries(you.own).map(([key, entry]) => {
       const { mine, ...kept } = entry as Kept;
-      return [key, mine ? kept : (entry as Kept)];
+      return [key, mine && halfOfKey(key) === half ? kept : (entry as Kept)];
     })
   ),
 });
+
+/** Whether the time zone is one that stayed with this device (`leftHere`). */
+const zoneIsHere = (you: You): boolean => you.own[ZONE]?.mine === true;
+
+/** Whether it goes on showing: the account has none, so there is no question. */
+const zoneStays = (you: You, settings: AccountSettings): boolean =>
+  zoneIsHere(you) && (settings.youPrivate.values[ZONE] ?? null) === null;
+
+/** The names the user can be asked about. */
+const questions = (you: You, half: HalfName, settings: AccountSettings): SettingName[] =>
+  differences(you, half, settings).filter((name) => name !== ZONE || !zoneStays(you, settings));
 
 /**
  * What goes on after the account it was kept in signed out. The servers the
@@ -307,10 +322,7 @@ export const accountsAre = (you: You, accounts: readonly string[]): You => {
 
 /** The user keeps the settings in another of the accounts. */
 export const follow = (you: You, account: string): You =>
-  eachHalf({ ...forAll(you), follows: account, waiting: [] }, () => ({
-    state: 'starting',
-    how: 'join',
-  }));
+  eachHalf({ ...you, follows: account, waiting: [] }, () => ({ state: 'starting', how: 'join' }));
 
 /** `own` with the items of the list as the account has them first. */
 const inOrder = (own: Entries, first: readonly string[]): Entries => {
@@ -352,15 +364,12 @@ const heardHalf = (you: You, name: HalfName, settings: AccountSettings): You => 
   const something = said.kept === 'something';
 
   if (half.state === 'undecided' || (half.state === 'together' && said.state === 'undecided')) {
-    const theirs = theirsOf(settings, name);
-    // What shows on this device alone is no question.
-    const differs = differences(you, name, settings).filter(
-      (one) => !you.own[one]?.mine || theirs[one] !== undefined
-    );
+    const differs = questions(you, name, settings);
     if (differs.length > 0) return withHalf(you, name, { state: 'undecided', differs });
     // Nothing to ask any more: this word may be the last for a long time, so
-    // it is gone by at once, unless the backend is to be told first.
-    return heardHalf(withHalf(you, name, { state: 'starting', how: 'join' }), name, settings);
+    // it is gone by at once, unless the backend is to be told first. Nobody
+    // said that the account is to get anything.
+    return heardHalf(withHalf(you, name, { state: 'starting', how: 'take' }), name, settings);
   }
   if (half.state === 'starting') {
     // The user decided, and the backend is told first (`asks`).
@@ -370,20 +379,25 @@ const heardHalf = (you: You, name: HalfName, settings: AccountSettings): You => 
         // The look of a device nobody was signed in on goes with it.
         const own = { ...you.own };
         keysOf(name, own).forEach((one) => {
-          if (!you.waiting.includes(one)) delete own[one];
+          const stays = one === ZONE && zoneStays(you, settings);
+          if (!stays && !you.waiting.includes(one)) delete own[one];
         });
         return taken(withHalf({ ...you, own }, name, { state: 'together' }), name, settings);
       }
       const gives = half.how === 'join' && !untouched(you, name);
-      return withHalf(
-        you,
-        name,
-        gives ? { state: 'starting', how: 'give' } : { state: 'together' }
-      );
+      return gives
+        ? withHalf(forAccount(you, name), name, { state: 'starting', how: 'give' })
+        : withHalf(you, name, { state: 'together' });
     }
     if (half.how === 'hand' && !something) {
       const hands = givable(you.own, name).length > 0;
       return withHalf(you, name, { state: 'together', ...(hands && { how: 'hand' }) });
+    }
+    const differs = something && zoneIsHere(you) ? questions(you, name, settings) : [];
+    if (differs.includes(ZONE)) {
+      // It is not offered, so the backend cannot ask about it.
+      const waiting = you.waiting.filter((key) => halfOfKey(key) !== name);
+      return { ...withHalf(you, name, { state: 'undecided', differs }), waiting };
     }
     // Compared by the backend (`asks`).
     return you;
@@ -451,7 +465,7 @@ export const changed = (you: You, name: SettingName, value: unknown, at: number)
 export const join = (you: You): You =>
   you.follows === undefined
     ? you
-    : eachHalf(forAll(you), (half) =>
+    : eachHalf(you, (half) =>
         half.state === 'undecided' || half.state === 'apart'
           ? { state: 'starting', how: 'join' }
           : half
@@ -579,4 +593,4 @@ export const others = (you: You, known: Known): { account: string; seen: boolean
 
 /** The names in which this device and the account followed differ, whatever its state. */
 export const differsFrom = (you: You, half: HalfName, settings: AccountSettings): SettingName[] =>
-  settings[half].kept === 'something' ? differences(you, half, settings) : [];
+  settings[half].kept === 'something' ? questions(you, half, settings) : [];
