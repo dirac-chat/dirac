@@ -1,5 +1,5 @@
 /* eslint-disable jsx-a11y/no-noninteractive-element-interactions */
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import type { ParseResult } from '@character-foundry/character-foundry/loader';
 import classNames from 'classnames';
@@ -222,6 +222,15 @@ const useNonPassiveWheel = (
     return () => el.removeEventListener('wheel', listener);
   }, [ref, enabled]);
 };
+
+/** How far a wheel or a touchpad goes for one step of the zoom, in pixels. */
+const WHEEL_STEP = 50;
+/** The same for two fingers drawn apart on a touchpad, which tell of less. */
+const PINCH_STEP = 8;
+
+/** How far a wheel was turned, in pixels: some browsers count lines or pages. */
+const wheelWay = ({ deltaY, deltaMode }: WheelEvent): number =>
+  deltaY * ([1, 33, 400][deltaMode] ?? 1);
 
 const getTouchPoint = (touch: React.Touch): TouchPoint => ({
   x: touch.clientX,
@@ -486,7 +495,12 @@ export const ImageViewer = as<'div', ImageViewerProps>(
     const compactControls = useMediaQuery(IMAGE_VIEWER_COMPACT_CONTROLS_QUERY);
     const galleryItemHeight = compactControls ? GALLERY_ITEM_HEIGHT_COMPACT : GALLERY_ITEM_HEIGHT;
     const { zoom, zoomIn, zoomOut, setZoom } = useZoom(0.2);
-    const { pan, setPan, cursor, onMouseDown } = usePan(zoom !== 1);
+    const { pan, setPan, cursor, onMouseDown } = usePan(zoom);
+    // Another picture is shown whole, wherever the one before was looked at.
+    useLayoutEffect(() => {
+      setZoom(1);
+      setPan({ translateX: 0, translateY: 0 });
+    }, [src, setZoom, setPan]);
     const [hoveredNavEdge, setHoveredNavEdge] = useState<'left' | 'right' | null>(null);
     const [busyNavEdge, setBusyNavEdge] = useState<'left' | 'right' | null>(null);
     const [thumbnailStateMap, setThumbnailStateMap] = useState<
@@ -1266,8 +1280,10 @@ export const ImageViewer = as<'div', ImageViewerProps>(
 
         setZoom(nextZoom);
         setPan({
-          translateX: gesture.startPan.translateX + nextCenter.x - gesture.startCenter.x,
-          translateY: gesture.startPan.translateY + nextCenter.y - gesture.startCenter.y,
+          translateX:
+            gesture.startPan.translateX + (nextCenter.x - gesture.startCenter.x) / nextZoom,
+          translateY:
+            gesture.startPan.translateY + (nextCenter.y - gesture.startCenter.y) / nextZoom,
         });
         return;
       }
@@ -1277,8 +1293,8 @@ export const ImageViewer = as<'div', ImageViewerProps>(
 
       const point = getTouchPoint(firstTouch);
       if (gesture.mode === 'pan') {
-        const deltaX = point.x - gesture.last.x;
-        const deltaY = point.y - gesture.last.y;
+        const deltaX = (point.x - gesture.last.x) / zoom;
+        const deltaY = (point.y - gesture.last.y) / zoom;
         setPan((current) => ({
           translateX: current.translateX + deltaX,
           translateY: current.translateY + deltaY,
@@ -1342,13 +1358,23 @@ export const ImageViewer = as<'div', ImageViewerProps>(
       touchGestureRef.current = null;
     };
 
+    const wheelRef = useRef({ way: 0, at: 0 });
     const handleWheel = useCallback(
       (e: WheelEvent) => {
         e.preventDefault();
         e.stopPropagation();
 
-        if (e.deltaY < 0) zoomIn();
-        else if (e.deltaY > 0) zoomOut();
+        // A mouse's wheel turns by notches, a step of the zoom each. A touchpad
+        // tells of every little way, and those are added up to a step.
+        const way = wheelWay(e);
+        const wheel = wheelRef.current;
+        const goesOn = Math.sign(way) === Math.sign(wheel.way) && e.timeStamp - wheel.at < 400;
+        wheel.way = goesOn ? wheel.way + way : way;
+        wheel.at = e.timeStamp;
+        if (Math.abs(wheel.way) < (e.ctrlKey ? PINCH_STEP : WHEEL_STEP)) return;
+        if (wheel.way < 0) zoomIn();
+        else zoomOut();
+        wheel.way = 0;
       },
       [zoomIn, zoomOut]
     );
