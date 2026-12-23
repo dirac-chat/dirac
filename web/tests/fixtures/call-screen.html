@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<!--
+  A stand-in for Element Call that plays a whole call: it speaks the messages
+  Element Call sends and takes, in its order, and has the parts of its page the
+  app reads and presses: tiles, sound, Share, the layouts, reactions, settings,
+  its error page with Reconnect and Close. There is no media: `devices` says
+  what the microphone and the camera would do.
+
+  A suite works it from outside through `window.callScreen`, and says before
+  the call starts how it goes with `window.callPlan` of the app's page:
+  - `joins`: false for one that says nothing at all once it is loaded;
+  - `connects`: false for one that joins and never gets through;
+  - `failures`: how many frames in a row show an error before they connect;
+  - `leaves`: false for one that does not answer Hang Up;
+  - `reports`: false for one that keeps to itself what became of a device.
+-->
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>A call</title>
+    <style>
+      html,
+      body {
+        height: 100%;
+        margin: 0;
+        color: #fff;
+        font: 700 20px sans-serif;
+      }
+      #tiles {
+        display: grid;
+        height: 100%;
+      }
+      [data-video-fit] {
+        display: grid;
+        place-items: center;
+        background: #2456a5;
+      }
+      [data-video-fit]::before {
+        content: '';
+        background-image: none;
+      }
+      [data-video-fit].speaking::before {
+        background-image: linear-gradient(#fff, #fff);
+      }
+    </style>
+  </head>
+  <body>
+    <div id="tiles"></div>
+    <div id="footer-container" data-testid="footer-container">
+      <div>
+        <button type="button" data-testid="settings-bottom-left">Settings</button>
+        <button type="button" data-testid="incall_screenshare" data-kind="secondary">Share</button>
+        <button type="button" aria-haspopup="true">Reactions</button>
+        <button type="button" data-testid="incall_leave">Leave</button>
+        <input type="radio" name="layout" value="spotlight" />
+        <input type="radio" name="layout" value="grid" checked />
+      </div>
+    </div>
+    <script>
+      const query = new URLSearchParams(window.location.search);
+      const widgetId = query.get('widgetId');
+      const app = window.parent;
+      const plan = { joins: true, connects: true, failures: 0, leaves: true, reports: true };
+      Object.assign(plan, app.callPlan);
+      const fails = plan.failures > 0;
+      if (fails) app.callPlan.failures -= 1;
+
+      // Element Call starts with the microphone on, and with the camera on
+      // unless it is told of a voice call.
+      const devices = { microphone: true, camera: !query.get('intent').includes('voice') };
+      const heard = [];
+      const pressed = [];
+      let next = 1;
+      const say = (action, data = {}) => {
+        app.postMessage(
+          { api: 'fromWidget', widgetId, requestId: `widget-${next}`, action, data },
+          window.location.origin
+        );
+        next += 1;
+      };
+      const report = () =>
+        say('io.element.device_mute', {
+          audio_enabled: devices.microphone,
+          video_enabled: devices.camera,
+        });
+      const join = () => {
+        say('io.element.join');
+        if (!plan.connects) return;
+        say('send_event', {
+          type: 'org.matrix.msc3401.call.member',
+          state_key: 'me',
+          content: { application: 'm.call' },
+        });
+      };
+      const leave = () => {
+        say('im.vector.hangup');
+        say('send_event', {
+          type: 'org.matrix.msc3401.call.member',
+          state_key: 'me',
+          content: {},
+        });
+        say('set_always_on_screen', { value: false });
+        say('io.element.close');
+      };
+      const fail = (title) => {
+        document.getElementById('footer-container')?.remove();
+        document.getElementById('tiles').innerHTML =
+          `<div><h1>${title}</h1><button id="again">Reconnect</button>` +
+          '<button id="close">Close</button></div>';
+        document.getElementById('again').addEventListener('click', () => say('io.element.join'));
+        document.getElementById('close').addEventListener('click', () => say('io.element.close'));
+        say('set_always_on_screen', { value: false });
+      };
+
+      const button = (id) => document.querySelector(`[data-testid="${id}"]`);
+      button('settings-bottom-left').addEventListener('click', () => pressed.push('settings'));
+      document
+        .querySelector('[aria-haspopup]')
+        .addEventListener('click', () => pressed.push('reactions'));
+      button('incall_screenshare').addEventListener('click', ({ currentTarget }) => {
+        const { dataset } = currentTarget;
+        dataset.kind = dataset.kind === 'primary' ? 'secondary' : 'primary';
+      });
+      if (query.get('hideScreensharing') === 'true') button('incall_screenshare').remove();
+
+      const person = (userId) => {
+        const tile = document.createElement('div');
+        tile.dataset.videoFit = 'cover';
+        tile.dataset.user = userId;
+        tile.innerHTML = `<span aria-label="${userId}">${userId}</span>`;
+        document.getElementById('tiles').append(tile);
+        const sound = document.createElement('audio');
+        sound.dataset.user = userId;
+        document.body.append(sound);
+      };
+
+      window.addEventListener('message', ({ data, source }) => {
+        if (source !== app || data?.api !== 'toWidget' || data.response) return;
+        heard.push({ action: data.action, data: data.data });
+        app.postMessage({ ...data, response: {} }, window.location.origin);
+        if (data.action === 'io.element.device_mute') {
+          const { audio_enabled: audio, video_enabled: video } = data.data;
+          const before = JSON.stringify(devices);
+          devices.microphone = audio ?? devices.microphone;
+          devices.camera = video ?? devices.camera;
+          if (plan.reports && JSON.stringify(devices) !== before) report();
+        }
+        if (data.action === 'im.vector.hangup' && plan.leaves) leave();
+      });
+
+      window.callScreen = {
+        /** When this page was loaded: another number is another frame. */
+        loadedAt: performance.timeOrigin,
+        intent: query.get('intent'),
+        theme: query.get('theme'),
+        /** What the microphone and the camera do now. */
+        devices,
+        /** What the app asked the call for, in order. */
+        heard,
+        /** Which of the call's own buttons the app pressed. */
+        pressed,
+        say,
+        report,
+        leave,
+        fail,
+        /** Someone comes, with a tile and a sound of their own. */
+        person,
+        speak: (userId, on) =>
+          document.querySelector(`[data-user="${userId}"]`).classList.toggle('speaking', on),
+        /** Whether each person can be heard. */
+        audible: () => [...document.querySelectorAll('audio')].map(({ muted }) => !muted),
+        /** A device goes, or comes, without anybody having pressed anything. */
+        device: (name, on) => {
+          devices[name] = on;
+          report();
+        },
+      };
+
+      person('@ada:example.org');
+      say('content_loaded');
+      if (plan.joins) {
+        if (fails) {
+          say('io.element.join');
+          fail('Call service refused');
+        } else {
+          join();
+          report();
+        }
+      }
+    </script>
+  </body>
+</html>

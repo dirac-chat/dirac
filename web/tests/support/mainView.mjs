@@ -350,6 +350,7 @@ export async function mainViewSuite(define) {
     for (const { name, options, run } of checks) {
       if (only && !name.includes(only)) continue;
       const { at = '/home/', phone = false, settings = {}, screen = {}, now = NOW } = options;
+      const { query = '' } = options;
       const context = await browser.newContext({
         ...(phone ? PHONE : DESKTOP),
         locale: 'en-US',
@@ -369,7 +370,8 @@ export async function mainViewSuite(define) {
       const view = new MainView(context, page);
       const started = Date.now();
       try {
-        await page.goto(`${base}/tests/main-view.html#${at}`);
+        await options.before?.(view);
+        await page.goto(`${base}/tests/main-view.html${query}#${at}`);
         await run(view);
         await view.finish();
       } catch (error) {

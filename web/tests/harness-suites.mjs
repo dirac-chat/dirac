@@ -33,6 +33,7 @@ const SUITES = {
   'crypto-dialogs': { prefix: 'CRYPTO_DIALOGS', html: ['tests/crypto-dialogs.html'] },
   'message-markdown': { prefix: 'WHOLE_APP', html: ['tests/whole-app.html'] },
   'slash-commands': { prefix: 'WHOLE_APP', html: ['tests/whole-app.html'] },
+  calls: { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'main-view-timeline': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'main-view-phone': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'main-view-messages': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
