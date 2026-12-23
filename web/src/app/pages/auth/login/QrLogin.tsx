@@ -10,6 +10,7 @@ import { useQrAttempt } from '../../../features/qr-sign-in/useQrAttempt';
 import { useDeviceDisplayName } from '../../../hooks/useDeviceDisplayName';
 import { navigateAfterModalHistory } from '../../../hooks/useModalHistoryClose';
 import { useServerInfo } from '../../../hooks/useServerInfo';
+import { useHandOver } from '../leftLogin';
 import { LoginTokenError } from './TokenLogin';
 import { LoginFailure, loginWithQr, useLoginComplete } from './loginUtil';
 
@@ -81,14 +82,19 @@ export function QrLogin({ support, canScan }: { support: QrLoginSupport; canScan
   const [open, setOpen] = useState(false);
   const [done, setDone] = useState<LoggedIn>();
   const switchFailure = useLoginComplete(done);
-  const finish = useCallback((result: LoggedIn) => {
-    // The phone's page gives its place in the history back before the app
-    // takes the sign-in pages'.
-    navigateAfterModalHistory(() => {
-      setOpen(false);
-      setDone(result);
-    });
-  }, []);
+  const handOver = useHandOver();
+  const finish = useCallback(
+    (result: LoggedIn) => {
+      if (handOver(result)) return;
+      // The phone's page gives its place in the history back before the app
+      // takes the sign-in pages'.
+      navigateAfterModalHistory(() => {
+        setOpen(false);
+        setDone(result);
+      });
+    },
+    [handOver]
+  );
   return (
     <>
       <Button

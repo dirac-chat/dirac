@@ -55,6 +55,7 @@ import { useAuthFlow } from '../authFlow';
 import { stopPropagation } from '../../../utils/keyboard';
 import { PopOut } from '../../../components/popout';
 import { useKeptFields } from '../keptFields';
+import { useHandOver } from '../leftLogin';
 
 function UsernameHint({ server }: { server: string }) {
   const [anchor, setAnchor] = useState<RectCords>();
@@ -141,10 +142,15 @@ export function PasswordLoginForm({ defaultUsername, defaultEmail }: PasswordLog
   // password is never sent to a server the user does not see.
   const serverPending = useServerPending();
 
+  const handOver = useHandOver();
   const [loginState, startLogin] = useAsyncCallback<LoggedIn, LoginFailure, [PasswordLogin]>(
     useCallback(
-      (login) => loginWithPassword(backend, clientConfig, account, login),
-      [backend, clientConfig, account]
+      async (login) => {
+        const result = await loginWithPassword(backend, clientConfig, account, login);
+        handOver(result);
+        return result;
+      },
+      [backend, clientConfig, account, handOver]
     )
   );
 

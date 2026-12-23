@@ -41,6 +41,7 @@ const typed = async (view) => [await view.username.inputValue(), await view.pass
 const noStorage = () => {
   for (const name of ['localStorage', 'sessionStorage']) {
     Object.defineProperty(window, name, {
+      configurable: true,
       get() {
         throw new DOMException('The operation is insecure.', 'SecurityError');
       },
@@ -337,6 +338,23 @@ await signInSuite((check) => {
     await view.inside();
     assert.deepEqual(await view.play('listed'), [ROBIN]);
   });
+
+  check(
+    'a login whose page was left meanwhile opens the account all the same',
+    { start: { servers } },
+    async (view) => {
+      await view.play('hold', 'auth.loginPassword');
+      await view.logIn();
+      await view.page.getByRole('status', { name: 'Signing in' }).waitFor();
+      await view.server.fill('other.example');
+      await view.server.press('Enter');
+      await eventually(() => view.at(), '/login/other.example');
+      await view.username.waitFor();
+      await view.play('release', 'auth.loginPassword');
+      await view.inside();
+      assert.equal(await view.at(), '/home/');
+    }
+  );
 
   check(
     'Back and Forward go through the pages, and out of the app once signed in',

@@ -6,6 +6,7 @@ import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
 import { useDeviceDisplayName } from '../../../hooks/useDeviceDisplayName';
 import { useServerInfo } from '../../../hooks/useServerInfo';
 import { useAppBackend } from '../../../components/BackendLoader';
+import { useHandOver } from '../leftLogin';
 import { SSOLogin, SSOProvider } from '../SSOLogin';
 import { LoginTokenError } from './TokenLogin';
 import type { LoggedIn, SsoAction } from '../../../../backend/protocol.gen';
@@ -76,17 +77,20 @@ export function BrowserSSOLogin({
   // The provider picked while the user chooses where to sign on.
   const [choosing, setChoosing] = useState<{ idpId?: string }>();
 
+  const handOver = useHandOver();
   const [loginState, startLogin] = useAsyncCallback<
     LoggedIn,
     LoginFailure,
     [string | undefined, boolean]
   >(
     useCallback(
-      (idpId, inApp) =>
-        inApp
-          ? loginWithSsoInApp(backend, account, server, idpId, displayName, action)
-          : loginWithSso(backend, account, server, idpId, displayName, action),
-      [backend, account, server, displayName, action]
+      async (idpId, inApp) => {
+        const signOn = inApp ? loginWithSsoInApp : loginWithSso;
+        const result = await signOn(backend, account, server, idpId, displayName, action);
+        handOver(result);
+        return result;
+      },
+      [backend, account, server, displayName, action, handOver]
     )
   );
   const [inApp, setInApp] = useState(false);

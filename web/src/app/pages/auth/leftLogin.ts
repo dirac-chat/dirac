@@ -1,0 +1,31 @@
+// A login can come through after its form went: another homeserver was picked,
+// or Back pressed, while its answer was on the way. The account is signed in
+// all the same, so the sign-in pages' frame, which stays, opens it.
+import { useCallback } from 'react';
+import type { LoggedIn } from '../../../backend/protocol.gen';
+import { useAlive } from '../../hooks/useAlive';
+
+export type LeftLogin = Pick<LoggedIn, 'account' | 'switched'> & { sessionLeft?: boolean };
+
+const listeners = new Set<(login: LeftLogin) => void>();
+
+/** Hears of each login that came through after its form went. */
+export const onLeftLogin = (listener: (login: LeftLogin) => void): (() => void) => {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+};
+
+/** For a form: hands over what a login of it came to, if the form is gone by then. */
+export const useHandOver = (): ((login: LeftLogin) => boolean) => {
+  const alive = useAlive();
+  return useCallback(
+    (login) => {
+      if (alive()) return false;
+      listeners.forEach((listener) => listener(login));
+      return true;
+    },
+    [alive]
+  );
+};

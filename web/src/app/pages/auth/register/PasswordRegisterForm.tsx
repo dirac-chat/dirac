@@ -37,6 +37,7 @@ import {
 import { accountSignedIn } from '../../../plugins/message-cache';
 import { markSignIn } from '../../../features/recovery/signInVerificationState';
 import { useKeptFields } from '../keptFields';
+import { useHandOver } from '../leftLogin';
 import { useServerPending } from '../../../hooks/useAuthServer';
 
 const TOKEN = 'm.login.registration_token';
@@ -103,6 +104,7 @@ export function PasswordRegisterForm({
   const { policies } = terms;
   const shownTerms = termsConsent(terms);
 
+  const handOver = useHandOver();
   const [registerState, register] = useAsyncCallback<
     Registered | undefined,
     RegisterFailure,
@@ -158,12 +160,13 @@ export function PasswordRegisterForm({
             accountSignedIn(registered.account);
             markSignIn(registered.account, registered.deviceId);
           }
+          if (registered.signedIn) handOver(registered);
           return registered;
         } catch (error) {
           throw toRegisterFailure(error);
         }
       },
-      [run, backend, server, account, displayName, flows, language]
+      [run, backend, server, account, displayName, flows, language, handOver]
     )
   );
   const registerError =

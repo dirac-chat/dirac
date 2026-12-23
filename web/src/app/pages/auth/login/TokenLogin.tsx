@@ -17,6 +17,7 @@ import {
   redirected,
   takeSsoAttempt,
 } from './loginUtil';
+import { useHandOver } from '../leftLogin';
 import type { LoggedIn } from '../../../../backend/protocol.gen';
 
 export function LoginTokenError({ message }: { message: string }) {
@@ -57,11 +58,13 @@ export function TokenLogin({ token, ssoAttempt, slot }: TokenLoginProps) {
   // there or nowhere.
   const [attempt] = useState(() => slot ?? takeSsoAttempt());
 
+  const handOver = useHandOver();
   const [loginState, startLogin] = useAsyncCallback<LoggedIn, LoginFailure, []>(
-    useCallback(
-      () => loginWithToken(backend, account, server, token, displayName, attempt),
-      [backend, account, server, token, displayName, attempt]
-    )
+    useCallback(async () => {
+      const result = await loginWithToken(backend, account, server, token, displayName, attempt);
+      handOver(result);
+      return result;
+    }, [backend, account, server, token, displayName, attempt, handOver])
   );
 
   useEffect(() => {
