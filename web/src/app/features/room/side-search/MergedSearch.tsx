@@ -12,13 +12,7 @@ import { useAtomValue } from 'jotai';
 import { hashKey, useInfiniteQuery } from '@tanstack/react-query';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { Badge, Box, Button, Icon, IconButton, Icons, Spinner, Text, config } from 'folds';
-import {
-  useAccount,
-  useReplica,
-  useSignIn,
-  useStreamItem,
-  useStreamValue,
-} from '../../../../backend/hooks';
+import { useAccount, useReplica, useSignIn, useStreamItem } from '../../../../backend/hooks';
 import { useRooms } from '../../../hooks/useRooms';
 import { useRoomNavigate } from '../../../hooks/useRoomNavigate';
 import { useSetting } from '../../../state/hooks/settings';
@@ -68,7 +62,7 @@ import {
   writeCursor,
 } from '../../message-search/searchPlace';
 import type { IndexState } from '../../../../backend/protocol.gen';
-import type { IgnoredUserListContent } from '../../../hooks/useIgnoredUsers';
+import { useIgnoredUsersKnown } from '../../../hooks/useIgnoredUsers';
 import { mergeNewest, mergeTurns, runsOf, searchDecided } from './mergeSearch';
 import { ResultStore, StoreOrder, lastShownStore, showStore, storeFor } from './resultStore';
 import { useStoreRemovals } from './useStoreRemovals';
@@ -316,11 +310,8 @@ export function MergedSearch({
   const [hour24Clock] = useSetting(settingsAtom, 'hour24Clock');
   const [dateFormatString] = useSetting(settingsAtom, 'dateFormatString');
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const ignored = useStreamValue('accountData', { type: 'm.ignored_user_list' }, account) as
-    | IgnoredUserListContent
-    | null
-    | undefined;
-  const ignoredSenders = useMemo(() => Object.keys(ignored?.ignored_users ?? {}).sort(), [ignored]);
+  const [ignoredUsers, ignoredKnown] = useIgnoredUsersKnown();
+  const ignoredSenders = useMemo(() => [...ignoredUsers].sort(), [ignoredUsers]);
 
   const navigate = useNavigate();
   const term = params.get('term') ?? undefined;
@@ -408,7 +399,7 @@ export function MergedSearch({
   // stamp of its state; nothing runs before the login and the ignored users
   // are known, so an ignored sender's rows never show for a moment.
   const slot = useStreamItem('accounts', {}, undefined, account)?.slot;
-  const ready = slot !== undefined && ignored !== undefined;
+  const ready = slot !== undefined && ignoredKnown;
   const stamp = stampKey(indexState);
   const searchStamp = stamp !== undefined ? `${stamp}:${indexState?.withheld ?? 0}` : undefined;
   const encryptedOn =

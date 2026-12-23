@@ -6,6 +6,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 - Lists in Developer Tools stay on screen when reading them again fails. The error shows beside them instead of in their place.
 - In the room switcher (Ctrl+K), pressing the up arrow before anything is listed no longer leaves the results without a chosen room.
+- Block All in the spam invites also blocks senders with a space in their user ID, which a hostile homeserver can give its users.
 
 ## [v2.0.0-alpha.16] - 2026-12-22
 

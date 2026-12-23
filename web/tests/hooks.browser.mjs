@@ -943,9 +943,11 @@ const backendCases = async (page, strict, mode) => {
     }
     // One damaged entry does not bring back the others' messages, and a user
     // stays ignored whatever is noted for them.
-    await set({ ignored_users: { note: {}, '@b:example.org': 'odd', '@a:example.org': {} } });
+    await set({
+      ignored_users: { note: {}, '@b:example.org': 'odd', '@troll x:evil.example': {} },
+    });
     await until(ignored, {
-      users: ['@b:example.org', '@a:example.org'],
+      users: ['@b:example.org', '@troll x:evil.example'],
       known: true,
       alike: true,
     });

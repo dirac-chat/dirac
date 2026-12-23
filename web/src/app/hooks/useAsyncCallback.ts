@@ -31,18 +31,19 @@ export const lastData = <D, E>(state: AsyncState<D, E>): D | undefined => {
  * The state after `last`, for a component that keeps it itself: loading takes
  * over the last answer, unless it is for something else (`same` is false).
  */
-export const nextAsyncState = <D, E>(
+export function nextAsyncState<D, E>(
   last: AsyncState<D, E>,
   next: AsyncState<D, E>,
   same = true
-): AsyncState<D, E> =>
-  next.status === AsyncStatus.Loading
-    ? { status: AsyncStatus.Loading, previous: same ? lastData(last) : undefined }
-    : next;
+): AsyncState<D, E> {
+  if (next.status !== AsyncStatus.Loading) return next;
+  const previous = same ? lastData(last) : undefined;
+  return { status: next.status, previous };
+}
 
 /**
- * `asyncCallback`, telling `onStateChange` how each call goes. Only the newest
- * call counts: an older one is told no more, and is refused to its caller.
+ * Wraps `asyncCallback` so that `onStateChange` hears how the newest call goes.
+ * A call made before it falls silent, and rejects for whoever waits for it.
  */
 export const useAsync = <TData, TError, TArgs extends unknown[]>(
   asyncCallback: AsyncCallback<TArgs, TData>,
@@ -98,16 +99,20 @@ export const useAsyncCallback = <TData, TError, TArgs extends unknown[]>(
   return [state, useAsync(asyncCallback, setState)];
 };
 
-/** `useAsyncCallback` that calls by itself, and again for another callback. */
-export const useAsyncCallbackValue = <TData, TError>(
-  asyncCallback: AsyncCallback<[], TData>
-): [AsyncState<TData, TError>, AsyncCallback<[], TData>] => {
-  const [state, load] = useAsyncCallback<TData, TError, []>(asyncCallback);
+/**
+ * What `read` answers, for a view that shows it from the start: asked on
+ * mounting and for each new `read`. The function asks once more.
+ */
+export function useAsyncCallbackValue<TData, TError>(read: AsyncCallback<[], TData>) {
+  const asked = useAsyncCallback<TData, TError, []>(read);
+  const ask = asked[1];
 
   useEffect(() => {
-    // The state carries the error; the rejection has no other consumer.
-    load().catch(() => undefined);
-  }, [load]);
+    const failed = () => {
+      // Nobody waits for this call: the view finds the error in the state.
+    };
+    ask().then(undefined, failed);
+  }, [ask]);
 
-  return [state, load];
-};
+  return asked;
+}
