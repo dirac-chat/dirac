@@ -108,6 +108,15 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - The emoji board keeps its height after you turn a phone or tablet.
 - The small buttons of the room list, the member list and reactions are easier to hit with a finger.
 
+### Notifications and Invites
+
+- Notifications lists every room once, with all that is new in it, and a click anywhere on a message opens it.
+- What arrives while you read Notifications moves nothing under your eyes. Refresh puts the room with the newest message on top again.
+- "Mark all as read" in Notifications marks every listed room at once, and "Mentions" lists only the messages that mention you.
+- If your notifications cannot be loaded, Dirac says why and what it knows stays on the screen, instead of saying that there are none.
+- Invites shows all your invitations on one page: those from people you know first, then those from people you share no room with, and likely spam folded at the end.
+- An invitation shows who sent it, when, and what they wrote. For someone you share no room with, their full address stands there, and no picture of theirs is loaded, which would tell them that you saw it.
+
 ### Messages and pictures
 
 - What you type right after choosing another room no longer lands in the room you left, or gets sent there. It waits in the message field of the room you chose, and Enter sends nothing until that room is open.
