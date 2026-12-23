@@ -204,6 +204,7 @@ function EditPower({ maxPower, power, tag, onSave, onClose }: EditPowerProps) {
                 <UseStateProvider initial={undefined}>
                   {(cords: RectCords | undefined, setCords) => (
                     <PopOut
+                      wideSheet
                       position="Bottom"
                       anchor={cords}
                       content={

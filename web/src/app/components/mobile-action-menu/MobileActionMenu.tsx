@@ -7,6 +7,8 @@ type MobileActionMenuProps = {
   open: boolean;
   children: ReactNode;
   requestClose?: () => void;
+  /** Whether the sheet spans a tablet's window too (`Drawer`). */
+  wide?: boolean;
 };
 
 /**
@@ -22,7 +24,7 @@ type MobileActionMenuProps = {
  * call sites routed through `PopOut` and the few direct importers keep
  * working without modification.
  */
-export function MobileActionMenu({ open, children, requestClose }: MobileActionMenuProps) {
+export function MobileActionMenu({ open, children, requestClose, wide }: MobileActionMenuProps) {
   // Desktop popouts pass a focus-trap boundary. On mobile Radix owns the whole
   // drawer's focus scope, including nested surfaces; a second trap fights it.
   const trap =
@@ -37,7 +39,7 @@ export function MobileActionMenu({ open, children, requestClose }: MobileActionM
     requestClose?.();
   };
   return (
-    <Drawer open={open} requestClose={close} scope="mobile-action-menu">
+    <Drawer open={open} requestClose={close} scope="mobile-action-menu" wide={wide}>
       {content}
     </Drawer>
   );

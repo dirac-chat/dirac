@@ -1328,6 +1328,7 @@ export const Message = as<'div', MessageProps>(
                 )}
                 {echoCanSendReaction && (
                   <PopOut
+                    wideSheet
                     position="Bottom"
                     align={emojiBoardAnchor?.width === 0 ? 'Start' : 'End'}
                     offset={emojiBoardAnchor?.width === 0 ? 0 : undefined}

@@ -33,6 +33,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - On a laptop or tablet with a touch screen, nothing stays highlighted after a tap as if a mouse were still on it.
 - In Safari on an iPad or iPhone, a long press on a room or a space opens its menu, as on Android, instead of Safari's preview of a link. An iPad gets the menus and dialogs made for touch, and nothing of Dirac is under the bar at the bottom of the screen.
 - With a keyboard on a tablet, Escape closes the emoji board, and on an iPad shortcuts are named with ⌘.
+- On a tablet, a menu or dialog that opens from the bottom no longer stretches across the whole screen: it stands in the middle, with each entry's text and icon close together. Phones stay as they are.
 - The emoji board keeps its height after you turn a phone or tablet.
 - The small buttons of the room list, the member list and reactions are easier to hit with a finger.
 

@@ -377,6 +377,7 @@ function CompactedImageTile({
           </IconButton>
         </PopOut>
         <PopOut
+          wideSheet
           position="Bottom"
           align={emojiBoardAnchor?.width === 0 ? 'Start' : 'End'}
           offset={emojiBoardAnchor?.width === 0 ? 0 : undefined}

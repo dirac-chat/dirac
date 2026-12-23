@@ -363,6 +363,7 @@ export const MessageEditor = as<'div', MessageEditorProps>(
                   <UseStateProvider initial={undefined}>
                     {(anchor: RectCords | undefined, setAnchor) => (
                       <PopOut
+                        wideSheet
                         anchor={anchor}
                         alignOffset={-8}
                         position="Top"

@@ -2,7 +2,8 @@
 // keyboard and a trackpad, all three at once (Playwright's WebKit, told to be
 // an iPad by `support/ipad.mjs`). It needs what the `app` suite needs, and two
 // accounts. `IPAD_ONLY` names the parts to run, by comma (touch, keyboard,
-// trackpad, edges); each signs in by itself, so they can run side by side.
+// trackpad, sheets, edges); each signs in by itself, so they can run side by
+// side.
 // `ROOM_TEST_SCREENSHOT` names a directory for captures.
 //
 // - touch: a tap opens a room without a keyboard; a held finger opens the menu
@@ -15,6 +16,9 @@
 //   typing finds the composer; the shortcuts are named with Cmd;
 // - trackpad: what hovers and what a right click opens is as on a desktop,
 //   beside the pointer; text can be dragged over; a touch ends the hovering;
+// - sheets: a sheet stands in the middle of a wide window, no wider than its
+//   rows can be read across, on the bottom edge and clear of the home bar; it
+//   spans a narrow window, and the emoji board any; a tap beside it closes it;
 // - edges: no control under the clock, the window's buttons or the home bar,
 //   in full screen, upright and in a narrow window; the composer stays in view
 //   over the on-screen keyboard; the emoji board has its height after a turn.
@@ -494,6 +498,97 @@ const trackpad = async (world) => {
   await context.close();
 };
 
+const sheets = async (world) => {
+  const { context, page } = await signIn(world);
+  await openHarbor(page, world);
+  const finger = fingerOn(page);
+  const rope = () => message(page, 'Bring the long rope').getByText('Bring the long rope');
+  const home = 20;
+  const open = async (name, opener) => {
+    await opener();
+    await drawer(page).last().waitFor(SOON);
+    // Slid in, however long it takes here.
+    let top;
+    await eventually(async () => {
+      const before = top;
+      await page.waitForTimeout(250);
+      top = (await drawer(page).last().boundingBox())?.y;
+      return top !== undefined && top === before;
+    });
+    const seen = await drawer(page)
+      .last()
+      .evaluate((sheet) => {
+        const box = sheet.getBoundingClientRect();
+        const style = getComputedStyle(sheet);
+        // The last control, once the sheet is scrolled to its end.
+        for (const element of sheet.querySelectorAll('*')) element.scrollTop = 99_999;
+        const ends = [...sheet.querySelectorAll('button, input, a')].map(
+          (control) => control.getBoundingClientRect().bottom
+        );
+        return {
+          left: Math.round(box.left),
+          right: Math.round(window.innerWidth - box.right),
+          width: Math.round(box.width),
+          under: Math.round(window.innerHeight - box.bottom),
+          clear: Math.round(window.innerHeight - Math.max(0, ...ends)),
+          round: parseFloat(style.borderTopLeftRadius) > 0 && style.borderTopLeftRadius,
+          even: style.borderTopLeftRadius === style.borderTopRightRadius,
+        };
+      });
+    await shot(page, `sheets-${name}`);
+    return seen;
+  };
+  for (const [size, viewport, width] of /** @type {const} */ ([
+    ['landscape', LANDSCAPE, 640],
+    ['portrait', PORTRAIT, 640],
+    ['narrow', { width: 507, height: 900 }, 507],
+  ])) {
+    await page.setViewportSize(viewport);
+    await setSafeArea(page, { top: 32, bottom: home });
+    await page.waitForTimeout(700);
+    // In a narrow window the room has the window to itself.
+    const seen = await open(`${size}-message`, () => finger.hold(rope()));
+    check(seen.width === width, `${size}: the message's sheet is ${width} px wide`, seen);
+    check(Math.abs(seen.left - seen.right) <= 1, `${size}: in the middle`, seen);
+    check(seen.under === 0 && seen.round && seen.even, `${size}: on the bottom edge, round`, seen);
+    check(seen.clear >= home, `${size}: its last entry is clear of the home bar`, seen);
+    if (size !== 'narrow') {
+      // Beside the sheet, at its own height.
+      await page.touchscreen.tap(60, viewport.height - 200);
+      check(
+        await drawer(page)
+          .first()
+          .waitFor({ state: 'detached', ...SOON })
+          .then(() => true)
+          .catch(() => false),
+        `${size}: a tap beside it closes it`
+      );
+      await page.waitForTimeout(300);
+      const profile = await open(`${size}-profile`, () =>
+        finger.hold(message(page, 'The tide turns at noon').locator('button[data-user-id]').last())
+      );
+      check(profile.width === 640, `${size}: a profile is no wider`, profile);
+      await page.keyboard.press('Escape');
+      await drawer(page)
+        .first()
+        .waitFor({ state: 'detached', ...SOON });
+      await page.waitForTimeout(300);
+      const board = await open(`${size}-emoji`, async () => {
+        await finger.hold(rope());
+        await finger.tap(drawer(page).getByText('Add Reaction'));
+        await page.getByPlaceholder('Search or Text Reaction').waitFor(SOON);
+      });
+      check(board.width === viewport.width, `${size}: the emoji board fills the width`, board);
+    }
+    await page.keyboard.press('Escape');
+    await drawer(page)
+      .first()
+      .waitFor({ state: 'detached', ...SOON });
+    await page.waitForTimeout(300);
+  }
+  await context.close();
+};
+
 const edges = async (world) => {
   const { context, page } = await signIn(world);
   await openHarbor(page, world);
@@ -578,7 +673,7 @@ const edges = async (world) => {
   await context.close();
 };
 
-const parts = { touch, keyboard, trackpad, edges };
+const parts = { touch, keyboard, trackpad, sheets, edges };
 const only = process.env.IPAD_ONLY?.split(',').filter(Boolean) ?? Object.keys(parts);
 let failed = false;
 try {

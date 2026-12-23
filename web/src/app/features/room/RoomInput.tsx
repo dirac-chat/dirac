@@ -1774,6 +1774,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
                 renderEmojiButtons(toggleInlineEmoji)
               ) : (
                 <PopOut
+                  wideSheet
                   offset={16}
                   alignOffset={-44}
                   position="Top"

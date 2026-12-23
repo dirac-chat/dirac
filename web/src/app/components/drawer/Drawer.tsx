@@ -5,9 +5,16 @@ import { color, toRem } from 'folds';
 import * as css from './Drawer.css';
 import { useModalHistoryClose } from '../../hooks/useModalHistoryClose';
 import { useAndroidSafeAreaBackground } from '../../hooks/useAndroidSafeAreaBackground';
+import { isPhoneTouchScreen } from '../../hooks/useScreenSize';
 
 const DrawerContext = createContext(false);
 export const useInDrawer = () => useContext(DrawerContext);
+
+/**
+ * How wide a sheet gets, in px at the default text size: on a wider window it
+ * stands in the middle, so that a row's label and its icon stay together.
+ */
+const SHEET_WIDTH = 640;
 
 type DrawerProps = {
   open: boolean;
@@ -23,7 +30,13 @@ type DrawerProps = {
    * Accessible label for the underlying Radix dialog title. Visually hidden.
    */
   label?: string;
+  /**
+   * How wide the sheet gets, on phones too. Without it a sheet spans a phone's
+   * screen and is at most `SHEET_WIDTH` wide elsewhere.
+   */
   maxWidth?: number;
+  /** Spans every window: for what fills the width, as the emoji board does. */
+  wide?: boolean;
 };
 
 /**
@@ -44,6 +57,7 @@ export function Drawer({
   scope = 'drawer',
   label = 'Menu',
   maxWidth,
+  wide = false,
 }: DrawerProps) {
   const close = useCallback(() => {
     requestClose?.();
@@ -55,7 +69,12 @@ export function Drawer({
 
   // Blend the Android bottom safe-area inset with the drawer surface while it
   // is open, so the gesture bar area matches the sheet rather than the page.
-  useAndroidSafeAreaBackground(open ? color.Surface.Container : color.Background.Container);
+  // Not where the page shows on both sides of the sheet.
+  const spans = wide || isPhoneTouchScreen();
+  const widest = maxWidth ?? (spans ? undefined : SHEET_WIDTH);
+  useAndroidSafeAreaBackground(
+    open && spans ? color.Surface.Container : color.Background.Container
+  );
 
   const handleOpenChange = useCallback(
     (next: boolean) => {
@@ -115,7 +134,7 @@ export function Drawer({
         />
         <Vaul.Content
           className={css.DrawerContent}
-          style={maxWidth ? { maxWidth: toRem(maxWidth), marginInline: 'auto' } : undefined}
+          style={widest ? { maxWidth: toRem(widest), marginInline: 'auto' } : undefined}
           aria-describedby={undefined}
           // Radix dismisses a drawer on any pointer-down outside its content.
           // Child drawers (e.g. the emoji board opened from the edit drawer)
