@@ -106,6 +106,23 @@ try {
   await listed(byId, 'offline, tried again');
   await finish();
   console.log(JSON.stringify({ offline: true, listed: byId.length }));
+
+  // Messages this device could not decrypt may mention the user as well: the
+  // list says so rather than that it looked at everything.
+  for (const [sealed, words] of [
+    [1, 'One message could not be decrypted. A mention in it is not listed.'],
+    [3, '3 messages could not be decrypted. Mentions in them are not listed.'],
+  ]) {
+    const unread = await open(`?sealed=${sealed}`);
+    await unread.listed(byId, 'some not decrypted');
+    await unread.column.getByText(words).waitFor();
+    await unread.finish();
+  }
+  const all = await open('');
+  await all.listed(byId, 'all decrypted');
+  assert.equal(await all.column.getByText('could not be decrypted').count(), 0);
+  await all.finish();
+  console.log(JSON.stringify({ sealed: true }));
 } finally {
   await browser.close();
 }

@@ -40,6 +40,7 @@ const namesNow = () => [alias || 'GlobalAlias', 'me'];
 // With `?offline` the homeserver cannot be reached: the list has only what
 // this device holds.
 const offline = params.has('offline');
+const sealed = Number(params.get('sealed') ?? 0);
 // With `?opening` the index is still opening when the list opens, and ready
 // a moment later.
 const opening = params.has('opening');
@@ -239,7 +240,8 @@ backend.handle('room.mentions', async (params) => {
       .filter((_, index) => mentionsUser(9 - index, params.names ?? false))
       .map((item) => ({ eventId: item.eventId ?? item.id, ts: item.ts })),
     scanned: history.length,
-    undecryptable: 0,
+    // `?sealed=n`: so many of them could not be decrypted.
+    undecryptable: params.until === undefined ? sealed : 0,
     newest: history[0].eventId,
     oldestTs: history[history.length - 1].ts,
     ...(changesTail && params.until === undefined ? { end: 'older' } : {}),

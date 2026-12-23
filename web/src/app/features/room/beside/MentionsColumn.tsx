@@ -108,6 +108,7 @@ export function MentionsColumn({
     incomplete,
     fallbackActive,
     scannedMessageCount,
+    decryptionFailures,
     oldestScannedTs,
     loadMore,
     autoScanning,
@@ -246,6 +247,15 @@ export function MentionsColumn({
         {/* One button, so that the keyboard stays on it. */}
         {act && <Act onClick={act.run}>{act.words}</Act>}
       </div>
+      {settled && !indexedResults && decryptionFailures > 0 && (
+        <Note
+          words={
+            decryptionFailures === 1
+              ? 'One message could not be decrypted. A mention in it is not listed.'
+              : `${decryptionFailures} messages could not be decrypted. Mentions in them are not listed.`
+          }
+        />
+      )}
       {settled && indexedResults && incomplete && !hasMore && (
         <Note words="Older messages are still being indexed." />
       )}
