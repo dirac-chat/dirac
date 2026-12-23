@@ -1,6 +1,7 @@
 import React from 'react';
 import { Icon, Icons } from 'folds';
 import { useSendTest } from '../useSendTest';
+import { backendRuns } from '../../../host/ways';
 import { useBlockedMentionsKnown } from '../../../hooks/useBlockedMentions';
 import { setQuietAccount, useQuietAccounts } from '../../../state/quietAccounts';
 import { nameOf } from '../../../pages/client/sidebar/AccountRail';
@@ -20,9 +21,12 @@ import { KeywordSettings } from './KeywordSettings';
 import { OwnRooms } from './OwnRooms';
 import { PushState } from './PushState';
 
-const REFUSED: Partial<Record<NotifyPermission, string>> = {
-  denied: 'They are turned off for Dirac in the settings of your system or browser.',
-  missing: 'This browser has no notifications.',
+const refusal = (permission: NotifyPermission): string | undefined => {
+  if (permission === 'missing') return 'This browser has no notifications.';
+  if (permission !== 'denied') return undefined;
+  return backendRuns() === 'app'
+    ? "They are turned off for Dirac in your system's settings."
+    : "They are turned off for Dirac in your browser's settings.";
 };
 
 /** What stands in the way of notifications outside of Dirac, with the way past it. */
@@ -31,7 +35,7 @@ function Allowed() {
   const asking = useAct();
   if (permission === 'granted' && blocked.length === 0) return null;
   let title = 'Notifications do not show';
-  const note = REFUSED[permission];
+  const note = refusal(permission);
   if (permission === 'ask') {
     title = 'Notifications wait for your permission';
   } else if (permission === 'granted') {

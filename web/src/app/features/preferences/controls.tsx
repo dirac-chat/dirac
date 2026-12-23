@@ -171,6 +171,7 @@ export function Opens({
     <>
       <Button
         {...BUTTON}
+        type="button"
         variant="Secondary"
         fill="Soft"
         disabled={disabled}
