@@ -57,6 +57,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - In Safari, the message box takes the cursor back after you pick an emoji. Now and then it did not.
 - In every browser, picking an emoji or choosing Reply puts the cursor into the message box. Rarely it did not, and you had to click the box before you could write.
 - In a browser, what you are writing in the open room is still there after you load the page again or close it. Only what waited in other rooms was.
+- In a browser, a tab that is already open goes on when another tab loads a new version of Dirac. The whole page went blank for a moment and what you typed just then was lost.
 
 ### Rooms and search
 

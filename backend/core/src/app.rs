@@ -445,7 +445,14 @@ impl Entry {
         let mut summary = reported.cloned().unwrap_or_else(|| AccountSummary {
             account: String::new(),
             slot: self.slot.clone(),
-            sign_in: None,
+            // Known before the account reports: a page that ran on the
+            // backend before this one goes on with the same sign-in, and
+            // does not make its client anew.
+            sign_in: self
+                .user_id
+                .as_ref()
+                .filter(|_| self.stranded.is_none() && self.takeover.is_none())
+                .and(self.attempt.clone()),
             phase: if self.stranded.is_some() || self.cleanup.is_some() {
                 AccountPhase::Failed
             } else if self.user_id.is_some() {
@@ -3035,6 +3042,25 @@ mod tests {
         summary.phase = AccountPhase::Ready;
         app.update_summary(summary).await.unwrap();
         (first, second)
+    }
+
+    /// A page that ran on the backend before keeps its client by the
+    /// sign-in, which a new backend lists before the account reports it.
+    #[tokio::test]
+    async fn a_new_backend_lists_the_sign_in_of_an_account_yet_to_report() {
+        let dir = temp_dir();
+        let host = FlakyHost::new(&dir);
+        let app = AppBackend::load(host.clone()).await.unwrap().app;
+        let (first, second) = signed_in_and_blank(&app).await;
+        drop(app);
+
+        let app = AppBackend::load(host.clone()).await.unwrap().app;
+        let listed = |slot: &str| app.accounts().into_iter().find(|s| s.slot == slot);
+        let account = listed(&first).unwrap();
+        assert_eq!(account.phase, AccountPhase::Restoring);
+        assert_eq!(account.sign_in.as_deref(), Some("a"));
+        assert!(listed(&second).is_none_or(|blank| blank.sign_in.is_none()));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
