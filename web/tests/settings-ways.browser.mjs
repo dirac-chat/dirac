@@ -135,6 +135,9 @@ await mainViewSuite((define) => {
       await eventually(() => view.composer.innerText(), 'Half a line more');
       // Who went there with the keys is back at the gear.
       await view.button('Settings').focus();
+      // By the keys: not every browser takes a script's focus for theirs.
+      await page.keyboard.press('Tab');
+      await page.keyboard.press('Shift+Tab');
       await page.keyboard.press('Enter');
       await settings.waitFor();
       await page.keyboard.press('Escape');

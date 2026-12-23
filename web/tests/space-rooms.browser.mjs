@@ -111,12 +111,16 @@ const eventually = async (read, wanted, what) => {
 };
 /** The way to arranging in this view: a button, or in the menu. */
 const arrange = async ({ main, page, phone }) => {
-  if (!phone) {
-    await main.getByRole('button', { name: 'Arrange', exact: true }).click();
-    return;
-  }
-  await main.getByRole('button', { name: 'More options' }).click();
-  await page.getByRole('menuitem', { name: 'Arrange rooms' }).click();
+  if (phone) {
+    await main.getByRole('button', { name: 'More options' }).click();
+    await page.getByRole('menuitem', { name: 'Arrange rooms' }).click();
+  } else await main.getByRole('button', { name: 'Arrange', exact: true }).click();
+  // What is above the rooms goes, and the rows take their places, before a
+  // pointer aims at one.
+  await main.locator('[data-grip]').first().waitFor();
+  await main.evaluate(async () => {
+    for (let frames = 0; frames < 3; frames += 1) await new Promise(requestAnimationFrame);
+  });
 };
 const done = ({ main }) => main.getByRole('button', { name: 'Done' }).filter({ visible: true });
 /** What the menu of a room or a space offers. */
