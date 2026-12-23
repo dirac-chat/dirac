@@ -49,6 +49,7 @@ import {
   checkAndroidPushWithoutNotifier,
 } from './support/androidPushWake.mjs';
 import { checkListedAsHere, readMemberSections } from './support/memberSections.mjs';
+import { exportKeys, openSettings } from './support/openSettings.mjs';
 
 /** How long each step of a failure's diagnostics may take. */
 const DIAGNOSTIC_WAIT = 15_000;
@@ -3096,12 +3097,8 @@ const run = async () => {
     await setup.waitFor({ state: 'detached', ...PATIENCE });
 
     // The room keys are exported to a file with a passphrase.
-    await page.getByTestId('account-tab').click(PATIENCE);
-    await page.getByRole('button', { name: 'Devices', exact: true }).click(PATIENCE);
-    const backup = page.getByTestId('local-backup');
-    await backup.getByRole('button', { name: 'Expand' }).click(PATIENCE);
-    await backup.locator('input[name="passwordInput"]').fill('a passphrase for the file');
-    await backup.locator('input[name="confirmPasswordInput"]').fill('a passphrase for the file');
+    await openSettings(page, 'Devices & Encryption', PATIENCE);
+    const backup = await exportKeys(page, 'a passphrase for the file', PATIENCE);
     const keysBefore = await onDevice('dirac-keys');
     await backup.getByRole('button', { name: 'Export', exact: true }).click(PATIENCE);
     await pressSystemButton(/^save$/i, PATIENCE);
@@ -3111,8 +3108,7 @@ const run = async () => {
 
     // Settings > Notifications on Android: what Android allows, the switches,
     // and a test notification, which Android shows.
-    await page.getByTestId('account-tab').click(PATIENCE);
-    await page.getByRole('button', { name: 'Notifications', exact: true }).click(PATIENCE);
+    await openSettings(page, 'Notifications', PATIENCE);
     await page.getByText('Show notifications for new messages and invitations.').waitFor(PATIENCE);
     await page.getByText('Show Message Content', { exact: true }).waitFor(PATIENCE);
     await shot('5-settings-notifications');
@@ -3131,8 +3127,7 @@ const run = async () => {
     const devices = async () =>
       (await me.get('/devices')).devices.map((entry) => entry.device_id).sort();
     const devicesBeforeClear = await devices();
-    await page.getByTestId('account-tab').click(PATIENCE);
-    await page.getByRole('button', { name: 'About', exact: true }).click(PATIENCE);
+    await openSettings(page, 'About', PATIENCE);
     await page.evaluate('window.diracKept = true');
     const clearButton = page.getByRole('button', { name: 'Clear Cache', exact: true });
     await clearButton.click(PATIENCE);

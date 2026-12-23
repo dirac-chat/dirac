@@ -12,9 +12,11 @@ import { unevenButtons } from './unevenButtons.mjs';
 
 const only = process.env.PREFERENCES_ONLY;
 const shots = process.env.PREFERENCES_SHOTS;
+/** The accounts that most checks act on. */
+export const MIKA = '@mika:harbor.example';
+export const OWL = '@nightowl:sky.example';
 /** The pages a check has opened. */
 const opened = new AsyncLocalStorage();
-const MIKA = '@mika:harbor.example';
 
 const VIEWS = {
   wide: { viewport: { width: 1440, height: 900 } },
@@ -69,6 +71,23 @@ const chooseFiles = async (page, button, files) => {
   await button.click();
   await (await chooser).setFiles(files);
 };
+
+/** Chooses `name` in the menu a row's button opens. */
+export const pick = async ({ page, row }, id, name) => {
+  await row(id).getByRole('button').first().click();
+  await page.getByRole('menuitemradio', { name }).click();
+  await page.getByRole('menu').waitFor({ state: 'detached' });
+};
+
+export const radio =
+  (id, name) =>
+  ({ row }) =>
+    row(id).getByRole('radio', { name, exact: true }).click();
+
+export const flip =
+  (id) =>
+  ({ row }) =>
+    row(id).getByRole('switch').click();
 
 /** The helpers of a suite whose page and browser the environment names under `prefix`. */
 export const preferencesSuite = async (prefix) => {
@@ -139,6 +158,27 @@ export const preferencesSuite = async (prefix) => {
   /** A check in each of the views named, or in all three. */
   const check = (name, run, views = Object.keys(VIEWS)) =>
     views.forEach((view) => checks.push({ name: `${name} (${view})`, view, run }));
+
+  const settingChecks = (name, at, query, steps, views) =>
+    check(
+      name,
+      async (view) => {
+        const at_ = await open(view, { at, query });
+        for (const [what, act, wanted] of steps) {
+          await act(at_);
+          await eventually(
+            async () => {
+              const kept = await at_.kept();
+              return Object.fromEntries(Object.keys(wanted).map((key) => [key, kept[key] ?? null]));
+            },
+            wanted,
+            what
+          );
+        }
+        await at_.done();
+      },
+      views
+    );
 
   /** Leaves a picture of what shows now. */
   const shoot = async (page, name, view) => {
@@ -231,6 +271,7 @@ export const preferencesSuite = async (prefix) => {
     open,
     origin,
     run,
+    settingChecks,
     shoot,
     unevenButtons,
   };

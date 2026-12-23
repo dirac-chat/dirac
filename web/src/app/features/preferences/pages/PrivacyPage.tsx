@@ -88,6 +88,7 @@ function PersonRow({
   const changing = useAct();
   return (
     <Row
+      name={person.id}
       before={<PersonFace id={person.id} name={person.name} picture={person.picture} size={36} />}
       title={person.name}
       note={person.id}

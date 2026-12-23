@@ -1,12 +1,12 @@
-// What the settings of a room or a space, and its menus, send and store, on
-// the mock backend. The harness plays the homeserver behind it: state events,
+// What the menus of a room and of a space send and store, on the mock
+// backend. The harness plays the homeserver behind it: state events,
 // account data, the room directory and the room's addresses, which the
-// streams carry on once they are written. The suites `room-general`,
-// `room-permissions`, `room-tools` and `room-menus` drive it.
+// streams carry on once they are written. The suite
+// `room-menus` drives it.
 
 import React, { ReactNode, useMemo, useRef } from 'react';
 import { createRoot } from 'react-dom/client';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, useLocation } from 'react-router-dom';
 import { Provider, createStore } from 'jotai';
 import { OverlayContainerProvider, PopOutContainerProvider, configClass, varsClass } from 'folds';
 import 'folds/dist/style.css';
@@ -25,11 +25,7 @@ import { ClientRoomsNotificationPreferences } from '../src/app/pages/client/Clie
 import { RailGroupProvider } from '../src/app/pages/client/sidebar/RailSlot';
 import { SpaceTabs } from '../src/app/pages/client/sidebar/SpaceTabs';
 import { RoomNavItem } from '../src/app/features/room-nav/RoomNavItem';
-import { RoomSettingsRenderer } from '../src/app/features/room-settings';
-import { SpaceSettingsRenderer } from '../src/app/features/space-settings';
 import { allRoomsAtom } from '../src/app/state/room-list/roomList';
-import { roomSettingsAtom } from '../src/app/state/roomSettings';
-import { spaceSettingsAtom } from '../src/app/state/spaceSettings';
 import { Settings, settingsAtom } from '../src/app/state/settings';
 import { useStreamStatus } from '../src/backend/hooks';
 import type { MediaClient } from '../src/app/utils/media/mediaClient';
@@ -60,8 +56,8 @@ type Json = Record<string, JsonValue>;
 type StateKey = [type: string, stateKey: string, content: Json];
 
 export type MountOptions = {
-  /** What is on the page: the settings opened, or a tile with its menu. */
-  show?: 'settings' | 'room-menu' | 'rail';
+  /** What is on the page: a room's tile, or the spaces on the rail, with their menus. */
+  show?: 'room-menu' | 'rail';
   space?: boolean;
   /** The space the settings are opened in. */
   openedIn?: string;
@@ -320,6 +316,8 @@ class World {
     // Of a room whose row the pointer rests on.
     backend.handle('room.warm', async () => null);
     backend.handle('room.via', () => ['example.org']);
+    // A pointer that rests on a room has it made ready.
+    backend.handle('room.warm', () => null);
     backend.handle('call.transports', () => ({ transports: [], livekit: false }));
     backend.handle('media.cancelUpload', () => null);
     backend.handle('media.upload', async () => {
@@ -486,21 +484,24 @@ function Rail() {
   );
 }
 
+/** The address, which names the settings page that is open. */
+function Address() {
+  const { search } = useLocation();
+  return <output data-testid="address">{search}</output>;
+}
+
 function Shown({ options }: { options: MountOptions }) {
   // The app lists its spaces only once the room list is there.
   const listed = useStreamStatus('rooms', {}, me) === 'ready';
   if (!listed) return null;
   if (options.show === 'rail') return <Rail />;
-  if (options.show === 'room-menu') {
-    return (
-      <SpaceIdProvider value={options.openedIn ?? null}>
-        <div style={{ width: 300 }}>
-          <RoomNavItem roomId={roomId} selected={false} linkPath="/" />
-        </div>
-      </SpaceIdProvider>
-    );
-  }
-  return null;
+  return (
+    <SpaceIdProvider value={options.openedIn ?? null}>
+      <div style={{ width: 300 }}>
+        <RoomNavItem roomId={roomId} selected={false} linkPath="/" />
+      </div>
+    </SpaceIdProvider>
+  );
 }
 
 function Screen({ children }: { children: ReactNode }) {
@@ -523,7 +524,7 @@ const current = (): World => {
 };
 
 const api = {
-  /** Shows a room's settings, or its tile, on a homeserver of its own. */
+  /** Shows a room's tile, or the rail, on a homeserver of its own. */
   mount(options: MountOptions = {}) {
     if (world) earlier.push(...world.backend.unhandled);
     localStorage.clear();
@@ -542,11 +543,6 @@ const api = {
       type: 'INITIALIZE',
       rooms: [roomId, OTHER, ...Object.keys(SPACES)],
     });
-    if ((options.show ?? 'settings') === 'settings') {
-      const opened = { roomId, spaceId: options.openedIn };
-      if (options.space) store.set(spaceSettingsAtom, opened);
-      else store.set(roomSettingsAtom, opened);
-    }
     instance += 1;
     root.render(
       <Provider store={store} key={instance}>
@@ -569,8 +565,7 @@ const api = {
                           <ClientRoomsNotificationPreferences>
                             <CallEmbedProvider>
                               <Shown options={options} />
-                              <RoomSettingsRenderer />
-                              <SpaceSettingsRenderer />
+                              <Address />
                             </CallEmbedProvider>
                           </ClientRoomsNotificationPreferences>
                         </ClientInitStorageAtom>

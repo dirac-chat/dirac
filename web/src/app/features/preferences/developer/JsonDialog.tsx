@@ -4,6 +4,7 @@ import type { JsonValue } from '../../../../backend/protocol.gen';
 import { useTimeoutToggle } from '../../../hooks/useTimeoutToggle';
 import { copyToClipboard } from '../../../utils/dom';
 import { jsonMistake } from '../../../utils/jsonMistake';
+import { packContentEqual } from '../../../utils/media/mergePackChanges';
 import { RecoveryDialog } from '../../recovery/RecoveryDialogs';
 import { Act, TextField } from '../controls';
 import { EditableProvider } from '../editable';
@@ -84,6 +85,11 @@ export function JsonDialog({
       code.current?.focus();
       const place = jsonMistake(text);
       if (place !== undefined) code.current?.setSelectionRange(place, place);
+      return;
+    }
+    // An event that is there and stays as it is needs no new one.
+    if (names.length === 0 && packContentEqual(next, content)) {
+      onClose();
       return;
     }
     if (risk && !told) {

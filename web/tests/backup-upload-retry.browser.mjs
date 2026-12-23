@@ -13,6 +13,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import { launchBackendBrowser } from './support/backendBrowser.mjs';
 import { device, eventually, keepLinkPreviewsOff, say } from './support/homeserver.mjs';
+import { openSettings } from './support/openSettings.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
@@ -156,8 +157,7 @@ const run = async () => {
   await page.waitForTimeout(1_000);
 
   // Settings says so while the upload waits for its next try.
-  await page.getByTestId('account-tab').click();
-  await page.getByRole('button', { name: 'Devices', exact: true }).click();
+  await openSettings(page, 'Devices & Encryption');
   const warning = page.getByText(WARNING, { exact: true });
   await warning.waitFor(PATIENCE);
   console.log('Upload retry: warning shown after refused uploads', uploads.slice(refusedFrom));

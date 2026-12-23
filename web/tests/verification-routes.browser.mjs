@@ -13,6 +13,7 @@ import assert from 'node:assert/strict';
 import { chromium, firefox, webkit } from 'playwright-core';
 import { allowCalls, continueForNow, device, keepLinkPreviewsOff } from './support/homeserver.mjs';
 import { startRtcProxy } from './support/rtcProxy.mjs';
+import { openSettings } from './support/openSettings.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
 const v193 = process.env.V193_TEST_URL;
@@ -101,8 +102,7 @@ const diracSender = async (account) => {
     name: 'Dirac',
     ask: async (deviceId) => {
       if (!(await page.getByTestId('other-devices').count())) {
-        await page.getByTestId('account-tab').click();
-        await page.getByRole('button', { name: 'Devices', exact: true }).click();
+        await openSettings(page, 'Devices & Encryption');
       }
       const row = page.locator(`[data-device-id="${deviceId}"]`);
       await row.getByTestId('verify-device').click(PATIENCE);

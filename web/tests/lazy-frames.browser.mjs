@@ -1,5 +1,5 @@
-// Full-screen frames (a picture viewer, the settings) on a phone while their
-// code loads: the frame has a close control, Back returns to the page under
+// A full-screen frame (a picture viewer) on a phone while its code loads: the
+// frame has a close control, Back returns to the page under
 // it, and once the code is there Back closes the frame exactly once.
 import assert from 'node:assert/strict';
 import { openHarnessBrowser } from './support/harnessBrowser.mjs';
@@ -11,20 +11,13 @@ try {
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
 
-  /** Each chunk's requests: held until released, failed, or let through. */
+  /** Each chunk's requests: held until released, or let through. */
   const chunks = {
     viewer: { pattern: /lazyFrameViewer[^/]*\.js(\?.*)?$/, mode: 'hold', held: [], requests: 0 },
-    settings: {
-      pattern: /lazyFrameSettings[^/]*\.js(\?.*)?$/,
-      mode: 'hold',
-      held: [],
-      requests: 0,
-    },
   };
   for (const chunk of Object.values(chunks)) {
     await page.route(chunk.pattern, (route) => {
       chunk.requests += 1;
-      if (chunk.mode === 'fail') return route.abort('internetdisconnected');
       if (chunk.mode === 'hold') {
         chunk.held.push(route);
         return undefined;
@@ -84,18 +77,8 @@ try {
   await button('Go to room').click();
   await expectText('route', '?room=1');
 
-  // --- Settings whose code failed to load: Back still closes them. ---
-  chunks.settings.mode = 'fail';
-  await button('Open settings').click();
-  await page.getByText("Settings couldn't be loaded", { exact: true }).waitFor();
-  await waitForDepth(1, 'settings after a failed load take Back');
-  await back();
-  await backInRoom('settings', 1, 'Back after a failed settings load');
-  chunks.settings.mode = 'hold';
-
   for (const [kind, label, content, closesBefore] of [
     ['viewer', 'Open viewer', 'Viewer content', 0],
-    ['settings', 'Open settings', 'Settings content', 1],
   ]) {
     const chunk = chunks[kind];
     let closes = Number(closesBefore);

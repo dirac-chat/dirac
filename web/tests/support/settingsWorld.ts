@@ -12,6 +12,7 @@ import type {
   Device,
   IndexedRoom,
   JsonValue,
+  KeyBackup,
   OwnPresence,
   RoomPrefetch,
   Session,
@@ -348,6 +349,12 @@ export class SettingsWorld {
     fixture?.set({ ...fixture.get(), ...fields });
   }
 
+  /** Changes what an account's message backup says on this device. */
+  keyBackup(fields: Partial<KeyBackup>, id = MIKA) {
+    const fixture = this.backend.fixture('keyBackup', {}, id);
+    fixture?.set({ ...fixture.get(), ...fields });
+  }
+
   devices(change: (devices: Device[]) => Device[], id = MIKA) {
     const fixture = this.backend.fixture('devices', {}, id);
     if (fixture) fixture.set({ ...fixture.get(), devices: change(fixture.get().devices) });
@@ -373,6 +380,11 @@ export class SettingsWorld {
     this.backend.handle(method, () => {
       throw backendError('network', message);
     });
+  }
+
+  /** Every command is answered again. */
+  heal() {
+    this.answer();
   }
 
   /** Asks for the account's password, as homeservers do, until it is right. */

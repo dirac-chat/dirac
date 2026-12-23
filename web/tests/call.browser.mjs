@@ -24,6 +24,7 @@ import { diracServer, signInToServer } from './support/diracServer.mjs';
 import { allowCalls, device, eventually, keepLinkPreviewsOff } from './support/homeserver.mjs';
 import { startRtcProxy } from './support/rtcProxy.mjs';
 import { report, scrubber } from './support/scrub.mjs';
+import { logOut } from './support/openSettings.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
@@ -951,12 +952,7 @@ const run = async (sessions) => {
   await callButton(one.page).click(PATIENCE);
   await eventually(async () => (await dmMembership(caller)).length === 1, PATIENCE);
   const loggingOut = Date.now();
-  await one.page.getByTestId('account-tab').click();
-  await one.page.getByRole('button', { name: 'Logout', exact: true }).click();
-  await one.page
-    .getByTestId('logout-dialog')
-    .getByRole('button', { name: 'Logout', exact: true })
-    .click();
+  await logOut(one.page);
   await one.page.waitForURL(/#\/login\//, PATIENCE);
   // Well before a delayed leave, on a homeserver that has them.
   await eventually(async () => (await dmMembership(caller)).length === 0, { timeout: 8_000 });

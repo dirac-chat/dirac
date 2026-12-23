@@ -6,6 +6,7 @@
 import assert from 'node:assert/strict';
 import { chromium, firefox, webkit } from 'playwright-core';
 import { device, eventually, png } from './support/homeserver.mjs';
+import { openSettings } from './support/openSettings.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
@@ -252,8 +253,7 @@ const run = async (page) => {
     lone.on('load', () => {
       loneLoads += 1;
     });
-    await lone.getByTestId('account-tab').click();
-    await lone.getByRole('button', { name: 'About', exact: true }).click(PATIENCE);
+    await openSettings(lone, 'About', PATIENCE);
     await isolated.route(
       (url) => url.pathname.endsWith('/account/whoami'),
       (route) => route.abort('internetdisconnected')
@@ -323,8 +323,7 @@ const run = async (page) => {
       enabled = true;
       await route.fulfill({ headers, json: {} });
     });
-    await lone.getByTestId('account-tab').click();
-    await lone.getByRole('button', { name: 'Notifications', exact: true }).click(PATIENCE);
+    await openSettings(lone, 'Notifications', PATIENCE);
     const email = lone.getByText('Email Notification', { exact: true }).locator('xpath=../..');
     const emailSwitch = email.getByRole('switch');
     await emailSwitch.click(PATIENCE);

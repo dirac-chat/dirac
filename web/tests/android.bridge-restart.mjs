@@ -11,6 +11,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { _android as android } from 'playwright-core';
 import { device } from './support/homeserver.mjs';
 import { androidDevices } from './support/androidDevice.mjs';
+import { openSettings } from './support/openSettings.mjs';
 
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
 const accounts = JSON.parse(process.env.DIRAC_TEST_ACCOUNTS ?? '[]');
@@ -127,8 +128,7 @@ const copyDiagnostics = async (page) => {
     window.location.hash = '#/home/';
   });
   await sleep(1_500);
-  await page.getByTestId('account-tab').click({ timeout: 20_000 });
-  await button('Developer Tools').first().click({ timeout: 20_000 });
+  await openSettings(page, 'Developer Tools', { timeout: 20_000 });
   await button('Copy Diagnostics').first().click({ timeout: 20_000 });
   const text = await until('the copied diagnostics', () =>
     page.evaluate(() => /** @type {any} */ (window).__copied)

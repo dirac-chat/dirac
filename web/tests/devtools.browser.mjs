@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { chromium } from 'playwright-core';
 import { device, eventually, keepLinkPreviewsOff } from './support/homeserver.mjs';
 import { syncGate } from './support/syncGate.mjs';
+import { openPage, openRoomSettings, openSettings, settingRow, settingsOf } from './support/openSettings.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
@@ -72,31 +73,40 @@ try {
     })
   );
   const button = (name) => page.getByRole('button', { name, exact: true });
-  const tile = (title) => page.getByText(title, { exact: true }).locator('xpath=../..');
-  const expand = (title) => tile(title).getByRole('button', { name: 'Expand', exact: true });
-  const sendEvent = page
-    .locator('#portalContainer')
-    .getByRole('button', { name: 'Send', exact: true });
-  const content = page.locator('textarea[name="contentTextArea"]');
+  const settings = settingsOf(page);
+  const editor = page.getByTestId('json-dialog');
+  const content = editor.getByRole('textbox', { name: 'Content' });
+  const save = editor.getByRole('button', { name: 'Save', exact: true });
   const code = page.locator('pre:visible');
   const expectSource = (text) =>
     eventually(
       async () => (await code.allTextContents()).some((line) => line.includes(text)),
       patience
     );
-  const closeEditor = () => button('Developer Tools').last().click(patience);
+  const closeEditor = async () => {
+    await page.keyboard.press('Escape');
+    await editor.waitFor({ state: 'detached', ...patience });
+  };
+  /** Opens an entry of a list and waits until its content has `text`. */
+  const openEntry = async (name, text) => {
+    const exact = typeof name === 'string';
+    await settings.getByRole('button', { name, exact }).click(patience);
+    await eventually(async () => (await content.inputValue()).includes(text), patience);
+  };
   const openRoomTools = async (roomId, name) => {
     await page.goto(`${base}/#/home/${enc(roomId)}/`);
     await page.getByTestId('room-title').getByText(name).waitFor(patience);
-    await button('More options').click();
-    await button('Room Settings').click();
-    await button('Developer Tools').click(patience);
+    await openRoomSettings(page, 'Advanced', patience);
+  };
+  const writeEvent = async (type, json) => {
+    await settings.getByRole('button', { name: 'Write an event' }).click(patience);
+    await editor.getByRole('textbox', { name: 'Type' }).fill(type);
+    await content.fill(JSON.stringify(json));
+    await editor.getByRole('button', { name: 'Send', exact: true }).click();
   };
   const submitEvent = async (type, json) => {
-    await button('Compose').click(patience);
-    await page.locator('input[name="typeInput"]').fill(type);
-    await content.fill(JSON.stringify(json));
-    await sendEvent.click();
+    await writeEvent(type, json);
+    await editor.waitFor({ state: 'detached', ...patience });
   };
   const roomIndexMessage = 'Diagnostic Café lantern 東京';
   const editDraft = (eventId, body) => ({
@@ -111,14 +121,14 @@ try {
   await page.locator('input[name="passwordInput"]').fill(account.password);
   await button('Login').click();
 
-  await page.getByTestId('account-tab').click(patience);
-  await button('Developer Tools').click();
-  const toggle = page.getByRole('switch', { name: 'Enable Developer Tools' });
+  await openSettings(page, 'About', patience);
+  const toggle = settingRow(page, 'developer').getByRole('switch');
   assert.equal(await toggle.getAttribute('aria-checked'), 'false');
   await toggle.click();
   assert.equal(await toggle.getAttribute('aria-checked'), 'true');
 
-  await tile('Access Token').getByRole('button', { name: 'Copy', exact: true }).click(patience);
+  await openPage(page, 'Developer Tools', patience);
+  await settings.getByRole('button', { name: 'Copy the access token' }).click(patience);
   // Authenticate from the actual clipboard. Only the identity, never the
   // token, leaves the browser or appears in an assertion.
   const copiedSession = await eventually(
@@ -138,52 +148,43 @@ try {
   assert.equal(copiedSession.user_id, me.userId);
   assert.ok(copiedSession.device_id && copiedSession.device_id !== me.deviceId);
 
-  const editData = async (title, type, before, after) => {
-    await expand(title).click(patience);
-    await button(type).click(patience);
-    await expectSource(before);
-    await button('Edit').click();
+  const editData = async (type, before, after) => {
+    await openEntry(type, before);
     await content.fill(JSON.stringify({ value: after }));
-    await button('Save').click();
-    await expectSource(after);
+    await save.click();
+    await editor.waitFor({ state: 'detached', ...patience });
+    await openEntry(type, after);
     await closeEditor();
   };
-  await editData('Global', globalType, 'global before', 'global after');
+  await editData(globalType, 'global before', 'global after');
   assert.equal((await me.getAccountData(globalType)).value, 'global after');
 
   // The account data type can also be new and so was absent from the list.
   const newType = `${marker}.new`;
-  await button('Add New').click(patience);
-  await page.locator('input[name="typeInput"]').fill(newType);
+  await button('Add account data').click(patience);
+  await editor.getByRole('textbox', { name: 'Type' }).fill(newType);
   await content.fill('{"value":"added"}');
-  await button('Save').click();
-  await expectSource('added');
+  await save.click();
+  await editor.waitFor({ state: 'detached', ...patience });
   assert.equal((await me.getAccountData(newType)).value, 'added');
+  await openEntry(newType, 'added');
   await closeEditor();
-  await button(newType).waitFor(patience);
 
   // The list is already open when a second device changes an existing value
   // and adds a type. Seeing the new type confirms sync delivered both.
   await me.setAccountData(globalType, { value: 'global from other device' });
   await me.setAccountData(globalFromOtherDevice, { value: 'new from other device' });
-  await button(globalFromOtherDevice).click(patience);
-  await expectSource('new from other device');
+  await openEntry(globalFromOtherDevice, 'new from other device');
   await closeEditor();
-  await button(globalType).click(patience);
-  await expectSource('global from other device');
-  await button('Edit').click();
-  assert.match(await content.inputValue(), /global from other device/);
-  await button('Cancel').click();
+  await openEntry(globalType, 'global from other device');
   await closeEditor();
 
   refuse = () => 'Test account data offline';
   await context.setOffline(true);
   try {
-    await tile('Global').getByRole('button', { name: 'Collapse', exact: true }).click();
-    await expand('Global').click();
-    await button('Add New').waitFor(patience);
-    await button(newType).click();
-    await expectSource('added');
+    await openPage(page, 'About', patience);
+    await openPage(page, 'Developer Tools', patience);
+    await openEntry(newType, 'added');
     await closeEditor();
   } finally {
     refuse = undefined;
@@ -193,64 +194,58 @@ try {
   console.log('Global account data stayed live across edits and reopened offline');
 
   const editState = async (roomId, from) => {
-    await expand('Room State').click(patience);
-    await page.getByText(stateType, { exact: true }).click(patience);
-    await button('"non-default/key"').click();
-    await expectSource(from);
-    await expectSource('"state_key"');
+    await button('Show the state events').click(patience);
+    const entry = new RegExp(`${stateType}.*non-default/key`);
+    await openEntry(entry, from);
     refuse = (method, url) =>
       method === 'GET' && decodeURIComponent(url.pathname).endsWith(`/rooms/${roomId}/state`)
         ? 'Test full state refresh refused'
         : undefined;
     try {
-      await button('Edit').click();
       await content.fill('{"value":"updated state"}');
-      await button('Save').click();
-      await expectSource('updated state');
+      await save.click();
+      await editor.waitFor({ state: 'detached', ...patience });
       assert.equal(
         (await me.get(`/rooms/${enc(roomId)}/state/${stateType}/${enc('non-default/key')}`)).value,
         'updated state'
       );
-      await button('Edit').click();
-      assert.match(await content.inputValue(), /updated state/);
-      await button('Cancel').click();
-
-      await me.setState(roomId, stateType, 'non-default/key', { value: 'state from other device' });
-      await expectSource('state from other device');
+      await openEntry(entry, 'updated state');
+      await closeEditor();
     } finally {
       refuse = undefined;
     }
+    // What another device set is there once the state is read again.
+    await me.setState(roomId, stateType, 'non-default/key', { value: 'state from other device' });
+    await settings.getByRole('button', { name: 'Try again' }).click(patience);
+    await settings.getByText('Dirac could not read the state').waitFor({ state: 'detached' });
+    await openEntry(entry, 'state from other device');
     await closeEditor();
 
     const addedType = `${marker}.new-state`;
-    await button('Add New').first().click(patience);
-    await page.locator('input[name="typeInput"]').fill(addedType);
+    await button('Add state').click(patience);
+    await editor.getByRole('textbox', { name: 'Type' }).fill(addedType);
     await content.fill('{"value":"new state"}');
-    await sendEvent.click();
-    await page.getByText(addedType, { exact: true }).click(patience);
-    await button('Default').click();
-    await expectSource('new state');
+    await save.click();
+    await editor.waitFor({ state: 'detached', ...patience });
+    await openEntry(addedType, 'new state');
     assert.equal((await me.get(`/rooms/${enc(roomId)}/state/${addedType}/`)).value, 'new state');
     await closeEditor();
   };
 
   await page.keyboard.press('Escape');
   await openRoomTools(room, 'Diagnostics Room');
-  assert.equal(await toggle.getAttribute('aria-checked'), 'true');
   await editState(room, 'room state before');
-  await editData('Account Data', roomDataType, 'room before', 'room after');
+  await editData(roomDataType, 'room before', 'room after');
   assert.equal((await me.get(roomDataPath)).value, 'room after');
   console.log('Room state and account data saved');
 
   await submitEvent('m.room.message', { msgtype: 'm.text', body: 'Original diagnostic message' });
-  await sendEvent.waitFor({ ...patience, state: 'detached' });
   const encrypted = await eventually(
     async () => (await me.latest(room)).find((event) => event.type === 'm.room.encrypted'),
     patience
   );
   const sendReplacement = async (body) => {
     await submitEvent('m.room.message', editDraft(encrypted.event_id, body));
-    await sendEvent.waitFor({ ...patience, state: 'detached' });
   };
   await sendReplacement('First diagnostic replacement');
   await sendReplacement(roomIndexMessage);
@@ -291,28 +286,27 @@ try {
   await page.keyboard.press('Escape');
 
   console.log('Encrypted source and both replacements verified');
-  await button('More options').click();
-  await button('Room Settings').click();
-  await button('Search Index').click();
+  await openRoomSettings(page, 'Media & Search', patience);
   refuse = (method, url) =>
     method === 'GET' && decodeURIComponent(url.pathname).endsWith(`/rooms/${room}/messages`)
       ? 'Test backfetch refused'
       : undefined;
   try {
-    await page.getByRole('switch').click(patience);
-    await page.getByText(/Next retry:/).waitFor(patience);
-    await page.getByText(/Fetch failures: [1-9]/).waitFor(patience);
+    await button('Fetch older messages for the index').click(patience);
+    await page.getByText(/Fetching older ones failed and is tried again/).waitFor(patience);
     const head = await me.setState(room, 'm.room.topic', '', { topic: 'Backfetch test head' });
-    await page.getByText(`Sync head: ${head.event_id}`, { exact: false }).waitFor(patience);
-    await button('Copy Debug JSON').click(patience);
-    const copy = JSON.parse(await page.evaluate(() => navigator.clipboard.readText()));
+    // Copied is how the index stands at the press.
+    const copy = await eventually(async () => {
+      await button('Copy how the index of this room stands').click(patience);
+      const status = JSON.parse(await page.evaluate(() => navigator.clipboard.readText()));
+      return status.progress?.headEvent === head.event_id ? status : undefined;
+    }, patience);
     assert.equal(copy.roomId, room);
-    assert.equal(copy.status.history, 'retrying');
-    assert.ok(copy.status.progress.failures >= 1);
-    assert.ok(copy.status.progress.retryAt > 0);
-    assert.equal(copy.status.progress.headEvent, head.event_id);
-    assert.ok(copy.status.progress.headTs > 0);
-    assert.match(copy.status.error, /Test backfetch refused/);
+    assert.equal(copy.history, 'retrying');
+    assert.ok(copy.progress.failures >= 1);
+    assert.ok(copy.progress.retryAt > 0);
+    assert.ok(copy.progress.headTs > 0);
+    assert.match(copy.error, /Test backfetch refused/);
   } finally {
     refuse = undefined;
   }
@@ -342,14 +336,14 @@ try {
 
   await openRoomTools(restricted, 'Restricted Diagnostics Room');
   const deniedDraft = { value: 'Keep this draft' };
-  await submitEvent(restrictedType, deniedDraft);
-  await page.locator('form [role="alert"]').waitFor(patience);
+  await writeEvent(restrictedType, deniedDraft);
+  await editor.getByRole('alert').first().waitFor(patience);
+  const typed = editor.getByRole('textbox', { name: 'Type' });
   assert.equal(await content.inputValue(), JSON.stringify(deniedDraft));
-  assert.equal(await page.locator('input[name="typeInput"]').inputValue(), restrictedType);
-  assert.equal(await sendEvent.isEnabled(), true);
-  await page.locator('input[name="typeInput"]').fill(`${marker}.allowed`);
-  await sendEvent.click();
-  await sendEvent.waitFor({ ...patience, state: 'detached' });
+  assert.equal(await typed.inputValue(), restrictedType);
+  await typed.fill(`${marker}.allowed`);
+  await editor.getByRole('button', { name: 'Send', exact: true }).click();
+  await editor.waitFor({ state: 'detached', ...patience });
   assert.ok((await owner.latest(restricted)).some((event) => event.type === `${marker}.allowed`));
   console.log('Denied event keeps its draft and a corrected event reaches the homeserver');
   await page.keyboard.press('Escape');
@@ -360,16 +354,16 @@ try {
   await page.goto(`${base}/#/${enc(space)}/`);
   await button('Space options').click(patience);
   await button('Space Settings').click();
-  await button('Developer Tools').click(patience);
+  await openPage(page, 'Advanced', patience);
   await editState(space, 'space state before');
-  await editData('Account Data', spaceDataType, 'space data before', 'space data after');
+  await editData(spaceDataType, 'space data before', 'space data after');
   assert.equal((await me.get(spaceDataPath)).value, 'space data after');
   const topic = await me.setState(space, 'm.room.topic', '', { topic: 'Show event metadata' });
 
-  await button('Compose').click();
-  await page.locator('input[name="typeInput"]').fill('m.room.message');
-  await content.fill('{"msgtype":"m.text","body":"Sent from Developer Tools"}');
-  await sendEvent.click();
+  await submitEvent('m.room.message', {
+    msgtype: 'm.text',
+    body: 'Sent from Developer Tools',
+  });
   const sent = await eventually(
     async () =>
       (await me.latest(space)).find((event) => event.content.body === 'Sent from Developer Tools'),
@@ -431,17 +425,16 @@ try {
   // anyone or anything, and no secret: no user or room ID, no token, no
   // message text.
   await page.keyboard.press('Escape');
-  await page.getByTestId('account-tab').click(patience);
-  await button('Developer Tools').click(patience);
   // Shown only with developer tools on (the step before turned them off).
-  const developerSwitch = page.getByRole('switch', { name: 'Enable Developer Tools' });
-  if ((await developerSwitch.getAttribute('aria-checked', patience)) !== 'true') {
-    await developerSwitch.click();
-  }
+  await openSettings(page, 'About', patience);
+  if ((await toggle.getAttribute('aria-checked', patience)) !== 'true') await toggle.click();
+  await openPage(page, 'Developer Tools', patience);
   await page.evaluate(() => navigator.clipboard.writeText(''));
-  await button('Copy Diagnostics').click(patience);
-  await page.getByText('Diagnostics copied.').waitFor(patience);
-  const diagnostics = await page.evaluate(() => navigator.clipboard.readText());
+  await button('Copy the diagnostics').click(patience);
+  const diagnostics = await eventually(
+    () => page.evaluate(() => navigator.clipboard.readText()),
+    patience
+  );
   const report = JSON.parse(diagnostics);
   assert.ok(report.build && report.media && Array.isArray(report.entries), 'not the report');
   const named = [

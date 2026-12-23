@@ -18,6 +18,14 @@ import {
   signInPrompt,
   signInsToAsk,
 } from './support/homeserver.mjs';
+import {
+  backupDetails,
+  deviceRow,
+  openPage,
+  openSettings,
+  settingRow,
+  settingsOf,
+} from './support/openSettings.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
@@ -112,7 +120,7 @@ const provider = await accountManagement();
 
 /** Signs devices of the account out over the homeserver's API, with the password. */
 const signOutOutside = async (deviceIds) => {
-  const { access_token: token, device_id: own } = await (
+  const { access_token: token, oneid: own } = await (
     await fetch(`${homeserver}/_matrix/client/v3/login`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -256,24 +264,21 @@ const run = async () => {
   // The settings list the account's devices: this one, and the others. The
   // account vouches for the two that hold its identity; the one that only
   // ever talked to the homeserver takes no part in encryption.
-  await second.getByTestId('account-tab').click();
-  await second.getByRole('button', { name: 'Devices', exact: true }).click();
-  await second
-    .getByTestId('device-security')
-    .getByText('Verified', { exact: true })
-    .waitFor(PATIENCE);
-  const current = second.getByTestId('current-device');
-  const others = second.getByTestId('other-devices');
-  await current.getByText('Verified', { exact: true }).waitFor(PATIENCE);
-  const stranger = others.locator(`[data-device-id="${outside.deviceId}"]`);
-  await stranger.getByText('No Encryption', { exact: true }).waitFor(PATIENCE);
-  const sibling = others.locator(`[data-device-id]:not([data-device-id="${outside.deviceId}"])`);
-  await sibling.getByText('Verified', { exact: true }).waitFor(PATIENCE);
-  assert.equal(await others.locator('[data-device-id]').count(), 2);
+  await openSettings(second, 'Devices & Encryption');
+  await settingRow(second, 'verified').getByText('This device is verified').waitFor(PATIENCE);
+  const listOf = settingRow(second, 'deviceList').locator('[data-row]');
+  const current = listOf.filter({ hasText: 'This device' });
+  const others = listOf.filter({ hasNotText: 'This device' });
+  await current.getByText(/^Verified/).waitFor(PATIENCE);
+  const stranger = deviceRow(second, outside.deviceId);
+  await stranger.getByText(/^No encryption/).waitFor(PATIENCE);
+  const sibling = others.filter({ hasNotText: 'No encryption' });
+  await sibling.getByText(/^Verified/).waitFor(PATIENCE);
+  assert.equal(await others.count(), 2);
 
   // A new name reaches the homeserver.
-  await current.getByText('Rename', { exact: true }).click();
-  await current.locator('input[name="nameInput"]').fill('Harbor laptop');
+  await current.getByRole('button', { name: /^Name and details of / }).click();
+  await current.getByRole('textbox', { name: /^Name of / }).fill('Harbor laptop');
   await current.getByRole('button', { name: 'Save', exact: true }).click();
   await current.getByText('Harbor laptop', { exact: true }).waitFor(PATIENCE);
   const listed = await outside.get('/devices');
@@ -281,28 +286,23 @@ const run = async () => {
 
   // The encryption backup: this device backs keys up, says what the
   // homeserver holds, and fetches every key from it again.
-  const backup = second.locator('[data-testid="key-backup"][data-state="enabled"]');
-  await backup.waitFor(PATIENCE);
-  await backup.getByLabel('Backup Options').click();
-  await second
-    .getByTestId('backup-details')
-    .getByText(/Keys: [1-9]/)
-    .waitFor(PATIENCE);
+  const backup = settingRow(second, 'backup');
+  await backup.getByText('Message keys are backed up').waitFor(PATIENCE);
+  await backup.getByText(/^[1-9]\d* message keys? in it\.$/).waitFor(PATIENCE);
+  const details = await backupDetails(second, PATIENCE);
   // Offered once the restore this device started by itself is over.
-  await second
-    .locator('button[aria-disabled="false"]', { hasText: 'Restore Backup' })
-    .click(PATIENCE);
-  await second
-    .getByTestId('backup-restored')
+  await details.getByRole('button', { name: 'Restore to this device' }).click(PATIENCE);
+  await details
     .getByText(
       /^Restored [1-9]\d* keys? of the \d+ in the backup: \d+ new, \d+ already on this device\.$/
     )
     .waitFor(PATIENCE);
+  await details.getByRole('button', { name: 'Close' }).click();
 
   // Recovery gets a new key, shown once.
-  const security = second.getByTestId('device-security');
-  await security.getByLabel('Verification Options').click();
-  await second.getByText('Change Recovery Key', { exact: true }).click();
+  const recovery = settingRow(second, 'recovery');
+  await recovery.getByRole('button', { name: 'Recovery key: Change' }).click();
+  await second.getByRole('menuitemradio', { name: /^Replace the recovery key/ }).click();
   const change = second.getByTestId('change-recovery-key');
   await change.getByRole('button', { name: 'Continue' }).click();
   const newKey = change.getByTestId('recovery-key');
@@ -323,9 +323,7 @@ const run = async () => {
   const defaultKey = await outside.getAccountData('m.secret_storage.default_key');
   await outside.setAccountData('m.key_backup', { enabled: false });
   const firstBackup = (await outside.get('/room_keys/version')).version;
-  const tile = second.getByTestId('key-backup');
-  await tile.getByLabel('Backup Options').click();
-  await second.getByRole('button', { name: 'Delete Message Backup' }).click();
+  await (await backupDetails(second, PATIENCE)).getByRole('button', { name: 'Delete…' }).click();
   const deletion = second.locator('[data-testid="delete-message-backup"][data-phase="confirm"]');
   await deletion.getByText(`version ${firstBackup}`, { exact: false }).waitFor(PATIENCE);
   await outside.del(`/room_keys/version/${firstBackup}`);
@@ -358,25 +356,21 @@ const run = async () => {
   assert.deepEqual(await outside.getAccountData('m.key_backup'), { enabled: false });
   await deleted.getByText('Close', { exact: true }).click();
   await deleted.waitFor({ state: 'detached', ...PATIENCE });
-  await second
-    .locator('[data-testid="device-security"][data-recovery="enabled"]')
-    .waitFor(PATIENCE);
+  await recovery.getByText('Recovery key is set up').waitFor(PATIENCE);
 
   // With no backup, one is set up again with the recovery key.
-  const noBackup = second.getByTestId('no-message-backup');
-  await noBackup.getByText('No message backup', { exact: true }).waitFor(PATIENCE);
-  await noBackup.getByRole('button', { name: 'Set Up Message Backup' }).click();
+  await backup.getByText('Message keys are not backed up').waitFor(PATIENCE);
+  await backup.getByRole('button', { name: 'Set up the message backup' }).click();
   const setUp = second.getByTestId('set-up-message-backup');
   await setUp.locator('input[name="keyInput"]').fill(changedKey);
   await setUp.getByRole('button', { name: 'Set Up', exact: true }).click();
   await setUp.waitFor({ state: 'detached', ...PATIENCE });
-  await second.locator('[data-testid="key-backup"][data-state="enabled"]').waitFor(PATIENCE);
+  await backup.getByText('Message keys are backed up').waitFor(PATIENCE);
   const ours = (await outside.get('/room_keys/version')).version;
   assert.notEqual(ours, firstBackup, 'a new backup');
 
   // Gone before it is deleted, there is nothing to delete.
-  await tile.getByLabel('Backup Options').click();
-  await second.getByRole('button', { name: 'Delete Message Backup' }).click();
+  await (await backupDetails(second, PATIENCE)).getByRole('button', { name: 'Delete…' }).click();
   const again = second.locator('[data-testid="delete-message-backup"][data-phase="confirm"]');
   await again.getByText(`version ${ours}`, { exact: false }).waitFor(PATIENCE);
   await outside.del(`/room_keys/version/${ours}`);
@@ -385,26 +379,23 @@ const run = async () => {
   await none.getByText('No message backup to delete.', { exact: false }).waitFor(PATIENCE);
   await none.getByText('Close', { exact: true }).click();
   await none.waitFor({ state: 'detached', ...PATIENCE });
-  await second.locator('[data-testid="key-backup"]:not([data-state="enabled"])').waitFor(PATIENCE);
+  await backup.getByText('Message keys are not backed up').waitFor(PATIENCE);
 
-  // A backup another device makes since is shown as soon as the menu opens,
+  // A backup another device makes since is shown as soon as the page opens,
   // though nothing changed in this device's part. Its key is not this
   // device's, so it offers nothing to restore.
   const made = await outside.post('/room_keys/version', {
     algorithm: 'm.megolm_backup.v1.curve25519-aes-sha2',
     auth_data: { public_key: OTHER_KEY, signatures: {} },
   });
-  await second.getByTestId('key-backup').getByLabel('Backup Options').click();
-  await second
-    .getByTestId('backup-details')
-    .getByText(`Version: ${made.version}`, { exact: true })
-    .waitFor(PATIENCE);
-  assert.equal(
-    await second.getByRole('button', { name: 'Restore Backup' }).getAttribute('aria-disabled'),
-    'true'
-  );
+  await openPage(second, 'Privacy', PATIENCE);
+  await openPage(second, 'Devices & Encryption', PATIENCE);
+  const another = await backupDetails(second, PATIENCE);
+  await another.getByText(made.version, { exact: true }).waitFor(PATIENCE);
+  await another.getByText('This device holds another key').waitFor(PATIENCE);
+  assert.equal(await another.getByRole('button', { name: 'Restore to this device' }).count(), 0);
   await second.keyboard.press('Escape');
-  await second.getByTestId('backup-details').waitFor({ state: 'detached', ...PATIENCE });
+  await another.waitFor({ state: 'detached', ...PATIENCE });
 
   if (provider) {
     // A homeserver that names an identity provider for the account's devices
@@ -424,52 +415,55 @@ const run = async () => {
       return url;
     };
     const dashboard = await opened(() =>
-      second.getByTestId('device-dashboard').getByRole('button', { name: 'Open' }).click()
+      settingsOf(second)
+        .getByRole('button', { name: "Open your homeserver's page of your devices" })
+        .click()
     );
     assert.equal(dashboard.pathname, pageAt.pathname);
     assert.equal(dashboard.searchParams.get('action'), 'org.matrix.devices_list');
     // eslint-disable-next-line no-restricted-syntax
     for (const tile of [stranger, sibling]) {
       // eslint-disable-next-line no-await-in-loop
-      const id = await tile.getAttribute('data-device-id');
+      const id = await tile.getAttribute('data-row');
       // eslint-disable-next-line no-await-in-loop
-      const removal = await opened(() => tile.getByTestId('remove-at-provider').click());
+      const removal = await opened(() => tile.getByRole('button', { name: /^Log out / }).click());
       assert.equal(removal.pathname, pageAt.pathname);
-      assert.equal(removal.searchParams.get('action'), 'org.matrix.device_delete');
-      assert.equal(removal.searchParams.get('device_id'), id);
+      assert.equal(removal.searchParams.get('action'), 'org.matrix.onedelete');
+      assert.equal(removal.searchParams.get('oneid'), id);
     }
-    assert.equal(await second.getByTestId('sign-out-bar').count(), 0);
+    assert.equal(await settingsOf(second).getByText('Log out several devices').count(), 0);
     // The suite signs them out where the provider would.
-    const ids = await others
-      .locator('[data-device-id]')
-      .evaluateAll((tiles) => tiles.map((tile) => tile.getAttribute('data-device-id')));
+    const ids = await others.evaluateAll((rows) => rows.map((row) => row.dataset.row));
     await signOutOutside(ids);
   } else {
     // Both other devices are signed out at once. A homeserver that asks who
     // is there gets the password: a wrong one is refused, the right one goes
     // through.
-    await stranger.getByText('Sign Out', { exact: true }).click();
-    await sibling.getByText('Sign Out', { exact: true }).click();
-    const bar = second.getByTestId('sign-out-bar');
-    await bar.getByText('Sign 2 devices out?').waitFor(PATIENCE);
-    await bar.getByRole('button', { name: 'Sign Out', exact: true }).click();
-    const confirm = second.getByTestId('devices-password');
-    await Promise.race([
-      confirm.waitFor(PATIENCE),
-      others.waitFor({ state: 'detached', ...PATIENCE }),
-    ]);
+    const settings = settingsOf(second);
+    await settings.getByRole('button', { name: 'Choose devices to log out' }).click(PATIENCE);
+    for (const one of [stranger, sibling]) {
+      // eslint-disable-next-line no-await-in-loop
+      await one.getByText('Log out', { exact: true }).click();
+    }
+    await settings.getByRole('button', { name: 'Log out 2', exact: true }).click();
+    const question = second.getByTestId('settings-question');
+    await question.getByText('Log Out 2 Devices?').waitFor(PATIENCE);
+    await question.getByRole('button', { name: 'Log out', exact: true }).click();
+    const confirm = second.getByTestId('log-out-devices');
+    const gone = eventually(async () => (await others.count()) === 0, PATIENCE);
+    await Promise.race([confirm.waitFor(PATIENCE), gone]);
     asked = (await confirm.count()) > 0;
     if (asked) {
       const passwordInput = confirm.locator('input[name="passwordInput"]');
       await passwordInput.fill('not the password');
-      await confirm.getByRole('button', { name: 'Sign Out', exact: true }).click();
+      await confirm.getByRole('button', { name: 'Log Out', exact: true }).click();
       await confirm.getByText('That is not your password.').waitFor(PATIENCE);
       await passwordInput.fill(accounts[0].password);
-      await confirm.getByRole('button', { name: 'Sign Out', exact: true }).click();
+      await confirm.getByRole('button', { name: 'Log Out', exact: true }).click();
       await confirm.waitFor({ state: 'detached', ...PATIENCE });
     }
   }
-  await others.waitFor({ state: 'detached', ...PATIENCE });
+  await eventually(async () => (await others.count()) === 0, PATIENCE);
 
   // The device that was signed out says the session ended and waits. "Log
   // in again" would keep what it stored; "Remove from This Device" deletes
@@ -562,7 +556,7 @@ const damaged = async () => {
     await context.route('**/_matrix/client/v3/keys/query', async (route) => {
       const response = await route.fetch();
       const body = await response.json();
-      if (serveBroken && route.request().postDataJSON()?.device_keys?.[userId]) {
+      if (serveBroken && route.request().postDataJSON()?.onekeys?.[userId]) {
         body.master_keys = { ...body.master_keys, [userId]: broken.master };
         body.self_signing_keys = { ...body.self_signing_keys, [userId]: broken.selfSigning };
         body.user_signing_keys = { ...body.user_signing_keys, [userId]: broken.userSigning };
@@ -586,12 +580,11 @@ const damaged = async () => {
   await page.getByText('Reset Device Verification').first().waitFor(PATIENCE);
   await page.keyboard.press('Escape');
 
-  await page.getByTestId('account-tab').click();
-  await page.getByRole('button', { name: 'Devices', exact: true }).click();
-  const security = page.getByTestId('device-security');
-  const tile = security.getByTestId('identity-damaged').getByText(DAMAGED, { exact: false });
+  await openSettings(page, 'Devices & Encryption');
+  const standing = settingRow(page, 'verified');
+  const tile = standing.getByText(DAMAGED, { exact: false });
   await tile.waitFor(PATIENCE);
-  await security.getByRole('button', { name: 'Reset', exact: true }).click();
+  await standing.getByRole('button', { name: 'Reset…', exact: true }).click();
   const resetDialog = page.getByTestId('reset-dialog');
   await resetDialog.getByRole('button', { name: 'Reset', exact: true }).click();
 
@@ -614,7 +607,7 @@ const damaged = async () => {
 
   // Nothing was put on the homeserver: it still has no identity of the
   // account.
-  const served = await outside.post('/keys/query', { device_keys: { [userId]: [] } });
+  const served = await outside.post('/keys/query', { onekeys: { [userId]: [] } });
   assert.equal(served.master_keys?.[userId], undefined, 'an identity was uploaded');
   assert.deepEqual(errors, []);
 };
@@ -634,7 +627,7 @@ const firstSetupFromSidebar = async () => {
     await context.addInitScript(() => {
       delete window.SharedWorker;
     });
-    await context.route('**/_matrix/client/v3/keys/device_signing/upload', async (route) => {
+    await context.route('**/_matrix/client/v3/keys/onesigning/upload', async (route) => {
       if (refused > 0) {
         await route.continue();
         return;

@@ -137,6 +137,12 @@ function SendEvent() {
 
 type StateEventJson = { type?: unknown; state_key?: unknown; content?: unknown };
 
+/** `entries` with the event given in place of the one it took the place of. */
+const withEvent = (entries: ListedEvent[], set: ListedEvent): ListedEvent[] => {
+  const same = (one: ListedEvent) => one.type === set.type && one.stateKey === set.stateKey;
+  return entries.some(same) ? entries.map((one) => (same(one) ? set : one)) : [...entries, set];
+};
+
 /** Everything set for the room, read from the homeserver once it is asked for. */
 function State() {
   const { room, can } = useRoomHere();
@@ -145,6 +151,8 @@ function State() {
   const account = useAccount();
   const signIn = useSignIn();
   const [asked, setAsked] = useState(false);
+  // What was set here since the state was read, which may not be read again.
+  const [set, setSet] = useState<{ since?: ListedEvent[]; events: ListedEvent[] }>({ events: [] });
   const state = useKeptRead({
     view: [account, signIn ?? null, 'room-state', roomId],
     enabled: asked,
@@ -177,13 +185,18 @@ function State() {
       {asked && !state.data && !state.error && <Row title="Reading the state…" />}
       {state.data && (
         <EventList
-          entries={state.data}
+          entries={set.since === state.data ? set.events.reduce(withEvent, state.data) : state.data}
           what="state"
           title="State Event"
           names={['type', 'stateKey']}
           maySave={can.stateEvent}
           onSave={async ({ type, stateKey = '', content }) => {
             await command('room.setState', { roomId, type, stateKey, content });
+            const since = state.data;
+            setSet((now) => ({
+              since,
+              events: withEvent(now.since === since ? now.events : [], { type, stateKey, content }),
+            }));
             await state.refetch();
           }}
         />

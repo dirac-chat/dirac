@@ -69,6 +69,7 @@ const controls = (page) => {
         .click(PATIENCE),
     /**
      * Its name last: the fields are named by it.
+     * @param {string} of
      * @param {{ shortcode?: string, body?: string, usage?: string }} typed
      */
     typeImage: async (of, { shortcode, body, usage }) => {

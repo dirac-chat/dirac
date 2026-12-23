@@ -107,6 +107,8 @@ type RowProps = {
   under?: ReactNode;
   as?: 'div' | 'label';
   noteId?: string;
+  /** Which of several alike it is, for the tests to tell. */
+  name?: string;
 };
 
 export function Row({
@@ -119,6 +121,7 @@ export function Row({
   under,
   as: As = 'div',
   noteId,
+  name,
 }: RowProps) {
   const platform = usePlatform();
   const { ref, here } = useFound(s);
@@ -129,6 +132,7 @@ export function Row({
     <As
       className={css.Row}
       data-setting={s}
+      data-row={name}
       data-found={here || undefined}
       ref={ref as React.RefObject<never>}
     >
@@ -178,7 +182,9 @@ export function Toggle({
 }) {
   const editable = useEditable();
   const noteId = useId();
-  const name = typeof row.title === 'string' ? row.title : row.s && settingInfo(row.s).title;
+  const info = row.s && settingInfo(row.s);
+  const name = typeof row.title === 'string' ? row.title : info?.title;
+  const described = !!(row.note ?? info?.note);
   if (!editable) {
     return (
       <Row {...row}>
@@ -191,7 +197,7 @@ export function Toggle({
       <Switch
         variant="Primary"
         aria-label={name}
-        aria-describedby={noteId}
+        aria-describedby={described ? noteId : undefined}
         value={value}
         disabled={disabled}
         onChange={onChange}

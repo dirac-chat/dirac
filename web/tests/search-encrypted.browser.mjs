@@ -10,6 +10,7 @@ import { loadedResults, scrollResultsToEnd } from './support/searchResults.mjs';
 import { device, eventually, keepLinkPreviewsOff, say } from './support/homeserver.mjs';
 import { asksForHistory } from './support/searchHistory.mjs';
 import { syncGate } from './support/syncGate.mjs';
+import { closeSettings, indexRoom, openRoomSettings, openSettings } from './support/openSettings.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
@@ -242,42 +243,34 @@ const run = async () => {
   await settings.goto(first.url());
   await settings.getByTestId('room-title').getByText('Vault', { exact: true }).waitFor(PATIENCE);
   const button = (name) => settings.getByRole('button', { name, exact: true });
-  await button('More options').click();
-  await button('Room Settings').click();
-  await button('Search Index').click();
-  const backfetch = settings.getByRole('switch');
-  await settings.getByText(/^3 messages indexed$/).waitFor(PATIENCE);
-  const samples = await settings
-    .getByText('Index Status', { exact: true })
-    .evaluateHandle((label) => {
-      const section = label.parentElement;
-      const page = section.parentElement;
-      const readings = [];
-      let enabled = false;
-      const sample = () => {
-        const checked = page.querySelector('[role="switch"]')?.getAttribute('aria-checked');
-        if (checked === 'true') enabled = true;
-        if (!enabled) return;
-        const status = section.children[1]?.textContent?.trim() ?? '';
-        const previous = readings.at(-1);
-        if (previous?.status !== status || previous?.checked !== checked) {
-          readings.push({ status, checked });
-        }
-      };
-      const observer = new MutationObserver(sample);
-      observer.observe(page, {
-        subtree: true,
-        childList: true,
-        characterData: true,
-        attributes: true,
-        attributeFilter: ['aria-checked'],
-      });
-      return { readings, observer };
-    });
+  await openRoomSettings(settings, 'Media & Search', PATIENCE);
+  await settings.getByText(/^3 messages\b.*\. Only what this device has seen\.$/).waitFor(PATIENCE);
+  const fetchOlder = button('Fetch older messages for the index');
+  const samples = await fetchOlder.evaluateHandle((act) => {
+    const page = act.closest('[data-testid="settings-page"]');
+    const readings = [];
+    let fetching = false;
+    const sample = () => {
+      const { innerText } = page;
+      // Asked for, it can be stopped until everything is in.
+      if (innerText.includes('Stop fetching')) fetching = true;
+      if (!fetching) return;
+      const lines = innerText.split('\n').map((line) => line.trim());
+      const status = lines.find((line) => /^[\d,]+ messages?\b|^Not indexed yet$/.test(line)) ?? '';
+      const offered = innerText.includes('Fetch older');
+      const previous = readings.at(-1);
+      if (previous?.status !== status || previous?.offered !== offered) {
+        readings.push({ status, offered });
+      }
+    };
+    const observer = new MutationObserver(sample);
+    observer.observe(page, { subtree: true, childList: true, characterData: true });
+    return { readings, observer };
+  });
   holdBackfetch = true;
-  await backfetch.click();
+  await fetchOlder.click();
   await eventually(() => backfetchRequested, PATIENCE);
-  await settings.getByText(/^3 messages indexed \(fetching history\)$/).waitFor(PATIENCE);
+  await settings.getByText(/^3 messages\b.*\. Fetching older ones\.$/).waitFor(PATIENCE);
   const rope = timeline.locator('[data-item-id]').filter({ hasText: 'A rope for the mast' });
   await rope.hover({ position: { x: 40, y: 4 } });
   await rope.getByRole('button', { name: 'Message options' }).click();
@@ -288,11 +281,11 @@ const run = async () => {
   // Keep the redaction in flight through the history updates, or until a
   // faulty snapshot already made the room disappear.
   await settings
-    .getByText(/^(Not indexed yet|\d+ messages indexed \(history complete\))$/)
+    .getByText(/^(Not indexed yet|\d+ messages\b.*\. Everything is in\.)$/)
     .waitFor(PATIENCE);
   redaction.release();
   await settings
-    .getByText(`${archivedMessages + 2} messages indexed (history complete)`, { exact: true })
+    .getByText(new RegExp(`^${archivedMessages + 2} messages\\b.*\\. Everything is in\\.$`))
     .waitFor(PATIENCE);
   const readings = await samples.evaluate(({ observer, readings: values }) => {
     observer.disconnect();
@@ -300,12 +293,12 @@ const run = async () => {
   });
   await samples.dispose();
   assert.ok(
-    readings.some(({ status }) => /fetching history/.test(status)),
+    readings.some(({ status }) => /Fetching older ones/.test(status)),
     JSON.stringify(readings)
   );
   assert.deepEqual(
     readings.filter(
-      ({ status, checked }) => !/^[1-9]\d* messages indexed/.test(status) || checked !== 'true'
+      ({ status, offered }) => !/^[1-9]\d* messages\b/.test(status) || offered
     ),
     [],
     JSON.stringify(readings)
@@ -393,14 +386,9 @@ const run = async () => {
   history = pauseRequest();
   backfetchRequested = false;
   holdBackfetch = true;
-  await second.getByTestId('account-tab').click();
-  await second.getByRole('button', { name: 'Search', exact: true }).click();
-  await second.getByText('Index a Room', { exact: true }).click(PATIENCE);
-  const picker = second.getByTestId('index-room-picker');
-  await picker.locator(`[data-room-id="${vault}"]`).click(PATIENCE);
-  await picker.waitFor({ state: 'detached', ...PATIENCE });
-  await second.getByText('Vault', { exact: true }).first().waitFor(PATIENCE);
-  await second.keyboard.press('Escape');
+  await openSettings(second, 'Storage');
+  await indexRoom(second, 'Vault', PATIENCE);
+  await closeSettings(second, PATIENCE);
   await eventually(() => backfetchRequested, PATIENCE);
   // The search open since before the pick says so by itself, without being
   // asked again.

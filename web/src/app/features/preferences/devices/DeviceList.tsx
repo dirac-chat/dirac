@@ -1,11 +1,13 @@
 import React, { useState } from 'react';
 import { Badge, Icon, IconButton, Icons, Text } from 'folds';
-import type { Device } from '../../../../backend/protocol.gen';
+import type { AccountManagement, Device } from '../../../../backend/protocol.gen';
 import {
   useAccount,
   useCommand,
   useSessionVerification,
+  useShownSessionVerification,
   useSignIn,
+  useStreamStatus,
   useStreamValue,
 } from '../../../../backend/hooks';
 import { useKeptRead } from '../../../hooks/useKeptRead';
@@ -20,7 +22,16 @@ import { LogOutDevices } from './LogOutDevices';
 
 export const deviceName = (device: Device): string => device.displayName || device.deviceId;
 
-/** Where the homeserver's identity provider lists the account's devices, if it has one. */
+const askedForPages = (answer: AccountManagement): AccountManagement => {
+  if (answer.unreachable) throw new Error('Dirac could not reach your homeserver.');
+  return answer;
+};
+
+/**
+ * Where the homeserver's identity provider lists the account's devices, if it
+ * has one. Until it has answered for these devices, none can be logged out:
+ * neither here nor there is known to be the place.
+ */
 const useDevicePages = (others: Device[]) => {
   const command = useCommand();
   const account = useAccount();
@@ -30,12 +41,13 @@ const useDevicePages = (others: Device[]) => {
     view: [account, signIn ?? null, 'device-pages'],
     revision: deviceIds,
     enabled: deviceIds.length > 0,
-    read: () => command('devices.accountManagement', { deviceIds }),
+    read: async () => askedForPages(await command('devices.accountManagement', { deviceIds })),
   });
 };
 
 /** What a device is to the account, as far as this one can judge. */
 const trustOf = (device: Device, judging: boolean): { good?: boolean; words?: string } => {
+  if (device.verificationError) return { words: 'Dirac could not check its keys' };
   if (device.keysChanged) {
     return { good: false, words: 'Its keys changed since Dirac last saw it' };
   }
@@ -49,18 +61,23 @@ const trustOf = (device: Device, judging: boolean): { good?: boolean; words?: st
 function DeviceRow({
   device,
   judging,
+  checking,
   canVerify,
   picked,
   onPick,
+  mayLogOut,
   onLogOut,
 }: {
   device: Device;
   /** Whether this device can say which others are verified. */
   judging: boolean;
+  /** Whether that is being read again: it stays, and nothing acts on it meanwhile. */
+  checking: boolean;
   canVerify: boolean;
   /** Whether it is one of those to log out; undefined while none are chosen. */
   picked?: boolean;
   onPick: (picked: boolean) => void;
+  mayLogOut: boolean;
   onLogOut?: () => Promise<void> | void;
 }) {
   const command = useCommand();
@@ -83,6 +100,7 @@ function DeviceRow({
   const problem = asking.problem ?? leaving.problem;
   return (
     <Row
+      name={device.deviceId}
       before={
         <StateIcon
           good={trust.good}
@@ -101,7 +119,10 @@ function DeviceRow({
           )}
         </>
       }
-      note={[trust.words, device.lastSeenTs && `Last seen ${moment(device.lastSeenTs)}`]
+      note={[
+        trust.words && checking ? `${trust.words}, checking again` : trust.words,
+        device.lastSeenTs && `Last seen ${moment(device.lastSeenTs)}`,
+      ]
         .filter(Boolean)
         .join(' · ')}
       under={
@@ -132,6 +153,7 @@ function DeviceRow({
         <Act
           tone="Primary"
           busy={asking.busy}
+          disabled={checking}
           label={`Verify ${name}`}
           onClick={() =>
             asking.run(() =>
@@ -167,6 +189,7 @@ function DeviceRow({
               fill="None"
               aria-label={`Log out ${name}`}
               aria-busy={leaving.busy || undefined}
+              disabled={!mayLogOut}
               onClick={() => leaving.run(async () => onLogOut())}
             >
               <Icon src={Icons.Power} size="100" />
@@ -183,7 +206,9 @@ export function DeviceList() {
   const command = useCommand();
   const account = useAccount();
   const list = useStreamValue('devices', {}, account);
-  const session = useSessionVerification(account);
+  const listStatus = useStreamStatus('devices', {}, account);
+  const shown = useShownSessionVerification(account);
+  const proven = useSessionVerification(account);
   const [picked, setPicked] = useState<string[]>();
   const [leaving, setLeaving] = useState<string[]>();
   const refreshing = useAct();
@@ -194,16 +219,24 @@ export function DeviceList() {
     .sort((a, b) => (b.lastSeenTs ?? 0) - (a.lastSeenTs ?? 0));
   const pages = useDevicePages(others);
   const { data: provider } = pages;
+  const listRead = listStatus === 'ready' && list?.status === 'ready';
+  const mayLogOut = listRead && pages.current && !pages.refreshing;
   // With an identity provider only its own pages end a session.
   const provided = !!provider?.devices || Object.keys(provider?.remove ?? {}).length > 0;
-  const judging = deviceVerification(session) === true;
+  const judging = deviceVerification(shown) === true;
+  const checking = !listRead || (judging && deviceVerification(proven) !== true);
 
   const logOutAtProvider = async (deviceId: string) => {
     // In the click itself: a browser opens no window later.
     const page = openExternalUrlOnceKnown();
     try {
-      const { remove } = await command('devices.accountManagement', { deviceIds: [deviceId] });
-      const url = remove[deviceId] ?? provider?.devices;
+      const now = askedForPages(
+        await command('devices.accountManagement', { deviceIds: [deviceId] })
+      );
+      if (provider?.remove[deviceId] && !now.remove[deviceId]) {
+        throw new Error('This device is not logged in any more.');
+      }
+      const url = now.remove[deviceId] ?? now.devices;
       if (!url) throw new Error('Your homeserver did not say where this device is logged out.');
       await page.open(url);
     } catch (error) {
@@ -237,6 +270,8 @@ export function DeviceList() {
             key={device.deviceId}
             device={device}
             judging={judging || device.current}
+            checking={checking}
+            mayLogOut={mayLogOut}
             canVerify={
               judging &&
               !device.current &&
@@ -253,12 +288,12 @@ export function DeviceList() {
           />
         ))}
       </Spot>
-      {pages.error !== null && pages.error !== undefined && !provider && (
+      {!!pages.error && (
         <Row
           title="Your homeserver did not say how devices are logged out"
           note={reasonOf(pages.error)}
         >
-          <Act icon={Icons.Reload} onClick={() => pages.refetch()}>
+          <Act icon={Icons.Reload} busy={pages.refreshing} onClick={() => pages.refetch()}>
             Try again
           </Act>
         </Row>
@@ -273,13 +308,13 @@ export function DeviceList() {
           </Act>
         </Row>
       )}
-      {!provided && others.length > 1 && (
+      {provider && !provided && others.length > 1 && (
         <Row title={picked ? `${picked.length} chosen` : 'Log out several devices'}>
           {picked ? (
             <>
               <Act onClick={() => setPicked(undefined)}>Cancel</Act>
               {picked.length > 0 && (
-                <Act tone="Critical" onClick={() => setLeaving(picked)}>
+                <Act tone="Critical" disabled={!mayLogOut} onClick={() => setLeaving(picked)}>
                   {`Log out ${picked.length}`}
                 </Act>
               )}
@@ -294,7 +329,7 @@ export function DeviceList() {
       {leaving && (
         <LogOutDevices
           devices={others.filter((device) => leaving.includes(device.deviceId))}
-          ready={list?.status !== 'checking'}
+          ready={mayLogOut}
           onDone={() => setPicked(undefined)}
           onClose={() => setLeaving(undefined)}
         />

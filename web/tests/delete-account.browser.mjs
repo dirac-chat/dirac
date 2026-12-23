@@ -39,6 +39,7 @@ import http from 'node:http';
 import path from 'node:path';
 import { launchBackendBrowser } from './support/backendBrowser.mjs';
 import { device, eventually, goOnUnverified } from './support/homeserver.mjs';
+import { openSettings } from './support/openSettings.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
@@ -356,8 +357,7 @@ const notKnownSaid = async (page, found) => {
 
 /** Opens Settings > Account > Delete Account for the account shown. */
 const openDeletion = async (page) => {
-  await page.getByTestId('account-tab').click(PATIENCE);
-  await page.getByRole('button', { name: 'Account', exact: true }).first().click(PATIENCE);
+  await openSettings(page, 'Account', PATIENCE);
   await page.getByTestId('delete-account').scrollIntoViewIfNeeded(PATIENCE);
   await page.getByTestId('delete-account').click();
   await page
@@ -422,8 +422,7 @@ const run = async (page, context) => {
 
   // Settings > Account ends with Delete Account, for the account shown.
   const button = (name) => page.getByRole('button', { name, exact: true });
-  await page.getByTestId('account-tab').click(PATIENCE);
-  await button('Account').first().click(PATIENCE);
+  await openSettings(page, 'Account', PATIENCE);
   const open = page.getByTestId('delete-account');
   await open.scrollIntoViewIfNeeded(PATIENCE);
   await page

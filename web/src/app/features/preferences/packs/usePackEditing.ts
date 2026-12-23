@@ -210,25 +210,25 @@ export const usePackEditing = (key: string, content: PackContent, place: PackPla
           optimize: true,
           signal,
         });
-        const same = prepared.file === file;
+        if (prepared.file === file) {
+          changePicture(id, (now) => ({ ...now, outcome: outcomeOf(prepared) }));
+          return;
+        }
         const uploaded = await session.upload(client, prepared, {
           controller,
           authentication: true,
           maxBytes: await askLimit(),
-          existingMxc: same ? image.url : undefined,
         });
         signal.throwIfAborted();
-        if (!same) smaller += 1;
+        smaller += 1;
         changePicture(id, (now) => ({
           ...now,
           outcome: outcomeOf(prepared),
-          image: same
-            ? now.image
-            : {
-                ...now.image,
-                url: uploaded.url,
-                info: mergePackMediaInfo(now.image.info, uploaded.info, false),
-              },
+          image: {
+            ...now.image,
+            url: uploaded.url,
+            info: mergePackMediaInfo(now.image.info, uploaded.info, false),
+          },
         }));
       };
       let failed = 0;

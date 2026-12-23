@@ -33,7 +33,8 @@ test('only what this kind of app has is found, and the developer page only while
 });
 
 test('every setting is found by its own title', () => {
-  (Object.keys(SETTINGS) as SettingId[]).forEach((id) => {
+  const everywhere = (Object.keys(SETTINGS) as SettingId[]).filter((id) => !settingInfo(id).inTab);
+  everywhere.forEach((id) => {
     const [platform] = settingInfo(id).on ?? ['desktop' as const];
     const ids = findSettings(SETTINGS[id].title, platform, true).map((one) => one.id);
     assert.ok(ids.includes(id), `${id} is not found by "${SETTINGS[id].title}"`);

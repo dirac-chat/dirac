@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { launchBackendBrowser } from './support/backendBrowser.mjs';
 import { device, eventually, keepLinkPreviewsOff, png } from './support/homeserver.mjs';
+import { closeSettings, flipSetting, openSettings, settingRow } from './support/openSettings.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
@@ -657,27 +658,18 @@ const run = async (page) => {
 
   // The settings for pictures: wrapped rows, no grouping, and originals in
   // the timeline instead of thumbnails.
-  const imageSetting = (title) =>
-    page.getByText(title, { exact: true }).locator('xpath=../..').getByRole('switch');
-  const changeImageSettings = async (titles) => {
-    await page.getByTestId('account-tab').click();
-    await page.getByRole('button', { name: 'Messages', exact: true }).click();
-    await titles.reduce(
-      (done, title) => done.then(() => imageSetting(title).click(PATIENCE)),
-      Promise.resolve()
-    );
-    await page.keyboard.press('Escape');
+  const inARow = async (name) => {
+    await openSettings(page, 'Media', PATIENCE);
+    await settingRow(page, 'grouped').getByRole('radio', { name, exact: true }).click(PATIENCE);
+    await closeSettings(page, PATIENCE);
     await timeline.waitFor(PATIENCE);
   };
   const wrapped = group.locator('[style*="flex-wrap: wrap"]');
   assert.equal(await wrapped.count(), 0);
-  await changeImageSettings(['Wrap Compacted Image Attachments']);
+  await inARow('Several lines');
   await wrapped.first().waitFor(PATIENCE);
-  await changeImageSettings([
-    'Wrap Compacted Image Attachments',
-    'Compact Consecutive Image Attachments',
-    'Use Thumbnails for Timeline Images',
-  ]);
+  await inARow('Apart');
+  assert.equal(await flipSetting(page, 'Media', 'thumbnails', PATIENCE), 'false');
   await group.waitFor({ state: 'detached', ...PATIENCE });
   await timeline
     .locator(`[data-message-id="${secondPicture}"]`)

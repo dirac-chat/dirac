@@ -85,9 +85,11 @@ export type Encryption = {
   /** Undefined until the backend has said anything of this device. */
   session?: Session;
   standing: Standing;
-  /** What the account wants of the user, as it is proven now; nothing while it is checked again. */
+  /** What the account wants of the user, as it was last read. */
   need?: RecoveryNeed;
-  /** Whether what shows is being read again: nothing acts on it meanwhile. */
+  /** Whether this device is verified, as it was last read. */
+  verified?: boolean;
+  /** Whether what shows is being read again: it stays, and nothing acts on it meanwhile. */
   checking: boolean;
   /** This device lacks keys that the Recovery Key brings. */
   keysWanted: boolean;
@@ -99,19 +101,22 @@ export const useEncryption = (): Encryption => {
   const proven = useSessionVerification(account);
   const session = useStreamValue('session', {}, account);
   const keys = useMessageKeys();
-  return useMemo(
-    () => ({
+  return useMemo(() => {
+    const need = recoveryNeed(shown);
+    const verified = deviceVerification(shown);
+    return {
       session,
       standing: standingOf(shown, keys),
-      need: recoveryNeed(proven),
-      checking: shown?.rechecking ?? false,
+      need,
+      verified,
+      checking:
+        (shown?.rechecking ?? false) ||
+        need !== recoveryNeed(proven) ||
+        verified !== deviceVerification(proven),
       keysWanted:
-        deviceVerification(proven) === true &&
-        messageKeysNeedUser(keys.status) &&
-        proven?.recovery === 'incomplete',
-    }),
-    [session, shown, proven, keys]
-  );
+        verified === true && messageKeysNeedUser(keys.status) && shown?.recovery === 'incomplete',
+    };
+  }, [session, shown, proven, keys]);
 };
 
 export type Backup = {

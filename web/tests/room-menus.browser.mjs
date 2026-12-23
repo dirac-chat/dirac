@@ -247,7 +247,10 @@ await withRoomOptions(async (harness) => {
     await opened({ state: [['m.room.encryption', '', { algorithm: 'm.megolm.v1.aes-sha2' }]] });
     await openRoomMenu();
     await button('Search Index').click();
-    await shows('Index Status');
+    const shown = page.getByTestId('address').filter({ hasText: 'settings=' });
+    const address = new URLSearchParams((await shown.textContent()) ?? undefined);
+    assert.equal(address.get('settings'), 'mine-media');
+    assert.equal(address.get('settingsRoom'), ROOM);
     await settled();
     assert.deepEqual(await sent(), []);
   });

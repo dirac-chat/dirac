@@ -1,7 +1,6 @@
 import React from 'react';
 import { Icons } from 'folds';
 import { useSetAtom } from 'jotai';
-import { SERVER_BASE } from '../../../../backend/serverHost';
 import { backendRuns } from '../../../host/ways';
 import { useDesktopSettings } from '../../../hooks/useDesktopSettings';
 import { useLaunchProxy } from '../../../hooks/useLaunchProxy';
@@ -14,7 +13,7 @@ import { usePlatform } from '../platform';
 import { Row, Section, Toggle } from '../rows';
 import { useSetting } from '../store';
 import { Problem, useAct } from '../useAct';
-import { BrowserTabsSettings } from './BrowserTabsSettings';
+import { BrowserTabsSettings, SignOutRow } from './BrowserTabsSettings';
 import { NetworkSettings } from './NetworkSettings';
 
 function WindowSettings({ app }: { app: DesktopSettings }) {
@@ -86,13 +85,7 @@ function InstallSection() {
 function ServerSection() {
   return (
     <Section title="Dirac server">
-      <Row s="signOutServer">
-        <form method="post" action={`${SERVER_BASE}/signout`}>
-          <Act tone="Critical" submit>
-            Sign out
-          </Act>
-        </form>
-      </Row>
+      <SignOutRow s="signOutServer" act="Sign out" />
     </Section>
   );
 }

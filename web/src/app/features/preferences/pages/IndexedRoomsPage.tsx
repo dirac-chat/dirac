@@ -82,6 +82,7 @@ export function IndexedRoomsPage({ who }: PageProps) {
   const rooms = useStreamItems('rooms', {}, account);
   const roomsRead = useStreamStatus('rooms', {}, account) === 'ready';
   const adding = useAct();
+  const [added, setAdded] = useState('');
   const [query, setQuery] = useState('');
   const [developer] = useSetting('developerTools');
   const [resetting, setResetting] = useState<'all' | 'again'>();
@@ -123,7 +124,7 @@ export function IndexedRoomsPage({ who }: PageProps) {
       {!off && others.length > 0 && (
         <Row
           title="Index another room"
-          note="Fetching all its messages can take a while."
+          note={adding.busy ? `Adding ${added}…` : 'Fetching all its messages can take a while.'}
           under={adding.problem && <Problem>{adding.problem}</Problem>}
         >
           <PickFromMany
@@ -133,9 +134,10 @@ export function IndexedRoomsPage({ who }: PageProps) {
             placeholder="Find a room"
             options={others.map(({ roomId, name }) => ({ value: roomId, label: name }))}
             find={findRoom}
-            onChange={(roomId) =>
-              adding.run(() => command('search.pickRoom', { roomId, picked: true }))
-            }
+            onChange={(roomId) => {
+              setAdded(others.find((room) => room.roomId === roomId)?.name ?? '');
+              adding.run(() => command('search.pickRoom', { roomId, picked: true }));
+            }}
           />
         </Row>
       )}

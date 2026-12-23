@@ -4,7 +4,8 @@
 // in a wide window, on a tablet and on a phone. PREFERENCES_ONLY and
 // PREFERENCES_SHOTS as in `support/preferencesSuite.mjs`.
 import assert from 'node:assert/strict';
-import { preferencesSuite } from './support/preferencesSuite.mjs';
+import { PLACED_PHOTO, uploadsTell } from './support/placedPicture.mjs';
+import { MIKA, preferencesSuite } from './support/preferencesSuite.mjs';
 
 const { asked, check, checkPage, chooseFiles, eventually, inWorld, open, run, unevenButtons } =
   await preferencesSuite('PREFERENCES_ROOMS');
@@ -14,7 +15,6 @@ const FILM = '!film:harbor.example';
 const SKY = '!sky:harbor.example';
 const HARBOR = '!harbor:harbor.example';
 const BRIEFS = '!briefs:lumen.example';
-const MIKA = '@mika:harbor.example';
 const STUDIO = '@m.arai:lumen.example';
 const FINN = '@finn:harbor.example';
 const DEVELOPER = { settings: { developerTools: true } };
@@ -133,6 +133,99 @@ check('a right that is lost turns the controls to words at once', async (view) =
   await done();
 });
 
+check('each part of a room needs its own right', async (view) => {
+  const at_ = await open(view, { at: at(ASTRO, 'overview') });
+  const { page, settings, done } = at_;
+  await inWorld(
+    page,
+    `world.rooms.set(value, 'm.room.power_levels', {
+       users: { '@mika:harbor.example': 50, '@iris:harbor.example': 100 },
+       events: { 'm.room.name': 100, 'm.room.avatar': 100, 'm.room.power_levels': 100 },
+     })`,
+    ASTRO
+  );
+  await settings.getByRole('textbox', { name: 'Name of the room' }).waitFor({ state: 'detached' });
+  assert.equal(await settings.getByRole('button', { name: /picture of the room$/ }).count(), 0);
+  const topic = settings.getByRole('textbox', { name: 'Topic of the room' });
+  await topic.fill('Allowed');
+  await topic.press('Tab');
+  await settings.getByRole('button', { name: 'Save' }).click();
+  await eventually(async () => (await state(page, ASTRO, 'm.room.topic')).topic, 'Allowed');
+  // The roles have a right of their own beside the permissions.
+  if (view === 'phone') await settings.getByRole('button', { name: 'All settings' }).click();
+  await settings.getByRole('button', { name: 'Permissions', exact: true }).click();
+  await settings.getByText('Write messages').waitFor();
+  assert.equal(await settings.getByRole('button', { name: /^Ban: / }).count(), 0);
+  await settings.getByRole('button', { name: 'Edit roles' }).click();
+  await settings.getByRole('button', { name: 'Add a role' }).waitFor();
+  await done();
+});
+
+check('a photo for a room or a role does not say where it was taken', async (view) => {
+  const { page, settings, done } = await open(view, { at: at(ASTRO, 'overview') });
+  // Without a type by its name nothing of it is drawn anew.
+  const photo = { ...PLACED_PHOTO, mimeType: '' };
+  await chooseFiles(
+    page,
+    settings.getByRole('button', { name: 'Change the picture of the room' }),
+    photo
+  );
+  await settings.getByRole('button', { name: 'Remove the picture of the room' }).waitFor();
+  if (view === 'phone') await settings.getByRole('button', { name: 'All settings' }).click();
+  await settings.getByRole('button', { name: 'Permissions', exact: true }).click();
+  await settings.getByRole('button', { name: 'Edit roles' }).click();
+  await settings.getByRole('button', { name: 'Name, color and icon of Moderator' }).click();
+  await chooseFiles(
+    page,
+    settings.getByRole('button', { name: 'Upload a picture for Moderator' }),
+    photo
+  );
+  await settings.getByRole('button', { name: 'Remove the icon of Moderator' }).waitFor();
+  const told = await uploadsTell(page);
+  assert.deepEqual(
+    told.map(({ place }) => place),
+    [false, false]
+  );
+  await done();
+});
+
+check('opening a page asks once for what it shows, and no more', async (view) => {
+  const room = encodeURIComponent(ASTRO);
+  const get = (path) => ['raw.request', { method: 'GET', path: `/_matrix/client/v3/${path}` }];
+  const pages = {
+    overview: [],
+    access: [get(`directory/list/room/${room}`), get(`rooms/${room}/aliases`)],
+    members: [],
+    permissions: [],
+    roles: [],
+    emojis: [],
+    // Which versions there are.
+    advanced: [get('capabilities')],
+    'mine-notifications': [],
+    // Of the backend, not of the homeserver.
+    'mine-media': [
+      ['prefetch.state', {}],
+      ['prefetch.roomChoice', { roomId: ASTRO }],
+    ],
+  };
+  const { page, done } = await open(view, { at: at(ASTRO, 'overview') });
+  let seen = 0;
+  const got = {};
+  for (const name of Object.keys(pages)) {
+    await page.evaluate((to) => {
+      window.location.hash = `#/home/!room:harbor.example?${to}`;
+    }, at(ASTRO, name));
+    await page.waitForTimeout(250);
+    const all = await page.evaluate(() =>
+      window.mockBackend.calls().map(({ method, params }) => [method, params])
+    );
+    got[name] = all.slice(seen);
+    seen = all.length;
+  }
+  assert.deepEqual(got, pages);
+  await done();
+});
+
 // Overview.
 
 check('Overview: the name and the topic are kept as they are typed', async (view) => {
@@ -169,6 +262,9 @@ check('Overview: the name and the topic are kept as they are typed', async (view
     topic: 'One line\nand another',
     more: 2,
   });
+  await topic.fill('');
+  await settings.getByRole('button', { name: 'Save' }).click();
+  await eventually(() => state(page, ASTRO, 'm.room.topic'), { topic: '', more: 2 });
   await done();
 });
 
@@ -265,6 +361,18 @@ check('Access: a space that lists the room no more lets nobody in', async (view)
     .waitFor();
   await settings.getByRole('button', { name: 'Who can join: Invited people' }).waitFor();
   assert.equal((await setBy(page, RULES)).length, writes, 'nothing is written');
+  await done();
+});
+
+check('Access: nothing is written over a rule that could not be read', async (view) => {
+  const at_ = await open(view, { at: at(ASTRO, 'access') });
+  const { page, settings, done } = at_;
+  await settings.getByText(MAIN).waitFor();
+  await inWorld(page, `world.refuse('raw.request', 'The homeserver is away')`);
+  await pick(at_, 'Who can join', /^Anyone/);
+  await settings.getByRole('alert').getByText('The homeserver is away').waitFor();
+  await settings.getByRole('button', { name: 'Who can join: Members of Night Sky' }).waitFor();
+  assert.deepEqual(await setBy(page, RULES), []);
   await done();
 });
 
@@ -963,12 +1071,19 @@ check('Advanced: what developers find', async (view) => {
   await dialog.getByRole('button', { name: 'Send' }).click();
   await dialog.getByRole('alert').first().waitFor();
   assert.deepEqual(await asked(page, 'timeline.sendConfirmed'), []);
+  await dialog.getByRole('textbox', { name: 'Content' }).fill('[1]');
+  await dialog.getByRole('button', { name: 'Send' }).click();
+  await dialog.getByRole('alert').first().waitFor();
+  assert.deepEqual(await asked(page, 'timeline.sendConfirmed'), []);
   await dialog.getByRole('textbox', { name: 'Content' }).fill('{ "word": "hi" }');
+  await inWorld(page, `world.refuse('timeline.sendConfirmed', 'Not allowed here')`);
+  await dialog.getByRole('button', { name: 'Send' }).click();
+  await dialog.getByRole('alert').getByText('Not allowed here').waitFor();
+  await inWorld(page, 'world.heal()');
   await dialog.getByRole('button', { name: 'Send' }).click();
   await dialog.waitFor({ state: 'detached' });
-  assert.deepEqual(await asked(page, 'timeline.sendConfirmed'), [
-    { roomId: ASTRO, eventType: 'org.example.hello', content: { word: 'hi' } },
-  ]);
+  const hello = { roomId: ASTRO, eventType: 'org.example.hello', content: { word: 'hi' } };
+  assert.deepEqual(await asked(page, 'timeline.sendConfirmed'), [hello, hello]);
 
   // The state is asked for once it is wanted.
   const whole = `/_matrix/client/v3/rooms/${encodeURIComponent(ASTRO)}/state`;
@@ -978,11 +1093,32 @@ check('Advanced: what developers find', async (view) => {
   await settings.getByRole('button', { name: 'Show the state events' }).click();
   await settings.getByRole('textbox', { name: 'Find state by its type' }).fill('room.topic');
   await settings.getByRole('button', { name: 'm.room.topic' }).click();
+  // What is not changed is not written.
+  await dialog.getByRole('textbox', { name: 'Content' }).waitFor();
+  await dialog.getByRole('button', { name: 'Save' }).click();
+  await dialog.waitFor({ state: 'detached' });
+  assert.deepEqual(await setBy(page, 'm.room.topic'), []);
+  await settings.getByRole('button', { name: 'm.room.topic' }).click();
   await dialog.getByRole('textbox', { name: 'Content' }).fill('{ "topic": "By hand" }');
   await dialog.getByRole('button', { name: 'Save' }).click();
   await dialog.waitFor({ state: 'detached' });
   assert.deepEqual(await state(page, ASTRO, 'm.room.topic'), { topic: 'By hand' });
   assert.equal(await reads(), 2);
+  // What was set shows, also when the state cannot be read again.
+  await inWorld(page, `world.refuse('raw.request', 'No answer')`);
+  await settings.getByRole('button', { name: 'm.room.topic' }).click();
+  await dialog.getByRole('textbox', { name: 'Content' }).fill('{ "topic": "Once more" }');
+  await dialog.getByRole('button', { name: 'Save' }).click();
+  await dialog.waitFor({ state: 'detached' });
+  await settings.getByText('Dirac could not read the state').waitFor();
+  await settings.getByRole('button', { name: 'm.room.topic' }).click();
+  assert.deepEqual(
+    JSON.parse(await dialog.getByRole('textbox', { name: 'Content' }).inputValue()),
+    { topic: 'Once more' }
+  );
+  await page.keyboard.press('Escape');
+  await dialog.waitFor({ state: 'detached' });
+  await inWorld(page, 'world.heal()');
   // Only a founder may set this one.
   await settings.getByRole('textbox', { name: 'Find state by its type' }).fill('m.room.create');
   await settings.getByRole('button', { name: 'm.room.create' }).click();
@@ -1049,7 +1185,12 @@ check('Media & Search of a room: hidden media, fetching ahead, the index', async
   assert.deepEqual(await asked(page, 'prefetch.setRoomChoice'), [
     { roomId: ASTRO, choice: 'never' },
   ]);
-  await settings.getByRole('button', { name: 'Fetch older messages for the index' }).click();
+  const fetchOlder = settings.getByRole('button', { name: 'Fetch older messages for the index' });
+  await inWorld(page, `world.refuse('search.pickRoom', 'The timeline is not ready')`);
+  await fetchOlder.click();
+  await settings.getByRole('alert').getByText('The timeline is not ready').waitFor();
+  await inWorld(page, 'world.heal()');
+  await fetchOlder.click();
   await settings.getByRole('button', { name: 'Stop fetching older messages' }).waitFor();
   await settings.getByRole('button', { name: 'Delete the index of this room' }).click();
   await question(page)

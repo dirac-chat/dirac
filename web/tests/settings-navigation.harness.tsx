@@ -1,14 +1,14 @@
+// The two columns of the settings, in layers on a phone, with a page that has
+// what a swipe must leave alone.
 import React, { useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Provider } from 'jotai';
 import { configClass, varsClass, OverlayContainerProvider } from 'folds';
 import 'folds/dist/style.css';
 import '../src/index.css';
-import { SettingsPageRoot } from '../src/app/components/page/SettingsPageRoot';
-import { SettingsModal } from '../src/app/components/SettingsModal';
+import { SettingsColumns } from '../src/app/features/preferences/SettingsColumns';
 import { FullScreenView } from '../src/app/components/FullScreenView';
 import { ScreenSize, ScreenSizeProvider } from '../src/app/hooks/useScreenSize';
-import { useSettingsNavigation } from '../src/app/hooks/useSettingsNavigation';
 import { useMobileNavOpenValue } from '../src/app/state/mobileNav';
 
 const params = new URLSearchParams(location.search);
@@ -16,23 +16,21 @@ const mobile = params.get('mobile') !== 'false';
 document.body.classList.add(configClass, varsClass);
 
 function Settings({ close }: { close: () => void }) {
-  const { activePage, pageOpen, setPageOpen, selectPage, handlePageRequestClose } =
-    useSettingsNavigation({
-      initialPage: params.has('direct') ? 0 : undefined,
-      defaultPage: 0,
-      mobile,
-      scope: 'test-settings',
-      requestClose: close,
-    });
+  const [activePage, setActivePage] = useState(params.has('direct') ? 0 : undefined);
+  const [pageOpen, setPageOpen] = useState(activePage !== undefined);
+  const selectPage = (page: number) => {
+    setActivePage(page);
+    setPageOpen(true);
+  };
   const [nested, setNested] = useState(false);
   return (
-    <SettingsModal requestClose={close}>
-      <SettingsPageRoot
+    <div data-testid="frame" style={{ position: 'fixed', inset: 0, display: 'flex' }}>
+      <SettingsColumns
         pageOpen={pageOpen}
         hasPage={activePage !== undefined}
         onPageOpenChange={setPageOpen}
-        nav={
-          <div data-testid="menu" style={{ height: '100%' }}>
+        menu={
+          <div data-testid="menu" style={{ height: '100%', width: '100%' }}>
             <button onClick={close}>Close settings</button>
             <button onClick={() => selectPage(0)}>General</button>
             <button onClick={() => selectPage(1)}>Account</button>
@@ -41,7 +39,7 @@ function Settings({ close }: { close: () => void }) {
       >
         {activePage !== undefined && (
           <div key={activePage} data-testid="page" style={{ height: '100%', overflowY: 'auto' }}>
-            <button onClick={handlePageRequestClose}>Back to menu</button>
+            <button onClick={() => setPageOpen(false)}>Back to menu</button>
             <button onClick={() => setNested(true)}>Open nested</button>
             <div>Page {activePage}</div>
             <input aria-label="Draft" defaultValue="" />
@@ -55,7 +53,7 @@ function Settings({ close }: { close: () => void }) {
             <div style={{ height: 1800 }}>Scrollable content</div>
           </div>
         )}
-      </SettingsPageRoot>
+      </SettingsColumns>
       {nested && (
         <FullScreenView
           scope="test-settings-child"
@@ -68,7 +66,7 @@ function Settings({ close }: { close: () => void }) {
       <output data-testid="page-state" hidden>
         {pageOpen ? 'page' : 'menu'}
       </output>
-    </SettingsModal>
+    </div>
   );
 }
 

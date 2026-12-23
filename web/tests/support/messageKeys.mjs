@@ -1,36 +1,34 @@
 // What the app shows of the account's message keys: their state in Settings >
-// Devices, and the shield on the rail, which never shows keys merely loading.
+// Devices & Encryption, and the shield on the rail, which never shows keys merely loading.
 
 import assert from 'node:assert/strict';
 import { eventually } from './homeserver.mjs';
+import { closeSettings, openSettings, settingRow } from './openSettings.mjs';
 
-const SECURITY = '[data-testid="device-security"]';
-
-/** Opens Settings > Devices, unless it is open. */
+/** Opens Settings > Devices & Encryption, unless it is open. */
 export const openDevices = async (page, patience) => {
-  if ((await page.locator(SECURITY).count()) === 0) {
-    await page.getByTestId('account-tab').click(patience);
-    await page.getByRole('button', { name: 'Devices', exact: true }).click(patience);
-  }
-  await page
-    .locator(SECURITY)
-    .getByText('This device is verified', { exact: false })
-    .waitFor(patience);
+  const here = settingRow(page, 'verified');
+  if ((await here.count()) === 0) await openSettings(page, 'Devices & Encryption', patience);
+  await here.getByText('This device is verified', { exact: true }).waitFor(patience);
 };
 
-export const closeDevices = async (page, patience) => {
-  await page.keyboard.press('Escape');
-  await page.locator(SECURITY).waitFor({ state: 'detached', ...patience });
-};
+export const closeDevices = closeSettings;
 
-/** The state of the keys as Devices, open, shows it: `complete` for none. */
+/** What the page says of keys that are not all here, beside the state it says it for. */
+const SAID = [
+  ['waiting', 'Waiting for the keys needed to read your messages.'],
+  ['loading', 'Message keys are still loading.'],
+  ['stalled', 'The key to your message backup has not arrived.'],
+];
+
+/** The state of the keys as the page, open, shows it: `complete` for none. */
 export const keysState = async (page) => {
-  const security = page.locator(SECURITY);
-  const [state, restoring] = await Promise.all([
-    security.getAttribute('data-keys'),
-    page.getByTestId('backup-restore-progress').count(),
-  ]);
-  return state ?? (restoring > 0 ? 'loading' : 'complete');
+  const text = await settingRow(page, 'verified').innerText();
+  const said = SAID.find(([, words]) => text.includes(words));
+  if (said) return said[0];
+  // Whatever else it says beside the title is why some did not come.
+  if (text.trim() !== 'This device is verified') return 'failed';
+  return (await page.getByTestId('backup-restore-progress').count()) > 0 ? 'loading' : 'complete';
 };
 
 /** Waits in Devices until every key is here, then closes it. */
@@ -40,7 +38,7 @@ export const restoreOver = async (page, patience) => {
     every: 200,
     ...patience,
   }).catch(async () => {
-    const text = await page.locator(SECURITY).innerText();
+    const text = await settingRow(page, 'verified').innerText();
     assert.fail(`the message keys status stayed: ${text.replace(/\s+/g, ' ')}`);
   });
   await closeDevices(page, patience);

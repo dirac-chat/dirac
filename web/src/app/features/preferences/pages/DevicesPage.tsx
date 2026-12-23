@@ -1,14 +1,6 @@
 import React, { useState } from 'react';
 import { Icons } from 'folds';
-import type { QrLoginSupport } from '../../../../backend/protocol.gen';
-import {
-  useAccount,
-  useCommand,
-  useSessionVerification,
-  useSignIn,
-  useStreamValue,
-} from '../../../../backend/hooks';
-import { useKeptRead } from '../../../hooks/useKeptRead';
+import { useCommand, useStreamValue } from '../../../../backend/hooks';
 import {
   ChangeRecoveryKey,
   DeleteMessageBackup,
@@ -20,14 +12,13 @@ import {
   UnverifiedNotice,
   VerifyWithRecovery,
 } from '../../recovery/RecoveryDialogs';
-import { deviceVerification } from '../../recovery/recoveryNeed';
-import { LinkNewDevice } from '../../qr-sign-in/LinkNewDevice';
-import { useCanScan } from '../../verification/qr';
+import { BackupProgress } from '../../recovery/BackupProgress';
 import type { PageProps } from '../SettingsPlace';
 import { Act, Choice, Opens } from '../controls';
 import { BackupDetails } from '../devices/BackupDetails';
 import { DeviceList } from '../devices/DeviceList';
 import { ExportKeys, ImportKeys } from '../devices/KeyFile';
+import { LinkDevice } from '../devices/LinkDevice';
 import { Row, Section, StateIcon } from '../rows';
 import { Backup, Encryption, useEncryption, useMessageBackup } from '../useEncryption';
 import { Problem, useAct } from '../useAct';
@@ -105,13 +96,18 @@ function Dialogs({
   }
 }
 
+/** Said beside what shows as it was last read. */
+const CHECKING = 'Checking again…';
+
 type RowProps = { encryption: Encryption; show: (next: Open) => void };
 
 function VerifiedRow({ encryption, show }: RowProps) {
   const command = useCommand();
   const { session, standing, need, checking, keysWanted } = encryption;
   const looking = useAct();
-  const { good, title, note } = standing;
+  const { good, title } = standing;
+  const note =
+    checking && need ? [standing.note, CHECKING].filter(Boolean).join(' ') : standing.note;
   return (
     <Row
       s="verified"
@@ -147,18 +143,19 @@ function VerifiedRow({ encryption, show }: RowProps) {
         <Act
           tone="Primary"
           label="Verify this device"
+          disabled={checking}
           onClick={() => show(need === 'verify' ? 'verify' : 'unverified')}
         >
           Verify
         </Act>
       )}
       {need === 'damaged' && (
-        <Act tone="Critical" onClick={() => show('damaged')}>
+        <Act tone="Critical" disabled={checking} onClick={() => show('damaged')}>
           Reset…
         </Act>
       )}
       {keysWanted && (
-        <Act tone="Primary" onClick={() => show('keys')}>
+        <Act tone="Primary" disabled={checking} onClick={() => show('keys')}>
           Enter Recovery Key
         </Act>
       )}
@@ -167,10 +164,9 @@ function VerifiedRow({ encryption, show }: RowProps) {
 }
 
 function RecoveryRow({ encryption, show }: RowProps) {
-  const { session, need } = encryption;
+  const { session, need, verified, checking } = encryption;
   const recovery = session?.recovery ?? 'unknown';
   const set = recovery === 'enabled' || recovery === 'incomplete';
-  const ready = deviceVerification(useSessionVerification(useAccount())) !== undefined;
   let title = 'Recovery key';
   let note: string | undefined = 'Checking whether there is one.';
   if (set) {
@@ -188,12 +184,17 @@ function RecoveryRow({ encryption, show }: RowProps) {
       note={note}
     >
       {need === 'setup' && (
-        <Act tone="Primary" label="Set up a recovery key" onClick={() => show('setUp')}>
+        <Act
+          tone="Primary"
+          label="Set up a recovery key"
+          disabled={checking}
+          onClick={() => show('setUp')}
+        >
           Set up
         </Act>
       )}
-      {ready && !session?.resetProgress && (
-        <Opens label="Recovery key" shown="Change" minWidth={280}>
+      {verified !== undefined && !session?.resetProgress && (
+        <Opens label="Recovery key" shown="Change" minWidth={280} disabled={checking}>
           {(close) => (
             <>
               {recovery === 'enabled' && (
@@ -267,6 +268,7 @@ function BackupRow({ encryption, backup, show }: RowProps & { backup: Backup }) 
       before={<StateIcon good={good} icon={Icons.Server} />}
       title={title}
       note={note}
+      under={stream?.restore && <BackupProgress {...stream.restore} />}
     >
       {(there === false || unfinished) && recovery === 'enabled' && (
         <Act tone="Primary" label="Set up the message backup" onClick={() => show('setUpBackup')}>
@@ -308,36 +310,6 @@ function EncryptionSection() {
       </Row>
       <Dialogs open={open} backup={backup} show={show} />
     </Section>
-  );
-}
-
-/** Offered only where the homeserver takes a sign-in with a QR code. */
-function LinkDevice() {
-  const command = useCommand();
-  const account = useAccount();
-  const signIn = useSignIn();
-  const canScan = useCanScan();
-  const verified = deviceVerification(useSessionVerification(account));
-  const [linking, setLinking] = useState(false);
-  const { data: support } = useKeptRead<QrLoginSupport | null>({
-    view: [account, signIn ?? null, 'link-support'],
-    revision: verified ?? null,
-    enabled: verified !== undefined,
-    read: () => command('devices.linkSupport', {}),
-  });
-  return (
-    <>
-      {support && (support.show || canScan) && (
-        <Row s="linkDevice">
-          <Act icon={Icons.Plus} onClick={() => setLinking(true)}>
-            Link a device
-          </Act>
-        </Row>
-      )}
-      {linking && support && (
-        <LinkNewDevice support={support} canScan={canScan} onClose={() => setLinking(false)} />
-      )}
-    </>
   );
 }
 

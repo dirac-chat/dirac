@@ -12,6 +12,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chromium, firefox, webkit } from 'playwright-core';
 import { device, eventually, goOnUnverified, png } from './support/homeserver.mjs';
+import { closeSettings, openSettings, settingRow, settingsOf } from './support/openSettings.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
@@ -211,18 +212,14 @@ const run = async () => {
     await page.getByRole('button', { name: 'More options' }).click();
     await page.getByRole('button', { name: item, exact: true }).click();
   };
-  const openHiddenMediaSettings = async (page) => {
-    await page.getByTestId('account-tab').click();
-    await page.getByRole('button', { name: 'Account', exact: true }).click();
-    await page.getByRole('tab', { name: 'Hidden Media Users' }).click();
-  };
-  const syncSwitch = (page) =>
-    page
-      .getByText('Sync Across Devices', { exact: true })
-      .locator('xpath=../..')
-      .getByRole('switch');
-  const closeSettings = async (page) => {
-    await page.keyboard.press('Escape');
+  /** Whether the settings, open at Privacy, list `userId` with their media hidden. */
+  const hiddenHere = (page, userId) =>
+    settingRow(page, 'people')
+      .locator(`[data-row="${userId}"]`)
+      .getByRole('button', { name: /: Media hidden$/ });
+  const ownList = (page) => settingsOf(page).getByText('This device keeps its own list.');
+  const leaveSettings = async (page) => {
+    await closeSettings(page, PATIENCE);
     await page.getByTestId('timeline').waitFor(PATIENCE);
   };
 
@@ -299,17 +296,18 @@ const run = async () => {
   await sleep(1000);
   await chip(first, boat, 'Filtered').waitFor();
 
-  // The second device's settings list the friend, with the switch that
-  // shares the list on; removing the friend there reaches the first device.
-  await openHiddenMediaSettings(second);
-  await second.getByRole('button', { name: friend.userId }).waitFor(PATIENCE);
-  assert.equal(await syncSwitch(second).getAttribute('aria-checked'), 'true');
-  await second.getByRole('button', { name: friend.userId }).click();
-  await second.getByRole('button', { name: friend.userId }).waitFor({ state: 'detached' });
+  // The second device's settings list the friend, and say of no list of the
+  // device's own; showing the friend's media there reaches the first device.
+  await openSettings(second, 'Privacy', PATIENCE);
+  const hidden = hiddenHere(second, friend.userId);
+  await hidden.and(second.locator('[aria-pressed="true"]')).waitFor(PATIENCE);
+  assert.equal(await ownList(second).count(), 0);
+  await hidden.click();
+  await hidden.and(second.locator('[aria-pressed="false"]')).waitFor(PATIENCE);
   await eventually(async () => !(await lists()).users.includes(friend.userId), PATIENCE);
   await chip(first, harbor, 'Filtered').waitFor({ state: 'detached', ...PATIENCE });
   await eventually(() => shows(first, harbor), PATIENCE);
-  await closeSettings(second);
+  await leaveSettings(second);
 
   // The same filter from the friend's profile, opened from their avatar.
   const profileMenu = async (page, item) => {
@@ -360,17 +358,14 @@ const run = async () => {
   await viewButton(second, lighthouse).click();
   await eventually(() => shows(second, lighthouse), PATIENCE);
 
-  // The second device stops sharing its lists and keeps what it has. Media
-  // allowed again on the first device then reaches the account, but not the
-  // second device.
-  await openHiddenMediaSettings(second);
-  await syncSwitch(second).click();
-  await second.getByRole('button', { name: 'Keep current lists', exact: true }).click();
-  await eventually(
-    async () => (await syncSwitch(second).getAttribute('aria-checked')) === 'false',
-    PATIENCE
-  );
-  await closeSettings(second);
+  // The second device keeps lists of its own, as one of an older version can.
+  // Media allowed again on the first device then reaches the account, but not
+  // the second device.
+  await second.evaluate(() => {
+    const kept = JSON.parse(localStorage.getItem('settings') ?? '{}');
+    localStorage.setItem('settings', JSON.stringify({ ...kept, syncHiddenMediaLists: false }));
+    window.dispatchEvent(new StorageEvent('storage', { key: 'settings' }));
+  });
   await roomMenu(first, 'Allow Media');
   await eventually(async () => !(await lists()).rooms.includes(gallery), PATIENCE);
   await eventually(() => shows(first, lighthouse), PATIENCE);
@@ -380,17 +375,15 @@ const run = async () => {
   await sleep(QUIET);
   assert.equal(await picture(second, tower).count(), 0);
 
-  // Turned back on, the switch asks which lists win, since the two differ;
-  // taking the account's allows the room's media again.
-  await openHiddenMediaSettings(second);
-  await syncSwitch(second).click();
+  // To have the same as the others it is asked which lists win, since the two
+  // differ; taking the account's allows the room's media again.
+  await openSettings(second, 'Privacy', PATIENCE);
+  await ownList(second).waitFor(PATIENCE);
+  await settingsOf(second).getByRole('button', { name: 'Same as my others' }).click();
   await second.getByText('Sync hidden media lists?').waitFor(PATIENCE);
   await second.getByRole('button', { name: 'Use account lists', exact: true }).click();
-  await eventually(
-    async () => (await syncSwitch(second).getAttribute('aria-checked')) === 'true',
-    PATIENCE
-  );
-  await closeSettings(second);
+  await ownList(second).waitFor({ state: 'detached', ...PATIENCE });
+  await leaveSettings(second);
   await eventually(() => shows(second, tower), PATIENCE);
 
   // A third device that has its own list from before asks at once which
@@ -406,9 +399,11 @@ const run = async () => {
   await third.getByText('Sync hidden media lists?').waitFor(PATIENCE);
   await third.getByRole('button', { name: /Keep this device/ }).click();
   await eventually(async () => (await lists()).users.includes(stranger), PATIENCE);
-  await openHiddenMediaSettings(first);
-  await first.getByRole('button', { name: stranger }).waitFor(PATIENCE);
-  await closeSettings(first);
+  await openSettings(first, 'Privacy', PATIENCE);
+  await hiddenHere(first, stranger)
+    .and(first.locator('[aria-pressed="true"]'))
+    .waitFor(PATIENCE);
+  await leaveSettings(first);
 
   // A change written by another app is followed too, and what the first
   // device holds survives a reload.

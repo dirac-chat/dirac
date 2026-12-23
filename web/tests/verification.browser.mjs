@@ -24,6 +24,7 @@ import {
   waitForLinkPreviewsOff,
 } from './support/homeserver.mjs';
 import { closeDevices, keysState, openDevices } from './support/messageKeys.mjs';
+import { openSettings } from './support/openSettings.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
@@ -382,8 +383,7 @@ const run = async () => {
   await openVault(second);
 
   // Its settings agree: this device and the first are vouched for.
-  await second.getByTestId('account-tab').click();
-  await second.getByRole('button', { name: 'Devices', exact: true }).click();
+  await openSettings(second, 'Devices & Encryption');
   await second
     .getByTestId('current-device')
     .getByText('Verified', { exact: true })
@@ -499,8 +499,7 @@ const run = async () => {
   await dialogOf(third).waitFor({ state: 'detached', ...PATIENCE });
   await third.locator('[data-testid="recovery-tab"][data-need="verify"]').waitFor(PATIENCE);
   await eventually(async () => (await told()).every(({ closed }) => closed), PATIENCE);
-  await second.getByTestId('account-tab').click();
-  await second.getByRole('button', { name: 'Devices', exact: true }).click();
+  await openSettings(second, 'Devices & Encryption');
 
   // The second device then verifies the third from its settings, which ask
   // that device alone. The third closes the dialog while it is asked: that

@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Icons } from 'folds';
+import { SERVER_BASE } from '../../../../backend/serverHost';
 import { backendRuns } from '../../../host/ways';
 import {
   BrowserTabsStatus,
@@ -8,6 +9,7 @@ import {
   setBrowserTabsEnabled,
   turnOnBrowserHttps,
 } from '../../../utils/desktop';
+import type { SettingId } from '../catalogue';
 import { Act } from '../controls';
 import { Row, Section, StateIcon } from '../rows';
 import { Problem, useAct } from '../useAct';
@@ -58,6 +60,19 @@ function TabsState({ status }: { status: BrowserTabsStatus }) {
   );
 }
 
+/** Ends what this browser may do; the page it comes back with asks to sign in again. */
+export function SignOutRow({ s, act }: { s: SettingId; act: string }) {
+  return (
+    <Row s={s}>
+      <form method="post" action={`${SERVER_BASE}/signout`}>
+        <Act tone="Critical" submit>
+          {act}
+        </Act>
+      </form>
+    </Row>
+  );
+}
+
 /** The desktop app in tabs of the web browser. */
 export function BrowserTabsSettings() {
   const [status, setStatus] = useState<BrowserTabsStatus>();
@@ -76,6 +91,7 @@ export function BrowserTabsSettings() {
         </Act>
       </Row>
       {status?.enabled && <TabsState status={status} />}
+      <SignOutRow s="disconnect" act="Disconnect" />
     </Section>
   );
 }
