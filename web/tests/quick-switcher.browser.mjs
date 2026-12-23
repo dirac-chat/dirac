@@ -170,6 +170,52 @@ const keys = async () => {
   console.log('keys: named as on the keyboard of the device');
 };
 
+/** Whatever is typed is marked as it is written, also with spaces around the words. */
+const marks = async () => {
+  const name = 'Tea  Rooms (a+b)*';
+  for (const [query, typed] of /** @type {[string, [string, string, string[]][]][]} */ ([
+    [
+      '',
+      [
+        ['# n', 'Trail Notes', ['N']],
+        ['tea  r', name, ['Tea', 'R']],
+        ['(a+b)*', name, ['(a+b)*']],
+      ],
+    ],
+    // The rooms to add to a space, found the same way.
+    [
+      '&existing=1',
+      [
+        ['trail ', 'Trail Notes', ['Trail']],
+        ['tea  r', name, ['Tea', 'R']],
+        ['(a+b)*', name, ['(a+b)*']],
+      ],
+    ],
+  ])) {
+    const page = await open({}, { query });
+    await page.evaluate(
+      (given) => window.quickSwitcher.world.addRoom({ roomId: '!tea:example.org', name: given }),
+      name
+    );
+    const marked = () =>
+      rows(page).evaluateAll((found) =>
+        found.flatMap((one) =>
+          Array.from(one.querySelectorAll('span'))
+            .filter((part) => getComputedStyle(part).backgroundColor === 'rgb(255, 255, 0)')
+            .map((part) => part.textContent)
+        )
+      );
+    for (const [text, found, expected] of typed) {
+      await page.getByRole('textbox').fill(text);
+      await eventually(() => rows(page).count(), 1, `one room for "${text}"`);
+      assert.ok((await rows(page).textContent()).includes(found), found);
+      await eventually(marked, expected, `marked for "${text}"`);
+    }
+    await close(page);
+  }
+  console.log('marks: words are marked as they are written, whatever is between them');
+};
+
 /** While the rooms are on their way it says so, and never that there are none. */
 const late = async () => {
   const page = await open({}, { query: '&late=1' });
@@ -396,6 +442,7 @@ try {
   await back();
   await other();
   await late();
+  await marks();
   await keys();
   await looks();
   await sizes();
