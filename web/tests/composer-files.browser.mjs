@@ -2,7 +2,7 @@
 // backend: chosen, pasted or dropped, how they stand on the board above it,
 // what can be done to them there, and what of them is sent.
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { decode } from 'blurhash';
@@ -180,30 +180,31 @@ composerSuite((check) => {
     assert.equal(await composer.board.count(), 0);
   });
 
-  check('a folder or a lost file takes no other file along', {}, async (composer) => {
+  check('a folder, or what cannot be read, takes no other file along', {}, async (composer) => {
     const { page } = composer;
     await composer.open('Attic');
     const place = mkdtempSync(join(tmpdir(), 'dirac-files-'));
     const plans = join(place, 'plans');
     const beams = join(place, 'beams.txt');
     const nails = join(place, 'nails.txt');
-    const gone = join(place, 'gone.txt');
+    const lost = join(place, 'lost');
     mkdirSync(plans);
+    mkdirSync(lost);
     writeFileSync(beams, 'oak');
     writeFileSync(nails, 'iron');
-    writeFileSync(gone, 'short-lived');
     const refused = (names) =>
       page.getByText(`Not attached, as it is a folder or cannot be read: ${names}`);
     await composer.dropFromDisk([beams, plans]);
     await composer.has('beams.txt');
     await refused('plans').waitFor();
-    // Deleted between being chosen and being read.
-    await composer.holdReading();
-    await composer.attach(gone, nails);
-    unlinkSync(gone);
-    await composer.letRead();
+    // Not every browser tells a folder from a file. It cannot be read, as a
+    // file that is gone meanwhile cannot.
+    await page.evaluate(() => {
+      Reflect.deleteProperty(DataTransferItem.prototype, 'webkitGetAsEntry');
+    });
+    await composer.dropFromDisk([lost, nails]);
     await composer.has('beams.txt', 'nails.txt');
-    await refused('gone.txt').waitFor();
+    await refused('lost').waitFor();
     // Nothing but a folder leaves the board as it is.
     await composer.dropFromDisk([plans]);
     await refused('plans').first().waitFor();
