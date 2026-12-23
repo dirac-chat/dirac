@@ -76,6 +76,15 @@ test('nothing is formatted in code or in an address', () => {
   asItIs(inline, ['https://example.org/*a*_b_', 'ftp://example.org/__a__', 'http://a.org/~~b~~c']);
 });
 
+test('a link takes the brackets in its address along', () => {
+  all(inline, [
+    ['([a](https://example.org/b_(c)))', '(<a href="https://example.org/b_(c)">a</a>)'],
+    ['[a](https://example.org/(b(c)d)) e)', '<a href="https://example.org/(b(c)d)">a</a> e)'],
+    ['[a](https://example.org) (b)', '<a href="https://example.org">a</a> (b)'],
+  ]);
+  asItIs(inline, ['[a](https://example.org b)', '[a](https://example.org/(b)']);
+});
+
 test('code stands within other formatting', () => {
   all(inline, [
     ['||the key is `a*b`||', '<span data-mx-spoiler>the key is <code>a*b</code></span>'],

@@ -116,7 +116,8 @@ export const SpoilerRule: InlineMDRule = {
 };
 
 const LINK_ALT = `\\[(.+?)\\]`;
-const LINK_URL = `\\((https?:\\/\\/.+?)\\)`;
+// An address may have brackets of its own, in pairs.
+const LINK_URL = `\\((https?:\\/\\/(?:[^\\s()]|\\((?:[^\\s()]|\\([^\\s()]*\\))*\\))+)\\)`;
 const LINK_REG_1 = new RegExp(`${LINK_ALT}${LINK_URL}`);
 export const LinkRule: InlineMDRule = {
   match: (text) => text.match(LINK_REG_1),
