@@ -33,7 +33,7 @@ window.addEventListener('pageshow', revalidateRestoredSso);
 // A page from a site checks it for a newer build; the apps' pages come with them.
 if (backendRuns() !== 'app') startWebUpdateChecks();
 // An update's reload keeps the drafts; the reload that just happened may have left some.
-setUpdateReload(carryOverAndReload, followUpdate);
+setUpdateReload(() => carryOverAndReload(), followUpdate);
 restoreCarriedOver();
 
 // Register Service Worker. The desktop and mobile apps have none: their

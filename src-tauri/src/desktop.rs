@@ -1,6 +1,11 @@
-use crate::message_box::{self, Question};
+use crate::{
+    after_restart,
+    message_box::{self, Question},
+    questions::{self, Kind, View, Words},
+};
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::HashSet,
     fs,
     io::{self, Write},
     path::{Path, PathBuf},
@@ -30,8 +35,9 @@ use dirac_host_tauri::protocol::calls::RingRef;
 
 const DESKTOP_SETTINGS_EVENT: &str = "desktop-settings-changed";
 /// Tells the windows that an update is being installed (`true`), or that its
-/// installation stopped (`false`).
+/// installation stopped (`false`), or that the app restarts ([`RESTARTS`]).
 const UPDATE_INSTALLING_EVENT: &str = "update-installing";
+const RESTARTS: &str = "restart";
 /// How long the installation waits for the main window to say it stopped
 /// taking submissions. Without its answer the update is not installed now.
 const UPDATE_BLOCK_WAIT: Duration = Duration::from_secs(3);
@@ -167,6 +173,10 @@ pub struct DesktopState {
     // quitting: one this device could not write down, or a file it is
     // uploading straight away.
     sends_in_hand: AtomicBool,
+    // The browser tabs that say the same of themselves, by their names. What
+    // a tab has kept in its browser goes once the app runs again; this is
+    // what a restart would lose.
+    sends_in_tabs: Mutex<HashSet<String>>,
     // While an update is being installed: where the main window says that it
     // stopped taking submissions, and whether it is still preparing a
     // message that closing the app would lose.
@@ -236,13 +246,14 @@ pub fn set_calls_disabled(
 }
 
 #[tauri::command]
-pub fn restart_app(app: AppHandle) {
-    ask_to_restart(&app);
+pub fn restart_app(app: AppHandle, webview: tauri::Webview) {
+    ask_to_restart(&app, View::of(Some(webview.label()), None));
 }
 
-/// Restarts the app, after asking when that would lose a message.
-pub fn ask_to_restart(app: &AppHandle) {
-    request_app_leave(app, &app.state::<DesktopState>(), Leave::Restart);
+/// Restarts the app, after asking in `view` when that would lose a message;
+/// without a view in the system's box.
+pub fn ask_to_restart(app: &AppHandle, view: Option<View>) {
+    request_app_leave(app, &app.state::<DesktopState>(), Leave::Restart, view);
 }
 
 #[tauri::command]
@@ -257,6 +268,33 @@ pub fn set_close_to_tray_enabled(
 #[tauri::command]
 pub fn set_sends_in_hand(state: tauri::State<'_, DesktopState>, pending: bool) {
     state.sends_in_hand.store(pending, Ordering::SeqCst);
+}
+
+/// The same from a browser tab.
+fn set_sends_in_tab(app: &AppHandle, tab: &str, pending: bool) {
+    let state = app.state::<DesktopState>();
+    let mut tabs = state
+        .sends_in_tabs
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    if pending {
+        tabs.insert(tab.to_owned());
+    } else {
+        tabs.remove(tab);
+    }
+}
+
+/// Whether a restart would lose a message a browser tab is preparing.
+fn sends_in_tabs(app: &AppHandle) -> bool {
+    let Some(state) = app.try_state::<DesktopState>() else {
+        return false;
+    };
+    let mut tabs = state
+        .sends_in_tabs
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    tabs.retain(|tab| dirac_host_tauri::browser::tab_is_open(app, tab));
+    !tabs.is_empty()
 }
 
 /// The main window has stopped taking submissions for an update being
@@ -277,8 +315,8 @@ pub fn update_install_blocked(state: tauri::State<'_, DesktopState>, in_hand: bo
 /// waits until the main window says it has, so that nothing submitted can
 /// fall between the last question about a message being prepared and the
 /// installer closing the app. Returns whether a message would be lost, as
-/// the window knew it then; `None` when it did not answer in time, or the
-/// windows could not be told.
+/// the window and the browser tabs knew it then; `None` when the window did
+/// not answer in time, or the windows could not be told.
 pub async fn hold_submissions(app: &AppHandle) -> Option<bool> {
     let state = app.try_state::<DesktopState>()?;
     let (ack, acked) = mpsc::channel();
@@ -298,7 +336,7 @@ pub async fn hold_submissions(app: &AppHandle) -> Option<bool> {
     if answer.is_none() {
         eprintln!("the main window did not say it stopped taking submissions");
     }
-    answer
+    answer.map(|in_hand| in_hand || sends_in_tabs(app))
 }
 
 /// How often the hold is said again while it must last: the main window
@@ -322,28 +360,6 @@ pub fn keep_holding(app: &AppHandle) -> impl Drop {
             let _ = app.emit(UPDATE_INSTALLING_EVENT, true);
         }
     }))
-}
-
-/// Tells the person that an update is not installed now, for the main
-/// window did not answer: on Windows it is offered again at the next start,
-/// elsewhere it is installed and takes effect then.
-pub fn tell_update_postponed(app: &AppHandle, installed: bool) {
-    let message = if installed {
-        "The update is installed. It takes effect the next time Dirac starts."
-    } else {
-        "Dirac could not get ready to install the update now. It is offered again the next time Dirac starts."
-    };
-    let app = app.clone();
-    tauri::async_runtime::spawn(async move {
-        let told = Question {
-            title: "Update".to_owned(),
-            message: message.to_owned(),
-            warning: false,
-            buttons: Vec::new(),
-            update: false,
-        };
-        message_box::ask_user(&app, told).await;
-    });
 }
 
 /// Lets the windows take submissions again: the update is not installed
@@ -594,7 +610,10 @@ fn answer_tabs(app: &AppHandle) {
     use dirac_host_tauri::browser::tab_command;
     use serde_json::{to_value, Value};
 
-    fn argument<T: serde::de::DeserializeOwned>(arguments: &Value, name: &str) -> Result<T, String> {
+    fn argument<T: serde::de::DeserializeOwned>(
+        arguments: &Value,
+        name: &str,
+    ) -> Result<T, String> {
         serde_json::from_value(arguments.get(name).cloned().unwrap_or(Value::Null))
             .map_err(|err| format!("{name}: {err}"))
     }
@@ -602,13 +621,26 @@ fn answer_tabs(app: &AppHandle) {
         to_value(value).map_err(|err| err.to_string())
     }
 
+    /// The tab that asks, by the name its page gave itself.
+    fn tab(arguments: &Value) -> Option<View> {
+        View::of(None, arguments.get("view").and_then(Value::as_str))
+    }
+
     tab_command(app, "get_desktop_settings", |app, _| async move {
         answer(get_desktop_settings(app.state()))
     });
-    tab_command(app, "set_close_to_tray_enabled", |app, arguments| async move {
-        let enabled = argument(&arguments, "enabled")?;
-        answer(set_close_to_tray_enabled(app.clone(), app.state(), enabled)?)
-    });
+    tab_command(
+        app,
+        "set_close_to_tray_enabled",
+        |app, arguments| async move {
+            let enabled = argument(&arguments, "enabled")?;
+            answer(set_close_to_tray_enabled(
+                app.clone(),
+                app.state(),
+                enabled,
+            )?)
+        },
+    );
     tab_command(app, "set_proxy_url", |app, arguments| async move {
         let url = argument(&arguments, "url")?;
         answer(set_proxy_url(app.clone(), app.state(), url)?)
@@ -617,11 +649,8 @@ fn answer_tabs(app: &AppHandle) {
         let disabled = argument(&arguments, "disabled")?;
         answer(set_calls_disabled(app.clone(), app.state(), disabled)?)
     });
-    tab_command(app, "restart_app", |app, _| async move {
-        // Asking may show a question and wait for it: on the main thread.
-        let asking = app.clone();
-        app.run_on_main_thread(move || restart_app(asking))
-            .map_err(|err| err.to_string())?;
+    tab_command(app, "restart_app", |app, arguments| async move {
+        ask_to_restart(&app, tab(&arguments));
         Ok(Value::Null)
     });
     tab_command(app, "browser_tabs_status", |app, _| async move {
@@ -634,10 +663,14 @@ fn answer_tabs(app: &AppHandle) {
     tab_command(app, "browser_tabs_use_https", |app, _| async move {
         answer(browser_tabs_use_https(app).await?)
     });
-    tab_command(app, "browser_tabs_set_enabled", |app, arguments| async move {
-        let enabled = argument(&arguments, "enabled")?;
-        answer(browser_tabs_set_enabled(app, enabled).await?)
-    });
+    tab_command(
+        app,
+        "browser_tabs_set_enabled",
+        |app, arguments| async move {
+            let enabled = argument(&arguments, "enabled")?;
+            answer(browser_tabs_set_enabled(app, enabled).await?)
+        },
+    );
     tab_command(app, "plugin:app|version", |app, _| async move {
         answer(app.package_info().version.to_string())
     });
@@ -658,15 +691,39 @@ fn answer_tabs(app: &AppHandle) {
     tab_command(app, "updates_item", |app, _| async move {
         answer(updates::updates_item(app))
     });
-    tab_command(app, "updates_choose", |app, _| async move {
-        let choosing = app.clone();
-        app.run_on_main_thread(move || updates::updates_choose(choosing))
-            .map_err(|err| err.to_string())?;
+    // The page of an older version names no view: the app then asks in the
+    // system's box.
+    tab_command(app, "updates_choose", |app, arguments| async move {
+        updates::updates_choose_in(&app, tab(&arguments));
+        Ok(Value::Null)
+    });
+    tab_command(app, "questions", |app, _| async move {
+        answer(questions::questions(app))
+    });
+    tab_command(app, "question_shown", |app, arguments| async move {
+        let seq = argument(&arguments, "seq")?;
+        if let Some(view) = tab(&arguments) {
+            questions::shown_in(&app, &view, seq);
+        }
+        Ok(Value::Null)
+    });
+    tab_command(app, "question_answer", |app, arguments| async move {
+        let id = argument(&arguments, "id")?;
+        let rev = argument(&arguments, "rev")?;
+        let yes = argument(&arguments, "yes")?;
+        answer(questions::question_answer(app, id, rev, yes))
+    });
+    tab_command(app, "set_sends_in_hand", |app, arguments| async move {
+        let pending = argument(&arguments, "pending")?;
+        if let Some(View::Tab(name)) = tab(&arguments) {
+            set_sends_in_tab(&app, &name, pending);
+        }
         Ok(Value::Null)
     });
 }
 
-pub fn setup(app: &mut App) -> tauri::Result<()> {
+/// `away`: the window was in the tray before a restart, and stays there.
+pub fn setup(app: &mut App, away: bool) -> tauri::Result<()> {
     let app_handle = app.handle().clone();
     let settings = load_settings(&app_handle)?;
     let tray = setup_tray(app, &app_handle, settings.close_to_tray_enabled);
@@ -695,6 +752,7 @@ pub fn setup(app: &mut App) -> tauri::Result<()> {
         is_quitting: AtomicBool::new(false),
         close_prompt_open: AtomicBool::new(false),
         sends_in_hand: AtomicBool::new(false),
+        sends_in_tabs: Mutex::new(HashSet::new()),
         update_block_ack: Mutex::new(None),
         quit_prompt_open: AtomicBool::new(false),
         tray,
@@ -703,8 +761,18 @@ pub fn setup(app: &mut App) -> tauri::Result<()> {
     });
     answer_tabs(&app_handle);
 
-    if let Err(err) = update_tray_toggle_visibility_label(&app_handle, true) {
+    if let Err(err) = update_tray_toggle_visibility_label(&app_handle, !away) {
         eprintln!("failed to set initial tray label: {err}");
+    }
+    if away {
+        // Without a tray icon there would be no way back to it.
+        if !app.state::<DesktopState>().tray_supported() {
+            surface_main_window(&app_handle)?;
+        }
+        #[cfg(target_os = "macos")]
+        if app.state::<DesktopState>().tray_supported() {
+            app_handle.set_activation_policy(tauri::ActivationPolicy::Accessory)?;
+        }
     }
 
     if let Some(main) = app.get_webview_window(MAIN_WINDOW_LABEL) {
@@ -1143,7 +1211,7 @@ pub fn handle_menu_event(app: &AppHandle, event: tauri::menu::MenuEvent) {
     }
 
     if event.id() == updates::ITEM_ID {
-        updates::choose(app);
+        updates::choose(app, Some(questions::from_the_tray(app)));
         return;
     }
 
@@ -1155,7 +1223,7 @@ pub fn handle_menu_event(app: &AppHandle, event: tauri::menu::MenuEvent) {
     }
 
     if event.id() == TRAY_QUIT_ID || event.id() == APP_QUIT_ID {
-        request_app_leave(app, &state, Leave::Quit);
+        request_app_leave(app, &state, Leave::Quit, None);
     }
 }
 
@@ -1167,7 +1235,7 @@ fn disable_proxy_and_restart(app: &AppHandle, state: &DesktopState) -> tauri::Re
     update_settings(app, state, |settings| {
         settings.proxy_url = None;
     })?;
-    request_app_leave(app, state, Leave::Restart);
+    request_app_leave(app, state, Leave::Restart, None);
     Ok(())
 }
 
@@ -1234,7 +1302,7 @@ pub fn handle_window_event(window: &Window, event: &WindowEvent) {
         };
 
         if !close_to_tray_enabled {
-            request_app_leave(window.app_handle(), &state, Leave::Quit);
+            request_app_leave(window.app_handle(), &state, Leave::Quit, None);
             return;
         }
 
@@ -1292,7 +1360,7 @@ pub fn handle_window_event(window: &Window, event: &WindowEvent) {
                         eprintln!("failed to persist close warning state: {err}");
                     }
 
-                    request_app_leave(&app, &state, Leave::Quit);
+                    request_app_leave(&app, &state, Leave::Quit, None);
                 }
                 _ => {}
             }
@@ -1319,10 +1387,15 @@ pub enum Leave {
 }
 
 /// Quits or restarts, after asking when that would lose a message the web
-/// client is still preparing.
-fn request_app_leave(app: &AppHandle, state: &DesktopState, leave: Leave) {
-    if !state.sends_in_hand.load(Ordering::SeqCst) {
-        leave_app(app, state, leave);
+/// client is still preparing: in `view`, or without one in the system's box.
+fn request_app_leave(app: &AppHandle, state: &DesktopState, leave: Leave, view: Option<View>) {
+    let asked_in = view.as_slice();
+    // A tab's messages, but for those a restart breaks off, wait in its
+    // browser.
+    let in_hand = state.sends_in_hand.load(Ordering::SeqCst)
+        || (matches!(leave, Leave::Restart) && sends_in_tabs(app));
+    if !in_hand {
+        leave_app(app, state, leave, asked_in);
         return;
     }
     if state
@@ -1334,13 +1407,18 @@ fn request_app_leave(app: &AppHandle, state: &DesktopState, leave: Leave) {
     }
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        let confirmed = confirm_losing_sends(&app, leave).await;
+        let confirmed = match (&leave, &view) {
+            (Leave::Restart, Some(view)) => {
+                ask_before_restart(&app, std::slice::from_ref(view), true).await
+            }
+            _ => confirm_losing_sends(&app, leave).await,
+        };
         let Some(state) = app.try_state::<DesktopState>() else {
             return;
         };
         state.quit_prompt_open.store(false, Ordering::SeqCst);
         if confirmed {
-            leave_app(&app, &state, leave);
+            leave_app(&app, &state, leave, view.as_slice());
         }
     });
 }
@@ -1358,7 +1436,7 @@ pub fn hold_exit_request(app: &AppHandle) -> bool {
     if state.is_quitting.load(Ordering::SeqCst) || !state.sends_in_hand.load(Ordering::SeqCst) {
         return false;
     }
-    request_app_leave(app, &state, Leave::Quit);
+    request_app_leave(app, &state, Leave::Quit, None);
     true
 }
 
@@ -1387,13 +1465,48 @@ pub async fn confirm_losing_sends(app: &AppHandle, leave: Leave) -> bool {
     message_box::ask_user(app, question).await == Some(0)
 }
 
-fn leave_app(app: &AppHandle, state: &DesktopState, leave: Leave) {
+/// The same question about a restart, asked in `views`. The app's window did
+/// not say whether there is such a message when it is not `known`.
+pub async fn ask_before_restart(app: &AppHandle, views: &[View], known: bool) -> bool {
+    let (title, text) = if known {
+        (
+            "Restart before the message is sent?",
+            "Dirac is still preparing a message to send. If you restart now, the message is lost.",
+        )
+    } else {
+        (
+            "Restart without an answer?",
+            "Dirac's window does not respond. If it is still preparing a message to send, the message is lost.",
+        )
+    };
+    let words = Words {
+        yes: Some(PROMPT_RESTART_ANYWAY_LABEL.to_owned()),
+        no: PROMPT_CANCEL_LABEL.to_owned(),
+        ..Words::tell(Kind::Warning, title, text)
+    };
+    let id = questions::ask(app, words, views, false);
+    let yes = questions::answer_to(app, id).await.is_some();
+    questions::close(app, id);
+    yes
+}
+
+fn leave_app(app: &AppHandle, state: &DesktopState, leave: Leave, asked_in: &[View]) {
     // Marked first, so that the close-to-tray handler lets the window go.
     state.is_quitting.store(true, Ordering::SeqCst);
     match leave {
         Leave::Quit => app.exit(0),
-        Leave::Restart => app.restart(),
+        Leave::Restart => restart(app, asked_in),
     }
+}
+
+/// Restarts the app as it is: with its window away if it is now. Its
+/// browser tabs wait for it (`web/src/app/state/appRestart.ts`).
+pub fn restart(app: &AppHandle, asked_in: &[View]) {
+    after_restart::keep(app, !main_window_shown(app), asked_in);
+    if let Err(err) = app.emit(UPDATE_INSTALLING_EVENT, RESTARTS) {
+        eprintln!("failed to tell the windows of the restart: {err}");
+    }
+    app.request_restart();
 }
 
 fn show_main_window(app: &AppHandle) -> tauri::Result<()> {
@@ -1721,7 +1834,7 @@ fn resolve_launch_proxy(config: &tauri::Config) -> Option<String> {
 }
 
 /// The launch proxy as the webview takes it, for a window opened later.
-fn launch_proxy_for_webview() -> Option<Url> {
+pub fn launch_proxy_for_webview() -> Option<Url> {
     let raw = LAUNCH_PROXY_URL.get()?.as_deref()?;
     parse_proxy_url(raw).ok().map(webview_proxy_url)
 }
@@ -1879,7 +1992,7 @@ async fn restrict_then_open(_: &tauri::WebviewWindow, _: Url) -> Result<(), Stri
 /// WebView2 puts no screen capture to the permission handler: the private
 /// window's are canceled by one of their own, and a window that cannot
 /// have it closes. On macOS screen capture is turned off in it.
-fn deny_screen(window: &tauri::WebviewWindow) {
+pub fn deny_screen(window: &tauri::WebviewWindow) {
     #[cfg(windows)]
     {
         let closing = window.clone();
@@ -2065,6 +2178,11 @@ pub fn main_window_on_screen(app: &AppHandle) -> bool {
     main_window(app).is_ok_and(|window| {
         window.is_visible().unwrap_or(false) && !window.is_minimized().unwrap_or(true)
     })
+}
+
+/// Whether the main window is open, be it minimized, and not in the tray.
+pub fn main_window_shown(app: &AppHandle) -> bool {
+    main_window(app).is_ok_and(|window| window.is_visible().unwrap_or(true))
 }
 
 /// The main window's handle, for a box that stays above it.

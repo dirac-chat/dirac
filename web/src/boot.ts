@@ -12,6 +12,7 @@ import '@fontsource/inter/variable.css';
 import 'folds/dist/style.css';
 import './index.css';
 import './colors.css';
+import { inQuestionWindow } from './app/host/ways';
 import { installPageStorage } from './backend/pageStorage';
 import { showStartWaitNotice } from './startWaitNotice';
 
@@ -47,14 +48,26 @@ const takeRestartCarry = async (): Promise<void> => {
   if (carry) sessionStorage.setItem('dirac.updateCarry', carry);
 };
 
-installPageStorage()
-  .then(takeRestartCarry)
+/** The small window of the tray menu's questions shows one, and starts no client. */
+const questionWindow = inQuestionWindow();
+/** It asks at once, with what the page keeps (the theme) or without. */
+const QUESTION_WAITS_MS = 1_500;
+
+(questionWindow
+  ? Promise.race([
+      installPageStorage(),
+      new Promise<void>((resolve) => {
+        setTimeout(resolve, QUESTION_WAITS_MS);
+      }),
+    ])
+  : installPageStorage().then(takeRestartCarry)
+)
   .catch((error: unknown) => {
     // eslint-disable-next-line no-console
     console.warn('Dirac keeps what the page saves in the webview this time', error);
   })
   .finally(waited)
-  .then(() => import('./index'))
+  .then(() => (questionWindow ? import('./questionWindow') : import('./index')))
   .then(() => {
     try {
       sessionStorage.removeItem(RELOADED);

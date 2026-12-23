@@ -1,6 +1,6 @@
-//! The desktop app's own message boxes: the questions and answers about
-//! updates, and those that answer something the user just did (closing the
-//! window, quitting while a message is being prepared, an update put off).
+//! The desktop app's own message boxes: those that answer something the user
+//! just did (closing the window, quitting while a message is being
+//! prepared), and what `questions` asks when no page shows it.
 //! They do not stand in the way: over the main window while it is on screen,
 //! above it whatever else is in front, without disabling it. A box that
 //! comes by itself does not take the keyboard from someone typing; one that
@@ -26,8 +26,8 @@ pub(crate) struct Question {
     pub(crate) warning: bool,
     /// Its buttons, the default first; none for OK alone.
     pub(crate) buttons: Vec<String>,
-    /// The update question or answer, which [`retell`] and [`raise`] address:
-    /// one at a time.
+    /// One of `questions`, which [`raise`] and [`dismiss`] address: one at
+    /// a time.
     pub(crate) update: bool,
 }
 
@@ -125,22 +125,20 @@ pub(crate) async fn ask_user(app: &AppHandle, question: Question) -> Option<usiz
     ask(app, question, manner).await
 }
 
-/// The question that is open says this now. Where it cannot be changed (on
-/// macOS), what is taken is what the app knows last.
-pub(crate) fn retell(app: &AppHandle, message: String) {
+/// Closes what is open without an answer. It stays on macOS, where its
+/// answer then counts for nothing.
+pub(crate) fn dismiss(app: &AppHandle) {
     #[cfg(windows)]
     {
         let _ = app;
-        win::retell(&message);
+        win::dismiss();
     }
     #[cfg(target_os = "linux")]
     {
-        let _ = app.run_on_main_thread(move || gtk_box::retell(&message));
+        let _ = app.run_on_main_thread(gtk_box::dismiss);
     }
     #[cfg(target_os = "macos")]
-    {
-        let _ = (app, message);
-    }
+    let _ = app;
 }
 
 /// Brings what is open to the front: the user chose the menu item.
@@ -195,18 +193,17 @@ mod win {
             UI::{
                 Controls::{
                     TaskDialogIndirect, TASKDIALOGCONFIG, TASKDIALOGCONFIG_0, TASKDIALOG_BUTTON,
-                    TASKDIALOG_NOTIFICATIONS, TDCBF_OK_BUTTON, TDE_CONTENT,
-                    TDF_ALLOW_DIALOG_CANCELLATION, TDF_CALLBACK_TIMER, TDF_SIZE_TO_CONTENT,
-                    TDM_SET_ELEMENT_TEXT, TDN_CREATED, TDN_DESTROYED, TDN_TIMER,
+                    TASKDIALOG_NOTIFICATIONS, TDCBF_OK_BUTTON, TDF_ALLOW_DIALOG_CANCELLATION,
+                    TDF_CALLBACK_TIMER, TDF_SIZE_TO_CONTENT, TDN_CREATED, TDN_DESTROYED, TDN_TIMER,
                     TD_INFORMATION_ICON, TD_WARNING_ICON,
                 },
                 WindowsAndMessaging::{
                     CallNextHookEx, GetForegroundWindow, GetWindow, GetWindowLongPtrW,
-                    GetWindowRect, GetWindowThreadProcessId, IsIconic, SendMessageW,
+                    GetWindowRect, GetWindowThreadProcessId, IsIconic, PostMessageW,
                     SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, SetWindowsHookExW,
                     UnhookWindowsHookEx, GWLP_HWNDPARENT, GWL_EXSTYLE, GW_HWNDPREV, GW_OWNER,
                     HCBT_ACTIVATE, HWND_TOP, IDOK, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-                    SWP_NOZORDER, WH_CBT, WS_EX_APPWINDOW,
+                    SWP_NOZORDER, WH_CBT, WM_CLOSE, WS_EX_APPWINDOW,
                 },
             },
         },
@@ -438,19 +435,10 @@ mod win {
         unsafe { CallNextHookEx(None, code, wparam, lparam) }
     }
 
-    pub(super) fn retell(message: &str) {
+    pub(super) fn dismiss() {
         let open = OPEN.load(Ordering::SeqCst);
-        if open == 0 {
-            return;
-        }
-        let message = wide(message);
-        unsafe {
-            SendMessageW(
-                handle(open),
-                TDM_SET_ELEMENT_TEXT.0 as u32,
-                Some(WPARAM(TDE_CONTENT.0 as usize)),
-                Some(LPARAM(message.as_ptr() as isize)),
-            );
+        if open != 0 {
+            let _ = unsafe { PostMessageW(Some(handle(open)), WM_CLOSE, WPARAM(0), LPARAM(0)) };
         }
     }
 
@@ -539,12 +527,12 @@ mod gtk_box {
         }
     }
 
-    pub(super) fn retell(message: &str) {
-        OPEN.with(|open| {
-            if let Some((dialog, _)) = &*open.borrow() {
-                dialog.set_secondary_text(Some(message));
-            }
-        });
+    pub(super) fn dismiss() {
+        // Its answer takes it out of `OPEN`.
+        let open = OPEN.with(|open| open.borrow().as_ref().map(|(dialog, _)| dialog.clone()));
+        if let Some(dialog) = open {
+            dialog.response(gtk::ResponseType::DeleteEvent);
+        }
     }
 
     pub(super) fn owned() -> bool {

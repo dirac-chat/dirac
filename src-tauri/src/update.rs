@@ -10,9 +10,9 @@
 //! it closes the app); they take them again if the update is declined or
 //! fails to install. The main window's answer that it stopped says whether a
 //! message would be lost, as it knows at that instant, and the question goes
-//! by that answer. Without an answer nothing more is done to the app now:
-//! the windows take submissions again, and the person is told when the
-//! update comes.
+//! by that answer. Without an answer the person is asked whether to go on
+//! all the same: a window whose page is broken must not keep the update out
+//! that mends it.
 //!
 //! Declined on Windows, the downloaded update is dropped: it is only held in
 //! memory, and keeping it for a later quit would run an installer the person
@@ -32,11 +32,9 @@ pub(crate) trait Steps {
     async fn hold_submissions(&mut self) -> Option<bool>;
     /// Lets the windows take submissions again.
     fn release_submissions(&mut self);
-    /// Asks whether to go on although that message is then lost.
-    async fn confirm(&mut self) -> bool;
-    /// Tells the person that the update is not installed now, and when it
-    /// comes: at the next start, offered again or already installed.
-    fn postponed(&mut self, outcome: &Outcome);
+    /// Asks whether to go on although a message is then lost, or may be
+    /// (`known` is false: the window did not say).
+    async fn confirm(&mut self, known: bool) -> bool;
     /// Ends what the app must end in order before the installer takes it
     /// over: the page's writes, a session renewal under way, the backend.
     /// The app must end after it.
@@ -57,22 +55,16 @@ pub(crate) enum Outcome {
     Dropped,
 }
 
-/// Holds submissions, then goes on only when the main window said it stopped
-/// them and either no message would be lost or the person says to go on
-/// anyway. When it does not go on, the windows take submissions again, and
-/// `instead` is what happens; the person is told of it when the main window
-/// did not answer.
-async fn may_close<S: Steps>(steps: &mut S, instead: &Outcome) -> bool {
-    let Some(in_hand) = steps.hold_submissions().await else {
-        steps.release_submissions();
-        steps.postponed(instead);
-        return false;
-    };
-    if in_hand && !steps.confirm().await {
-        steps.release_submissions();
-        return false;
+/// Holds submissions, then goes on when the main window said that no message
+/// would be lost, or the person says to go on anyway. When it does not go
+/// on, the windows take submissions again.
+async fn may_close<S: Steps>(steps: &mut S) -> bool {
+    let answer = steps.hold_submissions().await;
+    if answer == Some(false) || steps.confirm(answer.is_some()).await {
+        return true;
     }
-    true
+    steps.release_submissions();
+    false
 }
 
 pub(crate) async fn install<S: Steps>(
@@ -81,7 +73,7 @@ pub(crate) async fn install<S: Steps>(
 ) -> Result<Outcome, S::Error> {
     let bytes = steps.download().await?;
     if installer_closes_app {
-        if !may_close(steps, &Outcome::Dropped).await {
+        if !may_close(steps).await {
             return Ok(Outcome::Dropped);
         }
         // The installer ends the process without the app's own end: a
@@ -96,7 +88,7 @@ pub(crate) async fn install<S: Steps>(
         return Ok(Outcome::Installing);
     }
     steps.install(bytes)?;
-    if !may_close(steps, &Outcome::InstalledForNextStart).await {
+    if !may_close(steps).await {
         return Ok(Outcome::InstalledForNextStart);
     }
     steps.restart();
@@ -121,7 +113,6 @@ mod tests {
         answer: bool,
         download_fails: bool,
         install_fails: bool,
-        told: Option<Outcome>,
     }
 
     impl Steps for Recorded {
@@ -150,17 +141,9 @@ mod tests {
             self.steps.push("release");
         }
 
-        fn postponed(&mut self, outcome: &Outcome) {
-            self.steps.push("tell");
-            self.told = Some(match outcome {
-                Outcome::Dropped => Outcome::Dropped,
-                Outcome::InstalledForNextStart => Outcome::InstalledForNextStart,
-                other => panic!("told of {other:?}"),
-            });
-        }
-
-        async fn confirm(&mut self) -> bool {
-            self.steps.push("ask");
+        async fn confirm(&mut self, known: bool) -> bool {
+            self.steps
+                .push(if known { "ask" } else { "ask all the same" });
             self.answer
         }
 
@@ -246,18 +229,29 @@ mod tests {
     }
 
     #[test]
-    fn an_unanswered_hold_closes_nothing_and_says_when_the_update_comes() {
-        // On Windows the installer never runs: the update is offered again.
+    fn a_window_that_does_not_answer_is_asked_about_and_keeps_no_update_out() {
+        // On Windows the installer runs only if the person says so.
         let mut steps = Recorded {
             unanswered: true,
             ..Default::default()
         };
         assert_eq!(run(&mut steps, true), Ok(Outcome::Dropped));
-        assert_eq!(steps.steps, ["download", "hold", "release", "tell"]);
-        assert_eq!(steps.told, Some(Outcome::Dropped));
+        assert_eq!(
+            steps.steps,
+            ["download", "hold", "ask all the same", "release"]
+        );
+        let mut steps = Recorded {
+            unanswered: true,
+            answer: true,
+            ..Default::default()
+        };
+        assert_eq!(run(&mut steps, true), Ok(Outcome::Installing));
+        assert_eq!(
+            steps.steps,
+            ["download", "hold", "ask all the same", "end", "install"]
+        );
 
-        // Elsewhere the app is not restarted: the update comes at the next
-        // start. Not even a message known in hand is asked about.
+        // Elsewhere the update is in place, and comes at the next start.
         let mut steps = Recorded {
             unanswered: true,
             submitted_while_downloading: true,
@@ -266,9 +260,14 @@ mod tests {
         assert_eq!(run(&mut steps, false), Ok(Outcome::InstalledForNextStart));
         assert_eq!(
             steps.steps,
-            ["download", "install", "hold", "release", "tell"]
+            ["download", "install", "hold", "ask all the same", "release"]
         );
-        assert_eq!(steps.told, Some(Outcome::InstalledForNextStart));
+        let mut steps = Recorded {
+            unanswered: true,
+            answer: true,
+            ..Default::default()
+        };
+        assert_eq!(run(&mut steps, false), Ok(Outcome::Restarted));
     }
 
     #[test]

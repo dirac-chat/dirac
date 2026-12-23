@@ -133,6 +133,8 @@ pub(crate) struct Window {
     /// What was told last of the download, and when.
     told: Option<(u64, Instant)>,
     ended: bool,
+    /// Whether the main window was in the tray: it then stays there.
+    was_away: bool,
 }
 
 fn program() -> Option<PathBuf> {
@@ -271,7 +273,8 @@ fn remove_left_installer(folder: &std::path::Path) -> std::io::Result<()> {
 impl Window {
     /// Opens the helper over the main window (or in the middle of the screen
     /// while the window is away), waits up to 5 seconds for `ready`, and only
-    /// then takes the main window off the screen. Returns `None` if the helper
+    /// then takes the main window off the screen, to which it comes back
+    /// unless it was in the tray. Returns `None` if the helper
     /// is missing, fails to start, or does not report `ready` in time.
     pub(crate) fn open(app: &AppHandle, version: &str) -> Option<Self> {
         let program = program()?;
@@ -322,6 +325,7 @@ impl Window {
             let _ = child.wait();
             return None;
         }
+        let was_away = !desktop::main_window_shown(app);
         let _ = desktop::step_aside_for_update(app);
         Some(Self {
             app: app.clone(),
@@ -330,7 +334,20 @@ impl Window {
             answers,
             told: None,
             ended: false,
+            was_away,
         })
+    }
+
+    /// Whether the main window was in the tray when this one opened.
+    pub(crate) fn found_it_away(&self) -> bool {
+        self.was_away
+    }
+
+    /// Brings the main window back, if it was open.
+    fn bring_back(&self) {
+        if !self.was_away {
+            let _ = desktop::surface_main_window(&self.app);
+        }
     }
 
     fn say(&mut self, line: &str) {
@@ -344,7 +361,7 @@ impl Window {
         // once, and the update is not installed.
         if !self.ended && self.gone() {
             self.ended = true;
-            let _ = desktop::surface_main_window(&self.app);
+            self.bring_back();
         }
         if self.ended {
             return;
@@ -363,10 +380,10 @@ impl Window {
         self.say(&format!("got {done} {total}"));
     }
 
-    /// Steps aside for a question of the app's, over the main window.
+    /// Steps aside for a question of the app's.
     pub(crate) fn hide(&mut self) {
         self.say("hide");
-        let _ = desktop::surface_main_window(&self.app);
+        self.bring_back();
     }
 
     pub(crate) fn show(&mut self) {
@@ -382,7 +399,7 @@ impl Window {
         }
         self.ended = true;
         self.say("end");
-        let _ = desktop::surface_main_window(&self.app);
+        self.bring_back();
     }
 
     /// Writes the installer beside nothing of the app's, and has the window
@@ -391,7 +408,7 @@ impl Window {
     /// and `Passive` hands off to the updater's own passive installer.
     pub(crate) fn install(&mut self, version: &str, bytes: &[u8]) -> Result<(), InstallError> {
         if self.gone() {
-            let _ = desktop::surface_main_window(&self.app);
+            self.bring_back();
             return Err(InstallError::WindowGone);
         }
         // A full disk would stop the installer halfway: better not begin.
@@ -420,7 +437,7 @@ impl Window {
                 remove(&installer);
                 self.ended = true;
                 wait_child_exit(&mut self.child, Duration::from_secs(2));
-                let _ = desktop::surface_main_window(&self.app);
+                self.bring_back();
                 Err(InstallError::Passive)
             }
             Ok(answer) => {
@@ -438,7 +455,7 @@ impl Window {
             Err(_) => {
                 remove(&installer);
                 self.ended = true;
-                let _ = desktop::surface_main_window(&self.app);
+                self.bring_back();
                 Err(InstallError::WindowGone)
             }
         }

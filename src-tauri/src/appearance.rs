@@ -158,12 +158,26 @@ fn page_script(preference: Preference) -> String {
     format!("window.__diracKeptTheme = {kept};")
 }
 
+/// The same for a page of a window opened later, whose theme is the one the
+/// app's page shows by then.
+pub fn now_for_the_page<R: Runtime>(app: &AppHandle<R>) -> Option<String> {
+    let state = app.try_state::<Appearance>()?;
+    let stored = *state.stored.lock().unwrap_or_else(|p| p.into_inner());
+    stored.shown?;
+    // In the place of what the app's start put there.
+    Some(format!(
+        "Object.defineProperty(window, '__diracKeptTheme', {{ value: {} }});",
+        serde_json::to_string(&stored.preference).expect("two words")
+    ))
+}
+
 /// First in the setup hook: the main window takes the colors of the theme the
 /// page is about to show, then shows. With nothing kept from an earlier
 /// start only the page knows that theme (its own storage holds the user's
 /// choice), so the window shows when the page has said it (`set_appearance`),
 /// or after `PAGE_WAIT` in the system's.
-pub fn setup<R: Runtime>(app: &tauri::App<R>) {
+/// One that starts with its window `away` leaves it so.
+pub fn setup<R: Runtime>(app: &tauri::App<R>, away: bool) {
     let kept = AT_START.get().copied().flatten();
     let stored = kept.unwrap_or_default();
     let fixed = stored.preference.fixed();
@@ -171,7 +185,7 @@ pub fn setup<R: Runtime>(app: &tauri::App<R>) {
         stored: Mutex::new(stored),
         path: app.path().app_config_dir().ok().map(|dir| dir.join(FILE)),
         theme: Mutex::new(fixed),
-        waiting: AtomicBool::new(kept.is_none()),
+        waiting: AtomicBool::new(kept.is_none() && !away),
     });
     let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) else {
         return;
@@ -179,6 +193,9 @@ pub fn setup<R: Runtime>(app: &tauri::App<R>) {
     let kind = fixed.unwrap_or_else(|| stored.preference.under(system_dark(&window)));
     if let Err(err) = window.set_background_color(Some(kind.background())) {
         eprintln!("failed to set the window's background: {err}");
+    }
+    if away {
+        return;
     }
     if kept.is_some() {
         if let Err(err) = window.show() {

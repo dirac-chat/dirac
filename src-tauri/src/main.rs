@@ -4,6 +4,8 @@
 )]
 
 #[cfg(desktop)]
+mod after_restart;
+#[cfg(desktop)]
 mod appearance;
 #[cfg(all(feature = "capture-probe", target_os = "macos"))]
 mod capture_probe;
@@ -18,6 +20,10 @@ mod media_permission;
 mod menu;
 #[cfg(desktop)]
 mod message_box;
+#[cfg(desktop)]
+mod question_window;
+#[cfg(desktop)]
+mod questions;
 #[cfg(desktop)]
 mod shell_notifications;
 #[cfg(desktop)]
@@ -149,6 +155,10 @@ fn main() {
             desktop::browser_tabs_set_enabled,
             updates::updates_item,
             updates::updates_choose,
+            questions::questions,
+            questions::question_shown,
+            questions::question_answer,
+            question_window::question_window_fits,
             media_permission::capture_begin,
             media_permission::capture_loaded,
             media_permission::capture_end,
@@ -235,15 +245,20 @@ fn main() {
                 tauri_plugin_window_state::StateFlags::all()
                     & !tauri_plugin_window_state::StateFlags::VISIBLE,
             )
+            // As large as its question, in the middle of the screen.
+            .with_denylist(&[question_window::LABEL])
             .build(),
     );
 
     let app = builder
         .setup(move |app| {
             #[cfg(desktop)]
-            appearance::setup(app);
-            #[cfg(desktop)]
-            desktop::setup(app)?;
+            {
+                questions::setup(app.handle());
+                let away = after_restart::take(app);
+                appearance::setup(app, away);
+                desktop::setup(app, away)?;
+            }
 
             #[cfg(desktop)]
             if !from_a_store {
