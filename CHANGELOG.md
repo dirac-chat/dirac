@@ -50,6 +50,9 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - An audio message or video you start pauses the one you were listening to. Both went on at once.
 - The slider of an audio message can be moved before you press Play, and the message starts there. It follows your finger at once while it plays.
 - A recorded audio message keeps the length its message gives, and its slider moves, also where the browser cannot tell how long the file is.
+### Everything else
+
+- Verifying a device or a person by emoji no longer stops at "Getting ready to compare..." when both sides choose emoji at the same moment. It ended after a minute with "It took too long."
 
 ## [v2.0.0-alpha.18] - 2026-12-23
 

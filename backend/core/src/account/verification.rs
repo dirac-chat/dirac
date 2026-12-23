@@ -40,7 +40,7 @@ use dirac_protocol::{
         VerificationEmoji, VerificationParams, VerificationPhase,
     },
 };
-use futures_util::{StreamExt, future, stream};
+use futures_util::{Stream, StreamExt, future, stream};
 use matrix_sdk::{
     Client, Room,
     deserialized_responses::{EncryptionInfo, TimelineEvent},
@@ -496,6 +496,9 @@ struct Flow {
     installed: u64,
     request: VerificationRequest,
     sas: Option<SasVerification>,
+    /// Held while this device's own start of a comparison is on its way: the
+    /// other side's is accepted only after it, see `follow_sas`.
+    starting: Arc<tokio::sync::Mutex<()>>,
     /// The verification by QR code under way, with its code's content to
     /// tell it apart: the code this device shows, or the other side's once
     /// this device scanned it.
@@ -1308,6 +1311,7 @@ impl Verifications {
                 installed,
                 request: request.clone(),
                 sas: None,
+                starting: Default::default(),
                 qr: None,
                 can_scan,
                 vouching: false,
@@ -1624,16 +1628,58 @@ impl Verifications {
         current
     }
 
-    async fn follow_sas(self: &Arc<Self>, request: &VerificationRequest, sas: SasVerification) {
-        {
+    /// Reports on a comparison, `sas`, to its end.
+    ///
+    /// Both sides can start one at the same moment. Of two starts that cross,
+    /// the specification has the one of the smaller user ID count, or of the
+    /// smaller device ID within an account. Where that is the other side's,
+    /// the SDK puts its comparison in the place of this device's own, which
+    /// nothing more comes of, so the request is watched beside the
+    /// comparison: the one it goes by is the one followed and accepted.
+    async fn follow_sas(self: &Arc<Self>, request: &VerificationRequest, mut sas: SasVerification) {
+        // Subscribed before the state is read, so that no change between the
+        // two is lost.
+        let mut moves = request.changes();
+        let mut moved = request.state();
+        loop {
+            if let Some(current) = comparison_of(&moved) {
+                sas = current;
+            } else if let VerificationRequestState::Cancelled(info) = &moved
+                && !sas.is_done()
+            {
+                // Also what ended a comparison that took the place of this
+                // one, before it was followed.
+                self.ended(request, info);
+                self.release_room(request);
+                return;
+            }
+            match self.follow_comparison(request, &sas, &mut moves).await {
+                Some(next) => moved = next,
+                None => return,
+            }
+        }
+    }
+
+    /// Reports on one comparison until it ends, or until the request goes by
+    /// another one or was canceled without it: gives what the request moved
+    /// on to then.
+    async fn follow_comparison(
+        self: &Arc<Self>,
+        request: &VerificationRequest,
+        sas: &SasVerification,
+        moves: &mut (impl Stream<Item = VerificationRequestState> + Unpin),
+    ) -> Option<VerificationRequestState> {
+        let starting = {
             // The code goes under the lock that showing it takes.
             let mut flow = self.flow.lock().unwrap();
-            if let Some(flow) = flow.as_mut()
-                && same_flow(&flow.request, request)
-            {
-                flow.sas = Some(sas.clone());
-                flow.qr = None;
-            }
+            let starting = flow
+                .as_mut()
+                .filter(|flow| same_flow(&flow.request, request))
+                .map(|flow| {
+                    flow.sas = Some(sas.clone());
+                    flow.qr = None;
+                    flow.starting.clone()
+                });
             self.update(request, |v| {
                 other_device!(v, sas.other_device());
                 v.phase = VerificationPhase::Ready;
@@ -1641,7 +1687,8 @@ impl Verifications {
                 v.can_scan = false;
                 v.scanned = None;
             });
-        }
+            starting.unwrap_or_default()
+        };
 
         let mut changes = sas.changes();
         let mut state = sas.state();
@@ -1654,6 +1701,11 @@ impl Verifications {
                     // verification already, by asking or by accepting. Which
                     // side asked doesn't matter: either may pick emoji over a
                     // QR code. (`we_started` says who asked.)
+                    //
+                    // A start of this device's own that crossed it goes out
+                    // first: one that reaches the other side after the accept
+                    // is a second start there, which ends the verification.
+                    let _started = starting.lock().await;
                     if let Err(error) = sas.accept().await {
                         tracing::warn!(%error, "could not accept the comparison");
                     }
@@ -1679,18 +1731,33 @@ impl Verifications {
                 }
                 SasState::Done { .. } => {
                     self.finish(request);
-                    return;
+                    return None;
                 }
                 SasState::Cancelled(info) => {
                     self.ended(request, &info);
                     self.release_room(request);
-                    return;
+                    return None;
                 }
             }
-            match changes.next().await {
-                Some(next) => state = next,
-                None => return,
-            }
+            state = loop {
+                tokio::select! {
+                    next = changes.next() => break next?,
+                    Some(moved) = moves.next() => {
+                        let left = match &moved {
+                            VerificationRequestState::Cancelled(_) => !sas.is_done(),
+                            // Only a start of this device's own that nobody
+                            // accepted gives way, to one of the other side.
+                            moved => {
+                                matches!(sas.state(), SasState::Created { .. })
+                                    && comparison_of(moved).is_some_and(theirs)
+                            }
+                        };
+                        if left {
+                            return Some(moved);
+                        }
+                    }
+                }
+            };
         }
     }
 
@@ -1834,6 +1901,25 @@ impl Verifications {
         self.update(request, |v| unless_ended(v, change))
     }
 
+    /// Starts comparing emoji. If the other side's start was taken up first,
+    /// the comparison asked for is under way, and there is nothing to start.
+    async fn start_sas(&self, flow_id: &str) -> Result<()> {
+        let handles = self.request(flow_id)?;
+        let request = handles.request;
+        // The request moves on to the comparison, which `follow` reports on.
+        let started = {
+            let _starting = handles.starting.lock().await;
+            request.start_sas().await
+        };
+        if matches!(started, Ok(Some(_))) || comparison_of(&request.state()).is_some_and(theirs) {
+            return Ok(());
+        }
+        started.context("starting the comparison")?;
+        Err(BackendError::bad_request(
+            "the verification cannot compare emoji now",
+        ))
+    }
+
     /// The handles of a verification, read under the lock, with a change to
     /// it made there too.
     fn request_with(&self, flow_id: &str, change: impl FnOnce(&mut Flow)) -> Result<Handles> {
@@ -1847,6 +1933,7 @@ impl Verifications {
                 Handles {
                     request: flow.request.clone(),
                     sas: flow.sas.clone(),
+                    starting: flow.starting.clone(),
                     qr: flow.qr.as_ref().map(|(_, qr)| qr.clone()),
                 }
             })
@@ -1858,10 +1945,25 @@ impl Verifications {
     }
 }
 
+/// The comparison a request in this state goes by.
+fn comparison_of(state: &VerificationRequestState) -> Option<SasVerification> {
+    match state {
+        VerificationRequestState::Transitioned { verification } => verification.clone().sas(),
+        _ => None,
+    }
+}
+
+/// Whether a comparison is past the start of this device's own: the other
+/// side started it, or accepted it.
+fn theirs(sas: SasVerification) -> bool {
+    !matches!(sas.state(), SasState::Created { .. })
+}
+
 /// What the commands act on.
 struct Handles {
     request: VerificationRequest,
     sas: Option<SasVerification>,
+    starting: Arc<tokio::sync::Mutex<()>>,
     qr: Option<QrVerification>,
 }
 
@@ -2225,15 +2327,7 @@ impl Active {
 
     /// Compares emoji instead of scanning a QR code.
     pub(super) async fn start_sas_verification(&self, params: VerificationParams) -> Result<()> {
-        let handles = self.verifications.request(&params.flow_id)?;
-        // The request moves on to the comparison, which `follow` reports on.
-        handles
-            .request
-            .start_sas()
-            .await
-            .context("starting the comparison")?
-            .map(|_| ())
-            .ok_or_else(|| BackendError::bad_request("the verification cannot compare emoji now"))
+        self.verifications.start_sas(&params.flow_id).await
     }
 
     /// Takes the QR code the other side shows. Asked again once the code was
@@ -3066,5 +3160,273 @@ mod tests {
     fn a_request_expires_ten_minutes_after_it_was_sent() {
         let sent = MilliSecondsSinceUnixEpoch(1_000u32.into());
         assert_eq!(expiry(sent), 1_000 + 10 * 60 * 1000);
+    }
+
+    /// One side of a verification, as the app runs it.
+    struct Side {
+        client: Client,
+        verifications: Arc<Verifications>,
+    }
+
+    impl Side {
+        fn new(client: Client) -> Self {
+            Self {
+                client,
+                verifications: Verifications::new(tokio::sync::broadcast::channel(1).0),
+            }
+        }
+
+        fn shown(&self) -> Verification {
+            self.verifications.state.borrow().clone().unwrap()
+        }
+
+        fn sas(&self, flow_id: &str) -> SasVerification {
+            self.verifications.request(flow_id).unwrap().sas.unwrap()
+        }
+    }
+
+    /// What two sides of a verification send each other, which reaches them
+    /// only when a test brings it.
+    struct Between {
+        server: matrix_sdk::test_utils::mocks::MatrixMockServer,
+        sent: Arc<Mutex<matrix_sdk::test_utils::mocks::encryption::PendingToDeviceMessages>>,
+        _captures: Box<dyn std::any::Any>,
+    }
+
+    impl Between {
+        /// Two devices of one account, or of two, ready to verify each other:
+        /// the first has the smaller ID, whose start is the one that counts.
+        async fn new(one_account: bool) -> (Self, Side, Side) {
+            use matrix_sdk::test_utils::mocks::MatrixMockServer;
+
+            let server = MatrixMockServer::new().await;
+            server.mock_crypto_endpoints_preset().await;
+            let sent = Arc::new(Mutex::new(Default::default()));
+            let captures = server.capture_put_to_device_traffic(sent.clone()).await;
+            let (alice, bob) = server.set_up_alice_and_bob_for_encryption().await;
+            let (smaller, larger) = if one_account {
+                let other = server
+                    .set_up_new_device_for_encryption(&alice, device_id!("ZZZZ"), vec![])
+                    .await;
+                (alice, other)
+            } else {
+                (alice, bob)
+            };
+            let between = Self {
+                server,
+                sent,
+                _captures: Box::new(captures),
+            };
+            (between, Side::new(smaller), Side::new(larger))
+        }
+
+        /// Brings a side what was sent to it until now.
+        async fn bring(&self, to: &Side) {
+            self.server
+                .sync_back_pending_to_device_messages(self.sent.clone(), &to.client)
+                .await;
+        }
+
+        /// Brings both sides what they send until `reached`.
+        async fn until(&self, what: &str, sides: [&Side; 2], reached: impl Fn() -> bool) {
+            for _ in 0..200 {
+                for side in sides {
+                    self.bring(side).await;
+                }
+                if reached() {
+                    return;
+                }
+                sleep(Duration::from_millis(20)).await;
+            }
+            let shown = sides.map(|side| side.shown().phase);
+            panic!("never {what}: the sides show {shown:?}");
+        }
+
+        /// `asks` asks the other side, which accepts, and both can pick how
+        /// to verify. Gives the ID of the flow.
+        async fn agreed(&self, asks: &Side, asked: &Side) -> String {
+            let (user_id, device_id) = (asked.client.user_id(), asked.client.device_id());
+            let request = asks
+                .client
+                .encryption()
+                .get_device(user_id.unwrap(), device_id.unwrap())
+                .await
+                .unwrap()
+                .expect("the sides know each other")
+                .request_verification_with_methods(methods(true))
+                .await
+                .unwrap();
+            asks.verifications.follow(request.clone(), false, true);
+            self.bring(asked).await;
+            let taken = asked
+                .client
+                .encryption()
+                .get_verification_request(asks.client.user_id().unwrap(), request.flow_id())
+                .await
+                .expect("the request came");
+            asked.verifications.follow(taken.clone(), true, true);
+            taken.accept_with_methods(methods(true)).await.unwrap();
+            self.until("ready", [asks, asked], || {
+                [asks, asked].iter().all(|side| side.shown().can_scan)
+            })
+            .await;
+            request.flow_id().to_owned()
+        }
+    }
+
+    /// The ways two starts of a comparison can cross: whether the two are
+    /// devices of one account, whether the side whose start counts asked,
+    /// and whether the start of that side is the first to arrive.
+    fn crossings() -> impl Iterator<Item = (bool, bool, bool)> {
+        (0..8).map(|n| (n & 1 == 0, n & 2 == 0, n & 4 == 0))
+    }
+
+    /// Both sides start comparing emoji before either heard of the other's
+    /// start, as when both users press it at the same moment. The two starts
+    /// become one comparison, whoever asked and whichever start arrives
+    /// first: both show the same emoji, and it goes through.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn two_starts_at_the_same_moment_become_one_comparison() {
+        for crossing @ (one_account, smaller_asks, smaller_first) in crossings() {
+            let (between, smaller, larger) = Between::new(one_account).await;
+            let sides = [&smaller, &larger];
+            let flow_id = if smaller_asks {
+                between.agreed(&smaller, &larger).await
+            } else {
+                between.agreed(&larger, &smaller).await
+            };
+
+            for side in sides {
+                side.verifications.start_sas(&flow_id).await.unwrap();
+            }
+            if smaller_first {
+                between.bring(&larger).await;
+                between.bring(&smaller).await;
+            } else {
+                between.bring(&smaller).await;
+                between.bring(&larger).await;
+            }
+            between
+                .until(&format!("comparing, {crossing:?}"), sides, || {
+                    sides
+                        .iter()
+                        .all(|side| side.shown().phase == VerificationPhase::Compare)
+                })
+                .await;
+            assert!(smaller.shown().emojis.is_some());
+            assert_eq!(
+                smaller.shown().emojis,
+                larger.shown().emojis,
+                "{crossing:?}"
+            );
+
+            for side in sides {
+                side.sas(&flow_id).confirm().await.unwrap();
+            }
+            between
+                .until(&format!("done, {crossing:?}"), sides, || {
+                    sides.iter().all(|side| side.sas(&flow_id).is_done())
+                })
+                .await;
+        }
+    }
+
+    /// A comparison that came of two starts ends for both when either side
+    /// cancels it or says that the emoji differ: the side that did has
+    /// nothing more to be told, and the other hears why.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_comparison_of_two_starts_ends_for_both() {
+        for (n, (one_account, smaller_ends, mismatch)) in crossings().enumerate() {
+            let (between, smaller, larger) = Between::new(one_account).await;
+            let sides = [&smaller, &larger];
+            let flow_id = between.agreed(&smaller, &larger).await;
+            for side in sides {
+                side.verifications.start_sas(&flow_id).await.unwrap();
+            }
+            between
+                .until("comparing", sides, || {
+                    sides
+                        .iter()
+                        .all(|side| side.shown().phase == VerificationPhase::Compare)
+                })
+                .await;
+
+            let (ends, other) = if smaller_ends {
+                (&smaller, &larger)
+            } else {
+                (&larger, &smaller)
+            };
+            let sas = ends.sas(&flow_id);
+            if mismatch {
+                sas.mismatch().await.unwrap();
+            } else {
+                sas.cancel().await.unwrap();
+            }
+            between
+                .until(&format!("canceled, {n}"), sides, || {
+                    sides
+                        .iter()
+                        .all(|side| side.shown().phase == VerificationPhase::Cancelled)
+                })
+                .await;
+            let reason = mismatch.then(|| "The emoji or numbers did not match.".to_owned());
+            assert!(ends.shown().cancelled_here);
+            assert_eq!(ends.shown().cancel_reason, reason);
+            assert!(!other.shown().cancelled_here);
+            assert_eq!(other.shown().cancel_reason, reason);
+            assert!(!other.shown().crossed, "no other device answered");
+        }
+    }
+
+    /// The other side's start comes while this device's own is still on its
+    /// way: it is accepted only once that went out. The other way round, the
+    /// other side would take the late start for a second one, and cancel.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_accept_never_overtakes_the_start_it_crossed() {
+        let (between, smaller, larger) = Between::new(true).await;
+        let sides = [&smaller, &larger];
+        let flow_id = between.agreed(&smaller, &larger).await;
+        for side in sides {
+            side.verifications.start_sas(&flow_id).await.unwrap();
+        }
+        let handles = larger.verifications.request(&flow_id).unwrap();
+        let on_its_way = handles.starting.lock().await;
+        between.bring(&larger).await;
+        sleep(Duration::from_millis(300)).await;
+        assert!(
+            matches!(larger.sas(&flow_id).state(), SasState::Started { .. }),
+            "the other side's comparison is taken up, and not accepted yet"
+        );
+        drop(on_its_way);
+        between
+            .until("comparing", sides, || {
+                sides
+                    .iter()
+                    .all(|side| side.shown().phase == VerificationPhase::Compare)
+            })
+            .await;
+    }
+
+    /// The user presses for emoji just after the other side's start was
+    /// taken up, before the dialog changed: that is the comparison asked
+    /// for, and no failure.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_start_after_the_other_side_started_is_no_failure() {
+        for one_account in [true, false] {
+            let (between, smaller, larger) = Between::new(one_account).await;
+            let flow_id = between.agreed(&smaller, &larger).await;
+            larger.verifications.start_sas(&flow_id).await.unwrap();
+            between.bring(&smaller).await;
+            smaller.verifications.start_sas(&flow_id).await.unwrap();
+            let sides = [&smaller, &larger];
+            between
+                .until("comparing", sides, || {
+                    sides
+                        .iter()
+                        .all(|side| side.shown().phase == VerificationPhase::Compare)
+                })
+                .await;
+            assert_eq!(smaller.shown().emojis, larger.shown().emojis);
+        }
     }
 }
