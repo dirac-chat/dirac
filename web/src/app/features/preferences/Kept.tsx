@@ -33,9 +33,9 @@ function Said({
   children?: React.ReactNode;
 }) {
   return (
-    <div className={css.NoticeWithActs}>
+    <div className={css.Notice}>
       <Icon src={icon} size="100" />
-      <div className={css.NoticeWords}>
+      <div className={css.NoticeText}>
         <Text size="T300">{text}</Text>
         {note && (
           <Text size="T200" priority="300">

@@ -41,8 +41,10 @@ export const Column = style([page.Column, { paddingTop: 0 }]);
 export const Top = style({ height: 0 });
 export const TopReach = style({ width: 1, height: toRem(200), pointerEvents: 'none' });
 
+// Its button goes below the words where there is no room beside them.
 export const Notice = style({
   display: 'flex',
+  flexWrap: 'wrap',
   alignItems: 'center',
   gap: GAP,
   margin: `${GAP} 0`,
@@ -57,7 +59,11 @@ export const Notice = style({
     },
   },
 });
-export const NoticeWords = style({ flex: '1 1 0', minWidth: 0, overflowWrap: 'anywhere' });
+export const NoticeWords = style({
+  flex: `1 1 min(${toRem(220)}, 70%)`,
+  minWidth: 0,
+  overflowWrap: 'anywhere',
+});
 
 export const Nothing = style({
   display: 'flex',
@@ -67,8 +73,10 @@ export const Nothing = style({
 });
 
 // Above the messages: which of them are listed, and what is done to all that are.
+// With large letters one stands over the other.
 export const Tools = style({
   display: 'flex',
+  flexWrap: 'wrap',
   alignItems: 'center',
   justifyContent: 'space-between',
   gap: GAP,
@@ -80,9 +88,9 @@ globalStyle(`${Tools} + ${Nothing}`, { marginTop: 0 });
 export const Which = style([
   page.Kinds,
   {
-    height: BUTTON_HEIGHT,
+    minHeight: BUTTON_HEIGHT,
     boxSizing: 'border-box',
-    '@container': { [compact]: { flex: '1 1 0' } },
+    '@container': { [compact]: { flex: `1 1 ${toRem(120)}` } },
   },
 ]);
 export const WhichOne = style([

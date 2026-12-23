@@ -173,6 +173,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 - The menu key, or Shift+F10, opens the menu of the message you went to with Tab. It opened the browser's menu, and the menu key moved to the message box.
 - With a contrast theme of Windows, every switch shows whether it is on. All had the same tick, on or off, and the table of what notifies you was empty. What is chosen in a list, a menu or a row of buttons has a frame, and so do text fields and dialogs.
+- On a phone with large letters, a notice such as "Notifications could not be loaded" is read in lines, with its button below. It stood in a column one letter wide. "Mark all as read" and the choices of Explore Rooms no longer reach past the edge of the screen.
 
 ## [v2.0.0-alpha.19] - 2026-12-23
 

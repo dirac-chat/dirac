@@ -203,10 +203,12 @@ export const State = style({
   },
 });
 
-export const NoticeText = style({ flex: '1 1 0', minWidth: 0 });
+// Buttons go below the words where there is no room beside them.
+export const NoticeText = style({ flex: `1 1 min(${toRem(220)}, 70%)`, minWidth: 0 });
 
 export const Notice = style({
   display: 'flex',
+  flexWrap: 'wrap',
   alignItems: 'center',
   gap: toRem(12),
   margin: `${toRem(16)} 0 0`,
@@ -215,9 +217,6 @@ export const Notice = style({
   backgroundColor: color.SurfaceVariant.Container,
 });
 
-// With buttons, which go below the words where there is no room beside them.
-export const NoticeWithActs = style([Notice, { flexWrap: 'wrap' }]);
-export const NoticeWords = style({ flex: `1 1 min(${toRem(220)}, 70%)`, minWidth: 0 });
 export const NoticeActs = style({ display: 'flex', flexWrap: 'wrap', gap: config.space.S200 });
 
 // Over the app, below its headers: the box one writes in stays free.

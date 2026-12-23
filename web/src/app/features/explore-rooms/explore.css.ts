@@ -273,8 +273,10 @@ export const FindEnd = style({
   flexShrink: 0,
 });
 
+// With large letters the count goes below the choices.
 export const Tools = style({
   display: 'flex',
+  flexWrap: 'wrap',
   alignItems: 'center',
   justifyContent: 'space-between',
   gap: config.space.S300,
@@ -283,7 +285,9 @@ export const Tools = style({
 });
 export const Kinds = style({
   display: 'inline-flex',
+  flexWrap: 'wrap',
   flexShrink: 0,
+  maxWidth: '100%',
   padding: toRem(3),
   gap: toRem(2),
   borderRadius: toRem(9),
@@ -302,10 +306,16 @@ export const KindOne = style({
   '@media': { [coarse]: { padding: `${toRem(8)} ${toRem(12)}` } },
 });
 export const KindName = style({ fontWeight: config.fontWeight.W500 });
-export const Number = style({ opacity: config.opacity.P300, textAlign: 'right' });
+export const Number = style({
+  flex: `1 1 ${toRem(56)}`,
+  opacity: config.opacity.P300,
+  textAlign: 'right',
+});
 
+// Its button goes below the words where there is no room beside them.
 export const Notice = style({
   display: 'flex',
+  flexWrap: 'wrap',
   alignItems: 'center',
   gap: toRem(12),
   margin: `${toRem(LINE_DISTANCE)} 0`,
@@ -313,7 +323,11 @@ export const Notice = style({
   borderRadius: toRem(10),
   backgroundColor: color.SurfaceVariant.Container,
 });
-export const NoticeWords = style({ flex: '1 1 0', minWidth: 0, overflowWrap: 'anywhere' });
+export const NoticeWords = style({
+  flex: `1 1 min(${toRem(220)}, 70%)`,
+  minWidth: 0,
+  overflowWrap: 'anywhere',
+});
 export const Alone = style({ marginTop: toRem(17) });
 
 export const List = style({

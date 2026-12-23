@@ -115,4 +115,18 @@ mainViewSuite((check) => {
     await chosenOne.focus();
     await eventually(async () => (await outlineOf(chosenOne)) !== plain, true, 'its focus');
   });
+
+  check(
+    'with large letters nothing of Notifications is squeezed or cut off',
+    { ...LARGE, at: '/home/notifications/' },
+    async (view) => {
+      const page = view.page.getByTestId('inbox-notifications');
+      await page.getByRole('button', { name: 'Mark all as read' }).waitFor();
+      assert.deepEqual(await crowded(page), []);
+      await view.world('refuse', 'notifications.list', 'The homeserver could not be reached.');
+      await view.button('Refresh').click();
+      await page.getByRole('alert').waitFor();
+      assert.deepEqual(await crowded(page), []);
+    }
+  );
 });
