@@ -8,3 +8,5 @@ export const wide = `${pageWidth} (min-width: ${760 / 16}rem)`;
 export const tight = `${pageWidth} (max-width: ${860 / 16}rem)`;
 /** Up to here a wide control stands under its name. */
 export const narrow = `${pageWidth} (max-width: ${519 / 16}rem)`;
+/** Only letters larger than usual make a phone's page this narrow. */
+export const squeezed = `${pageWidth} (max-width: 17rem)`;

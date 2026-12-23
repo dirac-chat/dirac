@@ -289,7 +289,7 @@ function PageFrame({
   return (
     <Page className={rows.Fill}>
       <PageHeader
-        className={phone ? undefined : rows.Top}
+        className={phone ? css.PhoneTop : rows.Top}
         style={phone ? { padding: `0 ${config.space.S300} 0 ${config.space.S100}` } : undefined}
       >
         <div className={css.Header}>

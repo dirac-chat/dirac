@@ -7,6 +7,7 @@
 /* eslint-disable no-await-in-loop, no-restricted-syntax */
 import assert from 'node:assert/strict';
 import { crampedOn } from './support/cramped.mjs';
+import { lostNames } from './support/largeLetters.mjs';
 import { MIKA, preferencesSuite } from './support/preferencesSuite.mjs';
 
 const { check, inWorld, open, run, shoot } = await preferencesSuite('PREFERENCES_NARROW');
@@ -150,6 +151,7 @@ const twiceAsLarge = (page) =>
     document.documentElement.style.fontSize = '200%';
     for (let frames = 0; frames < 3; frames += 1) await new Promise(requestAnimationFrame);
   });
+const uncut = (locator) => locator.evaluate((one) => one.scrollWidth <= one.clientWidth);
 /** Where the words themselves stand, not the box they are in. */
 const placesOf = (locator) =>
   locator.evaluateAll((all) =>
@@ -175,6 +177,32 @@ check(
     const [{ left, right }] = await placesOf(zone);
     assert.ok(left >= 0 && right <= 360, `from ${left} to ${right}`);
     await done();
+  },
+  ['phone']
+);
+
+check(
+  'with letters twice as large a page says whether it is for everyone',
+  async (view) => {
+    for (const [name, title, words] of [
+      ['mine-notifications', 'Notifications', /^Only you/],
+      ['permissions', 'Permissions', /^Everyone$/],
+    ]) {
+      const { settings, done } = await open(view, {
+        at: at(ASTRO, name),
+        viewport: { width: 390, height: HEIGHT },
+      });
+      const whose = settings.locator('header').getByText(words);
+      await whose.waitFor();
+      assert.deepEqual(await lostNames(settings, 'header h1, header span'), []);
+      assert.ok(await uncut(settings.getByRole('heading', { level: 1, name: title })));
+      if (name === 'permissions') assert.ok(await uncut(whose));
+      const [page, chip] = await Promise.all(
+        [settings.getByTestId('settings-page'), whose].map((one) => one.boundingBox())
+      );
+      assert.ok(chip.y + chip.height <= page.y, 'above what scrolls');
+      await done();
+    }
   },
   ['phone']
 );

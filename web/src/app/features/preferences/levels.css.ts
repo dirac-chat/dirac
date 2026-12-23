@@ -1,10 +1,7 @@
 import { globalStyle, style } from '@vanilla-extract/css';
 import { color, config, toRem } from 'folds';
 import { faint, hairline } from './tints';
-import { narrow, pageWidth } from './width.css';
-
-// Only letters larger than usual make a phone's page this narrow.
-const squeezed = `${pageWidth} (max-width: 17rem)`;
+import { narrow, pageWidth, squeezed } from './width.css';
 
 // Where the names would be squeezed beside the columns, they stand over them.
 const cramped = `${pageWidth} (max-width: ${344 / 16}rem)`;
