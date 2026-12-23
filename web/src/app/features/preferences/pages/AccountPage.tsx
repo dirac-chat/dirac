@@ -97,6 +97,7 @@ function ProfileSection({ who }: { who: AccountSummary }) {
             placeholder={getMxIdLocalPart(who.account)}
             problem={naming.problem}
             busy={naming.busy}
+            draft={JSON.stringify(['displayName', who.account])}
             onSave={(displayName) =>
               naming.run(() => command('profile.setDisplayName', { displayName }))
             }

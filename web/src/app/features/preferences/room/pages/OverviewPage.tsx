@@ -20,7 +20,7 @@ const textOf = (content: Content | undefined, key: string): string => {
 };
 
 function NameRow() {
-  const { room, can, what } = useRoomHere();
+  const { room, who, can, what } = useRoomHere();
   const change = useChangeState();
   const saving = useAct();
   const name = textOf(useStateContent(StateEvent.RoomName), 'name');
@@ -33,6 +33,7 @@ function NameRow() {
           placeholder={room.name}
           problem={saving.problem}
           busy={saving.busy}
+          draft={JSON.stringify(['name', who.account, room.roomId])}
           onSave={(next) =>
             saving.run(() => change(StateEvent.RoomName, (now) => ({ ...now, name: next })))
           }
@@ -43,7 +44,7 @@ function NameRow() {
 }
 
 function TopicRow() {
-  const { can, what } = useRoomHere();
+  const { room, who, can, what } = useRoomHere();
   const change = useChangeState();
   const saving = useAct();
   const content = useStateContent(StateEvent.RoomTopic);
@@ -74,6 +75,7 @@ function TopicRow() {
           lines={4}
           problem={saving.problem}
           busy={saving.busy}
+          draft={JSON.stringify(['topic', who.account, room.roomId])}
           onSave={(next) =>
             saving.run(() =>
               // The same text in other forms would still say the old one.

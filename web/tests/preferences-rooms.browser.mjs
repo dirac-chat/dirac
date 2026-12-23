@@ -128,6 +128,47 @@ check('without the right everything shows as words', async (view) => {
   await done();
 });
 
+check('a topic that is not saved is there again after another page', async (view) => {
+  const { page, settings, heading, phone, done } = await open(view, { at: at(ASTRO, 'overview') });
+  const topic = settings.getByRole('textbox', { name: 'Topic of the room' });
+  const go = async (name) => {
+    if (phone) await settings.getByRole('button', { name: 'All settings' }).click();
+    await settings.getByRole('button', { name, exact: true }).click();
+    await heading(name).waitFor();
+  };
+  const was = 'Clear skies, long exposures';
+  await eventually(() => topic.inputValue(), was);
+  await topic.fill('Half a long topic');
+  await go('Access');
+  await go('Overview');
+  assert.equal(await topic.inputValue(), 'Half a long topic');
+  assert.deepEqual(await setBy(page, 'm.room.topic'), []);
+  // Of this room alone.
+  await page.evaluate((to) => {
+    window.location.hash = `#/home/!room:harbor.example?${to}`;
+  }, at(SKY, 'overview'));
+  const other = settings.getByRole('textbox', { name: 'Topic of the space' });
+  await other.waitFor();
+  assert.notEqual(await other.inputValue(), 'Half a long topic');
+  await page.evaluate((to) => {
+    window.location.hash = `#/home/!room:harbor.example?${to}`;
+  }, at(ASTRO, 'overview'));
+  await topic.waitFor();
+  assert.equal(await topic.inputValue(), 'Half a long topic');
+  await settings.getByRole('button', { name: 'Topic of the room: undo what you typed' }).click();
+  assert.equal(await topic.inputValue(), was);
+  await topic.fill('A whole topic');
+  await settings.getByRole('button', { name: 'Save', exact: true }).click();
+  await eventually(async () => (await state(page, ASTRO, 'm.room.topic')).topic, 'A whole topic');
+  await settings.getByRole('button', { name: 'Save', exact: true }).waitFor({ state: 'detached' });
+  // What is saved is no draft: a change by somebody else shows.
+  await go('Access');
+  await inWorld(page, `world.rooms.set(value, 'm.room.topic', { topic: 'Theirs' })`, ASTRO);
+  await go('Overview');
+  await eventually(() => topic.inputValue(), 'Theirs');
+  await done();
+});
+
 check('a right that is lost turns the controls to words at once', async (view) => {
   const { page, settings, done } = await open(view, { at: at(ASTRO, 'overview') });
   const name = settings.getByRole('textbox', { name: 'Name of the room' });

@@ -3,6 +3,7 @@ import React, {
   ReactNode,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -28,8 +29,10 @@ import {
 } from 'folds';
 import { BUTTON, BUTTON_TEXT, RoleDot } from '../../components/act';
 import { PopOut } from '../../components/popout';
+import { useAlive } from '../../hooks/useAlive';
 import { markSaved, stopPropagation } from '../../utils/keyboard';
 import { useEditable } from './editable';
+import { useDraft } from './room/drafts';
 import * as css from './controls.css';
 
 export { Act, RoleDot } from '../../components/act';
@@ -514,6 +517,7 @@ export function TextValue({
   problem,
   busy,
   lines,
+  draft,
   onSave,
   onChange,
 }: {
@@ -528,19 +532,30 @@ export function TextValue({
   busy?: boolean;
   /** Text of several lines, over the whole width; Enter begins a new one. */
   lines?: number;
-  onSave: (value: string) => void;
+  /** What it is the text of: under this it outlives the page while it is not saved. */
+  draft?: string;
+  /** Settles to whether it was saved, where that is known. */
+  onSave: (value: string) => unknown;
   onChange?: (value: string) => void;
 }) {
   const editable = useEditable();
-  const [typed, setTyped] = useState<string>();
-  const [before, setBefore] = useState(value);
+  const own = useState<string>();
+  const outliving = useDraft<string>(draft ?? '');
+  const [typed, setTyped] = draft === undefined ? own : outliving;
+  const alive = useAlive();
+  const before = useRef(value);
   const noteId = useId();
   const typing = useRef<HTMLElement>(null);
-  if (before !== value) {
-    setBefore(value);
+  useLayoutEffect(() => {
+    const last = before.current;
+    before.current = value;
     // What was saved from here follows what is kept, as an untouched field does.
-    if (typed !== undefined && [before, value].includes(typed.trim())) setTyped(undefined);
-  }
+    if (last !== value) {
+      setTyped((now) =>
+        now !== undefined && [last, value].includes(now.trim()) ? undefined : now
+      );
+    }
+  }, [value, setTyped]);
   const shown = typed ?? value;
   const changed = shown.trim() !== value;
   // What is kept is nothing that Escape could lose, also what arrives later.
@@ -549,8 +564,13 @@ export function TextValue({
   }, [changed, value]);
   if (!editable) return <PlainValue>{value || placeholder}</PlainValue>;
   const type = (next: string | undefined) => {
-    setTyped(next);
+    setTyped(next === value ? undefined : next);
     onChange?.(next ?? value);
+  };
+  const keep = async (next: string) => {
+    const saved = await onSave(next);
+    // Left meanwhile, nothing is there to see that it is what is kept now.
+    if (saved === true && !alive()) setTyped((now) => (now?.trim() === next ? undefined : now));
   };
   const ref = (field: HTMLInputElement | HTMLTextAreaElement | null) => {
     typing.current = field;
@@ -587,7 +607,7 @@ export function TextValue({
       className={css.TextValue}
       onSubmit={(evt) => {
         evt.preventDefault();
-        if (changed && !busy) onSave(shown.trim());
+        if (changed && !busy) keep(shown.trim());
       }}
     >
       <div className={lines ? css.Lines : css.Field}>
