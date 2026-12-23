@@ -2,6 +2,7 @@
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { WebTransport } from './webTransport';
+import type { Transport } from './client';
 import type { AccountSummary, Down, Up } from './protocol.gen';
 
 /** Stands in for the browser's shared workers, keeping what each is sent. */
@@ -584,6 +585,37 @@ test('a tab moves to the workers of a newer build that speaks its protocol, and 
   const again: Up = { ...logout, id: 8 } as Up;
   transport.send(again);
   assert.deepEqual(sentTo('dirac-account-one'), [again]);
+});
+
+test('a file the page gives up on is dropped in the worker that holds it', async () => {
+  FakeSharedWorker.made.clear();
+  const transport: Transport = new WebTransport();
+  hubSays({ t: 'snap', sub: 0, data: [retained] } as Down);
+  const file = await transport.stage(ME, new Blob(['the bytes']));
+  const other = await transport.stage(ME, new Blob(['more bytes']));
+  transport.discard?.(ME, file);
+  // A command may be refused before it takes its file.
+  transport.send({
+    t: 'req',
+    id: 30,
+    method: 'timeline.sendAttachment',
+    params: { roomId: '!r:b', file: other, txnId: 'tab-1' },
+    account: ME,
+  });
+  FakeSharedWorker.made.get('dirac-account-one')?.port.onmessage?.({
+    data: { t: 'res', id: 30, ok: false, error: { code: 'internal', message: 'refused' } },
+  });
+  transport.discard?.(ME, other);
+  // Nobody holds it: no worker starts to hear so.
+  transport.discard?.('@gone:example.org', { id: 'unknown' });
+  assert.deepEqual([...FakeSharedWorker.made.keys()], ['dirac-hub', 'dirac-account-one']);
+  const dropped = (FakeSharedWorker.made.get('dirac-account-one')?.port.sent ?? []).filter(
+    (m) => (m as { t?: string }).t === 'drop-file'
+  );
+  assert.deepEqual(dropped, [
+    { t: 'drop-file', id: file.id },
+    { t: 'drop-file', id: other.id },
+  ]);
 });
 
 test('a move asks reads and repeatable writes again, with their files, and gives up only the rest', async () => {

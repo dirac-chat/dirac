@@ -292,6 +292,19 @@ export class WebTransport implements Transport {
     return { id };
   }
 
+  /**
+   * The worker holds what it was handed until a command takes it, as long
+   * as any tab keeps it running: a file no command will take is dropped
+   * there.
+   */
+  discard(account: string | undefined, file: FileRef): void {
+    // A command that failed is settled, and may not have taken its file.
+    const worker = this.staged.get(file.id)?.worker ?? this.workerOf(account);
+    this.staged.delete(file.id);
+    if (!worker || this.closed || this.lost.has(worker)) return;
+    this.port(worker).postMessage({ t: 'drop-file', id: file.id });
+  }
+
   /** The staged files `up` names. */
   private filesOf(up: RequestUp): string[] {
     const found: string[] = [];

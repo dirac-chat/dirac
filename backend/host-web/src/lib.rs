@@ -215,6 +215,9 @@ const WIPE_PATIENCE: Duration = Duration::from_secs(5);
 /// session on a slow homeserver, and deleting the stores. Also how long the
 /// hub waits for an account's worker to take the wipe up, or to stop.
 const WIPING_PATIENCE: Duration = Duration::from_secs(180);
+/// How long the files of a tab that is gone are kept: a command it sent may
+/// still take its own, once the account is ready for it.
+const LEFT_FILES_KEPT: Duration = Duration::from_secs(600);
 
 fn js_error(error: JsValue) -> String {
     error
@@ -242,8 +245,8 @@ fn from_js<T: serde::de::DeserializeOwned>(value: JsValue) -> Option<T> {
 
 #[derive(Default)]
 struct WebHost {
-    /// Files a tab handed over, until a command takes them.
-    files: RefCell<HashMap<String, Vec<u8>>>,
+    /// Files a tab handed over, with the tab, until a command takes them.
+    files: RefCell<HashMap<String, (u32, Vec<u8>)>>,
     /// Set once the worker stops for a newer version of the app: from then
     /// on nothing this worker still has under way writes or deletes
     /// anything, since the newer one may already use it.
@@ -474,7 +477,8 @@ impl Host for WebHost {
     }
 
     async fn take_file(&self, id: &str) -> Option<Vec<u8>> {
-        self.files.borrow_mut().remove(id)
+        let (_, data) = self.files.borrow_mut().remove(id)?;
+        Some(data)
     }
 
     fn derives_key_exports(&self) -> bool {
@@ -1057,8 +1061,14 @@ impl Worker {
 
     /// Takes in a file from a tab, for a command that follows to name.
     #[wasm_bindgen(js_name = putFile)]
-    pub fn put_file(&self, id: String, data: Vec<u8>) {
-        self.host.files.borrow_mut().insert(id, data);
+    pub fn put_file(&self, tab: u32, id: String, data: Vec<u8>) {
+        self.host.files.borrow_mut().insert(id, (tab, data));
+    }
+
+    /// Drops a file no command took and none will.
+    #[wasm_bindgen(js_name = dropFile)]
+    pub fn drop_file(&self, id: &str) {
+        self.host.files.borrow_mut().remove(id);
     }
 
     /// Attaches a tab. `send` delivers one message to it.
@@ -1071,10 +1081,18 @@ impl Worker {
             .insert(id, Connection::new(sink));
     }
 
-    /// The tab went away: its streams close.
+    /// The tab went away: its streams close, and the files it handed over
+    /// that no command takes are dropped.
     pub fn disconnect(&self, id: u32) {
         if let Some(connection) = self.connections.borrow_mut().remove(&id) {
             connection.close();
+        }
+        let host = self.host.clone();
+        if host.files.borrow().values().any(|(tab, _)| *tab == id) {
+            spawn(async move {
+                sleep(LEFT_FILES_KEPT).await;
+                host.files.borrow_mut().retain(|_, (tab, _)| *tab != id);
+            });
         }
     }
 

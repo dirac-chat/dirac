@@ -19,7 +19,9 @@ export class Worker {
   receive(id: number, message: unknown): void;
   showAccount(account: string): void;
 
-  putFile(id: string, data: Uint8Array): void;
+  putFile(tab: number, id: string, data: Uint8Array): void;
+
+  dropFile(id: string): void;
 
   free(): void;
 }

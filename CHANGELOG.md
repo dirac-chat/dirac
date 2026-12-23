@@ -14,6 +14,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 - In browser tabs of the desktop app, what the page keeps between starts, such as its settings, is saved also when one save is larger than 2 MB. Such a save was refused, and the tab saved nothing anymore from then on.
 - A tab opened right after an update, while a call or an older version of Dirac goes on in another tab, waits until that ends and then starts. It gave up after a minute with an error.
+- In a browser, a file whose sending you cancel or that fails to send no longer stays in memory until the last Dirac tab closes.
 - A file whose long name holds emoji can be saved. Shortening the name could cut an emoji in half, and then the app refused to save the file.
 
 ## [v2.0.0-alpha.19] - 2026-12-23

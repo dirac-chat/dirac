@@ -298,7 +298,11 @@ const attach = (port: TabPort) => {
         exports.add((message as { id: number }).id);
       }
       if (file?.t === 'file' && typeof file.id === 'string' && file.data) {
-        backend?.putFile(file.id, new Uint8Array(file.data));
+        backend?.putFile(id, file.id, new Uint8Array(file.data));
+        return;
+      }
+      if (file?.t === 'drop-file' && typeof file.id === 'string') {
+        backend?.dropFile(file.id);
         return;
       }
       backend?.receive(id, message);
