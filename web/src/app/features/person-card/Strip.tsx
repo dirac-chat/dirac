@@ -1,30 +1,9 @@
 import React, { ReactNode, useEffect, useRef, useState } from 'react';
 import colorMXID from '../../../util/colorMXID';
+import { BannerPicture } from '../../components/banner';
 import { useAvatarMedia } from '../../hooks/useAvatarMedia';
 import { usePictureHue } from '../../hooks/usePictureNameColor';
 import * as css from './card.css';
-
-/** One banner over the strip, seen from when it can be drawn on. */
-function BannerPicture({ mxc, onDrawn }: { mxc: string; onDrawn: (mxc: string) => void }) {
-  const { src, onError } = useAvatarMedia(mxc, { banner: true, eager: true });
-  const [drawn, setDrawn] = useState(false);
-  if (!src) return null;
-  return (
-    <img
-      className={css.Banner}
-      data-drawn={drawn}
-      data-testid="profile-banner"
-      src={src}
-      alt=""
-      draggable={false}
-      onLoad={() => {
-        setDrawn(true);
-        onDrawn(mxc);
-      }}
-      onError={onError}
-    />
-  );
-}
 
 /**
  * The top of the card: a strip in the person's colors, and their banner over
@@ -60,10 +39,6 @@ export function Strip({
   useEffect(() => {
     if (banner !== undefined) setHigh(true);
   }, [banner]);
-  // Another banner takes the place of this one when it can be drawn.
-  const [drawn, setDrawn] = useState<string>();
-  const layers =
-    banner === undefined ? [] : [...new Set([drawn, banner])].filter((mxc) => mxc !== undefined);
 
   return (
     <div
@@ -81,9 +56,7 @@ export function Strip({
           draggable={false}
         />
       )}
-      {layers.map((mxc) => (
-        <BannerPicture key={mxc} mxc={mxc} onDrawn={setDrawn} />
-      ))}
+      <BannerPicture banner={banner} />
       <div className={css.Plates} data-own={own}>
         {children}
       </div>

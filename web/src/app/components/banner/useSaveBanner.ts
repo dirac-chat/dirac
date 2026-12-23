@@ -2,7 +2,7 @@ import { useAskUploadLimit } from '../../hooks/useAskUploadLimit';
 import { useMediaClient } from '../../hooks/useMediaClient';
 import { useSetBanner } from '../../hooks/useProfile';
 import { avatarGeneration, avatarSessionActive } from '../../utils/media/avatarSession';
-import { seedAvatarMedia } from '../../utils/media/loadAvatarMedia';
+import { seedBanner } from '../../utils/media/bannerMedia';
 import type { PreparedPackMedia } from '../../utils/media/preparePackMedia';
 import { useUploader } from '../../utils/upload';
 import { prepareBanner } from './bannerFile';
@@ -53,7 +53,7 @@ export const useSaveBanner = () => {
       check();
     }
     // Spares fetching what is here; without it the picture is fetched.
-    await seedAvatarMedia(media, upload.mxc, file, true, generation, true).catch(() => undefined);
+    await seedBanner(media, upload.mxc, file).catch(() => undefined);
     check();
     say('Saving…');
     await set(upload.mxc);

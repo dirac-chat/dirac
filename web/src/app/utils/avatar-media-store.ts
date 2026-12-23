@@ -9,6 +9,13 @@ import { pageKeptByBackend } from '../../backend/pageStorage';
 // `used`, by key; a record's own `lastUsed` is when it was written.
 export const AVATAR_ENTRY_BYTES = 2 * 1024 * 1024;
 export const AVATAR_TOTAL_BYTES = 32 * 1024 * 1024;
+/**
+ * Moving banners are larger, and have room of their own: they never take that
+ * of the pictures.
+ */
+const MOVING_ENTRY_BYTES = 10 * 1024 * 1024;
+const MOVING_TOTAL_BYTES = 40 * 1024 * 1024;
+const isMovingBanner = (key: IDBValidKey) => String(key).endsWith('"banner","moving"]');
 type RecordValue = { blob: Blob; bytes: number; lastUsed: number };
 const lastUse = (record: { lastUsed: number }, used: unknown) =>
   Math.max(record.lastUsed, typeof used === 'number' ? used : 0);
@@ -76,7 +83,9 @@ export const readAvatarMedia = async (key: string): Promise<{ blob?: Blob; epoch
 };
 
 export const writeAvatarMedia = async (key: string, blob: Blob, epoch?: number): Promise<void> => {
-  if (epoch === undefined || blob.size > AVATAR_ENTRY_BYTES) return;
+  const moving = isMovingBanner(key);
+  if (epoch === undefined || blob.size > (moving ? MOVING_ENTRY_BYTES : AVATAR_ENTRY_BYTES)) return;
+  const most = moving ? MOVING_TOTAL_BYTES : AVATAR_TOTAL_BYTES;
   try {
     const db = await open();
     await new Promise<void>((resolve, reject) => {
@@ -94,7 +103,7 @@ export const writeAvatarMedia = async (key: string, blob: Blob, epoch?: number):
         cursor.onsuccess = () => {
           const entry = cursor.result;
           if (entry) {
-            if (entry.primaryKey !== key) {
+            if (entry.primaryKey !== key && isMovingBanner(entry.primaryKey) === moving) {
               records.push({
                 key: entry.primaryKey,
                 bytes: entry.value.bytes,
@@ -113,7 +122,7 @@ export const writeAvatarMedia = async (key: string, blob: Blob, epoch?: number):
             .map((record) => ({ ...record, lastUsed: lastUse(record, usedAt.get(record.key)) }))
             .sort((a, b) => a.lastUsed - b.lastUsed)
             .forEach((record) => {
-              if (total > AVATAR_TOTAL_BYTES) {
+              if (total > most) {
                 media.delete(record.key);
                 used.delete(record.key);
                 total -= record.bytes;
