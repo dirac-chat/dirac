@@ -16,7 +16,7 @@ import { inAppUnavailable, ssoInApp } from '../../../utils/desktop';
 import { tellAlreadySignedIn } from '../../../utils/alreadySignedIn';
 import { finishSsoDeparture, leaveAuthHistory } from '../authHistory';
 import { useAuthFlow } from '../authFlow';
-import { LeftLogin, dropLeftLogin, tellLeftLogin } from '../leftLogin';
+import { LeftLogin, dropLeftLogin, takeLogin, tellLeftLogin } from '../leftLogin';
 import {
   CanceledSignIn,
   endGivenUp,
@@ -483,6 +483,7 @@ export const useLoginComplete = (
     setSwitchFailure(undefined);
     waitsFor.current = undefined;
     if (!account) return undefined;
+    takeLogin(account);
     if (openAccount) {
       openAccount({ account, switched, sessionLeft, ssoAttempt, recovery });
       return undefined;

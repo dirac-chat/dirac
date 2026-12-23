@@ -448,6 +448,30 @@ await signInSuite((check) => {
   );
 
   check(
+    'one answered in the moment its page goes opens it as well',
+    { start: { servers } },
+    async (view) => {
+      const { page } = view;
+      const holds = ['auth.loginPassword', 'auth.discover other.example'];
+      for (const order of [holds, holds.toReversed()]) {
+        for (const what of holds) await view.play('hold', what);
+        await view.logIn();
+        await page.getByRole('status', { name: 'Signing in' }).waitFor();
+        await view.server.fill('other.example');
+        await view.server.press('Enter');
+        await eventually(async () => (await view.asked('auth.discover')).length, 2);
+        await page.evaluate((both) => both.forEach((one) => window.signIn.release(one)), order);
+        await view.inside();
+        // Anew, as nobody signed in here yet.
+        await page.evaluate(() => window.localStorage.clear());
+        await view.open('/login/example.org');
+        await page.reload();
+        await view.username.waitFor();
+      }
+    }
+  );
+
+  check(
     'one whose account still starts as its page is left opens it too',
     { start: { servers } },
     async (view) => {
