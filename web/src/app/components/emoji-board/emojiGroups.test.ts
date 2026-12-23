@@ -10,12 +10,12 @@ import { EmojiBoardTab, EmojiType } from './types';
 /** What a hook gives on two renders of the same component. */
 const twice = <T>(hook: () => T): [T, T] => {
   const given: T[] = [];
-  const Probe = () => {
+  function Probe() {
     const [again, setAgain] = useState(false);
     given.push(hook());
     if (!again) setAgain(true);
     return null;
-  };
+  }
   renderToString(createElement(Probe));
   assert.equal(given.length, 2);
   return [given[0], given[1]];
