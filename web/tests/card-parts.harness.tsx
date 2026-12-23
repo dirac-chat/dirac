@@ -306,14 +306,18 @@ const ICONS: [string, { joinRule?: string; roomType?: string }, keyof typeof Ico
 ];
 
 function Avatars() {
-  const { src } = useView({ src: params.get('src') ?? undefined });
+  const { src, userId, roomId } = useView({
+    src: params.get('src') ?? undefined,
+    userId: '@someone:example.org',
+    roomId: '!room:example.org',
+  });
   return (
     <MediaClientProvider value={mediaClient}>
       <Box gap="200" style={{ padding: 20 }}>
         <Avatar data-testid="user">
           <UserAvatar
             className="own"
-            userId="@someone:example.org"
+            userId={userId}
             src={src}
             alt="Someone"
             renderFallback={() => <span data-testid="user-initial">so</span>}
@@ -321,7 +325,7 @@ function Avatars() {
         </Avatar>
         <Avatar data-testid="room">
           <RoomAvatar
-            roomId="!room:example.org"
+            roomId={roomId}
             src={src}
             alt="A room"
             renderFallback={() => <span data-testid="room-initial">ro</span>}

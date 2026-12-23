@@ -64,6 +64,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Calls work through a Dirac server and in the desktop app's browser tabs also where a homeserver's call server is under a path of its address, such as `example.org/livekit/sfu`.
 - Turning a tablet, or making the window narrower or wider, no longer starts the room list and the open page over when Dirac changes between its phone layout and the one with everything side by side: where you had scrolled to and what you were typing stay.
 - When you create a room or space, the choice you have made stays recognizable under the pointer, and a choice that is disabled no longer lights up.
+- When someone changes their avatar, or a room its picture, the old one stays until the new one has loaded. Before, initials showed in between.
 
 ## [v2.0.0-alpha.17] - 2026-12-22
 

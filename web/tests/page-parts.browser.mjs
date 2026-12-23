@@ -134,6 +134,13 @@ const wideFrame = async () => {
       assert.equal(shown.left, 66 + column + 1, `the page starts after a line at ${what}`);
       assert.equal(shown.right, width, `the page ends at the window at ${what}`);
       assert.equal(shown.height, 900);
+      // Content that neither wraps nor shrinks makes the page no larger.
+      await page.getByTestId('page-content').evaluate((el) => {
+        const block = document.createElement('div');
+        block.style.cssText = 'width:3000px;height:3000px';
+        el.append(block);
+      });
+      assert.deepEqual(await box(page.getByTestId('page')), shown, `its content at ${what}`);
     }
     await page.close();
   }
@@ -236,7 +243,9 @@ const kept = async () => {
 
 /** What stands where, and on which color, for one frame to be compared with another. */
 const arrangement = (page) =>
-  page.evaluate(() => {
+  page.evaluate(async () => {
+    // A line is lower in the font that stands in while the app's own loads.
+    await document.fonts.ready;
     const ids = [
       'client-layout',
       'client-rail',

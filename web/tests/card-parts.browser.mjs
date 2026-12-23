@@ -429,6 +429,10 @@ const avatars = async () => {
   const held = new Promise((resolve) => {
     release = () => resolve(undefined);
   });
+  let releaseNext = () => {};
+  const heldNext = new Promise((resolve) => {
+    releaseNext = () => resolve(undefined);
+  });
   const page = await open('avatars', {
     query: `&src=${encodeURIComponent(media('slow'))}`,
     prepare: async (it) => {
@@ -441,6 +445,8 @@ const avatars = async () => {
           return;
         }
         if (pathname.endsWith('/slow')) await held;
+        if (pathname.endsWith('/next')) await heldNext;
+        if (pathname.endsWith('/never')) return;
         await route.fulfill({ contentType: 'image/png', headers, body: picture });
       });
       await it.route('https://pictures.example.org/**', async (route) => {
@@ -474,6 +480,61 @@ const avatars = async () => {
     assert.equal(await page.getByTestId(`${id}-initial`).count(), 0);
   }
   assert.equal(await page.locator('[data-testid="user"] img.own').count(), 1);
+  // Another picture takes the place of the first once it has loaded: until
+  // then that one stays, the same element without a frame of the letter.
+  const images = page.locator('[data-testid="user"] img, [data-testid="room"] img');
+  const first = await images.evaluateAll((all) =>
+    all.map((el) => {
+      el.setAttribute('data-first', '');
+      return el.getAttribute('src');
+    })
+  );
+  const letters = await page.evaluateHandle(() => {
+    let count = 0;
+    new MutationObserver(() => {
+      count += document.querySelectorAll('[data-testid$="-initial"]').length;
+    }).observe(document.body, { childList: true, subtree: true });
+    return () => count;
+  });
+  const shown = () =>
+    images.evaluateAll((all) =>
+      all.map((el) => [
+        el.getAttribute('src'),
+        el.hasAttribute('data-first'),
+        el.getAttribute('data-image-loaded'),
+      ])
+    );
+  await change(page, { src: media('next') });
+  while (!asked.includes('next')) await page.waitForTimeout(25);
+  await page.waitForTimeout(100);
+  assert.deepEqual(
+    await shown(),
+    first.map((src) => [src, true, 'true']),
+    'the picture stays while the next is on its way'
+  );
+  releaseNext();
+  await page.waitForFunction((before) => {
+    const all = [...document.querySelectorAll('img[data-first][data-image-loaded="true"]')];
+    return all.length === 2 && all.every((el) => !before.includes(el.getAttribute('src')));
+  }, first);
+  assert.equal(await letters.evaluate((count) => count()), 0, 'no letter in between');
+  // Someone else in the same place never has the picture of the one before.
+  await change(page, {
+    src: media('never'),
+    userId: '@other:example.org',
+    roomId: '!other:example.org',
+  });
+  for (const [id] of who) {
+    await page.getByTestId(`${id}-initial`).waitFor();
+    assert.equal(await page.locator(`[data-testid="${id}"] img`).count(), 0);
+  }
+  // Nor does one whose picture is removed keep it.
+  await change(page, { src: media('again') });
+  for (const [id] of who) await page.locator(`[data-testid="${id}"] img`).waitFor();
+  await change(page, { src: undefined });
+  assert.equal(await images.count(), 0, 'a removed picture is gone at once');
+  await change(page, { src: media('again') });
+  for (const [id] of who) await page.locator(`[data-testid="${id}"] img`).waitFor();
   // One that cannot be shown leaves the letter in its place.
   const refused = page.waitForResponse((response) => /\/broken(\?|$)/.test(response.url()));
   await change(page, { src: media('broken') });
@@ -658,6 +719,7 @@ const helpers = async () => {
     return { right, middle: (up + bottom) / 2, height: bottom - up };
   });
   assert.ok(place.width <= 200, 'the tip stays narrow');
+  assert.equal(place.height, 66, 'one line of a title over two of text');
   assert.ok(Math.abs(place.left - mark.right - 10) < 0.1, 'at the right of the badge');
   assert.ok(Math.abs((place.top + place.bottom) / 2 - mark.middle) < 0.6);
   await page.mouse.move(0, 0);

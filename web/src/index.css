@@ -112,42 +112,25 @@ a[target='_blank'] {
   }
 }
 
-a {
-  color: var(--tc-link);
-  text-decoration: none;
-}
-
-a:hover {
-  text-decoration: underline;
-}
-
-/* A link in a spoiler is neither seen nor followed before the spoiler is opened. */
-[data-mx-spoiler][aria-pressed='true'] a {
-  color: transparent;
-  pointer-events: none;
-}
-
-b {
-  font-weight: 500;
-}
-
-label {
+/* Controls have nothing of the system's look, and take their type from the text around them. */
+:is(button, label, textarea) {
   margin: 0;
   padding: 0;
 }
 
-button,
-textarea {
-  margin: 0;
-  padding: 0;
-  border: none;
-  background: none;
+:is(button, textarea) {
+  border: 0;
+  background-color: transparent;
   color: inherit;
+  letter-spacing: inherit;
+  line-height: inherit;
   font-family: inherit;
   font-size: inherit;
   font-weight: inherit;
-  line-height: inherit;
-  letter-spacing: inherit;
+}
+
+:is(input, textarea) {
+  appearance: none;
 }
 
 button {
@@ -155,9 +138,24 @@ button {
   text-align: inherit;
 }
 
-input,
-textarea {
-  appearance: none;
+b {
+  font-weight: 500;
+}
+
+/* A link shows its line under the pointer alone. */
+a {
+  color: var(--tc-link);
+  text-decoration-line: none;
+}
+
+a:hover {
+  text-decoration-line: underline;
+}
+
+/* Until a spoiler is opened, the links in it are as hidden as its words, and lead nowhere. */
+[data-mx-spoiler][aria-pressed='true'] a {
+  pointer-events: none;
+  color: transparent;
 }
 
 audio:not([controls]) {

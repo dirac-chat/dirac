@@ -271,6 +271,36 @@ const checkCreateResized = async () => {
   await done();
 };
 
+/**
+ * A page of no list stands alone beside the rail of a wide window, from its
+ * edge to the window's, and has Home's list behind it on a phone alone, also
+ * where the window became one or the other.
+ */
+const checkNoListBeside = async (path) => {
+  const { page, done } = await open({ width: 1000 }, path);
+  for (const width of [1000, 600, 1000]) {
+    // eslint-disable-next-line no-await-in-loop
+    await page.setViewportSize({ width, height: 844 });
+    const phone = width === 600;
+    const why = `${path} at ${width}`;
+    // eslint-disable-next-line no-await-in-loop
+    await eventually(async () => {
+      assert.equal(await lounge(page).count(), phone ? 1 : 0, `${why}: Home's list`);
+      // What is on top right beside the rail, and at the window's edge, is
+      // what the page's own control stands in.
+      const own = path === '/create' ? spaceName(page) : page.getByText('Join', { exact: true });
+      const reaches = await own.first().evaluate((control, narrow) => {
+        const rail = document.querySelector('[data-testid="client-rail"]').getBoundingClientRect();
+        return [narrow ? 2 : rail.right + 2, window.innerWidth - 2].map((x) =>
+          document.elementFromPoint(x, window.innerHeight - 100).contains(control)
+        );
+      }, phone);
+      assert.deepEqual(reaches, [true, true], `${why}: the page from edge to edge`);
+    });
+  }
+  await done();
+};
+
 /** "+" and Join with Address, for a space the account is not in yet. */
 const checkJoin = async (view) => {
   const why = (what) => `${view.name}, a space to join, ${what}`;
@@ -339,6 +369,7 @@ try {
     ...VIEWS.map((view) => () => checkCreate(view)),
     ...VIEWS.map((view) => () => checkJoin(view)),
     checkCreateResized,
+    ...['/create', '/!elsewhere:example.org/'].map((path) => () => checkNoListBeside(path)),
     ...['/create', '/!elsewhere:example.org/'].map((path) => () => checkSystemBack(path)),
     // A narrow window has the phone's layout, which the phones go through.
     ...VIEWS.filter(({ phone, touch }) => touch || !phone).flatMap((view) => [

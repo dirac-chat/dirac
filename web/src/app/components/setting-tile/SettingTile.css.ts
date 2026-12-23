@@ -1,19 +1,39 @@
 import { style } from '@vanilla-extract/css';
+import { config } from 'folds';
 
-// On a phone a control that does not fit beside its text wraps below it, so
-// the title and description keep most of the width instead of being squeezed
-// into a narrow column. A switch still fits beside its text.
-// The width is MOBILE_BREAKPOINT of useScreenSize, where Settings become the phone layout.
+// MOBILE_BREAKPOINT of useScreenSize, where Settings become the phone layout.
 const phone = '(max-width: 750px)';
 
-export const SettingTileRow = style({
+// On a phone the words claim most of the width, and a control that does not
+// fit beside them goes below instead of squeezing them into a narrow column.
+// A switch still fits beside its words.
+export const tile = style({
+  display: 'flex',
+  alignItems: 'center',
+  gap: config.space.S300,
   '@media': { [phone]: { flexWrap: 'wrap' } },
 });
 
-export const SettingTileText = style({
-  '@media': { [phone]: { flexBasis: '60%', minWidth: 0 } },
+/** The control always has a line of its own, and what comes first stands at the top. */
+export const stacked = style({ flexWrap: 'wrap', alignItems: 'flex-start' });
+
+export const before = style({ display: 'flex', flexShrink: 0 });
+
+export const words = style({
+  display: 'flex',
+  flexDirection: 'column',
+  gap: config.space.S100,
+  flexGrow: 1,
+  minWidth: 0,
+  '@media': { [phone]: { flexBasis: '60%' } },
+  // Beside what comes first, however long they are.
+  selectors: { [`${stacked} > &`]: { flexBasis: 0 } },
 });
 
-export const SettingTileAfter = style({
-  '@media': { [phone]: { maxWidth: '100%', minWidth: 0 } },
+export const control = style({
+  display: 'flex',
+  flexShrink: 0,
+  minWidth: 0,
+  '@media': { [phone]: { maxWidth: '100%' } },
+  selectors: { [`${stacked} > &`]: { flexBasis: '100%' } },
 });

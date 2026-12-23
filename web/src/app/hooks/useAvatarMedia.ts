@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useLayoutEffect, useState, useSyncExternalStore } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react';
 import { useMediaClient } from './useMediaClient';
 import { useReducedMotion } from './useCachedMediaSrc';
 import { observeIntersection } from '../utils/media/packMediaVisibility';
@@ -11,6 +18,7 @@ import {
 } from '../utils/media/avatarSession';
 import { loadAvatarMedia } from '../utils/media/loadAvatarMedia';
 import {
+  type AvatarImage,
   getAvatarImage,
   prepareAvatarImage,
   retainAvatarImage,
@@ -60,9 +68,18 @@ const observeAvatarResize = (element: Element, callback: () => void): (() => voi
 
 // Existing resolved Matrix URLs are accepted at the component boundary. The
 // actual fetch is rebuilt from MXC and measured CSS size, not the caller's URL size.
+//
+// `owner` is whose picture it is. With it, a picture that is replaced by
+// another of the same owner stays until that one can be shown or has failed.
 export const useAvatarMedia = (
   source?: string,
-  options?: { size?: number; eager?: boolean; original?: boolean; enabled?: boolean }
+  options?: {
+    size?: number;
+    eager?: boolean;
+    original?: boolean;
+    enabled?: boolean;
+    owner?: string;
+  }
 ) => {
   const mx = useMediaClient();
   // Every homeserver this app works with serves media to logged-in users only.
@@ -94,14 +111,8 @@ export const useAvatarMedia = (
   const size = fixedSize ?? (eager ? avatarSize(64, dpr) : pixels);
   const original = !!options?.original;
   const animated = original || !reduced;
-  const key = JSON.stringify([
-    mxc ?? source,
-    size,
-    authentication,
-    animated,
-    original,
-    avatarClientScope(mx),
-  ]);
+  const scope = avatarClientScope(mx);
+  const key = JSON.stringify([mxc ?? source, size, authentication, animated, original, scope]);
   const [failedKey, setFailedKey] = useState<string>();
   const [attempt, setAttempt] = useState(0);
   const usable = enabled && (size > 0 || original) && avatarSessionActive(mx, generation);
@@ -117,8 +128,21 @@ export const useAvatarMedia = (
   const image = useSyncExternalStore(subscribe, snapshot);
   // A remount can use a decoded cache hit before the intersection observer's
   // first callback. Still wait for that callback before starting new loads.
-  const shown = (visible !== false || eager) && failedKey !== key ? image : undefined;
-  useLayoutEffect(() => (shown ? retainAvatarImage(key, shown) : undefined), [key, shown]);
+  const showable = cacheable && (visible !== false || eager) && failedKey !== key;
+  // The last picture shown, and for whom: another person, room or sign-in in
+  // the same place never sees it.
+  const lastRef = useRef<{ key: string; image: AvatarImage; shownFor: string }>(undefined);
+  const shownFor =
+    options?.owner === undefined ? undefined : JSON.stringify([options.owner, scope]);
+  const last = lastRef.current;
+  // Not one of the same key: that one was dropped, as when the cache is cleared.
+  const replaced = !image && last?.shownFor === shownFor && last?.key !== key ? last : undefined;
+  const shown = showable ? image ?? replaced?.image : undefined;
+  const shownKey = replaced?.key ?? key;
+  useLayoutEffect(() => {
+    lastRef.current = shown && shownFor ? { key: shownKey, image: shown, shownFor } : undefined;
+    return shown && retainAvatarImage(shownKey, shown);
+  }, [shown, shownKey, shownFor]);
 
   const active = usable && (visible || eager);
   useEffect(() => {

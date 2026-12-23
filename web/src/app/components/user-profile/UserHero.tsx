@@ -19,7 +19,7 @@ type UserHeroProps = {
 };
 export function UserHero({ userId, avatarUrl, presence }: UserHeroProps) {
   const [viewAvatar, setViewAvatar] = useState(false);
-  const preview = useAvatarMedia(avatarUrl, { size: 128, eager: true });
+  const preview = useAvatarMedia(avatarUrl, { size: 128, eager: true, owner: userId });
 
   return (
     <Box direction="Column" className={css.UserHero}>
