@@ -255,11 +255,11 @@ await check('a page opened from another sheet stays, and Back leaves it', async 
   const at = () => page.evaluate(() => window.location.hash);
   await until(at, (got) => got === '#/home/', 'the list shows');
   await button('Add').click();
-  await sheets().getByText('Create Space').click();
-  await until(at, (got) => got.startsWith('#/create'), 'the page is opened');
+  await sheets().getByText('Explore Rooms').click();
+  await until(at, (got) => got.startsWith('#/explore/'), 'the page is opened');
   await sheetsOpen(0, 'the sheet closes');
   await settled();
-  assert.match(await at(), /^#\/create/);
+  assert.match(await at(), /^#\/explore\//);
   await back();
   await until(at, (got) => got === '#/home/', 'one step back');
   await settled();
