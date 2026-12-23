@@ -341,10 +341,13 @@ check(
     assert.match(words, /could not be loaded\. The homeserver could not be reached\./);
     assert.deepEqual(await rows(), ['welcome', 'news', 'general', 'astro', 'trips', 'talk']);
     assert.ok(!(await main.innerText()).includes('!'));
-    await at.world(() => {
-      window.spacePage.world.listing = 'answer';
-    });
-    await group(SPACE).getByRole('button', { name: 'Try again' }).click();
+    // At once: a while later it is asked again by itself, and the button is gone.
+    await group(SPACE)
+      .getByRole('button', { name: 'Try again' })
+      .evaluate((button) => {
+        window.spacePage.world.listing = 'answer';
+        button.click();
+      });
     await eventually(rows, TOP_ROOMS);
     await eventually(() => main.getByRole('alert').count(), 0);
     await at.done();
@@ -825,6 +828,11 @@ check(
 check('with one account the page does not say whose it is', async (view) => {
   const several = await open(view);
   await several.main.getByText('Mika Arai').first().waitFor({ state: 'attached' });
+  if (view === 'phone') {
+    // The picture alone, with no room beside it.
+    const { width } = await several.main.getByTestId('page-account').boundingBox();
+    assert.equal(width, 30);
+  }
   await several.done();
   const one = await open(view, 'accounts=1');
   assert.equal(await one.main.getByText('Mika Arai').count(), 0);
@@ -872,6 +880,10 @@ check('nothing sticks out, every control has a name and its size', async (view) 
 /** Where the headings, rows and notices stand, and what stands in them, to a tenth of a pixel. */
 const measured = (main) =>
   main.evaluate((page) => {
+    // Out of sight a row is not laid out, and has a height that is only guessed.
+    page.querySelectorAll('[data-row]').forEach((row) => {
+      row.style.contentVisibility = 'visible';
+    });
     const round = (value) => Math.round(value * 10) / 10;
     const inside = (one, what) => {
       const outer = one.getBoundingClientRect();

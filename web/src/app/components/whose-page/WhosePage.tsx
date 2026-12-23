@@ -17,7 +17,8 @@ export function WhosePage({ phone }: { phone: boolean }) {
   return (
     <span
       className={frame.Whose}
-      style={phone ? { padding: '0 5px' } : undefined}
+      // The picture alone needs no room for a name, and gives none of its own away.
+      style={phone ? { padding: '0 5px', minWidth: 0, flexShrink: 0 } : undefined}
       title={own.account}
       data-testid="page-account"
     >

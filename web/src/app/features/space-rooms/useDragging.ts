@@ -3,6 +3,10 @@ import type { Move } from './arrange';
 import { DropGroup, Span, edgeScroll, groupDrop, roomDrop } from './drop';
 import type { Movable } from './useArranging';
 
+/** The milliseconds of the frame `edgeScroll` is given for, and the most one counts for. */
+const FRAME = 1000 / 60;
+const LONGEST_FRAME = 100;
+
 const spanOf = (element: Element, id: string): Span => {
   const { top, bottom } = element.getBoundingClientRect();
   return { id, top, bottom };
@@ -47,6 +51,9 @@ export const useDragging = ({
       let x = evt.clientX;
       let target: Move | undefined;
       let frame = 0;
+      let drawnAt: number | undefined;
+      // Less than a pixel is kept for the next frame: not every browser scrolls by it.
+      let rest = 0;
 
       const find = (): (Move & { line: number }) | undefined => {
         const sections = all(area, '[data-group]');
@@ -83,7 +90,7 @@ export const useDragging = ({
         return drop && { ...what, to: drop.spaceId, before: drop.before, line: drop.line };
       };
 
-      const draw = () => {
+      const draw = (now: number) => {
         // Its row was taken off the page, as when someone else removed it from
         // the space: no event of the pointer reaches the grip any more.
         if (!grip.isConnected) {
@@ -91,7 +98,14 @@ export const useDragging = ({
           return;
         }
         const { top, bottom, left, right } = area.getBoundingClientRect();
-        area.scrollTop += edgeScroll(y, top, bottom);
+        // As far in a second on every screen, however many frames it draws; one
+        // that was held up does not leap.
+        const frames = Math.min(now - (drawnAt ?? now), LONGEST_FRAME) / FRAME;
+        drawnAt = now;
+        rest += edgeScroll(y, top, bottom) * frames;
+        const whole = Math.trunc(rest);
+        rest -= whole;
+        area.scrollTop += whole;
         lifted.style.transform = `translateY(${y - startY + area.scrollTop - startScroll}px)`;
         // Beside the page there is no place: let go there, it goes back.
         const beside = x < left || x > right || y < top || y > bottom;
@@ -132,7 +146,7 @@ export const useDragging = ({
         x = up.clientX;
         y = up.clientY;
         cancelAnimationFrame(frame);
-        draw();
+        draw(performance.now());
         end(true);
       });
       const cancel = mine(() => end(false));
