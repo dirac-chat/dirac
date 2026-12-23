@@ -30,7 +30,7 @@ import { Image, MediaControl, Video } from './media';
 import { ImageViewer } from './image-viewer';
 import { PdfViewer } from './Pdf-viewer';
 import { TextViewer } from './text-viewer';
-import { testMatrixTo } from '../plugins/matrix-to';
+import { previewedUrls } from '../utils/previewedUrls';
 import { IImageContent } from '../../types/matrix/common';
 import { NotificationTextProvider } from './NotificationText';
 
@@ -93,11 +93,11 @@ export function MessageContent({
   showDeveloperTools,
 }: RenderMessageContentProps) {
   const renderUrlsPreview = (urls: string[], spoileredUrls?: SpoileredUrls) => {
-    const filteredUrls = urls.filter((url) => !testMatrixTo(url));
-    if (filteredUrls.length === 0) return undefined;
+    const previewed = previewedUrls(urls);
+    if (previewed.length === 0) return undefined;
     return (
       <UrlPreviewHolder data-copy="skip" data-testid="url-previews">
-        {filteredUrls.map((url) => (
+        {previewed.map((url) => (
           <UrlPreviewCard
             key={url}
             url={url}
