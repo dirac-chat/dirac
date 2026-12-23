@@ -817,6 +817,32 @@ try {
     await done();
   }
 
+  // --- Logging out with message keys that did not reach the backup: said, and
+  // said again once they did, without the buttons moving away.
+  {
+    const { page, done } = await open({ page: 'GeneralPage' });
+    const { ask, confirm, cancel } = logout(page);
+    const change = (backup) =>
+      page.evaluate((next) => window.settingsHarness.changeKeyBackup(next), backup);
+    const notSaved = page.getByText('Message Keys Not Saved Yet');
+    const saved = page.getByText('Message Keys Saved');
+    await ask.click();
+    await confirm.waitFor();
+    assert.equal(await notSaved.count(), 0, 'nothing waits');
+    await cancel.click();
+    await change({ uploadFailed: true });
+    await ask.click();
+    await notSaved.waitFor();
+    await change({ uploadFailed: false, waiting: 40 });
+    assert.equal(await notSaved.count(), 1, 'some still wait');
+    await change({ waiting: 0 });
+    await saved.waitFor();
+    assert.equal(await notSaved.count(), 0);
+    await change({ backupAvailable: false });
+    await page.getByText('No Message Backup').waitFor();
+    await done();
+  }
+
   // --- Deleting the account: asked once more, with the messages or without.
   for (const erase of [false, true]) {
     const { page, done } = await open({

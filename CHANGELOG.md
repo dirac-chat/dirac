@@ -4,6 +4,10 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+### Encryption
+
+- Logging out warns you when keys of your encrypted messages have not reached your message backup yet, and tells you once they have. It also warns you when your account has no message backup. Dirac said nothing, and the messages could be lost for good.
+
 ## [v2.0.0-alpha.19] - 2026-12-23
 
 ### Recent mentions and pinned messages

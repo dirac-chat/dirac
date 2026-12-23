@@ -21,6 +21,7 @@ import type {
   IndexState,
   IndexedRoom,
   JsonValue,
+  KeyBackup,
   PrefetchState,
   Session,
 } from '../src/backend/protocol.gen';
@@ -326,6 +327,19 @@ backend.value(
   }
 );
 backend.value('ownPresence', {}, { presence: 'online', disabled: false, untold: false });
+const keyBackup = backend.value(
+  'keyBackup',
+  {},
+  {
+    state: 'enabled',
+    waiting: 0,
+    uploadFailed: false,
+    restored: true,
+    recovering: false,
+    restoreFailed: false,
+    backupAvailable: true,
+  }
+);
 exposeMockBackend(backend);
 
 /** Media at the homeserver's own addresses, which a new avatar must have. */
@@ -375,6 +389,8 @@ const settingsHarness = {
   /** What another device changed in the account's data. */
   setAccountData,
   changeAccount,
+  /** What becomes of the message keys on their way to the backup. */
+  changeKeyBackup: (change: Partial<KeyBackup>) => keyBackup.set({ ...keyBackup.get(), ...change }),
   /** The files the page gave the backend to upload. */
   uploads: () =>
     [...backend.staged].map(([id, file]) => ({ id, type: file.type, size: file.size })),

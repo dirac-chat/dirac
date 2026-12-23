@@ -1,4 +1,4 @@
-import React, { forwardRef, useCallback } from 'react';
+import React, { forwardRef, useCallback, useState } from 'react';
 import { Dialog, Header, config, Box, Text, Button, Spinner, color } from 'folds';
 import { AsyncStatus, useAsyncCallback } from '../hooks/useAsyncCallback';
 import { InfoCard } from './info-card';
@@ -9,6 +9,12 @@ import {
   DeletionNotKnown,
   unresolvedDeletion,
 } from '../features/settings/account/DeletionNotKnown';
+import {
+  BACKUP_DISABLED_EVENT,
+  KEY_BACKUP_EVENT,
+  backupChoice,
+} from '../features/recovery/backupChoice';
+import { logoutLoss } from '../features/recovery/logoutLoss';
 
 type LogoutDialogProps = {
   handleClose: () => void;
@@ -37,10 +43,25 @@ export const LogoutDialog = forwardRef<HTMLDivElement, LogoutDialogProps>(
 
     const ongoingLogout = logoutState.status === AsyncStatus.Loading;
 
-    // What the account's encrypted messages depend on after this device is
-    // gone: recovery, which this device may not have opened or the account
-    // may not have at all.
-    const recovery = session?.recovery;
+    const keyBackup = useStreamValue('keyBackup', {}, account);
+    const backupSetting = useStreamValue('accountData', { type: KEY_BACKUP_EVENT }, account);
+    const oldBackupSetting = useStreamValue(
+      'accountData',
+      { type: BACKUP_DISABLED_EVENT },
+      account
+    );
+    const loss = hasEncryptedRoom
+      ? logoutLoss(session, keyBackup, backupChoice(backupSetting, oldBackupSetting))
+      : undefined;
+    // Keys that reach the backup while the dialog is open: the notice says so
+    // in its place, and the buttons below it stay where they are.
+    const [toldNotSaved, setToldNotSaved] = useState(false);
+    if (loss === 'keysNotSaved' && !toldNotSaved) setToldNotSaved(true);
+    const savedSince =
+      toldNotSaved &&
+      loss === undefined &&
+      session?.recovery === 'enabled' &&
+      keyBackup?.state === 'enabled';
     return (
       <Dialog variant="Surface" ref={ref} tabIndex={-1} data-testid="logout-dialog">
         <Header
@@ -56,18 +77,39 @@ export const LogoutDialog = forwardRef<HTMLDivElement, LogoutDialogProps>(
           </Box>
         </Header>
         <Box style={{ padding: config.space.S400 }} direction="Column" gap="400">
-          {hasEncryptedRoom && recovery === 'incomplete' && (
+          {loss === 'unverified' && (
             <InfoCard
               variant="Critical"
               title="Unverified Device"
               description="Verify your device before logging out to save your encrypted messages."
             />
           )}
-          {hasEncryptedRoom && recovery === 'disabled' && (
+          {loss === 'noRecovery' && (
             <InfoCard
               variant="Critical"
               title="Alert"
               description="Set up recovery before logging out to avoid losing access to your encrypted messages."
+            />
+          )}
+          {loss === 'backupOff' && (
+            <InfoCard
+              variant="Critical"
+              title="No Message Backup"
+              description="The keys of your encrypted messages are only on this device. Export them in Settings > Devices before logging out to avoid losing access to these messages."
+            />
+          )}
+          {loss === 'keysNotSaved' && (
+            <InfoCard
+              variant="Critical"
+              title="Message Keys Not Saved Yet"
+              description="Some keys of your encrypted messages have not reached your message backup yet. If you log out now, you may lose access to these messages. Dirac keeps saving them while it is open."
+            />
+          )}
+          {savedSince && (
+            <InfoCard
+              variant="Success"
+              title="Message Keys Saved"
+              description="All keys of your encrypted messages are in your message backup now."
             />
           )}
           {unresolvedDeletion(deletion) ? (
