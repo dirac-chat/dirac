@@ -105,7 +105,8 @@ export const getRoomIconSrc = (
 };
 
 export const trimReplyFromBody = (body: string): string => {
-  const match = body.match(/^> <.+?> .+\n(>.*\n)*?\n/m);
+  // Only at the start: a quote further down is the message's own.
+  const match = body.match(/^(?=> <.+?> .).+\n(?:>.*\n)*\n/);
   if (!match) return body;
   return body.slice(match[0].length);
 };

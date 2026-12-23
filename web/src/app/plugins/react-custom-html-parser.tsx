@@ -28,7 +28,7 @@ import { NotificationText, useMentionHighlightSuppressed } from '../components/N
 import * as css from '../styles/CustomHtml.css';
 import { getMxIdLocalPart } from '../utils/matrix';
 import { trimReplyFromFormattedBody } from '../utils/room';
-import { EMOJI_PATTERN, sanitizeForRegex, URL_NEG_LB } from '../utils/regex';
+import { ADDRESS_OR_EMOJI_REG_G, sanitizeForRegex } from '../utils/regex';
 import { getHexcodeForEmoji, getShortcodeFor } from './emoji';
 import { findAndReplace } from '../utils/findAndReplace';
 import {
@@ -46,8 +46,6 @@ import type { NotificationPrism } from './react-prism/ReactPrism';
 const ReactPrism = lazyPart<ComponentProps<typeof NotificationPrism>>(() =>
   import('./react-prism/ReactPrism').then((module) => module.NotificationPrism)
 );
-
-const EMOJI_REG_G = new RegExp(`${URL_NEG_LB}(${EMOJI_PATTERN})`, 'g');
 
 export const LINKIFY_OPTS: LinkifyOpts = {
   attributes: {
@@ -219,19 +217,24 @@ export const factoryRenderLinkifyWithMention = (
   return render;
 };
 
-export const scaleSystemEmoji = (text: string): (string | React.JSX.Element)[] =>
-  findAndReplace(
-    text,
-    EMOJI_REG_G,
-    (match, pushIndex) => (
-      <span key={`scaleSystemEmoji-${pushIndex}`} className={css.EmoticonBase}>
-        <span className={css.Emoticon()} title={getShortcodeFor(getHexcodeForEmoji(match[0]))}>
-          {match[0]}
+export const scaleSystemEmoji = (text: string): (string | React.JSX.Element)[] => {
+  const parts: (string | React.JSX.Element)[] = [];
+  let end = 0;
+  Array.from(text.matchAll(ADDRESS_OR_EMOJI_REG_G)).forEach(({ 1: emoji, index = 0 }) => {
+    if (!emoji) return;
+    parts.push(text.slice(end, index));
+    parts.push(
+      <span key={`scaleSystemEmoji-${parts.length}`} className={css.EmoticonBase}>
+        <span className={css.Emoticon()} title={getShortcodeFor(getHexcodeForEmoji(emoji))}>
+          {emoji}
         </span>
       </span>
-    ),
-    (txt) => txt
-  );
+    );
+    end = index + emoji.length;
+  });
+  parts.push(text.slice(end));
+  return parts;
+};
 
 // Render a reply preview from a formatted body, keeping spoiler contents
 // censored. The plain `body` has no spoiler markup, so deriving the preview
