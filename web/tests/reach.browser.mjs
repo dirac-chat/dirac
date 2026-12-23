@@ -155,4 +155,23 @@ mainViewSuite((check) => {
       assert.deepEqual(seen, { cut: true, first: true, last: false });
     }
   );
+
+  check(
+    'who is there shows without telling colors apart',
+    { at: `/home/${HARBOR}` },
+    async (view) => {
+      // The list of members marks nobody as offline: a profile does.
+      const states = { [ADA]: 'online', [CLEO]: 'unavailable', [BRAM]: 'offline' };
+      await view.world('setPresence', states, { [BRAM]: 'Asleep' });
+      const shapeOf = async (word) => {
+        const dot = view.page.getByRole('img', { name: word, exact: true }).first();
+        await dot.waitFor();
+        return dot.evaluate((one) => getComputedStyle(one).backgroundImage);
+      };
+      const shapes = [await shapeOf('Online'), await shapeOf('Away')];
+      await view.page.locator(`button[data-user-id="${BRAM}"][aria-pressed]`).click();
+      shapes.push(await shapeOf('Offline'));
+      assert.equal(new Set(shapes).size, 3, shapes.join('\n'));
+    }
+  );
 });

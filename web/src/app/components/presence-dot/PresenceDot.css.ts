@@ -18,6 +18,9 @@ export const Dot = style({
   border: `${toRem(RING)} solid ${behind}`,
   borderRadius: '50%',
   backgroundClip: 'padding-box',
+  backgroundOrigin: 'padding-box',
+  // Its colors stay in a contrast theme, which would leave nothing of it.
+  forcedColorAdjust: 'none',
 });
 
 export const Size = styleVariants({
@@ -30,8 +33,15 @@ export const Behind = styleVariants({
   Surface: { vars: { [behind]: color.Surface.Container } },
 });
 
+// Each has a shape of its own besides its color: a full dot, a moon, a ring.
 export const Shown = styleVariants({
   online: { backgroundColor: color.Success.Main },
-  unavailable: { backgroundColor: color.Warning.Main },
-  offline: { backgroundColor: color.Secondary.Container },
+  unavailable: {
+    backgroundColor: color.Warning.Main,
+    backgroundImage: `radial-gradient(circle at 22% 22%, ${behind} 45%, transparent 50%)`,
+  },
+  offline: {
+    backgroundColor: `color-mix(in srgb, ${color.Secondary.Main} 60%, ${behind})`,
+    backgroundImage: `radial-gradient(circle, ${behind} 34%, transparent 40%)`,
+  },
 });
