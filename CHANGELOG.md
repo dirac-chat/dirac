@@ -4,6 +4,27 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+### Signing in
+
+- When you add an account by single sign-on, you can take as long as you need on the sign-in page. After ten minutes the sign-in was refused.
+- When you go back from a single sign-on page and then forward to it again, you can still finish the sign-in there. It was refused.
+- When single sign-on cannot start, Dirac says why. The button did nothing.
+- When a homeserver cannot be found or reached on the sign-in page, Try Again asks it again.
+- When a homeserver limits registration for a while, or does not say how to register, Try Again asks it again.
+- A homeserver typed with a slash at its end is shown without it.
+- When you leave the page of a sign-in that is still on its way, by Back or by choosing another homeserver, Dirac opens your account once it is signed in. The sign-in page stayed as if nothing had come of it.
+- When you add an account and choose another homeserver while the window of a single sign-on is open, what you typed stays. It was lost.
+- When your homeserver asks for a step on a page of its own, such as a CAPTCHA, and you closed that page too early, you can open it again.
+- In a browser that blocks all site data, Dirac no longer stays an empty page.
+- When the two passwords you typed to register or to reset your password differ, Dirac says so. The button did nothing.
+- On a phone, the keyboard no longer starts your username, a registration token or a password you have shown with a capital letter. A token pasted with spaces around it is taken, and password managers know the field in which your homeserver asks for your password again.
+- With the keyboard, you go on where you were when a sign-in, a registration or a password reset is refused or given up. The focus was lost.
+- The steps your homeserver asks for, such as a token or an email, can be gone through with the keyboard alone, and screen readers read out why a step was refused.
+- Screen readers name the dialogs of adding an account, of your homeserver's steps and of a password reset, and read out why a single sign-on was refused.
+- While an account you add is being signed in, you can press Cancel or choose another homeserver. Only Escape and Back worked.
+
+## [v2.0.0-alpha.19] - 2026-12-23
+
 ### Recent mentions and pinned messages
 
 - Recent mentions and pinned messages open beside the room, where the members and the search results are, instead of over the messages. The list stays while you go from one message to the next, and the one you opened is marked. The buttons above the room open and close it, and open search results come back as they were.
@@ -82,6 +103,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 - The order and folders of your spaces, and the rooms you pin in your lists, are no longer lost when your homeserver refuses requests or cannot be reached and you close Dirac. What you move or pin there shows at once, and it is added to what you changed on another device meanwhile instead of replacing it.
 - When Dirac starts, your spaces stand in your own order from the first moment. They could show in another order for a blink.
+- A room marked as unread that you read while your homeserver was slow or away stays read when you start Dirac again. Its dot could come back for a moment, or for as long as there was no connection.
 
 ### Everything else
 
@@ -110,25 +132,6 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - On a network that comes and goes, such as a plane's or a train's Wi-Fi, Dirac notices sooner that it is back while you look at the app. What you wrote meanwhile goes out right after messages come in again, where it could wait up to a minute longer.
 - The Wi-Fi of a plane or a hotel answers everything with its sign-in page until you signed in there. Dirac no longer takes that page for your homeserver's answer: no message, reaction or deletion is given up for it, and no picture is replaced by it. If the homeserver's certificate is refused on such a Wi-Fi, Dirac says that its sign-in page may be why.
 - A picture that cannot load without a connection says so and loads by itself once there is one, instead of asking you to press Retry.
-
-### Signing in
-
-- When you add an account by single sign-on, you can take as long as you need on the sign-in page. After ten minutes the sign-in was refused.
-- When you go back from a single sign-on page and then forward to it again, you can still finish the sign-in there. It was refused.
-- When single sign-on cannot start, Dirac says why. The button did nothing.
-- When a homeserver cannot be found or reached on the sign-in page, Try Again asks it again.
-- When a homeserver limits registration for a while, or does not say how to register, Try Again asks it again.
-- A homeserver typed with a slash at its end is shown without it.
-- When you leave the page of a sign-in that is still on its way, by Back or by choosing another homeserver, Dirac opens your account once it is signed in. The sign-in page stayed as if nothing had come of it.
-- When you add an account and choose another homeserver while the window of a single sign-on is open, what you typed stays. It was lost.
-- When your homeserver asks for a step on a page of its own, such as a CAPTCHA, and you closed that page too early, you can open it again.
-- In a browser that blocks all site data, Dirac no longer stays an empty page.
-- When the two passwords you typed to register or to reset your password differ, Dirac says so. The button did nothing.
-- On a phone, the keyboard no longer starts your username, a registration token or a password you have shown with a capital letter. A token pasted with spaces around it is taken, and password managers know the field in which your homeserver asks for your password again.
-- With the keyboard, you go on where you were when a sign-in, a registration or a password reset is refused or given up. The focus was lost.
-- The steps your homeserver asks for, such as a token or an email, can be gone through with the keyboard alone, and screen readers read out why a step was refused.
-- Screen readers name the dialogs of adding an account, of your homeserver's steps and of a password reset, and read out why a single sign-on was refused.
-- While an account you add is being signed in, you can press Cancel or choose another homeserver. Only Escape and Back worked.
 
 ## [v2.0.0-alpha.18] - 2026-12-23
 
