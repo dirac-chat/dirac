@@ -87,6 +87,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - When a new address for a room is refused after you pressed Cancel, the settings still say so.
 - Removing a picture also clears the message about an earlier one that could not be uploaded, and its Try again.
 - With several accounts, what notifies you, your keywords and what others see of you say that they are the same for all your accounts on this device.
+- When your device has no room left to keep a setting you changed, the settings say that it counts only until you close Dirac.
 
 ### Messages and pictures
 

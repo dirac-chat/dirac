@@ -49,6 +49,12 @@ export const useSettingInfo = (name: SettingName, account?: string): SettingInfo
   return useSyncExternalStore(subscribe, () => settings.info(name, of));
 };
 
+const subscribeToKeeping = (listener: () => void) => settings.device.subscribeKeeping(listener);
+
+/** Whether the device has kept every setting changed here; else they go with the page. */
+export const useDeviceKeepsAll = (): boolean =>
+  useSyncExternalStore(subscribeToKeeping, () => settings.device.keepsAll);
+
 const subscribeToSets = (listener: () => void) =>
   settings.layer?.subscribe(listener) ?? (() => undefined);
 

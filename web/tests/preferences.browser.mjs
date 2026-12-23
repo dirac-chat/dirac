@@ -1384,6 +1384,37 @@ check(
   }
 );
 
+check('a change the device cannot keep is said until it can', async (view) => {
+  const at = await open(view, { at: 'settings=messages' });
+  const { page, settings, row, done } = at;
+  const said = settings.getByText('This device could not keep your last change.', { exact: false });
+  await flip('joins')(at);
+  assert.equal(await said.count(), 0);
+  await page.evaluate(() => {
+    const { setItem } = Storage.prototype;
+    document.body.dataset.full = 'yes';
+    Storage.prototype.setItem = function keep(key, value) {
+      if (key === 'settings' && document.body.dataset.full) {
+        throw new DOMException('Full', 'QuotaExceededError');
+      }
+      setItem.call(this, key, value);
+    };
+  });
+  await flip('markdown')(at);
+  await said.waitFor();
+  assert.equal(await row('markdown').getByRole('switch').getAttribute('aria-checked'), 'false');
+  await page.evaluate(() => {
+    delete document.body.dataset.full;
+  });
+  await flip('joins')(at);
+  await said.waitFor({ state: 'detached' });
+  assert.equal(
+    await page.evaluate(() => JSON.parse(localStorage.getItem('settings')).isMarkdown),
+    false
+  );
+  await done();
+});
+
 /** @type {[name: string, at: string, query: string][]} */
 const PAGES = [
   ['menu', 'settings=menu', ''],

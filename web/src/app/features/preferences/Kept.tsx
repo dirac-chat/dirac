@@ -2,6 +2,7 @@ import React from 'react';
 import { Icon, IconSrc, Icons, Text } from 'folds';
 import type { AccountSummary, SettingsLock } from '../../../backend/protocol.gen';
 import {
+  useDeviceKeepsAll,
   useSetting,
   useSettingInfo,
   useSettingsSet,
@@ -109,6 +110,17 @@ function NotTaken({ names, account }: { names: readonly SettingName[]; account?:
   return problem ? <Said icon={Icons.Warning} text={PROBLEMS[problem]} /> : null;
 }
 
+/** The storage of this device is full or closed to the app: what is chosen goes with the page. */
+function NotKeptHere() {
+  if (useDeviceKeepsAll()) return null;
+  return (
+    <Said
+      icon={Icons.Warning}
+      text="This device could not keep your last change. It counts until you close Dirac."
+    />
+  );
+}
+
 const NOTES = {
   carefulAfterReset:
     'After the reset Dirac took the safer choice here. Set again what you want otherwise.',
@@ -133,6 +145,7 @@ export function PageNotices({ page, who }: { page: PageId; who: AccountSummary }
   return (
     <>
       <Differs page={page} />
+      <NotKeptHere />
       {page === 'privacy' && <SaidOnce />}
       {yours && <NotTaken names={PARTS.yours} />}
       {accounts && <NotTaken names={PARTS.accounts} account={who.account} />}

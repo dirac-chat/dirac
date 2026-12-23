@@ -470,6 +470,27 @@ test('what the storage refuses holds in the page and goes with the next change',
   assert.deepEqual(kept(), { pageZoom: 110, hour24Clock: true, isMarkdown: false });
 });
 
+test('it is told when the storage refuses a change, and when it has them all again', () => {
+  const { store, storage } = open({});
+  const told: boolean[] = [];
+  const stop = store.subscribeKeeping(() => told.push(store.keepsAll));
+  store.set('zoom', 110);
+  storage.refuse = true;
+  store.set('zoom', 125);
+  store.set('zoom', 150);
+  assert.deepEqual(told, [false]);
+  storage.refuse = false;
+  store.set('markdown', false);
+  assert.deepEqual(told, [false, true]);
+  // Read again, what is stored counts.
+  storage.refuse = true;
+  store.set('zoom', 100);
+  store.reload();
+  assert.deepEqual(told, [false, true, false, true]);
+  assert.equal(store.get('zoom'), 150);
+  stop();
+});
+
 test('without any storage the settings still work', () => {
   Object.defineProperty(globalThis, 'localStorage', {
     configurable: true,

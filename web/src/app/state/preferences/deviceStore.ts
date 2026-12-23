@@ -27,6 +27,11 @@ export class DeviceStore {
    */
   private readonly lost = new Map<SettingName, unknown>();
 
+  /** Whether the storage has every change made here. */
+  keepsAll = true;
+
+  private readonly keepingListeners = new Set<Listener>();
+
   /** Counts what changed, for `../settings`. */
   changes = 0;
 
@@ -80,6 +85,12 @@ export class DeviceStore {
     this.listeners.set(name, own);
     own.add(listener);
     return () => own.delete(listener);
+  }
+
+  /** Hears when the storage refuses a change, and when it has them all again. */
+  subscribeKeeping(listener: Listener): () => void {
+    this.keepingListeners.add(listener);
+    return () => this.keepingListeners.delete(listener);
   }
 
   /**
@@ -164,5 +175,9 @@ export class DeviceStore {
     changed.forEach((name) =>
       Array.from(this.listeners.get(name) ?? []).forEach((listener) => listener())
     );
+    const keepsAll = this.unstored.size === 0;
+    if (keepsAll === this.keepsAll) return;
+    this.keepsAll = keepsAll;
+    Array.from(this.keepingListeners).forEach((listener) => listener());
   }
 }
