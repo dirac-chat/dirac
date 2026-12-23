@@ -293,11 +293,41 @@ composerSuite((check) => {
     await eventually(() => composer.waiting(), []);
     await composer.holds('Too soon');
     await quote(view).waitFor();
+    await composer.has('a.txt', 'b.txt');
     await view.world('release', 'timeline.sendAttachment');
     await composer.page.waitForTimeout(300);
     // The first was on its way already; the send queue is asked to drop it.
     await composer.sent([HARBOR, 'a.txt']);
     assert.equal((await view.asked('timeline.cancel')).length, 1);
+    await composer.has('a.txt', 'b.txt');
+    await composer.send();
+    await eventually(async () => (await texts(composer)).map(({ replyTo }) => replyTo), ['$tides']);
+    assert.deepEqual(
+      (await composer.files()).slice(1).map(({ text }) => text),
+      ['What a.txt says', 'What b.txt says']
+    );
+  });
+
+  check('with the files that are not gone yet', inHarbor, async (composer, view) => {
+    await composer.open('Harbor Plans');
+    await view.press('High tide is at noon', 'Reply');
+    await quote(view).waitFor();
+    await composer.attach(words('a.txt'), words('b.txt'), words('c.txt'));
+    await composer.has('a.txt', 'b.txt', 'c.txt');
+    // The first goes through, the second does not.
+    await view.world('hold', 'timeline.sendAttachment');
+    await composer.send();
+    await composer.sent([HARBOR, 'a.txt']);
+    await composer.page.evaluate(() => {
+      window.world.release('timeline.sendAttachment');
+      window.world.hold('timeline.sendAttachment');
+    });
+    await composer.sent([HARBOR, 'a.txt'], [HARBOR, 'b.txt']);
+    await view.button('Cancel message').click();
+    await composer.has('b.txt', 'c.txt');
+    // The first took the reply along.
+    assert.equal(await quote(view).count(), 0);
+    await eventually(() => composer.waiting(), []);
   });
 
   check('but never over what was written since', {}, async (composer, view) => {
