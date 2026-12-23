@@ -85,19 +85,24 @@ const login = async (page, account, server = homeserver) => {
 
 /**
  * The homeserver behind a proxy that can hold sync requests back, as a slow
- * link would. A browser's own request routing does not see the requests of
+ * link would, and drop the writes of the lists, as a link that fails would. A browser's own request routing does not see the requests of
  * the app's shared worker, so a device that should have a slow link logs in
  * through this. It hides the homeserver's `.well-known`, which would send the
  * device around it.
  */
 const slowLink = async () => {
-  const state = { holdMs: 0, held: 0 };
+  const state = { holdMs: 0, held: 0, dropWrites: false, dropped: 0 };
   const open = new Set();
   const proxy = http.createServer((request, response) => {
     const url = new URL(request.url, homeserver);
     if (url.pathname.startsWith('/.well-known/')) {
       response.writeHead(404, { 'content-type': 'application/json' });
       response.end('{"errcode":"M_NOT_FOUND"}');
+      return;
+    }
+    if (state.dropWrites && request.method === 'PUT' && url.pathname.endsWith(HIDDEN_MEDIA)) {
+      state.dropped += 1;
+      request.destroy();
       return;
     }
     let gone = false;
@@ -481,7 +486,29 @@ const run = async () => {
   );
   await chip(restarted, harbor, 'Filtered').waitFor();
   assert.deepEqual(await lists(), { users: [friend.userId], rooms: [] });
+
+  // Media blocked in the room while the homeserver cannot be told stays
+  // blocked when the device is closed and started again, and reaches the
+  // account then, together with what another device hid in between.
+  const stored = (page) =>
+    page.evaluate((key) => JSON.parse(window.localStorage.getItem(key) ?? '[]'), listKey);
+  link.state.dropWrites = true;
+  await roomMenu(restarted, 'Block Media');
+  await eventually(async () => link.state.dropped > 0, PATIENCE);
   await restarted.context().close();
+  assert.deepEqual(await lists(), { users: [friend.userId], rooms: [] });
+  await me.setAccountData(HIDDEN_MEDIA, { user_ids: [friend.userId, stranger], room_ids: [] });
+  link.state.dropWrites = false;
+  const reconnected = await newDevice('reconnected', undefined, profileDir, link.url);
+  await reconnected.goto(`${base}/`);
+  await reconnected.getByTestId('account-tab').waitFor(PATIENCE);
+  await eventually(async () => (await lists()).rooms.includes(gallery), PATIENCE);
+  assert.deepEqual(await lists(), { users: [friend.userId, stranger], rooms: [gallery] });
+  assert.deepEqual((await stored(reconnected)).sort(), [
+    `room:${gallery}`,
+    ...[friendKey, `user:${stranger}`].sort(),
+  ]);
+  await reconnected.context().close();
   link.close();
   await rm(profileDir, { recursive: true, force: true });
 
@@ -520,6 +547,7 @@ try {
       room: true,
       sync: true,
       restart: true,
+      unsent: true,
     })
   );
 } finally {
