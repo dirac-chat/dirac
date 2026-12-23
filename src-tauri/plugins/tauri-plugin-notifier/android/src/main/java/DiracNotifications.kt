@@ -716,7 +716,6 @@ object DiracNotifications {
     // message shown before.
     val content = request.optBoolean("content", false)
     val channel = request.optString("channel", CHANNEL_ROOMS)
-    val unread = request.optInt("unread", 1).coerceAtLeast(1)
     // Which account, when more than one is signed in.
     val label = request.optString("accountLabel").takeIf { request.has("accountLabel") && it.isNotBlank() && it != "null" }
     val replaces = request.optBoolean("replaces")
@@ -772,11 +771,11 @@ object DiracNotifications {
     }
     while (style.messages.size > KEEP_MESSAGES) style.messages.removeAt(0)
 
-    val count = if (unread > 1) "$unread new messages" else "New message"
+    val unread = Unread.of(request.optInt("unread", 1), style.messages.size)
     val public = NotificationCompat.Builder(context, channel)
       .setSmallIcon(R.drawable.dirac_notification)
       .setContentTitle(title)
-      .setContentText(count)
+      .setContentText(Unread.words(unread))
       .setNumber(unread)
       .setGroup(group(account))
       .setContentIntent(tap(context, tag, "room", account, room, event))
