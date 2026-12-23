@@ -1151,6 +1151,9 @@ pub fn handle_menu_event(app: &AppHandle, event: tauri::menu::MenuEvent) {
 
         if let Err(err) = set_close_to_tray_enabled_inner(app, &state, checked) {
             eprintln!("failed to update close-to-tray setting from tray menu: {err}");
+            // The click set the mark already.
+            let kept = state.settings.lock().unwrap().close_to_tray_enabled;
+            let _ = tray.close_to_tray_item.set_checked(kept);
         }
         return;
     }
@@ -1311,19 +1314,14 @@ pub fn handle_window_event(window: &Window, event: &WindowEvent) {
 
             match result {
                 Some(0) => {
-                    if let Err(err) = mark_close_warning_seen(&app, &state) {
-                        eprintln!("failed to persist close warning state: {err}");
-                    }
+                    mark_close_warning_seen(&app, &state);
 
                     if let Err(err) = hide_main_window(&app, &state) {
                         eprintln!("failed to hide main window after close prompt: {err}");
                     }
                 }
                 Some(1) => {
-                    if let Err(err) = mark_close_warning_seen(&app, &state) {
-                        eprintln!("failed to persist close warning state: {err}");
-                    }
-
+                    mark_close_warning_seen(&app, &state);
                     request_app_leave(&app, &state, Leave::Quit);
                 }
                 _ => {}
@@ -1530,11 +1528,8 @@ fn set_close_to_tray_enabled_inner(
     Ok(DesktopSettingsPayload::from_settings(&settings, state))
 }
 
-fn mark_close_warning_seen(app: &AppHandle, state: &DesktopState) -> tauri::Result<()> {
-    update_settings(app, state, |settings| {
-        settings.close_warning_seen = true;
-    })?;
-    Ok(())
+fn mark_close_warning_seen(app: &AppHandle, state: &DesktopState) {
+    note_told(app, state, |settings| settings.close_warning_seen = true);
 }
 
 fn maybe_show_close_to_tray_notification(
@@ -1558,19 +1553,12 @@ fn maybe_show_close_to_tray_notification(
             let shown = notifications
                 .show_notice("Dirac", "Dirac is still running in the tray.")
                 .await;
-            let saved = match shown {
-                Ok(true) => update_settings(&app, &app.state::<DesktopState>(), |settings| {
+            match shown {
+                Ok(true) => note_told(&app, &app.state::<DesktopState>(), |settings| {
                     settings.close_to_tray_toast_seen = true;
-                })
-                .map(|_| ()),
-                Ok(false) => Ok(()),
-                Err(err) => {
-                    eprintln!("failed to show close-to-tray notification: {err}");
-                    Ok(())
-                }
-            };
-            if let Err(err) = saved {
-                eprintln!("failed to save the close-to-tray notice as shown: {err}");
+                }),
+                Ok(false) => {}
+                Err(err) => eprintln!("failed to show close-to-tray notification: {err}"),
             }
         });
     }
@@ -1589,9 +1577,33 @@ where
     // Saved under the lock, so that two updates at once land on disk in the
     // order they were made, the later one last.
     let mut settings = state.settings.lock().unwrap();
-    update(&mut settings);
-    save_settings(app, &settings)?;
+    change_settings(&mut settings, update, |changed| save_settings(app, changed))?;
     Ok(settings.clone())
+}
+
+/// Changes the settings once the change is saved: one that could not be is
+/// told as failed, and must neither be in force now nor go to disk with the
+/// next change.
+fn change_settings<E>(
+    settings: &mut DesktopSettings,
+    update: impl FnOnce(&mut DesktopSettings),
+    save: impl FnOnce(&DesktopSettings) -> Result<(), E>,
+) -> Result<(), E> {
+    let mut changed = settings.clone();
+    update(&mut changed);
+    save(&changed)?;
+    *settings = changed;
+    Ok(())
+}
+
+/// Notes that the user was told something. That holds for this run also when
+/// it cannot be saved: they are not told again at every close.
+fn note_told(app: &AppHandle, state: &DesktopState, note: impl FnOnce(&mut DesktopSettings)) {
+    let mut settings = state.settings.lock().unwrap();
+    note(&mut settings);
+    if let Err(err) = save_settings(app, &settings) {
+        eprintln!("failed to save what the user was told about closing: {err}");
+    }
 }
 
 fn emit_desktop_settings(app: &AppHandle, settings: &DesktopSettings) -> tauri::Result<()> {
@@ -2500,6 +2512,20 @@ mod tests {
         remove_partials(&path);
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_setting_that_could_not_be_saved_is_not_in_force() {
+        let mut settings = DesktopSettings::default();
+        let off = |settings: &mut DesktopSettings| settings.close_to_tray_enabled = false;
+        let full = change_settings(&mut settings, off, |changed| {
+            assert!(!changed.close_to_tray_enabled);
+            Err("no space left")
+        });
+        assert_eq!(full, Err("no space left"));
+        assert!(settings.close_to_tray_enabled);
+        change_settings(&mut settings, off, |_| Ok::<_, ()>(())).unwrap();
+        assert!(!settings.close_to_tray_enabled);
     }
 
     #[test]
