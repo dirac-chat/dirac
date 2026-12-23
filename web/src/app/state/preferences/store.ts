@@ -22,6 +22,11 @@ export class SettingsStore {
   /** Changes the storage refused: they hold in this page, and go with the next. */
   private readonly unstored = new Map<SettingName, unknown>();
 
+  private hears = false;
+
+  /** Counts what changed, for `../settings`. */
+  changes = 0;
+
   /** What rooms had set in the old store when the page was loaded. */
   private oldRooms: unknown;
 
@@ -68,6 +73,7 @@ export class SettingsStore {
   }
 
   subscribe(name: SettingName, listener: Listener): () => void {
+    this.hearOtherTabs();
     const own = this.listeners.get(name) ?? new Set();
     this.listeners.set(name, own);
     own.add(listener);
@@ -89,6 +95,17 @@ export class SettingsStore {
   dropOldRoomOverrides(): void {
     this.oldRooms = undefined;
     this.write(new Map(this.unstored));
+  }
+
+  /** From the first that wants to know on. */
+  private hearOtherTabs(): void {
+    if (this.hears) return;
+    this.hears = true;
+    // Nothing to hear with outside of a page.
+    globalThis.addEventListener?.('storage', (event) => {
+      // No key: another tab emptied the storage.
+      if (event.key === OLD_STORE_KEY || event.key === null) this.reload();
+    });
   }
 
   private write(changes: Map<SettingName, unknown>): void {
@@ -120,6 +137,7 @@ export class SettingsStore {
       this.values.set(name, next);
       return true;
     });
+    if (changed.length > 0) this.changes += 1;
     // All are in place before the first is told.
     changed.forEach((name) =>
       Array.from(this.listeners.get(name) ?? []).forEach((listener) => listener())
@@ -129,10 +147,3 @@ export class SettingsStore {
 
 /** The page's settings. */
 export const settings = new SettingsStore();
-
-if (typeof window !== 'undefined') {
-  window.addEventListener('storage', (event) => {
-    // No key: another tab emptied the storage.
-    if (event.key === OLD_STORE_KEY || event.key === null) settings.reload();
-  });
-}

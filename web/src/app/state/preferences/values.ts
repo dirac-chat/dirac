@@ -84,6 +84,8 @@ type DeviceValues = {
   /** Leave with the pages that still show them. */
   themeWhenLight: 'light' | 'dark';
   themeWhenDark: 'light' | 'dark';
+  /** The theme last chosen by itself, also while the system's is followed. */
+  themeOtherwise: 'light' | 'dark';
   shrinkPackPictures: boolean;
   shrinkAvatars: boolean;
   syncHiddenMedia: boolean;

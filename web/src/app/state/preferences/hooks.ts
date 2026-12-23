@@ -115,6 +115,9 @@ export const useSetting = <K extends SettingName>(
   return [value, set];
 };
 
+/** The time zone the user chose, or undefined for the system's. */
+export const useTimeZone = (): string | undefined => useSetting('timeZone')[0] || undefined;
+
 export const useSettingInfo = (name: SettingName, account?: string): SettingInfo => {
   const of = useAccountOf(name, account);
   const subscribe = useCallback((listener: () => void) => subscribeTo(name, listener), [name]);

@@ -4,6 +4,12 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+### Settings
+
+- Dirac starts also when its stored settings are damaged, with the settings that can still be read.
+- Changing different settings in two windows or tabs at the same time keeps both changes.
+- After you sign out of the last account, the next change of a setting no longer brings back all the settings from before.
+
 ## [v2.0.0-alpha.16] - 2026-12-22
 
 ### Security

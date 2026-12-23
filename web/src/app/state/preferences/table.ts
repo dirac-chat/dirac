@@ -6,6 +6,7 @@ import {
   type SpecialLevel,
 } from '../../../backend/protocol.gen';
 import { isAndroid } from '../../utils/user-agent';
+import { mibOf, sizeOf } from './sizes';
 import type {
   CompressKind,
   DeviceSettingKey,
@@ -172,11 +173,8 @@ const mediaAutoLoadAnswered: Definition<boolean> = {
       : old.mediaAutoLoad === false || undefined,
 };
 
-const MIB = 1024 * 1024;
 const bytes = (mib: unknown): number | undefined =>
-  typeof mib === 'number' && mib > 0 && Number.isFinite(mib) ? Math.round(mib * MIB) : undefined;
-/** The size as it was typed: a number of bytes is whole, of MiB mostly not. */
-const mib = (size: number): number => Math.round((size / MIB) * 1e4) / 1e4;
+  typeof mib === 'number' && mib > 0 && Number.isFinite(mib) ? sizeOf(mib) : undefined;
 
 const isSize = (raw: unknown): raw is number =>
   typeof raw === 'number' && Number.isSafeInteger(raw) && raw > 0;
@@ -184,7 +182,7 @@ const isSize = (raw: unknown): raw is number =>
 const compressKind = (kind: string, askAboveMib: number): Definition<CompressKind> => {
   const fallback = (): CompressKind => ({
     on: true,
-    askAbove: askAboveMib * MIB,
+    askAbove: sizeOf(askAboveMib),
     autoAbove: null,
   });
   return {
@@ -214,8 +212,8 @@ const compressKind = (kind: string, askAboveMib: number): Definition<CompressKin
       const next = {
         ...inside(kinds, kind),
         enabled: value.on,
-        askAboveMib: mib(value.askAbove),
-        autoAboveMib: value.autoAbove === null ? null : mib(value.autoAbove),
+        askAboveMib: mibOf(value.askAbove),
+        autoAboveMib: value.autoAbove === null ? null : mibOf(value.autoAbove),
       };
       return {
         ...old,
@@ -380,6 +378,7 @@ const definitions: Definitions = {
   ),
   themeWhenLight: themeWhen('lightThemeId', 'light'),
   themeWhenDark: themeWhen('darkThemeId', 'dark'),
+  themeOtherwise: themeWhen('themeId', 'light'),
   shrinkPackPictures: flag('optimizePackImages', true),
   shrinkAvatars: flag('optimizeAvatars', true),
   syncHiddenMedia: flag('syncHiddenMediaLists', true),

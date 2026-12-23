@@ -1,45 +1,40 @@
-import { atom, useAtomValue, useSetAtom } from 'jotai';
-import { selectAtom } from 'jotai/utils';
-import { useMemo } from 'react';
-import { Settings, settingsAtom as sAtom } from '../settings';
-import type { TimeZone } from '../../utils/time';
+import { useCallback, useSyncExternalStore } from 'react';
+import { settings, useSetting as useNamedSetting } from '../preferences';
+import { SETTING_NAMES } from '../preferences/table';
+import { getSettings, setSettings, type Settings, type settingsAtom } from '../settings';
 
-export type SettingSetter<K extends keyof Settings> =
-  | Settings[K]
-  | ((s: Settings[K]) => Settings[K]);
+// See `../settings`: the old names, until nothing uses them.
 
-export const useSetSetting = <K extends keyof Settings>(settingsAtom: typeof sAtom, key: K) => {
-  const setterAtom = useMemo(
-    () =>
-      atom<null, [SettingSetter<K>], undefined>(null, (get, set, value) => {
-        const s = { ...get(settingsAtom) };
-        s[key] = typeof value === 'function' ? value(s[key]) : value;
-        set(settingsAtom, s);
-      }),
-    [settingsAtom, key]
+type Update<T> = T | ((value: T) => T);
+
+const subscribe = (listener: () => void) => {
+  const stops = SETTING_NAMES.map((name) => settings.subscribe(name, listener));
+  return () => stops.forEach((stop) => stop());
+};
+
+export const useSetSetting = <K extends keyof Settings>(
+  _: typeof settingsAtom,
+  name: K
+): ((update: Update<Settings[K]>) => void) =>
+  useCallback(
+    (update: Update<Settings[K]>) => {
+      const now = getSettings();
+      const value =
+        typeof update === 'function'
+          ? (update as (value: Settings[K]) => Settings[K])(now[name])
+          : update;
+      setSettings({ ...now, [name]: value });
+    },
+    [name]
   );
 
-  return useSetAtom(setterAtom);
-};
-
 export const useSetting = <K extends keyof Settings>(
-  settingsAtom: typeof sAtom,
-  key: K
-): [Settings[K], ReturnType<typeof useSetSetting<K>>] => {
-  const selector = useMemo(() => (s: Settings) => s[key], [key]);
-  const setting = useAtomValue(selectAtom(settingsAtom, selector));
+  of: typeof settingsAtom,
+  name: K
+): [Settings[K], (update: Update<Settings[K]>) => void] => [
+  useSyncExternalStore(subscribe, () => getSettings()[name]),
+  useSetSetting(of, name),
+];
 
-  const setter = useSetSetting(settingsAtom, key);
-  return [setting, setter];
-};
-
-/**
- * The zone every time is shown in, for the time functions in `utils/time.ts`
- * (`undefined`: the system's). A component that shows a time reads it here
- * itself, so that it shows the new zone the moment the setting changes, even
- * under a memoized parent.
- */
-export const useTimeZone = (): TimeZone => {
-  const [timeZone] = useSetting(sAtom, 'timeZone');
-  return timeZone || undefined;
-};
+/** The time zone the user chose, or undefined for the system's. */
+export const useTimeZone = (): string | undefined => useNamedSetting('timeZone')[0] || undefined;

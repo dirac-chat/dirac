@@ -22,6 +22,7 @@ import { forgetEncUrlPreview } from '../state/encUrlPreview';
 import { forgetNotificationDeliveries } from '../notifications/delivery';
 import { forgetHistoryShares } from '../state/historyShare';
 import { forgetNameHues } from './nameHueStore';
+import { settings } from '../state/preferences';
 import { takeAccountStorage } from '../state/accountStorage';
 import { dropAccountQueries } from '../state/accountQueries';
 import { forgetMovedTexts } from '../state/room/movedTexts';
@@ -148,6 +149,8 @@ export const sweepRetired = (backend: SweepBackend): Promise<void> => {
     const now = state.listedUsers.length === 0 && (await backend.client.request('app.state', {}));
     if (now && now.listedUsers.length === 0) {
       window.localStorage.clear();
+      // The page forgets them too, and never writes them back.
+      settings.reload();
       // Which sign-ins ended stays known to every tab, so none writes back
       // what it kept of one.
       keepEndedSignIns();
