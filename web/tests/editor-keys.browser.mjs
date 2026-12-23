@@ -488,6 +488,101 @@ await textEditorSuite((check) => {
     }
   });
 
+  check('what is written with the caret on a piece stands before it', {}, async (editor) => {
+    for (const piece of [
+      '[emoji 🌱]',
+      '[emoji mxc://example.org/hallwave]',
+      '[mention @ada:example.org]',
+    ]) {
+      const cd = `${piece}cd`;
+      /** @type {[string, () => Promise<unknown>, string[][]][]} */
+      const ways = [
+        ['a letter', () => editor.press('q'), [['p', `abq${cd}`]]],
+        ['a word', () => editor.type('so it'), [['p', `abso it${cd}`]]],
+        // In Firefox this is a composed word.
+        ['text without a key', () => editor.page.keyboard.insertText('é'), [['p', `abé${cd}`]]],
+        [
+          'pasted words',
+          () => paste(editor, { 'text/plain': 'one two' }),
+          [['p', `abone two${cd}`]],
+        ],
+        [
+          'pasted lines',
+          () => paste(editor, { 'text/plain': 'one\ntwo' }),
+          [
+            ['p', 'abone'],
+            ['p', `two${cd}`],
+          ],
+        ],
+        ['an emoji', () => editor.call('insertEmoji', '🙂', 'smile'), [['p', `ab[emoji 🙂]${cd}`]]],
+        [
+          'a new line',
+          () => editor.press('Shift+Enter'),
+          [
+            ['p', 'ab'],
+            ['p', cd],
+          ],
+        ],
+        // The piece itself is what the caret is on.
+        ['Backspace', () => editor.press('Backspace'), [['p', 'abcd']]],
+        ['Delete', () => editor.press('Delete'), [['p', 'abcd']]],
+      ];
+      for (const [what, write, after] of ways) {
+        for (const [from, arrow] of [
+          [[0, 2], 'ArrowLeft'],
+          [[0, 0], 'ArrowRight'],
+        ]) {
+          await editor.fill([['p', `ab${cd}`]], from, from[1] === 0 ? 2 : 0);
+          await editor.press(arrow);
+          await eventually(() => editor.caret(), [0, 1, 0, 0], 'the caret is on the piece');
+          await write();
+          await editor.has(after, `${what} at ${piece} after ${arrow}`);
+        }
+      }
+    }
+    // Before a command, words would make a message of it: they stand behind it.
+    await editor.fill([['p', '']]);
+    await editor.type('/noti');
+    await editor.offers('Commands');
+    await editor.press('Tab');
+    await editor.has([['p', '[command notice] ']]);
+    await editor.press('Home', 'ArrowRight');
+    await editor.type('so');
+    await editor.has([['p', '[command notice]so ']]);
+    // A format chosen there is for what is written next.
+    await editor.fill([['p', 'ab[emoji 🌱]cd']], [0, 2], 0);
+    await editor.press('ArrowLeft', 'Control+b');
+    await editor.type('so');
+    await editor.press('End', 'Enter');
+    const [message] = await editor.sent(1);
+    assert.equal(message.formatted_body, 'ab<strong>so</strong>🌱cd');
+  });
+
+  check(
+    'a composed word stands before the piece the caret is on',
+    { chromium: 'its composition' },
+    async (editor) => {
+      const cdp = await editor.context.newCDPSession(editor.page);
+      const compose = (text) =>
+        cdp.send('Input.imeSetComposition', {
+          text,
+          selectionStart: text.length,
+          selectionEnd: text.length,
+        });
+      for (const piece of ['[emoji 🌱]', '[mention @ada:example.org]']) {
+        await editor.fill([['p', `ab${piece}cd`]], [0, 2], 0);
+        await editor.press('ArrowLeft');
+        await compose('に');
+        await compose('にほ');
+        await cdp.send('Input.insertText', { text: '日本' });
+        await editor.has([['p', `ab日本${piece}cd`]]);
+        await editor.type('x');
+        await editor.has([['p', `ab日本x${piece}cd`]]);
+        assert.equal(await editor.field.innerText().then((text) => text.includes('に')), false);
+      }
+    }
+  );
+
   check('Backspace behind a piece deletes the piece in every kind of line', {}, async (editor) => {
     const pieces = [
       '[emoji 🌱]',
@@ -689,6 +784,122 @@ await textEditorSuite((check) => {
       await correct(caret);
       await editor.has([['p', 'the cat']], `the caret at ${caret ?? 'the end'}`);
     }
+  });
+
+  check('what the system corrects while one types is taken over', {}, async (editor) => {
+    /**
+     * Plays the events of a system that puts curly quotes and dashes, as macOS
+     * does: the browser has put the next letter on the page, and corrects the
+     * characters from `start` to `end` of the text before it tells so
+     * (`between`), after it (`after`), or without telling beforehand (`untold`).
+     */
+    const correct = (when, start, end, text) =>
+      editor.field.evaluate(
+        (field, [order, from, to, instead]) => {
+          const selection = getSelection();
+          const node = /** @type {Text} */ (selection.anchorNode);
+          const caretAtEnd = () => selection.collapse(node, node.data.length);
+          const tell = (type, inputType, data, ...range) =>
+            field.dispatchEvent(
+              new InputEvent(type, {
+                bubbles: true,
+                cancelable: type === 'beforeinput',
+                inputType,
+                data,
+                targetRanges: range.length
+                  ? [
+                      new StaticRange({
+                        startContainer: node,
+                        startOffset: range[0],
+                        endContainer: node,
+                        endOffset: range[1],
+                      }),
+                    ]
+                  : [],
+              })
+            );
+          const correctIt = () => {
+            const told = order !== 'untold';
+            if (told && !tell('beforeinput', 'insertReplacementText', instead, from, to)) return;
+            node.replaceData(from, to - from, instead);
+            caretAtEnd();
+            if (told) tell('input', 'insertReplacementText', instead);
+          };
+          const { length } = node.data;
+          if (tell('beforeinput', 'insertText', 'h', length, length)) {
+            node.insertData(length, 'h');
+            caretAtEnd();
+          }
+          if (order !== 'after') correctIt();
+          tell('input', 'insertText', 'h');
+          if (order === 'after') correctIt();
+        },
+        [when, start, end, text]
+      );
+    for (const when of ['between', 'after', 'untold']) {
+      for (const [before, start, end, text, after] of [
+        ['say "', 4, 5, '“', 'say “hi now'],
+        ['so--', 2, 4, '—', 'so—hi now'],
+      ]) {
+        await editor.fill([['p', '']]);
+        await editor.type(before);
+        await editor.has([['p', before]]);
+        await editor.page.waitForTimeout(160);
+        await correct(when, start, end, text);
+        await editor.type('i now');
+        await editor.has([['p', after]], `${before} corrected ${when}`);
+        assert.equal(await editor.field.innerText(), after);
+        await editor.press('Home');
+        await editor.type('x');
+        await editor.has([['p', `x${after}`]], 'the box takes more');
+      }
+    }
+  });
+
+  check('a caret miscounted after a correction does not count', {}, async (editor) => {
+    // After its correction, WebKit on macOS counts the letters from the start of
+    // the line to put the caret back, and is one off with an emoji among them.
+    await editor.fill([['p', 'ab [emoji 🌱] cd']], [0, 2], 1);
+    await editor.type('"');
+    await editor.has([['p', 'ab [emoji 🌱] "cd']]);
+    await editor.page.waitForTimeout(160);
+    await editor.field.evaluate(async (field) => {
+      const selection = getSelection();
+      const text = () => /** @type {Text} */ (selection.anchorNode);
+      const tell = (type, inputType, data, from, to) => {
+        const range = { startContainer: text(), startOffset: from };
+        return field.dispatchEvent(
+          new InputEvent(type, {
+            bubbles: true,
+            cancelable: type === 'beforeinput',
+            inputType,
+            data,
+            targetRanges: [new StaticRange({ ...range, endContainer: text(), endOffset: to })],
+          })
+        );
+      };
+      if (tell('beforeinput', 'insertText', 'h', 2, 2)) {
+        text().insertData(2, 'h');
+        selection.collapse(text(), 3);
+      }
+      if (tell('beforeinput', 'insertReplacementText', '“', 1, 2)) throw new Error('not taken');
+      // The editor draws before the browser goes on.
+      await new Promise((resolve) => {
+        setTimeout(resolve, 60);
+      });
+      selection.collapse(text(), 4);
+      tell('input', 'insertText', 'h', 3, 3);
+    });
+    await editor.type('i” ');
+    await editor.has([['p', 'ab [emoji 🌱] “hi” cd']]);
+  });
+
+  check('a caret beyond the text comes back to its end', {}, async (editor) => {
+    await editor.fill([['p', 'one']]);
+    await editor.call('select', { path: [0, 0], offset: 9 }, { path: [0, 0], offset: 9 });
+    await editor.drawn();
+    await editor.type(' two');
+    await editor.has([['p', 'one two']]);
   });
 
   check('Tab leaves the box when nothing is suggested', {}, async (editor) => {

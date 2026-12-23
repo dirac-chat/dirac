@@ -366,6 +366,47 @@ composerSuite((check) => {
     await eventually(asks, false);
   });
 
+  check('the box does not change while a room opens', {}, async (composer, view) => {
+    await composer.open('Attic');
+    await view.world('holdRoom', TRAIL);
+    // Every look the box has from now on: its buttons, which are off, and its words.
+    const seen = await view.page.evaluateHandle((room) => {
+      const looks = [''];
+      let opened = false;
+      const look = () => {
+        // What the room allows is known a moment after its box is there.
+        const title = document.querySelector('[data-testid="room-title"]')?.textContent;
+        if (!opened && title === 'Trail Notes') {
+          opened = true;
+          setTimeout(() => window.world.releaseRoom(room), 200);
+        }
+        const box = document.querySelector('[data-testid="room-composer"]');
+        // The words of a new box come a moment after it.
+        const words = box?.querySelector('[data-slate-placeholder]')?.textContent;
+        const now = [
+          words ?? looks.at(-1)?.split(', ')[0],
+          ...Array.from(box?.querySelectorAll('button') ?? [], (button) =>
+            [
+              button.getAttribute('aria-label'),
+              button.disabled || button.getAttribute('aria-disabled') === 'true' ? 'off' : 'on',
+            ].join(' ')
+          ),
+        ].join(', ');
+        if (looks.at(-1) !== now) looks.push(now);
+        requestAnimationFrame(look);
+      };
+      look();
+      return looks;
+    }, TRAIL);
+    await view.openRoom('Trail Notes');
+    await eventually(() => view.title.innerText(), 'Trail Notes');
+    await composer.page.waitForTimeout(700);
+    await composer.open('Trail Notes');
+    const looks = (await seen.jsonValue()).slice(1);
+    assert.equal(looks.length, 1, looks.join(' | '));
+    assert.match(looks[0], /^Send a message.*Attach on.*Poll on.*Send on/);
+  });
+
   check('a room whose permissions take long takes words', {}, async (composer, view) => {
     await composer.open('Attic');
     await view.world('holdRoom', TRAIL);

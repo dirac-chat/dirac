@@ -3321,7 +3321,7 @@ export type SettingsKept = "unknown" | "nothing" | "something";
  */
 export type SettingsLock = "unverified" | "waitingForKeys" | "noIdentity" | "otherIdentity" | "damaged" | "newerDirac" | "tooLarge";
 
-export type SettingsNote = "carefulAfterReset" | "nothingFound";
+export type SettingsNote = "carefulAfterReset" | "nothingFound" | "startedOver";
 
 /**
  * One part of the settings an account keeps.

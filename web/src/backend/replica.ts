@@ -1,6 +1,7 @@
 /* eslint-disable max-classes-per-file */
 import { BackendClient, BackendError, StreamName } from './client';
 import { KeyedOp, ListOp, STREAMS, Streams } from './protocol.gen';
+import { keepAccounts } from './keptAccounts';
 import { keepDeviceTrust, keepSessionTrust } from './keptTrust';
 import { diagnostics, pseudonym } from '../app/utils/diagnostics';
 
@@ -413,6 +414,12 @@ export class KeyedStore<T> extends StreamStore {
 
   private readonly keyField: string;
 
+  /**
+   * What an item held keeps of itself when a new one comes; none for most
+   * streams. `opening`: the new one is of a snapshot, not a change.
+   */
+  keep: ((held: T | undefined, incoming: T, opening: boolean) => T) | undefined;
+
   constructor(
     key: string,
     stream: StreamName,
@@ -457,6 +464,10 @@ export class KeyedStore<T> extends StreamStore {
     return (item as Record<string, unknown>)[this.keyField] as string;
   }
 
+  private take(item: T, held: T | undefined, opening: boolean) {
+    this.items.set(this.keyOf(item), this.keep ? this.keep(held, item, opening) : item);
+  }
+
   protected changed() {
     this.allCache = undefined;
     if (this.everything) {
@@ -476,13 +487,14 @@ export class KeyedStore<T> extends StreamStore {
     if (partial) {
       (data as T[]).forEach((item) => {
         const key = this.keyOf(item);
-        this.items.set(key, item);
+        this.take(item, this.items.get(key), true);
         this.touched.add(key);
       });
       return;
     }
+    const before = this.keep && new Map(this.items);
     this.items.clear();
-    (data as T[]).forEach((item) => this.items.set(this.keyOf(item), item));
+    (data as T[]).forEach((item) => this.take(item, before?.get(this.keyOf(item)), true));
     this.everything = true;
   }
 
@@ -490,7 +502,7 @@ export class KeyedStore<T> extends StreamStore {
     (ops as Array<KeyedOp<T>>).forEach((op) => {
       if (op.op === 'upsert') {
         const key = this.keyOf(op.value);
-        this.items.set(key, op.value);
+        this.take(op.value, this.items.get(key), false);
         this.touched.add(key);
       } else {
         this.items.delete(op.key);
@@ -623,9 +635,11 @@ export class Replica {
         const value = new ValueStore(key, stream, params, account, signIn);
         value.keep = KEPT_WHILE_READ[stream] as typeof value.keep;
         store = value;
-      } else if (meta.shape === 'keyed')
-        store = new KeyedStore(key, stream, params, account, meta.key, signIn);
-      else store = new ListStore(key, stream, params, account, signIn);
+      } else if (meta.shape === 'keyed') {
+        const keyed = new KeyedStore(key, stream, params, account, meta.key, signIn);
+        if (stream === 'accounts') keyed.keep = keepAccounts() as typeof keyed.keep;
+        store = keyed;
+      } else store = new ListStore(key, stream, params, account, signIn);
       this.stores.set(key, store);
     }
     return store as StoreFor<S>;

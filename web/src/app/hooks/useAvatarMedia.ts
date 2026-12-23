@@ -9,7 +9,7 @@ import {
 import { useMediaClient } from './useMediaClient';
 import { useReducedMotion } from './useCachedMediaSrc';
 import { observeIntersection } from '../utils/media/packMediaVisibility';
-import { BANNER_SIZE, avatarMxc, avatarSize, localAvatar } from '../utils/media/avatarSource';
+import { avatarMxc, avatarSize, localAvatar } from '../utils/media/avatarSource';
 import {
   avatarClientScope,
   avatarGeneration,
@@ -79,8 +79,6 @@ export const useAvatarMedia = (
     original?: boolean;
     enabled?: boolean;
     owner?: string;
-    /** A profile's banner: whole, at one size for every width. */
-    banner?: boolean;
   }
 ) => {
   const mx = useMediaClient();
@@ -96,9 +94,7 @@ export const useAvatarMedia = (
   const enabled = options?.enabled !== false;
   const explicitSize = options?.size;
   const dpr = typeof window !== 'undefined' ? window.devicePixelRatio : 1;
-  const banner = !!options?.banner;
-  const pictureSize = explicitSize !== undefined ? avatarSize(explicitSize, dpr) : undefined;
-  const fixedSize = banner ? BANNER_SIZE.width : pictureSize;
+  const fixedSize = explicitSize !== undefined ? avatarSize(explicitSize, dpr) : undefined;
   useLayoutEffect(() => {
     if (fixedSize !== undefined || !element) return undefined;
     const measure = () =>
@@ -116,15 +112,7 @@ export const useAvatarMedia = (
   const original = !!options?.original;
   const animated = original || !reduced;
   const scope = avatarClientScope(mx);
-  const key = JSON.stringify([
-    mxc ?? source,
-    size,
-    authentication,
-    animated,
-    original,
-    banner,
-    scope,
-  ]);
+  const key = JSON.stringify([mxc ?? source, size, authentication, animated, original, scope]);
   const [failedKey, setFailedKey] = useState<string>();
   const [attempt, setAttempt] = useState(0);
   const usable = enabled && (size > 0 || original) && avatarSessionActive(mx, generation);
@@ -166,7 +154,6 @@ export const useAvatarMedia = (
             animated,
             authentication,
             original,
-            banner,
             retry: attempt > 0,
           })
       : localSource &&
@@ -194,7 +181,6 @@ export const useAvatarMedia = (
     animated,
     authentication,
     original,
-    banner,
     generation,
     attempt,
   ]);

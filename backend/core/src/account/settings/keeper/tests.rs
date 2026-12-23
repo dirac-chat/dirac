@@ -1439,12 +1439,96 @@ fn a_word_of_a_newer_version_costs_only_itself() {
     // What was seen of the encrypted ones is not known then.
     let (record, _) = Record::read(change("/private", json!("somethingNewer")));
     assert!(Phone::with(record, 0).keeper.shown().part(HAS).careful);
-    for nothing in [json!(null), json!(7), json!([]), json!({})] {
-        let (record, _) = Record::read(nothing);
+    // One that is no record starts over, which the user is told once.
+    for (nothing, note) in [
+        (json!(null), Some(SettingsNote::StartedOver)),
+        (json!(7), Some(SettingsNote::StartedOver)),
+        (json!([]), Some(SettingsNote::StartedOver)),
+        (json!({}), None),
+    ] {
+        let (record, whole) = Record::read(nothing);
+        assert_eq!(whole, note.is_none());
+        let started = Record {
+            note,
+            ..Record::default()
+        };
         assert_eq!(
-            serde_json::to_value(record).unwrap(),
-            serde_json::to_value(Record::default()).unwrap()
+            serde_json::to_value(&record).unwrap(),
+            serde_json::to_value(started).unwrap()
         );
+        let mut phone = Phone::with(record, 0);
+        assert_eq!(phone.keeper.shown().part(HAS).note, note);
+        phone.keeper.choose(HAS, SettingsChoice::Noted, T0);
+        assert_eq!(phone.restart(T0).keeper.shown().part(HAS).note, None);
+    }
+}
+
+#[test]
+fn what_a_record_holds_of_a_setting_kept_elsewhere_is_left_out() {
+    let part = SettingsPart::Account;
+    let mut phone = Phone::new();
+    phone.sync(&Server::default(), T0);
+    phone.keeper.choose(part, SettingsChoice::Apart, T0);
+    phone.set("levels.dm", json!("ignore"), T0);
+    phone.set("theme", json!("dark"), T0);
+    phone.set("activity", json!(false), T0);
+    let mut kept = serde_json::to_value(phone.keeper.record()).unwrap();
+    // As a version kept them that had them in the other events.
+    let entry = json!({ "v": "America/Chicago", "t": 5 });
+    kept["known"]["preferences"]["parts"]["you"]["timeZone"] = entry.clone();
+    kept["known"]["private"]["parts"]["accountPrivate"]["theme"] = entry.clone();
+    kept["device"]["account"]["entries"]["keyword:tea"] =
+        json!({ "v": true, "t": 5, "chosen": true });
+    // A name nobody knows here may be a newer version's, and stays.
+    kept["known"]["preferences"]["parts"]["you"]["later"] = entry;
+
+    let mut phone = Phone::with(Record::read(kept).0, 0);
+    phone.keeper.key(Ok(()));
+    let mut server = Server::default();
+    phone.sync(&server, T0);
+    phone.run(&mut server, T0 + MINUTE);
+    let open = &server.events[&Kind::Preferences];
+    assert!(open.contains("dark") && open.contains("later"), "{open}");
+    assert!(!open.contains("timeZone"), "{open}");
+    let sealed = &server.events[&Kind::Private];
+    assert!(sealed.contains("activity"), "{sealed}");
+    assert!(!sealed.contains("theme"), "{sealed}");
+    assert_eq!(phone.state(part), SettingsState::Apart);
+    assert_eq!(phone.value("levels.dm"), Some(json!("ignore")));
+    assert!(phone.keeper.shown().keywords.is_empty());
+}
+
+#[test]
+fn a_device_without_choices_of_its_own_follows_the_set_that_stands() {
+    let part = SettingsPart::Account;
+    let gave = |name: &str| [offered(name, json!("ignore"), true)];
+    let mut server = Server::default();
+    let (mut a, mut b) = (Phone::new(), Phone::new());
+    for (phone, name) in [(&mut a, "levels.dm"), (&mut b, "levels.room")] {
+        phone.sync(&server, T0);
+        phone.offer(&gave(name), T0);
+    }
+    a.run(&mut server, T0 + 2 * SECOND);
+    // One that has the first set from the account alone, one that chose the
+    // same, and one whose user changed something of it.
+    let (mut new, mut same, mut changed) = (Phone::new(), Phone::new(), Phone::new());
+    for phone in [&mut new, &mut same, &mut changed] {
+        phone.sync(&server, T0 + 2 * SECOND);
+    }
+    same.offer(&gave("levels.dm"), T0 + 2 * SECOND);
+    changed.set("levels.atRoom", json!("ignore"), T0 + 2 * SECOND);
+    b.run(&mut server, T0 + 3 * SECOND);
+    let mut new = new.restart(T0 + 3 * SECOND);
+    for phone in [&mut a, &mut new, &mut same, &mut changed] {
+        phone.sync(&server, T0 + 4 * SECOND);
+    }
+    assert_eq!(new.state(part), SettingsState::Together);
+    assert_eq!(new.value("levels.dm"), None);
+    assert_eq!(new.value("levels.room"), Some(json!("ignore")));
+    assert_eq!(new.due(T0 + DAY), None);
+    for phone in [&a, &same, &changed] {
+        assert_eq!(phone.state(part), SettingsState::Undecided);
+        assert_eq!(phone.value("levels.dm"), Some(json!("ignore")));
     }
 }
 
