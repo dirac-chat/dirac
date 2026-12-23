@@ -8,7 +8,7 @@ use std::{
         atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc, Mutex, OnceLock, PoisonError,
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tauri::{
     menu::{
@@ -722,38 +722,48 @@ pub fn setup(app: &mut App) -> tauri::Result<()> {
     Ok(())
 }
 
-/// Loads the page again when WebKitGTK's page process ends on its own (a
-/// crash, or its memory limit): the window would otherwise stay blank until
-/// the app is restarted. The address keeps the room that was open, and
-/// drafts are in the page's storage. A page that ends again soon after is
-/// loaded again after a growing pause, so one that cannot start does not
-/// spin.
+/// When the page's process ended on its own (a crash, or its memory limit)
+/// lately. The window would stay blank until the app is restarted, and the
+/// page, which asks for the notifications, would ask for none: it is loaded
+/// again. The address keeps the room that was open, and drafts are in the
+/// page's storage. A page that ends again soon after is loaded again after a
+/// growing pause, so one that cannot start does not spin.
+#[cfg_attr(windows, allow(dead_code))]
+#[derive(Default)]
+struct PageEnds(Vec<Instant>);
+
+#[cfg_attr(windows, allow(dead_code))]
+impl PageEnds {
+    /// The page's process ended `now`: how long to wait before the page is
+    /// loaded again.
+    fn pause(&mut self, now: Instant) -> Duration {
+        self.0
+            .retain(|at| now.duration_since(*at) < Duration::from_secs(120));
+        self.0.push(now);
+        Duration::from_secs(match self.0.len() {
+            1 => 0,
+            2 => 2,
+            3 => 10,
+            _ => 30,
+        })
+    }
+}
+
+/// Loads the page again when WebKitGTK's page process ends on its own (see
+/// [`PageEnds`]; on macOS `web_content_gone` does).
 #[cfg(target_os = "linux")]
 fn reload_when_page_ends(window: &tauri::WebviewWindow) {
     if let Err(err) = window.with_webview(|webview| {
-        use std::{
-            cell::RefCell,
-            rc::Rc,
-            time::{Duration, Instant},
-        };
+        use std::cell::RefCell;
         use webkit2gtk::{WebProcessTerminationReason, WebViewExt};
-        let ends: Rc<RefCell<Vec<Instant>>> = Rc::default();
+        let ends = RefCell::new(PageEnds::default());
         webview
             .inner()
             .connect_web_process_terminated(move |view, reason| {
                 if reason == WebProcessTerminationReason::TerminatedByApi {
                     return;
                 }
-                let now = Instant::now();
-                let mut ends = ends.borrow_mut();
-                ends.retain(|at| now.duration_since(*at) < Duration::from_secs(120));
-                ends.push(now);
-                let pause = Duration::from_secs(match ends.len() {
-                    1 => 0,
-                    2 => 2,
-                    3 => 10,
-                    _ => 30,
-                });
+                let pause = ends.borrow_mut().pause(Instant::now());
                 eprintln!("the page's process ended ({reason:?}); loading the page again");
                 let view = view.clone();
                 webkit2gtk::glib::timeout_add_local_once(pause, move || view.reload());
@@ -1059,12 +1069,33 @@ fn page_gone<R: tauri::Runtime>(webview: &tauri::Webview<R>) {
     apply_screen_gate(webview, |_| {});
 }
 
-/// The main window's page is gone with its web content process (macOS): its
-/// grants end with it.
+/// A window's page is gone with its web content process (macOS): its grants
+/// end with it, and it is loaded again (see [`PageEnds`]), which Tauri does
+/// only for an app that does not ask to be told.
 #[cfg(target_os = "macos")]
 pub fn web_content_gone<R: tauri::Runtime>(webview: &tauri::Webview<R>) {
+    static ENDS: Mutex<PageEnds> = Mutex::new(PageEnds(Vec::new()));
     crate::media_permission::page_started(webview.label());
     page_gone(webview);
+    let pause = ENDS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .pause(Instant::now());
+    eprintln!("the page's process ended; loading the page again");
+    let webview = webview.clone();
+    let reload = move || {
+        if let Err(err) = webview.reload() {
+            eprintln!("the page could not be loaded again: {err}");
+        }
+    };
+    if pause.is_zero() {
+        reload();
+    } else {
+        std::thread::spawn(move || {
+            std::thread::sleep(pause);
+            reload();
+        });
+    }
 }
 
 /// Whether the main window's page would be given `kind` (`microphone`,
@@ -2453,6 +2484,17 @@ mod tests {
         remove_partials(&path);
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_page_that_ends_is_loaded_again_and_one_that_keeps_ending_less_often() {
+        let start = Instant::now();
+        let mut ends = PageEnds::default();
+        let mut pause = |after: u64| ends.pause(start + Duration::from_secs(after)).as_secs();
+        assert_eq!([pause(0), pause(1), pause(5)], [0, 2, 10]);
+        assert_eq!([pause(20), pause(60)], [30, 30]);
+        // One that ran well since is loaded again at once.
+        assert_eq!(pause(200), 0);
     }
 
     #[test]
