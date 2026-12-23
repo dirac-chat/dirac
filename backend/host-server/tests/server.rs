@@ -370,3 +370,22 @@ async fn signing_out_ends_a_browsers_call() {
     let said = goes_on.1.next().await.unwrap().unwrap();
     assert_eq!(said, Message::text("still here"));
 }
+
+/// The server says so when the secret's file is open to other users.
+#[tokio::test]
+async fn a_shared_secret_file_is_named_in_the_log() {
+    use std::os::unix::fs::PermissionsExt;
+    for (mode, said) in [(0o644, true), (0o600, false)] {
+        let running = Running::start_with("shared", |command| {
+            let file = command
+                .get_envs()
+                .find_map(|(name, value)| (name == "DIRAC_SERVER_SECRET_FILE").then_some(value?));
+            let mode = std::fs::Permissions::from_mode(mode);
+            std::fs::set_permissions(file.unwrap(), mode).unwrap();
+        })
+        .await;
+        let log = running.log();
+        let warned = log.contains("the sign-in secret file can be read by others");
+        assert_eq!(warned, said, "{mode:o}: {log}");
+    }
+}
