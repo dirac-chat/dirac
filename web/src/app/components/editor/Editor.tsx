@@ -35,6 +35,7 @@ import { RenderElement, RenderLeaf } from './Elements';
 import { CustomElement } from './slate';
 import * as css from './Editor.css';
 import { toggleKeyboardShortcut } from './keyboard';
+import { withMentionServers } from './mentionServers';
 import { guardElementFocus } from '../../utils/touchFocusGuard';
 
 // Each editor needs its own node objects: Slate maps a node to one parent
@@ -118,7 +119,9 @@ const withInlineVoidDeleteFix = (editor: Editor): Editor => {
 };
 
 const createRoomEditor = (): Editor =>
-  withInlineVoidDeleteFix(withInline(withVoid(withReact(withHistory(createEditor())))));
+  withMentionServers(
+    withInlineVoidDeleteFix(withInline(withVoid(withReact(withHistory(createEditor())))))
+  );
 
 export const useEditor = (scope?: string): Editor => {
   const [state, setState] = useState(() => ({ scope, editor: createRoomEditor() }));

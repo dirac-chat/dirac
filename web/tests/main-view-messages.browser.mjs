@@ -510,6 +510,43 @@ await mainViewSuite((check) => {
     }
   );
 
+  check(
+    'a room linked, undone and redone keeps the servers that can find it',
+    { at },
+    async (view) => {
+      const { page, composer } = view;
+      const link = composer.getByText('#Garden Club', { exact: true });
+      const servers = composer.locator('[data-via="example.org"]');
+      // The backend names them only once the room is picked.
+      await view.world('hold', 'room.via');
+      await composer.click();
+      await page.keyboard.type('Notes go in #Garden');
+      await page
+        .locator('div[tabindex="-1"]', { has: page.getByText('Rooms', { exact: true }) })
+        .getByRole('button', { name: 'Garden Club' })
+        .click();
+      await link.waitFor();
+      assert.equal(await servers.count(), 0);
+      await view.world('release', 'room.via');
+      await servers.waitFor();
+      // The editor goes by the system for undo and by the browser's name for redo.
+      const [undo, redo] = await page.evaluate(() => [
+        /Mac/.test(navigator.platform) ? 'Meta+z' : 'Control+z',
+        /Mac OS X/.test(navigator.userAgent) ? 'Meta+Shift+z' : 'Control+Shift+z',
+      ]);
+      await page.keyboard.press(undo);
+      await link.waitFor({ state: 'detached' });
+      await page.keyboard.press(redo);
+      await link.waitFor();
+      await page.keyboard.type('from now on');
+      await page.keyboard.press('Enter');
+      await eventually(async () => {
+        const { formatted_body: html = '' } = (await sent(view)).content ?? {};
+        return /href="[^"]*"/.exec(html)?.[0];
+      }, 'href="https://matrix.to/#/!garden:example.org?via=example.org"');
+    }
+  );
+
   check("a sender's name mentions them, their picture shows who they are", { at }, async (view) => {
     const { page, over } = view;
     const ada = view.timeline.getByRole('button', { name: 'Ada Quill', exact: true }).last();
