@@ -413,6 +413,79 @@ await signInSuite((check) => {
     }
   );
 
+  check(
+    'the keyboard alone goes through every step',
+    { at, start: asks([[TOKEN, EMAIL, TERMS]]) },
+    async (view) => {
+      const { keyboard } = view.page;
+      await view.username.focus();
+      const type = async (label, words) => {
+        await eventually(() => view.focused(), label);
+        await keyboard.type(words);
+      };
+      const tab = async (times) => {
+        for (let step_ = 0; step_ < times; step_ += 1) await keyboard.press('Tab');
+      };
+      await type('Username', 'fern');
+      await tab(1);
+      await type('Password', SECRET);
+      await tab(2);
+      await type('Confirm Password', SECRET);
+      await tab(2);
+      await type('Registration Token', 'weed');
+      await tab(1);
+      await type('Email', 'fern@example.org');
+      await tab(1);
+      await keyboard.press('Space');
+      await keyboard.press('Enter');
+      await step(view).getByText('Unknown registration token').waitFor();
+      await eventually(() => view.focused(), 'Registration Token');
+      await keyboard.press('Control+A');
+      await keyboard.type('seedling');
+      await keyboard.press('Enter');
+      // The focus goes on with the steps, where one more Enter answers nothing.
+      await asksFor(view, 'Verification Request Sent', 'Step 2/3');
+      await eventually(() => view.focused(), 'Step 2 of 3');
+      await keyboard.press('Enter');
+      await tab(1);
+      assert.equal(await view.focused(), 'Continue');
+      await keyboard.press('Enter');
+      await step(view).getByRole('alert').getByText('was not opened yet').waitFor();
+      assert.equal((await view.page.evaluate(() => window.mockBackend.replies())).length, 4);
+      await eventually(() => view.focused(), 'Continue');
+      await view.play('offer', 'example.org', { linkFollowed: true });
+      await keyboard.press('Enter');
+      await view.inside();
+    }
+  );
+
+  check(
+    'the keyboard alone goes through a step’s own page, and back to the form',
+    { at, start: asks([[CAPTCHA]]) },
+    async (view) => {
+      const { page, context } = view;
+      const { keyboard } = page;
+      await fill(view);
+      await keyboard.press('Enter');
+      await step(view).waitFor();
+      await keyboard.press('Escape');
+      await eventually(() => view.focused(), 'Confirm Password');
+      await keyboard.press('Enter');
+      await step(view).waitFor();
+      await keyboard.press('Tab');
+      assert.equal(await view.focused(), 'Open the Page');
+      const [own] = await Promise.all([context.waitForEvent('page'), keyboard.press('Enter')]);
+      await own.close();
+      await eventually(() => view.focused(), 'Continue');
+      await keyboard.press('Enter');
+      await step(view).getByRole('alert').waitFor();
+      await eventually(() => view.focused(), 'Continue');
+      await view.play('offer', 'example.org', { donePages: [CAPTCHA] });
+      await keyboard.press('Enter');
+      await view.inside();
+    }
+  );
+
   // --- The password reset -----------------------------------------------------
 
   const reset = '/reset-password/example.org';

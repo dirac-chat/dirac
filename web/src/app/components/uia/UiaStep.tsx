@@ -3,6 +3,7 @@ import React, {
   FormEventHandler,
   Suspense,
   useEffect,
+  useRef,
   useState,
   useId,
 } from 'react';
@@ -45,15 +46,20 @@ const failureOf = (question: UiaQuestion): string | undefined => {
   return error.message || error.errcode;
 };
 
+/** Whether nothing has the focus: what had it went, or cannot be used any more. */
+const focusLost = (): boolean =>
+  !document.activeElement || document.activeElement === document.body;
+
 function Failure({ text }: { text: string | undefined }) {
   if (!text) return null;
   return (
-    <Text size="T200" style={{ color: color.Critical.Main }}>
+    <Text role="alert" size="T200" style={{ color: color.Critical.Main }}>
       <b>{text}</b>
     </Text>
   );
 }
 
+/** Keeps the focus while the homeserver answers: it is there still when it asks again. */
 function BusyButton({
   question,
   label,
@@ -69,8 +75,8 @@ function BusyButton({
     <Button
       type={submit ? 'submit' : 'button'}
       variant="Primary"
-      disabled={question.busy}
-      onClick={onClick}
+      aria-disabled={question.busy}
+      onClick={question.busy ? undefined : onClick}
       before={question.busy && <Spinner size="200" variant="Primary" fill="Solid" />}
     >
       <Text size="B400">{label}</Text>
@@ -110,6 +116,12 @@ function FallbackStep({ question, url, action }: FallbackStepProps) {
     window.addEventListener('message', handleMessage);
     return () => window.removeEventListener('message', handleMessage);
   }, [opened, url, question]);
+
+  // Once the page is open, Continue takes the place of what opened it.
+  const frame = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (opened && focusLost()) frame.current?.querySelector('button')?.focus();
+  }, [opened]);
 
   const openInBrowser = () => {
     setChoosing(false);
@@ -163,7 +175,7 @@ function FallbackStep({ question, url, action }: FallbackStepProps) {
 
   const sso = stage === 'm.login.sso';
   return (
-    <Box direction="Column" gap="400">
+    <Box ref={frame} direction="Column" gap="400">
       <Text size="T300">
         {sso
           ? `Your homeserver asks you to confirm it is you with single sign-on before it ${action}.`
@@ -285,7 +297,7 @@ function PasswordStep({
       <Button
         type="submit"
         variant="Critical"
-        disabled={busy}
+        aria-disabled={busy}
         before={busy && <Spinner size="200" variant="Critical" fill="Solid" />}
       >
         <Text size="B400">{submit}</Text>
@@ -470,12 +482,7 @@ type UiaStepProps = {
   /** The address the email stage offers to send its link to. */
   email?: string;
 };
-/**
- * One stage of a homeserver's questions: a form for each stage the app can
- * do itself, the homeserver's own page for single sign-on and the others,
- * or why none of its flows can be done here.
- */
-export function UiaStep({ question, action, submit = 'Continue', email }: UiaStepProps) {
+function Stage({ question, action, submit = 'Continue', email }: UiaStepProps) {
   const { stage } = question;
 
   if (!stage) {
@@ -523,4 +530,35 @@ export function UiaStep({ question, action, submit = 'Continue', email }: UiaSte
     default:
       return null;
   }
+}
+
+/**
+ * One stage of a homeserver's questions: a form for each stage the app can
+ * do itself, the homeserver's own page for single sign-on and the others,
+ * or why none of its flows can be done here. The focus goes on with the
+ * stages: into the field of the next, or to the next as a whole, where a key
+ * pressed by habit answers nothing.
+ */
+export function UiaStep(props: UiaStepProps) {
+  const { question } = props;
+  const { round, stage } = question;
+  const frame = useRef<HTMLDivElement>(null);
+  const shown = useRef(round);
+  useEffect(() => {
+    if (shown.current === round) return;
+    shown.current = round;
+    if (focusLost()) frame.current?.focus();
+  }, [round]);
+  return (
+    <Box
+      ref={frame}
+      tabIndex={-1}
+      role="group"
+      aria-label={stage && `Step ${stage.step} of ${stage.steps}`}
+      style={{ outline: 'none' }}
+      direction="Column"
+    >
+      <Stage {...props} />
+    </Box>
+  );
 }
