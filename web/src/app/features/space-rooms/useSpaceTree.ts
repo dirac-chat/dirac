@@ -1,9 +1,8 @@
-import { useMemo } from 'react';
-import { useAccount, useCommand, useStreamItems } from '../../../backend/hooks';
-import { useKeptRead } from '../../hooks/useKeptRead';
-import { ListedRoom, SpaceListing, SpaceTree, readSpaceListing, spaceGroups } from './spaceTree';
-
-type Answer = Record<string, { rooms: ReadonlyMap<string, ListedRoom>; problem?: unknown }>;
+import { useMemo, useSyncExternalStore } from 'react';
+import { useAccount, useReplica, useRetainStream, useSignIn } from '../../../backend/hooks';
+import { listingsOf } from './spaceListings';
+import type { SpaceTree } from './spaceTree';
+import { SpaceTreeView } from './spaceTreeView';
 
 /**
  * The groups of the page of `spaceId`, and what the homeserver says of the
@@ -11,7 +10,8 @@ type Answer = Record<string, { rooms: ReadonlyMap<string, ListedRoom>; problem?:
  *
  * - One request per joined space on the page and per hundred rooms in it, by
  *   `readSpaceListing`, when `listingIsDue` says so. None for a space the
- *   account is not in: the space above it describes it. Two pages with the
+ *   account is not in: the space above it describes it; none for one that
+ *   lists nothing. A few at a time (`SpaceListings`). Two pages with the
  *   same space, or one mounted twice, ask once. Nothing is asked, and no
  *   retry waits, once no page shows it.
  * - What is shown stays while it is asked for again: a first answer shows page
@@ -28,60 +28,20 @@ type Answer = Record<string, { rooms: ReadonlyMap<string, ListedRoom>; problem?:
  *   may list 2,000 rooms.
  */
 export const useSpaceTree = (spaceId: string): SpaceTree => {
-  // Stand-in: asks for all spaces of the page as one read, and again at every visit.
+  const replica = useReplica();
   const account = useAccount();
-  const command = useCommand();
-  const nodes = useStreamItems('spaces', {}, account);
-  const spaces = useMemo(() => new Map(nodes.map((node) => [node.roomId, node])), [nodes]);
-  const asked = useMemo(
-    () => spaceGroups(spaceId, spaces, new Set()).map((group) => group.spaceId),
-    [spaceId, spaces]
+  const signIn = useSignIn();
+  useRetainStream('spaces', {}, account);
+  useRetainStream('rooms', {}, account);
+  const view = useMemo(
+    () =>
+      new SpaceTreeView(
+        listingsOf(replica.client, account, signIn),
+        replica.store('spaces', {}, account, signIn),
+        replica.store('rooms', {}, account, signIn),
+        spaceId
+      ),
+    [replica, account, signIn, spaceId]
   );
-  const { data, loading, refetch } = useKeptRead<Answer>({
-    view: [account, 'space-tree', spaceId],
-    revision: asked.join(' '),
-    read: async () => {
-      const io = {
-        request: (params: Parameters<typeof command<'raw.request'>>[1]) =>
-          command('raw.request', params),
-        wait: async () => undefined,
-      };
-      const nothing = { page: () => undefined, problem: () => undefined };
-      const { signal } = new AbortController();
-      const answers = await Promise.all(
-        asked.map((id) =>
-          readSpaceListing(io, id, nothing, signal).then(
-            (rooms) => [id, { rooms }] as const,
-            (problem: unknown) => [id, { rooms: new Map(), problem }] as const
-          )
-        )
-      );
-      return Object.fromEntries(answers);
-    },
-  });
-  return useMemo(() => {
-    const known = Object.values(data ?? {}).flatMap(({ rooms }) => [...rooms.values()]);
-    const groups = spaceGroups(
-      spaceId,
-      spaces,
-      new Set(known.filter((room) => room.isSpace).map((room) => room.roomId))
-    );
-    const listings = new Map(
-      groups
-        .filter((group) => group.rooms)
-        .map((group): [string, SpaceListing] => {
-          const answer = data?.[group.spaceId];
-          return [
-            group.spaceId,
-            {
-              rooms: answer?.rooms ?? new Map(),
-              complete: !!answer && !answer.problem,
-              loading,
-              problem: answer?.problem,
-            },
-          ];
-        })
-    );
-    return { groups, listings, retry: () => refetch() };
-  }, [spaceId, spaces, data, loading, refetch]);
+  return useSyncExternalStore(view.subscribe, view.get);
 };

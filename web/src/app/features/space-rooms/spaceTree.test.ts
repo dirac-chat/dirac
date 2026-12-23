@@ -13,9 +13,6 @@ import {
   spaceGroups,
 } from './spaceTree';
 
-/** What the stand-in does not do yet: these run, and count once it is replaced. */
-const STAND_IN = { todo: true };
-
 const child = (roomId: string, more: Partial<SpaceChild> = {}): SpaceChild => ({
   roomId,
   via: ['harbor.example'],
@@ -49,7 +46,7 @@ const drawn = (groups: ReturnType<typeof spaceGroups>) =>
   );
 const id = (name: string) => `!${name}:harbor.example`;
 
-test('the page lists its own rooms first, then every space below it on one level', STAND_IN, () => {
+test('the page lists its own rooms first, then every space below it on one level', () => {
   const groups = groupsOf({
     [id('top')]: [child(id('hall')), child(id('craft'), { ts: 2 })],
     [id('craft')]: [child(id('forge')), child(id('wood'), { ts: 3 })],
@@ -62,44 +59,36 @@ test('the page lists its own rooms first, then every space below it on one level
   assert.equal(groups[2].rooms?.[0].parentId, id('wood'));
 });
 
-test(
-  'rooms come by their order as code points, those without a valid one last, then by age',
-  STAND_IN,
-  () => {
-    const [top] = groupsOf({
-      [id('top')]: [
-        child(id('late'), { ts: 30 }),
-        child(id('early'), { ts: 10 }),
-        child(id('small'), { order: 'a', ts: 1 }),
-        child(id('large'), { order: 'Z', ts: 9 }),
-        child(id('tilde'), { order: '~' }),
-        child(id('toolong'), { order: 'x'.repeat(51), ts: 20 }),
-        child(id('umlaut'), { order: 'ä', ts: 5 }),
-      ],
-    });
-    assert.deepEqual(
-      top.rooms?.map((room) => short(room.roomId)),
-      ['large', 'small', 'tilde', 'umlaut', 'early', 'toolong', 'late']
-    );
-  }
-);
+test('rooms come by their order as code points, those without a valid one last, then by age', () => {
+  const [top] = groupsOf({
+    [id('top')]: [
+      child(id('late'), { ts: 30 }),
+      child(id('early'), { ts: 10 }),
+      child(id('small'), { order: 'a', ts: 1 }),
+      child(id('large'), { order: 'Z', ts: 9 }),
+      child(id('tilde'), { order: '~' }),
+      child(id('toolong'), { order: 'x'.repeat(51), ts: 20 }),
+      child(id('umlaut'), { order: 'ä', ts: 5 }),
+    ],
+  });
+  assert.deepEqual(
+    top.rooms?.map((room) => short(room.roomId)),
+    ['large', 'small', 'tilde', 'umlaut', 'early', 'toolong', 'late']
+  );
+});
 
-test(
-  'rooms with the same order and age stand by their ID, however the backend sent them',
-  STAND_IN,
-  () => {
-    const rooms = [child(id('c')), child(id('a')), child(id('b'))];
-    const [one] = groupsOf({ [id('top')]: rooms });
-    const [other] = groupsOf({ [id('top')]: [...rooms].reverse() });
-    assert.deepEqual(
-      one.rooms?.map((room) => short(room.roomId)),
-      ['a', 'b', 'c']
-    );
-    assert.deepEqual(other, one);
-  }
-);
+test('rooms with the same order and age stand by their ID, however the backend sent them', () => {
+  const rooms = [child(id('c')), child(id('a')), child(id('b'))];
+  const [one] = groupsOf({ [id('top')]: rooms });
+  const [other] = groupsOf({ [id('top')]: [...rooms].reverse() });
+  assert.deepEqual(
+    one.rooms?.map((room) => short(room.roomId)),
+    ['a', 'b', 'c']
+  );
+  assert.deepEqual(other, one);
+});
 
-test('the groups follow the same order, whatever level they are on', STAND_IN, () => {
+test('the groups follow the same order, whatever level they are on', () => {
   const groups = groupsOf({
     [id('top')]: [child(id('zinc'), { order: 'z' }), child(id('old'), { ts: 1 })],
     [id('zinc')]: [child(id('alum'), { order: 'a' })],
@@ -109,7 +98,7 @@ test('the groups follow the same order, whatever level they are on', STAND_IN, (
   assert.deepEqual(drawn(groups), ['top: ', 'alum: ', 'zinc: ', 'old: ']);
 });
 
-test('a space in several places stands once, a room in each of them', STAND_IN, () => {
+test('a space in several places stands once, a room in each of them', () => {
   const groups = groupsOf({
     [id('top')]: [child(id('left')), child(id('right'), { ts: 2 })],
     [id('left')]: [child(id('shared')), child(id('both'))],
@@ -132,7 +121,7 @@ test('a space found on two levels keeps the link nearer to the top', () => {
   assert.equal(twice[0].link?.suggested, true);
 });
 
-test('spaces that list each other or themselves do not go round', STAND_IN, () => {
+test('spaces that list each other or themselves do not go round', () => {
   const groups = groupsOf({
     [id('top')]: [child(id('top')), child(id('wing'))],
     [id('wing')]: [child(id('top')), child(id('wing')), child(id('hall'))],
@@ -146,7 +135,7 @@ test('a space the account is not in is a group of its own once it is known to be
   assert.deepEqual(drawn(groupsOf(spaces, id('top'), [id('annex')])), ['top: hall', 'annex: ?']);
 });
 
-test('a child without a room ID or a server to reach it through is left out', STAND_IN, () => {
+test('a child without a room ID or a server to reach it through is left out', () => {
   const [top] = groupsOf({
     [id('top')]: [
       child('#alias:harbor.example'),
@@ -170,7 +159,7 @@ test('a page of a space that is not known has one group and nothing in it', () =
   assert.deepEqual(groupsOf({}), [{ spaceId: id('top'), rooms: undefined }]);
 });
 
-test('2,000 rooms in 40 spaces are arranged in no time', STAND_IN, () => {
+test('2,000 rooms in 40 spaces are arranged in no time', () => {
   const spaces: Record<string, SpaceChild[]> = { [id('top')]: [] };
   Array.from({ length: 40 }, (_, space) => {
     spaces[id('top')].push(child(id(`s${space}`), { ts: space }));
@@ -186,49 +175,45 @@ test('2,000 rooms in 40 spaces are arranged in no time', STAND_IN, () => {
   assert.equal(groups[1].rooms?.[0].roomId, id('r0-49'));
 });
 
-test(
-  'an entry of the answer is taken field by field, and wrong fields are left out',
-  STAND_IN,
-  () => {
-    assert.deepEqual(
-      listedRoom({
-        room_id: id('hall'),
-        name: 'Hall',
-        topic: 'Talk',
-        avatar_url: 'mxc://harbor.example/hall',
-        canonical_alias: '#hall:harbor.example',
-        num_joined_members: 12,
-        join_rule: 'restricted',
-        room_type: 'org.matrix.msc3417.call',
-        something: 'else',
-      }),
-      {
-        roomId: id('hall'),
-        isSpace: false,
-        roomType: 'org.matrix.msc3417.call',
-        name: 'Hall',
-        topic: 'Talk',
-        avatarUrl: 'mxc://harbor.example/hall',
-        alias: '#hall:harbor.example',
-        joinedCount: 12,
-        joinRule: 'restricted',
-      }
-    );
-    const plain = listedRoom({
-      room_id: id('odd'),
-      name: 7,
-      topic: { text: 'x' },
-      avatar_url: null,
-      num_joined_members: '12',
-      join_rule: ['public'],
-      room_type: 'm.space',
-    });
-    assert.deepEqual(JSON.parse(JSON.stringify(plain)), { roomId: id('odd'), isSpace: true });
-    [undefined, null, 'text', 5, [], {}, { room_id: 3 }, { room_id: '#a:b.example' }].forEach(
-      (entry) => assert.equal(listedRoom(entry), undefined)
-    );
-  }
-);
+test('an entry of the answer is taken field by field, and wrong fields are left out', () => {
+  assert.deepEqual(
+    listedRoom({
+      room_id: id('hall'),
+      name: 'Hall',
+      topic: 'Talk',
+      avatar_url: 'mxc://harbor.example/hall',
+      canonical_alias: '#hall:harbor.example',
+      num_joined_members: 12,
+      join_rule: 'restricted',
+      room_type: 'org.matrix.msc3417.call',
+      something: 'else',
+    }),
+    {
+      roomId: id('hall'),
+      isSpace: false,
+      roomType: 'org.matrix.msc3417.call',
+      name: 'Hall',
+      topic: 'Talk',
+      avatarUrl: 'mxc://harbor.example/hall',
+      alias: '#hall:harbor.example',
+      joinedCount: 12,
+      joinRule: 'restricted',
+    }
+  );
+  const plain = listedRoom({
+    room_id: id('odd'),
+    name: 7,
+    topic: { text: 'x' },
+    avatar_url: null,
+    num_joined_members: '12',
+    join_rule: ['public'],
+    room_type: 'm.space',
+  });
+  assert.deepEqual(JSON.parse(JSON.stringify(plain)), { roomId: id('odd'), isSpace: true });
+  [undefined, null, 'text', 5, [], {}, { room_id: 3 }, { room_id: '#a:b.example' }].forEach(
+    (entry) => assert.equal(listedRoom(entry), undefined)
+  );
+});
 
 const refusal = (errcode: string, status: number, retryAfterMs?: number) =>
   new BackendError({
@@ -288,31 +273,27 @@ const page = (rooms: string[], next?: string) => ({
   ...(next ? { next_batch: next } : {}),
 });
 
-test(
-  'a listing is read page by page, without the space itself and each room once',
-  STAND_IN,
-  async () => {
-    const read = reading([
-      page(['top', 'a', 'b'], 'two'),
-      page(['b', 'c'], 'three'),
-      { rooms: [null, { room_id: 4 }, { room_id: id('d') }] },
-    ]);
-    assert.deepEqual(await read.done, ['a', 'b', 'c', 'd']);
-    assert.deepEqual(read.asked, [
-      { path: STABLE },
-      { path: STABLE, from: 'two' },
-      { path: STABLE, from: 'three' },
-    ]);
-    assert.deepEqual(read.pages, [
-      ['a', 'b'],
-      ['a', 'b', 'c'],
-      ['a', 'b', 'c', 'd'],
-    ]);
-    assert.deepEqual(read.waits, []);
-  }
-);
+test('a listing is read page by page, without the space itself and each room once', async () => {
+  const read = reading([
+    page(['top', 'a', 'b'], 'two'),
+    page(['b', 'c'], 'three'),
+    { rooms: [null, { room_id: 4 }, { room_id: id('d') }] },
+  ]);
+  assert.deepEqual(await read.done, ['a', 'b', 'c', 'd']);
+  assert.deepEqual(read.asked, [
+    { path: STABLE },
+    { path: STABLE, from: 'two' },
+    { path: STABLE, from: 'three' },
+  ]);
+  assert.deepEqual(read.pages, [
+    ['a', 'b'],
+    ['a', 'b', 'c'],
+    ['a', 'b', 'c', 'd'],
+  ]);
+  assert.deepEqual(read.waits, []);
+});
 
-test('a page handed out is not changed by the pages after it', STAND_IN, async () => {
+test('a page handed out is not changed by the pages after it', async () => {
   const handed: Array<ReadonlyMap<string, ListedRoom>> = [];
   const answers = [page(['a'], 'two'), page(['b'])];
   await readSpaceListing(
@@ -327,7 +308,7 @@ test('a page handed out is not changed by the pages after it', STAND_IN, async (
   );
 });
 
-test('it stops after 50 pages', STAND_IN, async () => {
+test('it stops after 50 pages', async () => {
   const read = reading(
     Array.from({ length: 60 }, (_, index) => page([`r${index}`], `p${index + 1}`))
   );
@@ -335,22 +316,18 @@ test('it stops after 50 pages', STAND_IN, async () => {
   assert.equal(read.asked.length, 50);
 });
 
-test(
-  'a homeserver without the endpoint is asked at the older one, and stays with it',
-  STAND_IN,
-  async () => {
-    const read = reading([refusal('M_UNRECOGNIZED', 404), page(['a'], 'two'), page(['b'])]);
-    assert.deepEqual(await read.done, ['a', 'b']);
-    assert.deepEqual(read.asked, [
-      { path: STABLE },
-      { path: UNSTABLE },
-      { path: UNSTABLE, from: 'two' },
-    ]);
-    assert.deepEqual(read.problems, []);
-  }
-);
+test('a homeserver without the endpoint is asked at the older one, and stays with it', async () => {
+  const read = reading([refusal('M_UNRECOGNIZED', 404), page(['a'], 'two'), page(['b'])]);
+  assert.deepEqual(await read.done, ['a', 'b']);
+  assert.deepEqual(read.asked, [
+    { path: STABLE },
+    { path: UNSTABLE },
+    { path: UNSTABLE, from: 'two' },
+  ]);
+  assert.deepEqual(read.problems, []);
+});
 
-test('a homeserver that knows neither ends it', STAND_IN, async () => {
+test('a homeserver that knows neither ends it', async () => {
   const read = reading([refusal('M_UNRECOGNIZED', 404), refusal('M_UNRECOGNIZED', 404)]);
   await assert.rejects(read.done, /M_UNRECOGNIZED/);
   assert.equal(read.asked.length, 2);
@@ -362,7 +339,7 @@ test('a refusal is final', async () => {
   assert.equal(read.asked.length, 1);
 });
 
-test('a page that failed is asked for again, and only that one', STAND_IN, async () => {
+test('a page that failed is asked for again, and only that one', async () => {
   const read = reading([
     page(['a'], 'two'),
     offline(),
@@ -379,41 +356,33 @@ test('a page that failed is asked for again, and only that one', STAND_IN, async
   assert.deepEqual(read.problems, ['M_UNKNOWN', 'no connection'], 'said from the second on');
 });
 
-test(
-  'failures are counted anew after an answer, and no wait is longer than a minute',
-  STAND_IN,
-  async () => {
-    const read = reading([
-      offline(),
-      page(['a'], 'two'),
-      offline(),
-      page(['b'], 'three'),
-      ...Array.from({ length: 8 }, offline),
-      page(['c']),
-    ]);
-    await read.done;
-    assert.deepEqual(read.waits.slice(0, 3), [1000, 1000, 1000]);
-    assert.equal(Math.max(...read.waits), 60_000);
-    assert.equal(read.problems.length, 7);
-  }
-);
+test('failures are counted anew after an answer, and no wait is longer than a minute', async () => {
+  const read = reading([
+    offline(),
+    page(['a'], 'two'),
+    offline(),
+    page(['b'], 'three'),
+    ...Array.from({ length: 8 }, offline),
+    page(['c']),
+  ]);
+  await read.done;
+  assert.deepEqual(read.waits.slice(0, 3), [1000, 1000, 1000]);
+  assert.equal(Math.max(...read.waits), 60_000);
+  assert.equal(read.problems.length, 7);
+});
 
-test(
-  'a rate limit is waited for as long as the homeserver asks, and is no failure',
-  STAND_IN,
-  async () => {
-    const read = reading([
-      refusal('M_LIMIT_EXCEEDED', 429, 7000),
-      refusal('M_LIMIT_EXCEEDED', 429, 90_000),
-      page(['a']),
-    ]);
-    assert.deepEqual(await read.done, ['a']);
-    assert.deepEqual(read.waits, [7000, 90_000]);
-    assert.deepEqual(read.problems, []);
-  }
-);
+test('a rate limit is waited for as long as the homeserver asks, and is no failure', async () => {
+  const read = reading([
+    refusal('M_LIMIT_EXCEEDED', 429, 7000),
+    refusal('M_LIMIT_EXCEEDED', 429, 90_000),
+    page(['a']),
+  ]);
+  assert.deepEqual(await read.done, ['a']);
+  assert.deepEqual(read.waits, [7000, 90_000]);
+  assert.deepEqual(read.problems, []);
+});
 
-test('given up, it asks for nothing more and says nothing', STAND_IN, async () => {
+test('given up, it asks for nothing more and says nothing', async () => {
   const between = reading([page(['a'], 'two'), page(['b'])], 1);
   await assert.rejects(between.done);
   assert.equal(between.asked.length, 1);
@@ -424,7 +393,7 @@ test('given up, it asks for nothing more and says nothing', STAND_IN, async () =
   assert.deepEqual(failing.problems, []);
 });
 
-test('an answer of another shape is a failure, not an empty space', STAND_IN, async () => {
+test('an answer of another shape is a failure, not an empty space', async () => {
   const read = reading([null, 'text', { rooms: 'none' }, page(['a'])]);
   assert.deepEqual(await read.done, ['a']);
   assert.equal(read.asked.length, 4);
@@ -446,13 +415,9 @@ test('a space is asked again when opened after five minutes, not while it stays 
   assert.equal(listingIsDue(kept(), { ...late, opened: false }), false);
 });
 
-test(
-  'a room listed since is asked for at once; one that cannot be seen is not asked for again',
-  STAND_IN,
-  () => {
-    const now = { now: 1_000_001, opened: false };
-    assert.equal(listingIsDue(kept(), { ...now, notJoined: [id('seen'), id('new')] }), true);
-    assert.equal(listingIsDue(kept(), { ...now, notJoined: [id('hidden')] }), false);
-    assert.equal(listingIsDue(kept(), { ...now, notJoined: [] }), false);
-  }
-);
+test('a room listed since is asked for at once; one that cannot be seen is not asked for again', () => {
+  const now = { now: 1_000_001, opened: false };
+  assert.equal(listingIsDue(kept(), { ...now, notJoined: [id('seen'), id('new')] }), true);
+  assert.equal(listingIsDue(kept(), { ...now, notJoined: [id('hidden')] }), false);
+  assert.equal(listingIsDue(kept(), { ...now, notJoined: [] }), false);
+});
