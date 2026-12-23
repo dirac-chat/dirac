@@ -1,6 +1,7 @@
 import React, { ImgHTMLAttributes, useEffect, useState } from 'react';
 import { useCachedMediaSrc, useReducedMotion } from '../hooks/useCachedMediaSrc';
 import type { PackImage } from '../plugins/custom-emoji/types';
+import { withoutEnd } from '../utils/common';
 import * as css from './PackMedia.css';
 
 export type PackMediaProps = Omit<ImgHTMLAttributes<HTMLImageElement>, 'src'> & {
@@ -50,7 +51,7 @@ export function PackMedia({
     };
   }, [element]);
   // The shortcode in colons, once, whether `alt` has them or not.
-  const shortcode = alt?.replace(/^:+|:+$/g, '');
+  const shortcode = alt && withoutEnd(alt.replace(/^:+/, ''), ':');
   const label = shortcode ? `:${shortcode}:` : 'View';
   let content = <span className={css.Placeholder}>{label}</span>;
   if (src)

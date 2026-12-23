@@ -8,6 +8,7 @@ import {
   StablePollStart,
   StateEvent,
 } from '../../../types/matrix/room';
+import { nameApart } from '../../components/nameApart';
 import { readPowerLevel } from '../../hooks/usePowerLevels';
 
 export type ParsedStateEventResult = {
@@ -115,10 +116,13 @@ const joinList = (items: string[], max = 3): string => {
 const pluralize = (count: number, singular: string, plural?: string): string =>
   `${count} ${count === 1 ? singular : plural ?? `${singular}s`}`;
 
-const diffLists = (next: string[], prev: string[]) => ({
-  added: next.filter((item) => !prev.includes(item)),
-  removed: prev.filter((item) => !next.includes(item)),
-});
+const diffLists = (next: string[], prev: string[]) => {
+  const [now, before] = [new Set(next), new Set(prev)];
+  return {
+    added: next.filter((item) => !before.has(item)),
+    removed: prev.filter((item) => !now.has(item)),
+  };
+};
 
 /**
  * Turn an event type into something readable for events we have no copy for.
@@ -352,7 +356,7 @@ export const makeStateEventParser = (context: StateEventParserContext): StateEve
   const getRoomName = (roomId: string): string => context.roomName(roomId) ?? roomId;
 
   const parseStateEvent: StateEventParser = (mEvent) => {
-    const senderName = getDisplayName(mEvent.sender);
+    const senderName = nameApart(getDisplayName(mEvent.sender));
 
     if (mEvent.type === StateEvent.RoomCreate) {
       const content = mEvent.content as IRoomCreateContent;
@@ -520,7 +524,7 @@ export const makeStateEventParser = (context: StateEventParserContext): StateEve
             <>
               <b>{senderName}</b>
               {promoted ? ' promoted ' : ' demoted '}
-              <b>{memberName}</b>
+              <b>{nameApart(memberName)}</b>
               {' to '}
               <b>{powerName(change.to)}</b>
             </>

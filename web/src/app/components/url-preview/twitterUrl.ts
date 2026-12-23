@@ -1,5 +1,6 @@
 import { SERVER_BASE } from '../../../backend/serverHost';
 import { otherSitesFetchedBy } from '../../host/ways';
+import { trimTrailingSlash } from '../../utils/common';
 // Keep API fetching, fallback previews, and rich-card rendering on the same host list.
 const TWITTER_HOSTS = new Set([
   'x.com',
@@ -88,7 +89,7 @@ export function getTwitterProfileHandle(url: string): string | null {
     const u = parseTwitterUrl(url);
     if (!u) return null;
 
-    const pathname = u.pathname.replace(/\/+$/, '');
+    const pathname = trimTrailingSlash(u.pathname);
     if (!pathname || pathname === '/' || isTwitterStatusPath(pathname)) return null;
 
     const firstSegment = pathname.split('/').filter(Boolean)[0];

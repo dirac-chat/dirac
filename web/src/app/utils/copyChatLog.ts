@@ -1,3 +1,5 @@
+import { withoutEnd } from './common';
+
 /**
  * What copying a selection of several messages puts on the clipboard: a plain
  * chat log, the sender and time once above their messages, one line for each
@@ -36,7 +38,8 @@ class Lines {
   }
 
   toString() {
-    return this.text.replace(/[ \t]+$/gm, '').replace(/^\n+|\s+$/g, '');
+    const lines = this.text.split('\n').map((line) => withoutEnd(line, ' \t'));
+    return lines.join('\n').replace(/^\n+/, '').trimEnd();
   }
 }
 

@@ -98,11 +98,14 @@ export const trimLeadingSlash = (str: string): string => {
   return str.slice(start);
 };
 
-export const trimTrailingSlash = (str: string): string => {
+/** A text without those of `chars` that it ends with. */
+export const withoutEnd = (str: string, chars: string): string => {
   let end = str.length;
-  while (str[end - 1] === '/') end -= 1;
+  while (end > 0 && chars.includes(str[end - 1])) end -= 1;
   return str.slice(0, end);
 };
+
+export const trimTrailingSlash = (str: string): string => withoutEnd(str, '/');
 
 /** The longest emoji are under half as many characters. */
 const LETTER_LENGTH = 32;

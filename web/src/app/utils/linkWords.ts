@@ -1,4 +1,5 @@
 import { find } from 'linkifyjs';
+import { withoutEnd } from './common';
 import { normalForm } from './unicode';
 
 /** Signs that set the direction of the text after them until another one ends it. */
@@ -36,7 +37,7 @@ const addressesIn = (words: string): Shown[] => {
   // Also those that are only addresses because they say so.
   Array.from(words.matchAll(/https?:\/\/[^\s<>"']+/gi)).forEach(([found]) => {
     if (addresses.some(({ address }) => found.startsWith(address))) return;
-    const address = found.replace(/[.,:;!?)\]}]+$/, '');
+    const address = withoutEnd(found, '.,:;!?)]}');
     addresses.push({ address, email: false, cut: /\.{3}$/.test(found) });
   });
   return addresses;

@@ -5,6 +5,7 @@
 // dates) is read here from the message itself, as the index reads it.
 import type { ReactionGroup } from '../../../backend/protocol.gen';
 import { decodeSearchParamValueArray, encodeSearchParamValueArray } from '../../pages/pathUtils';
+import { withoutEnd } from '../../utils/common';
 import {
   TimeZone,
   formatDateTimeLocal as zonedDateTimeLocal,
@@ -253,7 +254,7 @@ export const linkHosts = (text: string): string[] => {
   const hosts: string[] = [];
   const found = text.matchAll(/(?:^|[^\p{L}\p{N}])(https?:\/\/[^\s<>"`]+)/gu);
   [...found].forEach((match) => {
-    const candidate = match[1].replace(/[.,;:!?')\]}*_~]+$/u, '');
+    const candidate = withoutEnd(match[1], ".,;:!?')]}*_~");
     try {
       const url = new URL(candidate);
       if (url.hostname) hosts.push(url.hostname.toLowerCase());

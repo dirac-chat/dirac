@@ -1,6 +1,7 @@
 import React, { ReactNode } from 'react';
 import { IconSrc, Icons } from 'folds';
 import { EventBody } from '../../../backend/protocol.gen';
+import { nameApart } from '../../components/nameApart';
 import { userIdName } from '../../hooks/useMembers';
 
 export type ParsedMemberEvent = {
@@ -30,8 +31,8 @@ export const parseMembership = (body: MembershipBody, senderName: string): Parse
     field(body.prevContent, 'displayname') ??
     userIdName(body.userId);
   const reason = field(body.content, 'reason');
-  const sender = <b>{senderName}</b>;
-  const user = <b>{userName}</b>;
+  const sender = <b>{nameApart(senderName)}</b>;
+  const user = <b>{nameApart(userName)}</b>;
 
   switch (body.change) {
     case 'invited':
@@ -186,7 +187,7 @@ export const parseMembership = (body: MembershipBody, senderName: string): Parse
  * member is called now.
  */
 export const parseProfileChange = (body: ProfileBody, userName: string): ParsedMemberEvent => {
-  const fallback = userName || userIdName(body.userId);
+  const fallback = nameApart(userName || userIdName(body.userId));
 
   if (body.displayName) {
     const previous = text(body.displayName.old) ?? userIdName(body.userId);
@@ -195,13 +196,13 @@ export const parseProfileChange = (body: ProfileBody, userName: string): ParsedM
       icon: Icons.Mention,
       body: next ? (
         <>
-          <b>{previous}</b>
+          <b>{nameApart(previous)}</b>
           {' changed display name to '}
-          <b>{next}</b>
+          <b>{nameApart(next)}</b>
         </>
       ) : (
         <>
-          <b>{previous}</b>
+          <b>{nameApart(previous)}</b>
           {' removed their display name '}
         </>
       ),

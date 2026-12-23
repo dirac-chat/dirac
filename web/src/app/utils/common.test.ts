@@ -18,7 +18,11 @@ import {
   trimLeadingSlash,
   trimTrailingSlash,
   waitInWords,
+  withoutEnd,
 } from './common';
+import { getTwitterProfileHandle } from '../components/url-preview/twitterUrl';
+import { linkHosts } from '../features/message-search/filterValues';
+import { otherAddress } from './linkWords';
 
 test('a size is shown in decimal units with one digit after the point', () => {
   assert.equal(bytesToSize(0), '0KB');
@@ -131,6 +135,22 @@ test('slashes are taken off one end only', () => {
   assert.equal(trimLeadingSlash('/a'), 'a');
   assert.equal(trimTrailingSlash('a/'), 'a');
   assert.equal(trimTrailingSlash('a/'), 'a');
+});
+
+test('what a text ends with is taken off its end only', () => {
+  assert.equal(withoutEnd('?! See you there?!..', '.!?'), '?! See you there');
+  assert.equal(withoutEnd('...', '.'), '');
+  assert.equal(withoutEnd('', '.'), '');
+  assert.equal(withoutEnd('a-b]', '-]'), 'a-b');
+});
+
+test('the ends of long texts are found in little time', () => {
+  const row = (char: string) => `${char.repeat(100_000)}a`;
+  const from = performance.now();
+  linkHosts(`https://example.org/${row('.')}`);
+  otherAddress(`https://example.org/${row('.')}`, 'https://example.org/');
+  getTwitterProfileHandle(`https://x.com/a${row('/')}`);
+  assert.ok(performance.now() - from < 500, `${performance.now() - from} ms`);
 });
 
 test('the first letters of a name stand in for its picture', () => {

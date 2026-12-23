@@ -3,6 +3,7 @@ import { Avatar, Box, Icon, IconButton, Icons, Text, as } from 'folds';
 import classNames from 'classnames';
 import { TypingIndicator } from '../../components/typing-indicator';
 import * as css from './RoomViewTyping.css';
+import { nameApart } from '../../components/nameApart';
 import { UserAvatar } from '../../components/user-avatar';
 import { useAccount, useCommand } from '../../../backend/hooks';
 import { useTypingUsers } from '../../hooks/useTypingUsers';
@@ -39,7 +40,7 @@ export const RoomViewTyping = as<'div', RoomViewTypingProps>(
       return null;
     }
 
-    const typingNames = typingUsers.map((u) => u.name);
+    const typingNames = typingUsers.map((u) => nameApart(u.name));
 
     // Some homeservers never time a typing notice out, so the user can
     // dismiss the ones shown now, in the room and the room list, for as long

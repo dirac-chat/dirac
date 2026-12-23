@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { parseMembership, parseProfileChange } from './memberEventParser';
 import { makeStateEventParser } from './stateEventParser';
 
 const NAMES: Record<number, string> = { 100: 'Admin', 50: 'Moderator', 0: 'Member' };
@@ -96,6 +97,55 @@ test('a type without a level of its own takes the one for messages or for state'
 
 test('a change the app has no words for is still said to be one', () => {
   assert.equal(line({ users }, { users, 'org.example.more': 1 }), 'ada updated room permissions');
+});
+
+test('long lists are compared in little time', () => {
+  const many = (from: number) => Array.from({ length: 20_000 }, (_, at) => `$event-${from + at}`);
+  const change = (type: string, prevContent: object, content: object) =>
+    parse({
+      type,
+      stateKey: '',
+      sender: '@ada:example.org',
+      content: { ...content },
+      prevContent: { ...prevContent },
+    });
+  const from = performance.now();
+  const parsed = change('m.room.pinned_events', { pinned: many(0) }, { pinned: many(20_000) });
+  assert.ok(performance.now() - from < 500, `${performance.now() - from} ms`);
+  assert.match(renderToStaticMarkup(parsed?.body), /changed the pinned messages/);
+});
+
+test('the words after a name run as they do, whatever is in the name', () => {
+  const name = 'Ada\u202e';
+  const apart = `<b><bdi>${name}</bdi></b>`;
+  const member = { t: 'membership', userId: '@ada:example.org' } as const;
+  const joined = parseMembership(
+    { ...member, change: 'joined', content: { displayname: name }, prevContent: {} },
+    name
+  );
+  assert.equal(renderToStaticMarkup(joined.body), `${apart} joined the room`);
+  const kicked = parseMembership(
+    { ...member, change: 'kicked', content: {}, prevContent: { displayname: 'Bo' } },
+    name
+  );
+  assert.equal(renderToStaticMarkup(kicked.body), `${apart} kicked <b>Bo</b> `);
+  const renamed = parseProfileChange(
+    { t: 'profile', userId: '@ada:example.org', displayName: { old: name, new: 'Ada' } },
+    'Ada'
+  );
+  assert.equal(renderToStaticMarkup(renamed.body), `${apart} changed display name to <b>Ada</b>`);
+  const topic = makeStateEventParser({
+    memberName: () => name,
+    roomName: () => undefined,
+    powerName: (power) => `${power}`,
+  })({
+    type: 'm.room.topic',
+    stateKey: '',
+    sender: '@ada:example.org',
+    content: { topic: 'Tides' },
+    prevContent: {},
+  });
+  assert.ok(renderToStaticMarkup(topic?.body).startsWith(apart));
 });
 
 test('without power levels before, the room was set up', () => {
