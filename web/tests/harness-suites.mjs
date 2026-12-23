@@ -71,6 +71,10 @@ const SUITES = {
   'emoji-usage': { prefix: 'EMOJI', html: ['tests/emoji-usage.html'] },
   'login-switch': { prefix: 'LOGIN', html: ['tests/login-switch.html'] },
   'copy-chat-log': { prefix: 'COPY_LOG', html: ['tests/copy-chat-log.html'] },
+  'room-general': { prefix: 'ROOM_OPTIONS', html: ['tests/room-options.html'] },
+  'room-permissions': { prefix: 'ROOM_OPTIONS', html: ['tests/room-options.html'] },
+  'room-tools': { prefix: 'ROOM_OPTIONS', html: ['tests/room-options.html'] },
+  'room-menus': { prefix: 'ROOM_OPTIONS', html: ['tests/room-options.html'] },
 };
 
 /**
