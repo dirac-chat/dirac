@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useState, useSyncExternalStore
 import { useMediaClient } from './useMediaClient';
 import { useReducedMotion } from './useCachedMediaSrc';
 import { observeIntersection } from '../utils/media/packMediaVisibility';
-import { avatarMxc, avatarSize, localAvatar } from '../utils/media/avatarSource';
+import { BANNER_SIZE, avatarMxc, avatarSize, localAvatar } from '../utils/media/avatarSource';
 import {
   avatarClientScope,
   avatarGeneration,
@@ -62,7 +62,14 @@ const observeAvatarResize = (element: Element, callback: () => void): (() => voi
 // actual fetch is rebuilt from MXC and measured CSS size, not the caller's URL size.
 export const useAvatarMedia = (
   source?: string,
-  options?: { size?: number; eager?: boolean; original?: boolean; enabled?: boolean }
+  options?: {
+    size?: number;
+    eager?: boolean;
+    original?: boolean;
+    enabled?: boolean;
+    /** A profile's banner: whole, at one size for every width. */
+    banner?: boolean;
+  }
 ) => {
   const mx = useMediaClient();
   // Every homeserver this app works with serves media to logged-in users only.
@@ -77,7 +84,9 @@ export const useAvatarMedia = (
   const enabled = options?.enabled !== false;
   const explicitSize = options?.size;
   const dpr = typeof window !== 'undefined' ? window.devicePixelRatio : 1;
-  const fixedSize = explicitSize !== undefined ? avatarSize(explicitSize, dpr) : undefined;
+  const banner = !!options?.banner;
+  const pictureSize = explicitSize !== undefined ? avatarSize(explicitSize, dpr) : undefined;
+  const fixedSize = banner ? BANNER_SIZE.width : pictureSize;
   useLayoutEffect(() => {
     if (fixedSize !== undefined || !element) return undefined;
     const measure = () =>
@@ -100,6 +109,7 @@ export const useAvatarMedia = (
     authentication,
     animated,
     original,
+    banner,
     avatarClientScope(mx),
   ]);
   const [failedKey, setFailedKey] = useState<string>();
@@ -125,7 +135,14 @@ export const useAvatarMedia = (
     if (!active) return undefined;
     const load = mxc
       ? () =>
-          loadAvatarMedia(mx, mxc, { size, animated, authentication, original, retry: attempt > 0 })
+          loadAvatarMedia(mx, mxc, {
+            size,
+            animated,
+            authentication,
+            original,
+            banner,
+            retry: attempt > 0,
+          })
       : localSource &&
         (() =>
           fetch(localSource).then((response) => {
@@ -151,6 +168,7 @@ export const useAvatarMedia = (
     animated,
     authentication,
     original,
+    banner,
     generation,
     attempt,
   ]);

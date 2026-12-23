@@ -21,19 +21,30 @@ export const avatarMxc = (mx: MediaClient, source?: string): string | undefined 
 export const localAvatar = (source?: string): string | undefined =>
   source?.startsWith('blob:') ? source : undefined;
 
+/**
+ * The size a banner is asked for at, whole, and not cut to a square: one that
+ * homeservers have ready, for every width it is shown at.
+ */
+export const BANNER_SIZE = { width: 800, height: 600 };
+/** The widest banner that Dirac uploads. */
+export const BANNER_MAX = 1500;
+
 export const avatarSource = (
   mx: MediaClient,
   mxc: string,
   size: number,
   animated: boolean,
   authentication: boolean,
-  original = false
+  original = false,
+  banner = false
 ) => {
+  const { width, height } = banner ? BANNER_SIZE : { width: size, height: size };
+  const method = banner ? 'scale' : 'crop';
   const resolved = mx.mxcUrlToHttp(
     mxc,
-    original ? undefined : size,
-    original ? undefined : size,
-    original ? undefined : 'crop',
+    original ? undefined : width,
+    original ? undefined : height,
+    original ? undefined : method,
     false,
     false,
     authentication
