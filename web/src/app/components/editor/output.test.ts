@@ -114,8 +114,8 @@ test('code is sent as it is written, also with Markdown on', () => {
 
 test('Markdown is read in lines and blocks, but not in words that have a format', () => {
   assert.equal(
-    toMatrixCustomHTML([line('*a* ', { text: '*b*', bold: true })], WITH_MARKDOWN),
-    '<i data-md="*">a</i> <strong>*b*</strong><br/>'
+    toMatrixCustomHTML([line('*a* ', { text: 'x *b* y', bold: true })], WITH_MARKDOWN),
+    '<i data-md="*">a</i> <strong>x *b* y</strong><br/>'
   );
   // The lines before and after a block are read apart.
   const around = toMatrixCustomHTML(
