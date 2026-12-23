@@ -4,6 +4,9 @@ import {
   ImagePack,
   ImageUsage,
   PackContent,
+  PackImages,
+  objectOf,
+  setOwnField,
   PackImage,
   PackImageReader,
   packMetaEqual,
@@ -211,7 +214,7 @@ export const ImagePackContent = as<'div', ImagePackContentProps>(
       useCallback(async () => {
         if (!canEdit) throw new Error('You no longer have permission to edit this pack.');
         const base = editBase.current;
-        const packImages = { ...base.images };
+        const packImages = { ...objectOf(base.images) } as PackImages;
         const pack: PackContent = {
           ...base,
           pack: savedMeta?.content ?? base.pack,
@@ -219,11 +222,11 @@ export const ImagePackContent = as<'div', ImagePackContentProps>(
         };
         savedImages.forEach((image, shortcode) => {
           delete packImages[shortcode];
-          packImages[image.shortcode] = image.content;
+          setOwnField(packImages, image.shortcode, image.content);
         });
         uploadedImages.forEach((image) => {
           const updated = savedImages.get(image.shortcode) ?? image;
-          packImages[updated.shortcode] = updated.content;
+          setOwnField(packImages, updated.shortcode, updated.content);
         });
         deleteImages.forEach((shortcode) => {
           delete packImages[shortcode];
