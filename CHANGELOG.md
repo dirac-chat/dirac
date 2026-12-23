@@ -4,6 +4,8 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+## [v2.0.0-alpha.19] - 2026-12-23
+
 ### Recent mentions and pinned messages
 
 - Recent mentions and pinned messages open beside the room, where the members and the search results are, instead of over the messages. The list stays while you go from one message to the next, and the one you opened is marked. The buttons above the room open and close it, and open search results come back as they were.
