@@ -62,6 +62,26 @@ test('nothing is formatted in code or in an address', () => {
   asItIs(inline, ['https://example.org/*a*_b_', 'ftp://example.org/__a__', 'http://a.org/~~b~~c']);
 });
 
+test('code stands within other formatting', () => {
+  all(inline, [
+    ['||the key is `a*b`||', '<span data-mx-spoiler>the key is <code>a*b</code></span>'],
+    ['**run `npm test`** now', '<b>run <code>npm test</code></b> now'],
+    ['~~`a` or `b`~~', '<s><code>a</code> or <code>b</code></s>'],
+    ['[`a`](https://example.org)', '<a href="https://example.org"><code>a</code></a>'],
+    ['`**` or **b `**`**', '<code>**</code> or <b>b <code>**</code></b>'],
+  ]);
+});
+
+test('code between several backticks holds fewer', () => {
+  all(inline, [
+    ['``a`b``', '<code>a`b</code>'],
+    ['```npm test```', '<code>npm test</code>'],
+    ['`a``b` c', '<code>a``b</code> c'],
+  ]);
+  asItIs(inline, ['```', '```js', 'a ``b` c']);
+  assert.equal(block('```npm test```\nnow\n```'), '<code>npm test</code><br/>now<br/>```');
+});
+
 test('underscores within a word are part of it', () => {
   asItIs(inline, ['my_file_name.txt', 'a__b__c', 'año_nuevo_es', 'x1_2_3', '語_語_語']);
   all(inline, [

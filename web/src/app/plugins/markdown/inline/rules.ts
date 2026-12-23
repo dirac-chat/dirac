@@ -1,8 +1,9 @@
 import { InlineMDRule } from './type';
 
-const MIN_ANY = '(.+?)';
-const URL_NEG_LB = '(?<!(https?|ftp|mailto|magnet):\\/\\/\\S*)';
+const URL_NEG_LB = '(?<!(?:https?|ftp|mailto|magnet):\\/\\/\\S*)';
 const ESC_NEG_LB = '(?<!\\\\)';
+
+const MIN_ANY = '(.+?)';
 
 const BOLD_MD_1 = '**';
 const BOLD_PREFIX_1 = `${ESC_NEG_LB}\\*{2}`;
@@ -13,22 +14,20 @@ const BOLD_REG_1 = new RegExp(
 export const BoldRule: InlineMDRule = {
   match: (text) => text.match(BOLD_REG_1),
   html: (parse, match) => {
-    const [, , g2] = match;
-    return `<strong data-md="${BOLD_MD_1}">${parse(g2)}</strong>`;
+    const [, g1] = match;
+    return `<strong data-md="${BOLD_MD_1}">${parse(g1)}</strong>`;
   },
 };
 
 const ITALIC_MD_1 = '*';
-const ITALIC_PREFIX_1 = `${ESC_NEG_LB}\\*`;
-const ITALIC_NEG_LA_1 = '(?!\\*)';
 const ITALIC_REG_1 = new RegExp(
-  `${URL_NEG_LB}${ITALIC_PREFIX_1}${MIN_ANY}${ITALIC_PREFIX_1}${ITALIC_NEG_LA_1}`
+  `${URL_NEG_LB}${ESC_NEG_LB}\\*${MIN_ANY}${ESC_NEG_LB}\\*(?!\\*)`
 );
 export const ItalicRule1: InlineMDRule = {
   match: (text) => text.match(ITALIC_REG_1),
   html: (parse, match) => {
-    const [, , g2] = match;
-    return `<i data-md="${ITALIC_MD_1}">${parse(g2)}</i>`;
+    const [, g1] = match;
+    return `<i data-md="${ITALIC_MD_1}">${parse(g1)}</i>`;
   },
 };
 
@@ -37,17 +36,15 @@ const NOT_AFTER_WORD = '(?<![\\p{L}\\p{N}])';
 const NOT_BEFORE_WORD = '(?![\\p{L}\\p{N}])';
 
 const ITALIC_MD_2 = '_';
-const ITALIC_PREFIX_2 = `${ESC_NEG_LB}_`;
-const ITALIC_NEG_LA_2 = '(?!_)';
 const ITALIC_REG_2 = new RegExp(
-  `${URL_NEG_LB}${NOT_AFTER_WORD}${ITALIC_PREFIX_2}${MIN_ANY}${ITALIC_PREFIX_2}${ITALIC_NEG_LA_2}${NOT_BEFORE_WORD}`,
+  `${URL_NEG_LB}${NOT_AFTER_WORD}${ESC_NEG_LB}_${MIN_ANY}${ESC_NEG_LB}_(?!_)${NOT_BEFORE_WORD}`,
   'u'
 );
 export const ItalicRule2: InlineMDRule = {
   match: (text) => text.match(ITALIC_REG_2),
   html: (parse, match) => {
-    const [, , g2] = match;
-    return `<i data-md="${ITALIC_MD_2}">${parse(g2)}</i>`;
+    const [, g1] = match;
+    return `<i data-md="${ITALIC_MD_2}">${parse(g1)}</i>`;
   },
 };
 
@@ -61,8 +58,8 @@ const UNDERLINE_REG_1 = new RegExp(
 export const UnderlineRule: InlineMDRule = {
   match: (text) => text.match(UNDERLINE_REG_1),
   html: (parse, match) => {
-    const [, , g2] = match;
-    return `<u data-md="${UNDERLINE_MD_1}">${parse(g2)}</u>`;
+    const [, g1] = match;
+    return `<u data-md="${UNDERLINE_MD_1}">${parse(g1)}</u>`;
   },
 };
 
@@ -75,20 +72,18 @@ const STRIKE_REG_1 = new RegExp(
 export const StrikeRule: InlineMDRule = {
   match: (text) => text.match(STRIKE_REG_1),
   html: (parse, match) => {
-    const [, , g2] = match;
-    return `<s data-md="${STRIKE_MD_1}">${parse(g2)}</s>`;
+    const [, g1] = match;
+    return `<s data-md="${STRIKE_MD_1}">${parse(g1)}</s>`;
   },
 };
 
-const CODE_MD_1 = '`';
-const CODE_PREFIX_1 = `${ESC_NEG_LB}\``;
-const CODE_NEG_LA_1 = '(?!`)';
-const CODE_REG_1 = new RegExp(`${URL_NEG_LB}${CODE_PREFIX_1}(.+?)${CODE_PREFIX_1}${CODE_NEG_LA_1}`);
+// Code ends at as many backticks as it starts with, so that it can hold fewer.
+const CODE_REG_1 = new RegExp(`${URL_NEG_LB}(?<![\\\\\`])(\`+)(?!\`)(.+?)(?<!\`)\\1(?!\`)`);
 export const CodeRule: InlineMDRule = {
   match: (text) => text.match(CODE_REG_1),
   html: (parse, match) => {
-    const [, , g2] = match;
-    return `<code data-md="${CODE_MD_1}">${g2}</code>`;
+    const [, marks, g2] = match;
+    return `<code data-md="${marks}">${g2}</code>`;
   },
 };
 
@@ -101,12 +96,12 @@ const SPOILER_REG_1 = new RegExp(
 export const SpoilerRule: InlineMDRule = {
   match: (text) => text.match(SPOILER_REG_1),
   html: (parse, match) => {
-    const [, , g2] = match;
-    return `<span data-md="${SPOILER_MD_1}" data-mx-spoiler>${parse(g2)}</span>`;
+    const [, g1] = match;
+    return `<span data-md="${SPOILER_MD_1}" data-mx-spoiler>${parse(g1)}</span>`;
   },
 };
 
-const LINK_ALT = `\\[${MIN_ANY}\\]`;
+const LINK_ALT = `\\[(.+?)\\]`;
 const LINK_URL = `\\((https?:\\/\\/.+?)\\)`;
 const LINK_REG_1 = new RegExp(`${LINK_ALT}${LINK_URL}`);
 export const LinkRule: InlineMDRule = {
@@ -124,7 +119,7 @@ const ESC_REG_1 = new RegExp(`${URL_NEG_LB}${ESC_SEQ_1}`);
 export const EscapeRule: InlineMDRule = {
   match: (text) => text.match(ESC_REG_1),
   html: (parse, match) => {
-    const [, , g2] = match;
-    return g2;
+    const [, g1] = match;
+    return g1;
   },
 };
