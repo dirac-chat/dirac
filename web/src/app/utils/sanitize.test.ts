@@ -36,6 +36,84 @@ test('a link keeps an address with a scheme that may be opened, and no other', (
   );
 });
 
+test('every tag of the Matrix specification stays, any other leaves its words', () => {
+  const pairs =
+    'del h1 h2 h3 h4 h5 h6 blockquote p ul ol sup sub li b i u strong em s code div table thead ' +
+    'tbody tr th td caption pre span details summary';
+  pairs.split(' ').forEach((tag) => {
+    const html = `<${tag}>a</${tag}>`;
+    assert.equal(sanitizeCustomHtml(html), html);
+  });
+  assert.equal(sanitizeCustomHtml('a<br>b<hr>c'), 'a<br />b<hr />c');
+  'section article form button input video audio iframe object svg math main center o:p x-y'
+    .split(' ')
+    .forEach((tag) => assert.equal(sanitizeCustomHtml(`1<${tag}>2</${tag}>3`), '123', tag));
+  // These hold no words of the message.
+  ['style', 'script', 'textarea', 'noscript', 'mx-reply'].forEach((tag) =>
+    assert.equal(sanitizeCustomHtml(`1<${tag}>2</${tag}>3`), '13', tag)
+  );
+  assert.equal(sanitizeCustomHtml('1<!-- 2 -->3'), '13');
+});
+
+test('markup that is broken comes out whole', () => {
+  const cases: [string, string][] = [
+    ['<b>a', '<b>a</b>'],
+    ['a</b>', 'a'],
+    ['<b><i>a</b>b', '<b><i>a</i></b>b'],
+    ['<P CLASS="x">a</P>', '<p>a</p>'],
+    ['a < b & c > d', 'a &lt; b &amp; c &gt; d'],
+    ['&lt;b&gt; &amp;amp; &nbsp;', '&lt;b&gt; &amp;amp; \u00a0'],
+    ['', ''],
+  ];
+  cases.forEach(([html, clean]) => assert.equal(sanitizeCustomHtml(html), clean, html));
+});
+
+test('of a tag’s attributes only those with a meaning for a message stay', () => {
+  const same = [
+    '<ol start="3" type="a"><li>a</li></ol>',
+    '<code class="language-js" data-label="a.js">a</code>',
+    '<span data-mx-spoiler="why">a</span>',
+    '<span data-mx-spoiler>a</span>',
+    '<div data-mx-maths="x^2">x</div>',
+    '<h2 data-md="##">a</h2>',
+  ];
+  same.forEach((html) =>
+    assert.equal(sanitizeCustomHtml(html).replace('data-mx-spoiler=""', 'data-mx-spoiler'), html)
+  );
+  assert.equal(
+    sanitizeCustomHtml('<p id="a" class="b" style="top:0" onclick="c()" dir="rtl">d</p>'),
+    '<p>d</p>'
+  );
+  assert.equal(
+    sanitizeCustomHtml('<code class="big language-js">a</code>'),
+    '<code class="language-js">a</code>'
+  );
+});
+
+test('colors are taken as three or six digits only', () => {
+  const color = (value: string) =>
+    /style="([^"]*)"/.exec(
+      sanitizeCustomHtml(`<span data-mx-color="${value}" data-mx-bg-color="${value}">a</span>`)
+    )?.[1];
+  assert.equal(color('#ff0000'), 'background-color:#ff0000;color:#ff0000');
+  assert.equal(color('#F00'), 'background-color:#F00;color:#F00');
+  ['red', 'rgb(1,2,3)', '#ff00', '#ff0000ff', 'var(--a)', ''].forEach((value) =>
+    assert.ok(!color(value), value)
+  );
+});
+
+test('cleaning what is clean changes nothing', () => {
+  const html =
+    '<h1>a</h1><p>b <a href="https://example.org">c</a> <font data-mx-color="#ff0000">d</font></p>' +
+    '<pre><code class="language-js">if (a &lt; b) {\n  c();\n}</code></pre><img src="mxc://a/b">';
+  // The attributes of a link may change places.
+  const once = sanitizeCustomHtml(html);
+  const link = / ?(?:href|rel|target)="[^"]*"/g;
+  const again = sanitizeCustomHtml(once);
+  assert.equal(again.replace(link, ''), once.replace(link, ''));
+  assert.deepEqual(again.match(link)?.sort(), once.match(link)?.sort());
+});
+
 test('a picture without an address leaves its text', () => {
   assert.equal(sanitizeCustomHtml('a <img alt="b"> c'), 'a <span>b</span> c');
   assert.equal(sanitizeCustomHtml('a <img src=""> c'), 'a <span></span> c');
