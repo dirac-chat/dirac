@@ -156,7 +156,8 @@ const abortTransaction = (tx: IDBTransaction) => {
 
 /**
  * Takes the answer to a request. WebKit still gives one of a transaction that
- * was aborted, in which nothing more can be asked.
+ * was aborted, by this page or because a request of it failed, and in which
+ * nothing more can be asked.
  */
 const answered = <T>(request: IDBRequest<T>, take: (result: T) => void) => {
   request.onsuccess = () => {
@@ -276,7 +277,8 @@ const transact = async <T>(
       reject(tx.error ?? new Error('Pack transaction aborted'));
     };
     tx.onerror = () => {
-      /* onabort handles request and commit failures. */
+      // A request that failed ends the transaction; onabort says so afterwards.
+      aborted.add(tx);
     };
     try {
       run(tx, (next) => {
