@@ -275,6 +275,13 @@ await callSuite((check) => {
     const elsewhere = view.page.getByText(
       'You are in a call in another window — End it there to call here!'
     );
+    // Known before: the button is off.
+    await eventually(() => view.button('Start Call').isDisabled(), false);
+    await call.calls('inCall', HARBOR, [`${ME}|MOCKDEVICE`], true);
+    await eventually(() => view.button('Join Call').isDisabled(), true);
+    await call.calls('inCall', HARBOR, []);
+    await eventually(() => view.button('Start Call').isDisabled(), false);
+    // Told only when it is tried.
     await call.calls('refuse', 'conflict');
     await view.button('Start Call').click();
     await view.sees(elsewhere);
