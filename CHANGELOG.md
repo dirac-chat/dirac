@@ -4,6 +4,10 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+### Phones and tablets
+
+- On a phone or tablet, what you choose in a sheet from the bottom stays when it changes the page behind it: a date or the order of a message search was lost as the sheet closed. After it, one press of Back is enough again.
+
 ### Messages and pictures
 
 - Videos you send no longer get a black preview because their first picture was not ready yet, and very wide or narrow videos get a preview too.

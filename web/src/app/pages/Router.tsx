@@ -78,6 +78,7 @@ import { SidebarNav } from './client/SidebarNav';
 import { PageRoot } from '../components/page';
 import { PageOverHome } from './client/PageOverHome';
 import { ScreenSize } from '../hooks/useScreenSize';
+import { changeAddressUnderSurfaces } from '../hooks/useModalHistoryClose';
 import { MobileFriendlyPageNav, MobileFriendlyClientNav } from './MobileFriendly';
 import { ClientInitStorageAtom } from './client/ClientInitStorageAtom';
 import { AuthRouteThemeManager, UnAuthRouteThemeManager } from './ThemeManager';
@@ -440,6 +441,10 @@ export const createRouter = (
     : createBrowserRouter(routes, {
         basename: import.meta.env.BASE_URL,
       });
+  // Every address changed in the app comes through here.
+  router.navigate = changeAddressUnderSurfaces(
+    router.navigate as Parameters<typeof changeAddressUnderSurfaces>[0]
+  ) as typeof router.navigate;
   started = router.state.initialized;
   routerRef = router;
   followAddress(router);

@@ -93,7 +93,9 @@ export function CreateTab({ account: fixed, choices }: CreateTabProps = {}) {
     if (account !== undefined) {
       switchTo(account, { kind: 'path', path }).catch(() => undefined);
     } else {
-      navigate(path);
+      // Open already, it is no second step for Back.
+      const same = (one: string) => one.replace(/\/+$/, '');
+      navigate(path, { replace: same(path) === same(location.pathname) });
     }
   };
 

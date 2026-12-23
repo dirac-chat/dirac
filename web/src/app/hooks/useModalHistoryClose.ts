@@ -42,47 +42,157 @@ export const hasOpenModalHistory = (): boolean => {
 export const isModalHistoryEntry = (state: unknown): boolean =>
   !!state && typeof state === 'object' && !!(state as ModalHistoryState)[MODAL_HISTORY_TOKEN];
 
-let navigationPending = false;
+const topState = (): ModalHistoryState =>
+  hasWindowHistory() ? (window.history.state as ModalHistoryState | null) ?? {} : {};
 
-// A surface that closed gives its entry back with an asynchronous
-// history.back(). A surface opened before that lands, the same one again or
-// another that takes its place, waits for it: its own entry, pushed at once,
-// would be the one taken off, and it would close with it.
-let pendingPop: Promise<void> | null = null;
-
-const giveEntryBack = (): void => {
-  const pop = new Promise<void>((resolve) => {
-    window.addEventListener('popstate', () => resolve(), { once: true });
-  });
-  const landed = pop.then(() => {
-    if (pendingPop === landed) pendingPop = null;
-  });
-  pendingPop = landed;
-  window.history.back();
+const pushSurfaceEntry = (token: string): void => {
+  const currentState = (window.history.state ?? {}) as ModalHistoryState;
+  window.history.pushState(
+    {
+      ...(typeof currentState === 'object' ? currentState : {}),
+      [MODAL_HISTORY_TOKEN]: token,
+      [MODAL_HISTORY_DEPTH]: currentState[MODAL_HISTORY_TOKEN]
+        ? (currentState[MODAL_HISTORY_DEPTH] ?? 1) + 1
+        : 1,
+    },
+    '',
+    window.location.href
+  );
 };
 
-/** Consume temporary surface entries before committing a route navigation. */
+// Going back over entries is asynchronous. Until it lands, whatever else
+// touches the history waits for it: a surface that opens, the same one again
+// or another that takes its place, whose own entry, pushed at once, would be
+// the one taken off; and a new address, which would go with it.
+let pendingPop: Promise<void> | null = null;
+/** Whether that step is one of our own, at which no surface closes. */
+let ownStep = false;
+
+/** Runs once no step back is on its way: at once, if none is. */
+const afterPendingPop = (run: () => void): void => {
+  if (pendingPop) pendingPop.then(() => afterPendingPop(run));
+  else run();
+};
+
+// A browser that does not take a step must not hold up the app for good.
+const LOST_STEP_MS = 1000;
+
+/** Goes back over `entries` entries, then says whether that led anywhere. */
+const stepBack = (entries: number, landed: (arrived: boolean) => void): void => {
+  let lost: number;
+  const onPop = () => {
+    window.clearTimeout(lost);
+    landed(true);
+  };
+  lost = window.setTimeout(() => {
+    window.removeEventListener('popstate', onPop);
+    landed(false);
+  }, LOST_STEP_MS);
+  window.addEventListener('popstate', onPop, { once: true });
+  window.history.go(-entries);
+};
+
+/**
+ * Takes entries of surfaces off the history without closing any. `count` says
+ * how many, and is asked again where that led; 0 ends it.
+ */
+const takeEntriesOff = (count: () => number): Promise<void> => {
+  pendingPop = new Promise<void>((resolve) => {
+    ownStep = true;
+    const next = (arrived: boolean) => {
+      const entries = arrived ? count() : 0;
+      if (entries > 0) {
+        stepBack(entries, next);
+        return;
+      }
+      pendingPop = null;
+      ownStep = false;
+      resolve();
+    };
+    next(true);
+  });
+  return pendingPop;
+};
+
+/** A surface that closed gives its entry back, and those closed below it. */
+const giveEntryBack = (): void => {
+  takeEntriesOff(() => {
+    const token = topState()[MODAL_HISTORY_TOKEN];
+    return token && !openModalTokens.includes(token) ? 1 : 0;
+  });
+};
+
+let navigationPending = false;
+
+/** Closes the open surfaces, as Back does, before committing a route navigation. */
 export const navigateAfterModalHistory = (navigate: () => void): void => {
   if (navigationPending) return;
-  const state = hasWindowHistory() ? (window.history.state as ModalHistoryState | null) : null;
-  if (!state?.[MODAL_HISTORY_TOKEN]) {
-    navigate();
-    return;
-  }
-
   navigationPending = true;
-  window.addEventListener(
-    'popstate',
-    () => {
-      // Let every surface's popstate listener close its layer before routing.
+  afterPendingPop(() => {
+    const state = topState();
+    if (!state[MODAL_HISTORY_TOKEN]) {
+      navigationPending = false;
+      navigate();
+      return;
+    }
+    pendingPop = new Promise<void>((resolve) => {
+      stepBack(state[MODAL_HISTORY_DEPTH] ?? 1, () => {
+        // Let every surface's popstate listener close its layer before routing.
+        window.setTimeout(() => {
+          navigationPending = false;
+          pendingPop = null;
+          navigate();
+          resolve();
+        }, 0);
+      });
+    });
+  });
+};
+
+// While an address changes under the open surfaces, their entries are off the
+// history. They go back on top once the page of the new address was drawn: it
+// writes into its own entry whose it is.
+let entriesOff = false;
+let changes = 0;
+const DRAWN_MS = 50;
+
+const putEntriesBack = (): void => {
+  entriesOff = false;
+  openModalTokens.forEach(pushSurfaceEntry);
+};
+
+type RouterNavigate = (...args: unknown[]) => Promise<void>;
+
+/**
+ * Has the router change the address under the open surfaces instead of on top
+ * of them. Written on top, the new address went away with a surface's entry:
+ * as the surface closed in the same moment, or with the next Back.
+ */
+export const changeAddressUnderSurfaces = (change: RouterNavigate): RouterNavigate => {
+  const changeNow = (args: unknown[]): Promise<void> => {
+    const done = change(...args);
+    if (!entriesOff) return done;
+    changes += 1;
+    const latest = changes;
+    return done.finally(() => {
       window.setTimeout(() => {
-        navigationPending = false;
-        navigate();
-      }, 0);
-    },
-    { once: true }
-  );
-  window.history.go(-(state[MODAL_HISTORY_DEPTH] ?? 1));
+        // A change that came since then puts them back.
+        if (entriesOff && latest === changes) putEntriesBack();
+      }, DRAWN_MS);
+    });
+  };
+  const navigate: RouterNavigate = (...args) => {
+    // A step through the history is no new address.
+    if (typeof args[0] === 'number') return change(...args);
+    if (pendingPop) return pendingPop.then(() => navigate(...args));
+    if (!hasWindowHistory() || !hasOpenModalHistory()) return changeNow(args);
+    entriesOff = true;
+    return takeEntriesOff(() => {
+      const state = topState();
+      return state[MODAL_HISTORY_TOKEN] ? state[MODAL_HISTORY_DEPTH] ?? 1 : 0;
+    }).then(() => changeNow(args));
+  };
+  return navigate;
 };
 
 export const useModalHistoryClose = (scope: string, onClose: () => void, enabled = true): void => {
@@ -101,25 +211,11 @@ export const useModalHistoryClose = (scope: string, onClose: () => void, enabled
       const token = createModalHistoryToken(scope);
       tokenRef.current = token;
       openModalTokens.push(token);
-      const currentState =
-        window.history.state && typeof window.history.state === 'object'
-          ? window.history.state
-          : {};
-
-      window.history.pushState(
-        {
-          ...currentState,
-          [MODAL_HISTORY_TOKEN]: token,
-          [MODAL_HISTORY_DEPTH]: currentState[MODAL_HISTORY_TOKEN]
-            ? (currentState[MODAL_HISTORY_DEPTH] ?? 1) + 1
-            : 1,
-        },
-        '',
-        window.location.href
-      );
+      // Off the history for a moment, the surfaces go back together.
+      if (!entriesOff) pushSurfaceEntry(token);
 
       const handlePopState = () => {
-        if (tokenRef.current !== token) return;
+        if (tokenRef.current !== token || ownStep) return;
 
         // Close only when the user navigated back PAST this modal. We stay open
         // while the current history entry belongs to us or to any modal stacked
@@ -148,13 +244,12 @@ export const useModalHistoryClose = (scope: string, onClose: () => void, enabled
         if (tokenRef.current !== token) return;
         tokenRef.current = null;
 
-        const state = window.history.state as ModalHistoryState | null;
-        if (state?.[MODAL_HISTORY_TOKEN] === token) giveEntryBack();
+        // A step on its way sees to the entries that are left.
+        if (!pendingPop && topState()[MODAL_HISTORY_TOKEN] === token) giveEntryBack();
       };
     };
 
-    if (pendingPop) pendingPop.then(register);
-    else register();
+    afterPendingPop(register);
 
     return () => {
       disposed = true;
