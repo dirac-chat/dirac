@@ -121,9 +121,23 @@ export const selectFile = <M extends boolean | undefined = undefined>(
     input.click();
   });
 
+/** What was dropped or pasted: files, or the folders the browser lists among them. */
+const transferred = (dataTransfer: DataTransfer, folders: boolean): File[] => {
+  const isFolder = Array.from(dataTransfer.items)
+    .filter(({ kind }) => kind === 'file')
+    .map((item) => item.webkitGetAsEntry?.()?.isDirectory === true);
+  return Array.from(dataTransfer.files).filter((_, index) => !!isFolder[index] === folders);
+};
+
 /** The files that were dropped or pasted; undefined when there are none. */
-export const getDataTransferFiles = (dataTransfer: DataTransfer): File[] | undefined =>
-  dataTransfer.files.length > 0 ? Array.from(dataTransfer.files) : undefined;
+export const getDataTransferFiles = (dataTransfer: DataTransfer): File[] | undefined => {
+  const files = transferred(dataTransfer, false);
+  return files.length > 0 ? files : undefined;
+};
+
+/** The names of the folders that were dropped or pasted. */
+export const getDataTransferFolders = (dataTransfer: DataTransfer): string[] =>
+  transferred(dataTransfer, true).map(({ name }) => name);
 
 const getFileUrl = (fileOrBlob: File | Blob): string =>
   hostFileUrl(fileOrBlob) ?? URL.createObjectURL(fileOrBlob);

@@ -446,7 +446,10 @@ function PictureView() {
       change(latest.current.map((item) => (item.id === id ? replace(item) : item))),
     removeItem: (id) => change(latest.current.filter((item) => item.id !== id)),
   });
-  addPictures = async (files) => change([...latest.current, ...(await buildItems(files))]);
+  addPictures = async (files) => {
+    const built = (await buildItems(files)).filter((item) => item !== undefined);
+    change([...latest.current, ...built]);
+  };
   return (
     <>
       <output data-testid="pictures">{items.length}</output>
