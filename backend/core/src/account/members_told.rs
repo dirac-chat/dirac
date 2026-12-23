@@ -168,7 +168,9 @@ impl Default for MembersTold {
         Self {
             rooms: Default::default(),
             newest: Default::default(),
-            changed: broadcast::channel(16).0,
+            // One sync after an absence tells of hundreds of rooms. Whoever
+            // misses one has to look at every room of the account.
+            changed: broadcast::channel(1024).0,
         }
     }
 }
@@ -650,6 +652,43 @@ pub(super) mod tests {
                 .expect("told")
                 .unwrap();
             assert_eq!(devices().await, left, "{membership}");
+        }
+
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The first sync after an absence brings many rooms at once: whoever
+    /// follows what is told hears of each, and none is missed.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_sync_of_many_rooms_tells_of_each() {
+        let (account, active, dir, _) = crate::account::auth::tests::signed_in(|_| None).await;
+        let ids: Vec<OwnedRoomId> = (0..300)
+            .map(|n| RoomId::parse(format!("!room{n}:example.org")).unwrap())
+            .collect();
+        let mut response = http::Response::new("1".to_owned());
+        for room_id in &ids {
+            let mut room = http::response::Room::new();
+            room.required_state = vec![Raw::new(&me()).unwrap().cast_unchecked()];
+            response.rooms.insert(room_id.clone(), room);
+        }
+        active
+            .client
+            .process_sliding_sync_test_helper(&response, &Default::default())
+            .await
+            .unwrap();
+
+        let told = MembersTold::default();
+        let mut changed = told.subscribe();
+        for room_id in &ids {
+            let room = active.client.get_room(room_id).expect("joined");
+            let join = Raw::new(&ann("$join", "Ann", "join", 2)).unwrap();
+            let mut update = JoinedRoomUpdate::default();
+            update.timeline.events = vec![TimelineEvent::from_plaintext(join.cast_unchecked())];
+            told.take_in(&room, &update).await;
+        }
+        for room_id in &ids {
+            assert_eq!(&changed.try_recv().expect("told").room_id, room_id);
         }
 
         account.shutdown().await;
