@@ -462,7 +462,8 @@ export function SearchContent({
             <Spinner size="400" variant="Secondary" />
           </Box>
         )}
-        {roomsToRender.length === 0 && !roomsLoading && (
+        {/* Nothing is said while the search for what is typed is still running. */}
+        {roomsToRender.length === 0 && !roomsLoading && (query === '' || current) && (
           <Box
             style={{ paddingTop: config.space.S700 }}
             grow="Yes"
