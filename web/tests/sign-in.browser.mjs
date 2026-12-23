@@ -211,6 +211,18 @@ await signInSuite((check) => {
         ['example.org', 'both.example']
       );
       assert.deepEqual(await typed(view), ['robin', PASSWORD]);
+      // A pause after the scheme alone looks nothing up and changes nothing.
+      await view.server.fill('');
+      await view.server.pressSequentially('https://', { delay: 20 });
+      await page.waitForTimeout(900);
+      assert.equal(await view.server.inputValue(), 'https://');
+      await view.server.press('Enter');
+      assert.equal(await view.server.inputValue(), 'https://');
+      assert.equal((await view.asked('auth.discover')).length, 2);
+      await view.server.pressSequentially('other.example', { delay: 20 });
+      await eventually(() => view.at(), '/login/https://other.example');
+      await eventually(() => view.button('Continue with Lantern').count(), 0);
+      assert.deepEqual(await typed(view), ['robin', PASSWORD]);
       // Enter: at once, whatever stands around it.
       await view.server.fill(' other.example/ ');
       await view.server.press('Enter');

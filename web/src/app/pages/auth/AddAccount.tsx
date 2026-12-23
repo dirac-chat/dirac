@@ -51,12 +51,10 @@ import { Register } from './register';
 import { ResetPassword } from './reset-password';
 import { ServerInfoLoader } from './ServerInfoLoader';
 import { ServerPicker } from './ServerPicker';
+import { serverFromInput } from './serverAddress';
 import { KeptFieldsScope } from './keptFields';
 import { setOverlayBackHandler } from '../client/androidBack';
 import * as css from './styles.css';
-
-/** A homeserver as typed: no surrounding spaces, no slash at the end. */
-export const normalizeServer = (server: string): string => server.trim().replace(/\/+$/, '');
 
 /** The channel the sign-on window hands its token over on (`public/sso-return.js`). */
 const SSO_CHANNEL = 'dirac-add-account-sso';
@@ -244,7 +242,7 @@ function AddAccountDialog({ view, backend, shown: stillShown }: DialogProps) {
   const maxHeight = useAuthKeyboard();
   const defaultServer = clientDefaultServer(clientConfig);
   const asked = addAccountServer(location.search);
-  let server = asked !== undefined ? normalizeServer(asked) : defaultServer;
+  let server = asked !== undefined ? serverFromInput(asked) : defaultServer;
   if (!server || !clientAllowedServer(clientConfig, server)) server = defaultServer;
   useEffect(() => {
     if (stale) return;
@@ -257,7 +255,7 @@ function AddAccountDialog({ view, backend, shown: stillShown }: DialogProps) {
   const [edited, setEdited] = useState(false);
   const selectServer = useCallback(
     (picked: string) => {
-      const next = normalizeServer(picked);
+      const next = serverFromInput(picked);
       if (next === server) {
         setLookup((n) => n + 1);
         return;
