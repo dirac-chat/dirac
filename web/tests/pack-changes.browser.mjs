@@ -195,7 +195,9 @@ const CHECKS = {
     await ui.says('A pack needs a name.');
     await nothing('a blank name creates nothing');
     await ui.createPack('  My new\tpack ');
-    const [[, place, made]] = await asked(1);
+    // Whether somebody has just made one there is asked first.
+    const [free, [, place, made]] = await asked(2);
+    assert.deepEqual(free, readRoom('My-new-pack'));
     assert.equal(place, `${ROOM} My-new-pack`);
     assert.match(made.pack.display_name, /^My new\s?pack$/);
     // It opens; the way back leads to the list.
@@ -203,7 +205,8 @@ const CHECKS = {
     await run('go', 'list');
     // A deleted pack keeps its key.
     await ui.createPack('Two words');
-    assert.deepEqual(await asked(1), [
+    assert.deepEqual(await asked(2), [
+      readRoom('Two-words1'),
       ['write', `${ROOM} Two-words1`, { pack: { display_name: 'Two words' } }],
     ]);
     await ui.says('No pictures yet');

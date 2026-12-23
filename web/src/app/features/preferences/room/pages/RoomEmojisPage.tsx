@@ -109,9 +109,9 @@ function NewPack({ used }: { used: string[] }) {
     const made = await adding.run(async () => {
       // One that this page has not heard of would be written over, pictures and all.
       const taken = [...used];
-      // One that was removed has left nothing but its name.
+      // One that was deleted keeps its key: people may still have it everywhere.
       // eslint-disable-next-line no-await-in-loop
-      while (Object.keys((await read(roomId, TYPE, stateKey)) ?? {}).length > 0) {
+      while ((await read(roomId, TYPE, stateKey)) !== undefined) {
         taken.push(stateKey);
         stateKey = newPackKey(name, taken);
       }

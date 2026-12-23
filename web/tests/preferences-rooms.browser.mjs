@@ -1166,17 +1166,19 @@ check('Emojis of a room: a new pack takes the place of none that somebody made',
   await inWorld(
     page,
     `const [room, content] = value;
-     world.rooms.set(room, 'im.ponies.room_emotes', content, 'Comets', true);`,
+     world.rooms.set(room, 'im.ponies.room_emotes', content, 'Comets', true);
+     // And one that was deleted since: its key stays its own.
+     world.rooms.set(room, 'im.ponies.room_emotes', {}, 'Comets1', true);`,
     [ASTRO, theirs]
   );
   const name = settings.getByRole('textbox', { name: 'Name of the new pack' });
   await name.fill('Comets');
   await name.press('Enter');
-  await eventually(() => state(page, ASTRO, PACK, 'Comets1'), {
+  await eventually(() => state(page, ASTRO, PACK, 'Comets2'), {
     pack: { display_name: 'Comets' },
   });
   assert.deepEqual(await state(page, ASTRO, PACK, 'Comets'), theirs);
-  await eventually(async () => /settingsPack=Comets1/.test(await address()), true);
+  await eventually(async () => /settingsPack=Comets2/.test(await address()), true);
   await done();
 });
 
