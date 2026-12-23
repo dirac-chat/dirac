@@ -17,7 +17,7 @@ import { JoinList } from '../JoinList';
 import { Act, Flag } from '../controls';
 import { PersonFace, RoomFace } from '../faces';
 import { useFollow } from '../links';
-import { LinkRow, Mark, Row, Section, Spot, Toggle } from '../rows';
+import { LinkRow, Row, Section, Spot, Toggle } from '../rows';
 import { useSetting } from '../store';
 import { Problem, useAct } from '../useAct';
 import { Person, PersonFlag, usePeople } from '../usePeople';
@@ -41,7 +41,7 @@ function ActivitySections({ who }: { who: AccountSummary }) {
   const presenceNote = usePresenceNote();
   return (
     <>
-      <Section title="What others see" mark={<Mark kind="sealed" />}>
+      <Section title="What others see">
         <Toggle s="activity" value={activity} onChange={setActivity} />
       </Section>
       <Section title="What you see">
@@ -55,7 +55,7 @@ function PreviewSection() {
   const follow = useFollow();
   const [{ show }, choose] = useEncUrlPreview();
   return (
-    <Section title="Links in encrypted rooms" mark={<Mark kind="sealed" />}>
+    <Section title="Links in encrypted rooms">
       <Toggle
         s="encryptedPreviews"
         value={show}
