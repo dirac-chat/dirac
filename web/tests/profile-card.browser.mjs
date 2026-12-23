@@ -121,10 +121,10 @@ await mainViewSuite((check) => {
 
     await view.world('setPresence', { [ADA]: 'unavailable' });
     await card(view).getByRole('img', { name: 'Away', exact: true }).waitFor();
-    await view.world('setPresence', { [ADA]: 'offline' });
+    // The list beside it says the same word.
+    assert.equal(await page.getByRole('img', { name: 'Away', exact: true }).count(), 2);
+    await view.world('setPresence', { [ADA]: 'offline' }, { [ADA]: 'Asleep' });
     await card(view).getByRole('img', { name: 'Offline', exact: true }).waitFor();
-    // The list beside it says the same words.
-    assert.ok((await page.getByRole('img', { name: 'Offline', exact: true }).count()) > 1);
 
     await view.world('setVouch', ADA, { hasIdentity: true, verified: true });
     await card(view).getByRole('img', { name: 'Verified', exact: true }).waitFor();
@@ -248,6 +248,14 @@ await mainViewSuite((check) => {
     );
 
     await pick(view, 'Dov Ashby', 'Kick…');
+    await question(view).waitFor();
+    const focusedField = () =>
+      question(view)
+        .getByLabel('Reason')
+        .evaluate((element) => element === document.activeElement);
+    await eventually(focusedField, true, 'the reason can be typed at once');
+    await view.page.waitForTimeout(100);
+    assert.equal(await focusedField(), true, 'and the menu does not take the focus back');
     await view.world('refuse', 'room.kick', 'You cannot do that');
     await view.page.keyboard.type('Too loud');
     await view.page.keyboard.press('Enter');
@@ -607,14 +615,35 @@ await mainViewSuite((check) => {
         const { height } = await boxOf(inCard(view, name));
         assert.ok(height >= 40, `${name} is ${height} high`);
       }
-      await inCard(view, 'More about Ada Quill').tap();
+      const more = inCard(view, 'More about Ada Quill');
+      // Once the sheet has stopped moving.
+      await page.waitForTimeout(600);
+      const stands = await boxOf(more);
+      await more.tap();
       await page.getByRole('menu').waitFor();
       await page.goBack();
       await page.getByRole('menu').waitFor({ state: 'detached' });
       await card(view).waitFor();
+      // The focus comes back to it, and nothing slides for that.
+      await more.evaluate((button) => {
+        button.focus();
+        button.scrollIntoView({ inline: 'center' });
+      });
+      assert.deepEqual(await boxOf(more), stands);
       await page.goBack();
       await card(view).waitFor({ state: 'detached' });
       await view.message('High tide is at noon').waitFor();
+
+      // What is chosen in the menu is done, and its field can be typed into.
+      await face(view, 'Bram Tenfold').tap();
+      await inCard(view, 'More about Bram Tenfold').tap();
+      await page.getByRole('menuitem', { name: 'Kick…' }).tap();
+      const reason = question(view).getByLabel('Reason');
+      await reason.waitFor();
+      await page.waitForTimeout(700);
+      assert.equal(await reason.evaluate((field) => field === document.activeElement), true);
+      await page.goBack();
+      await card(view).waitFor({ state: 'detached' });
 
       // One's own banner: Back closes the box, not the card.
       await face(view, 'Robin Vale').tap();
