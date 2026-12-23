@@ -109,8 +109,8 @@ export class AccountsLayer {
   /** Changes the backend stored and has not said yet. */
   private answered: Answered[] = [];
 
-  /** The storage refused the last write: what this page has is newer. */
-  private unwritten = false;
+  /** The keys whose last write the storage refused: what this page has of them is newer. */
+  private readonly unwritten = new Set<string>();
 
   private again: ReturnType<typeof setTimeout> | undefined;
 
@@ -360,10 +360,12 @@ export class AccountsLayer {
     this.gave = gave;
     // What was lost goes back whole, or another tab would find half of it.
     const lost = before !== undefined && this.read(YOU_KEY) === null;
-    if (youChanged || copy || lost)
+    if (youChanged || copy || lost || this.unwritten.has(YOU_KEY))
       this.write(YOU_KEY, { you: next.you, gave } satisfies StoredYou);
     next.kept.forEach((kept, account) => {
-      if (lost || before?.kept.get(account) !== kept) this.write(accountSettingsKey(account), kept);
+      const key = accountSettingsKey(account);
+      if (lost || before?.kept.get(account) !== kept || this.unwritten.has(key))
+        this.write(key, kept);
     });
     before?.kept.forEach((_, account) => {
       if (!next.kept.has(account)) this.remove(accountSettingsKey(account));
@@ -404,7 +406,7 @@ export class AccountsLayer {
    * to what is stored, so that none undoes another.
    */
   private latest(): LayerState | undefined {
-    if (this.storage && !this.unwritten) this.load();
+    if (this.storage) this.load();
     return this.state;
   }
 
@@ -413,8 +415,9 @@ export class AccountsLayer {
   }
 
   private load(): void {
-    const stored = parsed(this.read(YOU_KEY));
-    const you = follow.readYou(stored.you);
+    const newer = this.unwritten.has(YOU_KEY) ? this.state?.you : undefined;
+    const stored = newer ? { you: newer, gave: this.gave } : parsed(this.read(YOU_KEY));
+    const you = newer ?? follow.readYou(stored.you);
     // Nothing yet, or lost: this page goes on with what it has, and stores it
     // with the next change.
     if (!you) return;
@@ -431,7 +434,9 @@ export class AccountsLayer {
 
   /** What the page knew last of an account. */
   private readAccount(account: string): ofAccount.AccountKept {
-    return ofAccount.readAccount(parsed(this.read(accountSettingsKey(account))));
+    const key = accountSettingsKey(account);
+    const newer = this.unwritten.has(key) ? this.state?.kept.get(account) : undefined;
+    return newer ?? ofAccount.readAccount(parsed(this.read(key)));
   }
 
   private read(key: string): string | null {
@@ -445,14 +450,15 @@ export class AccountsLayer {
   private write(key: string, value: unknown): void {
     try {
       this.storage?.setItem(key, JSON.stringify(value));
-      this.unwritten = false;
+      this.unwritten.delete(key);
     } catch {
       // It holds in this page, and the backend has it soon.
-      this.unwritten = true;
+      this.unwritten.add(key);
     }
   }
 
   private remove(key: string): void {
+    this.unwritten.delete(key);
     try {
       this.storage?.removeItem(key);
     } catch {

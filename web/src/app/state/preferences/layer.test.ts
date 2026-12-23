@@ -28,14 +28,15 @@ const tick = () =>
 class SharedStorage {
   items = new Map<string, string>();
 
-  refuses = false;
+  /** The keys there is no room for. */
+  refuses: 'all' | string[] = [];
 
   getItem(key: string) {
     return this.items.get(key) ?? null;
   }
 
   setItem(key: string, value: string) {
-    if (this.refuses) throw new Error('full');
+    if (this.refuses === 'all' || this.refuses.includes(key)) throw new Error('full');
     this.items.set(key, value);
   }
 
@@ -457,12 +458,31 @@ test('a storage that takes nothing loses nothing in this page', async () => {
   const { layer, show, settle } = open(device, new Map([[ANN, ann]]));
   layer.accountsAre([ANN]);
   await settle();
-  device.storage.refuses = true;
+  device.storage.refuses = 'all';
   layer.set('theme', 'dark');
   layer.set('monochrome', true);
   assert.deepEqual([show('theme'), show('monochrome')], ['dark', true]);
   await settle();
   assert.deepEqual(ann.values, { theme: 'dark', monochrome: true });
+});
+
+test('what the storage did not take is not undone by what it takes, here or from another tab', async () => {
+  const device = newDevice();
+  const { layer, show, settle } = open(device, new Map([[ANN, new Backend()]]));
+  layer.accountsAre([ANN]);
+  await settle();
+  device.storage.refuses = [YOU_KEY];
+  layer.set('theme', 'dark');
+  layer.set('levels.dm', 'ignore', ANN);
+  layer.set('monochrome', true);
+  const shown = () => [show('theme'), show('monochrome'), show('levels.dm', ANN)];
+  assert.deepEqual(shown(), ['dark', true, 'ignore']);
+  layer.reload();
+  assert.deepEqual(shown(), ['dark', true, 'ignore']);
+  // It is written as soon as there is room, with whatever changes next.
+  device.storage.refuses = [];
+  layer.set('levels.dm', 'showUnread', ANN);
+  assert.match(device.storage.items.get(YOU_KEY) ?? '', /"dark"/);
 });
 
 test('a record that cannot be read starts over, and one value of it goes alone', async () => {
