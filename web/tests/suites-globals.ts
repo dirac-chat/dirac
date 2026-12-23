@@ -91,6 +91,8 @@ declare global {
       index?: number
     ) => Touch;
     touchList: (touches: Touch[]) => Touch[];
+    /** The emoji board suite's: what the line at the bottom of the board shows. */
+    shownLine: () => string | undefined;
     /**
      * The switch action of a development build (`useSwitchAccount`), for
      * the account-switch suite.

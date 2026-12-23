@@ -25,20 +25,40 @@ const WRITING_GROUPS = [
   'Flags',
 ];
 const OWN = 'Personal Pack';
+/** In the page: what the line at the bottom of the board shows, the text in colons. */
+const defineShownLine = () => {
+  window.shownLine = () => {
+    const walker = document.createTreeWalker(
+      document.querySelector('[data-testid="host"]'),
+      NodeFilter.SHOW_ELEMENT
+    );
+    let shown;
+    while (walker.nextNode()) {
+      const one = /** @type {Element} */ (walker.currentNode);
+      // A picture that is still loading shows its name the same way.
+      const words = one.childElementCount === 0 && !one.closest('button, [data-mxc]');
+      if (words && /^:.+:$/.test(one.textContent)) shown = one.textContent;
+    }
+    return shown;
+  };
+};
 const ACORN = ['onCustomEmojiSelect', 'mxc://example.org/acorn', 'acorn'];
 
 /** An open board, and the ways a person looks at it. */
 class Board {
-  constructor(page) {
+  constructor(page, bare) {
     this.page = page;
+    /** Whether there are no packs. */
+    this.bare = bare;
     this.search = page.getByRole('textbox');
   }
 
-  /** Opens the board with these props, and waits until it is there. */
+  /** Opens the board with these props, and waits until it is there with its packs. */
   async show(props = {}) {
     await this.page.evaluate((given) => window.emojiBoard.show(given), props);
     await this.search.waitFor();
-    await this.group(props.tab === 'Sticker' ? OWN : 'Recent').waitFor();
+    if (props.tab !== 'Sticker') await this.group('Recent').waitFor();
+    if (!this.bare) await this.button(OWN).waitFor();
   }
 
   async hide() {
@@ -104,20 +124,24 @@ class Board {
 
   /** What the line at the bottom shows: the text in colons. */
   preview() {
-    return this.page.evaluate(() => {
-      const walker = document.createTreeWalker(
-        document.querySelector('[data-testid="host"]'),
-        NodeFilter.SHOW_ELEMENT
-      );
-      let shown;
-      while (walker.nextNode()) {
-        const one = /** @type {Element} */ (walker.currentNode);
-        // A picture that is still loading shows its name the same way.
-        const words = one.childElementCount === 0 && !one.closest('button, [data-mxc]');
-        if (words && /^:.+:$/.test(one.textContent)) shown = one.textContent;
+    return this.page.evaluate(() => window.shownLine());
+  }
+
+  /**
+   * Types letters one after the other, with `delay` ms after each, however
+   * slow the browser answers the suite; gives the first group's name then.
+   */
+  async types(text, delay) {
+    await this.search.focus();
+    return this.page.evaluate(async ([letters, ms]) => {
+      for (const letter of letters) {
+        document.execCommand('insertText', false, letter);
+        await new Promise((resolve) => {
+          setTimeout(resolve, ms);
+        });
       }
-      return shown;
-    });
+      return document.querySelector('[data-group-id] label').textContent;
+    }, /** @type {const} */ ([text, delay]));
   }
 
   /** What the board told its host since the last time this was asked. */
@@ -164,14 +188,17 @@ const check = (
 ) => checks.push({ name, setup, run });
 
 check('groups stand in their order, each with its emoji', {}, async (board, page) => {
-  assert.deepEqual(await board.groups(), [
-    ['Recent'],
-    [OWN, 'acorn', 'zebra'],
-    ['Tools', 'hammer'],
-    ['Tea Club', 'teapot'],
-    ['House', 'chimney'],
-    ['Smileys & People', 'grinning', 'smiley', 'smile'],
-  ]);
+  await eventually(
+    () => board.groups(),
+    [
+      ['Recent'],
+      [OWN, 'acorn', 'zebra'],
+      ['Tools', 'hammer'],
+      ['Tea Club', 'teapot'],
+      ['House', 'chimney'],
+      ['Smileys & People', 'grinning', 'smiley', 'smile'],
+    ]
+  );
   assert.deepEqual(await board.sidebar(), [
     'Recent',
     OWN,
@@ -222,12 +249,15 @@ check('an emoji says what it is', {}, async (board) => {
 
 check('stickers have a tab of their own', { open: { tab: 'Sticker' } }, async (board, page) => {
   // A pack that does not say what it is for is for both.
-  assert.deepEqual(await board.groups(), [
-    [OWN, 'acorn', 'zebra'],
-    ['Tea Club', 'teapot'],
-    ['Stamps', 'bow', 'wave'],
-    ['House', 'chimney'],
-  ]);
+  await eventually(
+    () => board.groups(),
+    [
+      [OWN, 'acorn', 'zebra'],
+      ['Tea Club', 'teapot'],
+      ['Stamps', 'bow', 'wave'],
+      ['House', 'chimney'],
+    ]
+  );
   assert.deepEqual(await board.sidebar(), [OWN, 'Tea Club', 'Stamps', 'House']);
   assert.equal(await board.item('Waving').getAttribute('data-emoji-type'), 'sticker');
   assert.equal(await board.item('Waving').getAttribute('title'), 'Waving');
@@ -261,7 +291,7 @@ check('the emoji used most lead the board', { open: false }, async (board, page)
   const recent = async () => (await board.groups(100))[0];
   await set(['👍'], ['😂', 'party=mxc://example.org/party', 'nope', '❤']);
   await board.show();
-  assert.deepEqual(await recent(), ['Recent', 'joy', 'party', 'heart']);
+  await eventually(recent, ['Recent', 'joy', 'party', 'heart']);
   // An open board keeps its order.
   await set(['👍'], ['🎉']);
   await board.quiet();
@@ -273,7 +303,7 @@ check('the emoji used most lead the board', { open: false }, async (board, page)
     'party',
   ]);
   await board.show({ suggestionContext: 'reaction' });
-  assert.deepEqual(await recent(), ['Recent', 'thumbsup']);
+  await eventually(recent, ['Recent', 'thumbsup']);
 });
 
 check('no more than twenty emoji lead the board', { open: false }, async (board, page) => {
@@ -344,10 +374,8 @@ check(
 check('a search finds emoji by their names', {}, async (board) => {
   assert.equal(await board.search.getAttribute('placeholder'), 'Search');
   assert.equal(await board.search.getAttribute('maxlength'), '50');
-  await board.search.fill('thumbs');
   // Not at once: more typing may follow.
-  await board.page.waitForTimeout(60);
-  assert.equal(await board.found(), undefined);
+  assert.equal(await board.types('thumbs', 5), 'Recent');
   await board.finds('thumbsup', 'thumbsdown');
   // What was found stands above the groups, which stay.
   assert.deepEqual((await board.groups(0)).slice(0, 3), [['Search Results'], ['Recent'], [OWN]]);
@@ -395,7 +423,7 @@ check('the best match is found among however many', { open: false }, async (boar
 
 check('letters typed quickly are searched once', {}, async (board, page) => {
   await page.evaluate(() => window.emojiBoard.watchHead());
-  await board.search.pressSequentially('zebra', { delay: 40 });
+  await board.types('zebra', 40);
   await eventually(async () => (await board.found())?.length, 2);
   assert.deepEqual(await page.evaluate(() => window.emojiBoard.heads()), [
     'Recent 0',
@@ -559,7 +587,14 @@ check(
     assert.equal(await board.focus(), 'search');
     // In the search box the arrows are the box's own.
     await press('ArrowDown', 'search');
-    await press('Tab', 'acorn emoji');
+    await page.keyboard.press('Tab');
+    // Firefox stops at what scrolls as well, on the way in and out.
+    const stops = !(await board.focus()).endsWith(' emoji');
+    if (stops) {
+      assert.equal(browser.browserType().name(), 'firefox');
+      await page.keyboard.press('Tab');
+    }
+    assert.equal(await board.focus(), 'acorn emoji');
     assert.equal(await board.preview(), ':acorn:');
     await press('ArrowRight', 'A striped horse emoji');
     await press('ArrowDown', 'hammer emoji');
@@ -567,6 +602,7 @@ check(
     await press('ArrowUp', 'acorn emoji');
     assert.equal(await board.preview(), ':acorn:');
     assert.equal(await board.offset('Recent'), 8, 'the arrows do not scroll');
+    if (stops) await page.keyboard.press('Shift+Tab');
     await press('Shift+Tab', 'search');
     await press('Shift+Tab', 'Emoji');
     await press('Shift+Tab', 'Sticker');
@@ -723,9 +759,26 @@ check(
     await board.item('acorn').hover();
     assert.equal(await board.preview(), ':acorn:');
     await page.getByRole('img', { name: 'acorn', exact: true }).last().waitFor();
-    // The next one follows a moment later, and the last one stays.
+    // The next one follows a moment later, and the last one stays. Moved in
+    // the page, as the moment is shorter than a slow browser takes to hover.
+    await board.quiet();
+    const [atFirst, soon] = await page.evaluate(async () => {
+      for (const name of ['acorn', 'A striped horse']) {
+        document
+          .querySelector(`[aria-label="${name} emoji"]`)
+          .dispatchEvent(new MouseEvent('mousemove', { bubbles: true }));
+      }
+      const wait = (/** @type {number} */ ms) =>
+        new Promise((resolve) => {
+          setTimeout(resolve, ms);
+        });
+      await wait(20);
+      const shown = window.shownLine();
+      await wait(300);
+      return [shown, window.shownLine()];
+    });
+    assert.deepEqual([atFirst, soon], [':acorn:', ':zebra:']);
     await board.item('A striped horse').hover();
-    assert.equal(await board.preview(), ':acorn:');
     await eventually(() => board.preview(), ':zebra:');
     await page.mouse.move(900, 700);
     await board.quiet();
@@ -1006,9 +1059,10 @@ try {
     page.on('pageerror', (error) => errors.push(error.message));
     const started = Date.now();
     try {
+      await page.addInitScript(defineShownLine);
       await page.goto(`${base}/tests/emoji-board.html${setup.query ?? ''}`);
       await page.waitForFunction(() => window.emojiBoard);
-      const board = new Board(page);
+      const board = new Board(page, setup.query !== undefined);
       if (setup.open !== false) await board.show(setup.open);
       await run(board, page);
       assert.deepEqual(errors, []);
