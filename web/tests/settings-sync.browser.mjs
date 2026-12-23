@@ -6,7 +6,8 @@
 // moment each keep their screen until the user chooses, a second account
 // changes nothing, and after the last sign-out the look alone stays. What the
 // homeserver must not read goes there encrypted, and a new device keeps to
-// its careful side until it is verified. Every frame's theme is recorded: none may show another than the one that holds.
+// its careful side until it is verified. Every frame's theme is recorded:
+// none may show another than the one that holds.
 // The requests are counted: one write for one round of changes, and none that
 // reads the settings. The switch the app has for this until its pages are
 // there (`settingsSync`) is turned on. It needs what the `app` suite needs
@@ -165,6 +166,27 @@ const stateIs = async (page, state, what) => {
   return now;
 };
 
+/** The name of settings a device gives an account now (`doc::set_name`). */
+const setName = () => `${Date.now().toString(36).padStart(9, '0')}abcdefg`;
+
+/**
+ * Notes what a page takes for `activity` of an account from the moment it
+ * knows of it, and whether its backend had said anything by then.
+ */
+const watchActivity = (page, account) =>
+  page.evaluate(async (one) => {
+    const { settings } = await import('/src/app/state/preferences/store.ts');
+    const seen = [];
+    Object.assign(window, { activitySeen: seen });
+    settings.subscribe('activity', () => {
+      const state = settings.layer?.state;
+      if (!state?.kept.has(one)) return;
+      const now = { shown: settings.get('activity', one), said: state.known.has(one) };
+      if (JSON.stringify(seen.at(-1)) !== JSON.stringify(now)) seen.push(now);
+    });
+  }, account);
+const activityOf = (page) => page.evaluate(() => /** @type {any} */ (window).activitySeen);
+
 /** What an account keeps, or nothing. */
 const keptBy = (who) =>
   who.getAccountData(PREFERENCES).then(
@@ -186,7 +208,7 @@ const oneAccount = async (me) => {
 
   // What a device had chosen before this goes to its account, in one write,
   // and does not say when it was chosen: that is not known.
-  const chosen = { theme: 'dark', clock24: true, messageSpacing: '200' };
+  const chosen = { theme: 'dark', monochrome: true, messageSpacing: '200' };
   const first = await openDevice('first', { sync: false });
   await signIn(first, accounts[0]);
   await change(first.page, chosen);
@@ -238,34 +260,27 @@ const oneAccount = async (me) => {
   await tab.getByTestId('account-tab').waitFor(PATIENCE);
   await shows(tab, chosen, 'a second tab shows the same');
   const before = second.writes();
-  await change(second.page, { clock24: false });
+  await change(second.page, { monochrome: false });
   await change(second.page, { enterForNewline: true });
   const took = await shows(
     first.page,
-    { clock24: false, enterForNewline: true },
+    { monochrome: false, enterForNewline: true },
     'a change reaches the other device'
   );
-  await shows(tab, { clock24: false, enterForNewline: true }, 'and its second tab');
+  await shows(tab, { monochrome: false, enterForNewline: true }, 'and its second tab');
   await pause(WRITTEN);
   assert.equal(second.writes() - before, 1, 'two changes at once are one write');
-  await change(tab, { clock24: true });
-  await shows(first.page, { clock24: true }, 'a change in one tab shows in the other');
-  await shows(second.page, { clock24: true }, 'and on the other device');
+  await change(tab, { monochrome: true });
+  await shows(first.page, { monochrome: true }, 'a change in one tab shows in the other');
+  await shows(second.page, { monochrome: true }, 'and on the other device');
   step('a change shows everywhere', { ms: took });
 
   // Out of the homeserver's reach on one device, changes on both: of
-  // different settings both hold, of the same one the later, and of a list
-  // everything that was added, in that order.
-  await change(first.page, { exploreServers: ['one.example'] });
-  await shows(second.page, { exploreServers: ['one.example'] }, 'an added server shows');
+  // different settings both hold, of the same one the later.
   second.goAway();
-  await change(second.page, {
-    markdown: false,
-    messageSpacing: '300',
-    exploreServers: ['one.example', 'two.example'],
-  });
-  await change(first.page, { showDeleted: true, exploreServers: ['one.example', 'three.example'] });
-  await keeps(me, { showDeleted: true }, 'the first device goes on writing');
+  await change(second.page, { markdown: false, messageSpacing: '300' });
+  await change(first.page, { pictureNameColors: true });
+  await keeps(me, { pictureNameColors: true }, 'the first device goes on writing');
   await pause(1_000);
   await change(first.page, { messageSpacing: '500' });
   await keeps(me, { messageSpacing: '500' }, 'also what the second changed');
@@ -277,10 +292,9 @@ const oneAccount = async (me) => {
     'what was changed out of reach is there after a reload'
   );
   second.comeBack();
-  const merged = { markdown: false, messageSpacing: '500', showDeleted: true, theme: 'dark' };
-  const servers = { exploreServers: ['one.example', 'two.example', 'three.example'] };
-  await shows(second.page, { ...merged, ...servers }, 'the second device has both');
-  await shows(first.page, { ...merged, ...servers }, 'and so has the first');
+  const merged = { markdown: false, messageSpacing: '500', pictureNameColors: true, theme: 'dark' };
+  await shows(second.page, merged, 'the second device has both');
+  await shows(first.page, merged, 'and so has the first');
   await keeps(me, merged, 'and the account');
   step('changes made out of reach come together');
 
@@ -344,12 +358,16 @@ const twoAtOnce = async (me) => {
     settings.actsOf('you').keepApart();
   });
   await stateIs(page, 'apart', 'the one asked keeps its own');
-  await change(page, { clock24: true });
+  await change(page, { monochrome: true });
   await pause(WRITTEN);
-  assert.equal((await keptBy(me)).clock24, undefined, 'the account does not hear of it');
-  await change(other, { showDeleted: true });
-  await keeps(me, { showDeleted: true }, 'the other goes on');
-  await shows(page, { ...own[asked], showDeleted: false, clock24: true }, 'and it changes nothing');
+  assert.equal((await keptBy(me)).monochrome, undefined, 'the account does not hear of it');
+  await change(other, { pictureNameColors: true });
+  await keeps(me, { pictureNameColors: true }, 'the other goes on');
+  await shows(
+    page,
+    { ...own[asked], pictureNameColors: false, monochrome: true },
+    'and it changes nothing'
+  );
 
   await page.evaluate(async () => {
     const { settings } = await import('/src/app/state/preferences/store.ts');
@@ -358,11 +376,32 @@ const twoAtOnce = async (me) => {
   await stateIs(page, 'together', 'it goes by the account from then on');
   await shows(
     page,
-    { ...own[1 - asked], showDeleted: true, clock24: false },
+    { ...own[1 - asked], pictureNameColors: true, monochrome: false },
     'with all the account has'
   );
   step('it keeps its own, and then the same everywhere');
-  await Promise.all(pair.map(({ context }) => context.close()));
+
+  // Closed while another device's settings took the place of these: at the
+  // next start no frame shows those, and the user is asked.
+  await pair[1 - asked].context.close();
+  const mine = own[1 - asked];
+  const theirs = {
+    theme: { v: own[asked].theme, t: 0 },
+    messageLayout: { v: 'compact', t: 0 },
+  };
+  await page.goto('about:blank');
+  await me.setAccountData(PREFERENCES, { v: 1, set: setName(), s: theirs });
+  await page.goto(`${base}/`);
+  await page.getByTestId('account-tab').waitFor(PATIENCE);
+  await stateIs(page, 'undecided', 'the one that was away is asked');
+  await shows(page, { ...mine, messageLayout: 'modern' }, 'its screen stays');
+  assert.deepEqual(
+    (await looksOf(page)).map(({ theme }) => theme),
+    [mine.theme],
+    'in every frame'
+  );
+  step('settings that took the place of these are asked about');
+  await pair[asked].context.close();
 };
 
 /** A second account on a device whose settings are kept in the first. */
@@ -391,7 +430,21 @@ const secondAccount = async ({ page, proxy }, mine, merged, other) => {
   step('a second account changes nothing');
 };
 
-const signOutAll = async ({ page }, merged) => {
+/** `keptIn`, the account the settings are kept in, signs out first. */
+const signOutAll = async ({ page }, merged, keptIn) => {
+  // The servers go with the account they are kept in, and the time zone
+  // stays with this device while somebody is signed in.
+  const zone = 'America/Chicago';
+  await change(page, { timeZone: zone, exploreServers: ['one.example'] });
+  await page
+    .locator(`[data-testid="account-group"][data-account="${keptIn}"]`)
+    .getByTestId('account-home')
+    .click(PATIENCE);
+  await page.waitForFunction(
+    (account) => document.documentElement.dataset.account === account,
+    keptIn,
+    PATIENCE
+  );
   for (let left = 2; left > 0; left -= 1) {
     /* eslint-disable no-await-in-loop */
     await page.getByTestId('account-tab').first().click(PATIENCE);
@@ -401,12 +454,17 @@ const signOutAll = async ({ page }, merged) => {
       .getByRole('button', { name: 'Logout', exact: true })
       .click(PATIENCE);
     await page.getByTestId('logout-dialog').waitFor({ state: 'detached', ...PATIENCE });
-    await shows(page, merged, 'the look stays');
+    await eventually(async () => (await setOf(page)).keptIn !== keptIn, PATIENCE);
+    await shows(
+      page,
+      { ...merged, timeZone: left === 2 ? zone : '', exploreServers: [] },
+      'the look stays'
+    );
     /* eslint-enable no-await-in-loop */
   }
   await page.locator('input[name="usernameInput"]').waitFor(PATIENCE);
   await stateIs(page, 'alone', 'nobody is signed in');
-  await shows(page, { ...merged, exploreServers: [] }, 'the look stays on the login page');
+  await shows(page, merged, 'the look stays on the login page');
   const kept = await page.evaluate(() => JSON.stringify({ ...localStorage }));
   accounts.slice(0, 2).forEach(({ user }) => {
     assert.ok(!kept.includes(`settingsOf@${user}`), 'nothing of an account is left');
@@ -429,8 +487,23 @@ const infoOf = (page, name) =>
 /** What the homeserver must not read: two devices of an account with encryption. */
 const encrypted = async (me) => {
   const first = await openDevice('private-first');
+  await watchActivity(first.page, me.userId);
   await signIn(first, accounts[2]);
-  const mine = { askBeforeLinks: false, activity: false, keywords: ['tea', 'kettle'] };
+  await shows(first.page, { activity: true }, 'an account without settings has the defaults');
+  const early = await activityOf(first.page);
+  assert.deepEqual(early[0], { shown: false, said: false }, 'careful before the first word');
+  assert.ok(
+    early.every(({ shown: on, said }) => said || !on),
+    JSON.stringify(early)
+  );
+  step('nothing is shown to others before it is known what the user chose');
+  const mine = {
+    askBeforeLinks: false,
+    activity: false,
+    keywords: ['tea', 'kettle'],
+    timeZone: 'America/Chicago',
+    exploreServers: ['one.example'],
+  };
   await change(first.page, mine);
   let event;
   await eventually(async () => {
@@ -439,8 +512,8 @@ const encrypted = async (me) => {
   }, PATIENCE);
   assert.deepEqual(Object.keys(event).sort(), ['data', 'key', 'nonce', 'v']);
   const text = JSON.stringify(event);
-  ['askBeforeLinks', 'activity', 'keyword', 'tea', 'kettle'].forEach((word) =>
-    assert.ok(!text.includes(word), `the homeserver does not read ${word}`)
+  ['askBeforeLinks', 'activity', 'keyword', 'tea', 'kettle', 'Chicago', 'one.example'].forEach(
+    (word) => assert.ok(!text.includes(word), `the homeserver does not read ${word}`)
   );
   await pause(WRITTEN);
   assert.equal(first.writes(PRIVATE), 1, 'one write for all of it');
@@ -463,6 +536,7 @@ const encrypted = async (me) => {
   // keeps to the careful side: it asks, shows nothing of typing, loads no
   // previews.
   const second = await openDevice('private-second');
+  await watchActivity(second.page, me.userId);
   await signIn(second, accounts[2]);
   await eventually(async () => {
     const { locked } = await infoOf(second.page, 'askBeforeLinks');
@@ -472,6 +546,8 @@ const encrypted = async (me) => {
   await shows(second.page, { ...careful, keywords: [] }, 'the careful side');
   assert.equal((await infoOf(second.page, 'askBeforeLinks')).careful, true);
   assert.equal(second.writes(PRIVATE), 0, 'which it does not write');
+  const always = await activityOf(second.page);
+  assert.ok(always.length > 0 && always.every(({ shown: on }) => !on), JSON.stringify(always));
 
   await second.page.getByTestId('recovery-tab').click(PATIENCE);
   const verify = second.page.getByTestId('recovery-dialog');
@@ -493,6 +569,18 @@ const encrypted = async (me) => {
     'and what it changes reaches the first'
   );
   step('a new device has them once it is verified');
+
+  // Of a list everything stays that was added, in that order.
+  second.goAway();
+  await change(second.page, { exploreServers: ['one.example', 'two.example'] });
+  await pause(50);
+  await change(first.page, { exploreServers: ['one.example', 'three.example'] });
+  await pause(WRITTEN);
+  second.comeBack();
+  const servers = { exploreServers: ['one.example', 'two.example', 'three.example'] };
+  await shows(second.page, servers, 'the second device has all that was added');
+  await shows(first.page, servers, 'and so has the first');
+  step('servers added apart come together');
   await Promise.all([first, second].map(({ context }) => context.close()));
 };
 
@@ -523,7 +611,7 @@ try {
   ]);
   await first.context.close();
   await secondAccount(second, me.userId, merged, other.userId);
-  await signOutAll(second, merged);
+  await signOutAll(second, merged, me.userId);
   const writes = requestsWere();
   assert.deepEqual(errors, [], 'no page error');
   console.log(JSON.stringify({ browser: browserName, writes }));

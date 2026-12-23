@@ -52,11 +52,13 @@ export const wordKey = (word: string) => `${KEYWORD_PREFIX}${word}`;
 /**
  * An account whose settings this page does not know yet: one that just
  * signed in, or with an `offer` one that was here before accounts kept any.
+ * Until its backend has spoken nobody can say what the user chose, but where
+ * this device has choices of its own.
  */
 export const unknownAccount = (offer?: ByKey): AccountKept => ({
   values: {},
   keywords: [],
-  careful: false,
+  careful: offer === undefined,
   waiting: {},
   ...(offer && { offer }),
 });
@@ -68,7 +70,7 @@ export const readAccount = (raw: unknown): AccountKept => {
   return {
     values: typeof values === 'object' && values !== null ? { ...values } : {},
     keywords: readTexts(keywords),
-    careful: careful === true,
+    careful: offer === undefined && careful !== false,
     waiting: readByName(waiting),
     ...(offer !== undefined && { offer: readByName(offer) }),
   };

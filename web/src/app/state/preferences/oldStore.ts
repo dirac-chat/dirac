@@ -39,6 +39,18 @@ export const pageStorage = (): Storage | undefined => {
   }
 };
 
+/**
+ * Forgets the one that could not be read. Whose words are in it cannot be
+ * told, so it goes with the first account that signs out.
+ */
+export const forgetUnreadable = (): void => {
+  try {
+    pageStorage()?.removeItem(UNREADABLE_KEY);
+  } catch {
+    // There is no storage to keep it.
+  }
+};
+
 export const readOldStore = (): OldStoreRead => {
   try {
     return parse(pageStorage()?.getItem(OLD_STORE_KEY) ?? null);

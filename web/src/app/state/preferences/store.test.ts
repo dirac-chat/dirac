@@ -67,7 +67,7 @@ test('a page shows what it knew last from its first render on', () => {
   settings.set('theme', 'dark');
   assert.equal(settings.get('theme'), 'dark', 'also before the accounts are known');
   settings.layer?.accountsAre([ANN]);
-  settings.layer?.heard(ANN, says({ clock24: true, theme: 'dark' }, { 'levels.dm': 'ignore' }));
+  settings.layer?.heard(ANN, says({ monochrome: true, theme: 'dark' }, { 'levels.dm': 'ignore' }));
   settings = open();
   assert.deepEqual(
     [settings.get('theme'), settings.get('levels.dm', ANN), settings.get('levels.dm')],
@@ -75,7 +75,7 @@ test('a page shows what it knew last from its first render on', () => {
   );
   const kind = settings.get('compress.lossy');
   assert.equal(settings.get('compress.lossy'), kind, 'the same object each time');
-  settings.set('clock24', (on) => !on);
+  settings.set('monochrome', (on) => !on);
   assert.equal(settings.get('compress.lossy'), kind);
 });
 

@@ -5,7 +5,7 @@ import type {
   SettingsProblem,
 } from '../../../backend/protocol.gen';
 import { HALVES, type You, differsFrom, halfOf, keptOf, nameOf, others, shownOf } from './follow';
-import { type AccountKept, accountShown, wordKey } from './ofAccount';
+import { type AccountKept, accountShown, unknownAccount, wordKey } from './ofAccount';
 import { carefulOf, definitionOf, isAccountSetting, isSettingName, partOf } from './table';
 import type { SettingName } from './values';
 
@@ -82,7 +82,8 @@ export const shownIn = (state: LayerState, name: SettingName, account?: string):
       careful: !chosen && said?.careful === true,
     };
   }
-  const kept = state.kept.get(account ?? state.you.follows ?? '');
+  // Of an account this page has not taken in yet nothing is known either.
+  const kept = state.kept.get(account ?? state.you.follows ?? '') ?? (account && unknownAccount());
   if (kept) return accountShown(kept, name);
   return { value: definitionOf(name).fallback(), chosen: false, careful: false };
 };

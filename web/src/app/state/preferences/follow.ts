@@ -27,7 +27,10 @@ export type Kept = {
   v: unknown;
   /** When it was changed here; not known for one from before settings had times. */
   at?: number;
-  /** The account does not have it: it shows on this device alone. */
+  /**
+   * The account does not have it: it shows on this device alone, and is
+   * offered to an account only when the user says where the settings go.
+   */
   mine?: true;
 };
 /**
@@ -75,6 +78,7 @@ export type Ask =
 export type Known = ReadonlyMap<string, AccountSettings>;
 
 const LIST = 'exploreServers';
+const LIST_HALF: HalfName = 'youPrivate';
 const isItem = (key: string): boolean => key.startsWith(EXPLORE_SERVER_PREFIX);
 const itemKey = (item: string): string => `${EXPLORE_SERVER_PREFIX}${item}`;
 /** The items of the list, in their order. */
@@ -92,8 +96,8 @@ const namesOf = (keys: readonly string[]): SettingName[] =>
 
 /** Those of a half that are one entry each. */
 const NAMES: Record<HalfName, SettingName[]> = {
-  you: SETTING_NAMES.filter((name) => partOf(name) === 'you' && name !== LIST),
-  youPrivate: SETTING_NAMES.filter((name) => partOf(name) === 'youPrivate'),
+  you: SETTING_NAMES.filter((name) => partOf(name) === 'you'),
+  youPrivate: SETTING_NAMES.filter((name) => partOf(name) === 'youPrivate' && name !== LIST),
 };
 export const halfOf = (name: SettingName): HalfName | undefined =>
   HALVES.find((half) => partOf(name) === half);
@@ -105,13 +109,13 @@ const halfOfKey = (key: string): HalfName | undefined => {
 /** What an account has of a half, with the items of the list in their order. */
 const theirsOf = (settings: AccountSettings, half: HalfName): Record<string, unknown> => ({
   ...settings[half].values,
-  ...(half === 'you' &&
+  ...(half === LIST_HALF &&
     Object.fromEntries(settings.exploreServers.map((item) => [itemKey(item), true]))),
 });
 
 /** The entries a half has or could have. */
 const keysOf = (half: HalfName, ...has: object[]): string[] => {
-  const items = half === 'you' ? has.flatMap((one) => Object.keys(one)).filter(isItem) : [];
+  const items = half === LIST_HALF ? has.flatMap((one) => Object.keys(one)).filter(isItem) : [];
   return Array.from(new Set([...NAMES[half], ...items]));
 };
 
@@ -218,6 +222,35 @@ const differences = (you: You, half: HalfName, settings: AccountSettings): Setti
 const untouched = (you: You, half: HalfName): boolean =>
   keysOf(half, you.own).every((key) => (you.own[key]?.v ?? null) === null);
 
+/** What of a half could go to an account: chosen, and not for this device alone. */
+const givable = (own: Entries, half: HalfName): string[] =>
+  keysOf(half, own).filter((key) => (own[key]?.v ?? null) !== null && !own[key]?.mine);
+
+/** The user says where the settings go: that holds for all that shows. */
+const forAll = (you: You): You => ({
+  ...you,
+  own: Object.fromEntries(
+    Object.entries(you.own).map(([key, entry]) => {
+      const { mine, ...kept } = entry as Kept;
+      return [key, mine ? kept : (entry as Kept)];
+    })
+  ),
+});
+
+/**
+ * What goes on after the account it was kept in signed out. The servers the
+ * user added are not handed to the next account, and the time zone stays with
+ * this device: they would show one homeserver what belongs to another.
+ */
+const leftHere = (own: Entries): Entries => {
+  const zone = own.timeZone;
+  return withEntries(
+    own,
+    Object.keys(own).filter(isItem),
+    zone && zone.v !== null ? { timeZone: { v: zone.v, mine: true } } : {}
+  );
+};
+
 /** `own` with the list of the user, as it is kept elsewhere, as entries. */
 const withItems = (own: Entries): Entries => {
   const { [LIST]: list, ...others } = own;
@@ -263,18 +296,21 @@ export const accountsAre = (you: You, accounts: readonly string[]): You => {
       seen: [],
     };
   }
-  const next: You = { ...you, follows: accounts[0], waiting: [] };
-  return eachHalf(next, (half) => {
+  const next = eachHalf({ ...you, follows: accounts[0], waiting: [] }, (half) => {
     if (half.state === 'alone') return { state: 'starting', how: 'take' };
     // A device kept apart stays so.
     if (half.state === 'apart') return half;
     return { state: 'starting', how: 'hand' };
   });
+  return next.halves.youPrivate.how === 'hand' ? { ...next, own: leftHere(next.own) } : next;
 };
 
 /** The user keeps the settings in another of the accounts. */
 export const follow = (you: You, account: string): You =>
-  eachHalf({ ...you, follows: account, waiting: [] }, () => ({ state: 'starting', how: 'join' }));
+  eachHalf({ ...forAll(you), follows: account, waiting: [] }, () => ({
+    state: 'starting',
+    how: 'join',
+  }));
 
 /** `own` with the items of the list as the account has them first. */
 const inOrder = (own: Entries, first: readonly string[]): Entries => {
@@ -310,10 +346,17 @@ const heardHalf = (you: You, name: HalfName, settings: AccountSettings): You => 
   const half = you.halves[name];
   const said = settings[name];
   if (said.kept === 'unknown' || half.state === 'alone' || half.state === 'apart') return you;
+  // The backend found another device's settings, and does not know yet
+  // whether the user is to be asked: what shows here stays until then.
+  if (said.state === 'starting') return you;
   const something = said.kept === 'something';
 
   if (half.state === 'undecided' || (half.state === 'together' && said.state === 'undecided')) {
-    const differs = differences(you, name, settings);
+    const theirs = theirsOf(settings, name);
+    // What shows on this device alone is no question.
+    const differs = differences(you, name, settings).filter(
+      (one) => !you.own[one]?.mine || theirs[one] !== undefined
+    );
     if (differs.length > 0) return withHalf(you, name, { state: 'undecided', differs });
     // Nothing to ask any more: this word may be the last for a long time, so
     // it is gone by at once, unless the backend is to be told first.
@@ -339,7 +382,7 @@ const heardHalf = (you: You, name: HalfName, settings: AccountSettings): You => 
       );
     }
     if (half.how === 'hand' && !something) {
-      const hands = !untouched(you, name);
+      const hands = givable(you.own, name).length > 0;
       return withHalf(you, name, { state: 'together', ...(hands && { how: 'hand' }) });
     }
     // Compared by the backend (`asks`).
@@ -408,7 +451,7 @@ export const changed = (you: You, name: SettingName, value: unknown, at: number)
 export const join = (you: You): You =>
   you.follows === undefined
     ? you
-    : eachHalf(you, (half) =>
+    : eachHalf(forAll(you), (half) =>
         half.state === 'undecided' || half.state === 'apart'
           ? { state: 'starting', how: 'join' }
           : half
@@ -423,21 +466,25 @@ export const sawOther = (you: You, account: string): You =>
 
 /** Everything of a half, for the account to compare and, where it has none, to take. */
 const offerOf = (you: You, half: HalfName, now: number): OfferedSetting[] => {
-  const items = half === 'you' ? itemsOf(you.own).map(itemKey) : [];
-  return [...NAMES[half], ...items].map((name) => {
-    const entry = you.own[name];
-    const value = isItem(name) || shownOf(you.own, name as SettingName);
-    const chosen = entry !== undefined && entry.v !== null;
-    // An open event says when only of a change made for this account: the
-    // same times on two homeservers would show whose both accounts are.
-    const dated = entry?.at !== undefined && (half === 'youPrivate' || you.waiting.includes(name));
-    return {
-      key: name,
-      value: chosen ? (entry.v as OfferedSetting['value']) : (value as OfferedSetting['value']),
-      chosen,
-      ...(dated ? { age: Math.max(0, now - (entry.at as number)) } : {}),
-    };
-  });
+  const items = half === LIST_HALF ? itemsOf(you.own).map(itemKey) : [];
+  const alone = (name: string) => you.own[name]?.mine === true;
+  return [...NAMES[half], ...items]
+    .filter((name) => !alone(name))
+    .map((name) => {
+      const entry = you.own[name];
+      const value = isItem(name) || shownOf(you.own, name as SettingName);
+      const chosen = entry !== undefined && entry.v !== null;
+      // An open event says when only of a change made for this account: the
+      // same times on two homeservers would show whose both accounts are.
+      const dated =
+        entry?.at !== undefined && (half === 'youPrivate' || you.waiting.includes(name));
+      return {
+        key: name,
+        value: chosen ? (entry.v as OfferedSetting['value']) : (value as OfferedSetting['value']),
+        chosen,
+        ...(dated ? { age: Math.max(0, now - (entry.at as number)) } : {}),
+      };
+    });
 };
 
 /** What is still to be asked, in this order. */
@@ -496,7 +543,7 @@ export const offered = (
   }
   // The account has them now, or the same.
   const own = { ...you.own };
-  const has = keysOf(part, own).filter((key) => (own[key]?.v ?? null) !== null);
+  const has = givable(own, part);
   has.forEach((name) => {
     const { v, at } = own[name] as Kept;
     own[name] = { v, ...(at !== undefined && { at }) };

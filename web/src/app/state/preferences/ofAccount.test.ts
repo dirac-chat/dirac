@@ -9,6 +9,7 @@ import {
   accountOffered,
   accountShown,
   accountStored,
+  readAccount,
   unknownAccount,
 } from './ofAccount';
 import type { SettingName } from './values';
@@ -105,6 +106,25 @@ test('what nobody can say is on its careful side, until it is changed here', () 
   assert.deepEqual(accountShown(kept, 'activity'), { value: true, chosen: false, careful: false });
   kept = accountHeard(kept, says({}, {}, [], false));
   assert.equal(show(accountStored(kept, changesOf(kept)), 'activity'), true);
+});
+
+test('before the first word of the backend a private choice is on its careful side', () => {
+  const careful = { value: false, chosen: false, careful: true };
+  // One that just signed in, and one whose copy here is lost or damaged.
+  [unknownAccount(), readAccount(null), readAccount({}), readAccount({ careful: 'no' })].forEach(
+    (kept) => {
+      assert.deepEqual(accountShown(kept, 'activity'), careful);
+      const heard = accountHeard(kept, says({}, {}, [], false));
+      assert.equal(show(heard, 'activity'), true);
+      const again = readAccount(JSON.parse(JSON.stringify(heard)));
+      assert.equal(show(again, 'activity'), true, 'known at the next start');
+    }
+  );
+  // One with choices from before accounts kept any goes by those.
+  const kept = unknownAccount({ 'levels.dm': { v: 'ignore' } });
+  [kept, readAccount(JSON.parse(JSON.stringify(kept)))].forEach((one) =>
+    assert.equal(show(one, 'activity'), true)
+  );
 });
 
 test('what this device had is offered whole, and shows until the backend has it', () => {
