@@ -3,6 +3,7 @@
 // loses them.
 
 import { createCipheriv, createHash, randomBytes } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { encodePng } from './png.mjs';
 
 const HOMESERVER = 'https://matrix.example.org';
@@ -101,9 +102,13 @@ export const recording = async (
 
 /**
  * A PDF whose pages say their number, each `width` by `height` points.
- * `password` marks it as locked, with a key that opens nothing.
+ * `locked` asks for a password that nobody has, and `damaged` is the number of
+ * a page that says nothing of itself.
  */
-export const pdf = (pages, { width = 612, height = 792, locked = false } = {}) => {
+export const pdf = (
+  pages,
+  { width = 612, height = 792, locked = false, damaged = undefined } = {}
+) => {
   const objects = [];
   const kids = Array.from({ length: pages }, (_, index) => `${4 + index * 2} 0 R`).join(' ');
   objects.push('<< /Type /Catalog /Pages 2 0 R >>');
@@ -114,8 +119,10 @@ export const pdf = (pages, { width = 612, height = 792, locked = false } = {}) =
       `0.1 0.2 0.4 rg ${width * 0.1} ${height * 0.8} ${width * 0.3} ${height * 0.05} re f ` +
       `BT /F1 ${width / 12} Tf ${width * 0.1} ${height * 0.5} Td (Page ${index + 1}) Tj ET`;
     objects.push(
-      `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${width} ${height}] ` +
-        `/Contents ${5 + index * 2} 0 R /Resources << /Font << /F1 3 0 R >> >> >>`
+      index + 1 === damaged
+        ? '(nothing)'
+        : `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${width} ${height}] ` +
+            `/Contents ${5 + index * 2} 0 R /Resources << /Font << /F1 3 0 R >> >> >>`
     );
     objects.push(`<< /Length ${text.length} >>\nstream\n${text}\nendstream`);
   }
@@ -138,6 +145,26 @@ export const pdf = (pages, { width = 612, height = 792, locked = false } = {}) =
   file += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R${lock} >>\n`;
   file += `startxref\n${table}\n%%EOF\n`;
   return Buffer.from(file, 'latin1');
+};
+
+/**
+ * Gives the page what reads its PDFs, which the app has beside it and the
+ * harness pages do not.
+ *
+ * @param {import('playwright-core').Page} page
+ */
+export const servePdfReader = async (page) => {
+  const reader = new URL('../../node_modules/pdfjs-dist/', import.meta.url);
+  await page.route('**/pdf.worker.min.js', (route) =>
+    route.fulfill({
+      contentType: 'text/javascript',
+      body: readFileSync(new URL('legacy/build/pdf.worker.min.mjs', reader)),
+    })
+  );
+  await page.route('**/pdfjs/**', (route) => {
+    const [, file] = new URL(route.request().url()).pathname.split('/pdfjs/');
+    return route.fulfill({ body: readFileSync(new URL(file, reader)) });
+  });
 };
 
 const unpadded = (bytes) => bytes.toString('base64').replace(/=+$/, '');
