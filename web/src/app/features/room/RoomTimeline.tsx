@@ -147,6 +147,7 @@ import {
   withRows,
 } from './timelineRows';
 import { OwnReads, onlyOwnSince } from './ownReads';
+import { usePlayingRow } from './usePlayingRow';
 import { PollView } from './message/PollView';
 import { RoomIntro } from '../../components/room-intro';
 import { usePushNotice } from '../../hooks/useNotice';
@@ -1325,9 +1326,14 @@ export function RoomTimeline({
       clearTimeout(timer);
     };
   }, [openedFor, params, hasRows]);
-  // The message being edited stays mounted wherever the window is: what was
-  // typed would be gone.
-  const heldIds = useMemo(() => (editId ? [editId] : []), [editId]);
+  // The message being edited and the one that plays a sound stay mounted
+  // wherever the window is: what was typed would be gone, and the sound end.
+  const contentRef = useRef<HTMLDivElement>(null);
+  const playingId = usePlayingRow(contentRef);
+  const heldIds = useMemo(
+    () => [editId, playingId].filter((id) => id !== undefined),
+    [editId, playingId]
+  );
   const heldIdsRef = useRef(heldIds);
   heldIdsRef.current = heldIds;
   const allRowsRef = useRef(allRows);
@@ -1461,7 +1467,6 @@ export function RoomTimeline({
     if (scroll.scrollHeight - (older?.offsetHeight ?? 0) > scroll.clientHeight) return;
     setOpeningFill({ params, rows: Math.min(LATEST_ROWS, latestRows * 2) });
   }, [rows, latestRows, live, following, params, place]);
-  const contentRef = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     if (!scrollRef.current || !contentRef.current) return undefined;
     return place.attach(scrollRef.current, contentRef.current);

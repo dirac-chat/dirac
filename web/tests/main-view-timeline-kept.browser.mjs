@@ -3,7 +3,7 @@
 
 import assert from 'node:assert/strict';
 import { eventually, mainViewSuite } from './support/mainView.mjs';
-import { message, picture, pictureContent, say } from './support/mediaFiles.mjs';
+import { message, mxc, picture, pictureContent, say, sound } from './support/mediaFiles.mjs';
 import { drawnAnew, HARBOR, markDrawn, ME, restingRows, TRAIL } from './support/timeline.mjs';
 
 const pictures = { one: picture(300, 200), two: picture(300, 200), three: picture(300, 200) };
@@ -87,5 +87,40 @@ await mainViewSuite((check) => {
     await view.timeline.getByText('My own note with more to say').waitFor();
     await view.sees(view.timeline.getByText('My own note with more to say'));
     assert.match(await view.composer.innerText(), /^\W*Send a message\.\.\.$/, 'nothing there');
+  });
+
+  check('a sound plays on while one scrolls far away', { sound: true }, async (view) => {
+    view.pictures = { tune: sound(60) };
+    const content = {
+      msgtype: 'm.audio',
+      body: 'tune.wav',
+      url: mxc('tune'),
+      info: { mimetype: 'audio/wav', duration: 60_000 },
+    };
+    await view.world('push', TRAIL, message('tune', content));
+    await view.openRoom('Trail Notes');
+    await view.sees(view.message('Trail note 260'));
+    await view.timeline.getByRole('button', { name: 'Play' }).click();
+    const playing = () =>
+      view.timeline.evaluate((timeline) =>
+        Array.from(timeline.querySelectorAll('audio'), ({ paused, currentTime }) =>
+          paused ? 0 : currentTime
+        ).find((at) => at > 0)
+      );
+    await eventually(async () => (await playing()) > 0, true);
+    await scrollFar(view);
+    const far = await playing();
+    assert.ok(far > 0, 'it plays there');
+    await eventually(async () => (await playing()) > far, true);
+    // At the newest messages again, and as many more come: still the same sound.
+    await view.button('Jump to Latest').click();
+    const many = Array.from({ length: 120 }, (_, index) => ({
+      id: `$many-${index + 1}`,
+      sender: '@ada:example.org',
+      text: `Many ${index + 1}`,
+    }));
+    await view.world('push', TRAIL, ...many);
+    await view.sees(view.message('Many 120'));
+    await eventually(async () => (await playing()) > far, true);
   });
 });
