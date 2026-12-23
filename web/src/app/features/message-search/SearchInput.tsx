@@ -9,6 +9,7 @@ type SearchProps = {
   value?: string;
   autoFocus?: boolean;
   searchInputRef: RefObject<HTMLInputElement | null>;
+  onTyped: () => void;
   onSearch: (term: string) => void;
   onReset: () => void;
 };
@@ -18,6 +19,7 @@ export function SearchInput({
   value,
   autoFocus = true,
   searchInputRef,
+  onTyped,
   onSearch,
   onReset,
 }: SearchProps) {
@@ -44,6 +46,7 @@ export function SearchInput({
         className={SearchFieldText}
         drawnPlaceholder
         defaultValue={value}
+        onChange={onTyped}
         style={{ paddingRight: config.space.S300 }}
         name="searchInput"
         autoFocus={autoFocus}

@@ -362,6 +362,61 @@ await mainViewSuite((check) => {
     await eventually(() => field(view).inputValue(), '');
   });
 
+  check('half typed words outlast a narrow window and another room', { at }, async (view) => {
+    const { page } = view;
+    await field(view).click();
+    await field(view).fill('half ty');
+    await view.choose('Mentions you');
+    await page.setViewportSize({ width: 820, height: 800 });
+    await field(view).waitFor({ state: 'detached' });
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await field(view).waitFor();
+    assert.equal(await field(view).inputValue(), 'half ty');
+
+    // They are this room's: another has its own, and none of these.
+    await view.openRoom('Harbor Plans');
+    await view.sees(view.message('See you at the pier'));
+    assert.equal(await field(view).inputValue(), '');
+    await view.openRoom('Trail Notes');
+    await view.sees(view.message('Trail note 260'));
+    assert.equal(await field(view).inputValue(), 'half ty');
+
+    // What was chosen beside them is still there too, until both are sent.
+    await field(view).press('Enter');
+    await count(view, 'No results');
+    assert.match(page.url(), /mentionedUser=true/);
+    await view.button('Close the search').click();
+    await column(view).waitFor({ state: 'detached' });
+    await view.openRoom('Harbor Plans');
+    await view.sees(view.message('See you at the pier'));
+    await view.openRoom('Trail Notes');
+    await view.sees(view.message('Trail note 260'));
+    assert.equal(await field(view).inputValue(), '');
+  });
+
+  check(
+    'half typed words outlast a turned tablet on the page',
+    { at: '/home/search?term=note' },
+    async (view) => {
+      const { page } = view;
+      await row(view, '$note-245').waitFor();
+      await pageField(view).fill('half ty');
+      for (const width of [390, 1280]) {
+        await page.setViewportSize({ width, height: 800 });
+        await row(view, '$note-245').waitFor();
+        await page.waitForTimeout(150);
+        assert.equal(await pageField(view).inputValue(), 'half ty', `${width}`);
+      }
+      // Cleared, the field is empty, and stays so.
+      await view.button('Clear').click();
+      await page.getByText('Search Messages', { exact: true }).waitFor();
+      assert.equal(await pageField(view).inputValue(), '');
+      await page.setViewportSize({ width: 390, height: 800 });
+      await page.waitForTimeout(300);
+      assert.equal(await pageField(view).inputValue(), '');
+    }
+  );
+
   // --- What is asked ----------------------------------------------------------
 
   check('odd words are asked for just as they were typed', { at }, async (view) => {

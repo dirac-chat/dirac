@@ -1,8 +1,10 @@
 import React, { RefObject, useEffect, useMemo, useRef } from 'react';
 import { Box, Button, Text, config } from 'folds';
-import { useSearchParams } from 'react-router-dom';
+import { useLocation, useSearchParams } from 'react-router-dom';
+import { useAccount } from '../../../backend/hooks';
 import { SearchInput } from './SearchInput';
 import { CURSOR_PARAM, shouldAutoFocusSearch } from './searchPlace';
+import { keepUnsentSearch, unsentSearch } from './unsentSearch';
 import { HOMESERVER_NO_OLDEST, anyFilter, readFilters, withParam } from './filterValues';
 import {
   FiltersButton,
@@ -51,14 +53,31 @@ export function MessageSearch({
   const filtered = useMemo(() => anyFilter(readFilters(params)), [params]);
 
   // The field shows the address's words, as Back and Forward change them,
-  // unless words are being typed into it: those are kept.
+  // unless words are being typed into it: those are kept, also while the
+  // field is gone for a moment, as when the window's width makes it a phone's.
   const inputRef = useRef<HTMLInputElement>(null);
-  const shownTerm = useRef(term);
+  const account = useAccount();
+  const { pathname } = useLocation();
+  const place = `${pathname}\n${term ?? ''}`;
+  const shown = useRef<{ term?: string; place?: string }>({ term });
+  const keepTyped = () => {
+    const text = inputRef.current?.value ?? '';
+    keepUnsentSearch(account, place, text.trim() === (term ?? '') ? undefined : { text });
+  };
   useEffect(() => {
     const input = inputRef.current;
-    if (input && input.value === (shownTerm.current ?? '')) input.value = term ?? '';
-    shownTerm.current = term;
-  }, [term]);
+    if (!input) return;
+    const before = shown.current;
+    shown.current = { term, place };
+    if (before.place === undefined) {
+      input.value = unsentSearch(account, place)?.text ?? input.value;
+      return;
+    }
+    if (input.value === (before.term ?? '')) input.value = term ?? '';
+    keepUnsentSearch(account, before.place);
+    keepTyped();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [account, place]);
   // Focused on a fresh search only: coming back to results does not bring a
   // phone's keyboard up over them.
   const [autoFocus] = React.useState(() =>
@@ -130,8 +149,12 @@ export function MessageSearch({
         value={term}
         autoFocus={autoFocus}
         searchInputRef={inputRef}
+        onTyped={keepTyped}
         onSearch={(next) => setTerm(next)}
-        onReset={() => setTerm(undefined)}
+        onReset={() => {
+          if (inputRef.current) inputRef.current.value = '';
+          setTerm(undefined);
+        }}
       />
       {folded ? (
         // Once a search is asked its results come first, on a phone too: the

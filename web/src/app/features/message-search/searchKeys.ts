@@ -1,6 +1,7 @@
 import type { QueryClient } from '@tanstack/react-query';
 import type { AccountSummary } from '../../../backend/protocol.gen';
 import { dropPlaces } from './searchPlace';
+import { dropUnsentSearches } from './unsentSearch';
 import { dropStores } from '../room/side-search/resultStore';
 
 /**
@@ -26,6 +27,7 @@ export const dropSearchCache = (client: QueryClient, account: string, slot?: str
   client.removeQueries({ queryKey: searchKey(account, ...login) });
   dropPlaces(account, slot);
   dropStores(account, slot);
+  dropUnsentSearches(account);
   client.removeQueries({ queryKey: searchCountKey(account, ...login) });
 };
 

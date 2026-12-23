@@ -24,6 +24,7 @@ import {
   toRem,
 } from 'folds';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
+import { useAccount } from '../../../../backend/hooks';
 import { useRoomSummary, useRooms } from '../../../hooks/useRooms';
 import { SearchFieldText } from '../../message-search/searchField.css';
 import { aliasOrRoomId } from '../../../state/rooms';
@@ -47,6 +48,7 @@ import { SearchHostProvider, useHostingSearch } from '../../message-search/filte
 import { usePeopleNamed } from '../../message-search/filters/usePeopleNamed';
 import { SearchOrderBy, SearchOrderOldest } from '../../message-search/useMessageSearch';
 import { CURSOR_PARAM } from '../../message-search/searchPlace';
+import { keepUnsentSearch, unsentSearch } from '../../message-search/unsentSearch';
 import { takeEscape } from '../../../utils/escapeTaken';
 import { useTimeZone } from '../../../state/hooks/settings';
 import { timeShortDate } from '../../../utils/time';
@@ -122,13 +124,21 @@ export function HeaderSearchBar({ room, direct, autoFocus, onDone }: HeaderSearc
     if (!spaceId) draft.set('rooms', encodeSearchParamValueArray([room.roomId]));
     return draft;
   };
-  const [draft, setDraft] = useState<URLSearchParams>(initialDraft);
-  const [text, setText] = useState(open ? params.get('term') ?? '' : '');
+  // What was typed or chosen here and not sent, before the bar went for a
+  // while: the window was too narrow for it, or another room was open. It
+  // belongs to the search it was typed over.
+  const account = useAccount();
+  const search = sideSearchId(location.search);
+  const place = `${room.roomId}\n${search}`;
+  const [unsent] = useState(() => unsentSearch(account, place));
+  const [draft, setDraft] = useState<URLSearchParams>(() =>
+    unsent?.draft === undefined ? initialDraft() : new URLSearchParams(unsent.draft)
+  );
+  const [text, setText] = useState(unsent?.text ?? (open ? params.get('term') ?? '' : ''));
   const [anchor, setAnchor] = useState<RectCords>();
   // The search changed (one sent, a filter changed in the column): the bar
   // shows it. Closed, the search leaves the bar as a new one finds it. Words
   // typed and not sent yet stay, whatever changes in the address.
-  const search = sideSearchId(location.search);
   const term = sent ? params.get('term') ?? '' : '';
   const lastSearch = useRef(search);
   const lastTerm = useRef(term);
@@ -150,6 +160,19 @@ export function HeaderSearchBar({ room, direct, autoFocus, onDone }: HeaderSearc
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [search]);
+  const lastPlace = useRef(place);
+  useEffect(() => {
+    if (lastPlace.current !== place) keepUnsentSearch(account, lastPlace.current);
+    lastPlace.current = place;
+    const typed = text.trim() !== term;
+    const chosen = !sent && draft.toString() !== initialDraft().toString();
+    keepUnsentSearch(
+      account,
+      place,
+      typed || chosen ? { text, ...(sent ? {} : { draft: draft.toString() }) } : undefined
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [account, place, text, draft]);
 
   const barRef = useRef<HTMLDivElement>(null);
   // The bar's width, for the chips it has room for.
@@ -204,6 +227,7 @@ export function HeaderSearchBar({ room, direct, autoFocus, onDone }: HeaderSearc
     // Where the column does not fit beside the timeline, the search opens
     // in the full page, as the header's button does there.
     if (!sideSearchFits(roomWidth)) {
+      keepUnsentSearch(account, place);
       const path = spaceId
         ? getSpaceSearchPath(aliasOrRoomId(roomStore, spaceId))
         : getHomeSearchPath();
