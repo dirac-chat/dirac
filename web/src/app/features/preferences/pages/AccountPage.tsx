@@ -1,0 +1,163 @@
+import React, { useState } from 'react';
+import { Icon, IconButton, Icons } from 'folds';
+import type { AccountSummary } from '../../../../backend/protocol.gen';
+import { useAccount, useCommand, useSignIn } from '../../../../backend/hooks';
+import { LogoutDialog } from '../../../components/LogoutDialog';
+import { DrawerOrModal } from '../../../components/drawer/DrawerOrModal';
+import { useKeptRead } from '../../../hooks/useKeptRead';
+import { useTimeoutToggle } from '../../../hooks/useTimeoutToggle';
+import { nameOf } from '../../../pages/client/sidebar/AccountRail';
+import { copyToClipboard } from '../../../utils/dom';
+import { getMxIdLocalPart } from '../../../utils/matrix';
+import type { PageProps } from '../SettingsPlace';
+import { EditableProvider } from '../editable';
+import { useAllowed } from '../homeserver';
+import { PictureRow } from '../PictureRow';
+import { Act, PlainValue, TextValue } from '../controls';
+import { AccountFace } from '../faces';
+import { Row, Section } from '../rows';
+import { useAct } from '../useAct';
+
+type ThreePids = { threepids?: { medium: string; address: string }[] };
+
+/** The addresses the homeserver has for the account, for recovery and mail. */
+const useEmails = () => {
+  const command = useCommand();
+  const account = useAccount();
+  const signIn = useSignIn();
+  return useKeptRead({
+    view: [account, signIn ?? null, 'email-addresses'],
+    read: async () => {
+      const answer = (await command('raw.request', {
+        method: 'GET',
+        path: '/_matrix/client/v3/account/3pid',
+      })) as ThreePids | null;
+      return (answer?.threepids ?? [])
+        .filter(({ medium }) => medium === 'email')
+        .map(({ address }) => address);
+    },
+  });
+};
+
+function EmailRow() {
+  const { data, error, refetch } = useEmails();
+  if (!data && error) {
+    return (
+      <Row s="email" note="Your homeserver did not say.">
+        <Act icon={Icons.Reload} label="Ask the homeserver again" onClick={() => refetch()}>
+          Try again
+        </Act>
+      </Row>
+    );
+  }
+  return (
+    <Row s="email" note="Only you and your homeserver see it." below>
+      {data?.length === 0 && <PlainValue>None</PlainValue>}
+      {data?.map((address) => (
+        <PlainValue key={address}>{address}</PlainValue>
+      ))}
+    </Row>
+  );
+}
+
+const NOT_HERE = 'Your homeserver does not let you change it.';
+
+function ProfileSection({ who }: { who: AccountSummary }) {
+  const command = useCommand();
+  const naming = useAct();
+  const [copied, setCopied] = useTimeoutToggle();
+  const allowed = useAllowed();
+  const mayPicture = allowed?.['m.set_avatar_url']?.enabled !== false;
+  const mayName = allowed?.['m.set_displayname']?.enabled !== false;
+  return (
+    <Section title="Profile" note="What other people see of you.">
+      <EditableProvider value={mayPicture}>
+        <PictureRow
+          s="picture"
+          of={nameOf(who)}
+          note={mayPicture ? undefined : NOT_HERE}
+          face={<AccountFace who={who} size={64} round={14} />}
+          has={!!who.avatarUrl}
+          save={(url) => command('profile.setAvatar', { url })}
+        />
+      </EditableProvider>
+      <EditableProvider value={mayName}>
+        <Row s="displayName" note={mayName ? undefined : NOT_HERE} below>
+          <TextValue
+            label="Display name"
+            value={who.displayName ?? ''}
+            placeholder={getMxIdLocalPart(who.account)}
+            problem={naming.problem}
+            busy={naming.busy}
+            onSave={(displayName) =>
+              naming.run(() => command('profile.setDisplayName', { displayName }))
+            }
+          />
+        </Row>
+      </EditableProvider>
+      <Row s="matrixId" below>
+        <PlainValue>{who.account}</PlainValue>
+        <IconButton
+          size="300"
+          radii="400"
+          variant="Surface"
+          fill="None"
+          aria-label={copied ? 'Copied' : 'Copy the Matrix ID'}
+          onClick={() => {
+            copyToClipboard(who.account);
+            setCopied();
+          }}
+        >
+          <Icon src={copied ? Icons.Check : Icons.File} size="100" />
+        </IconButton>
+      </Row>
+      <EmailRow />
+    </Section>
+  );
+}
+
+/** Asks before it logs the account of this page out on this device. */
+export function LogOut({ onClose }: { onClose: () => void }) {
+  return (
+    <DrawerOrModal
+      open
+      desktopContent
+      scope="settings-log-out"
+      label="Log out"
+      requestClose={onClose}
+    >
+      <LogoutDialog handleClose={onClose} />
+    </DrawerOrModal>
+  );
+}
+
+function LeavingSection({ several }: { several: boolean }) {
+  const [leaving, setLeaving] = useState(false);
+  return (
+    <Section title="Leaving">
+      <Row
+        s="logOut"
+        note={
+          several
+            ? 'Removes this account and its messages from this device. Your other devices and your other accounts stay signed in.'
+            : undefined
+        }
+      >
+        <Act tone="Critical" icon={Icons.Power} onClick={() => setLeaving(true)}>
+          Log out
+        </Act>
+      </Row>
+      {leaving && <LogOut onClose={() => setLeaving(false)} />}
+    </Section>
+  );
+}
+
+/** Who one is on an account, and the ways to leave it. */
+export function AccountPage({ who, accounts }: PageProps) {
+  return (
+    <>
+      <ProfileSection who={who} />
+      <LeavingSection several={accounts.length > 1} />
+    </>
+  );
+}

@@ -4,8 +4,12 @@
 import type { CommandName } from '../../src/backend/client';
 import type {
   AccountSummary,
+  BackupInfo,
+  Device,
   JsonValue,
   RoomSummary,
+  Session,
+  UiaError,
 } from '../../src/backend/protocol.gen';
 import { AccountDataEvent } from '../../src/types/matrix/accountData';
 import { roomSummary } from './fixtures';
@@ -109,6 +113,44 @@ const ROOMS: Record<string, RoomSummary[]> = {
   [OWL]: [],
 };
 
+const session = (summary: AccountSummary, fields: Partial<Session> = {}): Session => ({
+  userId: summary.account,
+  deviceId: 'DESK',
+  homeserver: summary.homeserver ?? '',
+  sync: 'running',
+  refused: false,
+  roomListLoaded: true,
+  recovery: 'enabled',
+  verified: true,
+  verificationError: false,
+  verificationChecking: false,
+  identityReplaced: false,
+  identityDamaged: false,
+  identityMissing: false,
+  ...fields,
+});
+
+const NEW_KEY = 'EsTc aaaa bbbb cccc dddd';
+
+const SEEN = Date.UTC(2026, 11, 22, 18, 5);
+const device = (deviceId: string, displayName: string, fields: Partial<Device> = {}): Device => ({
+  deviceId,
+  displayName,
+  lastSeenTs: SEEN,
+  lastSeenIp: '203.0.113.7',
+  current: false,
+  hasKeys: true,
+  verified: true,
+  verificationError: false,
+  ...fields,
+});
+const DEVICES = [
+  device('DESK', 'Dirac on Linux', { current: true }),
+  device('PHONE', 'Dirac on Android', { lastSeenTs: SEEN - 3_600_000 }),
+  device('OLDTAB', 'Old tablet', { lastSeenTs: SEEN - 40 * 86_400_000, verified: false }),
+  device('SCRIPT', 'Backup script', { hasKeys: false, verified: undefined }),
+];
+
 /** Everything a page wrote, and what it can read back. */
 export class SettingsWorld {
   readonly backend: MockBackend;
@@ -124,12 +166,35 @@ export class SettingsWorld {
     [OWL]: { mails: false },
   };
 
+  /** What each account's homeserver lets its users do; everything if it does not say. */
+  readonly allows: Record<string, JsonValue> = {};
+
+  /** The message backup on each account's homeserver. */
+  readonly backup: Record<string, BackupInfo> = Object.fromEntries(
+    [MIKA, STUDIO, OWL].map((id) => [
+      id,
+      { version: '3', count: 4812, keyMatches: true, trusted: true, setupUnfinished: false },
+    ])
+  );
+
+  /** Where each account's identity provider ends sessions, if it has one. */
+  readonly provider: Record<string, { devices?: string; remove: Record<string, string> }> = {};
+
+  /** The password the homeserver asks for before it logs devices out. */
+  password = 'open sesame';
+
+  /** The largest file the homeservers take. */
+  uploadLimit = 50e6;
+
+  private asks = 0;
+
   constructor(several: boolean) {
     this.backend = new MockBackend({ account: MIKA, capabilities: ['mediaPrefetch'] });
     const { backend } = this;
     // The page's own list of accounts is open already: it hears of these.
     backend.fixture('accounts', {}, null)?.reset(several ? ACCOUNTS : [ACCOUNTS[1]]);
-    ACCOUNTS.forEach(({ account: id }) => {
+    ACCOUNTS.forEach((summary) => {
+      const id = summary.account;
       backend.keyed('rooms', {}, ROOMS[id], id);
       backend.value('blockedMentions', {}, { users: [] }, id);
       backend.value(
@@ -145,6 +210,24 @@ export class SettingsWorld {
         },
         id
       );
+      backend.value('session', {}, session(summary), id);
+      backend.value('devices', {}, { devices: DEVICES, status: 'ready' }, id);
+      backend.value(
+        'keyBackup',
+        {},
+        {
+          state: 'enabled',
+          waiting: 0,
+          uploadFailed: false,
+          restored: true,
+          recovering: false,
+          restoreFailed: false,
+          backupAvailable: true,
+        },
+        id
+      );
+      backend.value('verification', {}, null, id);
+      backend.value('devices.link', {}, null, id);
       backend.value('push', {}, { pusher: 'set', lastPushAt: Date.UTC(2026, 11, 23, 2, 14) }, id);
     });
     backend.fixture('blockedMentions', {}, MIKA)?.set({ users: [PIET.userId, RHO.userId] });
@@ -196,11 +279,63 @@ export class SettingsWorld {
     } as JsonValue);
   }
 
+  /** Changes what the session of an account says. */
+  session(fields: Partial<Session>, id = MIKA) {
+    const fixture = this.backend.fixture('session', {}, id);
+    fixture?.set({ ...fixture.get(), ...fields });
+  }
+
+  devices(change: (devices: Device[]) => Device[], id = MIKA) {
+    const fixture = this.backend.fixture('devices', {}, id);
+    if (fixture) fixture.set({ ...fixture.get(), devices: change(fixture.get().devices) });
+  }
+
+  /** Changes how an account shows. */
+  profile(fields: Partial<AccountSummary>, id = MIKA) {
+    const fixture = this.backend.fixture('accounts', {}, null);
+    fixture?.reset(
+      ACCOUNTS.map((one) => (one.account === id ? Object.assign(one, fields) : one)).filter(
+        (one) => fixture.get(one.account)
+      )
+    );
+  }
+
   /** Has the backend refuse a command with these words. */
   refuse(method: CommandName, message: string) {
     this.backend.handle(method, () => {
       throw backendError('network', message);
     });
+  }
+
+  /** Asks for the account's password, as homeservers do, until it is right. */
+  private async confirm(requestId: number, error?: UiaError): Promise<void> {
+    const { backend } = this;
+    const before = backend.replies.length;
+    this.asks += 1;
+    backend.deliver({
+      t: 'ask',
+      id: this.asks,
+      req: requestId,
+      kind: 'uia',
+      data: {
+        flows: [['m.login.password']],
+        completed: [],
+        params: {},
+        fallback: {},
+        session: 'the-one',
+        error,
+      },
+    });
+    const answer = await new Promise((resolve) => {
+      const wait = setInterval(() => {
+        if (backend.replies.length === before) return;
+        clearInterval(wait);
+        resolve(backend.replies[before]);
+      }, 10);
+    });
+    if (!answer) throw backendError('cancelled', 'given up');
+    if ((answer as { password?: string }).password === this.password) return;
+    await this.confirm(requestId, { errcode: 'M_FORBIDDEN', message: 'Invalid password' });
   }
 
   private answer() {
@@ -215,6 +350,59 @@ export class SettingsWorld {
       return null;
     };
     backend
+      .handle('profile.setDisplayName', ({ displayName }, id = MIKA) => {
+        this.profile({ displayName }, id);
+        return null;
+      })
+      .handle('profile.setAvatar', ({ url }, id = MIKA) => {
+        this.profile({ avatarUrl: url }, id);
+        return null;
+      })
+      .handle('media.upload', () => ({ url: 'mxc://harbor.example/new-picture' }))
+      .handle('crypto.backupInfo', (_, id = MIKA) => ({ ...this.backup[id] }))
+      .handle('crypto.backupDeletionPlan', () => ({
+        kind: 'delete' as const,
+        version: '3',
+        publicKey: 'aa',
+      }))
+      .handle('crypto.enableRecovery', (_, id = MIKA) => {
+        this.session({ recovery: 'enabled' }, id);
+        return { recoveryKey: NEW_KEY };
+      })
+      .handle('crypto.resetIdentity', async (_, id = MIKA, requestId = 0) => {
+        await this.confirm(requestId);
+        this.session({ verified: true, recovery: 'enabled', identityMissing: false }, id);
+        return { recoveryKey: NEW_KEY, change: 'one' };
+      })
+      .handle('crypto.keepRecoveryKey', () => null)
+      .handle('crypto.restoreBackup', () => ({ total: 4812, imported: 1, skipped: 4810, failed: 1 }))
+      .handle('crypto.exportKeys', () => ({ data: '-----BEGIN MEGOLM SESSION DATA-----' }))
+      .handle('crypto.importKeys', ({ passphrase }) => {
+        if (passphrase !== this.password) {
+          throw backendError('bad_request', 'wrong passphrase, or a damaged file');
+        }
+        return { imported: 1, total: 312 };
+      })
+      .handle('crypto.requestDeviceVerification', () => null)
+      .handle('crypto.recover', () => null)
+      .handle('devices.linkSupport', () => ({ show: true }))
+      .handle('devices.refresh', () => null)
+      .handle('devices.rename', ({ deviceId, displayName }, id = MIKA) => {
+        this.devices(
+          (all) => all.map((one) => (one.deviceId === deviceId ? { ...one, displayName } : one)),
+          id
+        );
+        return null;
+      })
+      .handle('devices.accountManagement', (_, id = MIKA) => ({
+        ...(this.provider[id] ?? { remove: {} }),
+        unreachable: false,
+      }))
+      .handle('devices.delete', async ({ deviceIds }, id = MIKA, requestId = 0) => {
+        await this.confirm(requestId);
+        this.devices((all) => all.filter((one) => !deviceIds.includes(one.deviceId)), id);
+        return null;
+      })
       .handle('user.ignore', ({ userIds }, id = MIKA) =>
         ignore(id, (users) => userIds.forEach((one) => Object.assign(users, { [one]: {} })))
       )
@@ -238,6 +426,8 @@ export class SettingsWorld {
       .handle('notifications.setRules', () => null)
       .handle('raw.request', ({ method, path, body }, id = MIKA) => {
         const email = this.email[id];
+        if (path.endsWith('/capabilities')) return { capabilities: this.allows[id] ?? {} };
+        if (path.endsWith('/media/config')) return { 'm.upload.size': this.uploadLimit };
         if (path.endsWith('/account/3pid')) {
           return { threepids: email.address ? [{ medium: 'email', address: email.address }] : [] };
         }

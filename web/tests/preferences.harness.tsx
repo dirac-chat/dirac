@@ -40,6 +40,7 @@ import {
   useSettingsAddress,
   useSettingsPlace,
 } from '../src/app/features/preferences/useSettingsPlace';
+import { MessageKeysProvider } from '../src/app/features/recovery/MessageKeysProvider';
 import { settingsAtom } from '../src/app/state/settings';
 import { pageCovered } from '../src/app/utils/pageCover';
 import { ClientInitStorageAtom } from '../src/app/pages/client/ClientInitStorageAtom';
@@ -197,7 +198,9 @@ createRoot(document.getElementById('root')!).render(
             <PlatformProvider value={(params.get('app') as Platform) ?? undefined}>
               <ClientInitStorageAtom>
                 <AuthRouteThemeManager>
-                  <Harness />
+                  <MessageKeysProvider>
+                    <Harness />
+                  </MessageKeysProvider>
                 </AuthRouteThemeManager>
               </ClientInitStorageAtom>
             </PlatformProvider>

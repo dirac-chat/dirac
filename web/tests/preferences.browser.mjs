@@ -330,7 +330,10 @@ check('with several accounts the menu changes whose pages show', async (view) =>
     address,
     `settings=menu&settingsAccount=${encodeURIComponent('@nightowl:sky.example')}`
   );
-  await settings.getByText('@nightowl:sky.example').waitFor();
+  await settings
+    .getByRole('navigation', { name: 'Settings' })
+    .getByText('@nightowl:sky.example')
+    .waitFor();
   await settings.getByRole('heading', { name: 'All accounts' }).waitFor();
   await done();
 });
@@ -1050,13 +1053,384 @@ check('a device with a list of its own can take the account’s', async (view) =
   await done();
 });
 
+// Devices & Encryption.
+
+/** The dialog that is open, by its heading. */
+const dialog = ({ page }, name) => page.getByRole('dialog').filter({ hasText: name });
+const inWorld = (page, act, value) =>
+  page.evaluate(
+    ([source, given]) => {
+      // eslint-disable-next-line no-new-func
+      new Function('world', 'value', source)(window.preferences.world, given);
+    },
+    [act, value]
+  );
+
+check('Devices: verification says how it stands and what to do', async (view) => {
+  const at = await open(view, { at: 'settings=devices' });
+  const { page, row, settings, done } = at;
+  const verified = row('verified');
+  const says = (fields, words) =>
+    inWorld(page, 'world.session(value)', fields).then(() => verified.getByText(words).waitFor());
+  await verified.getByText('This device is verified').waitFor();
+  assert.equal(await verified.getByRole('button').count(), 0);
+  await says({ verified: false, recovery: 'incomplete' }, 'This device is not verified');
+  await verified.getByRole('button', { name: 'Verify this device' }).click();
+  await dialog(at, /Recovery Key/).waitFor();
+  await page.keyboard.press('Escape');
+  await dialog(at, /Recovery Key/).waitFor({ state: 'detached' });
+  // Escape closed the dialog alone.
+  assert.equal(await settings.isVisible(), true);
+  await says({ identityDamaged: true }, 'Your encryption identity is damaged');
+  assert.equal(await verified.getByRole('button', { name: /Verify/ }).count(), 0);
+  await verified.getByRole('button', { name: 'Reset…' }).waitFor();
+  await says({ identityDamaged: false, verificationError: true }, 'could not check');
+  await verified.getByRole('button', { name: 'Try again' }).click();
+  await eventually(() => asked(page, 'devices.refresh').then((all) => all.length), 1);
+  await says(
+    { verificationError: false, verified: true, recovery: 'enabled' },
+    'This device is verified'
+  );
+  await done();
+});
+
+/** The new key shows, and nothing but saving it takes it away. */
+const keepsKey = async (at) => {
+  const { page, row } = at;
+  const key = page.getByTestId('recovery-key');
+  await key.waitFor();
+  await row('recovery').getByText('Recovery key is set up').waitFor();
+  await row('verified').getByText('This device is verified').waitFor();
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(300);
+  assert.equal(await key.isVisible(), true);
+  await page.getByRole('dialog').getByRole('button', { name: 'Show' }).click();
+  await page.getByRole('dialog').getByText('EsTc aaaa bbbb cccc dddd').waitFor();
+};
+
+check('Devices: a new recovery key stays until it is saved', async (view) => {
+  const at = await open(view, { at: 'settings=devices' });
+  const { page, row, done } = at;
+  await inWorld(page, `world.session({ recovery: 'disabled' })`);
+  await row('recovery').getByText('No recovery key yet').waitFor();
+  await row('recovery').getByRole('button', { name: 'Set up a recovery key' }).click();
+  await page.getByRole('button', { name: 'Continue' }).click();
+  await keepsKey(at);
+  await done();
+});
+
+check('Devices: the first setup keeps its question and its key', async (view) => {
+  const at = await open(view, { at: 'settings=devices' });
+  const { page, row, done } = at;
+  await inWorld(
+    page,
+    `world.session({ verified: false, recovery: 'disabled', identityMissing: true })`
+  );
+  await row('verified').getByRole('button', { name: 'Verify this device' }).click();
+  await page.getByTestId('first-setup-start').click();
+  await page.getByRole('dialog').locator('button[type=submit]').click();
+  const password = page.getByRole('dialog').locator('input[type=password]');
+  await password.waitFor();
+  // The account needs nothing any more: the question goes on.
+  await inWorld(page, `world.session({ verified: true, identityMissing: false })`);
+  await row('verified').getByText('This device is verified').waitFor();
+  await password.fill('open sesame');
+  await password.press('Enter');
+  await keepsKey(at);
+  await done();
+});
+
+check('Devices: the message backup is shown, restored and set up', async (view) => {
+  const at = await open(view, { at: 'settings=devices' });
+  const { page, row, done } = at;
+  const backup = row('backup');
+  await backup.getByText('4,812 message keys in it.').waitFor();
+  await backup.getByRole('button', { name: 'Details of the message backup' }).click();
+  const details = page.getByTestId('message-backup');
+  await details.getByText('This device holds its key. It is signed by your account.').waitFor();
+  await details.getByRole('button', { name: 'Restore to this device' }).click();
+  await details
+    .getByText('Restored 4,811 keys of the 4,812 in the backup: 1 new, 4,810 already')
+    .waitFor();
+  await details.getByText('1 key could not be read.').waitFor();
+  await details.getByRole('button', { name: 'Delete…' }).click();
+  await dialog(at, /Delete/).waitFor();
+  await page.keyboard.press('Escape');
+  // One that is not there offers to be set up, and what is known stays while it is read.
+  await inWorld(
+    page,
+    `const [id] = Object.keys(world.backup);
+     world.backup[id] = { version: null, count: null, keyMatches: null, trusted: null, setupUnfinished: false };
+     world.backend.fixture('keyBackup', {}, id).set({
+       ...world.backend.fixture('keyBackup', {}, id).get(), state: 'disabled', backupAvailable: false });`
+  );
+  await backup.getByText('Message keys are not backed up').waitFor();
+  await backup.getByRole('button', { name: 'Set up the message backup' }).waitFor();
+  await done();
+});
+
+check('Devices: keys are exported and imported with a password', async (view) => {
+  const at = await open(view, { at: 'settings=devices' });
+  const { page, row, done } = at;
+  await row('keyFile').getByRole('button', { name: 'Export message keys' }).click();
+  const exporting = page.getByTestId('export-keys');
+  const act = exporting.getByRole('button', { name: 'Export', exact: true });
+  await exporting.getByLabel('New password').fill('one');
+  await exporting.getByLabel('The password again').fill('two');
+  await act.click();
+  await exporting.getByText('The two passwords differ.').waitFor();
+  assert.deepEqual(await asked(page, 'crypto.exportKeys'), []);
+  await exporting.getByLabel('The password again').fill('one');
+  const file = page.waitForEvent('download');
+  await act.click();
+  assert.equal((await file).suggestedFilename(), 'dirac-keys.txt');
+  await exporting.getByText('Saved.').waitFor();
+  assert.deepEqual(await asked(page, 'crypto.exportKeys'), [{ passphrase: 'one' }]);
+  await page.keyboard.press('Escape');
+
+  await row('keyFile').getByRole('button', { name: 'Import message keys' }).click();
+  const importing = page.getByTestId('import-keys');
+  const chooser = page.waitForEvent('filechooser');
+  await importing.getByRole('button', { name: 'Choose a file' }).click();
+  await (await chooser).setFiles({
+    name: 'keys.txt',
+    mimeType: 'text/plain',
+    buffer: Buffer.from('-----BEGIN MEGOLM SESSION DATA-----'),
+  });
+  await importing.getByText('keys.txt').waitFor();
+  const read = importing.getByRole('button', { name: 'Import', exact: true });
+  await importing.getByLabel('Password of the file').fill('wrong');
+  await read.click();
+  await importing.getByText('That is not the password of this file').waitFor();
+  await importing.getByLabel('Password of the file').fill('open sesame');
+  await read.click();
+  await importing.getByText('Imported 1 new key of 312 in the file.').waitFor();
+  await done();
+});
+
+const deviceRow = ({ row }, name) =>
+  row('deviceList').locator('> div').filter({ hasText: name });
+
+check('Devices: each is named, renamed and verified', async (view) => {
+  const at = await open(view, { at: 'settings=devices' });
+  const { page, row, done } = at;
+  await deviceRow(at, 'Dirac on Linux').getByText('This device').waitFor();
+  await deviceRow(at, 'Old tablet').getByText(/^Not verified/).waitFor();
+  await deviceRow(at, 'Backup script').getByText(/^No encryption/).waitFor();
+  await page.getByRole('button', { name: 'Verify Old tablet' }).click();
+  await eventually(
+    () => asked(page, 'crypto.requestDeviceVerification').then((all) => all.map((one) => one.deviceId)),
+    ['OLDTAB']
+  );
+  await page.getByRole('button', { name: 'Name and details of Old tablet' }).click();
+  const field = page.getByRole('textbox', { name: 'Name of Old tablet' });
+  await page.getByText('Device ID: OLDTAB, last address: 203.0.113.7').waitFor();
+  await field.fill('  ');
+  await field.press('Enter');
+  await page.getByText('A device needs a name.').waitFor();
+  assert.deepEqual(await asked(page, 'devices.rename'), []);
+  await field.fill('Kitchen tablet');
+  await field.press('Enter');
+  await deviceRow(at, 'Kitchen tablet').waitFor();
+  assert.equal(await page.getByRole('textbox', { name: /^Name of/ }).count(), 0);
+  // A list that could not be read again keeps what it showed.
+  await inWorld(
+    page,
+    `const list = world.backend.fixture('devices', {}, '${MIKA}');
+     list.set({ ...list.get(), status: 'error' });`
+  );
+  await page.getByText('Dirac could not read the list of your devices').waitFor();
+  assert.equal(await row('deviceList').locator('> div').count(), 4);
+  await done();
+});
+
+check('Devices: logging others out asks first, then for the password', async (view) => {
+  const at = await open(view, { at: 'settings=devices' });
+  const { page, settings, done } = at;
+  await page.getByRole('button', { name: 'Log out Old tablet' }).click();
+  const question = page.getByTestId('settings-question');
+  await question.getByText('Log Out This Device?').waitFor();
+  await question.getByRole('button', { name: 'Cancel' }).click();
+  await question.waitFor({ state: 'detached' });
+  assert.deepEqual(await asked(page, 'devices.delete'), []);
+
+  await page.getByRole('button', { name: 'Choose devices to log out' }).click();
+  await page.getByRole('button', { name: 'Log out Old tablet' }).click();
+  await page.getByRole('button', { name: 'Log out Backup script' }).click();
+  await settings.getByRole('button', { name: 'Log out 2' }).click();
+  await question.getByRole('button', { name: 'Log out', exact: true }).click();
+  const password = page.getByTestId('log-out-devices');
+  await password.getByRole('textbox').or(password.locator('input')).first().fill('nonsense');
+  await password.getByRole('button', { name: 'Log Out' }).click();
+  await password.getByText(/invalid|wrong|not/i).first().waitFor();
+  await password.locator('input').first().fill('open sesame');
+  await password.getByRole('button', { name: 'Log Out' }).click();
+  await password.waitFor({ state: 'detached' });
+  await deviceRow(at, 'Old tablet').waitFor({ state: 'detached' });
+  assert.equal(await deviceRow(at, 'Dirac on Android').count(), 1);
+  assert.deepEqual(await asked(page, 'devices.delete'), [{ deviceIds: ['SCRIPT', 'OLDTAB'] }]);
+  await done();
+});
+
+check('Devices: an identity provider logs devices out on its own page', async (view) => {
+  const at = await open(view, {
+    at: 'settings=devices',
+    before: () => {
+      window.opened = [];
+      window.open = (url) => {
+        const tab = {
+          closed: false,
+          opener: null,
+          close: () => undefined,
+          location: {
+            replace: (to) => window.opened.push(to),
+            set href(to) {
+              window.opened.push(to);
+            },
+          },
+        };
+        if (url && url !== 'about:blank') window.opened.push(String(url));
+        return tab;
+      };
+      const wait = setInterval(() => {
+        const world = window.preferences?.world;
+        if (!world) return;
+        clearInterval(wait);
+        world.provider['@mika:harbor.example'] = {
+          devices: 'https://accounts.harbor.example/devices',
+          remove: { OLDTAB: 'https://accounts.harbor.example/devices/OLDTAB' },
+        };
+      });
+    },
+  });
+  const { page, done } = at;
+  await page.getByText("Your homeserver's page of your devices").waitFor();
+  assert.equal(await page.getByRole('button', { name: 'Choose devices to log out' }).count(), 0);
+  await page.getByRole('button', { name: 'Log out Old tablet' }).click();
+  await eventually(
+    () => page.evaluate(() => window.opened),
+    ['https://accounts.harbor.example/devices/OLDTAB']
+  );
+  assert.deepEqual(await asked(page, 'devices.delete'), []);
+  await done();
+});
+
+check("Devices: another account's are its own", async (view) => {
+  const at = await open(view, { at: `settings=devices&settingsAccount=${encodeURIComponent(OWL)}` });
+  const { page, row, done } = at;
+  await page.getByText(`4 for ${OWL}`).waitFor();
+  await inWorld(page, `world.session({ verified: false }, value)`, OWL);
+  await row('verified').getByText('This device is not verified').waitFor();
+  await done();
+});
+
+// Account.
+
+check('Account: the name is changed, and a refusal is said', async (view) => {
+  const at = await open(view, { at: 'settings=account' });
+  const { page, row, done } = at;
+  const field = row('displayName').getByRole('textbox', { name: 'Display name' });
+  assert.equal(await field.inputValue(), 'Mika Arai');
+  await field.fill('Mika A.');
+  await row('displayName').getByRole('button', { name: 'Save' }).click();
+  await eventually(() => asked(page, 'profile.setDisplayName'), [{ displayName: 'Mika A.' }]);
+  await row('displayName').getByRole('button', { name: 'Save' }).waitFor({ state: 'detached' });
+  await inWorld(page, `world.refuse('profile.setDisplayName', 'The name is too long')`);
+  await field.fill('Another');
+  await field.press('Enter');
+  await row('displayName').getByText('The name is too long').waitFor();
+  assert.equal(await field.inputValue(), 'Another');
+  await field.press('Escape');
+  assert.equal(await field.inputValue(), 'Mika A.');
+  await row('email').getByText('mika@harbor.example').waitFor();
+  await row('matrixId').getByText(MIKA).waitFor();
+  await done();
+});
+
+check('Account: a picture is uploaded, tried again and removed', async (view) => {
+  const at = await open(view, { at: 'settings=account' });
+  const { page, row, done } = at;
+  const picture = row('picture');
+  await inWorld(page, `world.refuse('profile.setAvatar', 'The homeserver is away')`);
+  const chooser = page.waitForEvent('filechooser');
+  await picture.getByRole('button', { name: 'Change the picture of Mika Arai' }).click();
+  await (await chooser).setFiles('tests/fixtures/pack-media/small.png');
+  await picture.getByText('The homeserver is away').waitFor();
+  await inWorld(
+    page,
+    `world.backend.handle('profile.setAvatar', ({ url }) => { world.profile({ avatarUrl: url }); return null; })`
+  );
+  await picture.getByRole('button', { name: 'Try again' }).click();
+  await picture.getByRole('button', { name: 'Try again' }).waitFor({ state: 'detached' });
+  await eventually(
+    () => asked(page, 'profile.setAvatar'),
+    [{ url: 'mxc://harbor.example/new-picture' }, { url: 'mxc://harbor.example/new-picture' }]
+  );
+  // What was uploaded is not uploaded again.
+  assert.equal((await asked(page, 'media.upload')).length, 1);
+  await picture.getByRole('button', { name: 'Remove the picture of Mika Arai' }).click();
+  await eventually(async () => (await asked(page, 'profile.setAvatar')).length, 3);
+  await picture.getByRole('button', { name: /^Remove/ }).waitFor({ state: 'detached' });
+  await done();
+});
+
+check('Account: what the homeserver fixes cannot be changed', async (view) => {
+  const at = await open(view, {
+    at: 'settings=account',
+    before: () => {
+      const wait = setInterval(() => {
+        const world = window.preferences?.world;
+        if (!world) return;
+        clearInterval(wait);
+        world.allows['@mika:harbor.example'] = {
+          'm.set_displayname': { enabled: false },
+          'm.set_avatar_url': { enabled: false },
+        };
+      });
+    },
+  });
+  const { row, done } = at;
+  await row('displayName').getByText('Your homeserver does not let you change it.').waitFor();
+  assert.equal(await row('displayName').getByRole('textbox').count(), 0);
+  assert.equal(await row('picture').getByRole('button').count(), 0);
+  await done();
+});
+
+check('Account: logging out asks first', async (view) => {
+  const at = await open(view, { at: 'settings=account' });
+  const { page, row, settings, done } = at;
+  await row('logOut').getByRole('button', { name: 'Log out' }).click();
+  const leaving = page.getByTestId('logout-dialog');
+  await leaving.waitFor();
+  await leaving.getByRole('button', { name: 'Cancel' }).click();
+  await leaving.waitFor({ state: 'detached' });
+  assert.equal(await settings.isVisible(), true);
+  await done();
+});
+
+check('the menu logs out the account chosen in it', async (view) => {
+  const at = await open(view, {
+    at: `settings=${view === 'phone' ? 'menu' : 'media'}&settingsAccount=${encodeURIComponent(OWL)}`,
+  });
+  const { page, settings, done } = at;
+  await settings.getByRole('button', { name: /^Log out of / }).click();
+  const leaving = page.getByTestId('logout-dialog');
+  await leaving.waitFor();
+  await page.keyboard.press('Escape');
+  await leaving.waitFor({ state: 'detached' });
+  assert.equal(await settings.isVisible(), true);
+  await done();
+});
+
 // What holds on every page.
 
 // The desktop app is never a phone's width: its window has a least size.
 const PAGES = [
   ['menu', 'settings=menu', ''],
   ['notifications', 'settings=notifications', ''],
+  ['account', 'settings=account', ''],
   ['privacy', 'settings=privacy', ''],
+  ['devices', 'settings=devices', ''],
   ['appearance', 'settings=appearance', ''],
   ['messages', 'settings=messages', 'host=desktop'],
   ['media', 'settings=media', ''],

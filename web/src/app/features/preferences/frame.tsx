@@ -12,6 +12,7 @@ import {
   RectCords,
   Scroll,
   Text,
+  color,
   config,
   toRem,
 } from 'folds';
@@ -30,12 +31,15 @@ import * as css from './frame.css';
 export function MenuEntry({
   icon,
   name,
-  selected,
+  selected = false,
+  tone,
   onClick,
 }: {
   icon: IconSrc;
   name: string;
-  selected: boolean;
+  selected?: boolean;
+  /** For what is done with a press, not opened. */
+  tone?: 'Critical';
   onClick: () => void;
 }) {
   const phone = useScreenSizeContext() === ScreenSize.Mobile;
@@ -51,7 +55,11 @@ export function MenuEntry({
       aria-current={selected ? 'page' : undefined}
       onClick={onClick}
     >
-      <span className={css.ItemInner}>
+      <span
+        className={css.ItemInner}
+        style={tone && { color: color[tone].Main }}
+        data-tone={tone}
+      >
         <Icon className={css.ItemIcon} src={icon} size="100" filled={selected} />
         <Text
           as="span"
@@ -61,7 +69,7 @@ export function MenuEntry({
         >
           {name}
         </Text>
-        {phone && <Icon className={css.ItemChevron} src={Icons.ChevronRight} size="50" />}
+        {phone && !tone && <Icon className={css.ItemChevron} src={Icons.ChevronRight} size="50" />}
       </span>
     </NavItem>
   );

@@ -3,7 +3,7 @@ import { Box, Icon, IconButton, Icons, Scroll, Text, toRem } from 'folds';
 import type { AccountSummary } from '../../../backend/protocol.gen';
 import { PageNav, PageNavHeader, SettingsPageRoot } from '../../components/page';
 import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
-import { AsWithLists } from './As';
+import { As, AsWithLists } from './As';
 import type { SettingsAddress } from './address';
 import {
   Found,
@@ -32,9 +32,12 @@ import { SearchField, onResultKeys } from './SearchField';
 import { useSetting } from './store';
 import { useSettingsAccount, useSettingsAccounts } from './useSettingsAccounts';
 import { useSettingsPlace } from './useSettingsPlace';
+import { nameOf } from '../../pages/client/sidebar/AccountRail';
 import * as css from './frame.css';
+import { AccountPage, LogOut } from './pages/AccountPage';
 import { NotificationsPage } from './pages/NotificationsPage';
 import { PrivacyPage } from './pages/PrivacyPage';
+import { DevicesPage } from './pages/DevicesPage';
 import { AppearancePage } from './pages/AppearancePage';
 import { MessagesPage } from './pages/MessagesPage';
 import { MediaPage } from './pages/MediaPage';
@@ -65,8 +68,10 @@ export type PageProps = {
 };
 
 const VIEWS: Partial<Record<PageId, (props: PageProps) => ReactNode>> = {
+  account: AccountPage,
   notifications: NotificationsPage,
   privacy: PrivacyPage,
+  devices: DevicesPage,
   appearance: AppearancePage,
   messages: MessagesPage,
   media: MediaPage,
@@ -159,6 +164,8 @@ export function SettingsPlace({ address }: { address: SettingsAddress }) {
     [query, platform, developer]
   );
 
+  const [leaving, setLeaving] = useState<AccountSummary>();
+
   const { account } = address;
   const choose = phone ? place.openFromMenu : place.replace;
   const openPage = (next: PageId, at?: SettingId) => choose({ page: next, account, at });
@@ -228,6 +235,14 @@ export function SettingsPlace({ address }: { address: SettingsAddress }) {
                     {entries('device')}
                     <div style={{ height: toRem(14) }} />
                     {entries('none')}
+                    {who && (
+                      <MenuEntry
+                        icon={Icons.Power}
+                        name={several ? `Log out of ${nameOf(who)}` : 'Log out'}
+                        tone="Critical"
+                        onClick={() => setLeaving(who)}
+                      />
+                    )}
                   </div>
                 </>
               )}
@@ -235,6 +250,11 @@ export function SettingsPlace({ address }: { address: SettingsAddress }) {
           </Scroll>
         </Box>
       </Box>
+      {leaving && (
+        <As who={leaving}>
+          <LogOut onClose={() => setLeaving(undefined)} />
+        </As>
+      )}
     </PageNav>
   );
 

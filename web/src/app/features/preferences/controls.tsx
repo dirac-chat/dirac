@@ -505,8 +505,10 @@ export function TextValue({
   onSave: (value: string) => void;
   onChange?: (value: string) => void;
 }) {
+  const editable = useEditable();
   const [typed, setTyped] = useState<string>();
   const noteId = useId();
+  if (!editable) return <PlainValue>{value || placeholder}</PlainValue>;
   const shown = typed ?? value;
   const type = (next: string | undefined) => {
     setTyped(next);

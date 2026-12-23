@@ -14,6 +14,7 @@ import {
 } from '../../state/hooks/roomNotificationOverrides';
 import { RoomNotificationSync } from '../../state/hooks/roomNotificationSync';
 import { makeRoomNotificationOverridesAtom } from '../../state/roomNotificationOverrides';
+import { MessageKeysProvider } from '../recovery/MessageKeysProvider';
 
 /** What is below acts as `who`: its commands, its streams, its pictures. */
 export function As({ who, children }: { who: AccountSummary; children: ReactNode }) {
@@ -41,7 +42,10 @@ function RoomRules() {
   return null;
 }
 
-/** The lists of an account that is not the one open: kept here, and in step with the account. */
+/**
+ * What the client keeps at hand of the open account, for one that is not:
+ * its lists, in step with the account, and how its message keys stand.
+ */
 function OtherLists({ children }: { children: ReactNode }) {
   const account = useAccount();
   const hiddenMedia = useMemo(() => makeHiddenMediaAtom(account), [account]);
@@ -52,7 +56,7 @@ function OtherLists({ children }: { children: ReactNode }) {
         <HiddenMediaSync ask={false}>
           <RoomNotificationSync ask={false}>
             <RoomRules />
-            {children}
+            <MessageKeysProvider>{children}</MessageKeysProvider>
           </RoomNotificationSync>
         </HiddenMediaSync>
       </RoomNotificationOverridesProvider>
@@ -62,7 +66,8 @@ function OtherLists({ children }: { children: ReactNode }) {
 
 /**
  * `As`, with the account's lists of hidden media and of rooms with their own
- * notification setting too; the client has those of the open account.
+ * notification setting, and its message keys; the client has those of the
+ * open account.
  */
 export function AsWithLists({ who, children }: { who: AccountSummary; children: ReactNode }) {
   const now = useAccount();
