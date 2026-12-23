@@ -42,7 +42,9 @@ use matrix_sdk::{
     config::RequestConfig,
     ruma::{
         MilliSecondsSinceUnixEpoch,
-        api::client::push::{PusherIds, PusherInit, PusherKind, get_pushers, set_pusher},
+        api::client::push::{
+            Pusher as Listed, PusherIds, PusherInit, PusherKind, get_pushers, set_pusher,
+        },
         push::{HttpPusherData, PushFormat},
     },
     sleep::sleep,
@@ -138,6 +140,19 @@ impl Target {
             app_id: self.app_id.clone(),
             pushkey: self.pushkey.clone(),
         }
+    }
+
+    /// Whether `pusher`, as the homeserver lists it, is what `set` sets
+    /// with `tag`.
+    fn is_set_by(&self, pusher: &Listed, tag: &str) -> bool {
+        let PusherKind::Http(data) = &pusher.kind else {
+            return false;
+        };
+        pusher.ids.app_id == self.app_id
+            && pusher.ids.pushkey == self.pushkey
+            && data.url == self.url
+            && data.format == Some(PushFormat::EventIdOnly)
+            && data.data.get("tag").and_then(|t| t.as_str()) == Some(tag)
     }
 }
 
@@ -464,7 +479,20 @@ async fn reconcile(
             return failed(error, "could not keep the push tag");
         }
     }
-    if let Err(error) = set(&active.client, target, &record.tag).await {
+    // Started by a push, whose pusher is there then: only looked at. Synapse
+    // goes on from its newest event for a pusher set again, the same or not,
+    // and leaves out the pushes it still owed (those the gateway could not
+    // take, which it sends again later).
+    let listed = if *active.background_now.borrow() {
+        listed(&active.client).await
+    } else {
+        None
+    };
+    let stands = listed
+        .iter()
+        .flatten()
+        .any(|pusher| target.is_set_by(pusher, &record.tag));
+    if !stands && let Err(error) = set(&active.client, target, &record.tag).await {
         return failed(error, "the homeserver did not take the pusher");
     }
     // Those of earlier tokens, journaled or found on the homeserver: they
@@ -476,7 +504,13 @@ async fn reconcile(
         .filter(|p| **p != now_set)
         .cloned()
         .collect();
-    for stray in strays(&active.client, &record.tag, Some(target)).await {
+    let found = match listed {
+        Some(listed) if stands => strays_among(listed, &record.tag, Some(target)),
+        // As it is since the set, which takes the place of one of the same
+        // token.
+        _ => strays(&active.client, &record.tag, Some(target)).await,
+    };
+    for stray in found {
         if !stale.contains(&stray) {
             stale.push(stray);
         }
@@ -506,15 +540,22 @@ async fn reconcile(
 /// under another tag, an earlier sign-in's; or with this account's tag and
 /// another token. Nothing when the list cannot be read.
 async fn strays(client: &Client, tag: &str, target: Option<&Target>) -> Vec<SetWith> {
-    let listed = client
+    strays_among(listed(client).await.unwrap_or_default(), tag, target)
+}
+
+/// The user's pushers as the homeserver lists them; None when it cannot say.
+async fn listed(client: &Client) -> Option<Vec<Listed>> {
+    client
         .send(get_pushers::v3::Request::new())
         .with_request_config(request_config())
-        .await;
-    let Ok(listed) = listed else {
-        return Vec::new();
-    };
+        .await
+        .ok()
+        .map(|listed| listed.pushers)
+}
+
+/// [`strays`] in what the homeserver listed.
+fn strays_among(listed: Vec<Listed>, tag: &str, target: Option<&Target>) -> Vec<SetWith> {
     listed
-        .pushers
         .into_iter()
         .filter_map(|pusher| {
             let PusherKind::Http(data) = &pusher.kind else {
@@ -742,6 +783,88 @@ mod tests {
         assert!(!shown.message.contains("token-secret"), "{}", shown.message);
         assert!(shown.message.contains("400"));
         assert!(shown.message.contains("M_INVALID_PARAM"));
+    }
+
+    /// A push starts the app: its pusher is there, and is not set again,
+    /// which would have the homeserver leave out the pushes it still owes.
+    /// One the homeserver lost is set, and so is any when the app opens.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_start_by_a_push_leaves_a_pusher_that_stands_alone() {
+        use crate::account::{
+            AccountBackend,
+            auth::tests::{Recorded, signed_in},
+        };
+
+        let held: Arc<std::sync::Mutex<Vec<serde_json::Value>>> = Default::default();
+        let pushers = held.clone();
+        let (account, _active, dir, log) = signed_in(move |received| {
+            if received.path.ends_with("/pushers/set") {
+                // One by its token, as homeservers keep them; without a kind
+                // it goes.
+                *pushers.lock().unwrap() = (!received.body["kind"].is_null())
+                    .then(|| received.body.clone())
+                    .into_iter()
+                    .collect();
+                Some((200, serde_json::json!({})))
+            } else if received.path.ends_with("/pushers") {
+                let listed = pushers.lock().unwrap().clone();
+                Some((200, serde_json::json!({ "pushers": listed })))
+            } else {
+                None
+            }
+        })
+        .await;
+        let sets = || {
+            let log = log.lock().unwrap();
+            log.iter()
+                .filter(|line| line.ends_with("/pushers/set"))
+                .count()
+        };
+        let target = Target::checked(&params(Some("token-1"), None), false)
+            .unwrap()
+            .map(Arc::new);
+        let until_set = async |account: &AccountBackend| {
+            let active = account.inner.active().await.expect("signed in");
+            let mut state = active.pusher.state.subscribe();
+            tokio::time::timeout(Duration::from_secs(20), async {
+                while state.get().pusher != PusherState::Set {
+                    state.next().await.expect("the account runs");
+                }
+            })
+            .await
+            .expect("the pusher is set in time");
+        };
+        let mut account = account;
+        account.set_push_target(target.clone());
+        until_set(&account).await;
+        assert_eq!(sets(), 1);
+
+        for (background, before, expected) in [
+            (true, "the pusher", 1),
+            (true, "none", 2),
+            (true, "one of another tag", 3),
+            (false, "the pusher", 4),
+        ] {
+            account.shutdown().await;
+            drop(account);
+            match before {
+                "none" => held.lock().unwrap().clear(),
+                "one of another tag" => held.lock().unwrap()[0]["data"]["tag"] = "other".into(),
+                _ => {}
+            }
+            let host = Arc::new(crate::host::native::DirHost::new(&dir, "Dirac test"));
+            let claims = Arc::new(Recorded::default());
+            account = AccountBackend::new_with(host, "slot", claims, background);
+            account.set_push_target(target.clone());
+            until_set(&account).await;
+            assert_eq!(sets(), expected, "background {background}, {before}");
+            let held = held.lock().unwrap();
+            assert_eq!(held.len(), 1, "background {background}, {before}");
+            assert_ne!(held[0]["data"]["tag"], "other");
+        }
+
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
