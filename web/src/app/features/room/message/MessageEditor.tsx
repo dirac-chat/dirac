@@ -48,6 +48,7 @@ import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
 import { EditAborted, getMessageEditInitialValue, saveMessageEdit } from './messageEdit';
 import { EventItem, Focus, JsonValue } from '../../../../backend/protocol.gen';
 import { useAccount, useCommand, useRetainStream } from '../../../../backend/hooks';
+import { itemKey } from '../rowKeys';
 import { mobileOrTablet } from '../../../utils/user-agent';
 import { isCancelledEdit, useEditSave } from './useEditSave';
 import { onUpdateReload, takeCarriedEditText } from '../../../state/updateCarry';
@@ -86,7 +87,7 @@ export const MessageEditor = as<'div', MessageEditorProps>(
     // What the message showed when an edit the send queue took was saved.
     const shownBeforeSave = useRef<string>(undefined);
     const handedOverRef = useRef(false);
-    const initializedKey = useRef<string>(undefined);
+    const initializedFor = useRef<EventItem>(undefined);
     const handleCancel = useCallback(() => {
       if (handedOverRef.current) return;
       saveController.current?.abort();
@@ -222,7 +223,7 @@ export const MessageEditor = as<'div', MessageEditorProps>(
     // once: what is typed right after it opens (the up arrow, then the
     // text) lands in it, never in the field focused before.
     const [startWith] = useState(() => {
-      initializedKey.current = item.id;
+      initializedFor.current = item;
       startEditorWith(
         editor,
         takeCarriedEditText(ownUserId, roomId, item.eventId) ??
@@ -234,10 +235,12 @@ export const MessageEditor = as<'div', MessageEditorProps>(
       if (!mobileOrTablet()) ReactEditor.focus(editor);
     }, [editor]);
     useEffect(() => {
-      // The item changes when its echo is confirmed; the draft is seeded
-      // once. Another message in the same editor starts its own.
-      if (initializedKey.current === item.id) return;
-      initializedKey.current = item.id;
+      // The item changes when its echo is confirmed, or the timeline is made
+      // again; the draft is seeded once. Another message in the same editor
+      // starts its own.
+      const before = initializedFor.current;
+      initializedFor.current = item;
+      if (before && (item.id === before.id || itemKey(item) === itemKey(before))) return;
       Transforms.select(editor, {
         anchor: Editor.start(editor, []),
         focus: Editor.end(editor, []),

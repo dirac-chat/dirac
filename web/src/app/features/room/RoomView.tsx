@@ -392,7 +392,7 @@ export function RoomView({
                           onOpenThread={handleOpenThread}
                           roomInputRef={roomInputRef}
                           editor={editor}
-                          editId={edit.showHidden === showHidden ? editItem?.id : undefined}
+                          editedItem={edit.showHidden === showHidden ? editItem : undefined}
                           onEdit={setEditItem}
                           onHold={hold}
                           onReady={ready}

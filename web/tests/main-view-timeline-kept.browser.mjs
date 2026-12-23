@@ -123,6 +123,25 @@ await mainViewSuite((check) => {
     assert.match(await view.composer.innerText(), /^\W*Send a message\.\.\.$/, 'nothing there');
   });
 
+  check('an edit goes on when the backend starts over', {}, async (view) => {
+    await view.world('push', TRAIL, { id: '$mine', sender: ME, text: 'My own note' });
+    await view.openRoom('Trail Notes');
+    await view.act('My own note', 'Edit Message');
+    await view.button('Save').waitFor();
+    await view.page.keyboard.type(' with more');
+    await view.world('startOver', TRAIL, 1);
+    const row = view.timeline.locator('[data-message-id="$mine"]');
+    await eventually(() => row.getAttribute('data-item-id'), '261');
+    await view.page.keyboard.type(' to say');
+    const editor = view.timeline.getByRole('textbox');
+    await eventually(() => editor.innerText(), 'My own note with more to say');
+    await view.button('Save').click();
+    await view.button('Save').waitFor({ state: 'detached' });
+    await view.sees(view.timeline.getByText('My own note with more to say'));
+    const [{ itemId }] = await view.asked('timeline.edit');
+    assert.equal(itemId, '261', 'the message as it is called now');
+  });
+
   check('a sound plays on while one scrolls far away', { sound: true }, async (view) => {
     view.pictures = { tune: sound(60) };
     const content = {

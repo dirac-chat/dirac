@@ -1012,8 +1012,8 @@ type RoomTimelineProps = {
   onOpenThread: (eventId: string) => void;
   roomInputRef: RefObject<HTMLElement | null>;
   editor: Editor;
-  /** The `id` of the item being edited. */
-  editId?: string;
+  /** The message being edited, as it was when editing began. */
+  editedItem?: EventItem;
   onEdit: (item?: EventItem) => void;
   onHold: (scroll: HTMLElement) => void;
   onReady: () => void;
@@ -1036,7 +1036,7 @@ export function RoomTimeline({
   onOpenThread,
   roomInputRef,
   editor,
-  editId,
+  editedItem,
   onEdit,
   onHold,
   onReady,
@@ -1096,6 +1096,11 @@ export function RoomTimeline({
   const params = useMemo(() => ({ roomId, focus, showHidden }), [roomId, focus, showHidden]);
   const items = useStreamList('timeline', params, account);
   const status = useStreamStatus('timeline', params, account);
+  // The item of the message being edited, which made again has another ID.
+  const editId = useMemo(() => {
+    const key = editedItem && itemKey(editedItem);
+    return key && (items.find((entry) => isKeyOf(entry, key))?.id ?? editedItem.id);
+  }, [editedItem, items]);
   // A timeline around an event says it reached the start only by what
   // loading older events answers: it has no item for the start.
   const [startReachedFor, setStartReachedFor] = useState<typeof params>();
