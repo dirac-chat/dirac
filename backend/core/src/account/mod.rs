@@ -594,6 +594,7 @@ impl Active {
 
     fn stop_tasks(&self) {
         self.tasks.stop();
+        self.kept.stop();
     }
 
     /// The system is short of memory: lets go of the timelines no screen

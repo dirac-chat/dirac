@@ -187,6 +187,9 @@ pub(crate) struct Kept {
     /// One write at a time.
     writing: tokio::sync::Mutex<()>,
     wake: tokio::sync::Notify,
+    /// The account stopped: its writes end, and what is kept is the next
+    /// start's.
+    stopped: tokio::sync::watch::Sender<bool>,
 }
 
 impl Kept {
@@ -244,6 +247,17 @@ impl Kept {
     /// Keeps a move, in place of the one it takes the place `seq` of.
     pub(super) fn arrange(self: &Arc<Self>, seq: u64, made: Move) -> Option<KeptAct> {
         self.put(Act::Move(seq, made))
+    }
+
+    /// The account stops, after the last write of the record.
+    pub fn stop(&self) {
+        self.state.lock().unwrap().open = false;
+        self.stopped.send_replace(true);
+    }
+
+    /// Ends once the account stopped.
+    pub async fn stopped(&self) {
+        let _ = self.stopped.subscribe().wait_for(|stopped| *stopped).await;
     }
 
     /// The homeserver refuses requests or is away: what waits is written now.
@@ -334,7 +348,7 @@ impl KeptAct {
     /// more.
     pub fn done(self) {
         let mut state = self.kept.state.lock().unwrap();
-        if state.acts.get(&self.key).is_none_or(|e| e.id != self.id) {
+        if !state.open || state.acts.get(&self.key).is_none_or(|e| e.id != self.id) {
             return;
         }
         let saved = state.acts.remove(&self.key).is_some_and(|e| e.saved);

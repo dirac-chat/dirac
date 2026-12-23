@@ -149,7 +149,7 @@ struct Lab {
     active: Arc<Active>,
     dir: std::path::PathBuf,
     log: Log,
-    /// What the user started: it ends with the app.
+    /// What the user started.
     acts: Mutex<Vec<tokio::task::JoinHandle<()>>>,
 }
 
@@ -231,9 +231,12 @@ impl Lab {
             acts,
         } = self;
         account.shutdown().await;
+        // They end with their account, or two would write what is kept.
         for act in acts.into_inner().unwrap() {
-            act.abort();
-            let _ = act.await;
+            let ended = timeout(act, Duration::from_secs(5)).await;
+            ended
+                .expect("an act goes on after its account stopped")
+                .unwrap();
         }
         drop(active);
         *server.news.lock().unwrap() = news;
