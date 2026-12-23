@@ -84,6 +84,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - A name or a topic you have typed and not saved is there again when you come back from another page of the settings.
 - The settings of a room no longer ask for a topic while the one it has is still loading, and offer Save only for what you typed.
 - Listing a room in the public directory shows as soon as your homeserver has done it. On a bad network the switch could go back although the room was listed.
+- When a new address for a room is refused after you pressed Cancel, the settings still say so.
 
 ### Messages and pictures
 

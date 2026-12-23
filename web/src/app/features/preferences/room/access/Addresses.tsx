@@ -211,7 +211,10 @@ function AddAddress({ onAdd }: { onAdd: (alias: string) => Promise<unknown> }) {
     <Row
       title="Add an address"
       under={
-        open && (
+        // One given up while it was asked for can still have failed.
+        !open ? (
+          problem && <Problem>{problem}</Problem>
+        ) : (
           <form
             className={css.Address}
             onSubmit={(evt) => {
@@ -258,7 +261,14 @@ function AddAddress({ onAdd }: { onAdd: (alias: string) => Promise<unknown> }) {
       }
     >
       {!open && (
-        <Act icon={Icons.Plus} label="Add an address" onClick={() => setOpen(true)}>
+        <Act
+          icon={Icons.Plus}
+          label="Add an address"
+          onClick={() => {
+            adding.clear();
+            setOpen(true);
+          }}
+        >
           Add
         </Act>
       )}

@@ -711,6 +711,26 @@ check('Access: an address is deleted once asked, from the room first', async (vi
   await done();
 });
 
+check('Access: why an address was not added is said after Cancel too', async (view) => {
+  const { page, settings, done } = await open(view, { at: at(ASTRO, 'access') });
+  const add = settings.getByRole('button', { name: 'Add an address' });
+  await settings.getByText(STARS).waitFor();
+  await inWorld(page, `world.backend.hold((_, params) => Object(params).method === 'PUT')`);
+  await add.click();
+  await settings
+    .getByRole('textbox', { name: 'New address, before :harbor.example' })
+    .fill('stars');
+  await settings.getByRole('button', { name: 'Add', exact: true }).click();
+  await settings.getByRole('button', { name: 'Cancel' }).click();
+  await add.waitFor();
+  await inWorld(page, 'world.backend.letGo()');
+  const why = settings.getByText(`${STARS} is in use already.`);
+  await why.waitFor();
+  await add.click();
+  await why.waitFor({ state: 'detached' });
+  await done();
+});
+
 check('Access: an address is added by its name alone', async (view) => {
   const { page, settings, done } = await open(view, { at: at(ASTRO, 'access') });
   await settings.getByRole('button', { name: 'Add an address' }).click();
