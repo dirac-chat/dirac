@@ -3149,6 +3149,14 @@ impl Inner {
             .open_url(&url)
             .map_err(|error| BackendError::unsupported(format!("opening the browser: {error}")))?;
 
+        // Also when this ends without an answer: a sign-in given up.
+        struct Browser(Arc<dyn crate::host::Host>);
+        impl Drop for Browser {
+            fn drop(&mut self) {
+                self.0.close_browser();
+            }
+        }
+        let _browser = Browser(self.host.clone());
         let (token, arrival) = tokio::select! {
             arrived = tokio::time::timeout(PATIENCE, loopback.token()) => match arrived {
                 Ok(arrived) => arrived?,

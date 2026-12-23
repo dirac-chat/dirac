@@ -130,7 +130,7 @@ use matrix_sdk::{
     executor::{JoinHandle, spawn},
     ruma::{OwnedRoomId, OwnedUserId, RoomId},
 };
-use matrix_sdk_ui::sync_service::SyncService;
+use matrix_sdk_ui::sync_service::{State as ServiceState, SyncService};
 use serde_json::Value;
 use tokio::sync::watch;
 
@@ -1155,6 +1155,29 @@ impl AccountBackend {
             *current = background;
             changed
         });
+    }
+
+    /// Waits until the account's sync has stopped, for `patience` at most;
+    /// says whether it has.
+    pub(crate) async fn sync_stopped(&self, patience: std::time::Duration) -> bool {
+        let active = match &*self.inner.phase.borrow() {
+            Phase::Active(active) => active.clone(),
+            _ => return true,
+        };
+        let mut state = active.sync.state();
+        let stopped = async {
+            loop {
+                if matches!(state.get(), ServiceState::Idle | ServiceState::Terminated) {
+                    return;
+                }
+                if state.next().await.is_none() {
+                    return;
+                }
+            }
+        };
+        matrix_sdk::timeout::timeout(stopped, patience)
+            .await
+            .is_ok()
     }
 
     /// The system is short of memory: lets go of the timelines no screen
