@@ -72,30 +72,40 @@ const gifStart = (bytes: Uint8Array): PictureStart => {
   return start;
 };
 
-/** The chunks of a PNG or a WebP that have begun, each with where it ends. */
-type Chunk = { type: string; from: number; data: number; ends: number; whole: boolean };
+/** A chunk of a PNG or a WebP that has begun, with where it ends. */
+type Chunk = {
+  /** Its name where that is one of those that say something. */
+  type: string | undefined;
+  from: number;
+  data: number;
+  ends: number;
+  whole: boolean;
+};
+/** Is given the chunks in their order, until it answers true. */
+type Visit = (chunk: Chunk) => boolean | void;
 
-const pngChunks = (bytes: Uint8Array): Chunk[] => {
-  const chunks: Chunk[] = [];
+// A file can have very many chunks: their names are compared as numbers.
+const NAMES = new Map(
+  ['IHDR', 'acTL', 'fcTL', 'IDAT', 'VP8X', 'ANMF', 'VP8 ', 'VP8L'].map((name) => [
+    u32be(new TextEncoder().encode(name), 0),
+    name,
+  ])
+);
+
+const eachPngChunk = (bytes: Uint8Array, visit: Visit) => {
   let at = 8;
   while (at + 8 <= bytes.length) {
     const ends = at + 12 + u32be(bytes, at);
-    chunks.push({
-      type: word(bytes, at + 4),
-      from: at,
-      data: at + 8,
-      ends,
-      whole: ends <= bytes.length,
-    });
+    const type = NAMES.get(u32be(bytes, at + 4));
+    if (visit({ type, from: at, data: at + 8, ends, whole: ends <= bytes.length })) return;
     at = ends;
   }
-  return chunks;
 };
 
 const pngStart = (bytes: Uint8Array): PictureStart => {
   const start: PictureStart = { frames: 1 };
   let picture = false;
-  pngChunks(bytes).some(({ type, from, data, whole }) => {
+  eachPngChunk(bytes, ({ type, from, data, whole }) => {
     if (type === 'IHDR' && whole) {
       start.width = u32be(bytes, data);
       start.height = u32be(bytes, data + 4);
@@ -115,27 +125,20 @@ const pngStart = (bytes: Uint8Array): PictureStart => {
   return start;
 };
 
-const webpChunks = (bytes: Uint8Array): Chunk[] => {
-  const chunks: Chunk[] = [];
+const eachWebpChunk = (bytes: Uint8Array, visit: Visit) => {
   let at = 12;
   while (at + 8 <= bytes.length) {
     const length = u32(bytes, at + 4);
     const ends = at + 8 + length + (length % 2);
-    chunks.push({
-      type: word(bytes, at),
-      from: at,
-      data: at + 8,
-      ends,
-      whole: ends <= bytes.length,
-    });
+    const type = NAMES.get(u32be(bytes, at));
+    if (visit({ type, from: at, data: at + 8, ends, whole: ends <= bytes.length })) return;
     at = ends;
   }
-  return chunks;
 };
 
 const webpStart = (bytes: Uint8Array): PictureStart => {
   const start: PictureStart = { frames: 0 };
-  webpChunks(bytes).some(({ type, data, ends, whole }) => {
+  eachWebpChunk(bytes, ({ type, data, ends, whole }) => {
     if (type === 'VP8X' && whole) {
       start.moves = (bytes[data] & 2) !== 0;
       start.width = u24(bytes, data + 4) + 1;
@@ -194,9 +197,12 @@ export const firstFrameOf = (bytes: Uint8Array): Blob | undefined => {
   if (kind === 'png') {
     const { firstEnds } = pngStart(bytes);
     if (firstEnds === undefined) return undefined;
-    const kept = pngChunks(bytes)
-      .filter(({ type, from }) => from < firstEnds && type !== 'acTL' && type !== 'fcTL')
-      .map(({ from, ends }) => bytes.subarray(from, ends));
+    const kept: Uint8Array[] = [];
+    eachPngChunk(bytes, ({ type, from, ends }) => {
+      if (from >= firstEnds) return true;
+      if (type !== 'acTL' && type !== 'fcTL') kept.push(bytes.subarray(from, ends));
+      return false;
+    });
     const end = Uint8Array.of(0, 0, 0, 0, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82);
     return new Blob([joined([bytes.subarray(0, 8), ...kept, end])], { type: 'image/png' });
   }
@@ -211,11 +217,26 @@ export const firstFrameOf = (bytes: Uint8Array): Blob | undefined => {
   return undefined;
 };
 
+/** Until so much of a file is there, it is looked into again with everything that comes. */
+const LOOK_BYTES = 256 * 1024;
+
 /** What has arrived of a file, in one piece. */
 export class Arrived {
   private room = new Uint8Array(64 * 1024);
 
+  private looked = 0;
+
   length = 0;
+
+  /**
+   * Whether enough has come since this last said so to look into the file
+   * again, which goes through all of it: of a large one, an eighth more.
+   */
+  worthLook(): boolean {
+    if (this.length > LOOK_BYTES && this.length < this.looked * 1.125) return false;
+    this.looked = this.length;
+    return true;
+  }
 
   add(part: Uint8Array) {
     const needed = this.length + part.length;

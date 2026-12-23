@@ -132,6 +132,35 @@ test('in the browser the transfer ends where it is decided', async (context) => 
   await assert.rejects(readBanner(web, reading(true)), BannerTooLargeError);
 });
 
+test('a picture of very many parts is read as fast as it comes', async (context) => {
+  const text = Uint8Array.of(0, 0, 0, 0, ...Buffer.from('tEXt'), 1, 2, 3, 4);
+  const parts = new Uint8Array(3 * MB);
+  parts.set([137, 80, 78, 71, 13, 10, 26, 10]);
+  for (let at = 8; at + 12 <= parts.length; at += 12) parts.set(text, at);
+  homeserver(context, parts);
+  const before = performance.now();
+  const file = await readBanner(web, reading(true));
+  assert.ok(performance.now() - before < 1500, `${performance.now() - before} ms`);
+  assert.equal(file.t === 'still' && file.blob.size, parts.length);
+});
+
+test('a moving file whose first frame ends late still has it', async (context) => {
+  // The first frame's data is most of the file, so that its end comes with the last part.
+  const gif = movingGif(0);
+  const frame = gif.indexOf(0x2c);
+  const data = new Uint8Array(4096 * 256).fill(255);
+  const body = Uint8Array.from([
+    ...gif.subarray(0, frame + 11),
+    ...data,
+    ...gif.subarray(frame + 11),
+  ]);
+  homeserver(context, body);
+  const one = reading(false);
+  assert.equal((await readBanner(web, one)).t, 'given up');
+  assert.equal(one.frames.length, 1);
+  await isOneFrame(one.frames[0]);
+});
+
 test('the apps ask for the beginning of what is too large, and get its first frame', async (context) => {
   backend(context, movingGif(12 * MB));
   const large = reading(true);

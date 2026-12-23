@@ -71,6 +71,27 @@ test('a large still PNG is known from its chunks before the image data', async (
   assert.ok(reads.bytes < 128 * 1024, `read ${reads.bytes} bytes`);
 });
 
+test('a PNG with very many chunks before its image data is read at once', async () => {
+  const file = new Blob(
+    [
+      PNG_SIGNATURE,
+      ...ihdr(20, 10),
+      ...Array.from({ length: 20_000 }, () => pngChunk('tEXt', new Uint8Array(0))).flat(),
+      ...pngChunk('IDAT', new Uint8Array(16)),
+      ...pngChunk('IEND', new Uint8Array(0)),
+    ].map((part) => new Uint8Array(part))
+  );
+  let reads = 0;
+  const { slice } = file;
+  file.slice = (...range) => {
+    reads += 1;
+    return slice.apply(file, range);
+  };
+  const inspection = await inspectAnimatedImageFile(file);
+  assert.deepEqual([inspection.width, inspection.height], [20, 10]);
+  assert.ok(reads < 1000, `${reads} reads`);
+});
+
 test('an animated PNG is known from the animation control before its image data', async () => {
   const { file, reads } = countedFile([
     PNG_SIGNATURE,

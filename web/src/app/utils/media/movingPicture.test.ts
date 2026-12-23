@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { firstFrameOf, startOf } from './movingPicture';
+import { Arrived, firstFrameOf, startOf } from './movingPicture';
 
 // Small pictures of three frames each.
 const FILES = {
@@ -61,6 +61,18 @@ test('a still picture is known from its beginning', () => {
   assert.equal(startOf(png.subarray(0, 8 + 25 + 8)).moves, false);
   const plain = Uint8Array.from([...Buffer.from('RIFF\x10\0\0\0WEBPVP8 '), 4, 0, 0, 0, 0]);
   assert.equal(startOf(plain).moves, false);
+});
+
+test('a large file is looked into now and then, a small one with every part', () => {
+  const arrived = new Arrived();
+  const looks: number[] = [];
+  for (let parts = 1; parts <= 640; parts += 1) {
+    arrived.add(new Uint8Array(16 * 1024));
+    if (arrived.worthLook()) looks.push(parts);
+  }
+  assert.deepEqual(looks.slice(0, 16), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]);
+  assert.ok(looks.length < 60, `${looks.length} looks`);
+  looks.slice(16).forEach((parts, index) => assert.ok(parts <= looks[index + 15] * 1.125 + 1));
 });
 
 test('one frame alone does not move, whatever the file says', async () => {

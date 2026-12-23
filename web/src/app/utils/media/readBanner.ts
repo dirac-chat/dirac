@@ -79,21 +79,22 @@ const readStream = async (
       moved();
       if (value) arrived.add(value);
       const { bytes } = arrived;
-      if (start.moves === undefined || done) start = startOf(bytes, done);
-      if (!look(start)) return undefined;
-      if (done) {
-        if (!bytes.length) throw new BannerAnswerError(204);
-        const blob = new Blob([bytes], { type: response.headers.get('Content-Type') ?? '' });
-        return start.moves ? { t: 'moving', blob, start } : { t: 'still', blob };
-      }
       const enough = tooLong || arrived.length > BANNER_BYTES;
+      const worthLook = arrived.worthLook() || arrived.length > BANNER_BYTES || done;
+      if ((start.moves === undefined && worthLook) || done) start = startOf(bytes, done);
+      if (!look(start)) return undefined;
       // The first frame of one that has not said yet is all of it, or stands for it.
       if (start.moves !== false) {
-        if (!first) {
+        if (!first && worthLook) {
           first = firstFrameOf(bytes);
           if (first) reading.onFirst(first);
         }
         if (first && (enough || !reading.whole)) return { t: 'given up' };
+      }
+      if (done) {
+        if (!bytes.length) throw new BannerAnswerError(204);
+        const blob = new Blob([bytes], { type: response.headers.get('Content-Type') ?? '' });
+        return start.moves ? { t: 'moving', blob, start } : { t: 'still', blob };
       }
       if (arrived.length > BANNER_BYTES || (enough && start.moves === false)) {
         throw new BannerTooLargeError();

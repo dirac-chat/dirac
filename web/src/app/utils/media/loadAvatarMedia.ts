@@ -91,18 +91,19 @@ const fetchAvatar = async (
       // eslint-disable-next-line no-constant-condition, no-await-in-loop
       while (true) {
         // eslint-disable-next-line no-await-in-loop
-        const result = await reader.read();
-        if (result.done) break;
+        const { done, value } = await reader.read();
         still.moved();
-        arrived.add(result.value);
+        if (value) arrived.add(value);
         const tooLarge = declaredTooLarge || arrived.length > maxBytes;
-        if (!original && (tooLarge || !animated)) {
+        const worthLook = arrived.worthLook() || arrived.length > maxBytes || done;
+        if (!original && (tooLarge || !animated) && worthLook) {
           const { moves } = startOf(arrived.bytes);
           const frame = moves !== false ? firstFrameOf(arrived.bytes) : undefined;
           if (frame && frame.size <= maxBytes) return frame;
           if (declaredTooLarge && moves === false) throw new AvatarLoadError('Avatar is too large');
         }
         if (arrived.length > maxBytes) throw new AvatarLoadError('Avatar is too large');
+        if (done) break;
       }
     } finally {
       await reader.cancel().catch(() => undefined);

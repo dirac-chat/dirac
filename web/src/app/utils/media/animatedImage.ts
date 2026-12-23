@@ -259,6 +259,7 @@ export const inspectAnimatedImageBytes = (
 // it is animated, so a still picture of any size is known from its head. Only
 // a GIF or an animated WebP, whose frames are counted, is read whole.
 const HEAD_BYTES = 64 * 1024;
+const MOST_HEAD_CHUNKS = 100;
 
 const readSlice = async (file: Blob, start: number, end: number): Promise<Uint8Array> =>
   new Uint8Array(await file.slice(start, end).arrayBuffer());
@@ -278,8 +279,9 @@ const pngHead = async (file: Blob): Promise<Uint8Array | undefined> => {
       length += 12;
       break;
     }
-    // Ancillary chunks before the image are small; a huge one is not read.
-    if (chunkLength > HEAD_BYTES) return undefined;
+    // Ancillary chunks before the image are small and few; a huge one is not
+    // read, and of very many the whole file is read at once.
+    if (chunkLength > HEAD_BYTES || parts.length > MOST_HEAD_CHUNKS) return undefined;
     // eslint-disable-next-line no-await-in-loop
     const chunk = await readSlice(file, offset, offset + 12 + chunkLength);
     if (chunk.length < 12 + chunkLength) break;
