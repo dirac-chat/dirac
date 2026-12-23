@@ -329,6 +329,23 @@ check('with one account nothing tells accounts apart', async (view) => {
   await done();
 });
 
+check('Appearance: the chosen theme keeps its ring under the pointer', async (view) => {
+  const { page, row, done } = await open(view, { at: 'settings=appearance' });
+  await row('theme').getByRole('radio', { name: 'Dark' }).click();
+  const chosen = row('theme')
+    .getByRole('radio', { name: 'Dark' })
+    .and(page.locator('[aria-checked=true]'));
+  const other = row('theme').getByRole('radio', { name: 'Light' });
+  const ring = (radioButton) =>
+    radioButton.evaluate((button) => getComputedStyle(button.firstElementChild).boxShadow);
+  await page.mouse.move(2, 2);
+  const away = await ring(chosen);
+  assert.notEqual(away, await ring(other));
+  await chosen.hover();
+  assert.equal(await ring(chosen), away);
+  await done();
+});
+
 // Every setting: what is done, and what is kept then.
 
 settingChecks('Appearance', 'settings=appearance', '', [

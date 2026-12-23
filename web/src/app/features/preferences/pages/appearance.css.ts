@@ -29,7 +29,8 @@ export const TilePicture = style({
   boxShadow: `0 0 0 1px ${hairline}`,
   selectors: {
     'button:hover > &': { boxShadow: `0 0 0 2px ${hairline}` },
-    '[aria-checked=true] > &': {
+    // Of the same weight as the rule above, and after it: the ring stays under the pointer.
+    'button[aria-checked=true] > &': {
       boxShadow: `0 0 0 2px ${color.Surface.Container}, 0 0 0 4px ${color.Primary.Main}`,
     },
     'button:focus-visible > &': {
