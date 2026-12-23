@@ -149,6 +149,26 @@ composerSuite((check) => {
     assert.equal(await composer.written(), '');
   });
 
+  check('a file dropped beside the room does not take its place', {}, async (composer, view) => {
+    const { page } = composer;
+    await composer.open('Attic');
+    await composer.write('Still here');
+    const place = mkdtempSync(join(tmpdir(), 'dirac-files-'));
+    const beams = join(place, 'beams.txt');
+    writeFileSync(beams, 'oak');
+    const address = page.url();
+    await composer.dropFromDisk([beams], view.row('Trail Notes'));
+    await page.waitForTimeout(500);
+    assert.equal(page.url(), address);
+    assert.equal(view.context.pages().length, 1);
+    await composer.holds('Still here');
+    assert.equal(await composer.board.count(), 0);
+    // The room takes it as before.
+    await composer.dropFromDisk([beams]);
+    await composer.has('beams.txt');
+    rmSync(place, { recursive: true });
+  });
+
   check('what is dragged without files is none of its business', {}, async (composer, view) => {
     await composer.open('Attic');
     assert.deepEqual(await composer.drag([], view.timeline, ['dragenter', 'dragover']), [
