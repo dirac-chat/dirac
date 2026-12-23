@@ -45,6 +45,7 @@ import { PopOut } from '../../../components/popout';
 import { useSwitchAccount } from '../../../hooks/useSwitchAccount';
 import { useAccount } from '../../../../backend/hooks';
 import { useClientConfig } from '../../../hooks/useClientConfig';
+import { useSetMobileNavOpen } from '../../../state/mobileNav';
 import { readNavToActivePath } from '../../../state/navToActivePath';
 import { getMxIdServer } from '../../../utils/matrix';
 
@@ -78,6 +79,7 @@ export function CreateTab({ account: fixed, choices }: CreateTabProps = {}) {
   const mobileMenu = screenSize === ScreenSize.Mobile || mobileOrTablet();
 
   const navigate = useNavigate();
+  const setMobileNavOpen = useSetMobileNavOpen();
   const [menuCords, setMenuCords] = useState<RectCords>();
   const [joinAddress, setJoinAddress] = useState(false);
 
@@ -97,6 +99,8 @@ export function CreateTab({ account: fixed, choices }: CreateTabProps = {}) {
 
   const handleCreateSpace = () => {
     openPage(getCreatePath());
+    // Asked for from the list lying over that very page.
+    if (createSelected) setMobileNavOpen(false);
     setMenuCords(undefined);
   };
 

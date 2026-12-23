@@ -75,6 +75,7 @@ import { adoptLegacyLastActivePath, getLastActivePath } from './lastActivePath';
 import { WelcomePage } from './client/WelcomePage';
 import { SidebarNav } from './client/SidebarNav';
 import { PageRoot } from '../components/page';
+import { PageOverHome } from './client/PageOverHome';
 import { ScreenSize } from '../hooks/useScreenSize';
 import { MobileFriendlyPageNav, MobileFriendlyClientNav } from './MobileFriendly';
 import { ClientInitStorageAtom } from './client/ClientInitStorageAtom';
@@ -396,7 +397,14 @@ export const createRouter = (
           />
           <Route path={_ROOM_PATH} element={<Room scope="space" />} />
         </Route>
-        <Route path={CREATE_PATH} element={<Create />} />
+        <Route
+          path={CREATE_PATH}
+          element={
+            <PageOverHome>
+              <Create />
+            </PageOverHome>
+          }
+        />
         <Route
           path={EXPLORE_PATH}
           element={
