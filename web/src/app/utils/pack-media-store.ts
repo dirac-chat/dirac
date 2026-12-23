@@ -244,14 +244,17 @@ const transact = async <T>(
         /* Already finished. */
       }
     };
-    const timer = setTimeout(() => {
-      bypassUntil = Date.now() + 30_000;
-      abort();
-    }, STORAGE_TIMEOUT);
     const finish = () => {
       clearTimeout(timer);
       transactions.delete(tx);
     };
+    const timer = setTimeout(() => {
+      bypassUntil = Date.now() + 30_000;
+      abort();
+      // Said here, too: a browser may not say of every transaction that it ended.
+      finish();
+      reject(new Error('Pack storage does not answer'));
+    }, STORAGE_TIMEOUT);
     tx.oncomplete = () => {
       finish();
       resolve(value);
@@ -330,8 +333,11 @@ const writeBatch = (batch: Array<[string, PendingWrite]>) =>
             // that renders before its pack registers must not demote pack media.
             const stored = previous.result as Metadata | undefined;
             if (entry.unreferenced && (!stored || stored.unreferenced)) record.unreferenced = true;
-            meta.put(record, key);
+            // The image before anything else is written: WebKit, where it keeps
+            // no files (a private window), ends the transaction properly only
+            // then. After another change it stops the whole database instead.
             media.put({ ...record, blob: entry.blob }, key);
+            meta.put(record, key);
           }
           remaining -= 1;
           if (remaining === 0) evict();
