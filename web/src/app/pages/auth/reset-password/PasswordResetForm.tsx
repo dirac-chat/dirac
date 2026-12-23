@@ -1,18 +1,6 @@
 import React, { FormEventHandler, useCallback, useRef, useState } from 'react';
-import {
-  Box,
-  Button,
-  Dialog,
-  Input,
-  Overlay,
-  OverlayBackdrop,
-  Spinner,
-  Text,
-  color,
-  config,
-} from 'folds';
+import { Box, Button, Dialog, Input, Text, color, config } from 'folds';
 import { useNavigate } from 'react-router-dom';
-import { OverlayCenter } from '../../../components/OverlayCenter';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
 import { useAuthServer, useServerPending } from '../../../hooks/useAuthServer';
 import { useServerInfo } from '../../../hooks/useServerInfo';
@@ -29,6 +17,7 @@ import {
   useUia,
 } from '../../../components/uia';
 import { BackendError } from '../../../../backend/client';
+import { AuthWaiting } from '../AuthWaiting';
 import { useAuthFlow } from '../authFlow';
 import { useKeptFields } from '../keptFields';
 import { useSentFrom } from '../useSentFrom';
@@ -256,14 +245,9 @@ export function PasswordResetForm({ defaultEmail }: PasswordResetFormProps) {
         </UiaQuestionOverlay>
       )}
 
-      <Overlay
-        open={resetState.status === AsyncStatus.Loading && !question}
-        backdrop={<OverlayBackdrop />}
-      >
-        <OverlayCenter>
-          <Spinner variant="Secondary" size="600" />
-        </OverlayCenter>
-      </Overlay>
+      {resetState.status === AsyncStatus.Loading && !question && (
+        <AuthWaiting label="Resetting your password" />
+      )}
     </Box>
   );
 }

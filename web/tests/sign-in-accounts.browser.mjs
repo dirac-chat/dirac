@@ -129,6 +129,43 @@ await signInSuite((check) => {
   );
 
   check(
+    'a sign-in on its way is given up with the mouse too',
+    { at: HARBOR, start: withRobin },
+    async (view) => {
+      const { page } = view;
+      await title(view).waitFor();
+      await view.open(adding);
+      await view.username.waitFor();
+      await view.play('hold', 'auth.loginPassword');
+      await view.logIn('wren');
+      await page.getByRole('status', { name: 'Signing in' }).waitFor();
+      // For another homeserver: what was typed stays.
+      await view.button('Choose homeserver').click();
+      await view.over.getByRole('button', { name: 'other.example', exact: true }).click();
+      await eventually(() => view.button('Login').isEnabled(), true);
+      assert.equal(await view.username.inputValue(), 'wren');
+      assert.equal(await view.password.inputValue(), PASSWORD);
+      await view.play('release', 'auth.loginPassword');
+      await page.waitForTimeout(200);
+      assert.deepEqual(await signedIn(view), [ROBIN]);
+      // And altogether.
+      await view.link('Register').click();
+      await view.username.fill('fern');
+      await view.password.fill('long enough');
+      await view.confirm.fill('long enough');
+      await view.play('hold', 'auth.register');
+      await view.button('Register').click();
+      await page.getByRole('status', { name: 'Creating your account' }).waitFor();
+      await view.button('Cancel').click();
+      await closed(view);
+      await view.play('release', 'auth.register');
+      await page.waitForTimeout(200);
+      await eventually(() => signedIn(view), [ROBIN]);
+      assert.equal(await view.at(), HARBOR);
+    }
+  );
+
+  check(
     'the pages of the dialog, and Back from each',
     { at: HARBOR, start: withRobin },
     async (view) => {

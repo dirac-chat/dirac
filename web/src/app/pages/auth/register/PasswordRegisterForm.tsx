@@ -7,20 +7,7 @@ import React, {
   useState,
 } from 'react';
 import { useNavigate } from 'react-router-dom';
-import {
-  Box,
-  Button,
-  Checkbox,
-  Dialog,
-  Input,
-  Overlay,
-  OverlayBackdrop,
-  Spinner,
-  Text,
-  color,
-  config,
-} from 'folds';
-import { OverlayCenter } from '../../../components/OverlayCenter';
+import { Box, Button, Checkbox, Dialog, Input, Text, color, config } from 'folds';
 import { PasswordInput } from '../../../components/password-input';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
 import { useDeviceDisplayName } from '../../../hooks/useDeviceDisplayName';
@@ -32,6 +19,7 @@ import { REGISTER_STAGES, UiaQuestionOverlay, UiaStep, useUia } from '../../../c
 import { TERMS_UNAVAILABLE, termsConsent, termsPolicies } from '../../../components/uia/terms';
 import type { JsonValue, Registered, UiaAnswer, UiaAsk } from '../../../../backend/protocol.gen';
 import { getMxIdLocalPart, getMxIdServer } from '../../../utils/matrix';
+import { AuthWaiting } from '../AuthWaiting';
 import { useAuthFlow } from '../authFlow';
 import { pendingAccountUsed, usablePendingAccount, useLoginComplete } from '../login/loginUtil';
 import { runOnSlot } from '../addAccountAttempt';
@@ -444,13 +432,7 @@ export function PasswordRegisterForm({
           </Dialog>
         </UiaQuestionOverlay>
       )}
-      {registerPending && !question && (
-        <Overlay open backdrop={<OverlayBackdrop />}>
-          <OverlayCenter>
-            <Spinner variant="Secondary" size="600" />
-          </OverlayCenter>
-        </Overlay>
-      )}
+      {registerPending && !question && <AuthWaiting label="Creating your account" />}
     </>
   );
 }

@@ -128,6 +128,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - With the keyboard, you go on where you were when a sign-in, a registration or a password reset is refused or given up. The focus was lost.
 - The steps your homeserver asks for, such as a token or an email, can be gone through with the keyboard alone, and screen readers read out why a step was refused.
 - Screen readers name the dialogs of adding an account, of your homeserver's steps and of a password reset, and read out why a single sign-on was refused.
+- While an account you add is being signed in, you can press Cancel or choose another homeserver. Only Escape and Back worked.
 
 ## [v2.0.0-alpha.18] - 2026-12-23
 

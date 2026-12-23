@@ -15,7 +15,6 @@ import {
   Icons,
   Input,
   Menu,
-  Overlay,
   RectCords,
   Spinner,
   Text,
@@ -51,6 +50,7 @@ import {
 import type { LoggedIn } from '../../../../backend/protocol.gen';
 import { PasswordInput } from '../../../components/password-input';
 import { FieldError } from '../FiledError';
+import { AuthWaiting } from '../AuthWaiting';
 import { useAuthFlow } from '../authFlow';
 import { stopPropagation } from '../../../utils/keyboard';
 import { PopOut } from '../../../components/popout';
@@ -320,7 +320,7 @@ export function PasswordLoginForm({ defaultUsername, defaultEmail }: PasswordLog
           Login
         </Text>
       </Button>
-      <Overlay open={loginPending} role="status" aria-label="Signing in" />
+      {loginPending && <AuthWaiting label="Signing in" told />}
     </Box>
   );
 }
