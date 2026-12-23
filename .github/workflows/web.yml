@@ -15,6 +15,7 @@ on:
       - scripts/build-backend-web.mjs
       - scripts/check-web-dist.mjs
       - scripts/web-dist-files.mjs
+      - scripts/web-asset-headers.mjs
       - scripts/web-asset-history.mjs
       - scripts/wrangler/**
       - .github/actions/backend-web/**
@@ -96,10 +97,7 @@ jobs:
           NODE_OPTIONS: --max_old_space_size=4096
         run: |
           npm run build --prefix web
-          # Files under assets/ carry a hash of their content in their name,
-          # so browsers may keep them for good instead of asking every time.
-          # Added to web/public/_headers, which the build copied.
-          printf '/assets/*\n  Cache-Control: public, max-age=31536000, immutable\n' >> web/dist/_headers
+          node scripts/web-asset-headers.mjs
           # Keep the staging copy out of search engines.
           printf '/*\n  X-Robots-Tag: noindex\n' >> web/dist/_headers
       - name: Every file fits the deployment
