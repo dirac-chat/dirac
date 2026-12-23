@@ -294,3 +294,37 @@ test('a transaction that never says it ended is given up on', async () => {
     IDBDatabase.prototype.transaction = original;
   }
 });
+
+// WebKit still answers what was asked in a transaction that was aborted.
+test('nothing more is asked in a transaction that was aborted', async () => {
+  const mod = await loadFresh();
+  assert.equal(await mod.putPackMedia('late', makeBlob(10)), true);
+  const { abort } = IDBTransaction.prototype;
+  const { get } = IDBObjectStore.prototype;
+  let aborts = 0;
+  const asked: string[] = [];
+  let first!: () => void;
+  const reading = new Promise<void>((resolve) => {
+    first = resolve;
+  });
+  IDBTransaction.prototype.abort = () => {
+    aborts += 1;
+  };
+  IDBObjectStore.prototype.get = function watched(this: IDBObjectStore, key) {
+    asked.push(this.name);
+    first();
+    return get.call(this, key);
+  };
+  try {
+    const read = mod.getPackMedia('late');
+    await reading;
+    const cleared = mod.clearPackMediaStore();
+    assert.equal(await read, undefined);
+    await cleared;
+  } finally {
+    IDBTransaction.prototype.abort = abort;
+    IDBObjectStore.prototype.get = get;
+  }
+  assert.equal(aborts, 1);
+  assert.deepEqual(asked, ['media']);
+});
