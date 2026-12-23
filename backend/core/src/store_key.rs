@@ -20,6 +20,9 @@ pub const KEY_LEN: usize = 32;
 /// it was sealed is told from one that was.
 const SEALED: &[u8] = b"\0dirac-sealed-1\0";
 const NONCE_LEN: usize = 24;
+/// How much longer what is sealed is than it was: what it starts with, its
+/// nonce and its tag.
+pub(crate) const SEAL_LEN: usize = SEALED.len() + NONCE_LEN + 16;
 
 /// A store key. Its bytes are wiped when the last copy goes, and never
 /// printed.

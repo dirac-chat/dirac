@@ -11,6 +11,10 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - A custom emoji whose name has a capital letter outside of A to Z, such as "Äpfel", is found when you search for messages by reaction.
 - The message search works also when Dirac was started while the disk is full. It could not be opened then.
 
+### Pictures and files
+
+- A picture loaded ahead of time whose file was cut short, as by a power cut, is loaded again. It stayed broken.
+
 ## [v2.0.0-alpha.19] - 2026-12-23
 
 ### Recent mentions and pinned messages

@@ -23,7 +23,7 @@ use std::{
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::evict::{self, Item};
-use crate::store_key::StoreKey;
+use crate::store_key::{SEAL_LEN, StoreKey};
 
 /// The pools of the cache, each with its own budget and its own eviction.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -329,10 +329,9 @@ impl Store {
             None => std::borrow::Cow::Borrowed(body),
         };
         let path = self.files.join(&name);
-        let part = self.files.join(format!("{name}.part"));
-        std::fs::write(&part, &sealed).map_err(|e| format!("writing to the media cache: {e}"))?;
+        write_whole(&self.files, &name, &sealed)
+            .map_err(|e| format!("writing to the media cache: {e}"))?;
         drop(sealed);
-        std::fs::rename(&part, &path).map_err(|e| format!("writing to the media cache: {e}"))?;
         let mut inner = self.inner.lock().unwrap();
         let budget = inner.budgets.of(meta.pool);
         // Another write of the same media may have come first.
@@ -405,18 +404,25 @@ impl Store {
         let found = {
             let inner = self.inner.lock().unwrap();
             let found = find(&inner.db, account, mxc, format)?;
-            if let Some((id, ..)) = &found {
-                inner
-                    .db
-                    .execute(
-                        "UPDATE entry SET last_access = ?1 WHERE id = ?2",
-                        params![now as i64, id],
-                    )
-                    .map_err(sql)?;
+            // A full disk takes no note of the use, and keeps nothing from
+            // being read.
+            if let Some(Found { id, .. }) = &found
+                && let Err(error) = inner.db.execute(
+                    "UPDATE entry SET last_access = ?1 WHERE id = ?2",
+                    params![now as i64, id],
+                )
+            {
+                tracing::debug!(%error, "could not note a use of the media cache");
             }
             found
         };
-        let Some((_, file, encrypted)) = found else {
+        let Some(Found {
+            id,
+            file,
+            encrypted,
+            bytes,
+        }) = found
+        else {
             return Ok(None);
         };
         let sealed = match std::fs::read(self.files.join(&file)) {
@@ -425,6 +431,14 @@ impl Store {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(format!("reading the media cache: {error}")),
         };
+        // Cut short by a stop of the machine: it is let go, or it would
+        // answer in place of the whole file, and keep that from being stored.
+        let whole = bytes + self.key.as_ref().map_or(0, |_| SEAL_LEN as u64);
+        if sealed.len() as u64 != whole {
+            tracing::warn!("a file of the media cache was damaged on the disk");
+            self.remove_where("id = ?1", params![id])?;
+            return Ok(None);
+        }
         let body = match &self.key {
             Some(key) => key.open_media(&file, &sealed)?,
             None => zeroize::Zeroizing::new(sealed),
@@ -816,19 +830,35 @@ fn find_exact(
     .map_err(sql)
 }
 
+/// The entry that answers a request.
+struct Found {
+    id: i64,
+    file: String,
+    encrypted: bool,
+    /// How long what it holds is.
+    bytes: u64,
+}
+
 fn find(
     db: &Connection,
     account: &str,
     mxc: &str,
     format: &Format,
-) -> Result<Option<(i64, String, bool)>, String> {
+) -> Result<Option<Found>, String> {
     let (method, width, height) = format.columns();
-    let row = |r: &rusqlite::Row<'_>| Ok((r.get(0)?, r.get(1)?, r.get(2)?));
+    let row = |r: &rusqlite::Row<'_>| {
+        Ok(Found {
+            id: r.get(0)?,
+            file: r.get(1)?,
+            encrypted: r.get(2)?,
+            bytes: r.get::<_, i64>(3)?.max(0) as u64,
+        })
+    };
     match method {
         Some("scale") => {
             if let Some(hit) = db
                 .query_row(
-                    "SELECT id, file, encrypted FROM entry
+                    "SELECT id, file, encrypted, bytes FROM entry
                      WHERE account = ?1 AND mxc = ?2 AND method = 'scale'
                        AND width >= ?3 AND height >= ?4
                      ORDER BY width * height LIMIT 1",
@@ -845,7 +875,7 @@ fn find(
             // it (e.g. the image viewer's gallery strip) without hitting the
             // homeserver again. Never fall back to `Pool::Full`.
             db.query_row(
-                "SELECT id, file, encrypted FROM entry
+                "SELECT id, file, encrypted, bytes FROM entry
                  WHERE account = ?1 AND mxc = ?2 AND pool = ?3 AND method IS NULL
                    AND width = 0 AND height = 0",
                 params![account, mxc, Pool::Thumb as i64],
@@ -856,7 +886,7 @@ fn find(
         }
         _ => db
             .query_row(
-                "SELECT id, file, encrypted FROM entry
+                "SELECT id, file, encrypted, bytes FROM entry
                  WHERE account = ?1 AND mxc = ?2 AND method IS ?3
                    AND width = ?4 AND height = ?5",
                 params![account, mxc, method, width, height],
@@ -1087,6 +1117,18 @@ fn apply_key(db: &Connection, key: &[u8; 32]) -> Result<(), String> {
         return Err("this build cannot encrypt the media cache".to_owned());
     }
     Ok(())
+}
+
+/// Writes `bytes` to the file `name` in `folder`, which is there whole or
+/// not at all: what a full disk took of it is given back.
+fn write_whole(folder: &Path, name: &str, bytes: &[u8]) -> std::io::Result<()> {
+    let part = folder.join(format!("{name}.part"));
+    let written =
+        std::fs::write(&part, bytes).and_then(|()| std::fs::rename(&part, folder.join(name)));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&part);
+    }
+    written
 }
 
 fn random_name() -> Result<String, String> {
@@ -1560,6 +1602,89 @@ mod tests {
         assert_eq!(std::fs::read_dir(dir.join("files")).unwrap().count(), 1);
         assert_eq!(store.usage()[Pool::Full as usize].entries, 1);
         drop(store);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A file shorter than it was stored, as a power cut leaves one: with no
+    /// store key nothing but its length tells it from the picture.
+    #[test]
+    fn a_file_cut_short_on_the_disk_is_neither_answered_nor_in_the_way() {
+        let dir = dir();
+        let key = StoreKey::generate().unwrap();
+        let budgets = Budgets::new(1000 * MB, 0);
+        for key in [None, Some(&key)] {
+            let store = match key {
+                None => Store::open(&dir, None, budgets).unwrap(),
+                Some(key) => Store::open_for_tests(&dir, key, budgets).unwrap(),
+            };
+            store.clear().unwrap();
+            let mxc = "mxc://example.org/cut";
+            let m = meta(Pool::Full, "!r:x", "$1", mxc, 1);
+            for left in [0, 40] {
+                assert_eq!(store.put(&m, &[7; 100], 1).unwrap(), Put::Stored);
+                let file = std::fs::read_dir(dir.join("files"))
+                    .unwrap()
+                    .flatten()
+                    .next()
+                    .unwrap();
+                let whole = std::fs::read(file.path()).unwrap();
+                std::fs::write(file.path(), &whole[..left]).unwrap();
+                let got = store.get("@me:example.org", mxc, &Format::File, 2);
+                assert!(matches!(got, Ok(None)), "{got:?}");
+                // It can be stored again, and takes no room meanwhile.
+                assert_eq!(store.usage()[Pool::Full as usize], PoolUsage::default());
+                assert_eq!(std::fs::read_dir(dir.join("files")).unwrap().count(), 0);
+            }
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Makes every write to the store's bookkeeping fail, as a full disk
+    /// does.
+    fn refuse_writes(store: &Store) {
+        let inner = store.inner.lock().unwrap();
+        for what in ["INSERT", "UPDATE"] {
+            inner
+                .db
+                .execute_batch(&format!(
+                    "CREATE TRIGGER no_{what} BEFORE {what} ON entry
+                     BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END;"
+                ))
+                .unwrap();
+        }
+    }
+
+    #[test]
+    fn on_a_full_disk_what_is_kept_is_still_answered() {
+        let dir = dir();
+        let store = Store::open(&dir, None, Budgets::new(1000 * MB, 0)).unwrap();
+        let mxc = "mxc://example.org/kept";
+        let m = meta(Pool::Full, "!r:x", "$1", mxc, 1);
+        store.put(&m, b"picture", 1).unwrap();
+        refuse_writes(&store);
+        let got = store
+            .get("@me:example.org", mxc, &Format::File, 2)
+            .unwrap()
+            .expect("the picture kept");
+        assert_eq!(&got.body[..], b"picture");
+        let other = meta(Pool::Full, "!r:x", "$2", "mxc://example.org/other", 1);
+        assert!(store.put(&other, b"picture", 3).is_err());
+        assert_eq!(std::fs::read_dir(dir.join("files")).unwrap().count(), 1);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_file_that_could_not_be_written_whole_leaves_nothing() {
+        let dir = dir();
+        // Something in its place, so that its last step fails.
+        std::fs::create_dir_all(dir.join("name/taken")).unwrap();
+        assert!(write_whole(&dir, "name", b"bytes").is_err());
+        let left: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name())
+            .collect();
+        assert_eq!(left, ["name"]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
