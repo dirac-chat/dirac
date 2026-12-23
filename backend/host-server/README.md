@@ -131,6 +131,8 @@ services:
   dirac:
     image: dirac-server
     restart: unless-stopped
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
     network_mode: "service:vpn"
     depends_on: [vpn]
     environment:

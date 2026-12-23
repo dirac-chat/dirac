@@ -26,6 +26,9 @@ services:
   dirac:
     image: dirac-server
     restart: unless-stopped
+    # The server runs as a user of its own and needs no more than that.
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
     # The newest 50 MB of its log are kept.
     logging:
       driver: json-file

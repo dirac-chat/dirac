@@ -18,6 +18,20 @@ function services() {
   );
 }
 
+test('the image is built with the Node.js of .nvmrc, whose download is checked', () => {
+  const dockerfile = read('backend/host-server/Dockerfile');
+  assert.equal(dockerfile.match(/^ARG NODE_VERSION=(.+)$/m)[1], read('.nvmrc').trim());
+  assert.equal(dockerfile.match(/^ARG NODE_SHA256_(AMD|ARM)64=[0-9a-f]{64}$/gm)?.length, 2);
+  assert.match(dockerfile, /sha256sum -c - \\\n && tar -xJf \/tmp\/node\.tar\.xz/);
+});
+
+test('the server runs with no privileges beyond those of its user', () => {
+  const { dirac } = services();
+  assert.match(dirac, /^ {4}cap_drop: \[ALL\]$/m);
+  assert.match(dirac, /^ {4}security_opt: \["no-new-privileges:true"\]$/m);
+  assert.match(read('backend/host-server/Dockerfile'), /^USER dirac$/m);
+});
+
 test('each service of the compose file keeps a log of bounded size', () => {
   const found = services();
   assert.deepEqual(Object.keys(found), ['dirac', 'caddy']);
