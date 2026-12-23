@@ -29,6 +29,8 @@ declare global {
         quiet?: number;
         limit?: number;
       }) => Promise<string | undefined>;
+      /** Where the mouse is, once it has been in the page. */
+      mouse: () => [number, number] | undefined;
       /** Has `settle` wait for a promise the page cannot see. */
       load: <T>(promise: Promise<T>) => Promise<T>;
     };

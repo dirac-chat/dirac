@@ -93,11 +93,12 @@
     return hex.replace(/^(.{8})(.{4}).(.{3}).(.{3})(.{12})$/, '$1-$2-4$3-8$4-$5');
   };
 
-  // Every animation is over as it begins, and the caret does not blink.
+  // Every animation is over at once, and the caret does not blink. Without
+  // any duration the browser does not always tell the page of an animation.
   const style = document.createElement('style');
   style.textContent = `*, *::before, *::after {
     animation-delay: 0s !important;
-    animation-duration: 0s !important;
+    animation-duration: 1ms !important;
     animation-iteration-count: 1 !important;
     transition-delay: 0s !important;
     transition-duration: 0s !important;
@@ -130,12 +131,12 @@
   // What the browser works on for the page, which no change shows until it is
   // done: requests, modules (the build passes each here), stored data,
   // digests and decoded pictures.
-  let loading = 0;
-  const loaded = () => {
-    loading -= 1;
-  };
-  const load = (promise) => {
-    loading += 1;
+  /** What is waited for, by what to call it when it never comes. */
+  const loading = new Map();
+  const load = (promise, name = 'a module') => {
+    const key = {};
+    loading.set(key, name);
+    const loaded = () => loading.delete(key);
     promise.then(loaded, loaded);
     return promise;
   };
@@ -143,22 +144,58 @@
     const method = owner?.[name];
     if (!method) return;
     owner[name] = function track(...args) {
-      return load(method.apply(this, args));
+      return load(method.apply(this, args), name);
     };
   };
-  window.fetch = (...args) => load(real.fetch(...args));
+  window.fetch = (...args) => load(real.fetch(...args), 'fetch');
   tracked(window, 'createImageBitmap');
   tracked(HTMLImageElement.prototype, 'decode');
   tracked(Response.prototype, 'blob');
   tracked(Response.prototype, 'json');
   tracked(Response.prototype, 'arrayBuffer');
+  tracked(Response.prototype, 'text');
+  tracked(Blob.prototype, 'arrayBuffer');
+  tracked(Blob.prototype, 'text');
+  tracked(window.ReadableStreamDefaultReader?.prototype, 'read');
   tracked(window.SubtleCrypto?.prototype, 'digest');
   const heard = (target, ...events) =>
     load(
       new Promise((resolve) => {
         events.forEach((event) => target.addEventListener(event, resolve, { once: true }));
-      })
+      }),
+      `${events[0]} of ${target.constructor.name}`
     );
+  const { toBlob } = HTMLCanvasElement.prototype;
+  HTMLCanvasElement.prototype.toBlob = function track(done, ...args) {
+    load(
+      new Promise((resolve) => {
+        toBlob.call(
+          this,
+          (blob) => {
+            done(blob);
+            resolve();
+          },
+          ...args
+        );
+      }),
+      'toBlob'
+    );
+  };
+  const { readAsDataURL } = FileReader.prototype;
+  FileReader.prototype.readAsDataURL = function track(...args) {
+    heard(this, 'loadend');
+    return readAsDataURL.apply(this, args);
+  };
+  // What a worker is asked it answers, unless it is stopped.
+  const { postMessage, terminate } = Worker.prototype;
+  Worker.prototype.postMessage = function track(...args) {
+    heard(this, 'message', 'error', 'still-page-stopped');
+    return postMessage.apply(this, args);
+  };
+  Worker.prototype.terminate = function track() {
+    this.dispatchEvent(new Event('still-page-stopped'));
+    return terminate.call(this);
+  };
   // React does its work in messages it sends itself.
   const { MessageChannel } = window;
   window.MessageChannel = class extends MessageChannel {
@@ -208,10 +245,21 @@
     new Promise((resolve) => {
       real.setTimeout(() => resolve(undefined), ms);
     });
-  /** Lets the browser draw a frame, which tells observers and listeners. */
+  /**
+   * Lets the browser draw a frame, which tells observers and listeners. What
+   * comes into view is told a while after the frame, to all who asked at
+   * once: this asks too.
+   */
   const drawn = async () => {
     await new Promise((resolve) => {
       real.requestAnimationFrame(resolve);
+    });
+    await new Promise((resolve) => {
+      const observer = new IntersectionObserver(() => {
+        observer.disconnect();
+        resolve(undefined);
+      });
+      observer.observe(document.documentElement);
     });
     await worked();
   };
@@ -259,12 +307,22 @@
     await drawn();
     for (;;) {
       const busy = {
-        loading,
+        loading: loading.size,
         pictures: pictures(),
+        // The browser starts an animation, however short, in a frame of its
+        // own choosing, and tells the page.
+        animations: document
+          .getAnimations()
+          .filter((one) => one.pending || one.playState === 'running').length,
         fonts: document.fonts.status === 'loading' ? 1 : 0,
         page: document.readyState === 'complete' ? 0 : 1,
       };
-      const moving = { changes: changes - before, ...busy };
+      // What the last round left to do at once, such as passing on an answer.
+      let due = 0;
+      waiting.forEach((one) => {
+        if (one.at <= now) due += 1;
+      });
+      const moving = { changes: changes - before, due, ...busy };
       before = changes;
       const moves = Object.values(moving).some((count) => count > 0);
       if (!moves && still === quiet) return undefined;
@@ -279,9 +337,28 @@
         // eslint-disable-next-line no-await-in-loop
         await (moves || still === quiet ? drawn() : worked());
       }
-      if (real.Date.now() - began > limit) return JSON.stringify(moving);
+      if (real.Date.now() - began > limit) {
+        return JSON.stringify({ ...moving, loading: [...loading.values()] });
+      }
     }
   };
 
-  window.stillPage = { START, pass, settle, load, now: () => START + now };
+  // Prism highlights all code in the page by itself once it has loaded, beside
+  // the app, which does so for each block: which is first is chance. The app
+  // alone does it here.
+  window.Prism = { manual: true };
+
+  /** Where the mouse is, once it has been in the page. */
+  let mouse;
+  ['pointermove', 'pointerdown', 'pointerup'].forEach((event) =>
+    window.addEventListener(
+      event,
+      ({ clientX, clientY, pointerType }) => {
+        if (pointerType === 'mouse') mouse = [clientX, clientY];
+      },
+      { capture: true, passive: true }
+    )
+  );
+
+  window.stillPage = { START, pass, settle, load, mouse: () => mouse, now: () => START + now };
 })();
