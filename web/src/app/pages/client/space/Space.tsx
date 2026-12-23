@@ -269,6 +269,7 @@ function SpaceHeader() {
       {menuAnchor && (
         <PopOut
           anchor={menuAnchor}
+          givesFocusBack
           position="Bottom"
           align="End"
           offset={6}

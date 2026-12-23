@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useLayoutEffect, useRef } from 'react';
 import { Box, Icon, IconButton, Icons, Scroll, Text, toRem } from 'folds';
 import { useAtomValue } from 'jotai';
 import { RoomCard } from '../../components/room-card';
@@ -24,6 +24,14 @@ export function JoinBeforeNavigate({
   const screenSize = useScreenSizeContext();
   const setMobileNavOpen = useSetMobileNavOpen();
 
+  // The page takes the place of a room that was just left, and of its message
+  // box: its title gets the focus that went with them. Never Join, which a
+  // key pressed for the room would press.
+  const titleRef = useRef<HTMLHeadingElement>(null);
+  useLayoutEffect(() => {
+    if (document.activeElement === document.body) titleRef.current?.focus();
+  }, []);
+
   const handleView = (roomId: string) => {
     if (isSpaceRoom(rooms.get(roomId))) {
       navigateSpace(roomId);
@@ -44,7 +52,14 @@ export function JoinBeforeNavigate({
             )}
           </Box>
           <Box grow="Yes" justifyContent="Center" alignItems="Center" gap="200">
-            <Text size="H3" truncate>
+            <Text
+              ref={titleRef}
+              as="h1"
+              size="H3"
+              truncate
+              tabIndex={-1}
+              style={{ outline: 'none' }}
+            >
               {roomIdOrAlias}
             </Text>
           </Box>

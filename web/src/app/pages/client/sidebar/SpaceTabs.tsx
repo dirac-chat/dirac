@@ -556,6 +556,7 @@ function SpaceTabView({
       {menuAnchor && !mobileMenu && (
         <PopOut
           anchor={menuAnchor}
+          givesFocusBack
           position="Right"
           align="Start"
           content={

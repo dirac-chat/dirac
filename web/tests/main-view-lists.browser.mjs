@@ -464,6 +464,129 @@ await mainViewSuite((check) => {
     assert.deepEqual(await looms.first().boundingBox(), before);
   });
 
+  check(
+    'the keyboard comes back from every menu to where it was',
+    { world: threeAccounts },
+    async (view) => {
+      const { page, over } = view;
+      const { keyboard } = page;
+      await view.row('Garden Club').waitFor();
+      /** Opens the menu of what has the focus, and goes to its second entry. */
+      const into = async (key) => {
+        await keyboard.press(key);
+        await over.getByRole('button').first().waitFor();
+        await keyboard.press('ArrowDown');
+        await keyboard.press('ArrowDown');
+        await eventually(
+          () => page.evaluate(() => !!document.activeElement?.closest('#portalContainer')),
+          true
+        );
+      };
+      const isFocused = (place) => place.evaluate((one) => one === document.activeElement);
+      const back = async (place, what) => {
+        await over.getByRole('button').first().waitFor({ state: 'detached' });
+        await eventually(() => isFocused(place), true, what);
+      };
+      const menus = {
+        'the open account': [tileOf(view, 'Robin Vale: Home'), 'Shift+F10'],
+        'another account': [tileOf(view, 'Robin at Work: Home'), 'Shift+F10'],
+        'its space': [tileOf(view, 'Second Floor'), 'Shift+F10'],
+        'a space': [tileOf(view, 'Makers Guild'), 'Shift+F10'],
+        Add: [tileOf(view, 'Add').first(), 'Enter'],
+        Home: [view.button('Home options'), 'Enter'],
+        'the section Rooms': [view.button('Add a room'), 'Enter'],
+        'a person': [view.row('Ada Quill'), 'Shift+F10'],
+        'a room': [view.row('Garden Club'), 'Shift+F10'],
+      };
+      for (const [what, [place, key]] of Object.entries(menus)) {
+        await place.focus();
+        await into(key);
+        await keyboard.press('Escape');
+        await back(place, what);
+      }
+      // The button of a row, which shows with the focus only.
+      await keyboard.press('Tab');
+      await into('Enter');
+      await keyboard.press('Escape');
+      await back(view.button('Room options'), 'the button of a room');
+      // An entry that is pressed: the row stays, or stands in another section.
+      const entry = async (name) => {
+        await view.row('Garden Club').focus();
+        await into('Shift+F10');
+        await over.getByRole('button', { name, exact: true }).focus();
+        await keyboard.press('Enter');
+        await back(view.row('Garden Club'), name);
+      };
+      await entry('Block Media');
+      await entry('Mark as Read');
+      await entry('Pin Room');
+      // A dialog that a menu opens has the focus, and gives it back.
+      await into('Shift+F10');
+      await over.getByRole('button', { name: 'Room Settings' }).focus();
+      await keyboard.press('Enter');
+      await over.getByRole('button', { name: 'Close' }).first().waitFor();
+      await page.waitForTimeout(100);
+      assert.equal(await isFocused(view.row('Garden Club')), false, 'the settings are open');
+      await keyboard.press('Escape');
+      await back(view.row('Garden Club'), 'after the settings');
+      await tileOf(view, 'Makers Guild').click();
+      await view.button('Space options').focus();
+      await into('Enter');
+      await keyboard.press('Escape');
+      await back(view.button('Space options'), 'the menu of the space');
+      // The mouse leaves a row as it was, with its count.
+      await tileOf(view, 'Robin Vale: Home').click();
+      await view.row('Ledger').click({ button: 'right' });
+      await view.choose('Copy Link');
+      await page.mouse.move(800, 400);
+      await eventually(async () => (await view.listed()).includes('Ledger 4'), true);
+    }
+  );
+
+  check('the focus stays in sight when a room is left', {}, async (view) => {
+    const { page, over } = view;
+    const { keyboard } = page;
+    const focusIsOn = (words) =>
+      eventually(
+        () => page.evaluate(() => document.activeElement?.textContent?.trim().slice(0, 40)),
+        words
+      );
+    const leave = async (name) => {
+      await view.row(name).focus();
+      await keyboard.press('Shift+F10');
+      await over.getByRole('button', { name: 'Leave Room' }).focus();
+      await keyboard.press('Enter');
+      const answer = over.getByRole('button', { name: 'Leave', exact: true });
+      await answer.focus();
+      await keyboard.press('Enter');
+      await answer.waitFor({ state: 'detached' });
+      await view.row(name).waitFor({ state: 'detached' });
+    };
+    // The next room has its place, and at the end of the list the one before.
+    await leave('Garden Club');
+    await focusIsOn('Harbor Plans');
+    await leave('Trail Notes');
+    await focusIsOn('Notices');
+    // The open one: the page that takes its place tells which it was.
+    await keyboard.press('Enter');
+    await view.title.filter({ hasText: 'Notices' }).waitFor();
+    await leave('Notices');
+    await focusIsOn('!notices:example.org');
+    // Left on another device while one writes: Return does not join it again.
+    await view.openRoom('Harbor Plans');
+    await view.composer.click();
+    await keyboard.type('On my w');
+    await view.world('forget', '!harbor:example.org');
+    await focusIsOn('#harbor:example.org');
+    await keyboard.press('Enter');
+    await page.waitForTimeout(150);
+    assert.deepEqual(await view.asked('room.join'), []);
+    // From there the keyboard reaches the topic, and then the way back in.
+    await keyboard.press('Tab');
+    await keyboard.press('Tab');
+    await focusIsOn('Join');
+  });
+
   check('what a menu cannot do it says', {}, async (view) => {
     const { page, over } = view;
     const menu = async (entry) => {

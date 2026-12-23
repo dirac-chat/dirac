@@ -72,6 +72,7 @@ export function useTileMenu(render: (close: () => void, mobile: boolean) => Reac
     menu = (
       <PopOut
         anchor={anchor}
+        givesFocusBack
         position="Right"
         align="Start"
         content={

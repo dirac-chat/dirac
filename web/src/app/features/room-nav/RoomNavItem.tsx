@@ -5,6 +5,8 @@ import React, {
   forwardRef,
   useCallback,
   useEffect,
+  useLayoutEffect,
+  useRef,
   useState,
 } from 'react';
 import {
@@ -34,6 +36,7 @@ import { NavItem, NavItemContent, NavItemOptions, NavLink } from '../../componen
 import { UnreadBadge, UnreadBadgeCenter, unreadDescription } from '../../components/unread-badge';
 import { RoomAvatar, RoomIcon } from '../../components/room-avatar';
 import { nameInitials } from '../../utils/common';
+import { giveFocusBack } from '../../utils/focusBack';
 import { useRoomUnread } from '../../state/hooks/unread';
 import { roomToUnreadAtom } from '../../state/room/roomToUnread';
 import { useCopyRoomLink } from '../../hooks/useCopyRoomLink';
@@ -382,6 +385,17 @@ function RoomNavRow({
   const [hover, setHover] = useState(false);
   const { hoverProps } = useHover({ onHoverChange: setHover });
   const { focusWithinProps } = useFocusWithin({ onFocusWithinChange: setHover });
+  // A row that goes, or moves to another section, leaves the focus in the list.
+  const rowRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const row = rowRef.current;
+    return () => {
+      const active = document.activeElement;
+      if (active && row?.contains(active) && active.matches(':focus-visible')) {
+        giveFocusBack(active);
+      }
+    };
+  }, []);
   // A room under the pointer or the focus is likely to be opened next.
   useWarmRoom(room.roomId, hover && !selected);
   const [menuAnchor, setMenuAnchor] = useState<RectCords>();
@@ -503,6 +517,7 @@ function RoomNavRow({
 
   return (
     <NavItem
+      ref={rowRef}
       variant="Background"
       radii="400"
       highlight={unread !== undefined}
@@ -561,6 +576,7 @@ function RoomNavRow({
           {optionsVisible && (
             <PopOut
               anchor={menuAnchor}
+              givesFocusBack
               offset={menuAnchor?.width === 0 ? 0 : undefined}
               alignOffset={menuAnchor?.width === 0 ? 0 : -5}
               position="Bottom"

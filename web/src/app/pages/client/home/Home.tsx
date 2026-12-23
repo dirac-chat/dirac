@@ -162,6 +162,7 @@ function HomeHeader() {
       <FindRoomBar />
       <PopOut
         anchor={menuAnchor}
+        givesFocusBack
         position="Bottom"
         align="End"
         offset={6}
@@ -319,6 +320,7 @@ function RoomsAdd() {
       />
       <PopOut
         anchor={anchor}
+        givesFocusBack
         position="Bottom"
         align="End"
         offset={6}

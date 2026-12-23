@@ -280,6 +280,7 @@ export function CreateTab({ account: fixed, choices }: CreateTabProps = {}) {
             {!mobileMenu && (
               <PopOut
                 anchor={menuCords}
+                givesFocusBack
                 position="Right"
                 align="Center"
                 content={

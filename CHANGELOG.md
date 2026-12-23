@@ -50,6 +50,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - A room you read stays open when its space is left, on another device for example. A "Join" page for the space took its place.
 - When Dirac starts or you switch accounts, rooms and spaces are in their place from the first moment. Home used to show the rooms of all spaces, with none pinned, and the rail its spaces in another order, until the rest had loaded.
 - Pinned rooms with something unread stay in sight when the Pinned section is closed, as in every other section.
+- The keyboard comes back to where it was when you close a menu of the rail or the room list with Escape or press an entry of it. After you leave a room it goes on at the next one in the list, or at the page that takes the open room's place.
 
 ## [v2.0.0-alpha.18] - 2026-12-23
 
