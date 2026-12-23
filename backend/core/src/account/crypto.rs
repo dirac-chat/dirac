@@ -29,7 +29,11 @@ use matrix_sdk::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{Active, uia::Refusal};
+use super::{
+    Active,
+    key_checks::{self, ROUNDS_MOST},
+    uia::Refusal,
+};
 use crate::{
     conn::Asker,
     error::{Context, IntoBackendError, Result},
@@ -47,6 +51,15 @@ fn refused(error: &BackendError) -> bool {
             .matrix
             .as_ref()
             .is_some_and(|matrix| (400..500).contains(&matrix.status))
+}
+
+/// Recovery whose passphrase would keep this device busy for far too long
+/// (`key_checks::recovery_in_reach`).
+pub(super) fn out_of_reach() -> BackendError {
+    BackendError::internal(
+        "your account's recovery is set up in a way this device cannot open. Reset recovery in \
+         Settings on a verified device",
+    )
 }
 
 /// Recovery asked for on a device that is not verified now.
@@ -683,6 +696,9 @@ impl Active {
     }
 
     async fn open_recovery(&self, key: &str) -> Result<()> {
+        if !key_checks::recovery_in_reach(&self.client).await {
+            return Err(out_of_reach());
+        }
         self.client
             .encryption()
             .recovery()
@@ -1813,6 +1829,11 @@ impl Active {
         let encryption = self.client.encryption();
         let export = String::from_utf8(data)
             .map_err(|_| BackendError::bad_request("not a key export file"))?;
+        if key_checks::export_rounds(&export).is_some_and(|rounds| rounds > ROUNDS_MOST) {
+            return Err(BackendError::bad_request(
+                "a damaged file: it could not be opened in any reasonable time",
+            ));
+        }
         let result = if host.derives_key_exports() {
             encryption
                 .import_room_keys_from_string_with(export, derivation(host, params.passphrase))

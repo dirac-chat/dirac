@@ -69,7 +69,10 @@ const UPLOAD_RETRY_WAITS: [Duration; 6] = [
 
 use super::{
     Active,
-    crypto::{BACKUP_DISABLED, BackupMark, KEY_BACKUP, key_change_error, recovery_error},
+    crypto::{
+        BACKUP_DISABLED, BackupMark, KEY_BACKUP, key_change_error, out_of_reach, recovery_error,
+    },
+    key_checks,
     key_wakes::KeyWake,
 };
 use crate::{
@@ -1447,11 +1450,21 @@ impl Active {
     pub(super) async fn set_up_backup(&self, params: RecoverParams) -> Result<()> {
         let _resetting = self.resetting.lock().await;
         let encryption = self.client.encryption();
+        if !key_checks::recovery_in_reach(&self.client).await {
+            return Err(out_of_reach());
+        }
         let store = encryption
             .secret_storage()
             .open_secret_store(&params.key)
             .await
             .map_err(|error| recovery_error(error.into()))?;
+        // Before the backup is made and its key stored under it.
+        if !key_checks::is_recovery_key(&self.client, &store).await? {
+            return Err(BackendError::new(
+                ErrorCode::BadRequest,
+                "this recovery key or passphrase could not be checked against your account",
+            ));
+        }
         if !self.holds_current_backup().await? {
             encryption
                 .recovery()

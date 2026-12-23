@@ -38,6 +38,7 @@ mod fake;
 mod gaps;
 mod joined;
 mod kept;
+mod key_checks;
 mod key_wakes;
 mod ledger;
 #[cfg(not(target_family = "wasm"))]
