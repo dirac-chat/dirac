@@ -28,7 +28,7 @@ use matrix_sdk::{
         api::client::{push::get_notifications, room::get_room_event},
     },
     sleep::sleep,
-    sync::RoomUpdates,
+    sync::{JoinedRoomUpdate, RoomUpdates},
     timeout::timeout,
 };
 use tokio::sync::{Notify, broadcast};
@@ -421,7 +421,12 @@ impl Listed {
             state.back_at = None;
         }
         state.synced_at = Some(now);
-        if state.back_at.is_some() && updates.joined.values().any(|room| room.timeline.limited) {
+        if state.back_at.is_some()
+            && updates
+                .joined
+                .values()
+                .any(JoinedRoomUpdate::skipped_events)
+        {
             state.back_at = None;
             drop(state);
             self.want();

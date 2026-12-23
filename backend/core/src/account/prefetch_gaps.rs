@@ -335,7 +335,7 @@ pub(crate) async fn run(
                         schedule.forget(room_id);
                     }
                     for (room_id, update) in &update.joined {
-                        if !update.timeline.limited {
+                        if !update.skipped_events() {
                             continue;
                         }
                         let newest = update

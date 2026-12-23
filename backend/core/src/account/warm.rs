@@ -304,7 +304,7 @@ pub(super) async fn warm_task(active: Arc<Active>) {
             Ok(updates) => updates
                 .joined
                 .iter()
-                .filter(|(_, update)| update.timeline.limited)
+                .filter(|(_, update)| update.skipped_events())
                 .map(|(room_id, _)| room_id.clone())
                 .collect(),
             // What was missed may have had gaps anywhere.

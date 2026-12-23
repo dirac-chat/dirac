@@ -635,7 +635,7 @@ mod native {
                 while let Some(rooms) = next_update(&mut updates) {
                     for (room_id, update) in rooms.joined {
                         sealed |= update.timeline.events.iter().any(|e| e.kind.is_utd());
-                        if update.timeline.limited {
+                        if update.skipped_events() {
                             skipped.insert(room_id);
                         }
                     }

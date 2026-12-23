@@ -66,6 +66,10 @@ mod key_ahead;
 #[path = "live/counted.rs"]
 mod counted;
 
+// Whether messages that come together are counted and told.
+#[path = "live/burst.rs"]
+mod burst;
+
 #[path = "live/many_rooms.rs"]
 mod many_rooms;
 
