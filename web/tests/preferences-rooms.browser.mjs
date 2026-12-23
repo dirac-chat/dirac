@@ -95,6 +95,37 @@ check(
   }
 );
 
+check('the keyboard goes back to what was changed once it is saved', async (view) => {
+  const overview = await open(view, { at: at(ASTRO, 'overview') });
+  const label = (page) => () =>
+    page.evaluate(() => document.activeElement?.getAttribute('aria-label'));
+  const name = overview.settings.getByRole('textbox', { name: 'Name of the room' });
+  await eventually(() => name.inputValue(), 'Astrophotography');
+  await name.fill('Night photos');
+  const save = overview.settings.getByRole('button', { name: 'Save' });
+  await save.press('Enter');
+  await save.waitFor({ state: 'detached' });
+  await eventually(label(overview.page), 'Name of the room');
+  await overview.done();
+
+  // On a phone the choices open as a sheet, which does not give the focus back.
+  if (overview.phone) return;
+  const at_ = await open(view, { at: at(ASTRO, 'permissions') });
+  await at_.settings.getByText('44 people').waitFor();
+  for (const [level, act] of [
+    ['Moderators', 'Discard'],
+    ['Admins', 'Apply'],
+  ]) {
+    await at_.settings.getByRole('button', { name: /^Invite: / }).press('Enter');
+    await at_.page.getByRole('menuitemradio', { name: level }).press('Enter');
+    await at_.page.getByRole('menu').waitFor({ state: 'detached' });
+    await bar(at_.settings).getByRole('button', { name: act }).press('Enter');
+    await bar(at_.settings).waitFor({ state: 'detached' });
+    await eventually(async () => /^Invite: /.test(await label(at_.page)()), true);
+  }
+  await at_.done();
+});
+
 check('a room opens on its first page, a phone on its menu', async (view) => {
   const { settings, heading, phone, done } = await open(view, { at: at(ASTRO, 'menu') });
   const menu = settings.getByRole('navigation', { name: 'Settings of Astrophotography' });

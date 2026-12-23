@@ -3,6 +3,7 @@ import React, {
   ReactNode,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -28,6 +29,7 @@ import {
 } from 'folds';
 import { BUTTON, BUTTON_TEXT, RoleDot } from '../../components/act';
 import { PopOut } from '../../components/popout';
+import { focusLost } from '../../utils/dom';
 import { markSaved, stopPropagation } from '../../utils/keyboard';
 import { useEditable } from './editable';
 import * as css from './controls.css';
@@ -547,6 +549,14 @@ export function TextValue({
   useEffect(() => {
     if (!changed) markSaved(typing.current);
   }, [changed, value]);
+  // Save goes once it is saved: the keyboard goes back to the text. Not a
+  // finger, for which the text would bring up its keys again.
+  const saveByKey = useRef(false);
+  useLayoutEffect(() => {
+    if (changed || !saveByKey.current) return;
+    saveByKey.current = false;
+    if (focusLost()) typing.current?.focus({ preventScroll: true });
+  }, [changed]);
   if (!editable) return <PlainValue>{value || placeholder}</PlainValue>;
   const type = (next: string | undefined) => {
     setTyped(next);
@@ -611,7 +621,16 @@ export function TextValue({
       </div>
       {lines && putBack}
       {changed && (
-        <Button type="submit" size="400" radii="400" variant="Primary" aria-disabled={busy}>
+        <Button
+          type="submit"
+          size="400"
+          radii="400"
+          variant="Primary"
+          aria-disabled={busy}
+          onClick={(evt) => {
+            saveByKey.current = evt.currentTarget.matches(':focus-visible');
+          }}
+        >
           {busy && <Spinner size="200" variant="Primary" fill="Solid" />}
           <Text size="B400">{save}</Text>
         </Button>

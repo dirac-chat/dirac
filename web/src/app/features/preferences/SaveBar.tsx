@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { FocusEvent, useLayoutEffect, useRef } from 'react';
 import { Text } from 'folds';
 import { Act } from './controls';
 import { Doing, Problem } from './useAct';
@@ -24,8 +24,30 @@ export function SaveBar({
   onSave: () => void;
   onDiscard: () => void;
 }) {
+  const bar = useRef<HTMLDivElement>(null);
+  const cameFrom = useRef<HTMLElement>(null);
+  // It goes with the button that was pressed: the keyboard goes back to what
+  // it came from. Not a finger, for which a field would bring up its keys.
+  useLayoutEffect(() => {
+    const { current } = bar;
+    return () => {
+      const { activeElement } = document;
+      if (!current?.contains(activeElement) || !activeElement?.matches(':focus-visible')) return;
+      cameFrom.current?.focus({ preventScroll: true });
+    };
+  }, []);
+  const keepWhereFrom = ({ currentTarget, relatedTarget }: FocusEvent) => {
+    if (!(relatedTarget instanceof HTMLElement) || currentTarget.contains(relatedTarget)) return;
+    cameFrom.current = relatedTarget;
+  };
   return (
-    <div className={css.SaveBar} role="region" aria-label="Changes not saved yet">
+    <div
+      ref={bar}
+      className={css.SaveBar}
+      role="region"
+      aria-label="Changes not saved yet"
+      onFocus={keepWhereFrom}
+    >
       <div className={css.SaveWords}>
         <Text as="span" size="T300" className={css.Title}>
           {words}
