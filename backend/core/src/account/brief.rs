@@ -595,8 +595,20 @@ mod native {
                 // found fault with, and says so in its state a moment later.
                 let ends =
                     was_turned_down(&health.room_list, &before[0], since) && !self.ended.get();
-                if health.room_list.lacks_position || (ends && self.position_unknown()) {
+                if health.room_list.lacks_position {
                     return BriefSync::NoPosition;
+                }
+                if ends {
+                    if self.position_unknown() {
+                        return BriefSync::NoPosition;
+                    }
+                    // How the encryption sync fares meanwhile says nothing
+                    // of that.
+                    tokio::select! {
+                        _ = states.next() => {}
+                        () = matrix_sdk::sleep::sleep(LOOK_EVERY) => {}
+                    }
+                    continue;
                 }
                 match state {
                     SyncState::Running => {
@@ -611,17 +623,13 @@ mod native {
                     _ if self.position_unknown() => return BriefSync::NoPosition,
                     _ => return BriefSync::Failed,
                 }
-                let now = [health.room_list, health.encryption];
-                if now
-                    .iter()
-                    .zip(&before)
-                    .zip([ends, renews])
-                    .any(|((now, before), told)| !told && failed_since(now, before, since))
+                if failed_since(&health.room_list, &before[0], since)
+                    || (!renews && failed_since(&health.encryption, &before[1], since))
                 {
                     return BriefSync::Failed;
                 }
                 let held_back = ran.is_some_and(|at: Instant| at.elapsed() > HELD_BACK);
-                if held_back && !ends && health.room_list.phase == SyncPhase::Stopped {
+                if held_back && health.room_list.phase == SyncPhase::Stopped {
                     return BriefSync::Failed;
                 }
                 while let Some(rooms) = next_update(&mut updates) {
