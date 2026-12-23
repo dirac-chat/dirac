@@ -280,6 +280,7 @@ check('Overview: a refusal is said, and what was typed stays', async (view) => {
   const { page, settings, done } = await open(view, { at: at(ASTRO, 'overview') });
   await inWorld(page, `world.refuse('room.setState', 'You do not have permission')`);
   const name = settings.getByRole('textbox', { name: 'Name of the room' });
+  await eventually(() => name.inputValue(), 'Astrophotography');
   await name.fill('Mine');
   await name.press('Enter');
   await settings.getByRole('alert').getByText('You do not have permission').waitFor();
@@ -296,6 +297,7 @@ check('Overview: a field shows the name someone else gives, and Escape leaves', 
   const { page, settings, done } = await open(view, { at: at(ASTRO, 'overview') });
   const name = settings.getByRole('textbox', { name: 'Name of the room' });
   const save = settings.getByRole('button', { name: 'Save' });
+  await eventually(() => name.inputValue(), 'Astrophotography');
   await name.fill('Mine');
   await name.press('Enter');
   await save.waitFor({ state: 'detached' });

@@ -40,7 +40,8 @@ check('the room under the settings stays as it was', async (view) => {
     }, `${ROOM}?settings=menu`);
   } else await page.getByRole('button', { name: 'Settings', exact: true }).click();
   await settings.waitFor();
-  assert.match(await address(), /settings=menu/);
+  // Beside the menu a page shows at once, and the address names it.
+  await eventually(address, view === 'phone' ? 'settings=menu' : 'settings=account');
   assert.equal(await page.evaluate(() => window.preferences.covered()), true);
   assert.equal(await scroll.isVisible(), false);
   // No key goes to what is under them.

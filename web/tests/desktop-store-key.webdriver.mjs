@@ -480,6 +480,8 @@ const run = async () => {
   await me.send(vault, 'warming the session');
   await friend.send(vault, SECRET_TEXTS[0]);
   await openRoom(vault, SECRET_TEXTS[0]);
+  // The first encrypted room asks this, and nothing else takes the keys until it is answered.
+  await clickText('button', 'Keep off');
   // A draft, written down once its room is left, and a setting.
   await waitFor('[data-editable-name="RoomInput"]');
   await typeInto('[data-editable-name="RoomInput"]', DRAFT);

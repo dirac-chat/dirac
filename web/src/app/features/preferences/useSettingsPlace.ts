@@ -1,5 +1,5 @@
 import { useCallback, useMemo, useRef } from 'react';
-import { useLocation, useNavigate } from 'react-router-dom';
+import { Location, useLocation, useNavigate } from 'react-router-dom';
 import { navigateAfterModalHistory } from '../../hooks/useModalHistoryClose';
 import { SettingsAddress, settingsAddress, withSettings, withoutSettings } from './address';
 
@@ -17,6 +17,41 @@ const ENTRY = 'settingsEntry';
 
 const entryOf = (state: unknown): SettingsEntry | undefined =>
   (state as Record<string, SettingsEntry | undefined> | null)?.[ENTRY];
+
+/**
+ * The entry this tab is at. It can be `ahead` of `drawn`, the page still on the
+ * screen: on a slow device a button is pressed again before the first press
+ * shows.
+ */
+const entryNow = (drawn: Location): { ahead: boolean; entry?: SettingsEntry } => {
+  const { key, usr } = (window.history.state ?? {}) as { key?: unknown; usr?: unknown };
+  const ahead = key !== undefined && key !== drawn.key;
+  return { ahead, entry: entryOf(ahead ? usr : drawn.state) };
+};
+
+// A step back lands later. A press that comes again until then is the same one.
+let steppingBack = false;
+// A browser that does not take the step must not hold up the settings for good.
+const LOST_STEP_MS = 1000;
+
+/** Takes `step`, one back through the history, and then goes on once it led somewhere. */
+const takeStepBack = (step: () => void, goOn?: () => void): void => {
+  if (steppingBack) return;
+  steppingBack = true;
+  let lost: number;
+  const landed = () => {
+    window.clearTimeout(lost);
+    steppingBack = false;
+    // Once the router has seen where the step led.
+    if (goOn) setTimeout(goOn);
+  };
+  lost = window.setTimeout(() => {
+    window.removeEventListener('popstate', landed);
+    steppingBack = false;
+  }, LOST_STEP_MS);
+  window.addEventListener('popstate', landed, { once: true });
+  step();
+};
 
 /** What of the settings the address shows, if it shows them. */
 export const useSettingsAddress = (): SettingsAddress | undefined => {
@@ -64,15 +99,20 @@ export const useSettingsPlace = (): SettingsPlaceControl => {
     ) =>
       navigateAfterModalHistory(() => {
         const at = latest.current;
-        const depth = entryOf(at.state)?.depth ?? 0;
-        const next = replace ? entryOf(at.state) : { ...entry, depth: depth + 1 };
+        const now = entryNow(at);
+        // Pressed again, or something else, before the page opened shows: that
+        // one's entry is used, or leaving would lead back to it.
+        const instead = replace || (now.ahead && !!now.entry);
+        const next = instead ? now.entry : { ...entry, depth: (now.entry?.depth ?? 0) + 1 };
         // The account the entry was made for goes on with it (`switchState`).
-        navigate(withSettings(at, address), { replace, state: { ...at.state, [ENTRY]: next } });
+        navigate(withSettings(at, address), {
+          replace: instead,
+          state: { ...at.state, [ENTRY]: next },
+        });
       });
     // The settings' own entries of this tab, when the page under them is in
     // its history too: going back over them all returns to it as it was.
-    const ownEntries = () => {
-      const depth = entryOf(latest.current.state)?.depth ?? 0;
+    const ownEntries = (depth = 0) => {
       const { idx } = (window.history.state ?? {}) as { idx?: unknown };
       return typeof idx === 'number' && idx >= depth ? depth : 0;
     };
@@ -83,11 +123,12 @@ export const useSettingsPlace = (): SettingsPlaceControl => {
           goOn?.();
           return;
         }
-        const own = ownEntries();
+        const { ahead, entry } = entryNow(at);
+        // They were left already, which does not show yet.
+        if (ahead && !entry) return;
+        const own = ownEntries(entry?.depth);
         if (own > 0) {
-          // Once the router has seen where the step led.
-          if (goOn) window.addEventListener('popstate', () => setTimeout(goOn), { once: true });
-          navigate(-steps(own));
+          takeStepBack(() => navigate(-steps(own)), goOn);
           return;
         }
         navigate(withoutSettings(at), {
@@ -104,13 +145,17 @@ export const useSettingsPlace = (): SettingsPlaceControl => {
       goBack: () => {
         const at = latest.current;
         const from = settingsAddress(at.search)?.from;
-        if (entryOf(at.state)?.linked) navigate(-1);
+        const { ahead, entry } = entryNow(at);
+        if (ahead) return;
+        if (entry?.linked) takeStepBack(() => navigate(-1));
         else if (from) go(from, { replace: true });
       },
       toMenu: () => {
         const at = latest.current;
         const { room, account } = settingsAddress(at.search) ?? {};
-        if (entryOf(at.state)?.overMenu) navigate(-1);
+        const { ahead, entry } = entryNow(at);
+        if (ahead) return;
+        if (entry?.overMenu) takeStepBack(() => navigate(-1));
         else go({ room, account }, { replace: true });
       },
       stepBack: () => leave(() => 1),
