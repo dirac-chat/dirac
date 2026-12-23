@@ -53,6 +53,49 @@ composerSuite((check) => {
     assert.deepEqual(await composer.texts(), []);
   });
 
+  check('words sent at once wait for the file still being read', {}, async (composer) => {
+    await composer.open('Attic');
+    const { page } = composer;
+    await composer.write('Look at this');
+    await composer.holdReading();
+    await composer.attach(words('a.txt'));
+    await composer.send();
+    await page.waitForTimeout(200);
+    assert.deepEqual(await composer.went(), []);
+    await composer.holds('Look at this');
+    await composer.letRead();
+    await composer.sent([ATTIC, 'a.txt']);
+    assert.equal((await composer.files())[0].content.body, 'Look at this');
+    await composer.holds('');
+
+    // Who writes on is not done yet.
+    await composer.write('And');
+    await composer.holdReading();
+    await composer.attach(words('b.txt'));
+    await composer.send();
+    await composer.write(' this');
+    await composer.letRead();
+    await composer.has('b.txt');
+    await page.waitForTimeout(200);
+    await composer.holds('And this');
+    await composer.sent([ATTIC, 'a.txt']);
+    await composer.send();
+    await composer.sent([ATTIC, 'a.txt'], [ATTIC, 'b.txt']);
+
+    // Who left the room meanwhile finds it there, not sent.
+    await composer.write('Third');
+    await composer.holdReading();
+    await composer.attach(words('c.txt'));
+    await composer.send();
+    await composer.open('Trail Notes');
+    await composer.letRead();
+    await page.waitForTimeout(200);
+    await composer.open('Attic');
+    await composer.has('c.txt');
+    await composer.holds('Third');
+    await composer.sent([ATTIC, 'a.txt'], [ATTIC, 'b.txt']);
+  });
+
   check('and after several files as a message of their own', {}, async (composer) => {
     await composer.open('Attic');
     await composer.attach(words('a.txt'), words('b.txt'));

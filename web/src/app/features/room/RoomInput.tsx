@@ -457,6 +457,10 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       removeItem: removeUploadItem,
     });
 
+    // How many times files given to a draft are still being read, and the
+    // message that was sent meanwhile: it goes once they are on the board.
+    const readingRef = useRef(new Map<string, number>());
+    const sendWhenReadRef = useRef<{ draftId: string; children: Descendant[] }>(undefined);
     const handedAtom = roomIdToHandedFilesAtomFamily(draftId);
     const handleFiles = useCallback(
       async (files: File[], folders: string[] = []) => {
@@ -474,8 +478,13 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
           return;
         }
         setUploadBoard(true);
+        const reading = readingRef.current;
+        reading.set(draftId, (reading.get(draftId) ?? 0) + 1);
         const built = await buildUploadItems(files);
+        reading.set(draftId, (reading.get(draftId) ?? 1) - 1);
         const fileItems = built.filter((item) => item !== undefined);
+        // The message was to go with a file that it does not get.
+        if (fileItems.length === 0) sendWhenReadRef.current = undefined;
         fileItems.forEach((item) => uploadDraftsRef.current.set(item.id, draftId));
         setSelectedFiles({
           type: 'PUT',
@@ -1001,6 +1010,11 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
         return;
       }
 
+      if (readingRef.current.get(draftId)) {
+        sendWhenReadRef.current = { draftId, children: editor.children };
+        return;
+      }
+
       const commandName = getBeginCommand(editor);
       let plainText = toPlainText(editor.children, isMarkdown).trim();
       let customHtml = trimCustomHtml(
@@ -1183,6 +1197,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       sendTypingStatus(false);
     }, [
       canSend,
+      draftId,
       ownUserId,
       roomId,
       movedTextsRoom,
@@ -1210,6 +1225,14 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       canPoll,
       maxUploadSize,
     ]);
+
+    // Not when the person left, or wrote on: then it waits for the next Enter.
+    useEffect(() => {
+      const waiting = sendWhenReadRef.current;
+      if (!waiting || readingRef.current.get(waiting.draftId)) return;
+      sendWhenReadRef.current = undefined;
+      if (waiting.draftId === draftId && waiting.children === editor.children) submit();
+    }, [selectedFiles, draftId, editor, submit]);
 
     const handleKeyDown: KeyboardEventHandler = useCallback(
       (evt) => {
