@@ -6,7 +6,7 @@
 //! [`Active::member_now`]). Nothing is asked of the homeserver for it.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::{Arc, Mutex},
 };
 
@@ -154,6 +154,9 @@ pub(crate) struct MembersTold {
     newest: Mutex<HashMap<OwnedRoomId, OwnedEventId>>,
     /// Of whom what is told changed.
     changed: broadcast::Sender<Changed>,
+    /// How often the members of a room were read ([`Active::members_now`]).
+    #[cfg(test)]
+    pub(super) read: std::sync::atomic::AtomicUsize,
 }
 
 /// In one room, the members of whom what is told changed.
@@ -171,6 +174,8 @@ impl Default for MembersTold {
             // One sync after an absence tells of hundreds of rooms. Whoever
             // misses one has to look at every room of the account.
             changed: broadcast::channel(1024).0,
+            #[cfg(test)]
+            read: Default::default(),
         }
     }
 }
@@ -277,13 +282,20 @@ impl MembersTold {
         user: Option<&str>,
     ) -> Vec<Value> {
         let text = |event: &Value, key: &str| Some(event.get(key)?.as_str()?.to_owned());
-        for (user_id, told) in self.in_room(room_id) {
+        let told_here = self.in_room(room_id);
+        if told_here.is_empty() {
+            return stored;
+        }
+        let places: HashMap<String, usize> = stored
+            .iter()
+            .enumerate()
+            .filter_map(|(at, event)| Some((text(event, "state_key")?, at)))
+            .collect();
+        for (user_id, told) in told_here {
             if user.is_some_and(|user| user != user_id.as_str()) {
                 continue;
             }
-            let at = stored
-                .iter()
-                .position(|event| text(event, "state_key").as_deref() == Some(user_id.as_str()));
+            let at = places.get(user_id.as_str()).copied();
             let over = at.and_then(|at| text(&stored[at], "event_id"));
             if over.as_deref() != told.over.as_deref().map(|id| id.as_str()) {
                 continue;
@@ -406,6 +418,8 @@ impl Active {
     /// The room's members, whatever their membership, as far as this device
     /// knows them: the stored ones, with what the timeline told since.
     pub(super) async fn members_now(&self, room: &Room) -> Result<Vec<Member>> {
+        #[cfg(test)]
+        let _ = (self.members_told.read).fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let stored = room
             .members_no_sync(RoomMemberships::all())
             .await
@@ -416,9 +430,15 @@ impl Active {
             return Ok(members);
         }
         let levels = room.power_levels_or_default().await;
-        let mut names = Vec::new();
+        // Both can be thousands: each member is looked up, not looked for.
+        let at: HashMap<&UserId, usize> = stored
+            .iter()
+            .enumerate()
+            .map(|(at, member)| (member.user_id(), at))
+            .collect();
+        let mut names = HashSet::new();
         for (user_id, told) in told {
-            let of_theirs = stored.iter().position(|m| m.user_id() == user_id);
+            let of_theirs = at.get(&*user_id).copied();
             if of_theirs.and_then(|at| stored[at].event().event_id()) != told.over.as_deref() {
                 continue;
             }
@@ -450,14 +470,17 @@ impl Active {
             }
         }
         // Two of one name are told apart by their IDs.
-        for name in names {
-            let of_name = |m: &&mut Member| {
-                matches!(m.membership, Membership::Joined | Membership::Invited)
-                    && m.display_name.as_ref() == Some(&name)
-            };
-            let ambiguous = members.iter_mut().filter(of_name).count() > 1;
-            for shown in members.iter_mut().filter(of_name) {
-                shown.name_ambiguous = ambiguous;
+        let named = |member: &Member| {
+            let here = matches!(member.membership, Membership::Joined | Membership::Invited);
+            names.get(member.display_name.as_ref().filter(|_| here)?)
+        };
+        let mut times: HashMap<&String, usize> = HashMap::new();
+        for name in members.iter().filter_map(named) {
+            *times.entry(name).or_default() += 1;
+        }
+        for member in &mut members {
+            if let Some(name) = named(member) {
+                member.name_ambiguous = times[name] > 1;
             }
         }
         Ok(members)

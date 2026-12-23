@@ -289,6 +289,12 @@ impl MemberFetches {
         self.last.lock().unwrap().entry(key).or_default().clone()
     }
 
+    /// A member of the room was stored where no sync told of it: whoever shows
+    /// the list reads it again.
+    pub(super) fn stored(&self, room_id: &RoomId) {
+        let _ = self.came.send(room_id.to_owned());
+    }
+
     /// The account joined the room anew: its list may be fetched at once.
     pub(super) fn joined_anew(&self, room_id: &RoomId) {
         self.left(room_id);
@@ -850,6 +856,9 @@ impl Active {
         let mut updates = room.subscribe_to_updates();
         let mut came = self.member_fetches.came.subscribe();
         let mut told = self.members_told.subscribe();
+        // The members as stored, whose names and levels a sync changed.
+        let mut stored = room.room_member_updates_sender.subscribe();
+        let mut ignored = self.client.subscribe_to_ignore_user_list_changes();
         let mut differ = KeyedDiffer::new();
 
         let keyed = |members: &[Member]| {
@@ -916,15 +925,31 @@ impl Active {
             let of_another = |changed: std::result::Result<OwnedRoomId, RecvError>| {
                 changed.is_ok_and(|changed| changed != room.room_id())
             };
+            // Only what changes a member has the list read again: a large
+            // room's takes long, and most of what a sync brings is messages.
             tokio::select! {
                 update = updates.recv() => match update {
                     Ok(RoomUpdate::Joined { updates, .. }) => {
                         skipped |= updates.timeline.limited;
+                        // A deletion takes the name out of a member event.
+                        let deletes = |event: &TimelineEvent| {
+                            event.raw().get_field::<String>("type").ok().flatten().as_deref()
+                                == Some("m.room.redaction")
+                        };
+                        if !updates.timeline.limited
+                            && !updates.timeline.events.iter().any(deletes)
+                        {
+                            continue;
+                        }
                     }
                     Err(RecvError::Lagged(_)) => skipped = true,
                     Ok(_) => {}
                     Err(RecvError::Closed) => return Ok(()),
                 },
+                changed = stored.recv() => if matches!(changed, Err(RecvError::Closed)) {
+                    return Ok(());
+                },
+                Some(_) = ignored.next() => {}
                 changed = came.recv() => if of_another(changed) {
                     continue;
                 },
@@ -944,6 +969,10 @@ impl Active {
             if room.are_members_synced() {
                 skipped = false;
             }
+            // What was told until now is in what is read now.
+            crate::util::drain(&mut stored);
+            crate::util::drain(&mut came);
+            crate::util::drain(&mut told);
             let members = self.members_now(&room).await?;
             send(&mut differ, &mut complete, members);
         }
@@ -4005,6 +4034,105 @@ mod member_list_tests {
         assert_eq!(room.state(), RoomState::Joined);
         listed(BOB).await;
 
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Reading the members of a large room takes long: an open list reads them
+    /// again for what changes one, not for every message of the room.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn messages_do_not_have_an_open_list_read_again() {
+        use crate::account::members_told::tests::sync as sync_state;
+        const ME: &str = "@me:example.org";
+        let (account, active, dir, _) = crate::account::auth::tests::signed_in(|received| {
+            if received.method == "POST" && received.path.contains("/join") {
+                Some((200, json!({ "room_id": HALL })))
+            } else if received.path.ends_with("/members") {
+                Some((
+                    200,
+                    json!({ "chunk": [
+                        member_event(ME, "Me", "join", 1),
+                        member_event(ANN, "Ann", "join", 2),
+                    ] }),
+                ))
+            } else {
+                None
+            }
+        })
+        .await;
+        active
+            .client
+            .join_room_by_id(&RoomId::parse(HALL).unwrap())
+            .await
+            .expect("joined");
+        let read = &active.members_told.read;
+        let reads = || read.load(std::sync::atomic::Ordering::SeqCst);
+        let (stream, mut messages) = open_list(&active);
+        told(&mut messages, ANN, |_| true).await;
+        sync_state(&active, &[], &[member_event(ANN, "Anna", "join", 3)], false).await;
+        told(&mut messages, ANN, |row| row["displayName"] == "Anna").await;
+
+        let before = reads();
+        assert!(before > 0, "nothing is counted");
+        for n in 0..30 {
+            let said = json!({
+                "type": "m.room.message", "event_id": format!("$said{n}"), "sender": ANN,
+                "origin_server_ts": 10 + n, "content": { "msgtype": "m.text", "body": "x" },
+            });
+            sync(&active, vec![said], false, 2).await;
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        sync_state(
+            &active,
+            &[],
+            &[member_event(ANN, "Annie", "join", 50)],
+            false,
+        )
+        .await;
+        told(&mut messages, ANN, |row| row["displayName"] == "Annie").await;
+        let read = reads() - before;
+        assert!(read <= 3, "read {read} times");
+
+        // Everything else that changes a row still does: here the deletion of
+        // an invitation that gave someone a name.
+        const CAT: &str = "@cat:example.org";
+        let mut invited = member_event(CAT, "Cat", "invite", 51);
+        invited["sender"] = ANN.into();
+        sync_state(&active, &[], &[invited], false).await;
+        told(&mut messages, CAT, |row| row["displayName"] == "Cat").await;
+        let deleted = json!({
+            "type": "m.room.redaction", "event_id": "$deleted", "sender": ANN,
+            "origin_server_ts": 52, "redacts": format!("${CAT}51"),
+            "content": { "redacts": format!("${CAT}51") },
+        });
+        sync(&active, vec![deleted], false, 2).await;
+        told(&mut messages, CAT, |row| row["displayName"].is_null()).await;
+        let levels = json!({
+            "type": "m.room.power_levels", "event_id": "$levels", "sender": ME, "state_key": "",
+            "origin_server_ts": 52, "content": { "users": { ANN: 50 } },
+        });
+        let created = json!({
+            "type": "m.room.create", "event_id": "$created", "sender": ME, "state_key": "",
+            "origin_server_ts": 1, "content": { "room_version": "11" },
+        });
+        sync_state(&active, &[], &[created, levels], false).await;
+        told(&mut messages, ANN, |row| row["powerLevel"] == 50).await;
+        let mut ignores = http::Response::new("2".to_owned());
+        ignores.extensions.account_data.global = vec![
+            Raw::new(&json!({
+                "type": "m.ignored_user_list", "content": { "ignored_users": { ANN: {} } },
+            }))
+            .unwrap()
+            .cast_unchecked(),
+        ];
+        active
+            .client
+            .process_sliding_sync_test_helper(&ignores, &Default::default())
+            .await
+            .unwrap();
+        told(&mut messages, ANN, |row| row["ignored"] == true).await;
+
+        stream.abort();
         account.shutdown().await;
         let _ = std::fs::remove_dir_all(dir);
     }

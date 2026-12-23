@@ -588,6 +588,7 @@ impl Active {
             if !recorded {
                 continue;
             }
+            self.member_fetches.stored(room_id);
             if before != after {
                 tracing::info!(room = %room_id, ?before, ?after, "recorded the account's membership");
                 self.search_membership_recorded(room_id.as_str(), after == RoomState::Joined)

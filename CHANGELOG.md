@@ -10,6 +10,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - When you leave a room and join it again, its member list shows who is there now. It could show who was there before you left, for up to an hour.
 - A homeserver that never says whether you are still in one of your rooms is asked less and less often. Dirac asked every two seconds for as long as it ran.
 - When a homeserver leaves many of your rooms out of what it sends, Dirac asks for all of them in turn. It asked for the same 20 each time, and the others stayed missing.
+- In a room with many thousands of members, messages no longer slow Dirac down while the member list is open. It read the whole list again for every one.
 
 ## [v2.0.0-alpha.19] - 2026-12-23
 

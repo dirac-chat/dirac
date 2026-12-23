@@ -99,6 +99,13 @@ pub fn random_id() -> String {
         .to_ascii_lowercase()
 }
 
+/// Takes out of the channel what waits there, for who is about to read all it
+/// tells of anew.
+pub(crate) fn drain<T: Clone>(told: &mut tokio::sync::broadcast::Receiver<T>) {
+    use tokio::sync::broadcast::error::TryRecvError;
+    while matches!(told.try_recv(), Ok(_) | Err(TryRecvError::Lagged(_))) {}
+}
+
 /// Turns successive full states of a keyed collection into the operations
 /// that lead from one to the next.
 pub struct KeyedDiffer<T> {
