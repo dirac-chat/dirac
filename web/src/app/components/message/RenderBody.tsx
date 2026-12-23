@@ -52,5 +52,9 @@ export function RenderBody({
   if (cleanBody) {
     return customBodyJSX;
   }
+  // What is around it was made for HTML, which joins lines.
+  if (customBody !== undefined) {
+    return <span style={{ whiteSpace: 'pre-wrap' }}>{plainBodyJSX}</span>;
+  }
   return plainBodyJSX;
 }

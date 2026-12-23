@@ -23,6 +23,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Messages dated far beyond any calendar no longer have a date line between each two of them.
 - Where the browser refuses Dirac the clipboard, or a page has none, copied text keeps its line breaks and its full length, and the focus stays where it was.
 - Bold text from some other apps and bridges is as bold as Dirac's own. It could hardly be told from normal text.
+- A message whose formatted text is empty or cannot be shown keeps its line breaks. All of it stood in one line.
 - Underscores within a word stay as they are, as in `my_file_name.txt`. A part of the word went out in italics or underlined, without its underscores.
 - A row of signs such as `____` or `*****`, and a sum such as `2 * 3 * 4`, go out as you type them. Some of the signs were lost and turned the rest into italics. Bold within italics works, too: `*one **two** three*`.
 - A link you type to an address with brackets, such as `[Harbor](https://example.org/Harbor_(town))`, leads there. The address ended at the first closing bracket.

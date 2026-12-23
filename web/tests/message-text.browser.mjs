@@ -134,11 +134,12 @@ await check('formatted text of the wrong kind gives way to the plain one', async
   const [empty, number, nothing] = await show(
     html('', 'plain one'),
     html(7, 'plain two'),
-    html('<!-- a note --><script>hidden()</script>', 'plain three')
+    html('<!-- a note --><script>hidden()</script>', 'plain three\n\n  and more')
   );
   assert.deepEqual(await words(empty), ['plain one']);
   assert.deepEqual(await words(number), ['plain two']);
-  assert.deepEqual(await words(nothing), ['plain three']);
+  // The lines of plain text are lines here, too.
+  assert.deepEqual(await words(nothing), ['plain three', 'and more']);
 });
 
 await check('one to ten emoji alone are large, with words they are not', async () => {
