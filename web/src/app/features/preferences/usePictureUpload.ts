@@ -140,13 +140,17 @@ export const usePictureUpload = (save: (mxc: string) => Promise<unknown>, of?: P
     }
   }, [key, say, media, uploader, askLimit, reportFailure]);
 
-  const choose = useCallback(async () => {
-    const file = await selectFile('image/*');
-    if (!file) return;
-    giveUp(key);
-    uploads.set(key, { file });
-    await go();
-  }, [key, go]);
+  const choose = useCallback(
+    async (chosen?: () => void) => {
+      const file = await selectFile('image/*');
+      if (!file) return;
+      chosen?.();
+      giveUp(key);
+      uploads.set(key, { file });
+      await go();
+    },
+    [key, go]
+  );
   const cancel = useCallback(() => {
     giveUp(key);
     say();

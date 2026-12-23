@@ -1014,6 +1014,28 @@ check('Account: a picture that did not go up is given up with Remove', async (vi
   await done();
 });
 
+check('Account: a refused removal is said until another picture is chosen', async (view) => {
+  const { page, row, done } = await open(view, { at: 'settings=account' });
+  const picture = row('picture');
+  await inWorld(
+    page,
+    `world.profile({ avatarUrl: 'mxc://harbor.example/old' });
+     world.refuse('profile.setAvatar', 'The homeserver is away')`
+  );
+  await picture.getByRole('button', { name: 'Remove the picture of Mika Arai' }).click();
+  await picture.getByText('The homeserver is away').waitFor();
+  await inWorld(
+    page,
+    `world.backend.handle('profile.setAvatar', ({ url }) => { world.profile({ avatarUrl: url }); return null; })`
+  );
+  const change = picture.getByRole('button', { name: 'Change the picture of Mika Arai' });
+  await chooseFiles(page, change, 'tests/fixtures/pack-media/small.png');
+  await eventually(async () => (await asked(page, 'profile.setAvatar')).length, 2);
+  await change.waitFor();
+  assert.equal(await picture.getByRole('alert').count(), 0);
+  await done();
+});
+
 /** Opens another page than the settings, or the settings at `at`. */
 const goTo = (page, at = '') =>
   page.evaluate((to) => {

@@ -64,7 +64,8 @@ export function PictureRow({
             icon={Icons.Photo}
             label={`Change the picture of ${of}`}
             disabled={removing.busy}
-            onClick={() => upload.choose().catch(() => undefined)}
+            // One that was not removed is replaced now.
+            onClick={() => upload.choose(removing.clear).catch(() => undefined)}
           >
             Change
           </Act>
