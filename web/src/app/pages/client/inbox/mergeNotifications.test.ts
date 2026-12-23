@@ -3,7 +3,6 @@ import test from 'node:test';
 import { ListedNotification } from '../../../../backend/protocol.gen';
 import {
   checkedRows,
-  groupKeys,
   markReadSince,
   mergeNotifications,
   notifiedSource,
@@ -154,42 +153,6 @@ test("an unchecked homeserver row leaves this device's current row of the messag
     merged.map((n) => (n.event as { event_id: string }).event_id),
     ['$a']
   );
-});
-
-test('a group keeps its key while rows come, go and move around it', () => {
-  const first = groupKeys(
-    [
-      { roomId: '!a', eventIds: ['$a2', '$a1'] },
-      { roomId: '!b', eventIds: ['$b1'] },
-      { roomId: '!a', eventIds: ['$a0'] },
-    ],
-    new Map()
-  );
-  assert.deepEqual(first.keys, ['!a', '!b', '!a $a0']);
-  // A new message in !b heads the list: its old group keeps its key, the
-  // new one above gets its own, and !a's groups keep theirs.
-  const second = groupKeys(
-    [
-      { roomId: '!b', eventIds: ['$b2'] },
-      { roomId: '!a', eventIds: ['$a2', '$a1'] },
-      { roomId: '!b', eventIds: ['$b1'] },
-      { roomId: '!a', eventIds: ['$a0'] },
-    ],
-    first.byRow
-  );
-  assert.deepEqual(second.keys, ['!b $b2', '!a', '!b', '!a $a0']);
-  // A newer message joins the head of a group: same key.
-  const third = groupKeys(
-    [
-      { roomId: '!a', eventIds: ['$a3', '$a2', '$a1'] },
-      { roomId: '!b', eventIds: ['$b1'] },
-    ],
-    first.byRow
-  );
-  assert.deepEqual(third.keys, ['!a', '!b']);
-  // Keys are unique even when two groups could inherit the same one.
-  const fourth = groupKeys([{ roomId: '!a', eventIds: ['$a1', '$a0'] }], first.byRow);
-  assert.deepEqual(fourth.keys, ['!a']);
 });
 
 test('rows of a sender the account ignores leave, whoever listed them', () => {

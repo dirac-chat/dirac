@@ -1,2 +1,2 @@
-export * from './Notifications';
-export * from './Invites';
+export { Notifications } from './NotificationsPage';
+export { Invites } from './Invites';
