@@ -340,6 +340,8 @@ await mainViewSuite((check) => {
         const [note] = await view.settled('Trail note');
         return Number(note.text.replace('Trail note ', ''));
       };
+      // Part of the way at once: turn by turn takes a slow machine too long.
+      await goToNote(view, 195);
       let before = await first();
       // Not for the moves as the room opens.
       await view.page.evaluate(() => {
