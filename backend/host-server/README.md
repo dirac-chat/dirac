@@ -85,7 +85,7 @@ Calls go through the server by default (`DIRAC_SERVER_CALLS=relay`), so browsers
 
 With calls `relay`, the default, a call reaches nothing but the server from the browser, its media included:
 
-- The call's audio and video go through a TURN relay built into the server: the browser may use no other route (`iceTransportPolicy: relay`) and sends its media to the server only, which sends it on to the SFU. Each browser gets a user name and password for it with the call's page, good for a day and only for a signed-in browser.
+- The call's audio and video go through a TURN relay built into the server: the browser may use no other route (`iceTransportPolicy: relay`) and sends its media to the server only, which sends it on to the SFU. Each browser gets a user name and password for it with the call's page, good for a day or until that browser signs out.
 
 The call service and the SFU see the server's address (or its VPN's, below), never the device's. What it costs:
 

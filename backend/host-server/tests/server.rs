@@ -314,3 +314,59 @@ async fn the_log_names_a_calls_server_alone() {
     assert!(log.contains(&nobody.to_string()), "{log}");
     assert!(!log.contains("not-for-the-log"), "{log}");
 }
+
+/// Signing out ends the call a browser is in: its signaling closes, as its
+/// tabs' sockets do, and another browser's goes on.
+#[tokio::test]
+async fn signing_out_ends_a_browsers_call() {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest};
+    let running = Running::start("sign-out").await;
+    // A call's server that says back what it is told.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let sfu = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+                while let Some(Ok(message)) = socket.next().await {
+                    if message.is_text() && socket.send(message).await.is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+    });
+    let mut calls = Vec::new();
+    for _ in 0..2 {
+        let (_, cookie) = sign_in(&running, SECRET, &[]).await;
+        learn_sfu(&running, &cookie, sfu).await;
+        let to = relayed(&running, "/_dirac/relay/socket", &format!("ws://{sfu}/rtc"));
+        let mut request = to.replacen("http", "ws", 1).into_client_request().unwrap();
+        for (name, value) in from_the_frame(&running, &cookie) {
+            request.headers_mut().insert(name.unwrap(), value);
+        }
+        let (mut socket, _) = tokio_tungstenite::connect_async(request).await.unwrap();
+        socket.send(Message::text("offer")).await.unwrap();
+        assert_eq!(
+            socket.next().await.unwrap().unwrap(),
+            Message::text("offer")
+        );
+        calls.push((cookie, socket));
+    }
+    let (mut goes_on, mut ends) = (calls.pop().unwrap(), calls.pop().unwrap());
+    let out = client()
+        .post(running.url("/_dirac/signout"))
+        .headers(from_the_frame(&running, &ends.0))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(out.status(), 303);
+    let last = tokio::time::timeout(PATIENCE, ends.1.next())
+        .await
+        .expect("the call ends");
+    assert!(!matches!(last, Some(Ok(Message::Text(_)))), "{last:?}");
+    goes_on.1.send(Message::text("still here")).await.unwrap();
+    let said = goes_on.1.next().await.unwrap().unwrap();
+    assert_eq!(said, Message::text("still here"));
+}

@@ -511,6 +511,32 @@ impl Server {
             .find_map(|token| Some((token.to_owned(), self.auth.live(token)?)))
     }
 
+    /// Resolves once the session of the cookie value `token` was signed out,
+    /// or the server stops: what that browser has open ends then.
+    pub(crate) fn session_over(
+        self: &Arc<Self>,
+        token: String,
+    ) -> impl Future<Output = ()> + Send + 'static {
+        use tokio::sync::broadcast::error::RecvError;
+        let server = self.clone();
+        let mut closing = self.closing.subscribe();
+        let mut signed_out = self.signed_out.subscribe();
+        async move {
+            let key = auth::Auth::session_key(&token);
+            // It may have ended before this listened, or while it missed who.
+            while server.auth.check(&token) {
+                tokio::select! {
+                    _ = closing.wait_for(|closing| *closing) => return,
+                    gone = signed_out.recv() => match gone {
+                        Ok(gone) if gone == key => return,
+                        Err(RecvError::Closed) => return,
+                        Ok(_) | Err(RecvError::Lagged(_)) => {}
+                    },
+                }
+            }
+        }
+    }
+
     /// Stops every account's sync, before the process exits.
     pub async fn shutdown(&self) {
         #[cfg(feature = "turn")]
@@ -686,7 +712,9 @@ async fn app_route(State(server): State<Arc<Server>>, request: Request) -> Respo
                 let host = server.config.turn_host.clone().or(page_host);
                 #[cfg(feature = "turn")]
                 let ice = server.turn.as_ref().map(|turn| {
-                    let (username, credential) = turn.credentials();
+                    let session = request.extensions().get::<Session>();
+                    let Session(session) = session.expect("the guard runs first");
+                    let (username, credential) = turn.credentials(session);
                     relay::TurnIce {
                         port: turn.port,
                         username,

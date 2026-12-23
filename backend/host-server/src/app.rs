@@ -130,8 +130,11 @@ pub(crate) async fn command(
 }
 
 /// `GET /_dirac/app/notices`: the app's notices, as server-sent events,
-/// from now on.
-pub(crate) async fn notices(State(server): State<Arc<Server>>) -> Response<Body> {
+/// from now on until this browser signs out.
+pub(crate) async fn notices(
+    State(server): State<Arc<Server>>,
+    Extension(session): Extension<crate::Session>,
+) -> Response<Body> {
     let Some(bridge) = server.app_bridge() else {
         return crate::web::status(StatusCode::NOT_FOUND, "not found");
     };
@@ -151,7 +154,8 @@ pub(crate) async fn notices(State(server): State<Arc<Server>>) -> Response<Body>
         }
     })
     .map(|line| Ok::<_, std::io::Error>(axum::body::Bytes::from(line)));
-    let mut response = Response::new(Body::from_stream(opened.chain(stream)));
+    let over = server.session_over(session.0);
+    let mut response = Response::new(Body::from_stream(opened.chain(stream).take_until(over)));
     let headers = response.headers_mut();
     headers.insert(
         header::CONTENT_TYPE,

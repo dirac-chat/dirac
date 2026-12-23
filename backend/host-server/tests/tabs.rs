@@ -433,7 +433,15 @@ async fn only_a_browser_the_app_let_in_gets_in_and_stays_in() {
         Ok(101)
     );
 
-    // Signing this browser out ends its session.
+    // Signing this browser out ends its session, and what it hears of the
+    // app.
+    let mut notices = client
+        .get(tabs.url("/_dirac/app/notices"))
+        .header("cookie", &cookie)
+        .send()
+        .await
+        .unwrap();
+    assert!(notices.chunk().await.unwrap().is_some());
     let out = client
         .post(tabs.url("/_dirac/signout"))
         .header("cookie", &cookie)
@@ -449,6 +457,8 @@ async fn only_a_browser_the_app_let_in_gets_in_and_stays_in() {
         .await
         .unwrap();
     assert_eq!(gone.status(), 401);
+    let after = tokio::time::timeout(Duration::from_secs(10), notices.chunk()).await;
+    assert!(after.expect("the notices end").unwrap().is_none());
 
     // Turning the tabs off signs every browser out.
     let token = tabs.server.tabs().unwrap().mint();

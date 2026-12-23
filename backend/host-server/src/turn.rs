@@ -6,15 +6,17 @@
 //!
 //! Each browser gets a user name and password from the page that starts a
 //! call ([`Turn::credentials`]): the user name is when they stop being
-//! good, the password a keyed hash of it with a key the process makes when
-//! it starts, so that nothing is stored and a restart ends them all. Only
-//! a signed-in browser is handed them. The relay sends to public addresses
-//! only, unless [`Config::relay_private`](crate::Config::relay_private) is
-//! set, and passes on nothing from any other.
+//! good and which session they are for, the password a keyed hash of it with
+//! a key the process makes when it starts, so that nothing is stored and a
+//! restart ends them all. Only a signed-in browser is handed them, and
+//! signing out ends them and its relays ([`Turn::sign_out`]). The relay
+//! sends to public addresses only, unless
+//! [`Config::relay_private`](crate::Config::relay_private) is set, and
+//! passes on nothing from any other.
 
 use std::{
     any::Any,
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     net::{IpAddr, Ipv4Addr, SocketAddr},
     sync::{Arc, Mutex},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -35,7 +37,7 @@ use turn::{
 use util::Conn;
 
 use crate::{
-    auth::counted_as,
+    auth::{Auth, counted_as},
     config::{canonical, public},
 };
 
@@ -53,6 +55,7 @@ const OPEN_ANSWERS: u32 = 50;
 pub struct Turn {
     server: Server,
     key: Arc<[u8; 32]>,
+    signed_out: SignedOut,
     /// The port browsers reach the relay at.
     pub port: u16,
 }
@@ -80,6 +83,7 @@ impl Turn {
         let mut key = [0u8; 32];
         getrandom::fill(&mut key).map_err(|e| format!("no randomness for the call relay: {e}"))?;
         let key = Arc::new(key);
+        let signed_out = SignedOut::default();
         let server = Server::new(ServerConfig {
             conn_configs: vec![ConnConfig {
                 conn: Arc::new(Front {
@@ -92,30 +96,75 @@ impl Turn {
                 }),
             }],
             realm: REALM.to_owned(),
-            auth_handler: Arc::new(Passwords { key: key.clone() }),
+            auth_handler: Arc::new(Passwords {
+                key: key.clone(),
+                signed_out: signed_out.clone(),
+            }),
             channel_bind_timeout: Duration::ZERO,
             alloc_close_notify: None,
         })
         .await
         .map_err(|e| format!("the call relay did not start: {e}"))?;
-        Ok(Self { server, key, port })
+        Ok(Self {
+            server,
+            key,
+            signed_out,
+            port,
+        })
     }
 
-    /// A user name and password for a browser, good for a day.
-    pub fn credentials(&self) -> (String, String) {
+    /// A user name and password for the browser of `session` (its cookie
+    /// value), good for a day.
+    pub fn credentials(&self, session: &str) -> (String, String) {
         let until = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .saturating_add(VALID_FOR)
             .as_secs();
-        let username = until.to_string();
+        let username = format!("{until}:{}", name_of(session));
         let password = password(&self.key, &username);
         (username, password)
+    }
+
+    /// Ends the user names given to `session` and the relays they opened.
+    pub async fn sign_out(&self, session: &str) {
+        let name = name_of(session);
+        {
+            let mut signed_out = self.signed_out.lock().unwrap();
+            signed_out.retain(|_, at| at.elapsed() < VALID_FOR);
+            signed_out.insert(name.clone(), Instant::now());
+        }
+        let Ok(open) = self.server.get_allocations_info(None).await else {
+            return;
+        };
+        let theirs: HashSet<String> = open
+            .into_values()
+            .map(|relay| relay.username)
+            .filter(|username| session_in(username) == Some(name.as_str()))
+            .collect();
+        for username in theirs {
+            let _ = self.server.delete_allocations_by_username(username).await;
+        }
     }
 
     pub async fn close(&self) {
         let _ = self.server.close().await;
     }
+}
+
+/// The names of the sessions signed out within [`VALID_FOR`], and when.
+type SignedOut = Arc<Mutex<HashMap<String, Instant>>>;
+
+/// What a session is called in its user names, which travel in the clear.
+fn name_of(session: &str) -> String {
+    let mut name = Auth::session_key(&Auth::session_key(session));
+    name.truncate(16);
+    name
+}
+
+/// The name of the session a user name is for.
+fn session_in(username: &str) -> Option<&str> {
+    username.split_once(':').map(|(_, session)| session)
 }
 
 /// HMAC-SHA-256 of `message` under `key`, in base64.
@@ -139,6 +188,7 @@ fn password(key: &[u8; 32], message: &str) -> String {
 /// Checks a browser's user name and password.
 struct Passwords {
     key: Arc<[u8; 32]>,
+    signed_out: SignedOut,
 }
 
 impl AuthHandler for Passwords {
@@ -148,7 +198,11 @@ impl AuthHandler for Passwords {
         realm: &str,
         _from: SocketAddr,
     ) -> Result<Vec<u8>, turn::Error> {
-        let until: u64 = username.parse().map_err(|_| turn::Error::ErrNoSuchUser)?;
+        let (until, session) = username.split_once(':').ok_or(turn::Error::ErrNoSuchUser)?;
+        let until: u64 = until.parse().map_err(|_| turn::Error::ErrNoSuchUser)?;
+        if self.signed_out.lock().unwrap().contains_key(session) {
+            return Err(turn::Error::ErrNoSuchUser);
+        }
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
@@ -405,18 +459,80 @@ mod tests {
         let turn = Turn::start("127.0.0.1:0".parse().unwrap(), None, false)
             .await
             .unwrap();
-        let (username, secret) = turn.credentials();
+        let (username, secret) = turn.credentials("a");
         let handler = Passwords {
             key: turn.key.clone(),
+            signed_out: turn.signed_out.clone(),
         };
         let from: SocketAddr = "127.0.0.1:5000".parse().unwrap();
         assert_eq!(
             handler.auth_handle(&username, REALM, from).unwrap(),
             generate_auth_key(&username, REALM, &secret)
         );
-        assert!(handler.auth_handle("1", REALM, from).is_err());
-        assert!(handler.auth_handle("someone", REALM, from).is_err());
-        assert!(handler.auth_handle("99999999999", REALM, from).is_err());
+        for other in [
+            "1:a",
+            "someone",
+            "someone:a",
+            "99999999999:a",
+            username.split(':').next().unwrap(),
+        ] {
+            assert!(handler.auth_handle(other, REALM, from).is_err(), "{other}");
+        }
+        turn.close().await;
+    }
+
+    /// A client of the relay, as a browser is one.
+    async fn browser(turn: &Turn, session: &str) -> turn::client::Client {
+        let (username, password) = turn.credentials(session);
+        let client = turn::client::Client::new(turn::client::ClientConfig {
+            stun_serv_addr: String::new(),
+            turn_serv_addr: format!("127.0.0.1:{}", turn.port),
+            username,
+            password,
+            realm: REALM.to_owned(),
+            software: String::new(),
+            rto_in_ms: 0,
+            conn: Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap()),
+            vnet: None,
+        })
+        .await
+        .unwrap();
+        client.listen().await.unwrap();
+        client
+    }
+
+    #[tokio::test]
+    async fn signing_out_ends_the_relays_of_that_browser_alone() {
+        let turn = Turn::start(
+            "127.0.0.1:0".parse().unwrap(),
+            Some(IpAddr::V4(Ipv4Addr::LOCALHOST)),
+            true,
+        )
+        .await
+        .unwrap();
+        let (one, other) = (browser(&turn, "one").await, browser(&turn, "other").await);
+        let given = turn.credentials("one").0;
+        let _relays = (
+            one.allocate().await.unwrap(),
+            other.allocate().await.unwrap(),
+        );
+        assert_eq!(
+            turn.server.get_allocations_info(None).await.unwrap().len(),
+            2
+        );
+        turn.sign_out("one").await;
+        let left = turn.server.get_allocations_info(None).await.unwrap();
+        let left: Vec<_> = left.values().map(|relay| relay.username.clone()).collect();
+        assert_eq!(left.len(), 1);
+        assert_eq!(session_in(&left[0]), Some(name_of("other").as_str()));
+        // Nor does a user name it still has open another.
+        let handler = Passwords {
+            key: turn.key.clone(),
+            signed_out: turn.signed_out.clone(),
+        };
+        let from: SocketAddr = "127.0.0.1:5000".parse().unwrap();
+        assert!(handler.auth_handle(&given, REALM, from).is_err());
+        assert!(handler.auth_handle(&left[0], REALM, from).is_ok());
         turn.close().await;
     }
 
@@ -479,7 +595,7 @@ mod tests {
                 let _ = answering.send_to(&buf[..size], from).await;
             }
         });
-        let (username, password) = turn.credentials();
+        let (username, password) = turn.credentials("a");
         let client = turn::client::Client::new(turn::client::ClientConfig {
             stun_serv_addr: String::new(),
             turn_serv_addr: format!("127.0.0.1:{}", turn.port),

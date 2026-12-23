@@ -247,6 +247,10 @@ pub(crate) async fn sign_out(
         .is_some_and(|r| r.https);
     if let Some(Session(token)) = request.extensions().get::<Session>() {
         server.auth.sign_out(token);
+        #[cfg(feature = "turn")]
+        if let Some(turn) = &server.turn {
+            turn.sign_out(token).await;
+        }
         // Nobody may be listening.
         let told = server
             .signed_out
