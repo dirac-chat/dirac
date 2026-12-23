@@ -113,7 +113,7 @@ await mainViewSuite((check) => {
     await latest.click();
     await view.sees(view.message('Later'));
     await latest.waitFor({ state: 'detached' });
-    await eventually(async () => (await view.asked('timeline.markRead')).at(-1).upTo, '$later');
+    await eventually(async () => (await view.asked('timeline.markRead')).at(-1)?.upTo, '$later');
   });
 
   check('unread messages come under a line that stays until Escape', {}, async (view) => {
