@@ -24,6 +24,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Where the browser refuses Dirac the clipboard, or a page has none, copied text keeps its line breaks and its full length, and the focus stays where it was.
 - Bold text from some other apps and bridges is as bold as Dirac's own. It could hardly be told from normal text.
 - Underscores within a word stay as they are, as in `my_file_name.txt`. A part of the word went out in italics or underlined, without its underscores.
+- A row of signs such as `____` or `*****`, and a sum such as `2 * 3 * 4`, go out as you type them. Some of the signs were lost and turned the rest into italics. Bold within italics works, too: `*one **two** three*`.
 - Bold, a spoiler, a link and other formatting can hold `code`. The signs around it went out as text, and what should have been a spoiler was open to everyone.
 - Code on one line can stand between three backticks, or any number of them, and then hold fewer. Three backticks on one line went out as code that said only "`".
 - A line that starts with a backslash and a sign, such as `\#`, keeps the backslash when you edit the message.

@@ -43,8 +43,22 @@ test('a mark alone, or with nothing between two, is text', () => {
   asItIs(inline, ['~one~', '|one|', '[a](ftp://example.org)', '[](https://example.org)']);
 });
 
+test('a row of signs, or one with a space beside it, is text', () => {
+  asItIs(inline, ['Name: ____', '***** five', '~~~~~', '||||||', '*** ___', '__________']);
+  asItIs(inline, ['2 * 3 * 4', 'a _ b _ c', '*a * b', '* a* b', '* * *', '_ _']);
+  all(inline, [
+    ['2 * 3 * 4 is *not* 2 * 5', '2 * 3 * 4 is <i>not</i> 2 * 5'],
+    ['____ **a** ____', '____ <b>a</b> ____'],
+    // A secret is one also with room around it.
+    ['|| a ||', '<span data-mx-spoiler> a </span>'],
+  ]);
+});
+
 test('formatting stands within other formatting', () => {
   all(inline, [
+    ['*a **b** c*', '<i>a <b>b</b> c</i>'],
+    ['*a **b***', '<i>a <b>b</b></i>'],
+    ['_a __b__ c_', '<i>a <u>b</u> c</i>'],
     ['**a _b_ c**', '<b>a <i>b</i> c</b>'],
     ['***both***', '<b><i>both</i></b>'],
     ['||~~a~~ *b*||', '<span data-mx-spoiler><s>a</s> <i>b</i></span>'],
