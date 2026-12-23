@@ -56,6 +56,24 @@ test('finds the users a message links to, from its latest edit', () => {
   );
 });
 
+test('a homeserver that does not answer keeps back no result', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const command = (async (method: string) =>
+    method === 'raw.request' ? new Promise(() => {}) : []) as unknown as RunCommand;
+  const item = {
+    rank: 0,
+    event: message('@far:example.org', { msgtype: 'm.text', body: 'hello' }),
+    context: { events_before: [], events_after: [], profile_info: {} },
+  };
+  const named = withStoredProfiles(command, [{ roomId: ROOM, items: [item] }]);
+  // Until it is asked, nothing waits.
+  await new Promise((resolve) => {
+    setImmediate(resolve);
+  });
+  t.mock.timers.tick(5_000);
+  assert.deepEqual(await named, [{ roomId: ROOM, items: [item] }]);
+});
+
 test('names mentioned users and senders the results came without', async () => {
   const { command, asked } = backend({
     '@marta:example.org': 'Marta Quill',

@@ -255,6 +255,25 @@ await mainViewSuite((check) => {
     assert.deepEqual(await watched(view), { gone: [], empty: 0 });
   });
 
+  check('what this device found does not wait for the homeserver', { at }, async (view) => {
+    await encrypt(view, TRAIL);
+    // Whoever left long ago is unknown here: the homeserver is asked for the name.
+    await view.world('push', TRAIL, {
+      id: '$far',
+      sender: '@faraway:example.org',
+      text: 'A distant note 7',
+    });
+    await view.world('hold', 'raw.request');
+    const asked = Date.now();
+    await search(view, 'note 7');
+    await row(view, '$far').waitFor();
+    assert.ok(Date.now() - asked < 6_000);
+    await count(view, '12 results');
+    await row(view, '$far').getByText('faraway', { exact: true }).waitFor();
+    await row(view, '$note-79').getByText('Ada Quill').waitFor();
+    await view.world('release', 'raw.request');
+  });
+
   check('results that come in between leave those shown as they are', { at }, async (view) => {
     const { page } = view;
     const now = await page.evaluate(() => window.world.now);

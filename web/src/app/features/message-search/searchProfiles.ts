@@ -79,6 +79,9 @@ const readHistoricalMember = async (
     : undefined;
 };
 
+/** How long results wait for the homeserver to say who wrote them. */
+const NAMES_WAIT_MS = 1_500;
+
 /**
  * Uses the room's current member profile for each sender. A homeserver's
  * search profile can describe the person when they sent the message. If lazy
@@ -88,6 +91,15 @@ export const withStoredProfiles = async (
   command: RunCommand,
   groups: ResultGroup[]
 ): Promise<ResultGroup[]> => {
+  // The homeserver is asked only for names and pictures here: slow or away,
+  // it keeps back no result, least of all those this device found itself.
+  let late: Promise<undefined> | undefined;
+  const inTime = <T>(read: Promise<T>): Promise<T | undefined> => {
+    late ??= new Promise((resolve) => {
+      setTimeout(resolve, NAMES_WAIT_MS);
+    });
+    return Promise.race([read, late]);
+  };
   const memberReads = new Map<string, MemberRead>();
   const readHomeserverState = homeserverStateReader(command);
   const readMember = (roomId: string, userId: string): MemberRead => {
@@ -138,7 +150,8 @@ export const withStoredProfiles = async (
               userId
             ).catch(() => undefined);
           }
-          const content = stored ?? (sender ? await member.fetched : undefined);
+          const content =
+            stored ?? (sender && member.fetched ? await inTime(member.fetched) : undefined);
           // No member event could be read: what the homeserver's search
           // supplied stays, rather than nothing.
           if (!content) return;
@@ -165,7 +178,7 @@ export const withStoredProfiles = async (
                   read = readHistoricalMember(command, group.roomId, event.event_id, userId);
                   member.historical.set(event.event_id, read);
                 }
-                atHit.set(event.event_id, profileOf(await read));
+                atHit.set(event.event_id, profileOf(await inTime(read)));
               })
             );
           }
