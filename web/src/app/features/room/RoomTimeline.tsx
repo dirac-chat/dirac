@@ -1341,6 +1341,7 @@ export function RoomTimeline({
   const allRowsRef = useRef(allRows);
   allRowsRef.current = allRows;
   const rangeRef = useRef<ItemRange>({ start: 0, end: 0 });
+  const rangeRowsRef = useRef(allRows);
   const range = useMemo<ItemRange>(() => {
     const count = allRows.length;
     const indexOf = (id: string) => allRows.findIndex((row) => row.item.id === id);
@@ -1356,8 +1357,21 @@ export function RoomTimeline({
     } else if (!own) {
       next = { start: live ? Math.max(0, count - latestRows) : 0, end: count };
     } else {
-      const first = indexOf(own.first);
-      const last = indexOf(own.last);
+      // An end that left the timeline gives way to the next row towards the
+      // middle that is still there.
+      const find = (end: string, step: 1 | -1) => {
+        let index = indexOf(end);
+        if (index >= 0) return index;
+        const before = rangeRowsRef.current;
+        let at = before.findIndex((row) => row.item.id === end);
+        while (index < 0 && at >= 0 && at + step >= 0 && at + step < before.length) {
+          at += step;
+          index = indexOf(before[at].item.id);
+        }
+        return index;
+      };
+      const first = find(own.first, 1);
+      const last = find(own.last, -1);
       const previous = rangeRef.current;
       const start = first >= 0 ? first : Math.min(previous.start, count);
       let end = last >= 0 ? last + 1 : Math.min(previous.end, count);
@@ -1367,6 +1381,7 @@ export function RoomTimeline({
     return next;
   }, [allRows, rowWindow, followBack, params, live, following, heldIds, latestRows]);
   rangeRef.current = range;
+  rangeRowsRef.current = allRows;
   const rows = useMemo(
     () =>
       range.start > 0 || range.end < allRows.length

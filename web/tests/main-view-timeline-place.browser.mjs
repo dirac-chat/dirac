@@ -4,6 +4,7 @@
 import assert from 'node:assert/strict';
 import { mainViewSuite } from './support/mainView.mjs';
 import {
+  goToNote,
   LAYOUTS,
   long,
   readTrail,
@@ -72,6 +73,27 @@ await mainViewSuite((check) => {
           .waitFor({ state: 'detached' });
         const after = await restingRows(view);
         assert.equal(after.find(({ id }) => id === kept.id)?.top, kept.top);
+      }
+    );
+
+    check(
+      `messages that leave the history far above move nothing${on}`,
+      { screen },
+      async (view) => {
+        // Up to where older messages were loaded, and more are mounted above.
+        await view.openRoom('Trail Notes');
+        await view.sees(view.message('Trail note 260'));
+        await goToNote(view, 175);
+        await view.message('Trail note 130').waitFor({ state: 'attached' });
+        const before = await restingRows(view);
+        const events = await view.world('eventsOf', TRAIL);
+        await view.world('history', TRAIL, events.slice(150), 110);
+        await view.message('Trail note 130').waitFor({ state: 'detached' });
+        assert.deepEqual(await restingRows(view), before);
+        // One by one from there on, and at the other end.
+        await view.world('remove', TRAIL, '$note-151');
+        await view.world('remove', TRAIL, '$note-260');
+        assert.deepEqual(await restingRows(view), before);
       }
     );
 

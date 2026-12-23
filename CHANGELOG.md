@@ -84,6 +84,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - When someone deletes the message you are editing, the message box has the focus. No field had it.
 - While you read further up, a reaction or an edit on the message cut off at the top moves nothing below it. All of it moved down.
 - When the message at the top of what you read is deleted, the others stay where they are. All of them jumped.
+- When messages far above leave the history of a room, what you read stays where it is.
 - An edit you have begun keeps what you typed while you scroll far away from it to look something up. It started over from the message.
 - A voice message or film goes on playing while you scroll far away from it. It stopped once its message was a few screens off.
 - With the keyboard alone, Page Up goes on through the whole history of a room. A few screens up, the keys did nothing any more.
