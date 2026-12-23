@@ -1,5 +1,6 @@
 /* eslint-disable jsx-a11y/alt-text */
 import React, {
+  ComponentProps,
   ComponentPropsWithoutRef,
   ReactEventHandler,
   ReactNode,
@@ -387,6 +388,21 @@ export function CodeBlock({ children, content }: { children: ChildNode[]; conten
   );
 }
 
+/**
+ * How the headings of a message show, and which they are on the page: below
+ * the page's own, which are of the first two levels.
+ */
+const HEADINGS: Partial<
+  Record<string, { as: 'h3' | 'h4' | 'h5' | 'h6'; size: ComponentProps<typeof Text>['size'] }>
+> = {
+  h1: { as: 'h3', size: 'H2' },
+  h2: { as: 'h4', size: 'H3' },
+  h3: { as: 'h5', size: 'H4' },
+  h4: { as: 'h6', size: 'H4' },
+  h5: { as: 'h6', size: 'H5' },
+  h6: { as: 'h6', size: 'H6' },
+};
+
 type HtmlParserParams = {
   linkifyOpts: LinkifyOpts;
   highlightRegex?: RegExp;
@@ -421,49 +437,10 @@ export const getHtmlParser = (
         const props = attributesToProps(attribs) as ReturnType<typeof attributesToProps> &
           Record<string, string>;
 
-        if (name === 'h1') {
+        const heading = HEADINGS[name];
+        if (heading) {
           return (
-            <Text {...props} className={css.Heading} size="H2">
-              {domToReact(children, opts)}
-            </Text>
-          );
-        }
-
-        if (name === 'h2') {
-          return (
-            <Text {...props} className={css.Heading} size="H3">
-              {domToReact(children, opts)}
-            </Text>
-          );
-        }
-
-        if (name === 'h3') {
-          return (
-            <Text {...props} className={css.Heading} size="H4">
-              {domToReact(children, opts)}
-            </Text>
-          );
-        }
-
-        if (name === 'h4') {
-          return (
-            <Text {...props} className={css.Heading} size="H4">
-              {domToReact(children, opts)}
-            </Text>
-          );
-        }
-
-        if (name === 'h5') {
-          return (
-            <Text {...props} className={css.Heading} size="H5">
-              {domToReact(children, opts)}
-            </Text>
-          );
-        }
-
-        if (name === 'h6') {
-          return (
-            <Text {...props} className={css.Heading} size="H6">
+            <Text {...props} as={heading.as} className={css.Heading} size={heading.size}>
               {domToReact(children, opts)}
             </Text>
           );

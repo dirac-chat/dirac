@@ -350,6 +350,18 @@ await check('everything the specification allows shows as it should', async () =
     [...sizes].sort((a, b) => b - a)
   );
   assert.ok(sizes[0] > (await size('quoted')), `${sizes}`);
+  // Headings for a screen reader too, below those of the page itself.
+  const levels = await blocks
+    .getByRole('heading')
+    .evaluateAll((all) => all.map((h) => [h.innerText, Number(h.tagName.slice(1))]));
+  assert.deepEqual(levels, [
+    ['One', 3],
+    ['Two', 4],
+    ['Three', 5],
+    ['Four', 6],
+    ['Five', 6],
+    ['Six', 6],
+  ]);
   assert.match(await blocks.innerText(), /first line\s*\n\s*second line/);
   assert.equal(await blocks.locator('blockquote').innerText(), 'quoted');
   assert.equal(await blocks.locator('hr').count(), 1);
