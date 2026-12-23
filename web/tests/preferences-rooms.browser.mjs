@@ -1117,14 +1117,44 @@ check('Advanced: from a replaced room to the new one, and back to the old', asyn
   ]);
   assert.equal(await address(), '');
   assert.match(await page.evaluate(() => decodeURIComponent(window.location.hash)), /!new:sky/);
+  // Back from there leads to the room they were opened over, not to them.
+  const hash = () => page.evaluate(() => decodeURIComponent(window.location.hash));
   await page.goBack();
+  await eventually(hash, '#/home/!room:harbor.example');
+  assert.equal(await settings.count(), 0);
+  await page.evaluate((search) => {
+    window.location.hash += `?${search}`;
+  }, at(ASTRO, 'advanced'));
   await settings.getByRole('button', { name: 'Open the new room' }).waitFor();
   await settings.getByRole('button', { name: 'Open the old room' }).click();
   await settings.waitFor({ state: 'detached' });
-  assert.match(
-    await page.evaluate(() => decodeURIComponent(window.location.hash)),
-    /!film:harbor.example.*\$last/
+  assert.match(await hash(), /!film:harbor.example.*\$last/);
+  await done();
+});
+
+check('Advanced: Back from the old room leads to where the settings were opened', async (view) => {
+  const { page, settings, address, phone, done } = await open(view);
+  await inWorld(
+    page,
+    `const [room, old] = value;
+     world.rooms.set(room, 'm.room.create', { room_version: '12', creators: [], predecessor: { room_id: old } });`,
+    [FILM, ASTRO]
   );
+  const hash = () => page.evaluate(() => decodeURIComponent(window.location.hash));
+  const before = await hash();
+  await page.evaluate(() => document.querySelector('[aria-label="Settings"]').click());
+  await settings.getByRole('button', { name: 'Privacy', exact: true }).click();
+  await settings.getByRole('button', { name: 'Film Club' }).click();
+  await eventually(async () => new URLSearchParams(await address()).get('settings'), 'mine-media');
+  if (phone) await settings.getByRole('button', { name: 'All settings' }).click();
+  await settings.getByRole('button', { name: 'Advanced', exact: true }).click();
+  await settings.getByRole('button', { name: 'Open the old room' }).click();
+  await settings.waitFor({ state: 'detached' });
+  const entries = await page.evaluate(() => window.history.state.idx);
+  await page.goBack();
+  await eventually(() => page.evaluate(() => window.history.state.idx), entries - 1);
+  assert.equal(await hash(), before);
+  assert.equal(await settings.count(), 0);
   await done();
 });
 
