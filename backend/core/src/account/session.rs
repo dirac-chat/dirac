@@ -104,6 +104,26 @@ impl Active {
         }
     }
 
+    /// Waits until this run's syncs have brought every room.
+    pub(super) async fn whole_list(&self) {
+        use matrix_sdk_ui::room_list_service::State;
+        let service = self.sync.room_list_service();
+        // It starts over with its first rooms after an absence, and is whole
+        // for a moment then.
+        loop {
+            let mut states = service.state();
+            while !matches!(states.get(), State::Running) {
+                if states.next().await.is_none() {
+                    return;
+                }
+            }
+            service.wait_until_all_rooms_fully_loaded().await;
+            if matches!(service.state().get(), State::Running) {
+                return;
+            }
+        }
+    }
+
     /// Whether this device is verified now, as the `session` stream says:
     /// `None` while that is unknown or could not be read. Every decision
     /// that rests on this device's verification reads it here, at the point

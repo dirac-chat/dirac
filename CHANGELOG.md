@@ -85,6 +85,10 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - With more than a thousand custom emoji that match, a search in the emoji board finds the ordinary emoji as well.
 - Screen readers are told which tab of the emoji board is chosen.
 
+### When your homeserver is slow or refuses requests
+
+- When your homeserver refuses requests or cannot be reached and you close Dirac, what you read and the messages you pinned or unpinned are no longer lost. The next start shows the rooms read and the pins in place, and finishes them once your homeserver answers. A pin your homeserver refuses for good is dropped, and Dirac tells you.
+
 ## [v2.0.0-alpha.17] - 2026-12-22
 
 ### Code

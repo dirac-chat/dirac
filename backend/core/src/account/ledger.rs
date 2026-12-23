@@ -122,7 +122,7 @@ mod own;
 use checkpoint::{Checkpoint, Membership, Now, Policy, Record, Seen, Stamp, Stored};
 use highlights::{AttributionContext, Highlights, proven_blocked};
 use listed::{Listed, Page, Rows, is_sealed};
-pub(super) use own::{MarkHere, MarkToClear, ReadHere, Scope, ThreadView};
+pub(super) use own::{Effect, MarkHere, MarkToClear, ReadHere, Scope, ThreadView};
 use own::{OwnMarks, OwnReads, RoomReads};
 
 /// The account's own receipt in one slot: its kind (`m.read` or
@@ -1600,7 +1600,7 @@ impl Book {
         }
         let counts = sdk_counts(room);
         let sliding = room.unread_notification_counts();
-        let guessed = Counting {
+        let mut guessed = Counting {
             counts,
             kind,
             entries: Arc::default(),
@@ -1627,6 +1627,9 @@ impl Book {
             floor: None,
             attributed_blocked: 0,
         };
+        for read in self.own.of(room.room_id()).on_their_way() {
+            guessed.take_read(read);
+        }
         // Kept while the lease holds the SDK's state still: a later guess
         // is made from the same state or a newer one. A publication made
         // meanwhile goes before it (under the lock it is made under).
@@ -1710,88 +1713,27 @@ impl Book {
         }
     }
 
-    /// Shows the room read, as a read of all of it up to its newest event
-    /// held (`read`) leaves it, before the count that takes the read in:
-    /// nothing counted, nothing estimated, nothing that notifies. That count
-    /// alone is published next (`OwnReads::shown_after`): one that was on
-    /// its way before the read would show what the user just read.
-    pub(super) fn show_all_read(&self, room_id: &RoomId, read: u64) {
+    /// Shows a read as the count that takes it in will, before that count.
+    /// That count alone is published next (`OwnReads::shown_after`): one
+    /// that was on its way before the read would show what the user just
+    /// read.
+    fn show_read(&self, room_id: &RoomId, read: &own::OwnRead) {
         {
             let mut published = self.published.lock().unwrap();
             let Some(counting) = published.get_mut(room_id) else {
                 return;
             };
-            self.own
-                .shown
-                .lock()
-                .unwrap()
-                .insert(room_id.to_owned(), read);
-            counting.counts = Counts::default();
-            counting.entries = Arc::default();
-            counting.unknown = Unknown::default();
-            counting.latest_unread = false;
-            counting.notifying = Arc::default();
-            counting.floor = None;
+            if !counting.take_read(read) {
+                return;
+            }
+            let mut shown = self.own.shown.lock().unwrap();
+            shown.insert(room_id.to_owned(), read.id);
         }
         let _ = self.changed.send(room_id.to_owned());
     }
 
-    /// Shows a read of the room's own timeline (`Scope::Main`) as the count
-    /// that takes it in will, before that count: the messages it read
-    /// (`read`) go, and with them, where everything older is read too
-    /// (`to_start`), what is estimated of the timeline's messages not held.
-    /// The threads, and every message it did not read, stay as they are.
-    /// As with `show_all_read`, only the count that takes the read in is
-    /// published next.
-    pub(super) fn show_main_read(
-        &self,
-        room_id: &RoomId,
-        read: u64,
-        messages: &HashSet<OwnedEventId>,
-        to_start: bool,
-    ) {
-        {
-            let mut published = self.published.lock().unwrap();
-            let Some(counting) = published.get_mut(room_id) else {
-                return;
-            };
-            let reads = |entry: &Counted| {
-                entry.root.is_none()
-                    && messages.contains(match (&entry.edit, &entry.revision) {
-                        (Some(_), Some(revision)) => revision,
-                        _ => &entry.id,
-                    })
-            };
-            // With the timeline counted one by one, what is estimated is the
-            // threads'.
-            let main_unknown =
-                to_start && !counting.main_whole && counting.unknown != Unknown::default();
-            if !main_unknown && !counting.entries.iter().any(reads) {
-                return;
-            }
-            self.own
-                .shown
-                .lock()
-                .unwrap()
-                .insert(room_id.to_owned(), read);
-            let entries: Vec<Counted> = counting
-                .entries
-                .iter()
-                .filter(|entry| !reads(entry))
-                .cloned()
-                .collect();
-            counting.counts = entries
-                .iter()
-                .fold(Counts::default(), |sum, entry| sum.plus(entry.counts));
-            counting.latest_unread &= entries.iter().any(|entry| entry.root.is_none());
-            counting.entries = Arc::new(entries);
-            if main_unknown {
-                counting.unknown = Unknown::default();
-            }
-            // What was shown before the read is no floor for what is left:
-            // the count that takes the read in has none either.
-            counting.floor = None;
-        }
+    /// Something of the room that its streams show changed, and no count.
+    pub(super) fn look_again(&self, room_id: &RoomId) {
         let _ = self.changed.send(room_id.to_owned());
     }
 
@@ -2407,6 +2349,15 @@ impl Book {
             own_newest: restored.own_newest.clone(),
             ..Memory::default()
         };
+        // A read of the run before that the homeserver has not taken is not
+        // in the record: the room shows as it left it from the start. So
+        // with a mark it cleared.
+        for read in self.own.of(room_id).on_their_way() {
+            restored.counting.take_read(read);
+        }
+        if let Some(marked) = self.marks.of(room_id) {
+            restored.counting.marked_unread = Some(marked);
+        }
         {
             let mut published = self.published.lock().unwrap();
             if published.contains_key(room_id) {
@@ -2925,7 +2876,7 @@ impl Book {
         }
         for read in made {
             memory.own_applied = read.id;
-            if !read.to_start {
+            if !read.effect.to_start {
                 continue;
             }
             let uncounted = memory.uncounted.get_or_insert(Uncounted {
@@ -2936,6 +2887,7 @@ impl Book {
                 read: Counts::default(),
             });
             let mut counted = read
+                .effect
                 .read
                 .iter()
                 .filter_map(|id| memory.candidates.get(id))
@@ -3543,6 +3495,63 @@ impl Counting {
         }
     }
 
+    /// Takes a read made here out of what was counted before it; whether it
+    /// may have changed anything. A read of all of it up to the newest event
+    /// held leaves nothing counted, nothing estimated, nothing that
+    /// notifies. Otherwise the messages it read go, and with them, where
+    /// everything older is read too (`Effect::to_start`), what is estimated
+    /// of the messages not held. What it did not read stays as it is.
+    fn take_read(&mut self, read: &own::OwnRead) -> bool {
+        let effect = &read.effect;
+        if effect.newest && read.scope == Scope::All {
+            self.counts = Counts::default();
+            self.entries = Arc::default();
+            self.unknown = Unknown::default();
+            self.latest_unread = false;
+            self.notifying = Arc::default();
+            self.floor = None;
+            return true;
+        }
+        let reads = |entry: &Counted| {
+            read.scope.has(entry.root.as_deref())
+                && effect.read.contains(match (&entry.edit, &entry.revision) {
+                    (Some(_), Some(revision)) => revision,
+                    _ => &entry.id,
+                })
+        };
+        let estimated = self.unknown != Unknown::default();
+        let unknown = effect.to_start
+            && match &read.scope {
+                Scope::All => estimated,
+                // With the timeline counted one by one, what is estimated is
+                // the threads'.
+                Scope::Main => estimated && !self.main_whole,
+                // Not told apart from the rest here.
+                Scope::Thread(_) => false,
+            };
+        let latest = effect.newest && read.scope.has(None) && self.latest_unread;
+        if !unknown && !latest && !self.entries.iter().any(reads) {
+            return false;
+        }
+        let left = self.entries.iter().filter(|entry| !reads(entry));
+        let entries: Vec<Counted> = left.cloned().collect();
+        self.counts = entries
+            .iter()
+            .fold(Counts::default(), |sum, entry| sum.plus(entry.counts));
+        if read.scope.has(None) {
+            self.latest_unread &=
+                !effect.newest && entries.iter().any(|entry| entry.root.is_none());
+        }
+        self.entries = Arc::new(entries);
+        if unknown {
+            self.unknown = Unknown::default();
+        }
+        // What was shown before the read is no floor for what is left: the
+        // count that takes the read in has none either.
+        self.floor = None;
+        true
+    }
+
     /// Whether it says the same as `other` to every consumer.
     fn same(&self, other: &Counting) -> bool {
         self.counts == other.counts
@@ -3609,7 +3618,7 @@ const COUNTS_AT_ONCE: usize = 4;
 /// account runs. `updates` is subscribed to before the sync starts, so that
 /// no sync is missed.
 pub(super) async fn book_task(active: Arc<Active>, updates: broadcast::Receiver<Arc<RoomUpdates>>) {
-    use matrix_sdk_ui::room_list_service::{RoomListLoadingState, State};
+    use matrix_sdk_ui::room_list_service::RoomListLoadingState;
     let mut loading = active.room_list.loading_state();
     let loaded = async move {
         while !matches!(loading.get(), RoomListLoadingState::Loaded { .. }) {
@@ -3624,26 +3633,10 @@ pub(super) async fn book_task(active: Arc<Active>, updates: broadcast::Receiver<
         user_id: active.user_id.clone(),
         rules: active.unread_rules.subscribe(),
     };
-    let sync = active.sync.clone();
+    let listed = active.clone();
     let whole_list = move || {
-        let sync = sync.clone();
-        async move {
-            let service = sync.room_list_service();
-            // It starts over with its first rooms after an absence, and is
-            // whole for a moment then.
-            loop {
-                let mut states = service.state();
-                while !matches!(states.get(), State::Running) {
-                    if states.next().await.is_none() {
-                        return;
-                    }
-                }
-                service.wait_until_all_rooms_fully_loaded().await;
-                if matches!(service.state().get(), State::Running) {
-                    return;
-                }
-            }
-        }
+        let active = listed.clone();
+        async move { active.whole_list().await }
     };
     drive(
         driver,

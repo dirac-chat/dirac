@@ -2,7 +2,7 @@
 // Do not edit: change the Rust definitions and generate again.
 /* eslint-disable */
 
-export const PROTOCOL_VERSION = 51;
+export const PROTOCOL_VERSION = 52;
 
 export type Up =
   | { t: 'req'; id: number; account?: string; signIn?: string; method: string; params: unknown }
@@ -564,7 +564,7 @@ eventId?: string,
  */
 gaveUp?: boolean, };
 
-export type DroppedSendKind = "reaction" | "deletion" | "vote" | "pollEnd";
+export type DroppedSendKind = "reaction" | "deletion" | "vote" | "pollEnd" | "pin" | "unpin";
 
 export type EditParams = { roomId: string, focus: Focus,
 /**
@@ -3161,6 +3161,8 @@ onlyIfUnset: boolean, };
 
 export type SetLabelParams = { account: string, label?: string, };
 
+export type SetPinnedParams = { roomId: string, eventId: string, pinned: boolean, };
+
 /**
  * This device's push token, for `push.setToken`. It is the same for every
  * account on the device: each account keeps a pusher of its own with it.
@@ -3831,6 +3833,7 @@ export interface Commands {
   'room.ban': { params: MemberActionParams; result: null };
   'room.unban': { params: MemberActionParams; result: null };
   'room.setState': { params: SetStateParams; result: EventIdResult };
+  'room.setPinned': { params: SetPinnedParams; result: null };
   'room.getState': { params: GetStateParams; result: Array<JsonValue> };
   'room.getStates': { params: GetStatesParams; result: Array<RoomStates> };
   'room.setTyping': { params: TypingParams; result: null };
@@ -4024,6 +4027,7 @@ export const COMMANDS = {
   'room.ban': { scope: 'account' },
   'room.unban': { scope: 'account' },
   'room.setState': { scope: 'account' },
+  'room.setPinned': { scope: 'account' },
   'room.getState': { scope: 'account' },
   'room.getStates': { scope: 'account' },
   'room.setTyping': { scope: 'account' },

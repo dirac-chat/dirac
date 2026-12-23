@@ -11,7 +11,7 @@
 //! what the user has seen stays read here also when it is refused.
 
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{BTreeSet, HashMap, HashSet, VecDeque},
     sync::{Arc, Mutex},
 };
 
@@ -21,6 +21,8 @@ use matrix_sdk::{
     ruma::{EventId, OwnedEventId, OwnedRoomId, RoomId},
 };
 
+use serde::{Deserialize, Serialize};
+
 use super::{Book, Slot};
 use crate::util::now_ms;
 
@@ -29,7 +31,7 @@ use crate::util::now_ms;
 const KEPT: usize = 8;
 
 /// What a read reads.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub(crate) enum Scope {
     /// The room as a whole, its threads too.
     All,
@@ -42,7 +44,7 @@ pub(crate) enum Scope {
 impl Scope {
     /// Whether a message in this thread, or in the room's own timeline, is
     /// in it.
-    fn has(&self, root: Option<&EventId>) -> bool {
+    pub fn has(&self, root: Option<&EventId>) -> bool {
         match self {
             Scope::All => true,
             Scope::Main => root.is_none(),
@@ -60,16 +62,24 @@ impl Scope {
     }
 }
 
+/// What a read clears of what is counted here.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Effect {
+    /// The messages counted unread that it read.
+    pub read: BTreeSet<OwnedEventId>,
+    /// Everything older in its scope is read: nothing that is estimated of
+    /// what is not held is left.
+    pub to_start: bool,
+    /// Nothing held came after it.
+    pub newest: bool,
+}
+
 #[derive(Clone, Debug)]
 pub(super) struct OwnRead {
     pub id: u64,
     pub scope: Scope,
     pub event: OwnedEventId,
-    /// The messages counted unread that it read.
-    pub read: HashSet<OwnedEventId>,
-    /// Everything older in its scope is read: nothing that is estimated of
-    /// what is not held is left.
-    pub to_start: bool,
+    pub effect: Effect,
     /// The homeserver took it.
     taken: bool,
 }
@@ -85,7 +95,11 @@ pub(super) struct RoomReads {
 impl RoomReads {
     /// Whether one is on its way to the homeserver.
     pub fn sending(&self) -> bool {
-        self.reads.iter().any(|read| !read.taken)
+        self.on_their_way().next().is_some()
+    }
+
+    pub fn on_their_way(&self) -> impl Iterator<Item = &OwnRead> {
+        self.reads.iter().filter(|read| !read.taken)
     }
 
     /// Whether this receipt is one of them coming back.
@@ -97,7 +111,7 @@ impl RoomReads {
 
     /// The messages they read.
     pub fn messages(&self) -> impl Iterator<Item = &OwnedEventId> {
-        self.reads.iter().flat_map(|read| &read.read)
+        self.reads.iter().flat_map(|read| &read.effect.read)
     }
 }
 
@@ -106,7 +120,7 @@ pub(super) struct OwnReads {
     last: std::sync::atomic::AtomicU64,
     rooms: Mutex<HashMap<OwnedRoomId, RoomReads>>,
     /// The last read of each room that was shown as it was made
-    /// (`Book::show_all_read`), while no count published has taken it in.
+    /// (`Book::show_read`), while no count published has taken it in.
     pub shown: Mutex<HashMap<OwnedRoomId, u64>>,
 }
 
@@ -114,6 +128,22 @@ impl OwnReads {
     pub fn of(&self, room_id: &RoomId) -> RoomReads {
         let rooms = self.rooms.lock().unwrap();
         rooms.get(room_id).cloned().unwrap_or_default()
+    }
+
+    fn add(&self, room_id: &RoomId, scope: Scope, event: &EventId, effect: Effect) -> OwnRead {
+        let mut rooms = self.rooms.lock().unwrap();
+        // Numbered under the lock: in the order they are in.
+        let id = 1 + self.last.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let read = OwnRead {
+            id,
+            scope,
+            event: event.to_owned(),
+            effect,
+            taken: false,
+        };
+        let room = rooms.entry(room_id.to_owned()).or_default();
+        room.reads.push_back(read.clone());
+        read
     }
 
     pub fn forget(&self, room_id: &RoomId) {
@@ -151,6 +181,14 @@ impl ReadHere {
     /// The homeserver has the read, or one that reads more.
     pub fn taken(mut self) {
         self.taken = true;
+    }
+
+    /// What it cleared, for the next start (`Book::read_before`).
+    pub fn effect(&self) -> Effect {
+        let rooms = self.book.own.rooms.lock().unwrap();
+        let mut reads = rooms.get(&self.room_id).into_iter().flat_map(|r| &r.reads);
+        let read = reads.find(|read| read.id == self.id);
+        read.map(|read| read.effect.clone()).unwrap_or_default()
     }
 }
 
@@ -239,7 +277,7 @@ impl Book {
             (None, None) => id == event,
         };
         let room_id = room.room_id();
-        let read: HashSet<OwnedEventId> = self
+        let read: BTreeSet<OwnedEventId> = self
             .published(room_id)
             .iter()
             .flat_map(|counting| counting.entries.iter())
@@ -259,47 +297,48 @@ impl Book {
             Some(thread) => thread.after.is_empty(),
             None => newer.is_some(),
         };
-        // The whole room, up to the newest event held: nothing it counted
-        // stays unread.
-        let everything = scope == Scope::All
-            && thread.is_none()
-            && newer.as_ref().is_some_and(HashSet::is_empty);
-        let shown = match scope == Scope::Main && thread.is_none() && !everything {
-            true => read.clone(),
-            false => HashSet::new(),
+        let newest = newer.as_ref().is_some_and(HashSet::is_empty);
+        let effect = Effect {
+            read,
+            to_start,
+            newest,
         };
-        let id = {
-            let mut rooms = self.own.rooms.lock().unwrap();
-            // Numbered under the lock: in the order they are in.
-            let id = self
-                .own
-                .last
-                .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
-                + 1;
-            let reads = &mut rooms.entry(room_id.to_owned()).or_default().reads;
-            reads.push_back(OwnRead {
-                id,
-                scope: scope.clone(),
-                event: event.to_owned(),
-                read,
-                to_start,
-                taken: false,
-            });
-            id
+        let shown = match scope {
+            Scope::All => newest,
+            Scope::Main => thread.is_none(),
+            Scope::Thread(_) => false,
         };
+        let own = self.own.add(room_id, scope, event, effect);
         // Shown as it is made, before the room is counted again: a count
         // takes long on a busy device, and the user's own act does not wait
         // for it.
-        if everything {
-            self.show_all_read(room_id, id);
-        } else if scope == Scope::Main && thread.is_none() {
-            self.show_main_read(room_id, id, &shown, to_start);
+        if shown {
+            self.show_read(room_id, &own);
         }
         let _ = self.again.send(room_id.to_owned());
         ReadHere {
             book: self.clone(),
             room_id: room_id.to_owned(),
-            id,
+            id: own.id,
+            taken: false,
+        }
+    }
+
+    /// Takes in a read of the run before that the homeserver has not taken,
+    /// with what it cleared then: the rooms' records are restored as it
+    /// leaves them, and the counts of this run take it in as any other.
+    pub(crate) fn read_before(
+        self: &Arc<Self>,
+        room_id: &RoomId,
+        scope: Scope,
+        event: &EventId,
+        effect: Effect,
+    ) -> ReadHere {
+        let own = self.own.add(room_id, scope, event, effect);
+        ReadHere {
+            book: self.clone(),
+            room_id: room_id.to_owned(),
+            id: own.id,
             taken: false,
         }
     }

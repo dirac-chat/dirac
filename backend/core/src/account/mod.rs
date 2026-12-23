@@ -32,6 +32,7 @@ pub use notification_text::cut_text;
 mod fake;
 mod gaps;
 mod joined;
+mod kept;
 mod key_wakes;
 mod ledger;
 #[cfg(not(target_family = "wasm"))]
@@ -42,6 +43,7 @@ mod members_told;
 mod membership;
 mod mentions;
 mod notifications;
+mod pins;
 mod placement;
 #[cfg(not(target_family = "wasm"))]
 mod prefetch;
@@ -107,11 +109,11 @@ use dirac_protocol::{
     RoomBan, RoomCheckMembership, RoomCreate, RoomDropTyping, RoomEventAt, RoomForget,
     RoomGetState, RoomGetStates, RoomInvite, RoomJoin, RoomKick, RoomLeave, RoomMarkRead,
     RoomMention, RoomMentionNames, RoomMentions, RoomMentionsLoaded, RoomPrepareToEncrypt,
-    RoomSetState, RoomSetTyping, RoomShareHistory, RoomStopMentions, RoomUnban, RoomVia, RoomWarm,
-    RoomsMarkRead, SearchCount, SearchEmoji, SearchForgetRoom, SearchMessage, SearchMessages,
-    SearchPickRoom, SearchReset, SearchSetIndexing, SearchSuggest, Subscribe, ThreadsMore,
-    TimelineCancel, TimelineCancelEdit, TimelineEdit, TimelineFillGap, TimelineMarkRead,
-    TimelinePaginate, TimelineReact, TimelineRedact, TimelineRetry, TimelineSend,
+    RoomSetPinned, RoomSetState, RoomSetTyping, RoomShareHistory, RoomStopMentions, RoomUnban,
+    RoomVia, RoomWarm, RoomsMarkRead, SearchCount, SearchEmoji, SearchForgetRoom, SearchMessage,
+    SearchMessages, SearchPickRoom, SearchReset, SearchSetIndexing, SearchSuggest, Subscribe,
+    ThreadsMore, TimelineCancel, TimelineCancelEdit, TimelineEdit, TimelineFillGap,
+    TimelineMarkRead, TimelinePaginate, TimelineReact, TimelineRedact, TimelineRetry, TimelineSend,
     TimelineSendAttachment, TimelineSendConfirmed, UserIgnore, UserRoomsOf, UserUnignore,
     UserVerificationOf, VerificationAccept, VerificationCancel, VerificationConfirm,
     VerificationRequest, VerificationRequestUser, VerificationScan, VerificationStartSas,
@@ -354,6 +356,10 @@ pub(crate) struct Active {
     pub identity_missing: SharedObservable<bool>,
     /// See `Session::dropped`.
     pub dropped: SharedObservable<Vec<dirac_protocol::session::DroppedSend>>,
+    /// What the user did that the homeserver has not taken yet.
+    pub kept: Arc<kept::Kept>,
+    /// The changes of the rooms' pinned messages under way.
+    pub pins: pins::Pins,
     /// The last complete answer of the homeserver about the account's own
     /// keys, from any of this backend's key queries, and the ticket of the
     /// query it answered: an answer that contradicts this device's own keys
@@ -595,8 +601,10 @@ impl Active {
     /// membership to finish: a check recording the homeserver's answer and
     /// what follows it, a join, a leave or a forget. None started from
     /// anywhere (a command too) writes to the account's stores after this,
-    /// so no next session opens them while one still does.
+    /// so no next session opens them while one still does. What the user did
+    /// that the homeserver has not taken is kept for the next start.
     async fn stop_tasks_and_writes(&self) {
+        Box::pin(self.save_kept(true)).await;
         self.stop_tasks();
         drop(self.membership_writes.write().await);
     }
@@ -641,7 +649,11 @@ pub(super) async fn follow_background(active: Arc<Active>, background: watch::Re
     follow_background_state(
         background,
         || active.ended.get(),
-        || active.sync.stop(),
+        || async {
+            // The system may end the app from here on without a word.
+            active.save_kept(true).await;
+            active.sync.stop().await;
+        },
         || {
             // Before the first request, so that its answer counts.
             active.client.was_away();
@@ -2329,6 +2341,9 @@ impl Inner {
             )),
             Request::RoomSetState(p) => op!(reply::<RoomSetState>(
                 self.bound(bound).await?.set_state(p).await?
+            )),
+            Request::RoomSetPinned(p) => op!(reply::<RoomSetPinned>(
+                awake(self.bound(bound).await?.set_pinned(p)).await?
             )),
             Request::RoomGetState(p) => op!(reply::<RoomGetState>(
                 self.bound(bound).await?.get_state(p).await?

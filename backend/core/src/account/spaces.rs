@@ -3,7 +3,7 @@
 
 use std::{
     collections::{BTreeMap, HashSet},
-    sync::Mutex,
+    sync::{Arc, Mutex},
     time::Duration,
 };
 
@@ -33,6 +33,7 @@ use tokio::sync::broadcast::error::RecvError;
 
 use super::{
     Active,
+    kept::Kept,
     ledger::{self, MarkHere, MarkToClear, ReadHere, Scope},
     unread,
 };
@@ -218,8 +219,8 @@ impl Active {
             mark,
             clear,
         };
-        self.write_room_read(read, params.private, &ReadWrites::for_one_room())
-            .await
+        let writes = ReadWrites::for_one_room().keeping(&self.kept);
+        self.write_room_read(read, params.private, &writes).await
     }
 
     pub(super) async fn mark_rooms_read(&self, params: MarkRoomsReadParams) -> Vec<String> {
@@ -290,7 +291,7 @@ impl Active {
         // Each room on its own: one whose latest message is still looked
         // for, or whose write the homeserver does not take, holds up none of
         // the others.
-        let writes = &ReadWrites::default();
+        let writes = &ReadWrites::default().keeping(&self.kept);
         let lookups = &tokio::sync::Semaphore::new(LOOKUPS);
         let written = chosen.into_iter().filter(|(.., written)| !written).map(
             |(mut read, look_from, _)| async move {
@@ -335,23 +336,43 @@ impl Active {
             mark,
             clear,
         } = read;
+        // Kept from here on, over a close too, until the homeserver has them.
+        let read_kept = match (&target, &here) {
+            (Ok(Some(target)), Some(here)) => {
+                self.keep_read(&room, Scope::All, target, private, here)
+                    .await
+            }
+            _ => None,
+        };
+        let clear_kept = clear
+            .is_some()
+            .then(|| self.kept.clear(room.room_id()))
+            .flatten();
         // Its manual mark goes also where nothing is found to read up to, and
         // does not wait for the read to be placed.
         let (written, cleared) = join!(
             async {
-                match target? {
+                let written = match target? {
                     Some(target) => {
                         self.write_room_target(&room, target, here, private, writes)
                             .await
                     }
                     None => Ok(()),
+                };
+                if let Some(kept) = read_kept {
+                    kept.done();
                 }
+                written
             },
             async {
-                match &clear {
+                let cleared = match &clear {
                     Some(clear) => clear_unread_mark(&room, writes, || clear.stands()).await,
                     None => Ok(()),
+                };
+                if let Some(kept) = clear_kept {
+                    kept.done();
                 }
+                cleared
             }
         );
         if cleared.is_ok()
@@ -585,7 +606,7 @@ async fn read_target(
     }
 }
 
-async fn write_markers(
+pub(super) async fn write_markers(
     room: &Room,
     target: OwnedEventId,
     private: bool,
@@ -692,6 +713,8 @@ pub(super) struct ReadWrites {
     slots: tokio::sync::Semaphore,
     /// One room, rather than a list of them.
     one_room: bool,
+    /// Told when a write does not go through for now.
+    kept: Option<Arc<Kept>>,
 }
 
 impl Default for ReadWrites {
@@ -700,6 +723,7 @@ impl Default for ReadWrites {
             resume_at: Mutex::default(),
             slots: tokio::sync::Semaphore::new(4),
             one_room: false,
+            kept: None,
         }
     }
 }
@@ -709,6 +733,14 @@ impl ReadWrites {
         Self {
             one_room: true,
             ..Self::default()
+        }
+    }
+
+    /// The writes of what is kept over a close until they went through.
+    pub(super) fn keeping(self, kept: &Arc<Kept>) -> Self {
+        Self {
+            kept: Some(kept.clone()),
+            ..self
         }
     }
 
@@ -758,6 +790,9 @@ impl ReadWrites {
                 Err(error) => return Err(error).context(what),
             };
             drop(slot);
+            if let Some(kept) = &self.kept {
+                kept.trouble();
+            }
             let asked = error
                 .matrix
                 .as_ref()
