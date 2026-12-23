@@ -13,6 +13,7 @@ import { effectiveHeaders } from './deploymentHeaders.mjs';
 import { PROTOCOL_VERSION } from './src/backend/protocol.gen.ts';
 import { compiledEmojiData } from './emojiDataPlugin.mjs';
 import { touchHover } from './touchHover.mjs';
+import { licenses } from './licenses/plugin.mjs';
 
 // Each target keeps its path below the matched base: `stripBase` drops the
 // leading directories so the files land where the app asks for them.
@@ -85,15 +86,21 @@ const copyFiles = {
       dest: '',
       rename: { stripBase: true },
     },
-    // The terms of use and the account deletion page, static pages that the
-    // app links to, with their stylesheet and the logo.
+    // The terms of use, the account deletion page and the licenses, static
+    // pages that the app links to, with their stylesheets and the logo. The
+    // licenses' list is written by licenses/plugin.mjs.
     {
       src: 'public/legal/*.html',
       dest: '',
       rename: { stripBase: true },
     },
     {
-      src: ['public/legal/page.css', 'public/res/svg/dirac.svg', 'public/res/svg/dirac-icon.svg'],
+      src: [
+        'public/legal/{page,licenses}.css',
+        'public/legal/licenses.js',
+        'public/res/svg/dirac.svg',
+        'public/res/svg/dirac-icon.svg',
+      ],
       dest: 'legal',
       rename: { stripBase: true },
     },
@@ -221,6 +228,8 @@ const deploymentHeaders = () => ({
   },
 });
 
+const licenseList = licenses();
+
 export default defineConfig(({ mode }) => ({
   appType: 'spa',
   // `vite build --mode profiling`: production build with the React profiling
@@ -278,6 +287,7 @@ export default defineConfig(({ mode }) => ({
     vanillaExtractPlugin(),
     wasm(),
     react(),
+    licenseList.page(),
     VitePWA({
       srcDir: 'src',
       filename: 'sw.ts',
@@ -331,5 +341,6 @@ export default defineConfig(({ mode }) => ({
   },
   worker: {
     format: 'es',
+    plugins: () => [licenseList.worker()],
   },
 }));

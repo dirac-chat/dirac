@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>Licenses: Dirac</title>
+    <meta name="description" content="The libraries Dirac includes, with their licenses." />
+    <link rel="icon" href="/legal/dirac.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/legal/licenses.css" />
+    <script src="/legal/licenses.js"></script>
+  </head>
+  <body>
+    <header>
+      <a class="back" href="/">Back to Dirac</a>
+      <h1>Licenses</h1>
+    </header>
+    <main>
+      <p>
+        Dirac is free software under the
+        <a href="https://github.com/dirac-chat/dirac/blob/master/LICENSE"
+          >GNU Affero General Public License, version 3</a
+        >. The web client and the desktop and Android apps include the work of others: libraries,
+        fonts, pictures and sounds, each under its own license.
+      </p>
+      <div class="filter">
+        <input
+          id="filter"
+          type="search"
+          placeholder="Filter by name or license"
+          aria-label="Filter by name or license"
+          autocomplete="off"
+          autocapitalize="off"
+          spellcheck="false"
+          disabled
+        />
+        <p id="count" role="status">Loading</p>
+      </div>
+      <button id="again" type="button" hidden>Try Again</button>
+      <ul id="list"></ul>
+      <p id="partial" hidden>
+        The Android libraries listed here bring further libraries of Google and others with them,
+        which are not listed one by one.
+      </p>
+      <noscript><p>This page needs JavaScript to show the list.</p></noscript>
+    </main>
+  </body>
+</html>
