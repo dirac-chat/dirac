@@ -65,6 +65,70 @@ const opened = async (view) => {
 };
 
 await mainViewSuite((check) => {
+  check('reading a PDF, saving and closing it', { at }, async (view) => {
+    const { page } = view;
+    const server = await opened(view);
+    const file = pdf(3);
+    const { open, close, next, previous, button, sheet } = await pdfIn(view, server, 'plan', file);
+    const place = await open.boundingBox();
+    assert.deepEqual(server.asked, [], 'nothing is loaded before it is opened');
+    await open.click();
+    await sheet.waitFor();
+    await button('1/3').waitFor();
+    assert.equal(await previous.getAttribute('aria-disabled'), 'true');
+    await next.click();
+    await next.click();
+    await button('3/3').waitFor();
+    assert.equal(await next.getAttribute('aria-disabled'), 'true');
+    // The zoom is kept from page to page.
+    await button('Zoom Out').click();
+    await previous.click();
+    await button('2/3').waitFor();
+    await eventually(
+      async () => (await drawn(sheet)).map(({ width }) => Math.round(width)),
+      [Math.round(612 * 0.8)]
+    );
+    const [download] = await Promise.all([
+      page.waitForEvent('download'),
+      button('Download').click(),
+    ]);
+    assert.equal(download.suggestedFilename(), 'plan.pdf');
+    const chunks = [];
+    for await (const chunk of await download.createReadStream()) chunks.push(chunk);
+    assert.equal(Buffer.concat(chunks).equals(file), true);
+    for (const leave of [
+      () => close.click(),
+      () => page.keyboard.press('Escape'),
+      () => page.mouse.click(20, 400),
+    ]) {
+      await leave();
+      await sheet.waitFor({ state: 'detached' });
+      assert.deepEqual(await open.boundingBox(), place);
+      // It opens again without being loaded again, at its first page.
+      await open.click();
+      await button('1/3').waitFor();
+    }
+    assert.equal(server.asked.length, 1);
+  });
+
+  check('a file that is gone, or no PDF', { at }, async (view) => {
+    const server = await opened(view);
+    const gone = await pdfIn(view, server, 'gone');
+    await gone.open.click();
+    await gone.open.hover();
+    await view.over.getByText('Failed to load file!').waitFor();
+    server.has('gone', pdf(1), 'application/pdf');
+    await gone.open.click();
+    await gone.sheet.waitFor();
+    await gone.close.click();
+    const words = await pdfIn(view, server, 'words', Buffer.from('These are only words.'));
+    await words.open.click();
+    await view.over.getByText('Failed to load PDF').waitFor();
+    await words.button('Retry').click();
+    await view.over.getByText('Failed to load PDF').waitFor();
+    assert.equal(await words.button('Download').count(), 1, 'it can still be saved');
+  });
+
   check('going to a page by its number', { at }, async (view) => {
     const server = await opened(view);
     const { open, button, jump, sheet } = await pdfIn(view, server, 'long', pdf(300));
