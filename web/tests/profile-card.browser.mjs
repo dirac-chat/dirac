@@ -105,6 +105,8 @@ await mainViewSuite((check) => {
     const { page } = view;
     await view.world('setPresence', { [ADA]: 'online' }, { [ADA]: 'At the pier' });
     await open(view, 'Ada Quill');
+    // Its name is what a screen reader says when it opens.
+    await page.getByRole('dialog', { name: 'Profile Ada Quill', exact: true }).waitFor();
     await card(view).getByText('At the pier', { exact: true }).waitFor();
     await card(view).getByRole('img', { name: 'Online', exact: true }).waitFor();
     await card(view).getByText('Role in Harbor Plans', { exact: true }).waitFor();

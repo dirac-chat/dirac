@@ -182,6 +182,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Notifications and Invites: once a room is marked as read or an invitation is declined, the keyboard goes on at the next one instead of at the top of the window. That nothing is left is read out.
 - After "Join" in Explore Rooms and Browse Rooms, the keyboard stays at the room, so that Enter opens it. A screen reader says when a search in Explore Rooms finds nothing.
 - After "Save", "Apply" or "Discard" in the settings, the keyboard goes back to what was changed.
+- A screen reader says whose profile it is when the card of a person opens beside what you pressed. It said only "Profile".
 
 ## [v2.0.0-alpha.19] - 2026-12-23
 

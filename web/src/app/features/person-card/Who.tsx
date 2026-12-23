@@ -9,6 +9,9 @@ import { nameInitials } from '../../utils/common';
 import { copyToClipboard } from '../../utils/dom';
 import * as css from './card.css';
 
+/** The person's name, for the card to be called by. */
+export const CARD_NAME_ID = 'person-card-name';
+
 /** How long "Copied" stands in place of what was copied. */
 const COPIED_MS = 1500;
 
@@ -100,7 +103,7 @@ export function Who({
       </div>
       <div className={css.Words}>
         <h2 className={css.Name} title={name} style={{ color }}>
-          {name}
+          <span id={CARD_NAME_ID}>{name}</span>
           {verified && <VerifiedShield />}
         </h2>
         <Address userId={userId} />
