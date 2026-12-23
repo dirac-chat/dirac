@@ -755,7 +755,7 @@ async fn blocked_mentions_hold_everywhere_and_sync_across_devices() {
                 Some(&me),
                 AckParams {
                     event_ids: vec![y_push_room.clone()],
-                    read_elsewhere: vec![],
+                    ..Default::default()
                 },
             )
             .await;
@@ -786,7 +786,7 @@ async fn blocked_mentions_hold_everywhere_and_sync_across_devices() {
                 Some(&me),
                 AckParams {
                     event_ids: vec![x_push_dm.clone()],
-                    read_elsewhere: vec![],
+                    ..Default::default()
                 },
             )
             .await;

@@ -278,6 +278,58 @@ class DiracPushWorkTest {
         assertEquals(emptyList<String>(), keys(journal))
     }
 
+    // On a clock of its own: a push that hangs takes 40 s, the others none.
+    private suspend fun run(store: DiracPendingPushes, hangs: (DiracPendingPush) -> Boolean): List<DiracPendingPush> {
+        var left = DiracPushDrain.DRAIN_BUDGET_MS
+        val handled = mutableListOf<DiracPendingPush>()
+        DiracPushDrain.drain(store, { left }) { item, _ ->
+            val hung = hangs(item)
+            if (hung) left -= 40_000 else handled.add(item)
+            !hung
+        }
+        return handled
+    }
+
+    @Test
+    fun aRoomWhosePushesHangLeavesTheRunToTheAccountsOtherRooms() = runBlocking {
+        val journal = journal()
+        val store = DiracPendingPushes(journal)
+        val stuck = (0 until 6).map { store.add(event("account", it, "!stuck:example.test")) }
+        val others = (10 until 13).map { store.add(event("account", it, "!other:example.test")) }
+        val hangs = { item: DiracPendingPush -> item.payload.roomId == "!stuck:example.test" }
+        assertEquals("in order, in the first run", others, run(store, hangs))
+        assertEquals("the rest is owed still", stuck.map { it.key }, keys(journal))
+        // The next runs: what is new goes first, also in the room itself.
+        val new = store.add(event("account", 20, "!other:example.test"))
+        assertEquals(listOf(new), run(store, hangs))
+        assertEquals(stuck.map { it.key }, keys(journal))
+        assertEquals("once it no longer hangs, all of it", stuck.toSet(), run(store) { false }.toSet())
+        assertFalse(store.hasPending())
+    }
+
+    @Test
+    fun manyRoomsWhosePushesHangHoldBackOneRunAtMost() = runBlocking {
+        val store = DiracPendingPushes(journal())
+        repeat(4) { store.add(event("account", it, "!stuck-$it:example.test")) }
+        val others = (10 until 13).map { store.add(event("account", it, "!other:example.test")) }
+        val hangs = { item: DiracPendingPush -> item.payload.roomId!!.startsWith("!stuck") }
+        val shown = run(store, hangs) + run(store, hangs)
+        assertEquals(others, shown)
+        assertEquals(4, store.size())
+    }
+
+    @Test
+    fun accountsWhosePushesHangTakeNoPlaceFromAnother() = runBlocking {
+        val store = DiracPendingPushes(journal())
+        // As many as are with the backend at a time, each with more to come.
+        repeat(3) { round -> repeat(4) { store.add(event("stuck-$it", round)) } }
+        val healthy = store.add(event("healthy", 1))
+        assertEquals(listOf(healthy), run(store) { it.payload.tag != "healthy" }.ifEmpty {
+            run(store) { it.payload.tag != "healthy" }
+        })
+        assertEquals(12, store.size())
+    }
+
     @Test
     fun aSlowAccountHoldsNoHealthyAccount() = runBlocking {
         val store = DiracPendingPushes(journal())

@@ -46,9 +46,10 @@ is available, Android 12 and later use expedited WorkManager alone. Android
 10 and 11 use regular work in that case because their expedited workers need
 the notifier's foreground notification.
 
-A successful backend callback removes a queue entry. The worker keeps failures
-for a later batch and logs how many entries it drops after five failed handovers
-or callback timeouts. After process death, unacknowledged entries can be handed
+A successful backend callback removes a queue entry. The worker drops none for
+failing: a push that failed stays for a later batch, behind those that did not,
+so that a room or an account whose pushes fail holds up no other. After process
+death, unacknowledged entries can be handed
 over again, so the join relies on the core's event deduplication and the
 notifier's persisted account/event ledger.
 The startup recovery provider reschedules durable entries if the process

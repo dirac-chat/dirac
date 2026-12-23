@@ -8039,8 +8039,8 @@ mod tests {
             .expect("the take-down went out");
         assert_eq!(clear.event_id.as_deref(), Some("$pushed"));
         active.pushes.ack(dirac_protocol::notifications::AckParams {
-            event_ids: Vec::new(),
             read_elsewhere: vec![clear.seq],
+            ..Default::default()
         });
         assert_eq!(pushed.await.unwrap(), PushOutcome::Nothing);
         assert!(

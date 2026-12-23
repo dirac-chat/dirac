@@ -1308,6 +1308,7 @@ pub(crate) fn tell(active: &Active, mut notification: Notification, readable: bo
     if let Ok(room_id) = RoomId::parse(&notification.room_id) {
         notification.seq = Some(active.book.stamp(&room_id));
     }
+    active.pushes.telling(id.as_str());
     // Under the lock, so that two tellings of one event never both go out.
     if active.notifications.send(notification.clone()).is_err() {
         return Telling::Nobody;
@@ -1339,6 +1340,7 @@ pub(crate) fn tell_again(active: &Active, notification: Notification) -> Telling
     if told.settled.contains(&id) {
         return Telling::Already;
     }
+    active.pushes.telling(id.as_str());
     if active.notifications.send(notification).is_err() {
         return Telling::Nobody;
     }

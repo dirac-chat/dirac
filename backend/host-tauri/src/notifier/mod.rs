@@ -2121,6 +2121,19 @@ impl Notifier {
     /// Tells the backend what the notifier took for good: a push that
     /// brought it counts as handled.
     fn ack(&self, account: &str, event_ids: Vec<String>, read_elsewhere: Vec<u64>) {
+        self.say(
+            account,
+            serde_json::json!({ "eventIds": event_ids, "readElsewhere": read_elsewhere }),
+        );
+    }
+
+    /// Tells the backend that the system would not show the event's
+    /// notification: its push stays owed, and holds up no other meanwhile.
+    fn refused(&self, account: &str, event_id: &str) {
+        self.say(account, serde_json::json!({ "refused": [event_id] }));
+    }
+
+    fn say(&self, account: &str, params: Value) {
         if self.trigger != Trigger::Native {
             return;
         }
@@ -2136,10 +2149,7 @@ impl Notifier {
                 account: Some(account.to_owned()),
                 sign_in,
                 method: "notifications.ack".to_owned(),
-                params: serde_json::json!({
-                    "eventIds": event_ids,
-                    "readElsewhere": read_elsewhere,
-                }),
+                params,
             }
         };
         self.send(up);
@@ -2182,6 +2192,7 @@ impl Notifier {
                 let settings = self.settings();
                 if let Err(error) = self.output.show(&shown, settings).await {
                     tracing::warn!("a notification was not shown: {error}");
+                    self.refused(account, &notification.event_id);
                     return;
                 }
                 let sealed = notification.event_type == SEALED;
@@ -2246,6 +2257,7 @@ impl Notifier {
                 if let Some(known) = self.state.lock().unwrap().accounts.get_mut(account) {
                     known.seen_invites.remove(&notification.room_id);
                 }
+                self.refused(account, &notification.event_id);
                 return;
             }
             self.record(&slot, &notification.event_id, now, false);

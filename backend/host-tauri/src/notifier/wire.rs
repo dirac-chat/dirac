@@ -3,7 +3,7 @@
 
 use serde_json::{Value, json};
 
-use super::{Close, Forget, Settings, Shown, sender_name};
+use super::{Close, Forget, Settings, Shown, SignInRequest, cut_text, sender_name};
 
 // The helper's channels (`DiracNotifications.CHANNEL_*`).
 pub const CHANNEL_DIRECT: &str = "messages_direct";
@@ -43,6 +43,15 @@ pub fn channel(shown: &Shown, settings: Settings) -> &'static str {
     }
 }
 
+/// How much of a name goes to the system, which keeps it with every message
+/// a notification shows and takes no notification beyond a size. Longer than
+/// any of its layouts has room for.
+const NAME_CHARS: usize = 200;
+
+fn name(text: &str) -> String {
+    cut_text(text, NAME_CHARS)
+}
+
 /// The request for `DiracNotifications.post`.
 pub fn post(shown: &Shown, settings: Settings) -> Value {
     let channel = channel(shown, settings);
@@ -58,7 +67,7 @@ pub fn post(shown: &Shown, settings: Settings) -> Value {
             notification,
             replaces,
         } => {
-            let sender_name = sender_name(notification);
+            let sender_name = name(&sender_name(notification));
             // A message whose sender the timeline would warn about says
             // nothing of itself (the backend withheld it).
             let text = if settings.content && notification.shield.is_none() {
@@ -69,10 +78,10 @@ pub fn post(shown: &Shown, settings: Settings) -> Value {
             json!({
                 "kind": "message",
                 "account": account,
-                "accountName": account_name,
-                "accountLabel": account_label,
+                "accountName": name(account_name),
+                "accountLabel": account_label.as_deref().map(name),
                 "roomId": notification.room_id,
-                "roomName": room_name,
+                "roomName": room_name.as_deref().map(name),
                 "direct": direct,
                 "eventId": notification.event_id,
                 "sender": notification.sender,
@@ -94,9 +103,9 @@ pub fn post(shown: &Shown, settings: Settings) -> Value {
         } => json!({
             "kind": "invites",
             "account": account,
-            "accountName": account_name,
-            "accountLabel": account_label,
-            "rooms": new,
+            "accountName": name(account_name),
+            "accountLabel": account_label.as_deref().map(name),
+            "rooms": new.iter().map(|room| name(room)).collect::<Vec<_>>(),
             "channel": channel,
         }),
         Shown::SignIn {
@@ -107,9 +116,13 @@ pub fn post(shown: &Shown, settings: Settings) -> Value {
             let mut json = json!({
                 "kind": "signIn",
                 "account": account,
-                "accountLabel": account_label,
+                "accountLabel": account_label.as_deref().map(name),
                 "title": request.title(),
-                "text": request.text(),
+                "text": SignInRequest {
+                    device_name: request.device_name.as_deref().map(name),
+                    ..request.clone()
+                }
+                .text(),
                 "channel": channel,
             });
             if let Some(at) = request.expires_at {
@@ -287,6 +300,70 @@ mod tests {
             replaces: false,
         };
         assert_eq!(post(&warned, Settings::default())["text"], "New message");
+    }
+
+    /// The system keeps a name with each message a notification shows, and
+    /// takes about 1 MB in all.
+    #[test]
+    fn a_name_of_any_length_leaves_a_request_the_system_takes() {
+        let long = "🌲".repeat(16_000);
+        let Shown::Message {
+            mut notification, ..
+        } = message(true, false, false)
+        else {
+            unreachable!()
+        };
+        notification.sender_name = Some(long.clone());
+        let shown = Shown::Message {
+            account: "@ana:example.org".into(),
+            sign_in: None,
+            account_name: long.clone(),
+            account_label: Some(long.clone()),
+            room_name: Some(long.clone()),
+            direct: false,
+            unread: 1,
+            notification,
+            replaces: false,
+        };
+        let request = post(&shown, Settings::default());
+        for name in ["senderName", "accountName", "accountLabel", "roomName"] {
+            let name = request[name].as_str().unwrap();
+            assert_eq!(name.chars().count(), 201);
+            assert!(name.starts_with("🌲🌲") && name.ends_with('…'));
+        }
+        assert_eq!(request["text"], "Trailhead at 8?");
+        let invites = Shown::Invites {
+            account: "@ana:example.org".into(),
+            account_name: long.clone(),
+            account_label: None,
+            new: vec![long.clone(), "Book club".into()],
+        };
+        let sign_in = Shown::SignIn {
+            account: "@ana:example.org".into(),
+            account_label: Some(long.clone()),
+            request: SignInRequest {
+                flow_id: "flow".into(),
+                device_name: Some(long),
+                verifies: true,
+                expires_at: None,
+            },
+        };
+        let on = Settings::default();
+        assert_eq!(post(&invites, on)["rooms"][1], "Book club");
+        assert!(
+            post(&sign_in, on)["text"]
+                .as_str()
+                .unwrap()
+                .ends_with("… signed in to your account. If it is you, verify it.")
+        );
+        for request in [request, post(&invites, on), post(&sign_in, on)] {
+            assert!(request.to_string().len() < 5_000);
+        }
+        // An ordinary one is as it was.
+        assert_eq!(
+            post(&message(true, false, false), on)["roomName"],
+            "Weekend hike"
+        );
     }
 
     #[test]

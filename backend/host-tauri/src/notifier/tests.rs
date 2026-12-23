@@ -1432,7 +1432,7 @@ fn on_android_what_the_notifier_settled_is_acknowledged() {
 }
 
 #[test]
-fn a_post_android_refused_is_neither_recorded_nor_acknowledged() {
+fn a_post_android_refused_is_neither_recorded_nor_acknowledged_but_said_so() {
     struct Refusing;
     impl Output for Refusing {
         fn show<'a>(&'a self, _: &'a Shown, _: Settings) -> BoxFuture<'a, Result<(), String>> {
@@ -1453,7 +1453,17 @@ fn a_post_android_refused_is_neither_recorded_nor_acknowledged() {
             ))
             .await;
     });
-    assert!(acked(&notifier).0.is_empty());
+    let said: Vec<_> = notifier
+        .sent
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|up| match up {
+            Up::Req { method, params, .. } if method == "notifications.ack" => Some(params.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(said, [json!({ "refused": ["$1"] })]);
     assert!(
         notifier
             .state

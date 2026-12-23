@@ -34,8 +34,9 @@ internal object DiracPushDrain {
      * it. A push that arrives meanwhile is handed over at once, not when
      * something else returns.
      * A push the backend retires goes from the queue; one that fails stays,
-     * in its place, and is not tried again in this run (`skipped`, kept
-     * across the drains of one run). Nothing is dropped for failing.
+     * behind those that did not, and is not tried again in this run
+     * (`skipped`, kept across the drains of one run). Nothing is dropped for
+     * failing.
      */
     suspend fun drain(
         store: DiracPendingPushes,
@@ -71,6 +72,7 @@ internal object DiracPushDrain {
                     retired += 1
                 }
                 false -> {
+                    store.failed(item)
                     skipped.add(item.key)
                     failed += 1
                 }
