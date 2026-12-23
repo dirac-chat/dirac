@@ -1,37 +1,17 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 
-/**
- * Temporarily sets a boolean state.
- *
- * @param duration - Duration in milliseconds before resetting (default: 1500)
- * @param initial - Initial value (default: false)
- */
-export function useTimeoutToggle(duration = 1500, initial = false): [boolean, () => void] {
-  const [active, setActive] = useState(initial);
-  const timeoutRef = useRef<number | null>(null);
+const HOLD_MS = 1500;
 
-  const clear = () => {
-    if (timeoutRef.current !== null) {
-      clearTimeout(timeoutRef.current);
-      timeoutRef.current = null;
-    }
-  };
+/** Whether the returned function was called in the last second and a half. */
+export function useTimeoutToggle(): [boolean, () => void] {
+  // A new object for each press, so that each one starts the time anew.
+  const [press, setPress] = useState<object>();
 
-  const trigger = useCallback(() => {
-    setActive(!initial);
-    clear();
-    timeoutRef.current = window.setTimeout(() => {
-      setActive(initial);
-      timeoutRef.current = null;
-    }, duration);
-  }, [duration, initial]);
+  useEffect(() => {
+    if (!press) return undefined;
+    const timer = window.setTimeout(() => setPress(undefined), HOLD_MS);
+    return () => window.clearTimeout(timer);
+  }, [press]);
 
-  useEffect(
-    () => () => {
-      clear();
-    },
-    []
-  );
-
-  return [active, trigger];
+  return [press !== undefined, useCallback(() => setPress({}), [])];
 }

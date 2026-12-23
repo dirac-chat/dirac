@@ -1,34 +1,30 @@
-import { useCallback, useRef } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 
 export interface DebounceOptions {
+  /** How long it has to be quiet, in milliseconds. */
   wait?: number;
+  /** Changes nothing: a debounced call always waits. */
   immediate?: boolean;
 }
-export type DebounceCallback<T extends unknown[]> = (...args: T) => void;
 
+/**
+ * `callback`, called once it was quiet for `wait`, with the last arguments. A
+ * call still waiting when the component unmounts is dropped.
+ */
 export function useDebounce<T extends unknown[]>(
-  callback: DebounceCallback<T>,
+  callback: (...args: T) => void,
   options?: DebounceOptions
-): DebounceCallback<T> {
-  const timeoutIdRef = useRef<number>(undefined);
-  const { wait, immediate } = options ?? {};
+): (...args: T) => void {
+  const wait = options?.wait;
+  const timer = useRef<number>(undefined);
 
-  const debounceCallback = useCallback(
-    (...cbArgs: T) => {
-      if (timeoutIdRef.current) {
-        clearTimeout(timeoutIdRef.current);
-        timeoutIdRef.current = undefined;
-      } else if (immediate) {
-        callback(...cbArgs);
-      }
+  useEffect(() => () => window.clearTimeout(timer.current), []);
 
-      timeoutIdRef.current = window.setTimeout(() => {
-        callback(...cbArgs);
-        timeoutIdRef.current = undefined;
-      }, wait);
+  return useCallback(
+    (...args) => {
+      window.clearTimeout(timer.current);
+      timer.current = window.setTimeout(callback, wait, ...args);
     },
-    [callback, wait, immediate]
+    [callback, wait]
   );
-
-  return debounceCallback;
 }
