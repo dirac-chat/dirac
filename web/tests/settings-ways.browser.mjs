@@ -66,6 +66,69 @@ await mainViewSuite((define) => {
     assert.equal(await address(), before);
   });
 
+  // As on a slow device: nothing is drawn between the two presses. The second
+  // comes in the same moment, or once the first has changed the address.
+  const TWICE = {
+    'at once': (one) => {
+      one.click();
+      one.click();
+    },
+    'after the address changed': async (one) => {
+      const { key } = window.history.state ?? {};
+      let again = () => {
+        again = undefined;
+        one.click();
+      };
+      window.addEventListener('popstate', () => again?.(), { once: true });
+      one.click();
+      for (let i = 0; i < 1000 && again; i += 1) {
+        // eslint-disable-next-line no-await-in-loop
+        await null;
+        if (window.history.state?.key !== key) again?.();
+      }
+    },
+  };
+  Object.entries(TWICE).forEach(([when, twice]) =>
+    check(
+      `a press that comes again before the first one shows is one step, ${when}`,
+      async (at) => {
+        const { view, page, phone, settings, address, press } = at;
+        if (!phone) {
+          await press(view.row('Harbor Plans'));
+          await view.sees(view.message(PIER));
+        }
+        const before = await address();
+        const closes = async () => {
+          await settings.waitFor({ state: 'detached' });
+          await page.waitForTimeout(400);
+          assert.equal(await address(), before, 'closed once, to the page under them');
+        };
+        const first = phone
+          ? settings.getByRole('navigation', { name: 'Settings' })
+          : settings.getByRole('heading', { level: 1, name: 'Account' });
+        const close = settings.getByRole('button', { name: 'Close settings' });
+
+        await view.button('Settings').evaluate(twice);
+        await first.waitFor();
+        await press(close);
+        await closes();
+
+        await press(view.button('Settings'));
+        await first.waitFor();
+        if (phone) {
+          await settings
+            .getByRole('button', { name: 'Notifications', exact: true })
+            .evaluate(twice);
+          await settings.getByRole('heading', { level: 1, name: 'Notifications' }).waitFor();
+          await page.goBack();
+          await first.waitFor();
+        }
+        await close.evaluate(twice);
+        await closes();
+      }
+    )
+  );
+
   check('a room’s menu in the list opens its settings', async (at) => {
     const before = await at.address();
     await at.view.row('Harbor Plans').waitFor();
