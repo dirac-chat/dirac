@@ -23,14 +23,16 @@ import { serveHarnesses } from './support/harnessBuild.mjs';
  * Each suite, its `*_TEST_URL`/`*_TEST_BROWSER` prefix, and the harness HTML
  * entries it loads. Heavier suites come first so concurrent workers finish
  * together instead of idling behind one straggler. Those that open many pages
- * at once (page-addresses, icon-button-names, hooks) stand apart from each
- * other: together they leave the pages of the other suites no processor to
+ * at once (page-addresses, icon-button-names, hooks, shared-helpers) stand
+ * apart from each other: together they leave the pages of the other suites no processor to
  * load with. With `development` its pages run React's development build: only
  * there does strict mode mount everything twice.
  */
 const SUITES = {
   'page-addresses': { prefix: 'CLIENT_PAGES', html: ['tests/client-pages.html'] },
   'crypto-dialogs': { prefix: 'CRYPTO_DIALOGS', html: ['tests/crypto-dialogs.html'] },
+  'message-markdown': { prefix: 'WHOLE_APP', html: ['tests/whole-app.html'] },
+  'slash-commands': { prefix: 'WHOLE_APP', html: ['tests/whole-app.html'] },
   'main-view-timeline': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'main-view-phone': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'main-view-messages': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
@@ -69,13 +71,13 @@ const SUITES = {
   'call-layers': { prefix: 'CLIENT_PAGES', html: ['tests/client-pages.html'] },
   hooks: { prefix: 'HOOKS', html: ['tests/hooks.html'], development: true },
   'near-viewport': { prefix: 'NEAR_VIEWPORT', html: ['tests/near-viewport.html'] },
-  'shared-helpers': { prefix: 'SHARED_HELPERS', html: ['tests/shared-helpers.html'] },
   'inline-preview': { prefix: 'INLINE_PREVIEW', html: ['tests/inline-preview.html'] },
   'settings-navigation': {
     prefix: 'SETTINGS_NAV',
     html: ['tests/settings-navigation.html'],
   },
   editor: { prefix: 'EDITOR', html: ['tests/editor.html'] },
+  'shared-helpers': { prefix: 'SHARED_HELPERS', html: ['tests/shared-helpers.html'] },
   'received-pictures': { prefix: 'RECEIVED_PICTURES', html: ['tests/received-pictures.html'] },
   'message-edit': { prefix: 'EDITOR', html: ['tests/message-edit.html'] },
   'pack-changes': { prefix: 'PACK', html: ['tests/pack-management.html'] },
@@ -110,9 +112,7 @@ const SUITES = {
   'call-share': { prefix: 'CALL_SHARE', html: ['tests/call-share.html'] },
   'emoji-usage': { prefix: 'EMOJI', html: ['tests/emoji-usage.html'] },
   'login-switch': { prefix: 'LOGIN', html: ['tests/login-switch.html'] },
-  'message-markdown': { prefix: 'WHOLE_APP', html: ['tests/whole-app.html'] },
   'message-html': { prefix: 'WHOLE_APP', html: ['tests/whole-app.html'] },
-  'slash-commands': { prefix: 'WHOLE_APP', html: ['tests/whole-app.html'] },
   'copy-chat-log': { prefix: 'COPY_LOG', html: ['tests/copy-chat-log.html'] },
   'shared-state': { prefix: 'SHARED_STATE', html: ['tests/shared-state.html'] },
   'room-general': { prefix: 'ROOM_OPTIONS', html: ['tests/room-options.html'] },
