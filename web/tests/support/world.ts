@@ -1013,6 +1013,7 @@ export class World {
       return null;
     });
     this.on('verification.requestUser', done);
+    this.on('profile.refresh', done);
     const mentions = (roomId: string) => {
       const { events } = this.room(roomId);
       const found = events.flatMap(({ eventId, ts, highlighted }) =>
@@ -1044,6 +1045,9 @@ export class World {
     this.on('raw.request', ({ method, path, body }) => {
       if (method === 'POST' && /\/report(\/|$)/.test(path)) return {};
       if (method === 'POST' && path === '/_matrix/client/v3/search') return this.search(body);
+      if (method === 'POST' && path.startsWith('/_matrix/client/v3/publicRooms')) {
+        return { chunk: [] };
+      }
       const field = /^\/_matrix\/client\/v3\/profile\/([^/]+)\/([^/]+)$/.exec(path);
       if (field && method !== 'GET') {
         const errcode = this.profileRefusal;
@@ -1067,6 +1071,8 @@ export class World {
         throw backendError('matrix', 'No such user', { errcode: 'M_NOT_FOUND', status: 404 });
       }
       if (path === '/_matrix/client/v1/media/config') return {};
+      if (path === '/_matrix/client/v3/account/3pid') return { threepids: [] };
+      if (path === '/_matrix/client/v3/thirdparty/protocols') return {};
       if (path === '/_matrix/client/v3/joined_rooms') {
         return { joined_rooms: this.roomList.all().map(({ roomId }) => roomId) };
       }

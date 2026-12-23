@@ -12,6 +12,7 @@ import { stopPropagation } from '../../utils/keyboard';
 import { Settings, SettingsPages } from '../settings';
 import { PersonCard } from './PersonCard';
 import { Placed, afterResize, placeBeside, within } from './placing';
+import { WayOut, useWaysOut } from './useWaysOut';
 import * as css from './card.css';
 
 /** For how long after a press the card's height is taken to change because of it. */
@@ -104,7 +105,13 @@ function BesideCard({
   );
 }
 
-function OpenedCard({ opened, onEdit }: { opened: OpenPersonCard; onEdit: () => void }) {
+function OpenedCard({
+  opened,
+  openOwnProfile,
+}: {
+  opened: OpenPersonCard;
+  openOwnProfile: () => void;
+}) {
   const close = useClosePersonCard();
   const sheet = useMenuInDrawer(opened);
   const frame = useRef<HTMLDivElement>(null);
@@ -112,22 +119,21 @@ function OpenedCard({ opened, onEdit }: { opened: OpenPersonCard; onEdit: () => 
 
   // A sheet has its own step in the history, which goes before anything else
   // is opened: Back would lead to it otherwise.
-  const leave = (then?: () => void) => {
-    leaving.current = then !== undefined;
+  const go = useWaysOut(opened.spaceId, openOwnProfile);
+  const leave = (way?: WayOut) => {
+    leaving.current = way !== undefined;
     navigateAfterModalHistory(() => {
       close();
-      then?.();
+      if (way) go(way);
     });
   };
   const card = (
     <ProfileRoomProvider value={opened.roomId}>
       <PersonCard
-        key={`${opened.roomId} ${opened.userId}`}
+        key={`${opened.who?.account} ${opened.roomId} ${opened.userId}`}
         userId={opened.userId}
-        spaceId={opened.spaceId}
         rootRef={frame}
         onLeave={leave}
-        onEdit={() => leave(onEdit)}
       />
     </ProfileRoomProvider>
   );
@@ -157,7 +163,7 @@ export function PersonCardRenderer() {
     <>
       {opened && (
         <DialogErrorBoundary label="Profile" onClose={close} resetKeys={[opened]}>
-          <OpenedCard opened={opened} onEdit={() => setEditing(true)} />
+          <OpenedCard opened={opened} openOwnProfile={() => setEditing(true)} />
         </DialogErrorBoundary>
       )}
       {editing && (

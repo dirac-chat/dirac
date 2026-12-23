@@ -1,11 +1,9 @@
 import React, { ReactNode, useMemo } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import type { Capabilities } from '../../../types/matrix/capabilities';
 import { useAccount, useCommand } from '../../../backend/hooks';
-import { CapabilitiesProvider } from '../../hooks/useCapabilities';
+import { CapabilitiesProvider, useAccountCapabilities } from '../../hooks/useCapabilities';
 import { MediaConfig, MediaConfigProvider } from '../../hooks/useMediaConfig';
 
-const NONE: Capabilities = {};
 const NO_CONFIG: MediaConfig = {};
 
 /**
@@ -17,16 +15,7 @@ export function ClientCapabilities({ children }: { children: ReactNode }) {
   const command = useCommand();
   const account = useAccount();
 
-  const { data } = useQuery({
-    queryKey: [account, 'capabilities'],
-    queryFn: () =>
-      command('raw.request', { method: 'GET', path: '/_matrix/client/v3/capabilities' }),
-    staleTime: Infinity,
-  });
-  const capabilities = useMemo(
-    () => (data as { capabilities?: Capabilities } | null | undefined)?.capabilities ?? NONE,
-    [data]
-  );
+  const capabilities = useAccountCapabilities();
 
   const { data: mediaData } = useQuery({
     queryKey: [account, 'media-config'],

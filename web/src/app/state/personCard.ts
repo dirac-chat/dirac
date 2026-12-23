@@ -1,6 +1,7 @@
 import { atom, useAtomValue, useSetAtom } from 'jotai';
 import { useCallback } from 'react';
 import type { RectCords } from 'folds';
+import type { AccountSummary } from '../../backend/protocol.gen';
 
 export type Side = 'Top' | 'Right' | 'Bottom' | 'Left';
 
@@ -13,6 +14,8 @@ export type OpenPersonCard = {
   /** What was pressed, and the side of it the card is to stand on. */
   beside: RectCords;
   side: Side;
+  /** The account that looks, where it is not the one open in the app. */
+  who?: AccountSummary;
 };
 
 const openPersonCardAtom = atom<OpenPersonCard | undefined>(undefined);
@@ -29,8 +32,9 @@ export const useOpenPersonCard = () => {
       spaceId: string | undefined,
       userId: string,
       beside: RectCords,
-      side: Side = 'Top'
-    ) => set({ roomId, spaceId, userId, beside, side }),
+      side?: Side,
+      who?: AccountSummary
+    ) => set({ roomId, spaceId, userId, beside, side: side ?? 'Top', who }),
     [set]
   );
 };

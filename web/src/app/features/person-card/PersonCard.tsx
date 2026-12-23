@@ -1,5 +1,4 @@
 import React, { RefObject, useMemo, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
 import { Avatar, Icon, Icons, Text } from 'folds';
 import {
   useAccount,
@@ -16,7 +15,7 @@ import { useProfileRoom } from '../../components/user-profile/context';
 import { userReportFailure } from '../../components/user-profile/userReport';
 import { vouchShown } from '../../components/user-profile/vouch';
 import { useBlockedMentionsSet } from '../../hooks/useBlockedMentions';
-import { useCapabilities } from '../../hooks/useCapabilities';
+import { useAccountCapabilities } from '../../hooks/useCapabilities';
 import { useIgnoredUsers } from '../../hooks/useIgnoredUsers';
 import { memberName, useMember } from '../../hooks/useMembers';
 import { useProfile } from '../../hooks/useProfile';
@@ -24,7 +23,6 @@ import { readPowerLevel } from '../../hooks/usePowerLevels';
 import { getPowerLevelTag, getPowers } from '../../hooks/usePowerLevelTags';
 import { useGetPowerTag, usePowerTags } from '../../hooks/usePowerTags';
 import { useOwnPermissions } from '../../hooks/useRoomDetails';
-import { useRoomNavigate } from '../../hooks/useRoomNavigate';
 import { useRoomList } from '../../hooks/useRooms';
 import { profileBadge, useUserPresence } from '../../hooks/useUserPresence';
 import { getExploreServerPath, getHomeNewChatPath, withSearchParam } from '../../pages/pathUtils';
@@ -36,10 +34,6 @@ import {
   useRoomMediaAutoLoad,
   useSetMediaHidden,
 } from '../../state/hooks/hiddenMedia';
-import { useOpenRoomSettings } from '../../state/hooks/roomSettings';
-import { useOpenSpaceSettings } from '../../state/hooks/spaceSettings';
-import { RoomSettingsPage } from '../../state/roomSettings';
-import { SpaceSettingsPage } from '../../state/spaceSettings';
 import { nameInitials } from '../../utils/common';
 import { openExternalUrl } from '../../utils/desktop';
 import { copyToClipboard, selectFile } from '../../utils/dom';
@@ -65,6 +59,7 @@ import {
   withRole,
 } from './rules';
 import { useDoing } from './useDoing';
+import type { WayOut } from './useWaysOut';
 import * as css from './card.css';
 
 /** What the lower half of the card asks or says in place of what it has. */
@@ -119,23 +114,17 @@ function BannerPlate({ own, has }: { own: AccountSummary; has: boolean }) {
 /** A person, as the room the card was opened in knows them, and what can be done. */
 export function PersonCard({
   userId,
-  spaceId,
   rootRef,
   onLeave,
-  onEdit,
 }: {
   userId: string;
-  /** The space the room was opened in. */
-  spaceId: string | undefined;
   /** What takes the focus when a question is answered. */
   rootRef: RefObject<HTMLDivElement | null>;
-  /** Closes the card, then goes somewhere. */
-  onLeave: (then?: () => void) => void;
-  onEdit: () => void;
+  /** Closes the card, then goes there. */
+  onLeave: (way?: WayOut) => void;
 }) {
   const account = useAccount();
   const command = useCommand();
-  const navigate = useNavigate();
   const own = userId === account;
   const server = getMxIdServer(userId) ?? '';
   const accounts = loggedInAccounts(useStreamItems('accounts', {}, undefined));
@@ -189,7 +178,7 @@ export function PersonCard({
   // --- Who it is. The profile is asked for only where something of it shows:
   // the banner, or the name and picture of someone the room does not know.
   const picturesLoad = useRoomMediaAutoLoad(roomId);
-  const capabilities = useCapabilities();
+  const capabilities = useAccountCapabilities();
   const serverHasFields = hasProfileFields(capabilities);
   const bannerAllowed = mayShowBanner({
     own,
@@ -209,9 +198,6 @@ export function PersonCard({
   // --- What it does.
   const [asked, setAsked] = useState<Asked>();
   const doing = useDoing();
-  const { navigateRoom, navigateSpace } = useRoomNavigate();
-  const openRoomSettings = useOpenRoomSettings();
-  const openSpaceSettings = useOpenSpaceSettings();
   const rooms = useRoomList();
   const answered = () => {
     setAsked(undefined);
@@ -224,8 +210,10 @@ export function PersonCard({
       (room) => room.isDirect && room.membership === 'joined' && room.directTargets.includes(userId)
     );
     const [chat] = chats.sort((a, b) => (b.recencyTs ?? 0) - (a.recencyTs ?? 0));
-    onLeave(() =>
-      chat ? navigateRoom(chat.roomId) : navigate(withSearchParam(getHomeNewChatPath(), { userId }))
+    onLeave(
+      chat
+        ? { to: 'room', roomId: chat.roomId }
+        : { to: 'path', path: withSearchParam(getHomeNewChatPath(), { userId }) }
     );
   };
 
@@ -261,7 +249,7 @@ export function PersonCard({
   const choose = (entry: Entry) => {
     const acts: Record<Entry, () => unknown> = {
       copyLink: () => copyToClipboard(getMatrixToUser(userId)),
-      serverRooms: () => onLeave(() => navigate(getExploreServerPath(server))),
+      serverRooms: () => onLeave({ to: 'path', path: getExploreServerPath(server) }),
       openServer: () => openExternalUrl(`https://${server}`).catch(() => undefined),
       verify: () =>
         doing
@@ -279,11 +267,7 @@ export function PersonCard({
       unblock: () => doing.run(unblock),
       report: () => setAsked({ t: 'report', sent: false }),
       permissions: () =>
-        onLeave(() =>
-          details?.summary.isSpace
-            ? openSpaceSettings(roomId, spaceId, SpaceSettingsPage.PermissionsPage)
-            : openRoomSettings(roomId, spaceId, RoomSettingsPage.PermissionsPage)
-        ),
+        onLeave({ to: 'permissions', roomId, isSpace: details?.summary.isSpace === true }),
       kick: () => setAsked({ t: 'put out', ban: false }),
       ban: () => setAsked({ t: 'put out', ban: true }),
     };
@@ -389,7 +373,11 @@ export function PersonCard({
         <>
           <div className={css.Main}>
             {own ? (
-              <Act icon={Icons.Pencil} className={css.MainButton} onClick={onEdit}>
+              <Act
+                icon={Icons.Pencil}
+                className={css.MainButton}
+                onClick={() => onLeave({ to: 'ownProfile' })}
+              >
                 Edit your profile
               </Act>
             ) : (
@@ -429,9 +417,7 @@ export function PersonCard({
               <MutualRooms
                 userId={userId}
                 picture={picture}
-                onOpen={(id, isSpace) =>
-                  onLeave(() => (isSpace ? navigateSpace(id) : navigateRoom(id)))
-                }
+                onOpen={(id, isSpace) => onLeave({ to: isSpace ? 'space' : 'room', roomId: id })}
               />
             )}
           </div>

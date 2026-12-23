@@ -198,6 +198,26 @@ await mainViewSuite((check) => {
     assert.ok(decodeURIComponent(view.page.url()).includes(BRAM));
   });
 
+  check('its other ways out close it and lead there', { at }, async (view) => {
+    const { page } = view;
+    await open(view, 'Dov Ashby');
+    await pick(view, 'Dov Ashby', 'Permissions');
+    await card(view).waitFor({ state: 'detached' });
+    await view.sees(page.getByText('Send Reactions', { exact: true }).first());
+    await page.keyboard.press('Escape');
+
+    await open(view, 'Robin Vale');
+    await inCard(view, 'Edit your profile').click();
+    await card(view).waitFor({ state: 'detached' });
+    await view.sees(page.getByText('Display Name', { exact: true }).first());
+    await page.keyboard.press('Escape');
+
+    await open(view, 'Dov Ashby');
+    await pick(view, 'Dov Ashby', 'Rooms on example.org');
+    await card(view).waitFor({ state: 'detached' });
+    await eventually(() => page.url().includes('/explore/example.org'), true, page.url());
+  });
+
   check('the menu has what can be done, and nothing else', { at }, async (view) => {
     const about = ['Copy user link', 'Rooms on example.org', 'Open in Browser'];
     const between = ['Hide media', 'Block mentions', 'Block', 'Report…'];
@@ -448,6 +468,10 @@ await mainViewSuite((check) => {
       assert.ok(Math.abs((await boxOf(card(view))).height - after[0].height) <= 1, 'high at once');
       await bannerIs(view, RED);
       assert.deepEqual(await profilesAsked(view), [[ADA]], 'one request');
+      const capabilities = (await view.asked('raw.request')).filter(({ path }) =>
+        path.endsWith('/capabilities')
+      );
+      assert.equal(capabilities.length, 1, 'the card asks no second time for them');
       assert.equal(view.fetched.filter((one) => one.startsWith('red')).length, 1, 'one download');
 
       // Hidden, the colors take its place and nothing moves.
