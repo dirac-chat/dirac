@@ -1,6 +1,7 @@
 import { IconSrc, Icons } from 'folds';
 import { backendRuns } from '../../host/ways';
 import { settings, type SettingName } from '../../state/preferences';
+import { isMacOS } from '../../utils/user-agent';
 import type { Platform } from './platform';
 import { LEVEL_NAMES } from './store';
 
@@ -501,8 +502,8 @@ export const SETTINGS = list({
   tray: {
     page: 'app',
     section: 'Window',
-    title: 'Keep running in the tray',
-    words: 'close to tray quit',
+    title: isMacOS() ? 'Keep running in the menu bar' : 'Keep running in the tray',
+    words: 'close to tray menu bar quit',
     on: ['desktop'],
   },
   browserTabs: {

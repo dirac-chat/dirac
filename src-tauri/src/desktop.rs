@@ -89,8 +89,17 @@ const TRAY_QUIT_ID: &str = "tray-quit";
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub const APP_QUIT_ID: &str = "app-quit";
 const TRAY_SHOW_LABEL: &str = "Show";
-const TRAY_HIDE_LABEL: &str = "Hide to Tray";
-const PROMPT_HIDE_LABEL: &str = "Hide to Tray";
+/// Where the app's icon stays while the window is hidden, as people call it
+/// on this system.
+#[cfg(target_os = "macos")]
+const TRAY_NAME: &str = "menu bar";
+#[cfg(not(target_os = "macos"))]
+const TRAY_NAME: &str = "tray";
+/// Hides the window, in the tray menu and in the question on closing it.
+#[cfg(target_os = "macos")]
+const HIDE_LABEL: &str = "Hide to Menu Bar";
+#[cfg(not(target_os = "macos"))]
+const HIDE_LABEL: &str = "Hide to Tray";
 const PROMPT_QUIT_LABEL: &str = "Quit";
 const PROMPT_QUIT_ANYWAY_LABEL: &str = "Quit anyway";
 const PROMPT_RESTART_ANYWAY_LABEL: &str = "Restart anyway";
@@ -1262,9 +1271,11 @@ pub fn handle_window_event(window: &Window, event: &WindowEvent) {
         tauri::async_runtime::spawn(async move {
             let question = Question {
                 title: "Keep Dirac running in the background?".to_owned(),
-                message: "Closing the window will keep Dirac running in the tray so you can reopen it quickly. You can change this later in Desktop settings.".to_owned(),
+                message: format!(
+                    "Closing the window will keep Dirac running in the {TRAY_NAME} so you can reopen it quickly. You can change this later in Settings, under Desktop App."
+                ),
                 warning: false,
-                buttons: [PROMPT_HIDE_LABEL, PROMPT_QUIT_LABEL, PROMPT_CANCEL_LABEL]
+                buttons: [HIDE_LABEL, PROMPT_QUIT_LABEL, PROMPT_CANCEL_LABEL]
                     .map(str::to_owned)
                     .to_vec(),
                 update: false,
@@ -1444,7 +1455,7 @@ fn update_tray_toggle_visibility_label(app: &AppHandle, visible: bool) -> tauri:
     };
 
     tray.toggle_visibility_item.set_text(if visible {
-        TRAY_HIDE_LABEL
+        HIDE_LABEL
     } else {
         TRAY_SHOW_LABEL
     })
@@ -1493,7 +1504,10 @@ fn maybe_show_close_to_tray_notification(
         tauri::async_runtime::spawn(async move {
             // Said once, and only counted as said when it could be shown.
             let shown = notifications
-                .show_notice("Dirac", "Dirac is still running in the tray.")
+                .show_notice(
+                    "Dirac",
+                    &format!("Dirac is still running in the {TRAY_NAME}."),
+                )
                 .await;
             let saved = match shown {
                 Ok(true) => update_settings(&app, &app.state::<DesktopState>(), |settings| {
@@ -2258,7 +2272,7 @@ fn build_tray(
     close_to_tray_enabled: bool,
 ) -> tauri::Result<TrayState> {
     let toggle_visibility_item =
-        MenuItemBuilder::with_id(TRAY_TOGGLE_VISIBILITY_ID, TRAY_HIDE_LABEL).build(app)?;
+        MenuItemBuilder::with_id(TRAY_TOGGLE_VISIBILITY_ID, HIDE_LABEL).build(app)?;
     let close_to_tray_item =
         CheckMenuItemBuilder::with_id(TRAY_CLOSE_TO_TRAY_ID, "Keep running when window is closed")
             .checked(close_to_tray_enabled)
