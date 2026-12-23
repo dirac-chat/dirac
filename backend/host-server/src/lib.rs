@@ -31,6 +31,7 @@ pub mod config;
 pub mod https;
 mod linked;
 pub mod media;
+mod neighbor;
 mod page;
 pub mod relay;
 mod socket;

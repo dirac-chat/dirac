@@ -1607,6 +1607,7 @@ dependencies = [
  "futures-util",
  "getrandom 0.4.3",
  "http",
+ "libc",
  "matrix-sdk",
  "percent-encoding",
  "rcgen",

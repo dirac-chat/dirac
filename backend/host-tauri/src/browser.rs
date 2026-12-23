@@ -949,11 +949,54 @@ pub async fn open<R: Runtime>(app: &AppHandle<R>, answer: Option<bool>) -> Resul
             .map(|()| Opened::Browser)
             .map_err(|e| format!("could not note the address: {e}"));
     }
+    open_address(app, &address)
+        .map(|()| Opened::Browser)
+        .map_err(|e| format!("could not open the browser: {e}"))
+}
+
+/// Opens an opening address in the default browser.
+#[cfg(not(target_os = "macos"))]
+fn open_address<R: Runtime>(app: &AppHandle<R>, address: &str) -> Result<(), String> {
     use tauri_plugin_opener::OpenerExt;
     app.opener()
         .open_url(address, None::<&str>)
-        .map(|()| Opened::Browser)
-        .map_err(|e| format!("could not open the browser: {e}"))
+        .map_err(|e| e.to_string())
+}
+
+/// Opens an opening address in the default browser: the app asks the system
+/// itself, with no other program in between that is given the address.
+#[cfg(target_os = "macos")]
+fn open_address<R: Runtime>(_app: &AppHandle<R>, address: &str) -> Result<(), String> {
+    use core_foundation::{
+        base::TCFType,
+        string::CFString,
+        url::{CFURL, CFURLCreateWithString, CFURLRef},
+    };
+
+    #[link(name = "CoreServices", kind = "framework")]
+    unsafe extern "C" {
+        fn LSOpenCFURLRef(url: CFURLRef, launched: *mut CFURLRef) -> i32;
+    }
+
+    let address = CFString::new(address);
+    // SAFETY: what each call is given lives through it, and the address made
+    // is ours to release, if it is not null.
+    let status = unsafe {
+        let url = CFURLCreateWithString(
+            std::ptr::null(),
+            address.as_concrete_TypeRef(),
+            std::ptr::null(),
+        );
+        if url.is_null() {
+            return Err("not an address".to_owned());
+        }
+        let url = CFURL::wrap_under_create_rule(url);
+        LSOpenCFURLRef(url.as_concrete_TypeRef(), std::ptr::null_mut())
+    };
+    match status {
+        0 => Ok(()),
+        status => Err(format!("the system refused ({status})")),
+    }
 }
 
 /// Turns the browser tabs on (listening, without opening a browser) or off:
