@@ -11,6 +11,9 @@ use super::*;
 /// The account this test signs in as, which no other test uses (README).
 const SETTINGS_ACCOUNT: usize = 87;
 
+/// The account of the test of the encrypted ones, which no other uses.
+const PRIVATE_ACCOUNT: usize = 88;
+
 const PREFERENCES: &str = "chat.dirac.preferences";
 
 /// One device of the account, behind a proxy that counts its requests.
@@ -109,6 +112,39 @@ impl Device {
                     content,
                 },
             )
+            .await;
+    }
+
+    /// Waits until the settings are as `wanted` says.
+    async fn until(&mut self, what: &str, wanted: impl Fn(&Value) -> bool) {
+        let what = format!("{what} on {}", self.dir.display());
+        self.ui
+            .wait(self.settings, &what, |settings| {
+                wanted(&settings.value).then_some(())
+            })
+            .await;
+    }
+
+    /// Resets the account's encryption identity here, as the user does.
+    async fn reset_identity(&mut self, password: &str) -> String {
+        let account = self.account.clone();
+        let (key, _) = answer_passwords::<p::CryptoResetIdentity>(
+            &mut self.ui,
+            &account,
+            ResetIdentityParams::default(),
+            &[password],
+        )
+        .await
+        .expect("the reset with the password");
+        keep_key(&mut self.ui, &account, &key).await;
+        key.recovery_key
+    }
+
+    async fn recover(&mut self, key: &str) {
+        let account = self.account.clone();
+        let key = key.to_owned();
+        self.ui
+            .request::<p::CryptoRecover>(Some(&account), RecoverParams { key })
             .await;
     }
 
@@ -241,6 +277,129 @@ async fn settings_follow_the_account_to_every_device() {
     }
     let dirs = [a.dir.clone(), b.dir.clone(), c.dir.clone()];
     drop((a, b, c));
+    for dir in dirs {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+/// Whether nothing of the encrypted settings waits or is locked, and they
+/// say `wanted`.
+fn private_has(settings: &Value, wanted: &[(&str, bool)]) -> bool {
+    let part = &settings["accountPrivate"];
+    part["waiting"] == false
+        && part["locked"].is_null()
+        && wanted
+            .iter()
+            .all(|(key, value)| part["values"][*key] == *value)
+}
+
+/// The settings the homeserver must not read: it sees none of them, a device
+/// that is not verified neither, and every verified one has them, also after
+/// the identity was reset while it was away.
+#[tokio::test(flavor = "multi_thread")]
+async fn private_settings_follow_the_account_to_verified_devices() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    let me = accounts
+        .get(PRIVATE_ACCOUNT)
+        .expect("this test needs the eighty-ninth account");
+    let mut a = Device::new("private-settings-a", &homeserver, me).await;
+    let key = a.reset_identity(&me.password).await;
+    a.set(&[
+        ("activity", json!(false)),
+        ("askBeforeLinks", json!(false)),
+        ("keyword:kettle", json!(true)),
+    ])
+    .await;
+    a.until("the encrypted settings are written", |now| {
+        private_has(now, &[("activity", false)]) && now["youPrivate"]["waiting"] == false
+    })
+    .await;
+    let path = format!(
+        "/_matrix/client/v3/user/{}/account_data/chat.dirac.private",
+        a.account
+    );
+    let account = a.account.clone();
+    let event = raw_get(&mut a.ui, &account, path).await.to_string();
+    for word in ["activity", "askBeforeLinks", "keyword", "kettle"] {
+        assert!(!event.contains(word), "{event}");
+    }
+
+    // A device that is not verified knows only that there is something: it
+    // is careful, and what is changed on it holds there.
+    let mut b = Device::new("private-settings-b", &homeserver, me).await;
+    b.until("why it cannot read them", |now| {
+        let part = &now["accountPrivate"];
+        part["locked"] == "unverified" && part["careful"] == true
+    })
+    .await;
+    let shown = b.ui.replica(b.settings).value.clone();
+    assert!(shown["accountPrivate"]["values"]["activity"].is_null());
+    assert_eq!(shown["keywords"], json!([]));
+    b.set(&[("encryptedPreviews", json!(true))]).await;
+    b.until("the change holds there", |now| {
+        let part = &now["accountPrivate"];
+        part["values"]["encryptedPreviews"] == true && part["waiting"] == true
+    })
+    .await;
+
+    // Verified, it has them all, and the account has its change.
+    b.recover(&key).await;
+    let all = [("activity", false), ("encryptedPreviews", true)];
+    b.until("it reads them", |now| {
+        private_has(now, &all)
+            && now["keywords"] == json!(["kettle"])
+            && now["youPrivate"]["values"]["askBeforeLinks"] == false
+    })
+    .await;
+    a.until("the first device has the change", |now| {
+        private_has(now, &all)
+    })
+    .await;
+
+    // The identity is reset while the second device is away.
+    b.away.store(true, SeqCst);
+    let key = a.reset_identity(&me.password).await;
+    a.set(&[("keyword:teapot", json!(true))]).await;
+    a.until("they are written for the new identity", |now| {
+        private_has(now, &all) && now["keywords"] == json!(["kettle", "teapot"])
+    })
+    .await;
+    assert!(a.ui.replica(a.settings).value["accountPrivate"]["note"].is_null());
+    b.set(&[("activity", json!(true))]).await;
+    b.away.store(false, SeqCst);
+    b.until(
+        "it keeps what it knew, and cannot read the new ones",
+        |now| {
+            let part = &now["accountPrivate"];
+            !part["locked"].is_null()
+                && part["values"]["activity"] == true
+                && part["values"]["encryptedPreviews"] == true
+                && now["keywords"] == json!(["kettle"])
+        },
+    )
+    .await;
+    b.recover(&key).await;
+    let all = [("activity", true), ("encryptedPreviews", true)];
+    for device in [&mut b, &mut a] {
+        device
+            .until("both changes are everywhere", |now| {
+                private_has(now, &all) && now["keywords"] == json!(["kettle", "teapot"])
+            })
+            .await;
+    }
+
+    for device in [&a, &b] {
+        let proxy = &device.proxy;
+        assert_eq!(proxy.count("/_matrix/client/v3/sync"), 0);
+        let reads = proxy.count_all(&["GET ", "/account_data/chat.dirac.private"]);
+        // The one of this test.
+        assert_eq!(reads, usize::from(std::ptr::eq(device, &a)));
+    }
+    let dirs = [a.dir.clone(), b.dir.clone()];
+    drop((a, b));
     for dir in dirs {
         let _ = std::fs::remove_dir_all(dir);
     }

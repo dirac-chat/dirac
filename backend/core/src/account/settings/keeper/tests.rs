@@ -871,3 +871,255 @@ fn a_sign_out_hurries_what_waits_and_nothing_else() {
     assert_eq!(server.writes, 1);
     assert_eq!(device.keeper.hurry(T0), Vec::<Kind>::new());
 }
+
+/// The private event, as a device that has the key or not reads it.
+fn private(phone: &mut Phone, event: Option<&str>, shut: Option<SettingsLock>, now: u64) {
+    if let Some(event) = event {
+        let read = match shut {
+            Some(lock) => Read::Shut(Some(lock)),
+            None => Doc::read(Kind::Private, event, now).into(),
+        };
+        phone.keeper.arrived(Kind::Private, read, print(event), now);
+    }
+    phone.keeper.answered(now);
+}
+
+fn sealed(entries: Value) -> String {
+    json!({ "v": 1, "you": {}, "account": entries }).to_string()
+}
+
+const HAS: SettingsPart = SettingsPart::AccountPrivate;
+
+#[test]
+fn a_private_choice_is_careful_until_something_is_known() {
+    let mut phone = Phone::new();
+    let of = |phone: &Phone| {
+        let shown = phone.keeper.shown();
+        let part = shown.part(HAS).clone();
+        (part.careful, part.locked, part.kept, part.values)
+    };
+    // Nothing is known yet: careful, and no reason to say.
+    let nothing = BTreeMap::new;
+    assert_eq!(of(&phone), (true, None, SettingsKept::Unknown, nothing()));
+    // Something is there that this device cannot read.
+    let event = sealed(json!({ "activity": { "v": false, "t": 5 } }));
+    private(&mut phone, Some(&event), Some(SettingsLock::Unverified), T0);
+    let locked = Some(SettingsLock::Unverified);
+    assert_eq!(of(&phone), (true, locked, SettingsKept::Unknown, nothing()));
+    // A change here holds here, and waits for the key.
+    phone.set("encryptedPreviews", json!(true), T0);
+    assert_eq!(phone.value("encryptedPreviews"), Some(json!(true)));
+    assert_eq!(phone.due(T0 + DAY), None);
+    assert!(phone.keeper.shown().part(HAS).waiting);
+    // It can read it: what the account has, and the change.
+    phone.keeper.key(Ok(()));
+    private(&mut phone, Some(&event), None, T0);
+    let (careful, locked, kept, values) = of(&phone);
+    assert_eq!(
+        (careful, locked, kept),
+        (false, None, SettingsKept::Something)
+    );
+    assert_eq!(values["activity"], json!(false));
+    assert_eq!(values["encryptedPreviews"], json!(true));
+    let mut server = Server::default();
+    phone.run(&mut server, T0 + 3 * SECOND);
+    assert_eq!(server.writes, 1);
+    // What was known once stays, also when it cannot be read anymore.
+    let mut phone = phone.restart(T0 + MINUTE);
+    private(
+        &mut phone,
+        Some(&event),
+        Some(SettingsLock::Damaged),
+        T0 + MINUTE,
+    );
+    let (careful, locked, _, values) = of(&phone);
+    assert_eq!((careful, locked), (false, Some(SettingsLock::Damaged)));
+    assert_eq!(values["activity"], json!(false));
+    phone.keeper.key(Ok(()));
+    assert_eq!(
+        phone.due(T0 + MINUTE),
+        None,
+        "a damaged event is the user's to replace"
+    );
+    phone
+        .keeper
+        .choose(HAS, SettingsChoice::Overwrite, T0 + MINUTE);
+    phone.run(&mut server, T0 + MINUTE);
+    assert_eq!(server.writes, 2);
+    assert_eq!(of(&phone).1, None);
+}
+
+#[test]
+fn an_account_without_a_private_event_has_the_defaults_verified_or_not() {
+    let mut phone = Phone::new();
+    phone.keeper.key(Err(Some(SettingsLock::Unverified)));
+    private(&mut phone, None, None, T0);
+    let shown = phone.keeper.shown();
+    let part = shown.part(HAS);
+    assert!(!part.careful && part.locked.is_none() && !part.waiting);
+    assert_eq!(part.kept, SettingsKept::Nothing);
+    // Only a change has a reason to wait.
+    phone.set("activity", json!(false), T0);
+    assert_eq!(phone.due(T0 + DAY), None);
+    let shown = phone.keeper.shown();
+    assert_eq!(shown.part(HAS).locked, Some(SettingsLock::Unverified));
+    phone.keeper.key(Ok(()));
+    assert_eq!(phone.due(T0 + MINUTE), Some(0));
+    assert_eq!(phone.keeper.shown().part(HAS).locked, None);
+}
+
+#[test]
+fn what_another_device_encrypts_later_is_careful_here_until_it_opens() {
+    let careful = |phone: &Phone| phone.keeper.shown().part(HAS).careful;
+    let mut phone = Phone::new();
+    private(&mut phone, None, None, T0);
+    assert!(!careful(&phone), "there is nothing");
+    // The same at the next start, before the homeserver answered.
+    let mut phone = phone.restart(T0 + MINUTE);
+    assert!(!careful(&phone));
+    let event = sealed(json!({ "activity": { "v": false, "t": 5 } }));
+    let locked = Some(SettingsLock::Unverified);
+    private(&mut phone, Some(&event), locked, T0 + MINUTE);
+    assert!(careful(&phone));
+    let mut phone = phone.restart(T0 + DAY);
+    private(&mut phone, Some(&event), locked, T0 + DAY);
+    assert!(careful(&phone));
+    // After a reset here, what it never read is written on its careful side.
+    let mut reset = phone.restart(T0 + DAY);
+    private(&mut reset, Some(&event), locked, T0 + DAY);
+    reset.keeper.key(Ok(()));
+    reset.keeper.identity_reset(T0 + DAY);
+    assert_eq!(reset.value("activity"), Some(json!(false)));
+    assert!(!careful(&reset));
+
+    let mut phone = Phone::new();
+    private(&mut phone, None, None, T0);
+    phone.keeper.key(Ok(()));
+    private(&mut phone, Some(&event), None, T0);
+    assert!(!careful(&phone));
+    // Known since: it stays so when the event cannot be opened anymore.
+    let other = Some(SettingsLock::OtherIdentity);
+    private(&mut phone, Some(&event), other, T0 + MINUTE);
+    assert!(!careful(&phone));
+}
+
+#[test]
+fn an_event_under_an_earlier_key_is_replaced_by_who_knows_something() {
+    let event = sealed(json!({}));
+    let outdated = Some(SettingsLock::OtherIdentity);
+    // One that knows nothing leaves it.
+    let mut new = Phone::new();
+    new.keeper.key(Ok(()));
+    private(&mut new, Some(&event), outdated, T0);
+    assert!(new.keeper.is_outdated(Kind::Private));
+    assert_eq!(new.due(T0), None);
+    new.set("keyword:tea", json!(true), T0);
+    assert_eq!(new.due(T0), Some(WRITE_AFTER));
+    // What showed until then goes on showing, and is written with it.
+    assert!(new.keeper.shown().part(HAS).careful);
+    let mut server = Server::default();
+    new.run(&mut server, T0 + 2 * SECOND);
+    assert_eq!(new.value("activity"), Some(json!(false)));
+    let wrote: Value = serde_json::from_str(&server.events[&Kind::Private]).unwrap();
+    assert_eq!(wrote["account"]["activity"], json!({ "v": false, "t": 0 }));
+    assert_eq!(wrote["you"]["askBeforeLinks"]["v"], json!(true));
+    assert!(new.keeper.shown().part(HAS).note.is_none());
+
+    let mut phone = Phone::new();
+    phone.keeper.key(Ok(()));
+    let before = sealed(json!({ "keyword:tea": { "v": true, "t": 5 } }));
+    private(&mut phone, Some(&before), None, T0);
+    assert!(!phone.keeper.is_outdated(Kind::Private));
+    private(&mut phone, Some(&event), outdated, T0);
+    assert_eq!(phone.due(T0), Some(REPAIR_AFTER.0), "after a moment");
+    // Not without the key of the new identity.
+    phone.keeper.key(Err(None));
+    assert_eq!(phone.due(T0 + DAY), None);
+    phone.keeper.key(Ok(()));
+    let mut server = Server::default();
+    phone.run(&mut server, T0 + MINUTE);
+    assert!(server.events[&Kind::Private].contains("keyword:tea"));
+    // The homeserver that keeps the old one is not written to without end.
+    private(&mut phone, Some(&event), outdated, T0 + MINUTE);
+    assert!(phone.due(T0 + MINUTE).unwrap() >= DAY - MINUTE);
+}
+
+#[test]
+fn a_reset_goes_to_the_careful_side_of_what_was_never_read() {
+    let event = sealed(json!({}));
+    let mut phone = Phone::new();
+    phone.keeper.key(Ok(()));
+    phone.set("keyword:tea", json!(true), T0);
+    private(
+        &mut phone,
+        Some(&event),
+        Some(SettingsLock::OtherIdentity),
+        T0,
+    );
+    phone.keeper.identity_reset(T0);
+    let shown = phone.keeper.shown();
+    assert_eq!(shown.part(HAS).values["activity"], json!(false));
+    assert_eq!(shown.part(HAS).values["encryptedPreviews"], json!(false));
+    let you = shown.part(SettingsPart::YouPrivate);
+    assert_eq!(you.values["askBeforeLinks"], json!(true));
+    assert_eq!(you.note, Some(SettingsNote::CarefulAfterReset));
+    assert_eq!(shown.keywords, ["tea"]);
+    let mut server = Server::default();
+    phone.run(&mut server, T0 + 2 * SECOND);
+    let wrote = server.events[&Kind::Private].clone();
+    // Any choice of a device that comes back wins.
+    let mut other = Phone::new();
+    other.keeper.key(Ok(()));
+    other.set("activity", json!(true), T0 - DAY);
+    private(&mut other, Some(&wrote), None, T0);
+    assert_eq!(other.value("activity"), Some(json!(true)));
+    assert_eq!(other.value("encryptedPreviews"), Some(json!(false)));
+    // The note is said until it was seen, and outlasts a restart.
+    let mut phone = phone.restart(T0 + MINUTE);
+    assert!(phone.keeper.shown().part(HAS).note.is_some());
+    phone.keeper.choose(HAS, SettingsChoice::Noted, T0 + MINUTE);
+    assert!(phone.keeper.shown().part(HAS).note.is_none());
+
+    // One that had read them keeps them, and says nothing.
+    let mut knows = Phone::new();
+    knows.keeper.key(Ok(()));
+    let before = sealed(json!({ "encryptedPreviews": { "v": true, "t": 5 } }));
+    private(&mut knows, Some(&before), None, T0);
+    private(
+        &mut knows,
+        Some(&event),
+        Some(SettingsLock::OtherIdentity),
+        T0,
+    );
+    knows.keeper.identity_reset(T0);
+    assert_eq!(knows.value("encryptedPreviews"), Some(json!(true)));
+    assert_eq!(knows.value("activity"), None);
+    assert!(knows.keeper.shown().part(HAS).note.is_none());
+    assert_eq!(knows.due(T0), Some(WRITE_AFTER));
+}
+
+#[test]
+fn a_new_device_that_finds_nothing_says_so_once_where_others_could_have_written() {
+    for (others, event) in [(true, false), (false, false), (true, true)] {
+        let mut phone = Phone::new();
+        phone.keeper.new_here();
+        assert!(!phone.keeper.may_find_nothing(), "before the first answer");
+        let entries = sealed(json!({}));
+        private(&mut phone, event.then_some(entries.as_str()), None, T0);
+        assert_eq!(phone.keeper.may_find_nothing(), !event);
+        if !event {
+            // Kept until this device is verified, which can take weeks.
+            phone = phone.restart(T0 + DAY);
+            phone.keeper.answered(T0 + DAY);
+            assert!(phone.keeper.may_find_nothing());
+            phone.keeper.nothing_found(others);
+        }
+        assert!(!phone.keeper.may_find_nothing());
+        let note = (others && !event).then_some(SettingsNote::NothingFound);
+        assert_eq!(phone.keeper.shown().part(HAS).note, note);
+    }
+    // A device that was here before never does.
+    let mut phone = Phone::new();
+    private(&mut phone, None, None, T0);
+    assert!(!phone.keeper.may_find_nothing());
+}

@@ -318,7 +318,11 @@ impl Doc {
             );
         }
         let content = Value::Object(content);
-        (content.to_string().len() <= MAX_EVENT).then_some(content)
+        let most = match kind {
+            Kind::Private => super::seal::MAX_TEXT,
+            _ => MAX_EVENT,
+        };
+        (content.to_string().len() <= most).then_some(content)
     }
 }
 

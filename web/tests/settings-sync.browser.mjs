@@ -4,28 +4,32 @@
 // and in every tab, what was changed out of the homeserver's reach comes
 // together, two devices set up differently that start with this at the same
 // moment each keep their screen until the user chooses, a second account
-// changes nothing, and after the last sign-out the look alone stays. Every
-// frame's theme is recorded: none may show another than the one that holds.
+// changes nothing, and after the last sign-out the look alone stays. What the
+// homeserver must not read goes there encrypted, and a new device keeps to
+// its careful side until it is verified. Every frame's theme is recorded: none may show another than the one that holds.
 // The requests are counted: one write for one round of changes, and none that
 // reads the settings. The switch the app has for this until its pages are
 // there (`settingsSync`) is turned on. It needs what the `app` suite needs
-// and two accounts that keep no settings yet; see the README.
+// and three accounts that keep no settings yet, the third without an
+// encryption identity; see the README.
 
 import assert from 'node:assert/strict';
 import { launchBackendBrowser } from './support/backendBrowser.mjs';
 import { faultProxy } from './support/faultProxy.mjs';
 import { device, eventually, goOnUnverified, keepLinkPreviewsOff } from './support/homeserver.mjs';
+import { HIDE_SECRETS, captureFailure } from './support/secrets.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
 const accounts = JSON.parse(process.env.DIRAC_TEST_ACCOUNTS ?? '[]');
-if (!homeserver || accounts.length < 2) {
-  console.log('skipped: DIRAC_TEST_HOMESERVER and two DIRAC_TEST_ACCOUNTS are not set');
+if (!homeserver || accounts.length < 3) {
+  console.log('skipped: DIRAC_TEST_HOMESERVER and three DIRAC_TEST_ACCOUNTS are not set');
   process.exit(0);
 }
 
 const PATIENCE = { timeout: 60_000 };
 const PREFERENCES = 'chat.dirac.preferences';
+const PRIVATE = 'chat.dirac.private';
 /** Longer than a change waits before it is written, with the write itself. */
 const WRITTEN = 5_000;
 
@@ -100,8 +104,8 @@ const openDevice = async (name, { sync = true } = {}) => {
       proxy.faults = {};
     },
     /** Its writes of the settings so far. */
-    writes: () =>
-      proxy.log.filter(({ method, path }) => method === 'PUT' && path.endsWith(PREFERENCES)).length,
+    writes: (event = PREFERENCES) =>
+      proxy.log.filter(({ method, path }) => method === 'PUT' && path.endsWith(event)).length,
   };
   if (sync) {
     await one.turnOn();
@@ -415,6 +419,83 @@ const signOutAll = async ({ page }, merged) => {
   step('after the last sign-out the look alone stays');
 };
 
+const infoOf = (page, name) =>
+  page.evaluate(async (one) => {
+    const { settings } = await import('/src/app/state/preferences/store.ts');
+    const { careful, locked, kept } = settings.info(one);
+    return { careful, locked, kept };
+  }, name);
+
+/** What the homeserver must not read: two devices of an account with encryption. */
+const encrypted = async (me) => {
+  const first = await openDevice('private-first');
+  await signIn(first, accounts[2]);
+  const mine = { askBeforeLinks: false, activity: false, keywords: ['tea', 'kettle'] };
+  await change(first.page, mine);
+  let event;
+  await eventually(async () => {
+    event = await me.getAccountData(PRIVATE).catch(() => undefined);
+    return event !== undefined;
+  }, PATIENCE);
+  assert.deepEqual(Object.keys(event).sort(), ['data', 'key', 'nonce', 'v']);
+  const text = JSON.stringify(event);
+  ['askBeforeLinks', 'activity', 'keyword', 'tea', 'kettle'].forEach((word) =>
+    assert.ok(!text.includes(word), `the homeserver does not read ${word}`)
+  );
+  await pause(WRITTEN);
+  assert.equal(first.writes(PRIVATE), 1, 'one write for all of it');
+  assert.equal(first.writes(), 0, 'and nothing of it in the open event');
+  step('private settings go to the account encrypted');
+
+  // The recovery key, which never leaves this function.
+  await first.page.getByTestId('recovery-tab').click(PATIENCE);
+  const setup = first.page.getByTestId('recovery-dialog');
+  await setup.getByRole('button', { name: 'Continue' }).click(PATIENCE);
+  await setup.getByTestId('recovery-key').waitFor(PATIENCE);
+  await setup.getByText('Show', { exact: true }).click();
+  const key = (await setup.getByTestId('recovery-key').innerText()).trim();
+  const done = setup.getByRole('button', { name: 'I Have Saved It' });
+  await eventually(async () => !(await done.isDisabled()), PATIENCE);
+  await done.click();
+  await setup.waitFor({ state: 'detached', ...PATIENCE });
+
+  // A new device cannot open them before it is verified. It says so, and
+  // keeps to the careful side: it asks, shows nothing of typing, loads no
+  // previews.
+  const second = await openDevice('private-second');
+  await signIn(second, accounts[2]);
+  await eventually(async () => {
+    const { locked } = await infoOf(second.page, 'askBeforeLinks');
+    return locked === 'unverified';
+  }, PATIENCE);
+  const careful = { askBeforeLinks: true, activity: false, encryptedPreviews: false };
+  await shows(second.page, { ...careful, keywords: [] }, 'the careful side');
+  assert.equal((await infoOf(second.page, 'askBeforeLinks')).careful, true);
+  assert.equal(second.writes(PRIVATE), 0, 'which it does not write');
+
+  await second.page.getByTestId('recovery-tab').click(PATIENCE);
+  const verify = second.page.getByTestId('recovery-dialog');
+  await verify.locator('input[name="keyInput"]').fill(key, PATIENCE);
+  await verify.getByRole('button', { name: 'Verify', exact: true }).click();
+  await verify.getByText('This device is verified.', { exact: false }).waitFor(PATIENCE);
+  await verify.getByRole('button', { name: 'Done', exact: true }).click();
+  await shows(second.page, mine, 'once verified it has them');
+  assert.deepEqual(await infoOf(second.page, 'askBeforeLinks'), {
+    careful: false,
+    locked: undefined,
+    kept: 'encrypted',
+  });
+  assert.equal(second.writes(PRIVATE), 0, 'reading them writes nothing');
+  await change(second.page, { encryptedPreviews: true, keywords: ['tea', 'kettle', 'milk'] });
+  await shows(
+    first.page,
+    { ...mine, encryptedPreviews: true, keywords: ['tea', 'kettle', 'milk'] },
+    'and what it changes reaches the first'
+  );
+  step('a new device has them once it is verified');
+  await Promise.all([first, second].map(({ context }) => context.close()));
+};
+
 /** No device read the settings, and none asked for a classic sync. */
 const requestsWere = () => {
   const seen = open.flatMap(({ name, proxy }) =>
@@ -432,8 +513,14 @@ const requestsWere = () => {
 };
 
 try {
-  const [me, other] = await Promise.all(accounts.slice(0, 2).map((one) => device(homeserver, one)));
-  const [{ first, second, merged }] = await Promise.all([oneAccount(me), twoAtOnce(other)]);
+  const [me, other, third] = await Promise.all(
+    accounts.slice(0, 3).map((one) => device(homeserver, one))
+  );
+  const [{ first, second, merged }] = await Promise.all([
+    oneAccount(me),
+    twoAtOnce(other),
+    encrypted(third),
+  ]);
   await first.context.close();
   await secondAccount(second, me.userId, merged, other.userId);
   await signOutAll(second, merged);
@@ -443,7 +530,10 @@ try {
 } catch (error) {
   await Promise.all(
     open.map(({ name, page }) =>
-      page.screenshot({ path: `tmp/settings-sync-${name}.png` }).catch(() => undefined)
+      captureFailure({
+        hide: () => page.evaluate(HIDE_SECRETS),
+        capture: () => page.screenshot({ path: `tmp/settings-sync-${name}.png` }),
+      }).catch(() => undefined)
     )
   );
   if (errors.length > 0) console.error(errors.join('\n'));

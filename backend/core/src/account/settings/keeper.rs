@@ -9,7 +9,8 @@ use dirac_protocol::{
     BackendError,
     settings::{
         AccountSettings, EXPLORE_SERVER, KEYWORD, OfferOutcome, OfferedSetting, SettingChange,
-        SettingsChoice, SettingsKept, SettingsLock, SettingsPart, SettingsProblem, SettingsState,
+        SettingKey, SettingsChoice, SettingsKept, SettingsLock, SettingsNote, SettingsPart,
+        SettingsProblem, SettingsState,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -75,6 +76,45 @@ pub(super) struct Record {
     /// later (another browser of a server) changes nothing by it.
     #[serde(default)]
     offered: BTreeSet<SettingsPart>,
+    /// What this device ever learned of the encrypted settings.
+    #[serde(default)]
+    private: Seen,
+    /// Something the user is to be told once of the encrypted settings.
+    #[serde(default)]
+    note: Option<SettingsNote>,
+    /// This device just signed in, and whether the account had encrypted
+    /// settings before is not said yet.
+    #[serde(default)]
+    new_here: bool,
+}
+
+/// How much of the account's encrypted settings this device ever saw.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum Seen {
+    #[default]
+    NotYet,
+    /// The account had none.
+    Nothing,
+    /// It read or wrote them: a choice it does not have was none.
+    Them,
+}
+
+/// What an event turned out to hold.
+pub(super) enum Read {
+    /// `None` where it holds nothing.
+    Open(Option<Doc>),
+    /// Something this device cannot use, and why, once that is known.
+    Shut(Option<SettingsLock>),
+}
+
+impl From<Result<Option<Doc>, SettingsLock>> for Read {
+    fn from(read: Result<Option<Doc>, SettingsLock>) -> Self {
+        match read {
+            Ok(doc) => Self::Open(doc),
+            Err(lock) => Self::Shut(Some(lock)),
+        }
+    }
 }
 
 /// The account's event, as the homeserver last said it.
@@ -83,6 +123,8 @@ struct Remote {
     doc: Option<Doc>,
     /// Tells one content from another; 0 for none.
     print: u64,
+    /// It holds something this device cannot use.
+    shut: bool,
     lock: Option<SettingsLock>,
     /// The user wants it written over although it cannot be read.
     overwrite: bool,
@@ -117,6 +159,9 @@ pub(super) struct Keeper {
     record: Record,
     remote: BTreeMap<Kind, Remote>,
     writing: BTreeMap<Kind, Writing>,
+    /// Whether this device can encrypt for the account, or why not, once
+    /// that is known.
+    key: Result<(), Option<SettingsLock>>,
     /// Whether this run's first sync is in: until then an event that is not
     /// there may still come.
     answered: bool,
@@ -177,6 +222,7 @@ impl Keeper {
             record,
             remote: BTreeMap::new(),
             writing: BTreeMap::new(),
+            key: Err(None),
             answered: false,
             random,
         }
@@ -198,22 +244,117 @@ impl Keeper {
     /// Whether it is known what the account has of `part`.
     fn settled(&self, part: SettingsPart) -> bool {
         let remote = self.remote.get(&Kind::of(part));
-        self.answered && remote.is_none_or(|remote| remote.lock.is_none())
+        self.answered && remote.is_none_or(|remote| !remote.shut)
+    }
+
+    /// Whether this device can encrypt for the account now.
+    pub fn key(&mut self, key: Result<(), Option<SettingsLock>>) {
+        if self.key.is_err() && key.is_ok() {
+            // What failed without it is tried at once.
+            let writing = self.writing.entry(Kind::Private).or_default();
+            (writing.failures, writing.retry_at) = (0, 0);
+        }
+        self.key = key;
+    }
+
+    /// The device just signed in, for `nothing_found`.
+    pub fn new_here(&mut self) {
+        self.record.new_here = true;
+    }
+
+    /// Whether `nothing_found` has still to be decided: the first answer is
+    /// in, and it brought no encrypted settings.
+    pub fn may_find_nothing(&mut self) -> bool {
+        let holds_something = |remote: &Remote| remote.shut || remote.doc.is_some();
+        if self.remote.get(&Kind::Private).is_some_and(holds_something) {
+            self.record.new_here = false;
+        }
+        self.record.new_here && self.answered
+    }
+
+    /// This device is verified, and the account has no encrypted settings:
+    /// said to the user where it has other devices, since a homeserver could
+    /// have kept them back.
+    pub fn nothing_found(&mut self, other_devices: bool) {
+        self.record.new_here = false;
+        if other_devices {
+            self.record.note = Some(SettingsNote::NothingFound);
+        }
+    }
+
+    /// The account's encryption identity was reset on this device: what it
+    /// knows goes up under the new key. An event it never could read is
+    /// evidence that something was chosen, so what it does not know goes to
+    /// its careful side, where any choice of a device that comes back wins.
+    pub fn identity_reset(&mut self, now: u64) {
+        let kind = Kind::Private;
+        let shut = self.remote.get(&kind).is_some_and(|remote| remote.shut);
+        if !shut {
+            return;
+        }
+        if self.keep_careful() {
+            self.record.note = Some(SettingsNote::CarefulAfterReset);
+        }
+        if self.knows_something(kind) {
+            self.changed(kind, now + WRITE_AFTER);
+        }
+    }
+
+    /// Where this device never could read what the account has, its careful
+    /// side becomes a choice: what shows is what it writes. Says whether.
+    fn keep_careful(&mut self) -> bool {
+        if self.record.private == Seen::Them {
+            return false;
+        }
+        self.record.private = Seen::Them;
+        for key in SettingKey::ALL {
+            if let Some(careful) = key.careful() {
+                let entries = self.known_mut(key.part());
+                let careful = || Entry::new(careful.into(), 0);
+                entries.entry(key.name().to_owned()).or_insert_with(careful);
+            }
+        }
+        true
+    }
+
+    fn saw(&mut self, kind: Kind, seen: Seen) {
+        if kind == Kind::Private {
+            self.record.private = seen;
+        }
+    }
+
+    /// Whether the user may have chosen something this device does not know.
+    fn is_careful(&self) -> bool {
+        let remote = self.remote.get(&Kind::Private);
+        match self.record.private {
+            Seen::NotYet => true,
+            // Another device wrote some since, which this one cannot read.
+            Seen::Nothing => remote.is_some_and(|remote| remote.shut),
+            Seen::Them => false,
+        }
+    }
+
+    fn knows_something(&self, kind: Kind) -> bool {
+        let known = self.record.known.get(&kind);
+        known.is_some_and(|known| known.parts.values().any(|entries| !entries.is_empty()))
+    }
+
+    /// Whether the event is encrypted for another identity than this device
+    /// knows the account to have: one it had before, or a newer one. Before
+    /// it is written over, the homeserver is asked which it has now.
+    pub fn is_outdated(&self, kind: Kind) -> bool {
+        let outdated =
+            |remote: &Remote| remote.shut && remote.lock == Some(SettingsLock::OtherIdentity);
+        kind == Kind::Private && self.remote.get(&kind).is_some_and(outdated)
     }
 
     /// The homeserver said what the event `kind` holds: what was read of
     /// it, or why it cannot be. `print` tells the content from another.
-    pub fn arrived(
-        &mut self,
-        kind: Kind,
-        read: Result<Option<Doc>, SettingsLock>,
-        print: u64,
-        now: u64,
-    ) {
+    pub fn arrived(&mut self, kind: Kind, read: impl Into<Read>, print: u64, now: u64) {
         let remote = self.remote.entry(kind).or_default();
-        let (doc, lock) = match read {
-            Ok(doc) => (doc, None),
-            Err(lock) => (None, Some(lock)),
+        let (doc, shut, lock) = match read.into() {
+            Read::Open(doc) => (doc, false, None),
+            Read::Shut(lock) => (None, true, lock),
         };
         if remote.print != print {
             remote.overwrite = false;
@@ -221,10 +362,12 @@ impl Keeper {
         *remote = Remote {
             doc: doc.clone(),
             print,
+            shut,
             lock,
             overwrite: remote.overwrite,
         };
         if let Some(doc) = doc {
+            self.saw(kind, Seen::Them);
             for (part, ..) in kind.parts() {
                 self.take(*part, &doc);
             }
@@ -287,6 +430,9 @@ impl Keeper {
     /// account's settings are known.
     fn settle(&mut self, now: u64) {
         for part in SettingsPart::ALL {
+            if self.settled(part) && self.record.private == Seen::NotYet {
+                self.saw(Kind::of(part), Seen::Nothing);
+            }
             let state = self.record.device.get(&part).map(|device| device.state);
             if !matches!(
                 state,
@@ -465,12 +611,13 @@ impl Keeper {
             SettingsChoice::Overwrite => {
                 let kind = Kind::of(part);
                 if let Some(remote) = self.remote.get_mut(&kind)
-                    && remote.lock.is_some()
+                    && remote.shut
                 {
                     remote.overwrite = true;
                     self.changed(kind, now);
                 }
             }
+            SettingsChoice::Noted if part.is_private() => self.record.note = None,
             SettingsChoice::Noted => {}
         }
     }
@@ -480,8 +627,8 @@ impl Keeper {
     fn wanted(&self, kind: Kind) -> bool {
         let nothing = Remote::default();
         let remote = self.remote.get(&kind).unwrap_or(&nothing);
-        if remote.lock.is_some() {
-            return remote.overwrite;
+        if remote.shut {
+            return remote.overwrite || (self.is_outdated(kind) && self.knows_something(kind));
         }
         let Some(known) = self.record.known.get(&kind) else {
             return false;
@@ -521,8 +668,7 @@ impl Keeper {
             self.writing.entry(kind).or_default().repair_at = None;
             return None;
         }
-        // Until the private event can be sealed, nothing of it is written.
-        if kind == Kind::Private || self.too_large(kind) {
+        if (kind == Kind::Private && self.key.is_err()) || self.too_large(kind) {
             return None;
         }
         let random = self.random;
@@ -557,6 +703,9 @@ impl Keeper {
 
     /// The event to write now. The answer goes to `written`.
     pub fn write(&mut self, kind: Kind, now: u64) -> Option<Doc> {
+        if kind == Kind::Private && self.remote.get(&kind).is_some_and(|remote| remote.shut) {
+            self.keep_careful();
+        }
         let known = self.record.known.get(&kind)?.clone();
         self.writing.entry(kind).or_default().since = Some(now);
         Some(known)
@@ -602,6 +751,7 @@ impl Keeper {
                     print,
                     ..Remote::default()
                 };
+                self.saw(kind, Seen::Them);
                 match self.record.waiting.get(&kind) {
                     // Changed again meanwhile: that is written as any change.
                     Some(at) if *at > since => {}
@@ -650,7 +800,11 @@ impl Keeper {
                     .collect()
             });
             let force = own.as_ref().unwrap_or(known);
+            let waiting = self.record.waiting.contains_key(&kind);
             let lock = self.remote.get(&kind).and_then(|remote| remote.lock);
+            // Nothing there to read, but something to write.
+            let key = self.key.err().flatten().filter(|_| waiting);
+            let lock = lock.or(key.filter(|_| part.is_private()));
             let of = shown.part_mut(part);
             of.values = doc::values(force);
             of.kept = match known.values().any(|entry| !entry.value.is_null()) {
@@ -663,8 +817,10 @@ impl Keeper {
                 .filter(|device| device.state != SettingsState::Starting)
                 .map(|device| doc::differs(&device.entries, known))
                 .unwrap_or_default();
+            of.careful = part.is_private() && self.is_careful();
             of.locked = lock;
-            of.waiting = self.record.waiting.contains_key(&kind);
+            of.waiting = waiting;
+            of.note = self.record.note.filter(|_| part.is_private());
             of.problem = if self.too_large(kind) {
                 Some(SettingsProblem::TooLarge)
             } else {

@@ -25,6 +25,10 @@ struct Home {
     refusals: VecDeque<(u16, Value)>,
     /// Every connection drops.
     away: bool,
+    /// The account's encryption keys, as `/keys/query` serves them; none
+    /// are taken while `without_keys`.
+    keys: Value,
+    without_keys: bool,
 }
 
 type Shared = Arc<Mutex<Home>>;
@@ -43,9 +47,57 @@ impl Home {
     }
 }
 
+/// Keeps and serves the keys of the account's one device and its identity.
+fn answer_keys(home: &mut Home, received: &fake::Received) -> Option<(u16, Value)> {
+    const ME: &str = "@me:example.org";
+    let (_, what) = received.path.split_once("/_matrix/client/v3/keys/")?;
+    let body = &received.body;
+    match what {
+        "upload" => {
+            if body["device_keys"].is_object() {
+                let device = body["device_keys"]["device_id"].as_str()?;
+                home.keys["device_keys"][ME][device] = body["device_keys"].clone();
+            }
+            let counts = json!({ "one_time_key_counts": { "signed_curve25519": 50 } });
+            Some((200, counts))
+        }
+        "device_signing/upload" if home.without_keys => {
+            Some((403, json!({ "errcode": "M_FORBIDDEN", "error": "no" })))
+        }
+        "device_signing/upload" => {
+            for (sent, served) in [
+                ("master_key", "master_keys"),
+                ("self_signing_key", "self_signing_keys"),
+                ("user_signing_key", "user_signing_keys"),
+            ] {
+                home.keys[served][ME] = body[sent].clone();
+            }
+            Some((200, json!({})))
+        }
+        "signatures/upload" => {
+            for (device, signed) in body[ME].as_object()? {
+                let known = &mut home.keys["device_keys"][ME][device];
+                if let Some(signatures) = signed["signatures"][ME].as_object()
+                    && known.is_object()
+                {
+                    for (key, signature) in signatures {
+                        known["signatures"][ME][key] = signature.clone();
+                    }
+                }
+            }
+            Some((200, json!({ "failures": {} })))
+        }
+        "query" => Some((200, home.keys.clone())),
+        _ => None,
+    }
+}
+
 fn answer(home: &Shared, received: &fake::Received) -> Option<(u16, Value)> {
     if home.lock().unwrap().away {
         return Some((0, Value::Null));
+    }
+    if let Some(answer) = answer_keys(&mut home.lock().unwrap(), received) {
+        return Some(answer);
     }
     if received
         .path
@@ -358,6 +410,116 @@ async fn a_record_that_cannot_be_read_does_not_stop_a_start() {
         until("back", || value(&active, "theme") == Some(json!("dark"))).await;
     }
     assert_eq!(home.lock().unwrap().asked.len(), 1, "nothing is written");
+    account.shutdown().await;
+    drop((account, active));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_private_choice_is_encrypted_and_read_again() {
+    const PRIVATE: &str = "chat.dirac.private";
+    let home = Shared::default();
+    let of = home.clone();
+    let (account, active, dir, log) = tests::signed_in(move |received| answer(&of, received)).await;
+    known(&active).await;
+    let private = |active: &Active| active.settings.current().account_private;
+    active
+        .set_settings(change("activity", json!(false)))
+        .await
+        .unwrap();
+    active
+        .set_settings(change("keyword:kettle", json!(true)))
+        .await
+        .unwrap();
+    let event = |home: &Shared| {
+        let home = home.lock().unwrap();
+        home.events.get(PRIVATE).map(|(_, content)| content.clone())
+    };
+    until("written", || event(&home).is_some()).await;
+    until("done", || !private(&active).waiting).await;
+    let written = event(&home).unwrap();
+    let text = written.to_string();
+    assert!(
+        !text.contains("activity") && !text.contains("kettle"),
+        "{text}"
+    );
+    assert_eq!(home.lock().unwrap().events.get(PREFERENCES), None);
+    // It comes back with the sync and changes nothing.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let now = private(&active);
+    assert_eq!((now.locked, now.waiting, now.careful), (None, false, false));
+    assert_eq!(now.values["activity"], json!(false));
+
+    // The next start reads it without anything kept beside the session.
+    let host = active.settings.host.clone();
+    drop(active);
+    account.shutdown().await;
+    host.remove(&record_key("slot")).await.unwrap();
+    let (account, active) = tests::restarted(account, &dir).await;
+    until("read", || {
+        private(&active).values.get("activity") == Some(&json!(false))
+    })
+    .await;
+    assert_eq!(active.settings.current().keywords, ["kettle"]);
+
+    // Another account's event, and one put together by the homeserver, say
+    // nothing and take nothing.
+    let identity = written["key"].as_str().unwrap().to_owned();
+    for forged in [
+        json!({ "v": 1, "key": identity, "nonce": written["nonce"], "data": "AAAA" }),
+        json!({ "v": 1, "account": { "activity": { "v": true, "t": 9 } } }),
+    ] {
+        home.lock().unwrap().put(PRIVATE, forged);
+        until("noticed", || {
+            private(&active).locked == Some(SettingsLock::Damaged)
+        })
+        .await;
+        assert_eq!(private(&active).values["activity"], json!(false));
+        home.lock().unwrap().put(PRIVATE, written.clone());
+        until("well again", || private(&active).locked.is_none()).await;
+    }
+    assert_eq!(home.lock().unwrap().asked.len(), 1);
+    let log = log.lock().unwrap().clone();
+    assert!(
+        !log.iter()
+            .any(|line| line.contains("kettle") || line.contains("/v3/sync"))
+    );
+    account.shutdown().await;
+    drop((account, active));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_private_choice_waits_here_for_an_identity() {
+    const PRIVATE: &str = "chat.dirac.private";
+    let home = Shared::default();
+    home.lock().unwrap().without_keys = true;
+    let of = home.clone();
+    let (account, active, dir, _) = tests::signed_in(move |received| answer(&of, received)).await;
+    known(&active).await;
+    active
+        .set_settings(change("activity", json!(false)))
+        .await
+        .unwrap();
+    let private = |active: &Active| active.settings.current().account_private;
+    until("said why", || private(&active).locked.is_some()).await;
+    assert_eq!(private(&active).values["activity"], json!(false));
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    assert!(private(&active).waiting);
+    assert_eq!(home.lock().unwrap().events.get(PRIVATE), None);
+
+    home.lock().unwrap().without_keys = false;
+    {
+        let _resetting = active.resetting.lock().await;
+        let encryption = active.client.encryption();
+        encryption.bootstrap_cross_signing(None).await.unwrap();
+    }
+    until("written", || {
+        home.lock().unwrap().events.contains_key(PRIVATE)
+    })
+    .await;
+    until("done", || !private(&active).waiting).await;
+    assert_eq!(private(&active).locked, None);
     account.shutdown().await;
     drop((account, active));
     std::fs::remove_dir_all(dir).unwrap();

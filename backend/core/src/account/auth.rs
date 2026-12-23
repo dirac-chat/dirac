@@ -3848,7 +3848,8 @@ impl Inner {
         ));
         let book = Arc::new(super::ledger::Book::default());
         let settings =
-            super::settings::Settings::load(self.host.clone(), &self.slot, user_id.as_str()).await;
+            super::settings::Settings::load(self.host.clone(), &self.slot, user_id.as_str(), fresh)
+                .await;
         let active = Arc::new(Active {
             client: client.clone(),
             sync: sync.clone(),
