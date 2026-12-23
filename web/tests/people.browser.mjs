@@ -310,6 +310,8 @@ const run = async (page, restore) => {
   await page.getByRole('menuitem', { name: 'Report…' }).click();
   const question = page.getByTestId('profile-question');
   await question.getByLabel('Reason').fill('Noise over the fence at night');
+  // A press on what only just came does nothing: it was meant for what was there.
+  await page.waitForTimeout(600);
   await question.getByRole('button', { name: 'Report', exact: true }).click();
   const reported = profile.getByText('Report sent.');
   const unsupported = profile.getByText('Your homeserver does not take reports of users.', {

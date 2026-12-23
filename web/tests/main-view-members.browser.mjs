@@ -639,6 +639,18 @@ await mainViewSuite((check) => {
       await change('guest-0020', { membership: 'left' });
       await page.waitForTimeout(150);
       assert.ok(Math.abs((await row(view, 'Guest 0104').boundingBox()).y - y) < 1, 'as scrolled');
+      // Over the list's own buttons, those stay under the pointer.
+      await view.button('Scroll to Top').click();
+      const filter = view.button('Filter: Joined');
+      const { x, y: top } = await view.atRest(filter);
+      await page.mouse.move(x + 20, top + 10);
+      await change('aac', { displayName: 'Aac', powerLevel: 100 });
+      await view.sees(row(view, 'Aac'));
+      await page.waitForTimeout(150);
+      assert.ok(Math.abs((await filter.boundingBox()).y - top) < 1, 'the filter');
+      await page.mouse.wheel(0, 4000);
+      await view.atRest(row(view, 'Guest 0104'));
+      await away(view);
       // At its top one sees who joins there.
       await view.button('Scroll to Top').click();
       await away(view);

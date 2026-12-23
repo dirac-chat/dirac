@@ -453,8 +453,11 @@ const run = async (page) => {
     await profile.getByRole('button', { name: /^More about / }).click();
     await page.getByRole('menuitem', { name: entry, exact: true }).click();
   };
+  // A press on what only just came does nothing: it was meant for what was there.
+  const settle = () => page.waitForTimeout(600);
   await choose('Kick…');
   await question.getByLabel('Reason').fill('left the gate open');
+  await settle();
   await question.getByRole('button', { name: 'Kick', exact: true }).click();
   await membershipIs(friend.userId, 'leave');
   assert.equal((await memberEvent(friend.userId)).reason, 'left the gate open');
@@ -476,9 +479,12 @@ const run = async (page) => {
   await pickFrom('Filter: Left', 'Kicked');
   await row(friend.userId).click(PATIENCE);
   await choose('Ban…');
+  await question.waitFor(PATIENCE);
+  await settle();
   await question.getByRole('button', { name: 'Ban', exact: true }).click();
   await membershipIs(friend.userId, 'ban');
   await profile.getByText('Banned from Guild hall').waitFor(PATIENCE);
+  await settle();
   await profile.getByRole('button', { name: 'Unban', exact: true }).click();
   await membershipIs(friend.userId, 'leave');
   await page.keyboard.press('Escape');
@@ -495,6 +501,7 @@ const run = async (page) => {
   await row(stranger.userId).click(PATIENCE);
   await profile.getByText('Invited to Guild hall').waitFor(PATIENCE);
   await profile.getByText('come and see').waitFor(PATIENCE);
+  await settle();
   await profile.getByRole('button', { name: 'Cancel invite' }).click();
   await membershipIs(stranger.userId, 'leave');
   await page.keyboard.press('Escape');
