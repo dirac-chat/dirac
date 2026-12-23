@@ -1,5 +1,5 @@
 // Build an ordinary production bundle, with a test-only probe for the update
-// hook and a different hash on the lazily loaded syntax highlighter.
+// hook and a different hash on the lazily loaded emoji picker.
 import { build } from 'vite';
 import { fileURLToPath } from 'node:url';
 
@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 const [outDir, version, workerProtocol] = process.argv.slice(2);
 const web = new URL('../../', import.meta.url);
 const entry = fileURLToPath(new URL('src/index.tsx', web));
-const highlighter = fileURLToPath(new URL('src/app/plugins/react-prism/ReactPrism.tsx', web));
+const emojiBoard = fileURLToPath(new URL('src/app/components/emoji-board/EmojiBoard.tsx', web));
 
 process.env.DIRAC_APP_VERSION = version;
 if (workerProtocol) process.env.VITE_WORKER_PROTOCOL = workerProtocol;
@@ -31,8 +31,8 @@ await build({
           createRoot(document.createElement('div')).render(React.createElement(UpdateProbe));
         `;
         }
-        if (id === highlighter) {
-          return `${code}\nwindow.diracLoadedHighlighter = ${JSON.stringify(version)};\n`;
+        if (id === emojiBoard) {
+          return `${code}\nwindow.diracLoadedEmojiBoard = ${JSON.stringify(version)};\n`;
         }
         return undefined;
       },
