@@ -25,11 +25,7 @@ import { navigateAfterModalHistory } from '../../../hooks/useModalHistoryClose';
 import { useRoomNavigate } from '../../../hooks/useRoomNavigate';
 import { useCapabilities } from '../../../hooks/useCapabilities';
 import { RoomPermissionsAPI } from '../../../hooks/useRoomPermissions';
-import {
-  AdditionalCreatorInput,
-  RoomVersionSelector,
-  useAdditionalCreators,
-} from '../../../components/create-room';
+import { Founders, RoomVersionPick } from '../../create';
 import { useAlive } from '../../../hooks/useAlive';
 import { creatorsSupported } from '../../../utils/matrix';
 import { BreakWord } from '../../../styles/Text.css';
@@ -49,8 +45,10 @@ function RoomUpgradeDialog({ requestClose }: { requestClose: () => void }) {
   }, [roomVersions?.default]);
 
   const allowAdditionalCreators = creatorsSupported(selectedRoomVersion);
-  const { additionalCreators, addAdditionalCreator, removeAdditionalCreator } =
-    useAdditionalCreators(Array.from(creators));
+  const userId = useAccount();
+  const [additionalCreators, setAdditionalCreators] = useState(() =>
+    Array.from(creators).filter((creator) => creator !== userId)
+  );
 
   const [upgradeState, upgrade] = useAsyncCallback(
     useCallback(
@@ -106,12 +104,24 @@ function RoomUpgradeDialog({ requestClose }: { requestClose: () => void }) {
           </Text>
           <Box direction="Column" gap="100">
             <Text size="L400">Options</Text>
-            <RoomVersionSelector
-              versions={roomVersions?.available ? Object.keys(roomVersions.available) : ['1']}
-              value={selectedRoomVersion}
-              onChange={selectRoomVersion}
-              disabled={upgrading}
-            />
+            <SequenceCard
+              style={{ padding: config.space.S300 }}
+              variant="SurfaceVariant"
+              direction="Column"
+            >
+              <SettingTile
+                title="Version"
+                after={
+                  <RoomVersionPick
+                    label="Version"
+                    versions={roomVersions ?? { default: '1', available: {} }}
+                    value={selectedRoomVersion}
+                    onChange={selectRoomVersion}
+                    disabled={upgrading}
+                  />
+                }
+              />
+            </SequenceCard>
             {allowAdditionalCreators && (
               <SequenceCard
                 style={{ padding: config.space.S300 }}
@@ -119,10 +129,9 @@ function RoomUpgradeDialog({ requestClose }: { requestClose: () => void }) {
                 direction="Column"
                 gap="500"
               >
-                <AdditionalCreatorInput
-                  additionalCreators={additionalCreators}
-                  onSelect={addAdditionalCreator}
-                  onRemove={removeAdditionalCreator}
+                <Founders
+                  value={additionalCreators}
+                  onChange={setAdditionalCreators}
                   disabled={upgrading}
                 />
               </SequenceCard>

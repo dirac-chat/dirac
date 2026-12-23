@@ -8,7 +8,7 @@ import { useRoomNavigate } from './useRoomNavigate';
 import { usePushNotice } from './useNotice';
 import { StateEvent } from '../../types/matrix/room';
 import { splitWithSpace } from '../utils/common';
-import { createRoomEncryptionState } from '../components/create-room';
+import { encryptionState } from '../features/create/draft';
 import { rateLimited } from '../utils/rateLimited';
 import { useAccount, useCommand } from '../../backend/hooks';
 import { JsonValue } from '../../backend/protocol.gen';
@@ -230,7 +230,7 @@ export const useCommands = (roomId: string): CommandRecord => {
           invite: userIds,
           visibility: 'private',
           preset: 'trusted_private_chat',
-          initial_state: [createRoomEncryptionState()],
+          initial_state: [encryptionState()],
         },
       });
       navigateRoom(result.roomId);

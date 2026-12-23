@@ -41,7 +41,6 @@ import {
   NavLink,
 } from '../../../components/nav';
 import {
-  getHomeCreatePath,
   getHomeInvitesPath,
   getHomeNewChatPath,
   getHomeNotificationsPath,
@@ -49,7 +48,6 @@ import {
   getHomeRoomPath,
 } from '../../pathUtils';
 import {
-  useHomeCreateSelected,
   useHomeNewChatSelected,
   useHomeSearchSelected,
   useHomeSelected,
@@ -84,6 +82,7 @@ import { PageNav, PageNavHeader, PageNavContent } from '../../../components/page
 import { useRoomsUnread } from '../../../state/hooks/unread';
 import { useClosedNavCategoriesAtom } from '../../../state/hooks/closedNavCategories';
 import { stopPropagation } from '../../../utils/keyboard';
+import { useOpenCreateBox } from '../../../state/createBox';
 import { navigateAfterModalHistory } from '../../../hooks/useModalHistoryClose';
 import {
   RoomsNotificationPreferences,
@@ -312,15 +311,14 @@ function SectionAdd({ label, pressed, onClick }: SectionAddProps) {
 
 /** The "+" of the Rooms section: create a room, or join one by its address. */
 function RoomsAdd() {
-  const navigate = useNavigate();
-  const createSelected = useHomeCreateSelected();
+  const create = useOpenCreateBox();
   const [anchor, setAnchor] = useState<RectCords>();
   const [openPrompt, prompt] = useJoinAddressPrompt(getHomeRoomPath);
   return (
     <>
       <SectionAdd
         label="Add a room"
-        pressed={!!anchor || createSelected}
+        pressed={!!anchor}
         onClick={(evt) => {
           const cords = evt.currentTarget.getBoundingClientRect();
           setAnchor((current) => (current ? undefined : cords));
@@ -356,7 +354,7 @@ function RoomsAdd() {
                     // Back would come to it again.
                     navigateAfterModalHistory(() => {
                       setAnchor(undefined);
-                      navigate(getHomeCreatePath());
+                      create({ kind: 'room' });
                     });
                   }}
                 >
@@ -387,6 +385,7 @@ function RoomsAdd() {
 
 function HomeEmpty() {
   const navigate = useNavigate();
+  const create = useOpenCreateBox();
   const [openJoinPrompt, joinPrompt] = useJoinAddressPrompt(getHomeRoomPath);
 
   return (
@@ -410,7 +409,7 @@ function HomeEmpty() {
                 Direct Message
               </Text>
             </Button>
-            <Button onClick={() => navigate(getHomeCreatePath())} variant="Secondary" size="300">
+            <Button onClick={() => create({ kind: 'room' })} variant="Secondary" size="300">
               <Text size="B300" truncate>
                 Create Room
               </Text>

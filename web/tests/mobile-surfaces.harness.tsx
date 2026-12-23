@@ -17,10 +17,8 @@ import {
 import 'folds/dist/style.css';
 import '../src/index.css';
 import { CapabilitiesProvider } from '../src/app/hooks/useCapabilities';
-import { useOpenCreateRoomModal } from '../src/app/state/hooks/createRoomModal';
-import { useOpenCreateSpaceModal } from '../src/app/state/hooks/createSpaceModal';
-import { CreateRoomModalRenderer } from '../src/app/features/create-room/CreateRoomModal';
-import { CreateSpaceModalRenderer } from '../src/app/features/create-space/CreateSpaceModal';
+import { useOpenCreateBox } from '../src/app/state/createBox';
+import { CreateBox } from '../src/app/features/create';
 import { ScreenSize, ScreenSizeProvider } from '../src/app/hooks/useScreenSize';
 import { Drawer } from '../src/app/components/drawer/Drawer';
 import { DrawerOrModal } from '../src/app/components/drawer/DrawerOrModal';
@@ -112,6 +110,9 @@ backend.handle('raw.request', async (request) => {
   if (request.method === 'GET' && request.path.startsWith(eventPath)) {
     return served(decodeURIComponent(request.path.slice(eventPath.length)));
   }
+  if (request.method === 'GET' && request.path.endsWith('/v3/capabilities')) {
+    return { capabilities: {} };
+  }
   // The pack sweep reads the user's own pack from the homeserver.
   if (request.method === 'GET' && request.path.endsWith('/account_data/im.ponies.user_emotes')) {
     return {};
@@ -186,8 +187,7 @@ function StackHarness() {
 }
 
 function Harness() {
-  const openCreateRoom = useOpenCreateRoomModal();
-  const openCreateSpace = useOpenCreateSpaceModal();
+  const create = useOpenCreateBox();
   const [surface, setSurface] = useState('');
   const [nested, setNested] = useState(false);
   const [openedAddress, setOpenedAddress] = useState('');
@@ -211,8 +211,8 @@ function Harness() {
             </Button>
           )
         )}
-        <Button onClick={() => openCreateRoom()}>create-room</Button>
-        <Button onClick={() => openCreateSpace()}>create-space</Button>
+        <Button onClick={() => create({ kind: 'room' })}>create-room</Button>
+        <Button onClick={() => create({ kind: 'space' })}>create-space</Button>
         <AddServer />
         <Button
           onClick={() =>
@@ -291,8 +291,7 @@ function Harness() {
           </Box>
         </SettingsModal>
       )}
-      <CreateRoomModalRenderer />
-      <CreateSpaceModalRenderer />
+      <CreateBox />
       <MessageViewerRenderer />
       <PWAInstallPrompt />
     </>

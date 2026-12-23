@@ -54,8 +54,8 @@ try {
   await page.getByTestId('location').filter({ hasText: 'chat.example.net' }).waitFor();
 
   for (const [button, title] of [
-    ['create-room', 'New Chat Room'],
-    ['create-space', 'New Space'],
+    ['create-room', 'Create a room'],
+    ['create-space', 'Create a space'],
   ]) {
     await page.getByRole('button', { name: button, exact: true }).click();
     await fullScreen(title);

@@ -219,7 +219,7 @@ const run = async (makeSender, account, otherAccount) => {
     ['invitations', at('#/home/invites/')],
     ['message search', at('#/home/search/')],
     ['explore', at('#/explore/featured/')],
-    ['create', at('#/create')],
+    ['creating a space', at('#/create')],
     ['Settings over a room', at(`#/${id(space)}/${id(room)}/`), settings],
   ];
   const check = async (place, go, ready, size, names) => {

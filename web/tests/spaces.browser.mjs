@@ -1,5 +1,5 @@
-// Drives spaces in the real app against a real homeserver: the lobby that
-// arranges a space (adding existing rooms and spaces, creating a room inside
+// Drives spaces in the real app against a real homeserver: the page that
+// lists and arranges a space (adding existing rooms and spaces, creating a room inside
 // it, joining, suggesting, reordering by drag and drop, removing, collapsing,
 // the member list, the shortcuts of each row). Like the `app` suite it needs
 // a homeserver and accounts; see the README.
@@ -48,6 +48,7 @@ const run = async (page) => {
   const stateOf = (roomId, type, stateKey = '') =>
     me.get(`/rooms/${enc(roomId)}/state/${type}/${enc(stateKey)}`).catch(() => undefined);
   const child = (spaceId, roomId) => stateOf(spaceId, 'm.space.child', roomId);
+  /** The address of Browse Rooms in a space. */
   const lobbyPath = (spaceId) => `${base}/#/${enc(spaceId)}/lobby/`;
 
   // A space of this account's with nothing in it yet, rooms to put in it,
@@ -77,7 +78,7 @@ const run = async (page) => {
   await me.setState(fleet, 'm.space.child', cargo, { via: [friend.server] });
   await friend.join(fleet);
   // The friend is online throughout, as a client of theirs would say, so that
-  // whenever the lobby's member list first asks, the answer is online.
+  // whenever the page's member list first asks, the answer is online.
   const sayOnline = () =>
     friend.put(`/presence/${enc(friend.userId)}/status`, { presence: 'online' }).catch(() => {});
   await sayOnline();
@@ -96,23 +97,25 @@ const run = async (page) => {
   await button('Login').click();
   await page.locator(`button[data-id="${fleet}"]`).click(PATIENCE);
   await page.waitForURL(/lobby/, PATIENCE);
-  const lobby = page.getByTestId('space-lobby');
-  const card = (roomId) => lobby.locator(`[data-lobby-id="${roomId}"]`);
+  const browse = page.getByTestId('browse-rooms');
+  const card = (roomId) => browse.locator(`[data-row="${roomId}"]`);
+  const group = (spaceId) => browse.locator(`[data-group="${spaceId}"]`);
+  const option = (name) => page.getByRole('menuitem', { name, exact: true });
   const existingChoice = (roomId) => page.locator(`button[data-room-id="${roomId}"][aria-pressed]`);
 
   // A room the account is not in shows what its homeserver says about it,
-  // and is joined from its card, which then opens it.
+  // and is joined from its row, which then opens it.
   await card(cargo).getByText('Holds and crates').waitFor(PATIENCE);
-  await button('Join', card(cargo)).click();
-  await button('Open Room', card(cargo)).click(PATIENCE);
+  await button('Join: Cargo', card(cargo)).click();
+  await button('Cargo', card(cargo)).click(PATIENCE);
   await page.getByTestId('room-title').getByText('Cargo', { exact: true }).waitFor(PATIENCE);
   await page.getByTestId('timeline').getByText('crates stacked').waitFor(PATIENCE);
   await page.goto(lobbyPath(fleet));
 
   // An existing room is added to the space.
-  const root = card(fleet);
-  await button('Add Room', root).click(PATIENCE);
-  await menuItem('Existing Room').click();
+  const root = group(fleet);
+  await button('Add to Fleet', root).click(PATIENCE);
+  await option('Existing room').click();
   await existingChoice(bridge).click(PATIENCE);
   await button('Apply Changes').click();
   await card(bridge).getByText('Command deck').waitFor(PATIENCE);
@@ -121,42 +124,51 @@ const run = async (page) => {
   assert.equal(added.auto_join, false);
 
   // A room is created inside the space. The space refuses it at first: the
-  // form says so, offers to add it again, and does not create it twice.
+  // box says so, offers to add it again, and does not create it twice.
   const controls = (values) =>
     page.evaluate((next) => {
       // @ts-expect-error: the test's own control, set up below
       Object.assign(window.spaceControls, next);
     }, values);
   await controls({ refuseLinks: 1 });
-  await button('Add Room', root).click();
-  await menuItem('Chat Room').click();
-  await page.locator('input[name="nameInput"]').fill('Galley');
-  await button('Create').click();
-  const notListed = page.getByTestId('not-listed');
-  await notListed.waitFor(PATIENCE);
-  assert.ok(await button('Create').isDisabled(), 'the room is not created twice');
-  await button('Add It to the Space Again', notListed).click();
-  await page.locator('input[name="nameInput"]').waitFor({ state: 'detached', ...PATIENCE });
-  const galleyCard = lobby.getByTestId('lobby-room').filter({ hasText: 'Galley' });
+  const box = page.locator('form[data-create]');
+  await button('Add to Fleet', root).click();
+  await option('New room').click();
+  await box.getByText('In Fleet', { exact: true }).waitFor(PATIENCE);
+  await box.getByLabel('Name', { exact: true }).fill('Galley');
+  await button('Create room', box).click();
+  const notListed = box.getByTestId('left-over');
+  await notListed.getByText('The room is there, but not in Fleet yet.').waitFor(PATIENCE);
+  assert.equal(await button('Create room', box).count(), 0, 'the room is not created twice');
+  await button('Try again', notListed).click();
+  await box.waitFor({ state: 'detached', ...PATIENCE });
+  const galleyCard = root.locator('[data-row]').filter({ hasText: 'Galley' });
   await galleyCard.waitFor(PATIENCE);
-  const galley = await galleyCard.getAttribute('data-lobby-id');
+  const galley = await galleyCard.getAttribute('data-row');
+  // Its messages are encrypted, its members join it as those of the space,
+  // and may join its calls.
+  assert.equal((await stateOf(galley, 'm.room.encryption')).algorithm, 'm.megolm.v1.aes-sha2');
+  assert.deepEqual((await stateOf(galley, 'm.room.join_rules')).allow, [
+    { type: 'm.room_membership', room_id: fleet },
+  ]);
+  assert.equal(
+    (await stateOf(galley, 'm.room.power_levels')).events['org.matrix.msc3401.call.member'],
+    0
+  );
   assert.ok((await child(fleet, galley))?.via?.length > 0, 'the new room is a child of the space');
 
-  // An existing space is added below it, as a category of its own.
-  await button('Add Space', root).click();
-  await menuItem('Existing Space').click();
+  // An existing space is added below it, as a group of its own.
+  await button('Add to Fleet', root).click();
+  await option('Existing space').click();
   await existingChoice(enginesSpace).click(PATIENCE);
   await button('Apply Changes').click();
-  await lobby
-    .locator(`[data-testid="lobby-space"][data-lobby-id="${enginesSpace}"]`)
-    .getByText('Engines')
-    .waitFor(PATIENCE);
+  await group(enginesSpace).getByRole('heading', { name: 'Engines' }).waitFor(PATIENCE);
   await eventually(async () => (await child(fleet, enginesSpace))?.via?.length > 0, PATIENCE);
 
   // A room is marked as suggested, and the rest of what the space says
   // about it stays.
-  await button('More options', card(bridge)).click();
-  await menuItem('Set Suggested').click();
+  await button('Options for Bridge', card(bridge)).click();
+  await option('Make suggested').click();
   await card(bridge).getByText('Suggested', { exact: true }).waitFor(PATIENCE);
   const suggested = await child(fleet, bridge);
   assert.equal(suggested.suggested, true);
@@ -167,49 +179,55 @@ const run = async (page) => {
   // changed what it says about them, so the room just suggested comes last.
   // One dragged to the top of the space is first from then on.
   const roomOrder = async () =>
-    lobby
-      .getByTestId('lobby-room')
-      .evaluateAll((cards) => cards.map((element) => element.getAttribute('data-lobby-id')));
+    root
+      .locator('[data-row]')
+      .evaluateAll((rows) => rows.map((element) => element.getAttribute('data-row')));
   await eventually(
     async () => JSON.stringify(await roomOrder()) === JSON.stringify([cargo, galley, bridge]),
     PATIENCE
   );
-  await card(galley)
-    .getByTestId('lobby-drag-handle')
-    .dragTo(root.locator('div[data-hover]').last());
+  await button('Arrange', browse).click();
+  const grip = await card(galley).locator('[data-grip]').boundingBox();
+  const first = await card(cargo).boundingBox();
+  await page.mouse.move(grip.x + grip.width / 2, grip.y + grip.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(grip.x + 4, grip.y - 12, { steps: 3 });
+  await page.mouse.move(grip.x + 4, first.y + 6, { steps: 8 });
+  await page.mouse.up();
   await eventually(
     async () => JSON.stringify(await roomOrder()) === JSON.stringify([galley, cargo, bridge]),
     PATIENCE
   );
-  // The new orders are written one after the other.
-  const orders = await eventually(async () => {
-    const found = await Promise.all([galley, cargo, bridge].map((id) => child(fleet, id)));
-    return found.every((content) => typeof content?.order === 'string') && found;
-  }, PATIENCE);
-  const keys = orders.map((content) => content.order);
-  assert.ok(
-    keys.every((key) => typeof key === 'string') && keys[0] < keys[1] && keys[1] < keys[2],
-    `the orders follow the drop: ${JSON.stringify(keys)}`
+  // Dropped before rooms without an order, it needs one itself, and nothing
+  // that the space says about those behind it changes.
+  await eventually(async () => typeof (await child(fleet, galley))?.order === 'string', PATIENCE);
+  const behind = await Promise.all([cargo, bridge].map((id) => child(fleet, id)));
+  assert.deepEqual(
+    behind.map((content) => content.order),
+    [undefined, undefined]
   );
-  assert.equal(orders[2].suggested, true, 'a new order keeps the rest of the event');
+  assert.equal(behind[1].suggested, true);
+  await button('Done', browse).click();
+  await button('Arrange', browse).waitFor(PATIENCE);
 
   // A room is taken out of the space.
-  await button('More options', card(galley)).click();
-  await menuItem('Remove').click();
+  await button('Options for Galley', card(galley)).click();
+  await option('Remove from Fleet').click();
   await card(galley).waitFor({ state: 'detached', ...PATIENCE });
   await eventually(async () => (await child(fleet, galley))?.via === undefined, PATIENCE);
 
-  // A category collapses and opens again.
-  await root.locator('[data-category-id]').click();
+  // A group folds and opens again.
+  const fold = root.getByRole('button', { name: /^Rooms/ });
+  await fold.click();
   await card(bridge).waitFor({ state: 'detached', ...PATIENCE });
-  await root.locator('[data-category-id]').click();
+  await fold.click();
   await card(bridge).waitFor(PATIENCE);
 
-  // The space's members are listed beside the lobby, with their presence:
+  // The space's members are listed beside the page, with their presence:
   // the account online because the app is in use, the friend because their
   // client says so.
   const drawer = page.getByTestId('members-drawer');
-  if ((await drawer.count()) === 0) await button('Members').click();
+  if ((await drawer.count()) === 0) await button('Members', browse).click();
   await drawer.getByText('2 Members').waitFor(PATIENCE);
   await drawer.locator(`[data-user-id="${friend.userId}"]`).waitFor(PATIENCE);
   const onlineIn = (userId) =>
@@ -218,8 +236,8 @@ const run = async (page) => {
   await onlineIn(friend.userId);
 
   // A joined room's row invites to the room and opens its settings.
-  await button('More options', card(bridge)).click();
-  await menuItem('Invite').click();
+  await button('Options for Bridge', card(bridge)).click();
+  await option('Invite people').click();
   await page.locator('input[name="userIdInput"]').fill(stranger.userId);
   await page.locator('input[name="userIdInput"]').press('Enter');
   await eventually(
@@ -227,25 +245,23 @@ const run = async (page) => {
     PATIENCE
   );
   await closeInvite();
-  await button('More options', card(bridge)).click();
-  await menuItem('Settings').click();
+  await button('Options for Bridge', card(bridge)).click();
+  await option('Room settings').click();
   await page.getByText('Room Access', { exact: true }).waitFor(PATIENCE);
   await page.keyboard.press('Escape');
   await page.getByText('Room Access', { exact: true }).waitFor({ state: 'detached', ...PATIENCE });
 
-  // A space below it is pinned to the sidebar from its row.
-  const enginesCard = lobby.locator(`[data-testid="lobby-space"][data-lobby-id="${enginesSpace}"]`);
-  await button('More options', enginesCard).click();
-  await menuItem('Add to Sidebar').click();
+  // A space below it is pinned to the sidebar from its heading.
+  await button('Options for Engines', group(enginesSpace)).click();
+  await option('Add to sidebar').click();
   await page.locator(`button[data-id="${enginesSpace}"]`).waitFor(PATIENCE);
   await eventually(async () => {
     const content = await me.getAccountData('in.cinny.spaces').catch(() => undefined);
     return JSON.stringify(content?.sidebar ?? []).includes(enginesSpace);
   }, PATIENCE);
 
-  // The lobby's own menu invites to the space.
-  await button('More options', page.getByTestId('lobby-header')).click();
-  await menuItem('Invite').click();
+  // The page itself invites to the space.
+  await button('Invite people', browse).click();
   await page.locator('input[name="userIdInput"]').waitFor(PATIENCE);
   await closeInvite();
 
@@ -356,24 +372,24 @@ const run = async (page) => {
   await page.keyboard.press('Escape');
   await page.getByText('Room Access', { exact: true }).waitFor({ state: 'detached', ...PATIENCE });
 
-  // A room whose form was closed before it was created, and that the space
-  // refuses, is offered again in the space's lobby.
+  // A room whose box was closed before it was created, and that the space
+  // refuses, is offered again on the space's page.
   await page.goto(lobbyPath(fleet));
   await controls({ refuseLinks: 1, holdCreate: true });
-  await button('Add Room', card(fleet)).click(PATIENCE);
-  await menuItem('Chat Room').click();
-  await page.locator('input[name="nameInput"]').fill('Pantry');
-  await button('Create').click();
+  await button('Add to Fleet', root).click(PATIENCE);
+  await option('New room').click();
+  await box.getByLabel('Name', { exact: true }).fill('Pantry');
+  await button('Create room', box).click();
   await page.keyboard.press('Escape');
-  await page.locator('input[name="nameInput"]').waitFor({ state: 'detached', ...PATIENCE });
+  await box.waitFor({ state: 'detached', ...PATIENCE });
   await controls({ holdCreate: false });
-  const kept = lobby.getByTestId('not-listed');
+  const kept = browse.getByTestId('left-over');
   await kept.waitFor(PATIENCE);
-  await button('Add It to the Space Again', kept).click();
+  await button('Try again', kept).click();
   await kept.waitFor({ state: 'detached', ...PATIENCE });
-  const pantryCard = lobby.getByTestId('lobby-room').filter({ hasText: 'Pantry' });
+  const pantryCard = root.locator('[data-row]').filter({ hasText: 'Pantry' });
   await pantryCard.waitFor(PATIENCE);
-  const pantry = await pantryCard.getAttribute('data-lobby-id');
+  const pantry = await pantryCard.getAttribute('data-row');
   assert.ok((await child(fleet, pantry))?.via?.length > 0, 'the kept room is a child of the space');
 
   // With the developer tools turned on, the space's menu opens its timeline.
@@ -382,7 +398,7 @@ const run = async (page) => {
     localStorage.setItem('settings', JSON.stringify({ ...stored, developerTools: true }));
   });
   await page.reload();
-  await lobby.waitFor(PATIENCE);
+  await browse.waitFor(PATIENCE);
   await button('Space options').click(PATIENCE);
   await menuItem('Event Timeline').click();
   await page.waitForURL(
@@ -493,7 +509,7 @@ const run = async (page) => {
   }, dock);
   assert.equal(page.url(), startedAt, 'a remounted client does not follow the old lookup');
 
-  // A lobby of many rooms reads the details of its spaces, not of every
+  // A page of many rooms reads the details of its spaces, not of every
   // room it lists.
   const depot = await me.createRoom({
     name: 'Depot',
@@ -508,7 +524,7 @@ const run = async (page) => {
     await me.setState(depot, 'm.space.child', crate, { via: [me.server] });
   }, Promise.resolve());
   await page.goto(lobbyPath(depot));
-  await eventually(async () => (await lobby.getByTestId('lobby-room').count()) === 30, PATIENCE);
+  await eventually(async () => (await browse.locator('[data-row]').count()) === 30, PATIENCE);
   await page.waitForTimeout(1000);
   const detailStreams = await page.evaluate(
     (ids) =>
@@ -518,10 +534,10 @@ const run = async (page) => {
       ).length,
     crates
   );
-  assert.equal(detailStreams, 0, 'no room of the lobby has its details open');
+  assert.equal(detailStreams, 0, 'no room on the page has its details open');
 
   // A space the account is not in opens on what it is, and is joined from
-  // there onto its lobby.
+  // there onto its page.
   await page.goto(`${base}/#/${enc(harbor)}/`);
   await page.getByText('Berths for visitors').waitFor(PATIENCE);
   await page.getByText('Harbor', { exact: true }).first().waitFor(PATIENCE);
@@ -531,12 +547,12 @@ const run = async (page) => {
     async () => (await stateOf(harbor, 'm.room.member', me.userId))?.membership === 'join',
     PATIENCE
   );
-  await lobby.waitFor(PATIENCE);
-  await card(harbor).waitFor(PATIENCE);
-  await lobby.getByText('Berths for visitors').waitFor(PATIENCE);
+  await browse.waitFor(PATIENCE);
+  await browse.getByRole('heading', { name: 'Harbor' }).waitFor(PATIENCE);
+  await browse.getByText('Berths for visitors').waitFor(PATIENCE);
 
   assert.deepEqual(errors, []);
-  return { lobby: true, unjoined: true, bestParent: true, restricted: true };
+  return { browse: true, unjoined: true, bestParent: true, restricted: true };
 };
 
 try {

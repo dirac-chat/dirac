@@ -52,7 +52,11 @@ export const toCurrentAppPath = (path: string): string => {
     case 'home':
       // An old placeholder route under Home; nothing ever showed there.
       if (tail.length === 1 && named(tail[0]) === 'join') return `/home/${rest}`;
+      // Creating was a page there: a saved place is not asking for it again.
+      if (tail.length === 1 && named(tail[0]) === 'create') return '/home/';
       return path;
+    case 'create':
+      return tail.length === 0 ? '/home/' : path;
     default:
       return path;
   }

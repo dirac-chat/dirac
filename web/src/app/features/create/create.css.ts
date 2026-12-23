@@ -290,6 +290,7 @@ export const FootProblem = style({
 
 // What is still to be done for a room that is there.
 export const Left = style({ display: 'flex', flexDirection: 'column', gap: toRem(8) });
+export const LeftInRoom = style({ padding: config.space.S400 });
 export const LeftInPage = style({ marginTop: toRem(LINE_DISTANCE) });
 export const LeftInFoot = style({ marginBottom: toRem(12) });
 export const LeftLine = style({

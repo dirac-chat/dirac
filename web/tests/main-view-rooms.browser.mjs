@@ -322,7 +322,7 @@ await mainViewSuite((check) => {
   check('a room is left once it is confirmed', {}, async (view) => {
     const { page, over } = view;
     await view.actOn('Notices', 'Leave Room');
-    const question = over.getByText('Are you sure you want to leave this room?');
+    const question = over.getByRole('heading', { name: 'Leave Notices?' });
     await question.waitFor();
     await page.keyboard.press('Escape');
     await question.waitFor({ state: 'detached' });
@@ -365,7 +365,10 @@ await mainViewSuite((check) => {
     await view.button('Add a room').click();
     assert.deepEqual(await view.offered(), ['Create Room', 'Join with Address']);
     await view.choose('Create Room');
-    await eventually(() => page.url().endsWith('#/home/create/'), true, 'the page for a new room');
+    const box = page.getByRole('dialog', { name: 'Create a room' });
+    await box.waitFor();
+    await page.keyboard.press('Escape');
+    await box.waitFor({ state: 'detached' });
     await view.button('Add a room').click();
     await view.choose('Join with Address');
     await over.getByPlaceholder('#community:server').waitFor();
@@ -469,7 +472,7 @@ await mainViewSuite((check) => {
     const guild = page.getByRole('button', { name: /^Makers Guild/ }).first();
     await eventually(() => guild.innerText(), 'Ma\n\n3');
     await guild.click();
-    const pages = ['Lobby', 'Message Search'];
+    const pages = ['Browse Rooms', 'Message Search'];
     await lists(view, [...pages, 'ROOMS', 'Looms', 'CRAFTS', 'Kilns 3']);
     await view.button('Rooms').first().click();
     await view.button('Crafts').first().click();

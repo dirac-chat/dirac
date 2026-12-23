@@ -79,7 +79,7 @@ await mainViewSuite((check) => {
 
       await more.click();
       await leave.click();
-      await over.getByText('Are you sure you want to leave this room?').waitFor();
+      await over.getByRole('heading', { name: 'Leave Ledger?' }).waitFor();
       await view.choose('Leave');
       await view.askedFor('room.leave', { roomId: LEDGER });
       await view.row('Ledger').waitFor({ state: 'detached' });

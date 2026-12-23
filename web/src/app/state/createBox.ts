@@ -8,6 +8,8 @@ export type CreateBoxRequest = {
   spaceId?: string;
   /** A room to talk in. */
   voice?: boolean;
+  /** Whose it will be, when that account has only just come onto the screen. */
+  account?: string;
 };
 
 export const createBoxAtom = atom<CreateBoxRequest | undefined>(undefined);

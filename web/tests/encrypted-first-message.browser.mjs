@@ -232,11 +232,10 @@ const run = async (context, page) => {
     await page.getByTestId('home-tab').click(PATIENCE);
     await page.getByRole('button', { name: 'Add a room' }).click(PATIENCE);
     await page.getByText('Create Room', { exact: true }).first().click(PATIENCE);
-    await page.locator('input[name="nameInput"]').fill(name);
-    const encryption = page
-      .getByText('End-to-End Encryption', { exact: true })
-      .locator('xpath=../..')
-      .getByRole('switch');
+    await page.getByLabel('Name', { exact: true }).fill(name);
+    // It is on from the start.
+    const encryption = page.getByRole('switch', { name: 'Encrypt the messages' });
+    assert.equal(await encryption.getAttribute('aria-checked'), 'true');
     if ((await encryption.getAttribute('aria-checked')) !== String(encrypted)) {
       await encryption.click();
     }
@@ -251,7 +250,7 @@ const run = async (context, page) => {
     // a composer.
     const name = `Sealed ${Date.now().toString(36)}-${round}`;
     await createForm(name, true);
-    await button('Create').click();
+    await button('Create room').click();
     await title.getByText(name, { exact: true }).waitFor(PATIENCE);
     await composer.waitFor(PATIENCE);
     await write(openedRoom(), `first words ${round}`);
@@ -303,7 +302,7 @@ const run = async (context, page) => {
       { times: 1 }
     );
     await createForm(name, true);
-    await button('Create').click();
+    await button('Create room').click();
     // Bounded: a creation the route never saw fails here, by name.
     const roomId = await Promise.race([
       created,
@@ -314,6 +313,8 @@ const run = async (context, page) => {
       release();
       throw error;
     });
+    // The box waits for the answer too; closing it does not stop the creation.
+    await button('Cancel').click();
     await page
       .locator(`[data-room-id="${roomId}"]`)
       .getByText(name, { exact: true })
@@ -383,7 +384,7 @@ const run = async (context, page) => {
   {
     const name = `Sealed later ${Date.now().toString(36)}`;
     await createForm(name, false);
-    await button('Create').click();
+    await button('Create room').click();
     await title.getByText(name, { exact: true }).waitFor(PATIENCE);
     await composer.waitFor(PATIENCE);
     const roomId = openedRoom();
@@ -417,7 +418,7 @@ const run = async (context, page) => {
   {
     const name = `Sealed cut off ${Date.now().toString(36)}`;
     await createForm(name, false);
-    await button('Create').click();
+    await button('Create room').click();
     await title.getByText(name, { exact: true }).waitFor(PATIENCE);
     await composer.waitFor(PATIENCE);
     const roomId = openedRoom();
@@ -457,7 +458,7 @@ const run = async (context, page) => {
   {
     const name = `Sealed refused ${Date.now().toString(36)}`;
     await createForm(name, false);
-    await button('Create').click();
+    await button('Create room').click();
     await title.getByText(name, { exact: true }).waitFor(PATIENCE);
     await composer.waitFor(PATIENCE);
     const roomId = openedRoom();

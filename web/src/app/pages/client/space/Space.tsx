@@ -39,6 +39,7 @@ import {
   NavItemContent,
   NavLink,
 } from '../../../components/nav';
+import { BrowseRoomsIcon } from '../../../features/space-rooms/BrowseRoomsIcon';
 import { getSpaceLobbyPath, getSpaceRoomPath, getSpaceSearchPath } from '../../pathUtils';
 import { isRoomAlias } from '../../../utils/matrix';
 import { useSelectedRoom } from '../../../hooks/router/useSelectedRoom';
@@ -507,11 +508,11 @@ export function Space() {
                 <NavItemContent>
                   <Box as="span" grow="Yes" alignItems="Center" gap="200">
                     <Avatar size="200" radii="400">
-                      <Icon src={Icons.Flag} size="100" filled={lobbySelected} />
+                      <Icon src={BrowseRoomsIcon} size="100" filled={lobbySelected} />
                     </Avatar>
                     <Box as="span" grow="Yes">
                       <Text as="span" size="Inherit" truncate>
-                        Lobby
+                        Browse Rooms
                       </Text>
                     </Box>
                   </Box>

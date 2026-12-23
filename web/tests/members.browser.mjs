@@ -241,7 +241,7 @@ const run = async (page) => {
     initial_state: [{ type: 'm.space.child', state_key: hall, content: { via: [server] } }],
   });
   await page.goto(`${base}/#/${encodeURIComponent(keep)}/lobby/`);
-  await page.getByTestId('space-lobby').waitFor(PATIENCE);
+  await page.getByTestId('browse-rooms').waitFor(PATIENCE);
   await page.getByTestId('space-room-list').locator(`[data-room-id="${hall}"]`).click(PATIENCE);
   await timeline.getByText('reporting for duty').waitFor(PATIENCE);
   if ((await drawer.count()) === 0) await membersButton.click();

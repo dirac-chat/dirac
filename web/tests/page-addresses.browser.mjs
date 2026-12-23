@@ -34,8 +34,6 @@ const LISTS = [
 
 /** Addresses of a page, and a text on it. */
 const PAGES = [
-  ['/create', 'Build a space for your community.'],
-  ['/create/', 'Build a space for your community.'],
   // Spaces the account is not in, by ID and by address, and with a server to
   // reach it through, as a link brings them.
   ['/!elsewhere:example.org/', '!elsewhere:example.org'],
@@ -47,7 +45,6 @@ const PAGES = [
   ['/join', 'join'],
   ['/settings', 'settings'],
   ['/space-settings/', 'space-settings'],
-  ['/home/create/', 'Anyone with the address can join.'],
   ['/home/search/', 'Message Search'],
   ['/home/notifications/', 'Notification Messages'],
   ['/home/invites/', 'Invites'],
@@ -61,6 +58,13 @@ const PAGES = [
   ['/!harbor:example.org/search/', 'Message Search'],
   ['/home/!lounge:example.org/', 'Welcome to Lounge'],
   ['/!harbor:example.org/!dock:example.org/', 'Welcome to Dock'],
+];
+
+/** Addresses that open the box for something new over Home, and its name. */
+const BOXES = [
+  ['/create', 'Create a space'],
+  ['/create/', 'Create a space'],
+  ['/home/create/', 'Create a room'],
 ];
 
 /** Runs `check` until it holds, or fails with what it last said. */
@@ -172,7 +176,8 @@ const press = async (page, view, locator) => {
 };
 const back = (page) => page.getByRole('button', { name: 'Back', exact: true });
 const lounge = (page) => page.getByRole('link', { name: 'Lounge' });
-const spaceName = (page) => page.locator('input[name="nameInput"]');
+const box = (page, name) => page.getByRole('dialog', { name });
+const spaceName = (page) => box(page, 'Create a space').locator('[data-create-name]');
 
 /** The address, opened from outside and loaded again there. */
 const checkAddress = async (view, path, text, isList) => {
@@ -190,17 +195,35 @@ const checkAddress = async (view, path, text, isList) => {
   await done();
 };
 
-/** "+" and Create Space, and the ways away from the page and back to it. */
+/** The box of the address over Home, which is what stays once it is closed. */
+const checkBox = async (view, path, name) => {
+  const why = (what) => `${view.name}, ${path}, ${what}`;
+  const { page, done } = await open(view, path);
+  await pressable(box(page, name).locator('[data-create-name]'), why('the box'));
+  await eventually(async () => {
+    const { hash } = new URL(page.url());
+    assert.ok(hash.startsWith('#/home/'), why(`over Home, not ${hash}`));
+  });
+  await page.keyboard.press('Escape');
+  await box(page, name).waitFor({ state: 'detached' });
+  await pressable(lounge(page), why('Home once it is closed'));
+  if (view.phone) await listInFront(page, why('Home once it is closed'));
+  await done();
+};
+
+/** "+" and Create Space, and the ways to close the box again. */
 const checkCreate = async (view) => {
   const why = (what) => `${view.name}, Create Space, ${what}`;
   const { page, done } = await open(view, '/home/');
-  const add = page.getByTestId('create-tab');
-  const createSpace = page.getByText('Create Space', { exact: true });
   const openForm = async (what) => {
-    await press(page, view, add);
-    await press(page, view, createSpace.last());
+    await press(page, view, page.getByTestId('create-tab'));
+    await press(page, view, page.getByText('Create Space', { exact: true }).last());
     await pressable(spaceName(page), why(what));
-    if (view.phone) await pageInFront(page, why(what));
+  };
+  const closed = async (what) => {
+    await box(page, 'Create a space').waitFor({ state: 'detached' });
+    await pressable(lounge(page), why(what));
+    if (view.phone) await listInFront(page, why(what));
   };
 
   await pressable(lounge(page), why('Home first'));
@@ -209,50 +232,17 @@ const checkCreate = async (view) => {
   await page.keyboard.type('Garden');
   assert.equal(await spaceName(page).inputValue(), 'Garden', why('the name is typed'));
 
-  if (view.phone) {
-    await press(page, view, back(page));
-    await listInFront(page, why('Back opens the list'));
-    await pressable(lounge(page), why('the list has rooms'));
-    // The strip of the page beside the list leads back to it.
-    const { width, height } = page.viewportSize();
-    await eventually(async () =>
-      assert.equal(await layerAt(page, width - 20, height / 2), 'strip', why('the strip'))
-    );
-    await page.mouse.click(width - 20, height / 2);
-    await pageInFront(page, why('after the strip was pressed'));
-    assert.equal(await spaceName(page).inputValue(), 'Garden', why('the name is kept'));
-    // Asked for again, from the list over it.
-    await press(page, view, back(page));
-    await listInFront(page, why('Back again'));
-    await openForm('from "+" once more');
-    // A room from the list.
-    await press(page, view, back(page));
-    await listInFront(page, why('Back a third time'));
-    await press(page, view, lounge(page).first());
-    await pressable(page.getByText('Welcome to Lounge', { exact: true }), why('a room instead'));
-    await pageInFront(page, why('a room instead'));
-    await page.goBack();
-    await pressable(spaceName(page), why('back from the room'));
-    await pageInFront(page, why('back from the room'));
-  }
-
-  // Back leads to where it was opened.
+  // Back closes the box and nothing else; in a wide window with a mouse no
+  // dialog of the app takes Back, and the box has a button of its own.
   if (view.userAgent) {
     assert.equal(await page.evaluate(() => window.clientPages.systemBack()), true);
-  } else await page.goBack();
-  await pressable(lounge(page), why('Home after Back'));
-  if (view.phone) await listInFront(page, why('Home after Back'));
-
-  // The page is not what Home had open last.
-  await openForm('for Home');
-  await page.setViewportSize({ width: 1280, height: 844 });
-  await pressable(spaceName(page), why('made wide'));
-  await page.getByTestId('home-tab').first().click();
-  await pressable(lounge(page), why('Home by its tile'));
-  await eventually(async () => {
-    const { hash } = new URL(page.url());
-    assert.ok(hash.startsWith('#/home/'), why(`Home by its tile, not ${hash}`));
-  });
+  } else if (view.phone || view.touch) await page.goBack();
+  else await press(page, view, box(page, 'Create a space').getByRole('button', { name: 'Cancel' }));
+  await closed('Home once it is closed');
+  await openForm('once more');
+  assert.equal(await spaceName(page).inputValue(), '', why('it begins anew'));
+  await page.keyboard.press('Escape');
+  await closed('Home after Escape');
   await done();
 };
 
@@ -276,7 +266,8 @@ const checkCreateResized = async () => {
  * edge to the window's, and has Home's list behind it on a phone alone, also
  * where the window became one or the other.
  */
-const checkNoListBeside = async (path) => {
+const checkNoListBeside = async () => {
+  const path = '/!elsewhere:example.org/';
   const { page, done } = await open({ width: 1000 }, path);
   for (const width of [1000, 600, 1000]) {
     // eslint-disable-next-line no-await-in-loop
@@ -288,8 +279,8 @@ const checkNoListBeside = async (path) => {
       assert.equal(await lounge(page).count(), phone ? 1 : 0, `${why}: Home's list`);
       // What is on top right beside the rail, and at the window's edge, is
       // what the page's own control stands in.
-      const own = path === '/create' ? spaceName(page) : page.getByText('Join', { exact: true });
-      const reaches = await own.first().evaluate((control, narrow) => {
+      const own = page.getByText('Join', { exact: true }).first();
+      const reaches = await own.evaluate((control, narrow) => {
         const rail = document.querySelector('[data-testid="client-rail"]').getBoundingClientRect();
         return [narrow ? 2 : rail.right + 2, window.innerWidth - 2].map((x) =>
           document.elementFromPoint(x, window.innerHeight - 100).contains(control)
@@ -298,6 +289,35 @@ const checkNoListBeside = async (path) => {
       assert.deepEqual(reaches, [true, true], `${why}: the page from edge to edge`);
     });
   }
+  await done();
+};
+
+/** A place opened from elsewhere, as by a notification, is not hidden behind the box. */
+const checkCreateLeft = async (view) => {
+  const { page, done } = await open(view, '/create');
+  await pressable(spaceName(page), `${view.name}, the box`);
+  await page.evaluate(() => {
+    window.location.hash = '#/home/!lounge:example.org/';
+  });
+  await box(page, 'Create a space').waitFor({ state: 'detached' });
+  await pressable(page.getByText('Welcome to Lounge', { exact: true }), `${view.name}, the room`);
+  if (view.phone) await pageInFront(page, `${view.name}, the room`);
+  await eventually(async () => {
+    const { hash } = new URL(page.url());
+    assert.ok(decodeURIComponent(hash).includes('!lounge'), `${view.name}, still ${hash}`);
+  });
+  await done();
+};
+
+/** The Android app opened at an address of the box: Back closes it, then leaves. */
+const checkSystemBackOfBox = async () => {
+  const { page, done } = await open(VIEWS[1], '/create');
+  const systemBack = () => page.evaluate(() => window.clientPages.systemBack());
+  await pressable(spaceName(page), 'the app opened at /create');
+  assert.equal(await systemBack(), true, 'Back at /create stays in the app');
+  await box(page, 'Create a space').waitFor({ state: 'detached' });
+  await listInFront(page, 'after Back at /create');
+  assert.equal(await systemBack(), false, 'Back on the list leaves the app');
   await done();
 };
 
@@ -368,9 +388,11 @@ try {
   await runAll([
     ...VIEWS.map((view) => () => checkCreate(view)),
     ...VIEWS.map((view) => () => checkJoin(view)),
+    ...VIEWS.map((view) => () => checkCreateLeft(view)),
     checkCreateResized,
-    ...['/create', '/!elsewhere:example.org/'].map((path) => () => checkNoListBeside(path)),
-    ...['/create', '/!elsewhere:example.org/'].map((path) => () => checkSystemBack(path)),
+    checkNoListBeside,
+    checkSystemBackOfBox,
+    () => checkSystemBack('/!elsewhere:example.org/'),
     // A narrow window has the phone's layout, which the phones go through.
     ...VIEWS.filter(({ phone, touch }) => touch || !phone).flatMap((view) => [
       ...LISTS.map(
@@ -382,6 +404,11 @@ try {
         ([path, text]) =>
           () =>
             checkAddress(view, path, text, false)
+      ),
+      ...BOXES.map(
+        ([path, name]) =>
+          () =>
+            checkBox(view, path, name)
       ),
     ]),
   ]);

@@ -172,7 +172,7 @@ const run = async (context, page) => {
 
   await step('foreign unvisited space', async () => {
     // 1. Another account's space it never opened, from the rail on a desktop:
-    // it opens in that account, at its lobby, and offers nothing to join.
+    // it opens in that account, at its own page, and offers nothing to join.
     await page.evaluate(
       (input) => window.diracSwitchAccount(input.account, { kind: 'room', roomId: input.notes }),
       { account: a.userId, notes }

@@ -1,15 +1,14 @@
 import React, {
   ComponentProps,
   Suspense,
-  useCallback,
   useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
   useState,
 } from 'react';
-import { Box, Line, Spinner, config } from 'folds';
-import { useAtom, useAtomValue } from 'jotai';
+import { Box, Line, Spinner } from 'folds';
+import { useAtomValue } from 'jotai';
 import { Navigate, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { RoomView } from './RoomView';
 import { RoomViewHeader } from './RoomViewHeader';
@@ -27,11 +26,7 @@ import { aliasOrRoomId, allParents, isCallRoom, roomToParentsOf } from '../../st
 import { RoomToParents, StateEvent } from '../../../types/matrix/room';
 import { CallView } from '../call/CallView';
 import { ContainerColor } from '../../styles/ContainerColor.css';
-import {
-  NotListedNotice,
-  repairsOutsideSpaces,
-  unlistedRoomsAtom,
-} from '../../components/create-room';
+import { LeftOversOfRoom } from '../create';
 import { useCheckMembership } from '../../hooks/useCheckMembership';
 import { mDirectAtom } from '../../state/mDirectList';
 import { RoomSummary } from '../../../backend/protocol.gen';
@@ -56,27 +51,6 @@ import { LazyPartBoundary, lazyPart } from '../../components/lazy-part';
 const SearchColumn = lazyPart<ComponentProps<typeof SearchColumnComponent>>(() =>
   import('./side-search/SearchColumn').then((module) => module.SearchColumn)
 );
-
-/**
- * The calls repair of a room created in no space whose form was closed
- * first: no lobby shows it, so the room does.
- */
-function OutsideSpaceRepairs({ roomId }: { roomId: string }) {
-  const [left, setLeft] = useAtom(unlistedRoomsAtom);
-  const here = useMemo(() => repairsOutsideSpaces(left, roomId), [left, roomId]);
-  const drop = useCallback(
-    (done: string) => setLeft((kept) => kept.filter((failure) => failure.roomId !== done)),
-    [setLeft]
-  );
-  if (here.length === 0) return null;
-  return (
-    <Box direction="Column" style={{ padding: config.space.S400 }}>
-      {here.map((failure) => (
-        <NotListedNotice key={failure.roomId} error={failure} onListed={drop} withCalls />
-      ))}
-    </Box>
-  );
-}
 
 function JoinedRoom({ room, eventId }: { room: RoomSummary; eventId?: string }) {
   const { roomId } = room;
@@ -178,7 +152,7 @@ function JoinedRoom({ room, eventId }: { room: RoomSummary; eventId?: string }) 
               header={headerAbove ? undefined : header}
               callPanel={
                 <>
-                  <OutsideSpaceRepairs roomId={roomId} />
+                  <LeftOversOfRoom roomId={roomId} />
                   <Box grow="Yes">
                     <PanelErrorBoundary label="Call" resetKeys={[roomId]}>
                       {details ? (

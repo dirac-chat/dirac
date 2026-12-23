@@ -21,7 +21,13 @@ import assert from 'node:assert/strict';
 import { resolve as resolvePath } from 'node:path';
 import { chromium, firefox, webkit } from 'playwright-core';
 import { diracServer, signInToServer } from './support/diracServer.mjs';
-import { allowCalls, device, eventually, keepLinkPreviewsOff } from './support/homeserver.mjs';
+import {
+  allowCalls,
+  device,
+  eventually,
+  keepLinkPreviewsOff,
+  waitForLinkPreviewsOff,
+} from './support/homeserver.mjs';
 import { startRtcProxy } from './support/rtcProxy.mjs';
 import { report, scrubber } from './support/scrub.mjs';
 
@@ -360,8 +366,8 @@ const run = async (sessions) => {
   await one.page.evaluate(() => {
     window.location.hash = '#/home/create/';
   });
-  await one.page.locator('input[name="nameInput"]').fill('Made here');
-  await one.page.getByRole('button', { name: 'Create', exact: true }).click();
+  await one.page.getByLabel('Name', { exact: true }).fill('Made here');
+  await one.page.getByRole('button', { name: 'Create room', exact: true }).click();
   const made = await eventually(
     async () =>
       /!([^/]+)/.exec(decodeURIComponent(await one.page.evaluate(() => window.location.hash)))?.[0],
@@ -382,6 +388,8 @@ const run = async (sessions) => {
   });
   results.powerLevels = 'as the homeserver gives, members join calls';
 
+  // The new room is encrypted, which brings the question about link previews.
+  await waitForLinkPreviewsOff(one.page, PATIENCE);
   const desktopViewport = one.page.viewportSize();
   await one.page.setViewportSize({ width: 390, height: 844 });
   await one.page.evaluate((id) => {

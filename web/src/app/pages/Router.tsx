@@ -9,6 +9,8 @@ import {
   replace as redirect,
 } from 'react-router-dom';
 
+import { getDefaultStore } from 'jotai';
+import { createBoxAtom } from '../state/createBox';
 import { ClientConfig } from '../hooks/useClientConfig';
 import { AuthLayout, Login, Register, ResetPassword } from './auth';
 import {
@@ -43,18 +45,16 @@ import { followAddress } from '../state/leftRoom';
 import { EntryOwner, switchState, switchedOwner } from '../state/accountSwitch';
 import { ClientBindAtoms, ClientLayout, ClientRoot } from './client';
 import { Home } from './client/home';
-import { HomeCreateRoom } from './client/home/CreateRoom';
 import { DirectCreate } from './client/direct';
-import { Create } from './client/create';
 import { Invites, Notifications } from './client/inbox';
 import { Explore, FeaturedRooms, PublicRooms } from './client/explore';
-import { Lobby } from '../features/lobby';
+import { SpacePage } from '../features/space-rooms';
+import { CreateBox } from '../features/create';
 import { ClientCapabilities } from './client/ClientCapabilities';
 import { ClientNonUIFeatures } from './client/ClientNonUIFeatures';
 import { CallEmbedProvider, CallFrame } from '../components/CallEmbedProvider';
 import { CallStatusRenderer } from './CallStatusRenderer';
 import { IncomingCalls } from '../features/call/IncomingCalls';
-import { CreateRoomModalRenderer } from '../features/create-room';
 import { UserRoomProfileRenderer } from '../components/UserRoomProfileRenderer';
 import { RoomSettingsRenderer } from '../features/room-settings';
 import { SpaceSettingsRenderer } from '../features/space-settings';
@@ -67,7 +67,6 @@ import { SearchModalRenderer } from '../features/search';
 import { SignInVerification } from '../features/recovery/SignInVerification';
 import { OldSearchIndex } from '../features/message-search/OldSearchIndex';
 import { ConnectionStateBinder } from '../state/hooks/connectionState';
-import { CreateSpaceModalRenderer } from '../features/create-space';
 import { RouteSpaceProvider, Space } from './client/space';
 import { setAfterLoginRedirectPath } from './afterLoginRedirectPath';
 import { takeSsoReturnPath } from './auth/authHistory';
@@ -76,7 +75,6 @@ import { adoptLegacyLastActivePath, getLastActivePath } from './lastActivePath';
 import { WelcomePage } from './client/WelcomePage';
 import { SidebarNav } from './client/SidebarNav';
 import { PageRoot } from '../components/page';
-import { PageOverHome } from './client/PageOverHome';
 import { ScreenSize } from '../hooks/useScreenSize';
 import { changeAddressUnderSurfaces } from '../hooks/useModalHistoryClose';
 import { MobileFriendlyPageNav, MobileFriendlyClientNav } from './MobileFriendly';
@@ -137,13 +135,17 @@ export const createRouter = (
     return inner === -1 ? '' : window.location.hash.slice(inner + 1);
   };
 
+  /** A path of the router without what comes before the app's own. */
+  const ownPath = (pathname: string): string => {
+    const base = (appBase ?? '/').replace(/\/+$/, '');
+    return base && pathname.toLowerCase().startsWith(base.toLowerCase())
+      ? pathname.slice(base.length)
+      : pathname;
+  };
+
   const aliasLoader = ({ request }: { request: Request }) => {
     const url = new URL(request.url);
-    const base = (appBase ?? '/').replace(/\/+$/, '');
-    const pathname =
-      base && url.pathname.toLowerCase().startsWith(base.toLowerCase())
-        ? url.pathname.slice(base.length)
-        : url.pathname;
+    const pathname = ownPath(url.pathname);
     const arrived = !started || window.location.href !== committedHref;
     // The entry the browser is on belongs to an account; the one the
     // redirect puts in its place belongs to the same one.
@@ -155,11 +157,21 @@ export const createRouter = (
     const to = target === path ? getHomePath() : target;
     return arrived ? redirect(to) : pushRedirect(to);
   };
-  const mobile = screenSize === ScreenSize.Mobile;
   // The backend is running and its account list has arrived before the
   // router exists, so the guards can read it synchronously.
   const activeAccount = () => pickActiveAccount(backend.accounts.all(), backend.lastActive);
   const hasSession = () => activeAccount() !== undefined;
+
+  // The addresses that create something open the box over what is open; the
+  // start page is under it when the app starts on one.
+  const createLoader = (kind: 'room' | 'space') => () => {
+    if (!hasSession()) return null;
+    getDefaultStore().set(createBoxAtom, { kind });
+    const at = started ? routerRef?.state.location : undefined;
+    carriedOwner = switchedOwner(window.history.state);
+    return redirect(at ? `${ownPath(at.pathname)}${at.search}${at.hash}` : getHomePath());
+  };
+  const mobile = screenSize === ScreenSize.Mobile;
 
   const routes = createRoutesFromElements(
     <Route errorElement={<RouteErrorScreen />}>
@@ -299,11 +311,8 @@ export const createRouter = (
                       <FeatureErrorBoundary label="Sync prompt">
                         <SyncJoinPrompt />
                       </FeatureErrorBoundary>
-                      <FeatureErrorBoundary label="Create room">
-                        <CreateRoomModalRenderer />
-                      </FeatureErrorBoundary>
-                      <FeatureErrorBoundary label="Create space">
-                        <CreateSpaceModalRenderer />
+                      <FeatureErrorBoundary label="Creating a room or space">
+                        <CreateBox />
                       </FeatureErrorBoundary>
                       <UserRoomProfileRenderer />
                       <FeatureErrorBoundary label="Room settings">
@@ -336,7 +345,7 @@ export const createRouter = (
           }
         >
           {mobile ? null : <Route index element={<WelcomePage />} />}
-          <Route path={_CREATE_PATH} element={<HomeCreateRoom />} />
+          <Route path={_CREATE_PATH} loader={createLoader('room')} element={null} />
           <Route
             path={_SEARCH_PATH}
             element={
@@ -386,7 +395,7 @@ export const createRouter = (
               element={<WelcomePage />}
             />
           )}
-          <Route path={_LOBBY_PATH} element={<Lobby />} />
+          <Route path={_LOBBY_PATH} element={<SpacePage />} />
           <Route
             path={_SEARCH_PATH}
             element={
@@ -399,14 +408,7 @@ export const createRouter = (
           />
           <Route path={_ROOM_PATH} element={<Room scope="space" />} />
         </Route>
-        <Route
-          path={CREATE_PATH}
-          element={
-            <PageOverHome>
-              <Create />
-            </PageOverHome>
-          }
-        />
+        <Route path={CREATE_PATH} loader={createLoader('space')} element={null} />
         <Route
           path={EXPLORE_PATH}
           element={

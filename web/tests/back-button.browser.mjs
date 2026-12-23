@@ -205,8 +205,8 @@ const run = async (page) => {
   await roomRow.waitFor(PATIENCE);
   await back('about:blank');
 
-  // At desktop size a space's own page leads on to its lobby. Opened from a
-  // room, the lobby comes after the room in the history: Back returns to
+  // At desktop size a space's own page leads on to Browse Rooms. Opened from a
+  // room, that page comes after the room in the history: Back returns to
   // the room, whose entry the redirect used to erase.
   const crew = await me.createRoom({ name: 'Crew', creation_content: { type: 'm.space' } });
   await page.setViewportSize({ width: 1280, height: 900 });

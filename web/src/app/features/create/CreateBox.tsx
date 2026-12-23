@@ -3,6 +3,7 @@ import { useAtom } from 'jotai';
 import { FocusTrap } from 'focus-trap-react';
 import { useLocation } from 'react-router-dom';
 import { Overlay, OverlayBackdrop } from 'folds';
+import { useAccount } from '../../../backend/hooks';
 import { FullScreenView } from '../../components/FullScreenView';
 import { OverlayCenter } from '../../components/OverlayCenter';
 import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
@@ -147,7 +148,8 @@ function Creating({ request, onClose }: { request: CreateBoxRequest; onClose: ()
 export function CreateBox() {
   const [request, setRequest] = useAtom(createBoxAtom);
   const close = useCallback(() => setRequest(undefined), [setRequest]);
-  if (!request) return null;
+  const account = useAccount();
+  if (!request || (request.account ?? account) !== account) return null;
   // Asked for something else, it begins anew.
   const key = `${request.kind} ${request.spaceId ?? ''}`;
   return <Creating key={key} request={request} onClose={close} />;

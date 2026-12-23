@@ -9,7 +9,7 @@ import { BackendError } from '../../../backend/client';
 import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
 import { ErrorCode } from '../../cs-errorcode';
 import { waitInWords } from '../../utils/common';
-import { createRoomEncryptionState } from '../../components/create-room';
+import { encryptionState } from '../create/draft';
 import { useAlive } from '../../hooks/useAlive';
 import { getHomeRoomPath } from '../../pages/pathUtils';
 
@@ -35,7 +35,7 @@ export function CreateChat({ defaultUserId }: CreateChatProps) {
             invite: [userId],
             visibility: 'private',
             preset: 'trusted_private_chat',
-            initial_state: encrypted ? [createRoomEncryptionState()] : [],
+            initial_state: encrypted ? [encryptionState()] : [],
           },
         });
 

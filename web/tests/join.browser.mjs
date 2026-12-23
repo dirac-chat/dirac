@@ -93,8 +93,8 @@ const run = async (page) => {
   // is listed.
   await page.getByText('You do not have any rooms or direct messages yet.').waitFor(PATIENCE);
   await page.getByRole('button', { name: 'Create Room' }).click();
-  await page.locator('input[name="nameInput"]').fill('Workshop');
-  await page.getByRole('button', { name: 'Create', exact: true }).click();
+  await page.getByLabel('Name', { exact: true }).fill('Workshop');
+  await page.getByRole('button', { name: 'Create room', exact: true }).click();
   await title.getByText('Workshop', { exact: true }).waitFor(PATIENCE);
   await page.locator('[data-room-id]').getByText('Workshop', { exact: true }).waitFor(PATIENCE);
 
@@ -170,13 +170,13 @@ const run = async (page) => {
   // A space is made from the sidebar and opens with its own list.
   await page.getByTestId('create-tab').click();
   await page.getByText('Create Space', { exact: true }).click();
-  await page.locator('input[name="nameInput"]').fill('Guild');
-  await page.getByRole('button', { name: 'Create', exact: true }).click();
+  await page.getByLabel('Name', { exact: true }).fill('Guild');
+  await page.getByRole('button', { name: 'Create space', exact: true }).click();
   await page.waitForURL(/#\/!/, PATIENCE);
   await page.getByText('Guild', { exact: true }).first().waitFor(PATIENCE);
 
-  // A space opens on its lobby, which lists what the space holds, joined or
-  // not. A room is joined from its card there and opens inside the space.
+  // A space opens on Browse Rooms, which lists what the space holds, joined
+  // or not. A room is joined from its row there and opens inside the space.
   const harbor = await friend.createRoom({
     name: 'Harbor',
     preset: 'public_chat',
@@ -192,11 +192,10 @@ const run = async (page) => {
   await me.join(harbor);
   await page.locator(`button[data-id="${harbor}"]`).click(PATIENCE);
   await page.waitForURL(/lobby/, PATIENCE);
-  const lobby = page.getByTestId('space-lobby');
-  const dock = lobby.locator(`[data-lobby-id="${docks}"]`);
+  const dock = page.getByTestId('browse-rooms').locator(`[data-row="${docks}"]`);
   await dock.getByText('Ships come and go').waitFor(PATIENCE);
-  await dock.getByRole('button', { name: 'Join', exact: true }).click();
-  await dock.getByRole('button', { name: 'Open Room', exact: true }).click(PATIENCE);
+  await dock.getByRole('button', { name: 'Join: Docks', exact: true }).click();
+  await dock.getByRole('button', { name: 'Docks', exact: true }).click(PATIENCE);
   await title.getByText('Docks', { exact: true }).waitFor(PATIENCE);
   await page.getByTestId('timeline').getByText('ahoy').waitFor(PATIENCE);
   await row(docks).waitFor(PATIENCE);

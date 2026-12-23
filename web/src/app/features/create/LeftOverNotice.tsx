@@ -116,9 +116,9 @@ export function LeftOversOfSpaces({ spaces }: { spaces: ReadonlyMap<string, stri
 }
 
 /** The same for a room of its own, made in no space, in the room itself. */
-export function LeftOversOfRoom({ roomId, className }: { roomId: string; className?: string }) {
+export function LeftOversOfRoom({ roomId }: { roomId: string }) {
   const left = useAtomValue(leftOversAtom).find(
     (one) => one.roomId === roomId && one.parentId === undefined
   );
-  return left ? <LeftOverNotice left={left} subject="The room" className={className} /> : null;
+  return left ? <LeftOverNotice left={left} subject="The room" className={css.LeftInRoom} /> : null;
 }

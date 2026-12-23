@@ -26,7 +26,6 @@ import { SettingTile } from '../../../components/setting-tile';
 import { ContainerColor } from '../../../styles/ContainerColor.css';
 import {
   encodeSearchParamValueArray,
-  getCreatePath,
   getExploreFeaturedPath,
   getExplorePath,
   getExploreServerPath,
@@ -35,7 +34,7 @@ import {
   joinPathComponent,
   withSearchParam,
 } from '../../pathUtils';
-import { useCreateSelected } from '../../../hooks/router/useCreateSelected';
+import { useOpenCreateBox } from '../../../state/createBox';
 import { JoinAddressPrompt } from '../../../components/join-address-prompt';
 import { _RoomSearchParams } from '../../paths';
 import { ScreenSize, useScreenSizeContext } from '../../../hooks/useScreenSize';
@@ -45,7 +44,6 @@ import { PopOut } from '../../../components/popout';
 import { useSwitchAccount } from '../../../hooks/useSwitchAccount';
 import { useAccount } from '../../../../backend/hooks';
 import { useClientConfig } from '../../../hooks/useClientConfig';
-import { useSetMobileNavOpen } from '../../../state/mobileNav';
 import { readNavToActivePath } from '../../../state/navToActivePath';
 import { getMxIdServer } from '../../../utils/matrix';
 
@@ -73,12 +71,10 @@ export function CreateTab({ account: fixed, choices }: CreateTabProps = {}) {
   const account = choices ? picked : fixed;
   const location = useLocation();
   const switchTo = useSwitchAccount();
-  const foreign = account !== undefined;
-  const createSelected = useCreateSelected() && !foreign;
+  const create = useOpenCreateBox();
   const screenSize = useScreenSizeContext();
 
   const navigate = useNavigate();
-  const setMobileNavOpen = useSetMobileNavOpen();
   const [menuCords, setMenuCords] = useState<RectCords>();
   const mobileMenu = useMenuInDrawer(menuCords);
   const [joinAddress, setJoinAddress] = useState(false);
@@ -99,11 +95,14 @@ export function CreateTab({ account: fixed, choices }: CreateTabProps = {}) {
     }
   };
 
-  const handleCreateSpace = () => {
-    openPage(getCreatePath());
-    // Asked for from the list lying over that very page.
-    if (createSelected) setMobileNavOpen(false);
+  const handleCreateSpace = async () => {
     setMenuCords(undefined);
+    if (account === undefined) {
+      create({ kind: 'space' });
+      return;
+    }
+    const outcome = await switchTo(account, { kind: 'home' }).catch(() => undefined);
+    if (outcome?.status === 'opened') create({ kind: 'space', account });
   };
 
   const clientConfig = useClientConfig();
@@ -268,7 +267,7 @@ export function CreateTab({ account: fixed, choices }: CreateTabProps = {}) {
   );
 
   return (
-    <SidebarItem active={createSelected}>
+    <SidebarItem>
       <SidebarItemTooltip tooltip="Add">
         {(triggerRef) => (
           <>

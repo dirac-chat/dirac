@@ -20,13 +20,14 @@ import { createBoxAtom } from '../createBox';
  * shared by every account's client, so a client that takes over from
  * another sign-in's clears them first.
  */
-const retireAccountRequests = (store: ReturnType<typeof useStore>) => {
+const retireAccountRequests = (store: ReturnType<typeof useStore>, account: string) => {
   store.set(roomSettingsAtom, undefined);
   store.set(spaceSettingsAtom, undefined);
   store.set(spaceInviteAtom, undefined);
   store.set(createRoomModalAtom, undefined);
   store.set(createSpaceModalAtom, undefined);
-  store.set(createBoxAtom, undefined);
+  // Asked for as the new one, it opens as that.
+  if (store.get(createBoxAtom)?.account !== account) store.set(createBoxAtom, undefined);
 };
 
 const sameSet = (a: Set<string>, b: Set<string>): boolean =>
@@ -108,7 +109,7 @@ export const useBindAtoms = () => {
     // settings or creation dialog) is closed, never opened as this one.
     const previous = store.get(boundAtomsOwnerAtom);
     const key = atomsOwnerKey(account, signIn);
-    if (previous !== undefined && previous !== key) retireAccountRequests(store);
+    if (previous !== undefined && previous !== key) retireAccountRequests(store, account);
     update();
     setOwner(key);
     const stopRooms = rooms.subscribe(update);

@@ -56,7 +56,7 @@ async function sample(page, label, action, expected = {}) {
             .find((line) => /^(?:[\d.,]+[kKmM]? )?Members$/.test(line));
           const title =
             roomTitle()?.textContent?.trim() ||
-            document.querySelector('[data-testid="space-lobby"] h2')?.textContent?.trim();
+            document.querySelector('[data-testid="browse-rooms"] h2')?.textContent?.trim();
           const held = seen('[data-testid="timeline-handoff"]:not(:empty)');
           const placeholder = seen('[data-timeline-loading]') && !held;
           const timelineText =
@@ -588,7 +588,7 @@ try {
   const s2Tab = page.locator(`[data-id="${s2}"]`).first();
   const homeTab = legacy ? page.getByRole('button').first() : page.getByTestId('home-tab');
   await s1Tab.waitFor(wait);
-  // The preference also controls the member list on a space's lobby.
+  // The preference also controls the member list on a space's page.
   await toggleMembers(true);
   await sample(page, 'Home to space', () => s1Tab.click(), { noMembers: false });
   if (!legacy) await members.getByText('2 Members', { exact: true }).waitFor(wait);

@@ -75,7 +75,6 @@ const TABLE: [from: string, to: string][] = [
   ['/home/JOIN/', '/home/'],
   // Unchanged: Home and its pages
   ['/home/', '/home/'],
-  ['/home/create/', '/home/create/'],
   ['/home/search/?term=hello', '/home/search/?term=hello'],
   ['/home/notifications/?only=highlight', '/home/notifications/?only=highlight'],
   ['/home/invites/', '/home/invites/'],
@@ -101,7 +100,6 @@ const TABLE: [from: string, to: string][] = [
   ['/explore/', '/explore/'],
   ['/explore/featured/', '/explore/featured/'],
   ['/explore/example.org/?term=x', '/explore/example.org/?term=x'],
-  ['/create', '/create'],
   ['/login/', '/login/'],
   ['/login/example.org/', '/login/example.org/'],
   ['/register/', '/register/'],
@@ -117,6 +115,12 @@ test('every address the app has used leads to its place in Home', () => {
 
 test('a mapped address is current: mapping it again changes nothing', () => {
   TABLE.forEach(([, to]) => assert.equal(toCurrentAppPath(to), to, to));
+});
+
+test('a saved place where something was created leads to Home: it asks for nothing again', () => {
+  ['/create', '/create/', '/home/create/', '/home/create'].forEach((from) =>
+    assert.equal(toCurrentAppPath(from), '/home/', from)
+  );
 });
 
 const pathnameOf = (path: string) => path.split(/[?#]/)[0];
