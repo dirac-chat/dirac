@@ -81,6 +81,7 @@ export function ImageTile({
               fill="None"
               radii="Pill"
               onClick={() => onDeleteToggle?.(defaultShortcode)}
+              aria-label={deleted ? undefined : 'Delete'}
             >
               {deleted ? <Text size="B300">Undo</Text> : <Icon size="50" src={Icons.Delete} />}
             </Chip>

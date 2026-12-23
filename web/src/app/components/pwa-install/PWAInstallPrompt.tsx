@@ -45,7 +45,7 @@ export function PWAInstallPrompt() {
             <Text size="H4">Install Dirac</Text>
           </Box>
           <Box shrink="No">
-            <IconButton size="300" radii="300" onClick={dismiss}>
+            <IconButton size="300" radii="300" onClick={dismiss} aria-label="Close">
               <Icon src={Icons.Cross} />
             </IconButton>
           </Box>

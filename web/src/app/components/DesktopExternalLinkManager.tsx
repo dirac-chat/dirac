@@ -127,7 +127,7 @@ export function DesktopExternalLinkManager() {
               <Box grow="Yes">
                 <Text size="H4">Open Link in Browser?</Text>
               </Box>
-              <IconButton size="300" onClick={handleCancel} radii="300">
+              <IconButton size="300" onClick={handleCancel} radii="300" aria-label="Close">
                 <Icon src={Icons.Cross} />
               </IconButton>
             </Header>

@@ -200,6 +200,7 @@ export function AudioContent({
           radii="Pill"
           onClick={() => setMute(!mute)}
           aria-pressed={mute}
+          aria-label="Mute"
         >
           <Icon src={mute ? Icons.VolumeMute : Icons.VolumeHigh} size="50" />
         </IconButton>

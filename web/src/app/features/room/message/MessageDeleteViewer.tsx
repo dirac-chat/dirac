@@ -77,7 +77,7 @@ export const MessageDeleteViewer = as<'div', MessageDeleteViewerProps>(
           <Box grow="Yes">
             <Text size="H4">Delete Message</Text>
           </Box>
-          <IconButton size="300" onClick={requestClose} radii="300">
+          <IconButton size="300" onClick={requestClose} radii="300" aria-label="Close">
             <Icon src={Icons.Cross} />
           </IconButton>
         </Header>

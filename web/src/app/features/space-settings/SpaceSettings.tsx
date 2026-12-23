@@ -105,7 +105,7 @@ export function SpaceSettings({ initialPage, requestClose }: SpaceSettingsProps)
             </Box>
             <Box shrink="No">
               {screenSize === ScreenSize.Mobile && (
-                <IconButton onClick={requestClose} variant="Background">
+                <IconButton onClick={requestClose} variant="Background" aria-label="Close">
                   <Icon src={Icons.Cross} />
                 </IconButton>
               )}

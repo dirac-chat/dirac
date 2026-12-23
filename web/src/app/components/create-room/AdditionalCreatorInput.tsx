@@ -288,6 +288,7 @@ export function AdditionalCreatorInput({
               onClick={handleOpenMenu}
               aria-pressed={!!menuCords}
               disabled={disabled}
+              aria-label="Add Founder"
             >
               <Icon size="50" src={Icons.Plus} />
             </Chip>

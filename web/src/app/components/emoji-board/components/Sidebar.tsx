@@ -62,7 +62,7 @@ function SidebarBtn<T extends string>({
       delay={500}
       position="Left"
       tooltip={
-        <Tooltip id={`SidebarStackItem-${id}-label`}>
+        <Tooltip>
           <Text size="T300">{label}</Text>
         </Tooltip>
       }
@@ -70,7 +70,7 @@ function SidebarBtn<T extends string>({
       {(ref) => (
         <IconButton
           aria-pressed={active}
-          aria-labelledby={`SidebarStackItem-${id}-label`}
+          aria-label={label}
           ref={ref}
           onClick={() => onClick(id)}
           size="400"

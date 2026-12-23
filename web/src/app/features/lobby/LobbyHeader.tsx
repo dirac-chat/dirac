@@ -158,7 +158,7 @@ export function LobbyHeader({ showProfile, permissions }: LobbyHeaderProps) {
         {screenSize === ScreenSize.Mobile ? (
           <>
             <Box shrink="No">
-              <IconButton onClick={() => setMobileNavOpen(true)}>
+              <IconButton onClick={() => setMobileNavOpen(true)} aria-label="Back">
                 <Icon src={Icons.ArrowLeft} />
               </IconButton>
             </Box>

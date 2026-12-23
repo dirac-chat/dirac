@@ -1152,6 +1152,7 @@ export const Message = as<'div', MessageProps>(
           size="300"
           data-user-id={senderId}
           onClick={onUserClick}
+          aria-label={senderDisplayName}
         >
           <UserAvatar
             userId={senderId}

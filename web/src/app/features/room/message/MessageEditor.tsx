@@ -355,6 +355,8 @@ export const MessageEditor = as<'div', MessageEditorProps>(
                     size="300"
                     radii="300"
                     onClick={() => setToolbar(!toolbar)}
+                    aria-label="Formatting"
+                    aria-expanded={toolbar}
                   >
                     <Icon size="400" src={toolbar ? Icons.AlphabetUnderline : Icons.Alphabet} />
                   </IconButton>
@@ -394,6 +396,7 @@ export const MessageEditor = as<'div', MessageEditorProps>(
                           variant="SurfaceVariant"
                           size="300"
                           radii="300"
+                          aria-label="Emoji"
                         >
                           <Icon size="400" src={Icons.Smile} filled={anchor !== undefined} />
                         </IconButton>
