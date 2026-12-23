@@ -70,6 +70,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - In a private window of Safari, files are sent, and so is every message written after one. Before, a file there held back itself and all that followed.
 - In a private window of Safari, files are sent, and so is every message written after one. Before, a file there held back itself and all that followed. What still waits when the page is loaded again goes out then, the file too.
 - In a private window of Safari, images can be added to an emoji or sticker pack. Their upload never came to an end.
+- When you go from one text file to another, or a message with code changes, the last lines always get their numbers and colors. Now and then they did not, and Dirac kept the processor busy until you left.
 
 ### Rooms and search
 
