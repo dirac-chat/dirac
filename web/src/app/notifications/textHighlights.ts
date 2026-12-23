@@ -7,6 +7,12 @@ import { resolveNotificationPolicy } from './policy';
 export type HighlightTerm = { text: string; mode: KeywordMatchMode };
 export type TextRange = { start: number; end: number };
 
+/**
+ * How many places of one message are marked, the first ones: every mark is an
+ * element of its own.
+ */
+export const MAX_TEXT_RANGES = 500;
+
 export const notificationHighlightTerms = (
   settings: NotificationSettings,
   roomId: string,
@@ -74,7 +80,7 @@ export const textHighlightRanges = (text: string, terms: HighlightTerm[]): TextR
       if (previous && range.start <= previous.end) previous.end = Math.max(previous.end, range.end);
       else merged.push({ ...range });
     });
-  return merged;
+  return merged.slice(0, MAX_TEXT_RANGES);
 };
 
 export const searchTextRanges = (text: string, regex: RegExp): TextRange[] => {
@@ -84,6 +90,7 @@ export const searchTextRanges = (text: string, regex: RegExp): TextRange[] => {
     )
   )
     .filter((match) => match[0].length > 0)
+    .slice(0, MAX_TEXT_RANGES)
     .map((match) => ({ start: match.index ?? 0, end: (match.index ?? 0) + match[0].length }));
   if (!ranges.length) return ranges;
   const offsets: TextRange[] = [];

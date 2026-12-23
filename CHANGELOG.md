@@ -11,6 +11,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ### Everything else
 
+- Long messages with many marked words show faster. The first 500 places of a message are marked.
 - The first five links of a message have a preview.
 - Where Dirac cannot read a room's own names for its power levels, it uses the usual ones.
 

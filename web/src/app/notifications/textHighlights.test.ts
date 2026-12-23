@@ -2,7 +2,13 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { htmlToDOM as parse } from 'html-react-parser';
 import { ChildNode, Text, isText, hasChildren } from 'domhandler';
-import { textHighlightRanges, htmlTextHighlightRanges, searchTextRanges, HighlightTerm } from './textHighlights';
+import {
+  MAX_TEXT_RANGES,
+  textHighlightRanges,
+  htmlTextHighlightRanges,
+  searchTextRanges,
+  HighlightTerm,
+} from './textHighlights';
 import { matchesRecentMention, hasExplicitUserMention } from './mentions';
 import { fallbackGraphemes } from './graphemes';
 
@@ -26,6 +32,18 @@ test('inline ranges preserve decomposed Hangul and contextual Greek letter casin
   assert.deepEqual(textHighlightRanges('ΟΣ', [{ text: 'ος', mode: 'whole_word' }]), [
     { start: 0, end: 2 },
   ]);
+});
+
+test('a message has a limited number of marks, the first ones', () => {
+  const terms: HighlightTerm[] = [{ text: 'test', mode: 'whole_word' }];
+  const text = 'Test '.repeat(MAX_TEXT_RANGES + 100);
+  const last = { start: (MAX_TEXT_RANGES - 1) * 5, end: MAX_TEXT_RANGES * 5 - 1 };
+  const found = [textHighlightRanges(text, terms), searchTextRanges(text, /test/i)];
+  found.forEach((ranges) => {
+    assert.equal(ranges.length, MAX_TEXT_RANGES);
+    assert.deepEqual(ranges[0], { start: 0, end: 4 });
+    assert.deepEqual(ranges[ranges.length - 1], last);
+  });
 });
 
 test('HTML ranges span inline formatting and do not confuse adjacent block words', () => {
