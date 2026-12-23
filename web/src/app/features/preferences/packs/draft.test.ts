@@ -8,6 +8,7 @@ import {
   freeName,
   isChanged,
   kindOf,
+  leftOf,
   nameOfPicture,
   nameProblem,
   usageOf,
@@ -116,6 +117,31 @@ test('what others changed meanwhile stays', () => {
     Object.keys(mergePackChanges(draft.base, contentOf(draft), now).images ?? {}).sort(),
     ['bird', 'broken', 'dog', 'kitty', 'odd']
   );
+});
+
+test('what is changed while a pack is saved is left for the next save, and no more', () => {
+  const renamed = withPicture(draftOf(pack), 'cat', (one) => ({ ...one, name: 'kitty' }));
+  const sent = withRemoved(renamed, 'dog', true);
+  assert.equal(leftOf(sent, sent), undefined);
+  // Discarded meanwhile, or changed and changed back.
+  assert.equal(leftOf(undefined, sent), undefined);
+  assert.equal(leftOf({ ...sent, meta: { ...sent.meta } }, sent), undefined);
+  const left = leftOf({ ...sent, meta: { ...sent.meta, display_name: 'Beasts' } }, sent);
+  assert.ok(left);
+  assert.deepEqual(
+    left.pictures.map(({ name }) => name),
+    ['kitty']
+  );
+  // Somebody else added one before that save too.
+  const bird = { url: 'mxc://example.org/bird' };
+  const saved = mergePackChanges(sent.base, contentOf(sent), {
+    ...pack,
+    images: { ...pack.images, bird },
+  } as PackContent);
+  const next = mergePackChanges(left.base, contentOf(left), saved);
+  assert.equal(next.pack?.display_name, 'Beasts');
+  assert.deepEqual(next.images?.bird, bird);
+  assert.deepEqual(Object.keys(next.images ?? {}).sort(), ['bird', 'broken', 'kitty', 'odd']);
 });
 
 test('what a pack is used as', () => {

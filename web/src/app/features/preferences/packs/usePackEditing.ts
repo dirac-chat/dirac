@@ -23,6 +23,7 @@ import {
   draftOf,
   isChanged,
   kindOf,
+  leftOf,
   nameProblem,
   usageOf,
   withAdded,
@@ -269,7 +270,12 @@ export const usePackEditing = (key: string, content: PackContent, place: PackPla
       const merged = mergePackChanges(draft.base, contentOf(draft), current);
       assertPackEventSize(merged);
       await place.write(merged);
-      update((now) => ({ ...now, draft: undefined, saved: { content: merged, over: content } }));
+      // What was changed meanwhile, here or after leaving the page, waits for the next save.
+      update((now) => ({
+        ...now,
+        draft: leftOf(now.draft, draft),
+        saved: { content: merged, over: content },
+      }));
     });
   const discard = useCallback(() => {
     clear();

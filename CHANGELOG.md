@@ -79,6 +79,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - A room or space can be upgraded once your homeserver has said which versions it has. Until then the box offered version 1, the oldest one.
 - Two quick changes to the addresses of a room are both kept. The second could undo the first.
 - A new emoji pack for a room never replaces one of the same name that somebody else has just made there.
+- What you change on an emoji pack while it is being saved stays, for the next save.
 
 ### Messages and pictures
 

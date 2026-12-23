@@ -74,6 +74,21 @@ export const contentOf = ({ base, meta, pictures }: PackDraft): PackContent => {
 export const isChanged = (draft: PackDraft): boolean =>
   !packContentEqual(contentOf(draftOf(draft.base)), contentOf(draft));
 
+/**
+ * What is left to save of `draft` once `sent`, as it stood a while before, was
+ * saved: what was changed since. Nothing of it means that all is saved.
+ */
+export const leftOf = (draft: PackDraft | undefined, sent: PackDraft): PackDraft | undefined => {
+  if (!draft || draft === sent) return undefined;
+  const gone = new Set(sent.pictures.filter((one) => one.removed).map((one) => one.id));
+  const left: PackDraft = {
+    ...draft,
+    base: contentOf(sent),
+    pictures: draft.pictures.filter((one) => !(one.removed && gone.has(one.id))),
+  };
+  return isChanged(left) ? left : undefined;
+};
+
 /** A name as others type it: no spaces, no colons. */
 export const nameOfPicture = (typed: string): string =>
   typed.trimStart().replace(/\s/g, '-').replace(/:/g, '');

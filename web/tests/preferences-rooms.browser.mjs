@@ -1058,6 +1058,45 @@ check('Emojis of a room: a new pack takes the place of none that somebody made',
   await done();
 });
 
+check(
+  'Emojis of a room: what is changed while a pack is saved waits for the next',
+  async (view) => {
+    const { page, settings, done } = await open(view, {
+      at: at(ASTRO, 'emojis', '&settingsPack=sky'),
+    });
+    await settings.getByRole('textbox', { name: 'Name of the pack' }).fill('Night watchers');
+    await inWorld(page, `world.backend.hold((method) => method === 'room.setState')`);
+    const save = settings.getByRole('button', { name: 'Save', exact: true });
+    await save.click();
+    await eventually(async () => (await setBy(page, PACK)).length, 1);
+    await settings
+      .getByRole('radiogroup', { name: 'The pack is used as' })
+      .getByRole('radio', { name: 'Stickers' })
+      .click();
+    await inWorld(page, 'world.backend.letGo()');
+    await eventually(
+      async () => (await state(page, ASTRO, PACK, 'sky')).pack.display_name,
+      'Night watchers'
+    );
+    // Somebody else adds a picture before the next.
+    await inWorld(
+      page,
+      `const now = structuredClone(world.rooms.state(value, 'im.ponies.room_emotes', 'sky'));
+     now.images.added = { url: 'mxc://harbor.example/added' };
+     world.rooms.set(value, 'im.ponies.room_emotes', now, 'sky');`,
+      ASTRO
+    );
+    await bar(settings).waitFor();
+    await save.click();
+    await bar(settings).waitFor({ state: 'detached' });
+    const { pack, images } = await state(page, ASTRO, PACK, 'sky');
+    assert.deepEqual([pack.display_name, pack.usage], ['Night watchers', ['sticker']]);
+    assert.deepEqual(images.added, { url: 'mxc://harbor.example/added' });
+    assert.equal(await settings.getByRole('alert').count(), 0);
+    await done();
+  }
+);
+
 check('Emojis of a room: a right that is lost keeps what was typed from going', async (view) => {
   const { page, settings, done } = await open(view, {
     at: at(ASTRO, 'emojis', '&settingsPack=sky'),
