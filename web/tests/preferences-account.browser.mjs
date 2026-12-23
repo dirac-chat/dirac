@@ -350,6 +350,29 @@ check('email shows no switch before the homeserver has answered', async (view) =
   await done();
 });
 
+check('email is asked about again from the same button, which waits there', async (view) => {
+  const { page, settings, row, done } = await open(view, { at: 'settings=account' });
+  await inWorld(page, `world.refuse('raw.request', 'The homeserver is away')`);
+  if (view === 'phone') await settings.getByRole('button', { name: 'All settings' }).click();
+  await settings.getByRole('button', { name: 'Notifications', exact: true }).click();
+  const again = row('emailNotify').getByRole('button', { name: 'Ask the homeserver again' });
+  await again.waitFor();
+  await inWorld(
+    page,
+    `world.heal();
+     world.backend.hold((_, params) => Object(params).path === '/_matrix/client/v3/pushers')`
+  );
+  await again.focus();
+  await page.keyboard.press('Enter');
+  await eventually(() => again.getAttribute('aria-busy'), 'true');
+  const focused = (one) => one.evaluate((element) => element === document.activeElement);
+  assert.equal(await focused(again), true);
+  await row('emailNotify').getByText('Your homeserver did not say whether it does.').waitFor();
+  await inWorld(page, 'world.backend.letGo()');
+  await eventually(() => focused(row('emailNotify').getByRole('switch')), true);
+  await done();
+});
+
 check('email follows the homeserver', async (view) => {
   const { page, row, settings, done } = await open(view, { at: 'settings=notifications' });
   await row('emailNotify').getByText('To mika@harbor.example.').waitFor();

@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Icon, Icons } from 'folds';
 import { useAtomValue } from 'jotai';
 import { useSendTest } from '../useSendTest';
@@ -206,35 +206,50 @@ function LevelsSection({ who, accounts }: PageProps) {
 function EmailSection() {
   const { known, failed, email, on, set, refresh } = useEmailPusher();
   const setting = useAct();
-  let note: string | undefined;
-  if (known) note = email ? `To ${email}.` : 'This account has no email address.';
-  if (!known) {
-    // A switch would say that it does not.
-    return (
-      <Section title="Email">
-        <Row
-          s="emailNotify"
-          note={failed ? 'Your homeserver did not say whether it does.' : undefined}
-        >
-          {failed && (
-            <Act icon={Icons.Reload} label="Ask the homeserver again" onClick={refresh}>
-              Try again
-            </Act>
-          )}
-        </Row>
-      </Section>
-    );
-  }
+  const [again, setAgain] = useState(false);
+  const place = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!known || !again) return;
+    setAgain(false);
+    // The button pressed is gone: the keyboard goes on from the switch.
+    if (document.activeElement !== document.body) return;
+    place.current?.querySelector<HTMLElement>('[role="switch"]')?.focus({ preventScroll: true });
+  }, [known, again]);
+  const unanswered = failed || again;
   return (
     <Section title="Email">
-      <Toggle
-        s="emailNotify"
-        note={note}
-        value={on}
-        disabled={!email || setting.busy}
-        onChange={(next) => setting.run(() => set(next))}
-        under={setting.problem && <Problem>{setting.problem}</Problem>}
-      />
+      <div ref={place}>
+        {known ? (
+          <Toggle
+            s="emailNotify"
+            note={email ? `To ${email}.` : 'This account has no email address.'}
+            value={on}
+            disabled={!email || setting.busy}
+            onChange={(next) => setting.run(() => set(next))}
+            under={setting.problem && <Problem>{setting.problem}</Problem>}
+          />
+        ) : (
+          // A switch would say that it does not.
+          <Row
+            s="emailNotify"
+            note={unanswered ? 'Your homeserver did not say whether it does.' : undefined}
+          >
+            {unanswered && (
+              <Act
+                icon={Icons.Reload}
+                label="Ask the homeserver again"
+                busy={!failed}
+                onClick={() => {
+                  setAgain(true);
+                  refresh();
+                }}
+              >
+                Try again
+              </Act>
+            )}
+          </Row>
+        )}
+      </div>
     </Section>
   );
 }
