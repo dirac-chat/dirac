@@ -10,7 +10,7 @@ import {
 import { nativeMediaBase, type MediaClient } from './mediaClient';
 import { receivedImage } from './receivedMedia';
 
-type AvatarImage = {
+export type AvatarImage = {
   image: HTMLImageElement;
   bytes: number;
   users: number;

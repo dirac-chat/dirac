@@ -113,61 +113,39 @@ type PageNavContentProps = {
   scrollRef?: MutableRefObject<HTMLDivElement | null>;
   'data-testid'?: string;
 };
-export function PageNavContent({
-  children,
-  scrollRef,
-  'data-testid': testId,
-}: PageNavContentProps) {
+export function PageNavContent({ scrollRef, ...content }: PageNavContentProps) {
   return (
-    <Box grow="Yes">
-      <Scroll
-        ref={scrollRef}
-        variant="Background"
-        direction="Vertical"
-        size="300"
-        hideTrack
-        visibility="Hover"
-      >
-        <div className={css.navContent} data-testid={testId}>
-          {children}
-        </div>
-      </Scroll>
-    </Box>
+    <Scroll
+      ref={scrollRef}
+      className={css.navScroller}
+      variant="Background"
+      size="300"
+      hideTrack
+      visibility="Hover"
+    >
+      <div {...content} />
+    </Scroll>
   );
 }
 
-export const Page = as<'div'>(({ className, ...props }, ref) => {
-  useAndroidSafeAreaBackground(color.Surface.Container);
+/** A part of a page that is one element with a look. */
+const part = (look: string) =>
+  as<'div'>(({ as: Element = 'div', ...given }, ref) => (
+    <Element {...given} ref={ref} className={classNames(look, given.className)} />
+  ));
 
-  return (
-    <Box
-      grow="Yes"
-      direction="Column"
-      className={classNames(ContainerColor({ variant: 'Surface' }), css.column, className)}
-      {...props}
-      ref={ref}
-    />
-  );
+const PageColumn = part(css.page);
+export const Page = as<'div'>((props, ref) => {
+  useAndroidSafeAreaBackground(color.Surface.Container);
+  return <PageColumn {...props} ref={ref} />;
 });
 
-export const PageContent = as<'div'>(({ as: AsContent = 'div', className, ...props }, ref) => (
-  <AsContent className={classNames(css.content, className)} {...props} ref={ref} />
-));
+export const PageContent = part(css.content);
+export const PageContentCenter = part(css.contentCenter);
 
-export const PageContentCenter = as<'div'>(({ as: AsCenter = 'div', className, ...props }, ref) => (
-  <AsCenter className={classNames(css.contentCenter, className)} {...props} ref={ref} />
+export const PageHeroSection = as<'div', ComponentProps<typeof Box>>((props, ref) => (
+  <Box {...props} ref={ref} className={classNames(css.heroSection, props.className)} />
 ));
-
-export const PageHeroSection = as<'div', ComponentProps<typeof Box>>(
-  ({ className, ...props }, ref) => (
-    <Box
-      direction="Column"
-      className={classNames(css.heroSection, className)}
-      {...props}
-      ref={ref}
-    />
-  )
-);
 
 type PageHeroProps = {
   icon: ReactNode;
@@ -177,18 +155,16 @@ type PageHeroProps = {
 };
 export function PageHero({ icon, title, subTitle, children }: PageHeroProps) {
   return (
-    <Box direction="Column" gap="400">
-      <Box justifyContent="Center">{icon}</Box>
-      <Box as="h2" direction="Column" gap="200">
-        <Text as="span" size="H2" align="Center">
-          {title}
-        </Text>
-        <Text as="span" size="T400" priority="400" align="Center">
+    <div className={css.hero}>
+      <div className={css.heroIcon}>{icon}</div>
+      <Text as="h2" size="H2" align="Center" className={css.heroWords}>
+        <span>{title}</span>
+        <Text as="span" priority="400">
           {subTitle}
         </Text>
-      </Box>
+      </Text>
       {children}
-    </Box>
+    </div>
   );
 }
 

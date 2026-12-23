@@ -13,7 +13,7 @@ type AvatarPictureProps = {
 };
 /** The picture of a person or a room inside an `Avatar`, or what stands in for it. */
 export function AvatarPicture({ id, className, src, alt, renderFallback }: AvatarPictureProps) {
-  const media = useAvatarMedia(src);
+  const media = useAvatarMedia(src, { owner: id });
   const [drawn, setDrawn] = useState<string>();
 
   if (!media.src) {
@@ -32,14 +32,15 @@ export function AvatarPicture({ id, className, src, alt, renderFallback }: Avata
     );
   }
 
+  // This very picture, not an earlier one.
+  const isDrawn = drawn === media.src;
   return (
     <AvatarImage
       ref={media.ref}
       className={className}
-      // A plain color until this very picture is drawn, not an earlier one.
-      style={{
-        backgroundColor: drawn === media.src ? 'transparent' : color.Secondary.Container,
-      }}
+      // Told to the tests.
+      data-image-loaded={isDrawn || undefined}
+      style={{ backgroundColor: isDrawn ? 'transparent' : color.Secondary.Container }}
       src={media.src}
       alt={alt}
       decoding="async"

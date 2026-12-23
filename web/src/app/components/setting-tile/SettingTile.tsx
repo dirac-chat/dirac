@@ -1,5 +1,6 @@
 import React, { ReactNode, useId, useMemo } from 'react';
-import { Box, Text } from 'folds';
+import classNames from 'classnames';
+import { Text } from 'folds';
 import { BreakWord } from '../../styles/Text.css';
 import { SettingRowContext } from './SettingControls';
 import * as css from './SettingTile.css';
@@ -35,21 +36,9 @@ export function SettingTile({
 
   return (
     <SettingRowContext.Provider value={names}>
-      <Box
-        alignItems={stackActions ? 'Start' : 'Center'}
-        gap="300"
-        wrap={stackActions ? 'Wrap' : undefined}
-        className={stackActions ? undefined : css.SettingTileRow}
-      >
-        {before && <Box shrink="No">{before}</Box>}
-        <Box
-          grow="Yes"
-          basis={stackActions ? 'No' : undefined}
-          direction="Column"
-          gap="100"
-          className={stackActions ? undefined : css.SettingTileText}
-          style={{ minWidth: 0 }}
-        >
+      <div className={classNames(css.tile, stackActions && css.stacked)}>
+        {before && <div className={css.before}>{before}</div>}
+        <div className={css.words}>
           {title && (
             <Text id={titleId} className={BreakWord} size="T300">
               {title}
@@ -61,17 +50,9 @@ export function SettingTile({
             </Text>
           )}
           {children}
-        </Box>
-        {after && (
-          <Box
-            shrink="No"
-            className={css.SettingTileAfter}
-            style={{ flexBasis: stackActions ? '100%' : undefined }}
-          >
-            {after}
-          </Box>
-        )}
-      </Box>
+        </div>
+        {after && <div className={css.control}>{after}</div>}
+      </div>
     </SettingRowContext.Provider>
   );
 }
