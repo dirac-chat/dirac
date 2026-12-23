@@ -92,8 +92,8 @@ const run = async (page) => {
 
   // An account without rooms is offered to make one. The new room opens and
   // is listed.
-  await page.getByText('You do not have any rooms or direct messages yet.').waitFor(PATIENCE);
-  await page.getByRole('button', { name: 'Create Room' }).click();
+  await page.getByText('No rooms yet', { exact: true }).waitFor(PATIENCE);
+  await page.getByRole('button', { name: 'Create a room' }).click();
   await page.getByLabel('Name', { exact: true }).fill('Workshop');
   await page.getByRole('button', { name: 'Create room', exact: true }).click();
   await title.getByText('Workshop', { exact: true }).waitFor(PATIENCE);
