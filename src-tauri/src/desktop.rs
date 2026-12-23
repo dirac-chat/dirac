@@ -755,7 +755,8 @@ impl PageEnds {
 /// [`PageEnds`]; on macOS `web_content_gone` does).
 #[cfg(target_os = "linux")]
 fn reload_when_page_ends(window: &tauri::WebviewWindow) {
-    if let Err(err) = window.with_webview(|webview| {
+    let page = window.as_ref().clone();
+    if let Err(err) = window.with_webview(move |webview| {
         use std::cell::RefCell;
         use webkit2gtk::{WebProcessTerminationReason, WebViewExt};
         let ends = RefCell::new(PageEnds::default());
@@ -765,6 +766,7 @@ fn reload_when_page_ends(window: &tauri::WebviewWindow) {
                 if reason == WebProcessTerminationReason::TerminatedByApi {
                     return;
                 }
+                sends_gone(&page);
                 let pause = ends.borrow_mut().pause(Instant::now());
                 eprintln!("the page's process ended ({reason:?}); loading the page again");
                 let view = view.clone();
@@ -1032,6 +1034,7 @@ pub fn page_load<R: tauri::Runtime>(
 ) {
     if payload.event() == tauri::webview::PageLoadEvent::Started {
         crate::media_permission::page_started(webview.label());
+        sends_gone(webview);
         #[cfg(target_os = "macos")]
         page_gone(webview);
     }
@@ -1058,6 +1061,18 @@ pub fn page_load<R: tauri::Runtime>(
     }
 }
 
+/// The main window's page went, and with it what it was preparing to send:
+/// quitting loses nothing more, and asks nothing. The next page tells of its
+/// own.
+fn sends_gone<R: tauri::Runtime>(webview: &tauri::Webview<R>) {
+    if webview.label() != MAIN_WINDOW_LABEL {
+        return;
+    }
+    if let Some(state) = webview.try_state::<DesktopState>() {
+        state.sends_in_hand.store(false, Ordering::SeqCst);
+    }
+}
+
 /// The main window's page went: so did its call frames (macOS).
 #[cfg(target_os = "macos")]
 fn page_gone<R: tauri::Runtime>(webview: &tauri::Webview<R>) {
@@ -1078,6 +1093,7 @@ fn page_gone<R: tauri::Runtime>(webview: &tauri::Webview<R>) {
 pub fn web_content_gone<R: tauri::Runtime>(webview: &tauri::Webview<R>) {
     static ENDS: Mutex<PageEnds> = Mutex::new(PageEnds(Vec::new()));
     crate::media_permission::page_started(webview.label());
+    sends_gone(webview);
     page_gone(webview);
     let pause = ENDS
         .lock()
