@@ -58,6 +58,28 @@ const sameIds = (a: string[], b: string[]): boolean => {
 export const sameLists = (a: SyncedLists, b: SyncedLists): boolean =>
   sameIds(a.userIds, b.userIds) && sameIds(a.roomIds, b.roomIds);
 
+/** `remote` with the entries added since `base`, and without those removed since. */
+const mergeIds = (base: string[], local: string[], remote: string[]): string[] => {
+  const [had, has, theirs] = [base, local, remote].map((ids) => new Set(ids));
+  return remote
+    .filter((id) => has.has(id) || !had.has(id))
+    .concat(local.filter((id) => !had.has(id) && !theirs.has(id)));
+};
+
+export const mergeLists = (
+  base: SyncedLists,
+  local: SyncedLists,
+  remote: SyncedLists
+): SyncedLists => ({
+  userIds: mergeIds(base.userIds, local.userIds, remote.userIds),
+  roomIds: mergeIds(base.roomIds, local.roomIds, remote.roomIds),
+});
+
+const restoreLists = (stored: unknown): SyncedLists => {
+  const { userIds, roomIds } = (stored ?? {}) as Partial<Record<keyof SyncedLists, unknown>>;
+  return { userIds: sanitizeIds(userIds), roomIds: sanitizeIds(roomIds) };
+};
+
 export const listsEmpty = (lists: SyncedLists): boolean =>
   lists.userIds.length === 0 && lists.roomIds.length === 0;
 
@@ -105,6 +127,8 @@ export const makeHiddenMediaMirrorConfig = ({
   },
   readRemote: readRemoteLists,
   pushRemote: pushRemoteLists,
+  merge: mergeLists,
+  restore: restoreLists,
   equals: sameLists,
   isEmpty: listsEmpty,
   count: countLists,

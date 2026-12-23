@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { DiracRoomNotificationsContent } from '../../types/matrix/accountData';
 import type { AccountDataSource } from './accountDataMirror';
+import type { RoomNotificationOverride } from '../notifications/types';
 import type { PushRule } from './roomNotificationSync';
 
 // Same stubs as `accountDataMirror.test.ts`: the module tree reaches
@@ -30,6 +31,7 @@ const loadOverrides = () => import('./roomNotificationOverrides');
 
 const USER_ID = '@alice:test';
 const MARKER_KEY = `roomNotificationsSyncJoined${USER_ID}`;
+const WAITING_KEY = `roomNotificationsSyncWaiting${USER_ID}`;
 const OVERRIDES_KEY = `roomNotificationOverrides${USER_ID}`;
 const PUSH_RULES = 'm.push_rules';
 const DIRAC = 'chat.dirac.room_notifications';
@@ -443,8 +445,13 @@ const setupMirror = async (options: {
   dirac?: DiracRoomNotificationsContent;
   joined?: boolean;
   syncEnabled?: boolean;
+  /** What an earlier run left on the device; the storage is empty without it. */
+  stored?: Array<[string, string]>;
+  /** Whether the homeserver takes writes. */
+  reachable?: boolean;
 }) => {
   storage.clear();
+  options.stored?.forEach(([key, value]) => storage.set(key, value));
   const { AccountDataMirror } = await loadMirror();
   const { makeRoomNotificationOverridesAtom } = await loadOverrides();
   const { makeRoomNotificationMirrorConfig } = await loadSync();
@@ -456,6 +463,10 @@ const setupMirror = async (options: {
   const client = new FakeClient();
   client.seedRules(options.rules ?? []);
   if (options.dirac) client.accountData.set(DIRAC, options.dirac);
+  if (options.reachable === false) {
+    client.failSetAccountData = true;
+    client.setRoomMuted = () => Promise.reject(new Error('offline'));
+  }
 
   const store = createStore();
   const overridesAtom = makeRoomNotificationOverridesAtom(USER_ID);
@@ -478,6 +489,8 @@ const setupMirror = async (options: {
     client,
     switchCalls,
     read: () => store.get(overridesAtom),
+    set: (roomId: string, override: RoomNotificationOverride) =>
+      store.set(overridesAtom, { type: 'UPDATE', roomId, updater: () => override }),
     joined: () => storage.get(MARKER_KEY) !== undefined,
   };
 };
@@ -598,4 +611,117 @@ test("join('remote') on an account that was never seeded keeps and pushes local"
     client.pushRuleCalls.some((call) => call.op === 'add' && call.roomId === '!a:test'),
     true
   );
+});
+
+const settle = () =>
+  new Promise((resolve) => {
+    setTimeout(resolve, 0);
+  });
+
+test('mergeOverrides makes the controls changed here to what the account has', async () => {
+  const { mergeOverrides } = await loadSync();
+
+  assert.deepEqual(
+    mergeOverrides(
+      {
+        '!level:test': { regularMessages: 'ignore', suppressAtRoom: true },
+        '!unmuted:test': { muted: true, specialMessages: 'disable' },
+        '!same:test': { regularMessages: 'ignore' },
+        '!gone:test': { regularMessages: 'ignore' },
+      },
+      {
+        // Its regular level changed, its @room switch went back to the default.
+        '!level:test': { regularMessages: 'show_unread' },
+        '!unmuted:test': { specialMessages: 'disable' },
+        '!same:test': { regularMessages: 'ignore' },
+        '!gone:test': { regularMessages: 'ignore' },
+        '!new:test': { muted: true },
+      },
+      {
+        // Changed by other devices: a control of a room changed here too, a
+        // room only they changed, one they set back and one they added.
+        '!level:test': {
+          regularMessages: 'ignore',
+          suppressAtRoom: true,
+          specialMessages: 'show_ping',
+        },
+        '!unmuted:test': { muted: true, specialMessages: 'show_ping' },
+        '!same:test': { regularMessages: 'notify_loud' },
+        '!theirs:test': { suppressAtRoom: true },
+      }
+    ),
+    {
+      '!level:test': { regularMessages: 'show_unread', specialMessages: 'show_ping' },
+      '!unmuted:test': { specialMessages: 'show_ping' },
+      '!same:test': { regularMessages: 'notify_loud' },
+      '!theirs:test': { suppressAtRoom: true },
+      '!new:test': { muted: true },
+    }
+  );
+});
+
+test('levels and mutes changed without a connection are sent at the next start', async () => {
+  const before = { rooms: { '!a:test': { regular: 'ignore' } } } as DiracRoomNotificationsContent;
+  const first = await setupMirror({
+    local: { '!a:test': { regularMessages: 'ignore' }, '!was:test': { muted: true } },
+    rules: [muteRule('!was:test')],
+    dirac: before,
+    joined: true,
+    reachable: false,
+  });
+  first.set('!b:test', { specialMessages: 'show_ping' });
+  first.set('!now:test', { muted: true });
+  first.set('!was:test', {});
+  await settle();
+  first.mirror.dispose();
+  const kept = first.read();
+
+  // Another device set `!c:test` meanwhile.
+  const { client, read } = await setupMirror({
+    rules: [muteRule('!was:test')],
+    dirac: {
+      rooms: { ...before.rooms, '!c:test': { suppress_at_room: true } },
+    } as DiracRoomNotificationsContent,
+    stored: [...storage],
+  });
+  await settle();
+
+  assert.deepEqual(read(), { ...kept, '!c:test': { suppressAtRoom: true } });
+  assert.deepEqual(read(), {
+    '!a:test': { regularMessages: 'ignore' },
+    '!b:test': { specialMessages: 'show_ping' },
+    '!c:test': { suppressAtRoom: true },
+    '!now:test': { muted: true },
+  });
+  assert.deepEqual(client.setAccountDataCalls, [
+    {
+      type: DIRAC,
+      content: {
+        rooms: {
+          '!a:test': { regular: 'ignore' },
+          '!b:test': { special: 'show_ping' },
+          '!c:test': { suppress_at_room: true },
+        },
+      },
+    },
+  ]);
+  assert.deepEqual(client.pushRuleCalls, [
+    { op: 'add', roomId: '!now:test' },
+    { op: 'delete', roomId: '!was:test' },
+  ]);
+  assert.equal(storage.has(WAITING_KEY), false);
+});
+
+test('a first mute made without a connection, on an account with nothing, is sent at the next start', async () => {
+  const first = await setupMirror({ joined: true, reachable: false });
+  first.set('!a:test', { muted: true });
+  await settle();
+  first.mirror.dispose();
+
+  const { client, read } = await setupMirror({ stored: [...storage] });
+  await settle();
+
+  assert.deepEqual(read(), { '!a:test': { muted: true } });
+  assert.deepEqual(client.pushRuleCalls, [{ op: 'add', roomId: '!a:test' }]);
+  assert.equal(storage.has(WAITING_KEY), false);
 });
