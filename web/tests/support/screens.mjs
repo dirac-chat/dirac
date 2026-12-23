@@ -82,15 +82,16 @@ const settingsPages = (...names) =>
       },
     ])
   );
-const PLACE_SETTINGS = settingsPages(
-  'Notifications',
+const PLACE_PAGES = [
   'Overview',
   'Access',
   'Members',
   'Permissions',
   'Emojis & Stickers',
-  'Advanced'
-);
+  'Advanced',
+];
+const ROOM_SETTINGS = settingsPages('Notifications', 'Media & Search', ...PLACE_PAGES);
+const SPACE_SETTINGS = settingsPages(...PLACE_PAGES);
 const settingsPage = (name) => async (app) => {
   await app.press('Settings');
   await app.press(name);
@@ -326,8 +327,14 @@ export const SCREENS = [
     sweep: true,
     states: {
       'space menu': (app) => app.press(app.wide ? 'Space options' : 'More options'),
-      'add a room': then(press('Add Room')),
-      'add a space': then(press('Add Space')),
+      add: then(press(/^Add to /)),
+      arrange: then(async (app) => {
+        if (app.wide) await app.press('Arrange');
+        else {
+          await app.press('More options');
+          await app.press('Arrange rooms', 'menuitem');
+        }
+      }),
     },
   },
   { name: 'lobby-not-joined', path: OTHER_LOBBY },
@@ -337,8 +344,8 @@ export const SCREENS = [
     name: 'lobby-existing-room',
     path: LOBBY,
     open: async (app) => {
-      await app.press('Add Room');
-      await app.press('Existing Room');
+      await app.press(/^Add to /);
+      await app.press('Existing room', 'menuitem');
     },
   },
 
@@ -349,12 +356,11 @@ export const SCREENS = [
     name: 'explore-server',
     path: '/explore/example.net/',
     sweep: true,
-    states: { 'page limit': press('Page Limit: 24') },
   },
   { name: 'explore-loading', path: '/explore/example.net/', with: ['exploreLoading'] },
   { name: 'explore-fails', path: '/explore/example.net/', with: ['exploreFails'], open: giveUp },
   { name: 'explore-empty', path: '/explore/example.net/', with: ['exploreEmpty'] },
-  { name: 'explore-add-server', path: '/explore/', open: press('Add Server') },
+  { name: 'explore-add-server', path: '/explore/', open: press('Add server') },
 
   // Notifications, invites and search.
   { name: 'notifications', path: '/home/notifications/', sweep: true },
@@ -370,7 +376,6 @@ export const SCREENS = [
     name: 'invites',
     path: '/home/invites/',
     sweep: true,
-    states: { spam: press('Spam') },
   },
   { name: 'invites-empty', path: '/home/invites/', with: ['noInvites'] },
   { name: 'search', path: '/home/search/' },
@@ -390,8 +395,8 @@ export const SCREENS = [
     path: '/home/create/',
     sweep: true,
     states: {
-      public: press('css=button:has-text("Anyone with the address can join.")'),
-      advanced: press('Advanced Options'),
+      public: press('Public', 'radio'),
+      advanced: press('Advanced'),
     },
   },
   { name: 'new-room-dialog', path: HOME, open: fromAddRoom('Create Room') },
@@ -476,7 +481,7 @@ export const SCREENS = [
     name: 'room-settings',
     path: GENERAL,
     open: fromRoomMenu('Room Settings'),
-    states: PLACE_SETTINGS,
+    states: ROOM_SETTINGS,
   },
   {
     name: 'space-settings',
@@ -485,7 +490,7 @@ export const SCREENS = [
       await app.press('Space options');
       await app.press('Space Settings');
     },
-    states: PLACE_SETTINGS,
+    states: SPACE_SETTINGS,
   },
 
   // Verification.
