@@ -1,4 +1,4 @@
-import React, { FormEventHandler, useRef, useState } from 'react';
+import React, { FormEventHandler, useRef, useState, useId } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { FocusTrap } from 'focus-trap-react';
 import {
@@ -42,6 +42,7 @@ import { ScreenSize, useScreenSizeContext } from '../../../hooks/useScreenSize';
 import { navigateAfterModalHistory } from '../../../hooks/useModalHistoryClose';
 
 export function AddServer() {
+  const id = useId();
   const mobile = useScreenSizeContext() === ScreenSize.Mobile;
   const navigate = useNavigate();
   const [dialog, setDialog] = useState(false);
@@ -76,8 +77,16 @@ export function AddServer() {
     >
       <Text priority="400">Add server name to explore public communities.</Text>
       <Box direction="Column" gap="100">
-        <Text size="L400">Server Name</Text>
-        <Input ref={serverInputRef} name="serverInput" variant="Background" required />
+        <Text id={`${id}server`} size="L400">
+          Server Name
+        </Text>
+        <Input
+          aria-labelledby={`${id}server`}
+          ref={serverInputRef}
+          name="serverInput"
+          variant="Background"
+          required
+        />
       </Box>
       <Box direction="Column" gap="200">
         <Button type="submit" variant="Secondary" fill="Soft">

@@ -1,4 +1,12 @@
-import React, { FormEventHandler, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, {
+  FormEventHandler,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useId,
+} from 'react';
 import {
   Box,
   Text,
@@ -43,6 +51,7 @@ type StateEventEditProps = {
   requestClose: () => void;
 };
 function StateEventEdit({ type, stateKey, content, onSave, requestClose }: StateEventEditProps) {
+  const id = useId();
   const sendState = useSendRoomState();
   const alive = useAlive();
 
@@ -161,9 +170,12 @@ function StateEventEdit({ type, stateKey, content, onSave, requestClose }: State
       </Box>
       <Box grow="Yes" direction="Column" gap="100">
         <Box shrink="No">
-          <Text size="L400">JSON Content</Text>
+          <Text id={`${id}content`} size="L400">
+            JSON Content
+          </Text>
         </Box>
         <TextAreaComponent
+          aria-labelledby={`${id}content`}
           ref={textAreaRef}
           name="contentTextArea"
           style={{ fontFamily: 'monospace' }}

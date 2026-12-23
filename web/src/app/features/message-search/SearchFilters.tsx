@@ -8,6 +8,7 @@ import React, {
   useMemo,
   useRef,
   useState,
+  useId,
 } from 'react';
 import {
   Box,
@@ -1725,6 +1726,7 @@ export function DateFilterButton({
   onChange,
   trigger,
 }: DateFilterButtonProps) {
+  const id = useId();
   const [menuAnchor, setMenuAnchor] = useState<RectCords>();
   const [draftValue, setDraftValue] = useState(value ?? '');
   const [dateFormatString] = useSetting(settingsAtom, 'dateFormatString');
@@ -1788,8 +1790,11 @@ export function DateFilterButton({
         >
           <Menu variant="Surface" style={{ width: toRem(280) }}>
             <Box direction="Column" gap="200" style={{ padding: config.space.S200 }}>
-              <Text size="L400">{label}</Text>
+              <Text id={`${id}label`} size="L400">
+                {label}
+              </Text>
               <Input
+                aria-labelledby={`${id}label`}
                 type="datetime-local"
                 size="300"
                 variant="Background"

@@ -11,7 +11,6 @@ import {
   IconButton,
   Icon,
   Icons,
-  Input,
   Avatar,
   Button,
   Dialog,
@@ -22,7 +21,7 @@ import {
 import { DrawerOrModal } from '../../../components/drawer/DrawerOrModal';
 import { SequenceCard } from '../../../components/sequence-card';
 import { SequenceCardStyle } from '../styles.css';
-import { SettingTile } from '../../../components/setting-tile';
+import { SettingInput, SettingTile } from '../../../components/setting-tile';
 import { getMxIdLocalPart } from '../../../utils/matrix';
 import { UserAvatar } from '../../../components/user-avatar';
 import { nameInitials } from '../../../utils/common';
@@ -256,7 +255,7 @@ function ProfileDisplayName({ profile, userId }: ProfileProps) {
           aria-disabled={changingDisplayName || disableSetDisplayname}
         >
           <Box grow="Yes" direction="Column">
-            <Input
+            <SettingInput
               required
               name="displayNameInput"
               value={displayName}

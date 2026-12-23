@@ -1,6 +1,7 @@
 import React, { ChangeEventHandler, FormEventHandler, useState } from 'react';
-import { Box, Button, Input, Spinner, Text, color } from 'folds';
+import { Box, Button, Spinner, Text, color } from 'folds';
 import { DesktopSettings, restartApp, setProxyUrl } from '../utils/desktop';
+import { SettingInput } from './setting-tile';
 
 export const PROXY_UNSUPPORTED_MESSAGE =
   'Proxy support is unavailable on this system. On macOS it requires macOS 14 or later.';
@@ -52,8 +53,9 @@ export function ProxyUrlForm({ settings, restartMessage }: ProxyUrlFormProps) {
     <Box as="form" onSubmit={handleSubmit} direction="Column" gap="200">
       <Box gap="200">
         <Box grow="Yes" direction="Column">
-          <Input
+          <SettingInput
             name="proxyUrlInput"
+            aria-label="HTTP Proxy"
             placeholder="socks5h://127.0.0.1:9050"
             value={value}
             onChange={handleChange}

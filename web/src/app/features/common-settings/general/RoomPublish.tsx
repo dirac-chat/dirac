@@ -1,8 +1,8 @@
 import React from 'react';
-import { Box, color, Spinner, Switch, Text } from 'folds';
+import { Box, color, Spinner, Text } from 'folds';
 import { SequenceCard } from '../../../components/sequence-card';
 import { SequenceCardStyle } from '../../room-settings/styles.css';
-import { SettingTile } from '../../../components/setting-tile';
+import { SettingTile, SettingSwitch } from '../../../components/setting-tile';
 import { useRoomDirectoryVisibility } from '../../../hooks/useRoomDirectoryVisibility';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
 import { JoinRule, StateEvent } from '../../../../types/matrix/room';
@@ -48,7 +48,7 @@ export function RoomPublish({ permissions }: RoomPublishProps) {
           <Box gap="200" alignItems="Center">
             {(visibility.loading || toggling) && <Spinner variant="Secondary" />}
             {visibility.data !== undefined && (
-              <Switch
+              <SettingSwitch
                 value={visibility.data}
                 onChange={toggleVisibility}
                 disabled={!canEditCanonical || !validRule || toggling || visibility.refreshing}

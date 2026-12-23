@@ -5,6 +5,7 @@ import React, {
   useEffect,
   useRef,
   useState,
+  useId,
 } from 'react';
 import { Box, color, Icon, Icons, Input, Spinner, Text, toRem } from 'folds';
 import { isKeyHotkey } from 'is-hotkey';
@@ -16,6 +17,7 @@ import { AsyncState, AsyncStatus, useAsync } from '../../hooks/useAsyncCallback'
 import { useDebounce } from '../../hooks/useDebounce';
 
 export function CreateRoomAliasInput({ disabled }: { disabled?: boolean }) {
+  const id = useId();
   const command = useCommand();
   const server = getMxIdServer(useAccount());
   const aliasInputRef = useRef<HTMLInputElement>(null);
@@ -82,11 +84,15 @@ export function CreateRoomAliasInput({ disabled }: { disabled?: boolean }) {
 
   return (
     <Box shrink="No" direction="Column" gap="100">
-      <Text size="L400">Address (Optional)</Text>
-      <Text size="T200" priority="300">
+      <Text id={`${id}address`} size="L400">
+        Address (Optional)
+      </Text>
+      <Text id={`${id}hint`} size="T200" priority="300">
         Pick an unique address to make it discoverable.
       </Text>
       <Input
+        aria-labelledby={`${id}address`}
+        aria-describedby={`${id}hint`}
         ref={aliasInputRef}
         onChange={handleAliasChange}
         before={

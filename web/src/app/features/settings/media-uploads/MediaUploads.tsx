@@ -1,11 +1,11 @@
-import React from 'react';
+import React, { useId } from 'react';
 import { Box, Button, Chip, Input, Scroll, Switch, Text } from 'folds';
 
 import { ScreenSize, useScreenSizeContext } from '../../../hooks/useScreenSize';
 import { Page, PageContent, PageHeader } from '../../../components/page';
 import { SettingsHeaderClose } from '../../../components/SettingsHeaderClose';
 import { SequenceCard } from '../../../components/sequence-card';
-import { SettingTile } from '../../../components/setting-tile';
+import { SettingSwitch, SettingTile } from '../../../components/setting-tile';
 import { useSetting, useSetSetting } from '../../../state/hooks/settings';
 import { settingsAtom } from '../../../state/settings';
 import { SequenceCardStyle, SettingsPageContent } from '../styles.css';
@@ -53,6 +53,7 @@ function QualityPreset() {
 }
 
 function CategoryRow({ category }: { category: CompressionCategory }) {
+  const id = useId();
   const phone = useScreenSizeContext() === ScreenSize.Mobile;
   const [compression, setCompression] = useSetting(settingsAtom, 'imageCompression');
   const cat = compression.categories[category];
@@ -77,10 +78,11 @@ function CategoryRow({ category }: { category: CompressionCategory }) {
   const thresholds = cat.enabled && (
     <Box gap="300" wrap="Wrap" style={{ marginTop: 8 }}>
       <Box direction="Column" gap="100" style={{ minWidth: 120 }}>
-        <Text size="T200" priority="300">
+        <Text id={`${id}ask`} size="T200" priority="300">
           Ask above (MiB)
         </Text>
         <Input
+          aria-labelledby={`${id}title ${id}ask`}
           type="number"
           variant="Secondary"
           radii="300"
@@ -98,6 +100,7 @@ function CategoryRow({ category }: { category: CompressionCategory }) {
       >
         <Box alignItems="Center" gap="200">
           <Switch
+            aria-labelledby={`${id}title ${id}auto`}
             variant="Primary"
             value={autoOn}
             onChange={(v) =>
@@ -108,12 +111,13 @@ function CategoryRow({ category }: { category: CompressionCategory }) {
               })
             }
           />
-          <Text size="T200" priority="300">
+          <Text id={`${id}auto`} size="T200" priority="300">
             Compress automatically above (MiB)
           </Text>
         </Box>
         {autoOn && (
           <Input
+            aria-labelledby={`${id}title ${id}auto`}
             type="number"
             variant="Secondary"
             radii="300"
@@ -132,9 +136,14 @@ function CategoryRow({ category }: { category: CompressionCategory }) {
     <SequenceCard className={SequenceCardStyle} variant="SurfaceVariant" direction="Column">
       <SettingTile
         title={`${CATEGORY_DISPLAY_NAME[category]} images`}
+        titleId={`${id}title`}
         description={`${CATEGORY_HINT[category]} ${echo}`}
         after={
-          <Switch variant="Primary" value={cat.enabled} onChange={(v) => patch({ enabled: v })} />
+          <SettingSwitch
+            variant="Primary"
+            value={cat.enabled}
+            onChange={(v) => patch({ enabled: v })}
+          />
         }
       >
         {!phone && thresholds}
@@ -158,7 +167,7 @@ function CompressionSettings() {
           title="Compress images on upload"
           description="Opt-in. Shrinks large images before sending to save space and load faster. You're asked before anything lossy happens."
           after={
-            <Switch
+            <SettingSwitch
               variant="Primary"
               value={compression.enabled}
               onChange={(v) => setCompression({ ...compression, enabled: v })}
@@ -187,7 +196,7 @@ function CompressionSettings() {
               title="Always ask for very large resolutions"
               description="Force the compression prompt for images above ~8000px or 24MP, regardless of file size."
               after={
-                <Switch
+                <SettingSwitch
                   variant="Primary"
                   value={compression.resolutionRedFlag}
                   onChange={(v) => setCompression({ ...compression, resolutionRedFlag: v })}

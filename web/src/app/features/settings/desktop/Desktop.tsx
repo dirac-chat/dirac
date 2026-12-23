@@ -12,7 +12,6 @@ import {
   OverlayBackdrop,
   Scroll,
   Spinner,
-  Switch,
   Text,
   color,
   config,
@@ -22,7 +21,7 @@ import { stopPropagation } from '../../../utils/keyboard';
 import { Page, PageContent, PageHeader } from '../../../components/page';
 import { SettingsHeaderClose } from '../../../components/SettingsHeaderClose';
 import { SequenceCard } from '../../../components/sequence-card';
-import { SettingTile } from '../../../components/setting-tile';
+import { SettingTile, SettingSwitch } from '../../../components/setting-tile';
 import { SettingsPageContent, SequenceCardStyle } from '../styles.css';
 import { useSetting } from '../../../state/hooks/settings';
 import { settingsAtom } from '../../../state/settings';
@@ -303,7 +302,7 @@ export function Desktop({ requestClose }: DesktopProps) {
                     description="When enabled, closing the window keeps Dirac running in the tray. Disable this to quit when the window is closed."
                     after={
                       settings ? (
-                        <Switch
+                        <SettingSwitch
                           disabled={updating || !settings.traySupported}
                           variant="Primary"
                           value={settings.traySupported && settings.closeToTrayEnabled}
@@ -343,7 +342,7 @@ export function Desktop({ requestClose }: DesktopProps) {
                     title="Warn Before Opening Links"
                     description="Show a confirmation dialog before Dirac opens an external link in your browser. Users can also disable this from the prompt itself."
                     after={
-                      <Switch
+                      <SettingSwitch
                         variant="Primary"
                         value={confirmExternalLinks}
                         onChange={setConfirmExternalLinks}
@@ -391,7 +390,7 @@ export function Desktop({ requestClose }: DesktopProps) {
                     title="Ask Where to Save"
                     description="Show a Save As dialog for each download so you can choose the location. Turn off to save silently to your default downloads folder."
                     after={
-                      <Switch
+                      <SettingSwitch
                         variant="Primary"
                         value={downloadSaveMode === 'ask'}
                         onChange={(value) => setDownloadSaveMode(value ? 'ask' : 'default')}

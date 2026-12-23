@@ -17,7 +17,7 @@ import {
   TooltipProvider,
   toRem,
 } from 'folds';
-import React, { MouseEventHandler, ReactNode, useState } from 'react';
+import React, { MouseEventHandler, useState } from 'react';
 import { ReactEditor, useSlate } from 'slate-react';
 import {
   headingLevel,
@@ -38,7 +38,10 @@ import { settingsAtom } from '../../state/settings';
 import { stopPropagation } from '../../utils/keyboard';
 import { PopOut } from '../popout';
 
-function BtnTooltip({ text, shortCode }: { text: string; shortCode?: string }) {
+/** The words of a button's tooltip, which are its name too, and its keys. */
+type ButtonWords = { text: string; shortCode?: string };
+
+function BtnTooltip({ text, shortCode }: ButtonWords) {
   return (
     <Tooltip style={{ padding: config.space.S300 }}>
       <Box gap="200" direction="Column" alignItems="Center">
@@ -55,8 +58,8 @@ function BtnTooltip({ text, shortCode }: { text: string; shortCode?: string }) {
   );
 }
 
-type MarkButtonProps = { format: MarkType; icon: IconSrc; tooltip: ReactNode };
-export function MarkButton({ format, icon, tooltip }: MarkButtonProps) {
+type MarkButtonProps = ButtonWords & { format: MarkType; icon: IconSrc };
+export function MarkButton({ format, icon, text, shortCode }: MarkButtonProps) {
   const editor = useSlate();
   const disableInline = isBlockActive(editor, BlockType.CodeBlock);
 
@@ -70,12 +73,13 @@ export function MarkButton({ format, icon, tooltip }: MarkButtonProps) {
   };
 
   return (
-    <TooltipProvider tooltip={tooltip} delay={500}>
+    <TooltipProvider tooltip={<BtnTooltip text={text} shortCode={shortCode} />} delay={500}>
       {(triggerRef) => (
         <IconButton
           ref={triggerRef}
           variant="SurfaceVariant"
           onClick={handleClick}
+          aria-label={text}
           aria-pressed={isMarkActive(editor, format)}
           size="400"
           radii="300"
@@ -88,12 +92,8 @@ export function MarkButton({ format, icon, tooltip }: MarkButtonProps) {
   );
 }
 
-type BlockButtonProps = {
-  format: BlockType;
-  icon: IconSrc;
-  tooltip: ReactNode;
-};
-export function BlockButton({ format, icon, tooltip }: BlockButtonProps) {
+type BlockButtonProps = ButtonWords & { format: BlockType; icon: IconSrc };
+export function BlockButton({ format, icon, text, shortCode }: BlockButtonProps) {
   const editor = useSlate();
 
   const handleClick = () => {
@@ -102,12 +102,13 @@ export function BlockButton({ format, icon, tooltip }: BlockButtonProps) {
   };
 
   return (
-    <TooltipProvider tooltip={tooltip} delay={500}>
+    <TooltipProvider tooltip={<BtnTooltip text={text} shortCode={shortCode} />} delay={500}>
       {(triggerRef) => (
         <IconButton
           ref={triggerRef}
           variant="SurfaceVariant"
           onClick={handleClick}
+          aria-label={text}
           aria-pressed={isBlockActive(editor, format)}
           size="400"
           radii="300"
@@ -167,6 +168,7 @@ export function HeadingBlockButton() {
                   <IconButton
                     ref={triggerRef}
                     onClick={() => handleMenuSelect(1)}
+                    aria-label="Heading 1"
                     size="400"
                     radii="300"
                   >
@@ -182,6 +184,7 @@ export function HeadingBlockButton() {
                   <IconButton
                     ref={triggerRef}
                     onClick={() => handleMenuSelect(2)}
+                    aria-label="Heading 2"
                     size="400"
                     radii="300"
                   >
@@ -197,6 +200,7 @@ export function HeadingBlockButton() {
                   <IconButton
                     ref={triggerRef}
                     onClick={() => handleMenuSelect(3)}
+                    aria-label="Heading 3"
                     size="400"
                     radii="300"
                   >
@@ -213,6 +217,7 @@ export function HeadingBlockButton() {
         style={{ width: 'unset' }}
         variant="SurfaceVariant"
         onClick={handleMenuOpen}
+        aria-label={isActive && level ? `Heading ${level}` : 'Heading'}
         aria-pressed={isActive}
         size="400"
         radii="300"
@@ -224,8 +229,7 @@ export function HeadingBlockButton() {
   );
 }
 
-type ExitFormattingProps = { tooltip: ReactNode };
-export function ExitFormatting({ tooltip }: ExitFormattingProps) {
+export function ExitFormatting({ text, shortCode }: ButtonWords) {
   const editor = useSlate();
 
   const handleClick = () => {
@@ -238,12 +242,13 @@ export function ExitFormatting({ tooltip }: ExitFormattingProps) {
   };
 
   return (
-    <TooltipProvider tooltip={tooltip} delay={500}>
+    <TooltipProvider tooltip={<BtnTooltip text={text} shortCode={shortCode} />} delay={500}>
       {(triggerRef) => (
         <IconButton
           ref={triggerRef}
           variant="SurfaceVariant"
           onClick={handleClick}
+          aria-label={text}
           size="400"
           radii="300"
         >
@@ -282,32 +287,38 @@ export function Toolbar() {
               <MarkButton
                 format={MarkType.Bold}
                 icon={Icons.Bold}
-                tooltip={<BtnTooltip text="Bold" shortCode={`${modKey} + B`} />}
+                text="Bold"
+                shortCode={`${modKey} + B`}
               />
               <MarkButton
                 format={MarkType.Italic}
                 icon={Icons.Italic}
-                tooltip={<BtnTooltip text="Italic" shortCode={`${modKey} + I`} />}
+                text="Italic"
+                shortCode={`${modKey} + I`}
               />
               <MarkButton
                 format={MarkType.Underline}
                 icon={Icons.Underline}
-                tooltip={<BtnTooltip text="Underline" shortCode={`${modKey} + U`} />}
+                text="Underline"
+                shortCode={`${modKey} + U`}
               />
               <MarkButton
                 format={MarkType.StrikeThrough}
                 icon={Icons.Strike}
-                tooltip={<BtnTooltip text="Strike Through" shortCode={`${modKey} + S`} />}
+                text="Strike Through"
+                shortCode={`${modKey} + S`}
               />
               <MarkButton
                 format={MarkType.Code}
                 icon={Icons.Code}
-                tooltip={<BtnTooltip text="Inline Code" shortCode={`${modKey} + [`} />}
+                text="Inline Code"
+                shortCode={`${modKey} + [`}
               />
               <MarkButton
                 format={MarkType.Spoiler}
                 icon={Icons.EyeBlind}
-                tooltip={<BtnTooltip text="Spoiler" shortCode={`${modKey} + H`} />}
+                text="Spoiler"
+                shortCode={`${modKey} + H`}
               />
             </Box>
             <Line variant="SurfaceVariant" direction="Vertical" style={{ height: toRem(12) }} />
@@ -316,22 +327,26 @@ export function Toolbar() {
             <BlockButton
               format={BlockType.BlockQuote}
               icon={Icons.BlockQuote}
-              tooltip={<BtnTooltip text="Block Quote" shortCode={`${modKey} + '`} />}
+              text="Block Quote"
+              shortCode={`${modKey} + '`}
             />
             <BlockButton
               format={BlockType.CodeBlock}
               icon={Icons.BlockCode}
-              tooltip={<BtnTooltip text="Block Code" shortCode={`${modKey} + ;`} />}
+              text="Block Code"
+              shortCode={`${modKey} + ;`}
             />
             <BlockButton
               format={BlockType.OrderedList}
               icon={Icons.OrderList}
-              tooltip={<BtnTooltip text="Ordered List" shortCode={`${modKey} + 7`} />}
+              text="Ordered List"
+              shortCode={`${modKey} + 7`}
             />
             <BlockButton
               format={BlockType.UnorderedList}
               icon={Icons.UnorderList}
-              tooltip={<BtnTooltip text="Unordered List" shortCode={`${modKey} + 8`} />}
+              text="Unordered List"
+              shortCode={`${modKey} + 8`}
             />
             <HeadingBlockButton />
           </Box>
@@ -339,11 +354,7 @@ export function Toolbar() {
             <>
               <Line variant="SurfaceVariant" direction="Vertical" style={{ height: toRem(12) }} />
               <Box shrink="No" gap="100">
-                <ExitFormatting
-                  tooltip={
-                    <BtnTooltip text="Exit Formatting" shortCode={`Escape, ${modKey} + E`} />
-                  }
-                />
+                <ExitFormatting text="Exit Formatting" shortCode={`Escape, ${modKey} + E`} />
               </Box>
             </>
           )}
@@ -358,6 +369,7 @@ export function Toolbar() {
                   ref={triggerRef}
                   variant="SurfaceVariant"
                   onClick={() => setIsMarkdown(!isMarkdown)}
+                  aria-label="Markdown"
                   aria-pressed={isMarkdown}
                   size="300"
                   radii="300"

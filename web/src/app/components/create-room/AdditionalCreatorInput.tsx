@@ -5,7 +5,6 @@ import {
   config,
   Icon,
   Icons,
-  Input,
   Line,
   Menu,
   MenuItem,
@@ -29,7 +28,7 @@ import React, {
 } from 'react';
 import { getMxIdLocalPart, getMxIdServer, isUserId } from '../../utils/matrix';
 import { useDirectUsers } from '../../hooks/useDirectUsers';
-import { SettingTile } from '../setting-tile';
+import { SettingInput, SettingTile } from '../setting-tile';
 import { useAccount } from '../../../backend/hooks';
 import { stopPropagation } from '../../utils/keyboard';
 import { useAsyncSearch, UseAsyncSearchOptions } from '../../hooks/useAsyncSearch';
@@ -201,7 +200,7 @@ export function AdditionalCreatorInput({
                   <Box grow="Yes" direction="Column">
                     <Box shrink="No" gap="100" style={{ padding: config.space.S100 }}>
                       <Box grow="Yes" direction="Column" gap="100">
-                        <Input
+                        <SettingInput
                           size="400"
                           variant="Background"
                           radii="300"

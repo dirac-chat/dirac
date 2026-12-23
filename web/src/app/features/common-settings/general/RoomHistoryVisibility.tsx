@@ -1,16 +1,5 @@
 import React, { MouseEventHandler, useCallback, useMemo, useState } from 'react';
-import {
-  Button,
-  color,
-  config,
-  Icon,
-  Icons,
-  Menu,
-  MenuItem,
-  RectCords,
-  Spinner,
-  Text,
-} from 'folds';
+import { color, config, Icon, Icons, Menu, MenuItem, RectCords, Spinner, Text } from 'folds';
 import { FocusTrap } from 'focus-trap-react';
 import {
   drawerAwareAllowOutsideClick,
@@ -18,7 +7,7 @@ import {
 } from '../../../components/drawer/focusTrap';
 import { SequenceCard } from '../../../components/sequence-card';
 import { SequenceCardStyle } from '../../room-settings/styles.css';
-import { SettingTile } from '../../../components/setting-tile';
+import { SettingTile, SettingMenuButton } from '../../../components/setting-tile';
 import { useAccount } from '../../../../backend/hooks';
 import { useRoomStateContent, useSendRoomState, useSettingsRoom } from '../settingsRoom';
 import { HistoryVisibility, StateEvent } from '../../../../types/matrix/room';
@@ -140,7 +129,7 @@ export function RoomHistoryVisibility({ permissions }: RoomHistoryVisibilityProp
               </FocusTrap>
             }
           >
-            <Button
+            <SettingMenuButton
               variant="Secondary"
               fill="Soft"
               size="300"
@@ -157,7 +146,7 @@ export function RoomHistoryVisibility({ permissions }: RoomHistoryVisibilityProp
               }
             >
               <Text size="B300">{visibilityStr[historyVisibility]}</Text>
-            </Button>
+            </SettingMenuButton>
           </PopOut>
         }
       >

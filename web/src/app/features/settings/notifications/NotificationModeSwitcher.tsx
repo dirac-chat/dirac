@@ -1,9 +1,10 @@
-import { Box, Button, Icon, Icons, Menu, MenuItem, RectCords, Spinner, Text, config } from 'folds';
+import { Box, Icon, Icons, Menu, MenuItem, RectCords, Spinner, Text, config } from 'folds';
 import React, { MouseEventHandler, useState } from 'react';
 import { FocusTrap } from 'focus-trap-react';
 import { drawerAwareAllowOutsideClick, drawerAwareClickOutsideDeactivates } from '../../../components/drawer/focusTrap';
 import { stopPropagation } from '../../../utils/keyboard';
 import { PopOut } from '../../../components/popout';
+import { SettingMenuButton } from '../../../components/setting-tile';
 
 export type NotificationLevelOption<T extends string> = {
   label: string;
@@ -37,7 +38,7 @@ export function NotificationModeSwitcher<T extends string>({
 
   return (
     <>
-      <Button
+      <SettingMenuButton
         size="300"
         variant="Secondary"
         outlined
@@ -54,7 +55,7 @@ export function NotificationModeSwitcher<T extends string>({
         disabled={changing}
       >
         <Text size="T300">{selected?.label ?? value}</Text>
-      </Button>
+      </SettingMenuButton>
       <PopOut
         anchor={menuCords}
         offset={5}

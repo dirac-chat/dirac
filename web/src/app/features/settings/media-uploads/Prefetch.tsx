@@ -1,10 +1,10 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Box, Button, ProgressBar, Spinner, Switch, Text, color } from 'folds';
+import { Box, Button, ProgressBar, Spinner, Text, color } from 'folds';
 
 import { useAppBackend } from '../../../components/BackendLoader';
 import { useKeptRead } from '../../../hooks/useKeptRead';
 import { SequenceCard } from '../../../components/sequence-card';
-import { SettingTile } from '../../../components/setting-tile';
+import { SettingTile, SettingSwitch } from '../../../components/setting-tile';
 import { ScreenSize, useScreenSizeContext } from '../../../hooks/useScreenSize';
 import {
   NotificationLevelOption,
@@ -219,7 +219,7 @@ export function PrefetchSettingsSection() {
           title="Pre-fetch media"
           description="Fetch the pictures and stickers other people post as they arrive, so they open at once. Only new posts are fetched. Encrypted pictures stay encrypted on disk, and everything is deleted when its message is deleted or you leave the room."
           after={
-            <Switch
+            <SettingSwitch
               variant="Primary"
               value={settings.enabled}
               onChange={(enabled) => change({ enabled })}
@@ -279,7 +279,7 @@ export function PrefetchSettingsSection() {
               title="Videos"
               description="Fetch videos too, into storage of their own. Their preview pictures are fetched either way."
               after={
-                <Switch
+                <SettingSwitch
                   variant="Primary"
                   value={settings.videos}
                   onChange={(videos) => change({ videos })}
@@ -361,7 +361,7 @@ export function PrefetchSettingsSection() {
               title="Large public rooms"
               description="Also fetch from public rooms with more than 200 members. A room's own choice, in its settings, comes first."
               after={
-                <Switch
+                <SettingSwitch
                   variant="Primary"
                   value={settings.largePublicRooms}
                   onChange={(largePublicRooms) => change({ largePublicRooms })}

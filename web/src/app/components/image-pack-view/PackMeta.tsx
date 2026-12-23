@@ -1,4 +1,4 @@
-import React, { FormEventHandler, ReactNode, useCallback, useState } from 'react';
+import React, { FormEventHandler, ReactNode, useCallback, useState, useId } from 'react';
 import {
   Box,
   Text,
@@ -112,6 +112,7 @@ type ImagePackProfileEditProps = {
   onSave: (meta: PackMetaReader) => void;
 };
 export function ImagePackProfileEdit({ meta, onCancel, onSave }: ImagePackProfileEditProps) {
+  const labelId = useId();
   const [avatar, setAvatar] = useState(meta.avatar);
 
   const avatarUrl = avatar;
@@ -227,12 +228,24 @@ export function ImagePackProfileEdit({ meta, onCancel, onSave }: ImagePackProfil
         </Box>
       </Box>
       <Box direction="Inherit" gap="100">
-        <Text size="L400">Name</Text>
-        <Input name="nameInput" defaultValue={meta.name} variant="Secondary" radii="300" required />
+        <Text id={`${labelId}name`} size="L400">
+          Name
+        </Text>
+        <Input
+          aria-labelledby={`${labelId}name`}
+          name="nameInput"
+          defaultValue={meta.name}
+          variant="Secondary"
+          radii="300"
+          required
+        />
       </Box>
       <Box direction="Inherit" gap="100">
-        <Text size="L400">Attribution</Text>
+        <Text id={`${labelId}attribution`} size="L400">
+          Attribution
+        </Text>
         <TextArea
+          aria-labelledby={`${labelId}attribution`}
           name="attributionTextArea"
           defaultValue={meta.attribution}
           variant="Secondary"

@@ -1,9 +1,9 @@
 import { notifier } from '../../../host/ways';
 import React, { useCallback, useEffect, useState } from 'react';
-import { Box, Text, Switch, Button, color, Spinner } from 'folds';
+import { Box, Text, Button, color, Spinner } from 'folds';
 import { SequenceCard } from '../../../components/sequence-card';
 import { SequenceCardStyle } from '../styles.css';
-import { SettingTile } from '../../../components/setting-tile';
+import { SettingTile, SettingSwitch } from '../../../components/setting-tile';
 import { useSetting } from '../../../state/hooks/settings';
 import { settingsAtom } from '../../../state/settings';
 import { getNotificationState, usePermissionState } from '../../../hooks/usePermission';
@@ -76,8 +76,7 @@ function EmailNotification() {
       after={
         <>
           {result?.email && (
-            <Switch
-              aria-label="Email Notification"
+            <SettingSwitch
               disabled={saving || pending}
               value={result.enabled}
               onChange={handleChange}
@@ -184,7 +183,7 @@ export function SystemNotification() {
                 <Text size="B300">Enable</Text>
               </Button>
             ) : (
-              <Switch
+              <SettingSwitch
                 disabled={notifPermission !== 'granted'}
                 value={showNotifications}
                 onChange={setShowNotifications}
@@ -196,8 +195,7 @@ export function SystemNotification() {
           title="Show Message Content"
           description="Show what a message says. When off, a notification names only the chat and the sender."
           after={
-            <Switch
-              aria-label="Show Message Content"
+            <SettingSwitch
               disabled={!showNotifications}
               value={showContent}
               onChange={setShowContent}
@@ -214,7 +212,7 @@ export function SystemNotification() {
         <SettingTile
           title="Notification Sound"
           description="Play sound when new message arrive."
-          after={<Switch value={isNotificationSounds} onChange={setIsNotificationSounds} />}
+          after={<SettingSwitch value={isNotificationSounds} onChange={setIsNotificationSounds} />}
         />
       </SequenceCard>
       <SequenceCard

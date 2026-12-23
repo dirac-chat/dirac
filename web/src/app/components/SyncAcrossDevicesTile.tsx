@@ -1,7 +1,7 @@
 import React, { ReactNode, useCallback, useState } from 'react';
-import { Box, Button, Icon, Icons, Switch, Text, config } from 'folds';
+import { Box, Button, Icon, Icons, Text, config } from 'folds';
 
-import { SettingTile } from './setting-tile';
+import { SettingTile, SettingSwitch } from './setting-tile';
 import { DrawerOrModal } from './drawer/DrawerOrModal';
 import { SyncJoinPromptContent } from './SyncJoinPromptContent';
 import { SyncController } from '../state/accountDataMirror';
@@ -85,7 +85,7 @@ export function SyncAcrossDevicesTile({
         title={title}
         description={description}
         after={
-          <Switch
+          <SettingSwitch
             variant="Primary"
             value={enabled}
             onChange={handleSwitch}

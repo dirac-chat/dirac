@@ -1,4 +1,11 @@
-import React, { FormEventHandler, MouseEventHandler, useCallback, useMemo, useState } from 'react';
+import React, {
+  FormEventHandler,
+  MouseEventHandler,
+  useCallback,
+  useMemo,
+  useState,
+  useId,
+} from 'react';
 import {
   Box,
   Text,
@@ -49,6 +56,7 @@ type EditPowerProps = {
   onClose: () => void;
 };
 function EditPower({ maxPower, power, tag, onSave, onClose }: EditPowerProps) {
+  const id = useId();
   const mediaUrl = useMediaUrl();
   const { roomId, details } = useSettingsRoom();
   const supportCreators = creatorsSupported(details.version ?? '1');
@@ -131,8 +139,11 @@ function EditPower({ maxPower, power, tag, onSave, onClose }: EditPowerProps) {
             </Box>
           </Box>
           <Box grow="Yes" direction="Column" gap="100">
-            <Text size="L400">Name</Text>
+            <Text id={`${id}name`} size="L400">
+              Name
+            </Text>
             <Input
+              aria-labelledby={`${id}name`}
               name="nameInput"
               defaultValue={tag?.name}
               placeholder="Bot"
@@ -143,8 +154,11 @@ function EditPower({ maxPower, power, tag, onSave, onClose }: EditPowerProps) {
             />
           </Box>
           <Box style={{ maxWidth: toRem(74) }} grow="Yes" direction="Column" gap="100">
-            <Text size="L400">Power</Text>
+            <Text id={`${id}power`} size="L400">
+              Power
+            </Text>
             <Input
+              aria-labelledby={`${id}power`}
               defaultValue={power}
               name="powerInput"
               size="300"

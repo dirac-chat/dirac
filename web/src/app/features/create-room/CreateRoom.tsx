@@ -1,4 +1,12 @@
-import React, { FormEventHandler, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, {
+  FormEventHandler,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useId,
+} from 'react';
 import {
   Box,
   Button,
@@ -9,13 +17,12 @@ import {
   Icons,
   Input,
   Spinner,
-  Switch,
   Text,
   TextArea,
 } from 'folds';
 import { useSetAtom } from 'jotai';
 import { atomsOwnerKey } from '../../state/hooks/useBindAtoms';
-import { SettingTile } from '../../components/setting-tile';
+import { SettingTile, SettingSwitch } from '../../components/setting-tile';
 import { SequenceCard } from '../../components/sequence-card';
 import {
   creatorsSupported,
@@ -82,6 +89,7 @@ export function CreateRoomForm({
   spaceId: space,
   onCreate,
 }: CreateRoomFormProps) {
+  const id = useId();
   const command = useCommand();
   const ownUserId = useAccount();
   const alive = useAlive();
@@ -286,8 +294,11 @@ export function CreateRoomForm({
         />
       </Box>
       <Box shrink="No" direction="Column" gap="100">
-        <Text size="L400">Name</Text>
+        <Text id={`${id}name`} size="L400">
+          Name
+        </Text>
         <Input
+          aria-labelledby={`${id}name`}
           required
           before={<Icon size="100" src={getCreateRoomAccessToIcon(access, type)} />}
           name="nameInput"
@@ -300,8 +311,11 @@ export function CreateRoomForm({
         />
       </Box>
       <Box shrink="No" direction="Column" gap="100">
-        <Text size="L400">Topic (Optional)</Text>
+        <Text id={`${id}topic`} size="L400">
+          Topic (Optional)
+        </Text>
         <TextArea
+          aria-labelledby={`${id}topic`}
           name="topicTextAria"
           size="500"
           variant="SurfaceVariant"
@@ -352,7 +366,7 @@ export function CreateRoomForm({
                 title="End-to-End Encryption"
                 description="Once this feature is enabled, it can't be disabled after the room is created."
                 after={
-                  <Switch
+                  <SettingSwitch
                     variant="Primary"
                     value={encryption}
                     onChange={setEncryption}
@@ -372,7 +386,7 @@ export function CreateRoomForm({
                   title="Knock to Join"
                   description="Anyone can send request to join this room."
                   after={
-                    <Switch
+                    <SettingSwitch
                       variant="Primary"
                       value={knock}
                       onChange={setKnock}
@@ -395,7 +409,7 @@ export function CreateRoomForm({
             title="Allow Federation"
             description="Users from other servers can join."
             after={
-              <Switch
+              <SettingSwitch
                 variant="Primary"
                 value={federation}
                 onChange={setFederation}

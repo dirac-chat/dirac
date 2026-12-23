@@ -1,4 +1,12 @@
-import React, { UIEventHandler, forwardRef, useCallback, useEffect, useRef, useState } from 'react';
+import React, {
+  UIEventHandler,
+  forwardRef,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  useId,
+} from 'react';
 import {
   Button,
   Box,
@@ -198,6 +206,7 @@ const RoomMentionsContent = forwardRef<
     focusTab: boolean;
   }
 >(({ room, direct, requestClose, includeNames, displayName, setIncludeNames, focusTab }, ref) => {
+  const id = useId();
   const scrollRef = useRef<HTMLDivElement>(null);
   const selectedTabRef = useRef<HTMLButtonElement>(null);
   useEffect(() => {
@@ -456,8 +465,14 @@ const RoomMentionsContent = forwardRef<
                       else startAutoScan().catch(() => undefined);
                     }}
                   >
-                    <Checkbox size="300" variant="Primary" checked={autoScanning} readOnly />
-                    <Text size="T200">
+                    <Checkbox
+                      aria-labelledby={`${id}scan`}
+                      size="300"
+                      variant="Primary"
+                      checked={autoScanning}
+                      readOnly
+                    />
+                    <Text id={`${id}scan`} size="T200">
                       {autoScanning
                         ? 'Scanning until a new mention is found…'
                         : 'Scan until a new mention is found'}

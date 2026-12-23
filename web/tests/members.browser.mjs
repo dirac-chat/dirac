@@ -250,7 +250,7 @@ const run = async (page) => {
   await page.getByRole('button', { name: 'Manage Powers', exact: true }).click();
   await permissions.waitFor(PATIENCE);
   await page.getByRole('button', { name: 'General', exact: true }).click();
-  await page.getByRole('button', { name: 'Invite Only', exact: true }).click(PATIENCE);
+  await page.getByRole('button', { name: 'Room Access Invite Only', exact: true }).click(PATIENCE);
   await page.getByText('Space Members', { exact: true }).first().waitFor(PATIENCE);
   await page.keyboard.press('Escape');
   await page.keyboard.press('Escape');

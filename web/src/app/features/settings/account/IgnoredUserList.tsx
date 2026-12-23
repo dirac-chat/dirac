@@ -1,8 +1,8 @@
 import React, { ChangeEventHandler, FormEventHandler, useCallback, useState } from 'react';
-import { Box, Button, Chip, Icon, IconButton, Icons, Input, Spinner, Text, config } from 'folds';
+import { Box, Button, Chip, Icon, IconButton, Icons, Spinner, Text, config } from 'folds';
 import { SequenceCard } from '../../../components/sequence-card';
 import { SequenceCardStyle } from '../styles.css';
-import { SettingTile } from '../../../components/setting-tile';
+import { SettingInput, SettingTile } from '../../../components/setting-tile';
 import { useCommand } from '../../../../backend/hooks';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
 import { isUserId } from '../../../utils/matrix';
@@ -64,7 +64,7 @@ function IgnoreUserInput() {
   return (
     <Box as="form" onSubmit={handleSubmit} gap="200" aria-disabled={ignoring}>
       <Box grow="Yes" direction="Column">
-        <Input
+        <SettingInput
           required
           name="userIdInput"
           value={userId}
@@ -187,7 +187,7 @@ function HideMediaUserInput() {
   return (
     <Box as="form" onSubmit={handleSubmit} gap="200">
       <Box grow="Yes" direction="Column">
-        <Input
+        <SettingInput
           required
           name="userIdInput"
           value={userId}

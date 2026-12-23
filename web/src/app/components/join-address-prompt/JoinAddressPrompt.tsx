@@ -1,4 +1,4 @@
-import React, { FormEventHandler, useState } from 'react';
+import React, { FormEventHandler, useState, useId } from 'react';
 import { FocusTrap } from 'focus-trap-react';
 import {
   Dialog,
@@ -30,6 +30,7 @@ type JoinAddressProps = {
   onCancel: () => void;
 };
 export function JoinAddressPrompt({ onOpen, onCancel }: JoinAddressProps) {
+  const id = useId();
   const mobile = useScreenSizeContext() === ScreenSize.Mobile;
   const [invalid, setInvalid] = useState(false);
 
@@ -86,8 +87,11 @@ export function JoinAddressPrompt({ onOpen, onCancel }: JoinAddressProps) {
         </Text>
       </Box>
       <Box direction="Column" gap="100">
-        <Text size="L400">Address</Text>
+        <Text id={`${id}address`} size="L400">
+          Address
+        </Text>
         <Input
+          aria-labelledby={`${id}address`}
           size="500"
           autoFocus={!mobile}
           name="addressInput"

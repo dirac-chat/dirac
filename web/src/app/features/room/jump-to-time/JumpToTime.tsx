@@ -1,4 +1,4 @@
-import React, { MouseEventHandler, useCallback, useEffect, useState } from 'react';
+import React, { MouseEventHandler, useCallback, useEffect, useState, useId } from 'react';
 import { FocusTrap } from 'focus-trap-react';
 import {
   Dialog,
@@ -42,6 +42,7 @@ type JumpToTimeProps = {
   onSubmit: (eventId: string) => void;
 };
 export function JumpToTime({ roomId, onCancel, onSubmit }: JumpToTimeProps) {
+  const id = useId();
   const command = useCommand();
   const alive = useAlive();
 
@@ -136,7 +137,7 @@ export function JumpToTime({ roomId, onCancel, onSubmit }: JumpToTimeProps) {
       <Box style={{ padding: config.space.S400 }} direction="Column" gap="500">
         <Box direction="Row" gap="300">
           <Box direction="Column" gap="100">
-            <Text size="L400" priority="400">
+            <Text id={`${id}time`} size="L400" priority="400">
               Time
             </Text>
             <Box gap="100" alignItems="Center">
@@ -146,6 +147,8 @@ export function JumpToTime({ roomId, onCancel, onSubmit }: JumpToTimeProps) {
                 fill="None"
                 outlined
                 radii="300"
+                id={`${id}timeButton`}
+                aria-labelledby={`${id}time ${id}timeButton`}
                 aria-pressed={!!timePickerCords}
                 after={<Icon size="50" src={Icons.ChevronBottom} />}
                 onClick={handleTimePicker}
@@ -178,7 +181,7 @@ export function JumpToTime({ roomId, onCancel, onSubmit }: JumpToTimeProps) {
             </Box>
           </Box>
           <Box direction="Column" gap="100">
-            <Text size="L400" priority="400">
+            <Text id={`${id}date`} size="L400" priority="400">
               Date
             </Text>
             <Box gap="100" alignItems="Center">
@@ -188,6 +191,8 @@ export function JumpToTime({ roomId, onCancel, onSubmit }: JumpToTimeProps) {
                 fill="None"
                 outlined
                 radii="300"
+                id={`${id}dateButton`}
+                aria-labelledby={`${id}date ${id}dateButton`}
                 aria-pressed={!!datePickerCords}
                 after={<Icon size="50" src={Icons.ChevronBottom} />}
                 onClick={handleDatePicker}

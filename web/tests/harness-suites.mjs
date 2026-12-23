@@ -86,6 +86,7 @@ const SUITES = {
       'tests/recent-mentions.html',
       'tests/login-switch.html',
       'tests/sign-out.html',
+      'tests/settings-pages.html',
     ],
   },
 };

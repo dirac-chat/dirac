@@ -1,10 +1,10 @@
 /* eslint-disable react/no-array-index-key */
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Badge, Box, Button, Chip, config, Icon, Icons, Menu, Spinner, Text } from 'folds';
+import { Badge, Box, Button, config, Icon, Icons, Menu, Spinner, Text } from 'folds';
 import { SequenceCard } from '../../../components/sequence-card';
 import { SequenceCardStyle } from '../styles.css';
 import { ScreenSize, useScreenSizeContext } from '../../../hooks/useScreenSize';
-import { SettingTile } from '../../../components/setting-tile';
+import { SettingTile, SettingMenuChip } from '../../../components/setting-tile';
 import {
   applyPermissionPower,
   getPermissionPower,
@@ -142,7 +142,7 @@ export function PermissionGroups({
                 onChange={(v) => handleChangePermission(USER_DEFAULT_LOCATION, v, power)}
               >
                 {(handleOpen, opened) => (
-                  <Chip
+                  <SettingMenuChip
                     variant={powerChanges ? 'Success' : 'Secondary'}
                     outlined={powerChanges}
                     fill="Soft"
@@ -164,7 +164,7 @@ export function PermissionGroups({
                     <Text size="B300" truncate>
                       {tag.name}
                     </Text>
-                  </Chip>
+                  </SettingMenuChip>
                 )}
               </PowerSwitcher>
             }
@@ -207,7 +207,7 @@ export function PermissionGroups({
                       onChange={(v) => handleChangePermission(item.location, v, power)}
                     >
                       {(handleOpen, opened) => (
-                        <Chip
+                        <SettingMenuChip
                           variant={powerChanges ? 'Success' : 'Secondary'}
                           outlined={powerChanges}
                           fill="Soft"
@@ -233,7 +233,7 @@ export function PermissionGroups({
                             {tag.name}
                           </Text>
                           {value < maxPower && <Text size="T200">& Above</Text>}
-                        </Chip>
+                        </SettingMenuChip>
                       )}
                     </PowerSwitcher>
                   }

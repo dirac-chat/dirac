@@ -237,6 +237,7 @@ export const CustomEditor = forwardRef<HTMLDivElement, CustomEditorProps>(
                 readOnly={readOnly}
                 data-editable-name={editableName}
                 className={css.EditorTextarea}
+                aria-label={placeholder}
                 placeholder={placeholder}
                 renderPlaceholder={renderPlaceholder}
                 renderElement={renderElement}
