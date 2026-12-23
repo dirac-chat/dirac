@@ -277,6 +277,38 @@ await mainViewSuite((check) => {
     assert.deepEqual(await view.asked('timeline.edit'), []);
   });
 
+  check(
+    'the source of a message that comes late opens over nothing else',
+    { at, settings: { developerTools: true } },
+    async (view) => {
+      const { page, over } = view;
+      await view.world('hold', 'event.raw');
+      // It is there at once, says that it is reading, and can be closed.
+      await view.act(TIDES, 'View Source');
+      await over.getByText('Source Code').waitFor({ timeout: 3000 });
+      await view.choose('Close');
+      await over.getByText('Source Code').waitFor({ state: 'detached' });
+
+      await view.act(PIER, 'Delete');
+      const reason = over.getByRole('textbox');
+      await reason.fill('Wrong pier');
+      await view.world('release', 'event.raw');
+      await page.waitForTimeout(400);
+      assert.equal(await reason.inputValue(), 'Wrong pier');
+      assert.equal(await over.getByText('Source Code').count(), 0);
+      await over.getByRole('button', { name: 'Delete', exact: true }).click();
+      await view.askedFor('timeline.redact', { ...live, itemId: '$pier', reason: 'Wrong pier' });
+
+      await view.act(TIDES, 'View Source');
+      await over.getByText('"event_id"').waitFor();
+      await view.choose('Copy All');
+      await eventually(
+        () => page.evaluate(() => JSON.parse(window.copied ?? '{}').event_id),
+        '$tides'
+      );
+    }
+  );
+
   // --- Nothing is drawn anew ------------------------------------------------
 
   check('a row is kept, whatever is told of it or the room', { at }, async (view) => {

@@ -48,7 +48,6 @@ import { MessageLayout, MessageSpacing } from '../../../state/settings';
 import { useTimeZone } from '../../../state/hooks/settings';
 import * as css from './styles.css';
 import { useMessageViewerAtom } from './messageViewer';
-import { readEventSource } from './eventSource';
 import { doubleClickReplies } from './doubleClickReply';
 import { QUIET_FOR_MS, failedState, failedText, sendingText, unsentState } from './sendStatus';
 import { Announced } from '../../../components/Announced';
@@ -255,13 +254,11 @@ export const MessageReadReceiptItem = as<'button', ItemProps & { focus: Focus }>
 export const MessageSourceCodeItem = as<'button', ItemProps>(
   ({ roomId, item, onClose, ...props }, ref) => {
     const setViewer = useSetAtom(useMessageViewerAtom());
-    const command = useCommand();
 
+    // See MessageAllReactionItem for the wait.
     const handleClick = () => {
       onClose?.();
-      readEventSource(command, roomId, item).then((text) =>
-        setTimeout(() => setViewer({ kind: 'source', text }), 100)
-      );
+      setTimeout(() => setViewer({ kind: 'source', roomId, item }), 100);
     };
 
     return (

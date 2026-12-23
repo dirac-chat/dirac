@@ -15,6 +15,7 @@ import { EventReaders } from '../../../components/event-readers';
 import { TextViewer } from '../../../components/text-viewer';
 import { MessageDeleteViewer } from './MessageDeleteViewer';
 import { MessageReportViewer } from './MessageReportViewer';
+import { MessageSourceViewer } from './MessageSourceViewer';
 import { Drawer } from '../../../components/drawer/Drawer';
 import { MessageEmojisViewer } from './MessageEmojisViewer';
 
@@ -103,13 +104,7 @@ export function MessageViewerRenderer() {
         modalSize="500"
         label="Source Code"
       >
-        <TextViewer
-          data-vaul-no-drag
-          name="Source Code"
-          text={viewer.text}
-          langName="json"
-          requestClose={close}
-        />
+        <MessageSourceViewer roomId={viewer.roomId} item={viewer.item} requestClose={close} />
       </DrawerOrModal>
     );
   }

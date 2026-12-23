@@ -61,6 +61,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Code within a line looks like code also when the app it comes from names its language.
 - What the menu of a message offers holds still while it is open. When the message was sent, or got its first reaction, at that moment, another item moved under your pointer: a reaction stood where "Cancel Sending" had been. The menu closes when the message is deleted.
 - The list of who reacted to a message follows its reactions while it is open. It kept showing those from when you opened it.
+- "View Source" opens at once and says that it is loading. It opened whenever your homeserver had answered, also over what you had opened meanwhile, such as the question whether to delete another message with the reason you were typing.
 
 ### Writing messages
 
