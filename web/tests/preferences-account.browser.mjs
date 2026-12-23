@@ -435,6 +435,7 @@ check('people are blocked, blurred and quieted in one list', async (view) => {
   const blocks = (await asked(page, 'user.ignore')).length;
   await row('people').getByRole('button', { name: 'Add as: Blocked' }).click();
   await page.getByRole('menuitemradio', { name: 'Mentions quiet' }).click();
+  await page.getByRole('menu').waitFor({ state: 'detached' });
   await field.fill('@yan:elsewhere.example');
   await field.press('Enter');
   await eventually(() => pressed('yan'), [false, false, true]);
