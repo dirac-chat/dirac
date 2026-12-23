@@ -3,7 +3,13 @@ import assert from 'node:assert/strict';
 import { chromium } from 'playwright-core';
 import { device, eventually, keepLinkPreviewsOff } from './support/homeserver.mjs';
 import { syncGate } from './support/syncGate.mjs';
-import { openPage, openRoomSettings, openSettings, settingRow, settingsOf } from './support/openSettings.mjs';
+import {
+  openPage,
+  openRoomSettings,
+  openSettings,
+  settingRow,
+  settingsOf,
+} from './support/openSettings.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;

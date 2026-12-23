@@ -26,6 +26,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chromium, firefox, webkit } from 'playwright-core';
 import { device, eventually, keepLinkPreviewsOff, png, say } from './support/homeserver.mjs';
+import { closeSettings, openRoomSettings } from './support/openSettings.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
@@ -217,7 +218,13 @@ const run = async (context, page) => {
   const composer = page.locator('[data-editable-name="RoomInput"]');
   const title = page.getByTestId('room-title');
   const button = (name) => page.getByRole('button', { name, exact: true });
-  const tile = (name) => page.getByText(name, { exact: true }).locator('xpath=../..');
+  const question = page.getByTestId('settings-question');
+  /** Turns encryption on in the settings of the room on screen, which stay open. */
+  const turnOnEncryption = async () => {
+    const settings = await openRoomSettings(page, 'Access', PATIENCE);
+    await settings.getByRole('switch', { name: 'Encryption' }).click(PATIENCE);
+    await question.getByRole('button', { name: 'Turn on encryption' }).click(PATIENCE);
+  };
   // Each message checked: its room, its words, and how many sends there
   // were before it.
   const written = [];
@@ -392,10 +399,7 @@ const run = async (context, page) => {
       () => sends.some((sent) => sent.roomId === roomId && sent.type === 'm.room.message'),
       PATIENCE
     );
-    await button('More options').click();
-    await button('Room Settings').click();
-    await tile('Room Encryption').getByRole('button', { name: 'Enable' }).click();
-    await button('Enable E2E Encryption').click();
+    await turnOnEncryption();
     await eventually(
       async () =>
         (
@@ -405,8 +409,8 @@ const run = async (context, page) => {
         ).algorithm === ALGORITHM,
       PATIENCE
     );
-    await page.keyboard.press('Escape');
-    await tile('Room Encryption').waitFor({ state: 'hidden', ...PATIENCE });
+    await question.waitFor({ state: 'detached', ...PATIENCE });
+    await closeSettings(page, PATIENCE);
     await write(roomId, 'later words');
   }
 
@@ -422,16 +426,12 @@ const run = async (context, page) => {
     await composer.waitFor(PATIENCE);
     const roomId = openedRoom();
     writes.set(roomId, 'lose');
-    await button('More options').click();
-    await button('Room Settings').click();
-    await tile('Room Encryption').getByRole('button', { name: 'Enable' }).click();
-    await button('Enable E2E Encryption').click();
+    await turnOnEncryption();
     // The write failed without an answer.
-    await tile('Room Encryption')
-      .getByText(/sending the state event/)
-      .waitFor(PATIENCE);
-    await page.keyboard.press('Escape');
-    await tile('Room Encryption').waitFor({ state: 'hidden', ...PATIENCE });
+    await question.getByRole('alert').waitFor(PATIENCE);
+    await question.getByRole('button', { name: 'Cancel' }).click();
+    await question.waitFor({ state: 'detached', ...PATIENCE });
+    await closeSettings(page, PATIENCE);
     await write(roomId, 'cut off words');
     await page
       .locator('[data-send-state="sending"]')
@@ -462,16 +462,12 @@ const run = async (context, page) => {
     await composer.waitFor(PATIENCE);
     const roomId = openedRoom();
     writes.set(roomId, 'lose');
-    await button('More options').click();
-    await button('Room Settings').click();
-    await tile('Room Encryption').getByRole('button', { name: 'Enable' }).click();
-    await button('Enable E2E Encryption').click();
-    await tile('Room Encryption')
-      .getByText(/sending the state event/)
-      .waitFor(PATIENCE);
+    await turnOnEncryption();
+    await question.getByRole('alert').waitFor(PATIENCE);
     writes.set(roomId, 'refuse');
-    await page.keyboard.press('Escape');
-    await tile('Room Encryption').waitFor({ state: 'hidden', ...PATIENCE });
+    await question.getByRole('button', { name: 'Cancel' }).click();
+    await question.waitFor({ state: 'detached', ...PATIENCE });
+    await closeSettings(page, PATIENCE);
     await write(roomId, 'refused words');
     const refusedText = page.getByText(
       'Failed to send: this room must be encrypted, and only a room administrator can turn encryption on. Once one does, this is sent by itself',
@@ -490,10 +486,7 @@ const run = async (context, page) => {
     // sends for the account, and the message goes once.
     const second = await context.newPage();
     await second.goto(`${base}/`);
-    await button('More options').click();
-    await button('Room Settings').click();
-    await tile('Room Encryption').getByRole('button', { name: 'Enable' }).click();
-    await button('Enable E2E Encryption').click();
+    await turnOnEncryption();
     await eventually(
       async () =>
         (
@@ -503,7 +496,8 @@ const run = async (context, page) => {
         ).algorithm === ALGORITHM,
       PATIENCE
     );
-    await page.keyboard.press('Escape');
+    await question.waitFor({ state: 'detached', ...PATIENCE });
+    await closeSettings(page, PATIENCE);
     await eventually(
       () =>
         sends.some(

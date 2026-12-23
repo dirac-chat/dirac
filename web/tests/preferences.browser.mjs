@@ -8,8 +8,20 @@
 import assert from 'node:assert/strict';
 import { MIKA, OWL, flip, pick, radio, preferencesSuite } from './support/preferencesSuite.mjs';
 
-const { ROOM, asked, check, checkPage, eventually, held, inWorld, open, origin, run, settingChecks } =
-  await preferencesSuite('PREFERENCES');
+const {
+  ROOM,
+  asked,
+  check,
+  checkPage,
+  eventually,
+  held,
+  inWorld,
+  open,
+  origin,
+  run,
+  settingChecks,
+  unevenButtons,
+} = await preferencesSuite('PREFERENCES');
 
 // The frame.
 
@@ -462,8 +474,17 @@ check('the desktop app’s own settings', async (view) => {
   await row('browserTabs').getByRole('button').click();
   await eventually(async () => (await desktopApp(page)).calls.includes('browser_tabs_open'), true);
   await settings.getByText('Over HTTPS, on port 43917.', { exact: false }).waitFor();
-  await settings.getByRole('button', { name: /^Sign out all tabs/ }).click();
+  const signOut = settings.getByRole('button', { name: 'Sign out tabs…' });
+  const question = page.getByTestId('settings-question');
+  await signOut.click();
+  assert.deepEqual(await unevenButtons(page), []);
+  await question.getByRole('button', { name: 'Cancel' }).click();
+  await question.waitFor({ state: 'detached' });
+  assert.equal((await desktopApp(page)).tabs.enabled, true);
+  await signOut.click();
+  await question.getByRole('button', { name: 'Sign out', exact: true }).click();
   await eventually(async () => (await desktopApp(page)).tabs.enabled, false);
+  await question.waitFor({ state: 'detached' });
   await settings.getByText('Browser tabs are on').waitFor({ state: 'detached' });
 
   // The proxy: nothing is kept until there is an address, and it needs a restart.
@@ -950,6 +971,8 @@ check('About: the developer tools come and go with their switch', async (view) =
   const { page, settings, heading, kept, done } = at;
   await settings.getByText(/^Version \d/).waitFor();
   await settings.getByRole('link', { name: 'Cinny' }).waitFor();
+  // The Microsoft Store asks that the app says whose content it shows.
+  await settings.getByText('come from the Matrix homeservers', { exact: false }).waitFor();
   const entry = page.getByRole('navigation', { name: 'Settings' }).getByText('Developer Tools');
   assert.equal(await entry.count(), 0);
   await settings.getByRole('switch', { name: 'Developer tools' }).click();
@@ -992,6 +1015,41 @@ check('About: the version installed, its updates, and the pages it leads to', as
     () => opened,
     ['https://dirac.chat/privacy.html', 'https://app.dirac.chat/terms.html']
   );
+  await done();
+});
+
+check('About: all licenses open over the settings, and close alone', async (view) => {
+  const { page, settings, heading, done } = await open(view, {
+    at: 'settings=about',
+    query: 'host=window',
+  });
+  await page.route('**/licenses.html', (route) =>
+    route.fulfill({ contentType: 'text/html', body: '<title>Licenses</title><h1>Everything</h1>' })
+  );
+  const licenses = page.getByRole('dialog', { name: 'Licenses' });
+  const show = async () => {
+    await settings.getByRole('button', { name: 'Open all licenses' }).click();
+    await licenses.waitFor();
+    await page.frameLocator('iframe[title="Licenses"]').getByText('Everything').waitFor();
+  };
+  const alone = async () => {
+    await licenses.waitFor({ state: 'detached' });
+    // The settings are where they were, also once a history step has landed.
+    await page.waitForTimeout(300);
+    await heading('About').waitFor();
+    assert.match(page.url(), /settings=about/);
+  };
+  await show();
+  await licenses.getByRole('button', { name: 'Close', exact: true }).click();
+  await alone();
+  await show();
+  await page.keyboard.press('Escape');
+  await alone();
+  if (view === 'phone') {
+    await show();
+    await page.goBack();
+    await alone();
+  }
   await done();
 });
 

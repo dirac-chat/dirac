@@ -28,6 +28,7 @@ import { device } from './support/homeserver.mjs';
 import { faultProxy } from './support/faultProxy.mjs';
 import { launchBackendBrowser } from './support/backendBrowser.mjs';
 import { readMemberSections } from './support/memberSections.mjs';
+import { closeSettings, openSettings, settingRow } from './support/openSettings.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
@@ -359,18 +360,18 @@ const run = async () => {
 
   await step('settings', async () => {
     const { page } = left;
-    const note = page.getByTestId('presence-off-note');
     await page.evaluate(() => {
       window.location.hash = `${window.location.hash}`;
     });
-    await page.getByRole('button', { name: 'Settings', exact: true }).first().click(PATIENCE);
-    const setting = page.getByText('Show Presence', { exact: true });
+    await openSettings(page, 'Privacy', PATIENCE);
+    const setting = settingRow(page, 'presence');
+    const note = setting.getByText('it tells nobody who is online', { exact: false });
     await setting.waitFor(PATIENCE);
     await setting.scrollIntoViewIfNeeded();
     if (withPresence) assert.equal(await note.count(), 0, 'a note though presence works');
     else await note.waitFor(PATIENCE);
     await shoot('settings-open');
-    await page.keyboard.press('Escape');
+    await closeSettings(page, PATIENCE);
   });
 
   await Promise.all(sides.map((side) => side.context.close()));

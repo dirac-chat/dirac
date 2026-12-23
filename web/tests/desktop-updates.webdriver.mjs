@@ -19,6 +19,7 @@ import {
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { desktopPlatform } from './support/desktopPlatform.mjs';
+import { desktopSettings } from './support/desktopSettings.mjs';
 import { nativeUi } from './support/nativeUi.mjs';
 import { startUpdateFeed } from './support/updateFeed.mjs';
 import { eventually, webdriver } from './support/webdriver.mjs';
@@ -332,21 +333,10 @@ try {
 
   if (homeserver && account) {
     await signIn(homeserver, account);
-    const press = (text) =>
-      eventually(
-        () =>
-          js(
-            `const found = [...document.querySelectorAll('button')]
-               .find((b) => b.innerText.trim() === arguments[0]);
-             found?.click();
-             return !!found || null;`,
-            text
-          ),
-        { ...PATIENCE, what: `the button ${text}` }
-      );
+    const settings = desktopSettings({ js });
     const button = () =>
       js(
-        `const b = document.querySelector('[data-testid="check-for-updates"]');
+        `const b = document.querySelector('[data-setting="updates"] button');
          return b && [b.innerText.trim(), !b.disabled];`
       );
     const says = (label, enabled) =>
@@ -357,22 +347,21 @@ try {
         },
         { ...PATIENCE, what: `the button "${label}" in Settings` }
       );
-    await session.click((await session.find('[data-testid="account-tab"]'))[0]);
-    await press('About');
+    await settings.open('About');
     await says(install('99.0.0'), true);
     if (shots) writeFileSync(join(shots, 'settings.png'), await session.screenshot());
     feed.hold('feed');
-    await press(install('99.0.0'));
+    await settings.press(install('99.0.0'));
     await says(CHECKING, false);
     feed.release();
     await ui.box(AVAILABLE);
     await ui.answer(AVAILABLE, false);
     await says(install('99.0.0'), true);
     passed('the button in Settings does as the menu item');
+    await settings.close();
 
     // The tile under Settings at the top of the rail: there from the page's
-    // load (a reload, which also closes Settings), named by the version, and
-    // a click does what the menu item does.
+    // load, named by the version, and a click does what the menu item does.
     await reload();
     await tileSays('available', READY);
     feed.hold('feed');

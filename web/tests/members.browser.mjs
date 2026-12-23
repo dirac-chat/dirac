@@ -11,6 +11,7 @@ import { chromium, firefox, webkit } from 'playwright-core';
 import { device, eventually } from './support/homeserver.mjs';
 import { watchKeptShown } from './support/keptShown.mjs';
 import { teardown } from './support/teardown.mjs';
+import { closeSettings, openPage, settingsOf } from './support/openSettings.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
@@ -230,12 +231,10 @@ const run = async (page) => {
   };
   await row(me.userId).click();
   await openPermissions();
-  const permissions = page.getByText('Permissions', { exact: true }).last();
+  const permissions = settingsOf(page).getByRole('heading', { level: 1, name: 'Permissions' });
   await permissions.waitFor(PATIENCE);
-  await page.keyboard.press('Escape');
-  await permissions.waitFor({ state: 'detached', ...PATIENCE });
-  // Opened in a space, it keeps the space: the room's General settings then
-  // offer access to the space's members, as before.
+  await closeSettings(page, PATIENCE);
+  // Opened in a space, the settings offer access to the space's members.
   const server = me.userId.split(':').slice(1).join(':');
   const keep = await me.createRoom({
     name: 'Keep',
@@ -251,12 +250,14 @@ const run = async (page) => {
   await row(me.userId).click(PATIENCE);
   await openPermissions();
   await permissions.waitFor(PATIENCE);
-  await page.getByRole('button', { name: 'General', exact: true }).click();
-  await page.getByRole('button', { name: 'Room Access Invite Only', exact: true }).click(PATIENCE);
-  await page.getByText('Space Members', { exact: true }).first().waitFor(PATIENCE);
+  await openPage(page, 'Access', PATIENCE);
+  await settingsOf(page)
+    .getByRole('button', { name: /^Who can join: / })
+    .click(PATIENCE);
+  await page.getByRole('menuitemradio', { name: /^Members of / }).waitFor(PATIENCE);
   await page.keyboard.press('Escape');
-  await page.keyboard.press('Escape');
-  await page.getByText('Room Access', { exact: true }).waitFor({ state: 'detached', ...PATIENCE });
+  await page.getByRole('menu').waitFor({ state: 'detached', ...PATIENCE });
+  await closeSettings(page, PATIENCE);
   // Home does not list a room of a space: its address goes back to the
   // space. The room is drawn again there while the last screen stays, so
   // the steps wait for it listed in the space's own list.

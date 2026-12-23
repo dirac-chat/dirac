@@ -9,6 +9,7 @@
 import assert from 'node:assert/strict';
 import { chromium, firefox, webkit } from 'playwright-core';
 import { device } from './support/homeserver.mjs';
+import { logOut, openSettings, settingsOf } from './support/openSettings.mjs';
 import { ssoGate } from './support/ssoGate.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
@@ -97,7 +98,6 @@ const run = async (page) => {
   const messageId = await friend.send(talk, 'a message to open');
 
   const roomRow = page.locator(`[data-room-id="${talk}"]`).getByText('Talk', { exact: true });
-  const settingsShown = page.getByText('Logout', { exact: true });
   const back = async (target) => {
     await page.goBack({ waitUntil: 'commit' });
     await page.waitForURL(target, PATIENCE);
@@ -179,12 +179,13 @@ const run = async (page) => {
   await roomRow.waitFor(PATIENCE);
   assert.equal(await page.getByTestId('timeline').count(), 0);
 
-  // Back closes the settings.
-  await page.getByTestId('account-tab').click(PATIENCE);
-  await settingsShown.waitFor(PATIENCE);
-  await modalEntry();
+  // Back from a page of the settings leads to their menu, and from there out
+  // of them.
+  await openSettings(page, 'About', PATIENCE);
+  await back(/settings=menu/);
+  await settingsOf(page).getByRole('button', { name: 'About', exact: true }).waitFor(PATIENCE);
   await back(roomList);
-  await settingsShown.waitFor({ ...PATIENCE, state: 'hidden' });
+  await settingsOf(page).waitFor({ ...PATIENCE, state: 'detached' });
 
   // Back closes a dialog.
   await page.getByRole('button', { name: 'Add a room' }).click(PATIENCE);
@@ -264,9 +265,7 @@ const run = async (page) => {
   await tab.getByTestId('timeline').getByText('a message to open').waitFor(PATIENCE);
   const login = tab.locator('input[name="usernameInput"]');
   const signOut = async () => {
-    await tab.getByTestId('account-tab').click(PATIENCE);
-    await tab.getByRole('button', { name: 'Logout' }).click(PATIENCE);
-    await tab.getByRole('button', { name: 'Logout' }).last().click(PATIENCE);
+    await logOut(tab, PATIENCE);
     await login.waitFor(PATIENCE);
   };
   await signOut();

@@ -6,7 +6,7 @@
 // made once, right before a switch to another room, and the room is
 // watched: on the app of 2.0.0-alpha.7 (LINK_OLD=1) it stays on gray rows
 // with "Write a draft…" for good; on the fixed app it opens by itself
-// within about half a minute, and Copy Diagnostics names the fault.
+// within about half a minute, and Copy the diagnostics names the fault.
 //
 //   DIRAC_TEST_HOMESERVER, DIRAC_TEST_ACCOUNTS (two), ANDROID_SERIAL,
 //   ANDROID_TEST_SCREENSHOTS (pictures), LINK_ONLY=a,b (some), LINK_OLD=1.
@@ -270,7 +270,7 @@ const look = (page) =>
     };
   });
 
-/** What Copy Diagnostics copies, with the developer tools on. */
+/** What Copy the diagnostics copies, with the developer tools on. */
 const copyDiagnostics = async (page) => {
   await page.evaluate(() => {
     const w = /** @type {any} */ (window);
@@ -286,7 +286,7 @@ const copyDiagnostics = async (page) => {
   });
   await sleep(1_500);
   await openSettings(page, 'Developer Tools', { timeout: 20_000 });
-  await button('Copy Diagnostics').first().click({ timeout: 20_000 });
+  await button('Copy the diagnostics').click({ timeout: 20_000 });
   const text = await until('the copied diagnostics', () =>
     page.evaluate(() => /** @type {any} */ (window).__copied)
   );

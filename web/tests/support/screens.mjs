@@ -70,7 +70,7 @@ const fromHeader = (name, item) => async (app) => {
   else await fromRoomMenu(item)(app);
 };
 
-/** Every page of a settings dialog, one after the other. */
+/** The pages of the settings given, one after the other. */
 const settingsPages = (...names) =>
   Object.fromEntries(
     names.map((name, index) => [
@@ -82,16 +82,15 @@ const settingsPages = (...names) =>
       },
     ])
   );
-/** The members are a page of these settings only on a phone. */
-const PLACE_SETTINGS = {
-  ...settingsPages('General', 'Permissions', 'Emojis & Stickers', 'Developer Tools'),
-  members: async (app) => {
-    if (app.wide) return false;
-    await app.back();
-    await app.press('Members');
-    return true;
-  },
-};
+const PLACE_SETTINGS = settingsPages(
+  'Notifications',
+  'Overview',
+  'Access',
+  'Members',
+  'Permissions',
+  'Emojis & Stickers',
+  'Advanced'
+);
 const settingsPage = (name) => async (app) => {
   await app.press('Settings');
   await app.press(name);
@@ -416,49 +415,53 @@ export const SCREENS = [
     open: press('Settings'),
     sweep: true,
     states: settingsPages(
-      'General',
-      'Messages',
-      'Media & Uploads',
       'Account',
-      'Search',
       'Notifications',
+      'Privacy',
+      'Devices & Encryption',
       'Emojis & Stickers',
-      'Devices',
-      'Developer Tools',
+      'Appearance',
+      'Messages',
+      'Media',
+      'Storage',
       'About'
     ),
   },
   {
-    name: 'settings-theme-menu',
+    name: 'settings-time-zone-menu',
     path: HOME,
     widths: [390, 1440],
     open: async (app) => {
-      await app.press('Settings');
-      if (!app.wide) await app.press('General');
-      await app.press(/^Dark Theme:? Dark$/);
+      await settingsPage('Appearance')(app);
+      await app.press(/^Time zone: /);
     },
   },
   {
     name: 'devices-loading',
     path: HOME,
     with: ['devicesLoading'],
-    open: settingsPage('Devices'),
+    open: settingsPage('Devices & Encryption'),
   },
-  { name: 'devices-fail', path: HOME, with: ['devicesFail'], open: settingsPage('Devices') },
+  {
+    name: 'devices-fail',
+    path: HOME,
+    with: ['devicesFail'],
+    open: settingsPage('Devices & Encryption'),
+  },
   {
     name: 'device-details',
     path: HOME,
     open: async (app) => {
-      await settingsPage('Devices')(app);
-      await app.press('Details');
+      await settingsPage('Devices & Encryption')(app);
+      await app.press(/^Name and details of /);
     },
   },
   {
     name: 'device-verify',
     path: HOME,
     open: async (app) => {
-      await settingsPage('Devices')(app);
-      await app.press('Verify');
+      await settingsPage('Devices & Encryption')(app);
+      await app.press(/^Verify /);
     },
   },
   {
@@ -466,7 +469,7 @@ export const SCREENS = [
     path: HOME,
     open: async (app) => {
       await app.press('Settings');
-      await app.press('Logout');
+      await app.press(/^Log out/);
     },
   },
   {

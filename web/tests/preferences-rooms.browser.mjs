@@ -656,7 +656,7 @@ check('Members: a press opens the profile, and Escape closes that alone', async 
   const nova = settings.getByRole('button', { name: /^Nova/ });
   await nova.click();
   const profile = page.getByTestId('user-profile');
-  await profile.getByRole('button', { name: 'sky.example', exact: true }).waitFor();
+  await profile.getByRole('heading', { name: 'Nova' }).waitFor();
   if (view === 'phone') await page.goBack();
   else await page.keyboard.press('Escape');
   await profile.waitFor({ state: 'detached' });
@@ -683,11 +683,7 @@ check('Members: a card opened here acts as the account whose settings these are'
   await card.getByRole('img', { name: /^Account: / }).waitFor();
   const choose = async (name) => {
     await card.getByRole('button', { name: 'More about Nova' }).click();
-    await page
-      .getByRole('menuitem', { name, exact: true })
-      .or(page.getByRole('button', { name, exact: true }))
-      .first()
-      .click();
+    await page.getByRole('menuitem', { name, exact: true }).click();
   };
   await choose('Hide media');
   await eventually(

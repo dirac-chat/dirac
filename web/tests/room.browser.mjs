@@ -543,7 +543,7 @@ const run = async (page) => {
   const roomSize = page.viewportSize();
   await page.setViewportSize({ width: 360, height: 780 });
   for (const zoom of [100, 150]) {
-    // As Settings > General > Page Zoom sets it.
+    // As Settings > Appearance sets it.
     // eslint-disable-next-line no-await-in-loop
     await page.evaluate((percent) => {
       document.documentElement.style.fontSize =
@@ -1319,7 +1319,7 @@ const run = async (page) => {
   const jumpDialog = page
     .getByRole('button', { name: 'Open Timeline', exact: true })
     .locator('xpath=ancestor::*[.//*[text()="Jump to Time"]][1]');
-  // Its date is in the format chosen in Settings > General, as every date
+  // Its date is in the format chosen in Settings > Appearance, as every date
   // in the app (by default D MMM YYYY), not one fixed in the dialog.
   const todayInFormat = await page.evaluate(() =>
     new Date().toLocaleDateString('en-US', { day: 'numeric', month: 'short', year: 'numeric' })
@@ -1518,7 +1518,7 @@ const run = async (page) => {
   await timeline.getByText('This is the beginning of conversation.').waitFor(PATIENCE);
   await timeline.getByText('entry 1', { exact: true }).waitFor(PATIENCE);
   // The room's intro says when it was created in the date format chosen in
-  // Settings > General (D MMM YYYY by default), and follows a change of it.
+  // Settings > Appearance (D MMM YYYY by default), and follows a change of it.
   const created = timeline.getByText(/^Created by .* on /);
   const today = await page.evaluate(() => {
     const now = new Date();

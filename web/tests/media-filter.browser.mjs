@@ -396,9 +396,7 @@ const run = async () => {
   await third.getByRole('button', { name: /Keep this device/ }).click();
   await eventually(async () => (await lists()).users.includes(stranger), PATIENCE);
   await openSettings(first, 'Privacy', PATIENCE);
-  await hiddenHere(first, stranger)
-    .and(first.locator('[aria-pressed="true"]'))
-    .waitFor(PATIENCE);
+  await hiddenHere(first, stranger).and(first.locator('[aria-pressed="true"]')).waitFor(PATIENCE);
   await leaveSettings(first);
 
   // A change written by another app is followed too, and what the first

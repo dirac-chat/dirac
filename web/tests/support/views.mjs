@@ -19,7 +19,8 @@ import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { chromium } from 'playwright-core';
 import { diracServer, signInToServer } from './diracServer.mjs';
-import { elementId, eventually, webdriver } from './webdriver.mjs';
+import { desktopSettings } from './desktopSettings.mjs';
+import { eventually, webdriver } from './webdriver.mjs';
 
 const { hostPolicy } = await import(new URL('../../pagePolicy.mjs', import.meta.url).href);
 
@@ -82,40 +83,20 @@ const signInWindow = async (session, homeserver, account) => {
   });
 };
 
-/** Opens a browser tab from the window's Settings, Desktop: its address. */
+/** Opens a browser tab from the window's own settings: its address. */
 const openFromWindow = async (session, opened) => {
   const js = (script, ...args) => session.execute(script, ...args);
   const urls = () =>
     existsSync(opened) ? readFileSync(opened, 'utf8').trim().split('\n').filter(Boolean) : [];
-  const clickText = async (css, text) => {
-    const element = await eventually(
-      () =>
-        js(
-          `return Array.from(document.querySelectorAll(arguments[0]))
-             .find((el) => (el.innerText ?? "").trim() === arguments[1]) ?? null`,
-          css,
-          text
-        ),
-      { ...PATIENCE, what: `${css} showing ${text}` }
-    );
-    await session.click(elementId(element));
-  };
-  const [tab] = await eventually(async () => {
-    const found = await session.find('[data-testid="account-tab"]');
-    return found.length > 0 ? found : undefined;
-  }, PATIENCE);
-  await session.click(tab);
-  await clickText('button', 'Desktop');
+  const settings = desktopSettings({ js });
+  await settings.open('Desktop App');
   const before = urls().length;
-  await clickText('button', 'Open in Browser');
+  await settings.press('Open Dirac in your browser');
   const address = await eventually(() => urls()[before], {
     ...PATIENCE,
     what: 'the opening address',
   });
-  await js(
-    `(document.activeElement ?? document.body).dispatchEvent(
-       new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true }))`
-  );
+  await settings.close();
   return address;
 };
 

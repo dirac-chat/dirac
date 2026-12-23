@@ -11,6 +11,7 @@ import { chromium } from 'playwright-core';
 import { serveDist } from './support/dist-server.mjs';
 import { device, eventually, keepLinkPreviewsOff } from './support/homeserver.mjs';
 import { startRtcProxy } from './support/rtcProxy.mjs';
+import { closeSettings, openSettings } from './support/openSettings.mjs';
 
 const { mergeAssets, verifyAssets } = await import(
   new URL('../../scripts/web-asset-history.mjs', import.meta.url).href
@@ -160,11 +161,8 @@ try {
   await waitForUpdate(page, false);
   await waitForUpdate(peer, false);
 
-  await page.getByTestId('account-tab').click();
-  const settings = page.getByText('24-Hour Time Format', { exact: true });
-  await settings.waitFor(PATIENCE);
-  await page.keyboard.press('Escape');
-  await settings.waitFor({ state: 'hidden', ...PATIENCE });
+  await openSettings(page, 'Appearance', PATIENCE);
+  await closeSettings(page, PATIENCE);
   await page.getByTestId('home-message-search').click();
   const query = page.locator('input[name="searchInput"]');
   await query.fill('lantern');

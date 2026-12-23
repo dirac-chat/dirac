@@ -6,7 +6,12 @@
 import assert from 'node:assert/strict';
 import { chromium, firefox, webkit } from 'playwright-core';
 import { device, eventually, png } from './support/homeserver.mjs';
-import { closeSettings, openRoomSettings, openSettings, settingRow } from './support/openSettings.mjs';
+import {
+  closeSettings,
+  openRoomSettings,
+  openSettings,
+  settingRow,
+} from './support/openSettings.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;

@@ -148,15 +148,15 @@ await mainViewSuite((define) => {
   );
 
   check(
-    'a link of someone’s power leads to the room’s permissions',
+    'the menu of someone’s card leads to the room’s permissions',
     async (at) => {
       const { page, view } = at;
       await view.openRoom('Harbor Plans');
       await view.message(PIER).waitFor();
       const before = await at.address();
       await page.getByRole('button', { name: 'Dov Ashby', exact: true }).click();
-      await view.over.getByRole('button', { name: 'Member', exact: true }).click();
-      await page.getByRole('button', { name: 'Manage Powers', exact: true }).click();
+      await view.over.getByRole('button', { name: 'More about Dov Ashby' }).click();
+      await page.getByRole('menuitem', { name: 'Permissions', exact: true }).click();
       await at.opens('Permissions', 'Harbor Plans');
       await at.back(before);
     },

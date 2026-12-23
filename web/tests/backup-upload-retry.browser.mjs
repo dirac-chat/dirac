@@ -3,11 +3,11 @@
 // the suite runs, sets recovery up, and writes in an encrypted room while the
 // gate refuses every upload of room keys with 503 for eight seconds from the
 // first one it refuses: an upload tried again at once, for a room key that
-// came meanwhile, is refused too. Settings > Devices, opened after the
-// failure, says that some keys could not be backed up; with no new room key
-// to start it, the upload is tried again by itself after a wait, the key
-// reaches the backup and the warning goes away. It needs what the `app` suite needs, and an account that
-// has never used encryption; see the README.
+// came meanwhile, is refused too. The settings, opened after the failure, say
+// that some keys could not be backed up yet; with no new room key to start
+// it, the upload is tried again by itself after a wait, the key reaches the
+// backup and the warning goes away. It needs what the `app` suite needs, and
+// an account that has never used encryption; see the README.
 
 import assert from 'node:assert/strict';
 import http from 'node:http';
@@ -27,7 +27,7 @@ const browserName = process.env.BACKEND_TEST_BROWSER ?? 'msedge';
 const browser = await launchBackendBrowser(browserName);
 
 const PATIENCE = { timeout: 60_000 };
-const WARNING = 'Some keys could not be backed up. They are tried again later.';
+const WARNING = 'Some keys could not be backed up yet.';
 
 const errors = [];
 const consoleLines = [];

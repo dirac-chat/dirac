@@ -10,7 +10,12 @@ import { loadedResults, scrollResultsToEnd } from './support/searchResults.mjs';
 import { device, eventually, keepLinkPreviewsOff, say } from './support/homeserver.mjs';
 import { asksForHistory } from './support/searchHistory.mjs';
 import { syncGate } from './support/syncGate.mjs';
-import { closeSettings, indexRoom, openRoomSettings, openSettings } from './support/openSettings.mjs';
+import {
+  closeSettings,
+  indexRoom,
+  openRoomSettings,
+  openSettings,
+} from './support/openSettings.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
@@ -297,9 +302,7 @@ const run = async () => {
     JSON.stringify(readings)
   );
   assert.deepEqual(
-    readings.filter(
-      ({ status, offered }) => !/^[1-9]\d* messages\b/.test(status) || offered
-    ),
+    readings.filter(({ status, offered }) => !/^[1-9]\d* messages\b/.test(status) || offered),
     [],
     JSON.stringify(readings)
   );

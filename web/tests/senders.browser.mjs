@@ -7,6 +7,7 @@
 import assert from 'node:assert/strict';
 import { chromium, firefox, webkit } from 'playwright-core';
 import { device, eventually, png } from './support/homeserver.mjs';
+import { closeSettings, openRoomSettings } from './support/openSettings.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
@@ -208,21 +209,14 @@ const run = async (page) => {
   await pins.waitFor({ state: 'hidden' });
 
   // The room's settings list its creator among the founders, apart from
-  // the levels.
-  const openPermissions = async () => {
-    await page.getByRole('button', { name: 'More options', exact: true }).click();
-    await page.getByRole('button', { name: 'Room Settings', exact: true }).click();
-    await page.getByRole('button', { name: 'Permissions', exact: true }).click();
-    await page.getByText('Power Levels', { exact: true }).waitFor(PATIENCE);
-    await page.getByText('Captain', { exact: true }).first().waitFor(PATIENCE);
+  // the roles.
+  const openMembers = async () => {
+    const settings = await openRoomSettings(page, 'Members', PATIENCE);
+    await settings.getByText('Captain', { exact: true }).first().waitFor(PATIENCE);
+    return settings;
   };
-  const closeSettings = async () => {
-    await page.keyboard.press('Escape');
-    await page.getByText('Power Levels', { exact: true }).waitFor({ state: 'hidden' });
-  };
-  await openPermissions();
-  await page.getByText('Founders', { exact: true }).waitFor(PATIENCE);
-  await closeSettings();
+  await (await openMembers()).getByText('Founders', { exact: true }).waitFor(PATIENCE);
+  await closeSettings(page, PATIENCE);
 
   // In a room of version 11 the creator is an admin like any other: the
   // name is in the red of level 100, with its crown.
@@ -236,8 +230,8 @@ const run = async (page) => {
   const [oldRed, oldGreen, oldBlue] = rgb(oldColor);
   assert.ok(oldRed > oldGreen && oldRed > oldBlue, `the old room's creator's name is ${oldColor}`);
   // Nor do its settings make the creator a founder.
-  await openPermissions();
-  assert.equal(await page.getByText('Founders', { exact: true }).count(), 0);
+  const listed = await openMembers();
+  assert.equal(await listed.getByText('Founders', { exact: true }).count(), 0);
   await closeSettings();
 
   // In a direct chat each name has a color of its own, from the user ID.

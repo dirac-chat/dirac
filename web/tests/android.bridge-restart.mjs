@@ -113,7 +113,7 @@ const look = (page) =>
     };
   });
 
-/** What Copy Diagnostics copies, with the developer tools on. */
+/** What Copy the diagnostics copies, with the developer tools on. */
 const copyDiagnostics = async (page) => {
   await page.evaluate(() => {
     const w = /** @type {any} */ (window);
@@ -129,7 +129,7 @@ const copyDiagnostics = async (page) => {
   });
   await sleep(1_500);
   await openSettings(page, 'Developer Tools', { timeout: 20_000 });
-  await button('Copy Diagnostics').first().click({ timeout: 20_000 });
+  await button('Copy the diagnostics').click({ timeout: 20_000 });
   const text = await until('the copied diagnostics', () =>
     page.evaluate(() => /** @type {any} */ (window).__copied)
   );

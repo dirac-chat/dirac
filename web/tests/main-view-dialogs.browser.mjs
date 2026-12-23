@@ -4,6 +4,7 @@
 // where it was.
 import assert from 'node:assert/strict';
 import { eventually, mainViewSuite } from './support/mainView.mjs';
+import { openPage, settingsOf } from './support/openSettings.mjs';
 
 const BRAM = '@bram:example.org';
 const HARBOR = '!harbor:example.org';
@@ -29,7 +30,8 @@ const focused = (view) =>
       return `field: ${(named || element.placeholder || element.name).replace(/\s+/g, ' ').trim()}`;
     }
     if (element instanceof HTMLButtonElement) {
-      return `button: ${element.getAttribute('aria-label') ?? element.innerText.trim()}`;
+      const label = element.labels?.[0]?.innerText.split('\n')[0];
+      return `button: ${element.getAttribute('aria-label') ?? label ?? element.innerText.trim()}`;
     }
     return element.hasAttribute('data-dialog-frame') ? 'the dialog' : 'something else';
   });
@@ -188,11 +190,6 @@ await mainViewSuite((check) => {
         shows: 'Are you sure you want to leave this room?',
         start: ITSELF,
       },
-      'Room Settings': {
-        open: fromHeader(view, 'Room Settings'),
-        shows: 'Room Encryption',
-        start: ITSELF,
-      },
       topic: {
         open: () => view.button('Repairs before the summer season').click(),
         shows: 'Repairs before the summer season',
@@ -213,60 +210,75 @@ await mainViewSuite((check) => {
     });
   });
 
-  check("a dialog over a person's profile leads back to it", { at }, async (view) => {
+  check("a question on a person's card keeps what is typed", { at }, async (view) => {
     const { page, over } = view;
     await view.message(PIER).waitFor();
     await view.composer.click();
     await page.keyboard.type(DRAFT);
     await view.button('Ada Quill').last().click();
-    await worked(view, 'Report User', {
-      open: async () => {
-        await over.getByRole('button', { name: 'User options' }).click();
-        await view.choose('Report User');
-      },
-      shows: 'Report User',
-      start: 'field: Reason',
-      back: 'button: User options',
-    });
+    await over.getByRole('button', { name: 'More about Ada Quill' }).click();
+    await page.getByRole('menuitem', { name: 'Report…' }).click();
+    const reason = over.getByRole('textbox', { name: 'Reason' });
+    await reason.waitFor();
+    await eventually(() => focused(view), 'field: Reason');
+    const before = await asked(view);
+    await page.keyboard.type('xyz');
+    // One Escape never throws away what was typed: it only leaves the field.
     await page.keyboard.press('Escape');
-    await over.getByRole('button', { name: 'User options' }).waitFor({ state: 'detached' });
+    await eventually(() => focused(view), ITSELF);
+    assert.equal(await reason.inputValue(), 'xyz');
+    await page.keyboard.press('Escape');
+    await over.getByTestId('user-profile').waitFor({ state: 'detached' });
+    assert.deepEqual(await asked(view), before);
+    await eventually(() => focused(view), 'button: Ada Quill');
     assert.equal(await view.composer.innerText(), DRAFT);
   });
 
-  check('dialogs in Settings lead back to Settings', { at }, async (view) => {
-    const { page, over } = view;
+  check('dialogs in the settings lead back to them', { at }, async (view) => {
+    const { page } = view;
+    const settings = settingsOf(page);
     await view.message(PIER).waitFor();
     await view.composer.click();
+    await page.keyboard.type(DRAFT);
     await view.button('Settings').click();
-    await over.getByText('Logout', { exact: true }).waitFor();
-    await eventually(() => focused(view), ITSELF);
-    await worked(view, 'Logout', {
-      open: () => view.choose('Logout'),
+    await settings.waitFor();
+    await eventually(
+      () => settings.evaluate((area) => area.contains(document.activeElement)),
+      true,
+      'the settings take the focus'
+    );
+    await worked(view, 'Log out', {
+      open: () => settings.getByRole('button', { name: 'Log out', exact: true }).first().click(),
       shows: 'You’re about to log out. Are you sure?',
       start: ITSELF,
-      back: 'button: Logout',
+      back: 'button: Log out',
     });
     await page.keyboard.press('Escape');
-    await over.getByText('Logout', { exact: true }).waitFor({ state: 'detached' });
+    await settings.waitFor({ state: 'detached' });
+    await eventually(() => focused(view), 'the message box');
+    assert.equal(await view.composer.innerText(), DRAFT);
   });
 
   check('dialogs that change a room for good are never answered by habit', { at }, async (view) => {
-    const { over } = view;
+    const { page } = view;
+    const settings = settingsOf(page);
     await view.message(PIER).waitFor();
     await fromHeader(view, 'Room Settings')();
-    await worked(view, 'Enable Encryption', {
-      open: () => view.choose('Enable'),
-      shows: 'Enable Encryption',
+    await openPage(page, 'Access', undefined);
+    await worked(view, 'Encryption', {
+      open: () => settings.getByRole('switch', { name: 'Encryption' }).click(),
+      shows: 'Turn on encryption?',
       start: ITSELF,
-      back: 'button: Enable',
+      back: 'button: Encryption',
     });
-    await worked(view, 'Room Upgrade', {
-      open: () => view.choose('Upgrade'),
-      shows: 'This action is irreversible!',
+    await openPage(page, 'Advanced', undefined);
+    await worked(view, 'Upgrade', {
+      open: () => settings.getByRole('button', { name: 'Upgrade this room' }).click(),
+      shows: 'Upgrade this room?',
       start: ITSELF,
-      back: 'button: Upgrade',
+      back: 'button: Upgrade this room',
     });
-    await over.getByText('Room Encryption', { exact: true }).waitFor();
+    assert.equal(await settings.count(), 1);
   });
 
   check('dialogs to join, make and add rooms start at their field', { at }, async (view) => {

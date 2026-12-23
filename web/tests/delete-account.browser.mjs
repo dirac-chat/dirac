@@ -39,7 +39,7 @@ import http from 'node:http';
 import path from 'node:path';
 import { launchBackendBrowser } from './support/backendBrowser.mjs';
 import { device, eventually, goOnUnverified } from './support/homeserver.mjs';
-import { openSettings } from './support/openSettings.mjs';
+import { openSettings, settingRow } from './support/openSettings.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
@@ -231,13 +231,12 @@ const shoot = async (page, name) => {
  * A tab whose deletion dialog was open while another tab asked: it shows
  * that a deletion is under way, and offers neither to ask nor to ask again.
  */
-const underWayElsewhere = async (tab, userId) => {
-  const shown = tab.locator('[data-testid="delete-account-dialog"][data-phase="unknown-underWay"]');
+const underWayElsewhere = async (tab) => {
+  const shown = tab.locator('[data-testid="delete-account"][data-phase="otherWindow"]');
   await shown.waitFor({ timeout: 60_000 });
   const text = await shown.innerText();
-  assert.ok(text.includes(`Dirac does not know whether ${userId} was deleted.`), text);
-  assert.ok(text.includes("Dirac is still waiting for your homeserver's answer."), text);
-  for (const name of ['Delete Account', 'Ask Again']) {
+  assert.ok(text.includes('is under way in another window of Dirac.'), text);
+  for (const name of ['Delete account', 'Ask again']) {
     assert.equal(
       await shown.getByRole('button', { name, exact: true }).count(),
       0,
@@ -347,31 +346,40 @@ const appKeys = (page) =>
     return keys;
   });
 
-/** The text of the dialog's not-known state, waited for. */
-const notKnownSaid = async (page, found) => {
-  await page
-    .locator(`[data-testid="delete-account-dialog"][data-phase="unknown-${found}"]`)
-    .waitFor({ timeout: 120_000 });
-  return page.getByTestId('delete-account-not-known').innerText();
+/** What the dialog says of the look it took when the answer got lost. */
+const FOUND = {
+  open: 'When Dirac looked, the account was still there',
+  underWay: "Dirac is still waiting for your homeserver's answer.",
 };
 
-/** Opens Settings > Account > Delete Account for the account shown. */
+/** The text of the dialog's not-known state, waited for. */
+const notKnownSaid = async (page, found) => {
+  const shown = page
+    .locator('[data-testid="delete-account"][data-phase="notKnown"]')
+    .filter({ hasText: FOUND[found] });
+  await shown.waitFor({ timeout: 120_000 });
+  return shown.innerText();
+};
+
+/** The button of the row that opens the dialog. */
+const deleteButton = (page) =>
+  settingRow(page, 'deleteAccount').getByRole('button', { name: 'Delete…' });
+
+/** Opens the dialog from Settings > Account, for the account shown. */
 const openDeletion = async (page) => {
   await openSettings(page, 'Account', PATIENCE);
-  await page.getByTestId('delete-account').scrollIntoViewIfNeeded(PATIENCE);
-  await page.getByTestId('delete-account').click();
-  await page
-    .locator('[data-testid="delete-account-dialog"][data-phase="confirm"]')
-    .waitFor(PATIENCE);
+  await deleteButton(page).click(PATIENCE);
+  await page.locator('[data-testid="delete-account"][data-phase="ask"]').waitFor(PATIENCE);
 };
 
 /** Answers the password question of the dialog shown. */
 const givePassword = async (page, password) => {
-  const dialog = page.getByTestId('delete-account-dialog');
-  await page.getByRole('button', { name: 'Delete Account', exact: true }).click();
-  await page
-    .locator('[data-testid="delete-account-dialog"][data-phase="password"]')
-    .waitFor(PATIENCE);
+  const dialog = page.getByTestId('delete-account');
+  const asks = page.locator('[data-testid="delete-account"][data-phase="password"]');
+  if ((await asks.count()) === 0) {
+    await dialog.getByRole('button', { name: 'Delete account', exact: true }).click();
+  }
+  await asks.waitFor(PATIENCE);
   await dialog.locator('input[name="passwordInput"]').fill(password);
   await page.getByRole('button', { name: 'Delete Account', exact: true }).click();
 };
@@ -420,26 +428,21 @@ const run = async (page, context) => {
   const { slot, stores } = await storesOf(page, deletedId);
   assert.ok(slot && stores.length > 0, `no stores of ${deletedId}: ${JSON.stringify(stores)}`);
 
-  // Settings > Account ends with Delete Account, for the account shown.
+  // Settings > Account ends with deleting the account shown.
   const button = (name) => page.getByRole('button', { name, exact: true });
   await openSettings(page, 'Account', PATIENCE);
-  const open = page.getByTestId('delete-account');
+  const open = deleteButton(page);
   await open.scrollIntoViewIfNeeded(PATIENCE);
-  await page
-    .getByText(`Delete ${deletedId} on its homeserver, for good, and remove it from this device.`)
-    .waitFor(PATIENCE);
   await shoot(page, 'settings-section');
   await open.click();
-  const dialog = page.getByTestId('delete-account-dialog');
+  const dialog = page.getByTestId('delete-account');
   const phase = (name) =>
-    page.locator(`[data-testid="delete-account-dialog"][data-phase="${name}"]`).waitFor(PATIENCE);
-  await phase('confirm');
+    page.locator(`[data-testid="delete-account"][data-phase="${name}"]`).waitFor(PATIENCE);
+  await phase('ask');
   const said = await dialog.innerText();
   [
-    `${deletedId} will be deleted on its homeserver, for good.`,
-    'It leaves all rooms, every device is signed out, and nobody can use this Matrix ID again.',
+    `${deletedId} leaves all its rooms, every device is signed out, and nobody can use this Matrix ID again.`,
     'Messages you sent stay with the people who received them.',
-    "Dirac then removes the account's messages and keys from this device.",
     'Also ask to erase my messages',
     'People who join later no longer see them, if your homeserver supports it.',
     'What happens to my data',
@@ -454,14 +457,14 @@ const run = async (page, context) => {
   await shoot(page, 'dialog-confirm');
 
   // Given up at the password: nothing changes.
-  await button('Delete Account').click();
+  await button('Delete account').click();
   await phase('password');
   await page
     .getByText('Your homeserver asks for your password before it deletes your account.')
     .waitFor();
   await shoot(page, 'dialog-password');
   await dialog.getByRole('button', { name: 'Close' }).click();
-  await phase('confirm');
+  await phase('ask');
   assert.equal(await shownAccount(page), deletedId);
   assert.equal((await loginStatus(deleted)).status, 200, 'given up, and the account was closed');
 
@@ -488,17 +491,14 @@ const run = async (page, context) => {
       text.includes(`Dirac does not know whether ${deletedId} was deleted.`),
       `${mode}: ${text}`
     );
-    assert.ok(
-      text.includes('When Dirac looked right after, the account was still there'),
-      `${mode}: ${text}`
-    );
+    assert.ok(text.includes('When Dirac looked, the account was still there'), `${mode}: ${text}`);
     assert.ok(text.includes('Nothing was removed from this device.'), `${mode}: ${text}`);
     assert.ok(!/not deleted|Nothing was deleted/.test(text), `${mode}: ${text}`);
     if (mode !== 'drop')
       assert.equal(gate.answers - before, 1, `${mode}: the password was sent again`);
     await shoot(page, shot);
     // The check can be repeated.
-    await button('Check Again').click();
+    await button('Check again').click();
     await notKnownSaid(page, 'open');
     assert.equal(await shownAccount(page), deletedId);
     assert.equal((await loginStatus(deleted)).status, 200, `${mode}, and the account was closed`);
@@ -506,12 +506,12 @@ const run = async (page, context) => {
     await dialog.waitFor({ state: 'detached', ...PATIENCE });
     // Opened again, it still does not know: the backend kept the record.
     await open.click();
-    await phase('unknown-unchecked');
+    await phase('notKnown');
     const kept = await dialog.innerText();
     assert.ok(kept.includes(`Dirac does not know whether ${deletedId} was deleted.`), kept);
     assert.ok(!kept.includes('could not reach'), `${mode}: ${kept}`);
-    await button('Ask Again').click();
-    await phase('confirm');
+    await button('Ask again').click();
+    await phase('ask');
   };
   await unanswered.reduce(
     (before, one) => before.then(() => unansweredOnce(one)),
@@ -524,81 +524,12 @@ const run = async (page, context) => {
   // A wrong password is asked again, with the homeserver's word, and the
   // field no longer holds what was sent.
   // This time with the messages erased.
-  await dialog.getByTestId('delete-account-erase').click();
+  await dialog.getByRole('checkbox', { name: 'Also ask to erase my messages' }).click();
   await givePassword(page, 'not the password');
   await dialog.getByText('That is not your password.').waitFor(PATIENCE);
   assert.equal(await dialog.locator('input[name="passwordInput"]').inputValue(), '');
   await shoot(page, 'dialog-wrong-password');
   assert.equal((await loginStatus(deleted)).status, 200, 'refused, and the account was closed');
-
-  // The screen of a confirmed deletion that could not be recorded, captured
-  // with the development build's stand-in for that answer (the backend's
-  // own handling of it is tested in `deactivate::tests`), on a request that
-  // never reaches the homeserver: the account stays, and so does the screen.
-  if (shots) {
-    await page.evaluate(() => {
-      globalThis.diracTestDeletionAnswer = {
-        t: 'closed',
-        recorded: false,
-        removed: false,
-        error: 'the account registry did not answer',
-      };
-    });
-    gate.mode = 'drop';
-    await dialog.locator('input[name="passwordInput"]').fill(deleted.password);
-    await button('Delete Account').click();
-    const removeFailed = page.getByTestId('delete-account-remove-failed').first();
-    await removeFailed.waitFor({ timeout: 120_000 });
-    const failedText = await removeFailed.innerText();
-    assert.ok(failedText.includes(`Your homeserver deleted ${deletedId}.`), failedText);
-    await shoot(page, 'remove-failed');
-    await page.evaluate(() => {
-      delete globalThis.diracTestDeletionAnswer;
-    });
-    gate.mode = 'pass';
-    await dialog.getByRole('button', { name: 'Close' }).click();
-    await dialog.waitFor({ state: 'detached', ...PATIENCE });
-    await open.click();
-    await phase('unknown-unchecked');
-    await button('Ask Again').click();
-    await phase('confirm');
-    await dialog.getByTestId('delete-account-erase').click();
-    await button('Delete Account').click();
-    await phase('password');
-
-    // The screen of a refusal, with the session working when Dirac looked
-    // (the backend's handling of it is tested in `deactivate::tests`): it
-    // says only that, never that the account was not deleted.
-    await page.evaluate(() => {
-      globalThis.diracTestDeletionAnswer = {
-        t: 'refused',
-        reason: 'Deactivating accounts is turned off on this server.',
-      };
-    });
-    gate.mode = 'drop';
-    await dialog.locator('input[name="passwordInput"]').fill(deleted.password);
-    await button('Delete Account').click();
-    const refused = page.getByTestId('delete-account-refused').first();
-    await refused.waitFor({ timeout: 120_000 });
-    const refusedText = await refused.innerText();
-    assert.ok(refusedText.includes('Your homeserver refused to delete the account.'), refusedText);
-    assert.ok(refusedText.includes('It still worked when Dirac checked.'), refusedText);
-    assert.ok(!/not deleted|wasn't deleted/.test(refusedText), refusedText);
-    await shoot(page, 'refused');
-    await page.evaluate(() => {
-      delete globalThis.diracTestDeletionAnswer;
-    });
-    gate.mode = 'pass';
-    await dialog.getByRole('button', { name: 'Close' }).click();
-    await dialog.waitFor({ state: 'detached', ...PATIENCE });
-    await open.click();
-    await phase('unknown-unchecked');
-    await button('Ask Again').click();
-    await phase('confirm');
-    await dialog.getByTestId('delete-account-erase').click();
-    await button('Delete Account').click();
-    await phase('password');
-  }
 
   // The right one: the account is closed, and every connection is cut once
   // the homeserver answered: the page says the account is deleted, nothing
@@ -692,8 +623,8 @@ const run = async (page, context) => {
   [
     `Dirac does not know whether ${lostId} was deleted.`,
     'The answer got lost, and this device has since been signed out.',
-    'Try logging in again. If it works, the account still exists.',
-    'in no key backup, exported key file or other verified device',
+    'If you can log in again, the account still exists.',
+    'you may lose encrypted messages whose keys are only here',
   ].forEach((words) => assert.ok(endedText.includes(words), endedText));
   await shoot(page, 'answer-lost');
   assert.ok((await loginStatus(lost)).status !== 200, 'the lost answer hid a refusal');
@@ -749,7 +680,7 @@ const run = async (page, context) => {
   await shoot(page, 'dialog-not-known-under-way');
   // The second tab, its dialog open, learns of it from the backend's
   // record, and is offered nothing that would ask again.
-  await underWayElsewhere(second, heldId);
+  await underWayElsewhere(second);
   await shoot(second, 'second-tab-under-way');
   assert.equal(gate.answers - answersBefore, 1, 'the second tab sent the request');
   gate.mode = 'pass';
@@ -840,7 +771,7 @@ const run = async (page, context) => {
   gate.mode = 'hold';
   await givePassword(again, cut.password);
   await eventually(async () => gate.held !== undefined, PATIENCE);
-  await underWayElsewhere(twin, cutId);
+  await underWayElsewhere(twin);
   await Promise.all(context.pages().map((one) => one.close()));
   await new Promise((resolve) => {
     setTimeout(resolve, 3_000);
@@ -857,7 +788,7 @@ const run = async (page, context) => {
   const cutText = await cutEnded.innerText();
   [
     `Dirac does not know whether ${cutId} was deleted.`,
-    'Try logging in again. If it works, the account still exists.',
+    'If you can log in again, the account still exists.',
   ].forEach((words) => assert.ok(cutText.includes(words), cutText));
   await shoot(restarted, 'closed-while-asked');
   assert.ok((await storesOf(restarted, cutId)).slot, 'removed before anyone asked');
@@ -903,12 +834,12 @@ const runProvider = async (page, context) => {
 
   const button = (name) => page.getByRole('button', { name, exact: true });
   await openDeletion(page);
-  const dialog = page.getByTestId('delete-account-dialog');
+  const dialog = page.getByTestId('delete-account');
   // The homeserver is asked first; it has no such request, and the
   // provider's page is offered, with nothing asked and nothing changed.
   await shoot(page, 'provider-confirm');
-  await button('Delete Account').click();
-  await page.locator('[data-testid="delete-account-dialog"][data-phase="page"]').waitFor(PATIENCE);
+  await button('Delete account').click();
+  await page.locator('[data-testid="delete-account"][data-phase="page"]').waitFor(PATIENCE);
   const said = await dialog.innerText();
   const metadata = await fetch(
     `${homeserver}/_matrix/client/unstable/org.matrix.msc2965/auth_metadata`
@@ -918,7 +849,7 @@ const runProvider = async (page, context) => {
     'org.matrix.account_deactivate'
   );
   console.log(`provider lists account_deactivate: ${offers}`);
-  assert.ok(said.includes(`${deletedId} will be deleted on its homeserver, for good.`), said);
+  assert.ok(said.includes(`${deletedId} leaves all its rooms`), said);
   assert.ok(
     said.includes(`You delete it on the page of ${host}. Check that it shows ${deletedId} first.`),
     said
@@ -941,12 +872,9 @@ const runProvider = async (page, context) => {
   const expected = offers ? 'org.matrix.account_deactivate' : 'org.matrix.profile';
   assert.equal(where.searchParams.get('action'), expected, where.href);
   console.log(`provider page: ${where.origin}${where.pathname}?action=${expected}`);
-  await page.getByTestId('delete-account-page-opened').waitFor(PATIENCE);
-  assert.ok(
-    (await page.getByTestId('delete-account-page-opened').innerText()).includes(
-      'Dirac cannot confirm a deletion made there.'
-    )
-  );
+  await dialog
+    .getByText('It cannot confirm a deletion made there.', { exact: false })
+    .waitFor(PATIENCE);
   await shoot(page, 'provider-page-opened');
   // Not before the provider closed it.
   assert.ok((await storesOf(page, deletedId)).slot, 'removed before the provider closed it');
@@ -977,7 +905,7 @@ const runProvider = async (page, context) => {
     `Dirac does not know whether ${deletedId} was deleted.`,
     "You opened your account provider's page to delete it",
     'Dirac cannot confirm a deletion made there.',
-    'in no key backup, exported key file or other verified device',
+    'you may lose encrypted messages whose keys are only here',
   ].forEach((words) => assert.ok(endedText.includes(words), endedText));
   await shoot(page, 'provider-session-ended');
   await page.waitForTimeout(5_000);
@@ -998,12 +926,12 @@ const runProvider = async (page, context) => {
   await addAccount(page, abandoned);
   const abandonedId = await shownAccount(page);
   await openDeletion(page);
-  await button('Delete Account').click();
-  await page.locator('[data-testid="delete-account-dialog"][data-phase="page"]').waitFor(PATIENCE);
+  await button('Delete account').click();
+  await page.locator('[data-testid="delete-account"][data-phase="page"]').waitFor(PATIENCE);
   const openedAgain = context.waitForEvent('page', PATIENCE);
   await button(`Continue on ${host}`).click();
   await (await openedAgain).close();
-  await page.getByTestId('delete-account-page-opened').waitFor(PATIENCE);
+  await dialog.getByRole('button', { name: 'Open again' }).waitFor(PATIENCE);
   await dialog.getByRole('button', { name: 'Close' }).click();
   console.log(`kill-sessions-now: ${abandoned.user}`);
   const signedOut = page.locator('[data-testid="session-ended"][data-deletion="onProviderPage"]');

@@ -86,7 +86,9 @@ async function sample(page, label, action, expected = {}) {
             notificationsLoading: seen('[data-testid="notifications-loading"]'),
             invitesSorting: seen('[data-testid="invites-sorting"]'),
             newChatForm: seen('input[name="userIdInput"]'),
-            settings: document.body.innerText.includes(legacyBuild ? 'Permissions' : 'Room Access'),
+            settings: legacyBuild
+              ? document.body.innerText.includes('Permissions')
+              : !!document.querySelector('[data-testid="settings"]'),
             sameComposer: oldComposer?.isConnected,
             sameMembers: oldMembers?.isConnected,
             sameHeader: oldHeader?.isConnected,
@@ -580,7 +582,9 @@ try {
   await more.click();
   const settings = page.getByRole('button', { name: 'Room Settings', exact: true });
   await sample(page, 'room to settings', () => settings.click(), { noMembers: false });
-  await page.getByText(legacy ? 'Permissions' : 'Room Access', { exact: true }).waitFor(wait);
+  await (legacy ? page.getByText('Permissions', { exact: true }) : page.getByTestId('settings'))
+    .first()
+    .waitFor(wait);
   await sample(page, 'settings to room', () => page.keyboard.press('Escape'), { noMembers: false });
   await composer.waitFor(wait);
 
