@@ -187,13 +187,7 @@ const checkOver = async (page, view) => {
   }
 
   // The call's own menu opens upward, over the tiles.
-  await page
-    .getByRole('button', { name: 'End', exact: true })
-    .first()
-    .locator('xpath=ancestor::*[3]')
-    .locator('button[aria-pressed="false"]')
-    .last()
-    .click();
+  await page.getByRole('button', { name: 'Call options', exact: true }).click();
   const spotlight = page.getByRole('button', { name: 'Spotlight View', exact: true });
   await pressable(page, spotlight, `${name}, the call's menu`);
   await page.keyboard.press('Escape');

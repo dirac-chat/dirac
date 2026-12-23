@@ -179,7 +179,7 @@ const SCENES = [
       'Start Camera',
       'Start Screenshare',
       'Open Chat',
-      'More options',
+      'Call options',
       'End',
     ],
   },
