@@ -1,11 +1,15 @@
 // Pictures of what a suite had on screen, for whoever reads of its failure
-// elsewhere: with `HARNESS_PICTURES` a page is drawn into that folder before
-// it is closed, and those still open when the suite breaks off or is stopped.
+// elsewhere. `suiteRunner.mjs` has a suite load this first (`--import`), with
+// the folder for them in `HARNESS_PICTURES`: what is still open is drawn when
+// the suite closes its browser, breaks off or is stopped, and in a harness
+// suite every page before it closes. A live suite may be about what a page
+// that closes at once leaves behind: there a page is not held up for it.
 
 import path from 'node:path';
+import { chromium, firefox, webkit } from 'playwright-core';
 
-/** Has `browser` leave a picture in `folder` of every page that goes. */
-export const lastLooks = (browser, folder) => {
+/** Has the browsers that `engines` open leave their pictures in `folder`. */
+export const lastLooks = (engines, folder, { everyPage = false } = {}) => {
   const seen = new WeakSet();
   let count = 0;
   const look = async (page) => {
@@ -17,10 +21,8 @@ export const lastLooks = (browser, folder) => {
       .screenshot({ path: file, type: 'jpeg', quality: 60, timeout: 3000 })
       .catch(() => undefined);
   };
-  const lookAtAll = () =>
-    Promise.all(browser.contexts().flatMap((context) => context.pages().map(look)));
 
-  /** Has `target` show `pages()` before it closes. */
+  /** Has the pages of `target` drawn before it closes. */
   const before = (target, pages) => {
     const close = target.close.bind(target);
     target.close = async (...args) => {
@@ -28,24 +30,44 @@ export const lastLooks = (browser, folder) => {
       return close(...args);
     };
   };
-  const watched = new WeakSet();
-  const newContext = browser.newContext.bind(browser);
-  browser.newContext = async (...args) => {
-    const context = await newContext(...args);
-    if (!watched.has(context)) {
-      watched.add(context);
-      context.on('page', (page) => before(page, () => [page]));
-      before(context, () => context.pages());
-    }
-    return context;
+  /** What gives the pages of each browser that was opened. */
+  const opened = [];
+  const watchContext = (context) => {
+    context.on('page', (page) => before(page, () => [page]));
+    before(context, () => context.pages());
   };
-  before(browser, () => browser.contexts().flatMap((context) => context.pages()));
+  const watchBrowser = (browser) => {
+    const pages = () => browser.contexts().flatMap((context) => context.pages());
+    opened.push(pages);
+    before(browser, pages);
+    if (!everyPage) return browser;
+    const newContext = browser.newContext.bind(browser);
+    browser.newContext = async (...args) => {
+      const context = await newContext(...args);
+      watchContext(context);
+      return context;
+    };
+    return browser;
+  };
+
+  engines.forEach((engine) => {
+    ['launch', 'connect'].forEach((name) => {
+      const open = engine[name].bind(engine);
+      engine[name] = async (...args) => watchBrowser(await open(...args));
+    });
+    const persistent = engine.launchPersistentContext.bind(engine);
+    engine.launchPersistentContext = async (...args) => {
+      const context = await persistent(...args);
+      opened.push(() => context.pages());
+      return context;
+    };
+  });
 
   let ending = false;
   const end = async (code) => {
     if (ending) return;
     ending = true;
-    await lookAtAll();
+    await Promise.all(opened.flatMap((pages) => pages().map(look)));
     process.exit(code);
   };
   process.on('uncaughtException', (error) => {
@@ -53,5 +75,10 @@ export const lastLooks = (browser, folder) => {
     end(1);
   });
   process.on('SIGTERM', () => end(143));
-  return browser;
 };
+
+if (process.env.HARNESS_PICTURES) {
+  lastLooks([chromium, firefox, webkit], process.env.HARNESS_PICTURES, {
+    everyPage: !!process.env.HARNESS_BROWSER_WS,
+  });
+}

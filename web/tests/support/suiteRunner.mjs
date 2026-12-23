@@ -135,7 +135,9 @@ export const runSuites = async (
   const run = async (name, worker, pictures) => {
     const env = await needs.env(name, worker);
     return new Promise((resolve) => {
-      const child = spawn(process.execPath, [path.join('tests', `${name}.browser.mjs`)], {
+      const looks = pictures ? ['--import', './tests/support/lastLook.mjs'] : [];
+      const suite = path.join('tests', `${name}.browser.mjs`);
+      const child = spawn(process.execPath, [...looks, suite], {
         cwd: web,
         stdio: bufferOutput ? ['ignore', 'pipe', 'pipe'] : 'inherit',
         detached: !windows,

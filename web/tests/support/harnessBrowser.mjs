@@ -1,5 +1,4 @@
 import { chromium, firefox, webkit } from 'playwright-core';
-import { lastLooks } from './lastLook.mjs';
 
 const engines = { chromium, firefox, webkit };
 
@@ -30,7 +29,6 @@ const settle = (name) => {
   }
 };
 const settled = (browser) => {
-  if (process.env.HARNESS_PICTURES) lastLooks(browser, process.env.HARNESS_PICTURES);
   for (const open of ['newContext', 'newPage']) {
     const plain = browser[open].bind(browser);
     browser[open] = async (...args) => {
