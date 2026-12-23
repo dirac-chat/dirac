@@ -15,6 +15,7 @@ use super::{
     call_members::CallDevice,
     ledger::{self, Book},
     members_told::MembersTold,
+    notifications::shield_of,
     unread::{Rules, Touch},
 };
 use crate::{
@@ -25,15 +26,16 @@ use crate::{
 use dirac_protocol::{
     KeyedOp, UserRef,
     rooms::{CallIntent, CallMember, Membership, NotificationMode, RoomCall, RoomSummary},
-    timeline::{EventBody, EventSummary},
+    timeline::{EventBody, EventSummary, Shield},
 };
 use eyeball_im::VectorDiff;
 use futures_util::{FutureExt, StreamExt, pin_mut, stream};
 use matrix_sdk::{
     Room, RoomMemberships, RoomState,
+    deserialized_responses::TimelineEvent,
     latest_events::LatestEventValue,
     notification_settings::RoomNotificationMode,
-    ruma::{OwnedRoomId, events::room::member::MembershipState},
+    ruma::{OwnedRoomId, UserId, events::room::member::MembershipState},
 };
 use serde_json::Value;
 
@@ -124,8 +126,43 @@ fn recency_ts(room: &Room) -> Option<u64> {
     Some(ts.0.into())
 }
 
-fn latest(room: &Room) -> Option<EventSummary> {
-    match room.latest_event() {
+/// The room's latest event as its preview tells of it, with its sender's name
+/// and picture and what the timeline would warn about it.
+async fn latest(room: &Room, told: &MembersTold) -> Option<EventSummary> {
+    let value = room.latest_event();
+    let mut summary = latest_of(room, &value)?;
+    if let Ok(sender) = <&UserId>::try_from(summary.sender.as_str()) {
+        summary.sender_profile = told.profile(room, sender).await;
+    }
+    if let LatestEventValue::Remote(event) = &value
+        && matches!(
+            summary.body,
+            EventBody::Message { .. } | EventBody::Sticker { .. } | EventBody::Other { .. }
+        )
+    {
+        summary.shield = shield_now(room, event).await;
+    }
+    Some(summary)
+}
+
+/// What the timeline warns about an event. What was stored with the event
+/// holds from when it was decrypted, and the sender's devices can be known
+/// since: where it warns, it is worked out again. Asks the homeserver nothing.
+pub(super) async fn shield_now(room: &Room, event: &TimelineEvent) -> Option<Shield> {
+    let info = event.encryption_info();
+    let shield = shield_of(room, info.map(|info| &**info))?;
+    let Some((session, sender)) = info.and_then(|info| info.session_id()).zip(event.sender())
+    else {
+        return Some(shield);
+    };
+    match room.get_encryption_info(session, &sender).await {
+        Some(info) => shield_of(room, Some(&info)),
+        None => Some(shield),
+    }
+}
+
+fn latest_of(room: &Room, value: &LatestEventValue) -> Option<EventSummary> {
+    match value {
         LatestEventValue::None => None,
         LatestEventValue::Remote(event) => {
             let raw = raw_value(event.raw())?;
@@ -147,6 +184,7 @@ fn latest(room: &Room) -> Option<EventSummary> {
                 body: body_from_raw(&raw),
                 local: false,
                 failed: false,
+                shield: None,
             })
         }
         LatestEventValue::RemoteInvite {
@@ -154,8 +192,8 @@ fn latest(room: &Room) -> Option<EventSummary> {
             timestamp,
             inviter,
         } => Some(EventSummary {
-            event_id: event_id.map(|id| id.to_string()),
-            sender: inviter.map(|u| u.to_string()).unwrap_or_default(),
+            event_id: event_id.as_ref().map(|id| id.to_string()),
+            sender: inviter.as_ref().map(|u| u.to_string()).unwrap_or_default(),
             sender_profile: None,
             ts: timestamp.0.into(),
             body: EventBody::Membership {
@@ -166,12 +204,13 @@ fn latest(room: &Room) -> Option<EventSummary> {
             },
             local: false,
             failed: false,
+            shield: None,
         }),
         LatestEventValue::LocalIsSending(value)
         | LatestEventValue::LocalHasBeenSent { value, .. } => {
-            Some(local_latest(room, &value, false))
+            Some(local_latest(room, value, false))
         }
-        LatestEventValue::LocalCannotBeSent(value) => Some(local_latest(room, &value, true)),
+        LatestEventValue::LocalCannotBeSent(value) => Some(local_latest(room, value, true)),
     }
 }
 
@@ -191,6 +230,7 @@ fn local_latest(
         body: body_from_raw(&event),
         local: true,
         failed,
+        shield: None,
     }
 }
 
@@ -300,7 +340,7 @@ pub(crate) async fn summarize(
         successor: room.successor_room().map(|s| s.room_id.to_string()),
         join_rule: room.join_rule().map(|rule| rule.as_str().to_owned()),
         recency_ts: recency_ts(room),
-        latest: latest(room),
+        latest: latest(room, told).await,
         unread: ledger::as_unread(rules, room, &book.shown(room, rules).await),
         notification_mode,
         has_active_call: call.is_some(),
@@ -510,6 +550,10 @@ impl Active {
 mod tests {
     use super::{CallDevice, members};
 
+    fn latest(room: &matrix_sdk::Room) -> Option<super::EventSummary> {
+        super::latest_of(room, &room.latest_event())
+    }
+
     /// An invite carries no time: the one it was seen at is shown with it, and
     /// says how recent the room is until something is written there.
     #[tokio::test]
@@ -551,7 +595,7 @@ mod tests {
         let room = client.get_room(room_id).unwrap();
         let shown = tokio::time::timeout(super::Duration::from_secs(3), async {
             loop {
-                if let Some(shown) = super::latest(&room) {
+                if let Some(shown) = latest(&room) {
                     break shown;
                 }
                 room_updates.recv().await.unwrap();
@@ -599,14 +643,14 @@ mod tests {
             .await;
         client.sync_once(SyncSettings::default()).await.unwrap();
         tokio::time::timeout(super::Duration::from_secs(3), async {
-            while super::latest(&room).is_none() {
+            while latest(&room).is_none() {
                 room_updates.recv().await.unwrap();
             }
         })
         .await
         .expect("the message became the room preview");
         assert!(matches!(
-            super::latest(&room).unwrap().body,
+            latest(&room).unwrap().body,
             super::EventBody::Message { content, .. } if content["body"] == "delete this"
         ));
 
@@ -617,7 +661,7 @@ mod tests {
             .await
             .unwrap();
         tokio::time::timeout(super::Duration::from_secs(3), async {
-            while super::latest(&room).is_some() {
+            while latest(&room).is_some() {
                 room_updates.recv().await.unwrap();
             }
         })
@@ -625,7 +669,7 @@ mod tests {
         .expect("the pending deletion hid the preview");
         assert!(queued.abort().await.unwrap());
         tokio::time::timeout(super::Duration::from_secs(3), async {
-            while super::latest(&room).is_none() {
+            while latest(&room).is_none() {
                 room_updates.recv().await.unwrap();
             }
         })
@@ -647,7 +691,7 @@ mod tests {
             .await;
         client.sync_once(SyncSettings::default()).await.unwrap();
         tokio::time::timeout(super::Duration::from_secs(3), async {
-            while super::latest(&room).is_some() {
+            while latest(&room).is_some() {
                 room_updates.recv().await.unwrap();
             }
         })
@@ -677,7 +721,7 @@ mod tests {
             .await
             .unwrap();
         let shows = |room: &matrix_sdk::Room, text: &str| {
-            super::latest(room).is_some_and(|latest| {
+            latest(room).is_some_and(|latest| {
                 matches!(
                     latest.body,
                     super::EventBody::Message { content, .. }
@@ -730,7 +774,7 @@ mod tests {
             .await
             .unwrap();
         tokio::time::timeout(super::Duration::from_secs(3), async {
-            while super::latest(&room).is_some() {
+            while latest(&room).is_some() {
                 room_updates.recv().await.unwrap();
             }
         })
@@ -756,12 +800,140 @@ mod tests {
         )
         .await;
         tokio::time::timeout(super::Duration::from_secs(3), async {
-            while super::latest(&room).is_some() {
+            while latest(&room).is_some() {
                 room_updates.recv().await.unwrap();
             }
         })
         .await
         .expect("the deletion cleared the edit from the room preview");
+    }
+
+    #[tokio::test]
+    async fn a_preview_warns_of_a_message_sent_in_the_clear_to_an_encrypted_room() {
+        use dirac_protocol::timeline::Shield;
+        use matrix_sdk::{
+            config::SyncSettings, ruma::room_id, test_utils::mocks::MatrixMockServer,
+        };
+        use serde_json::json;
+
+        let server = MatrixMockServer::new().await;
+        let client = server.client_builder().build().await;
+        let room_id = room_id!("!room:example.org");
+        let room = crate::account::fake::sync_joined_room(&server, &client, room_id).await;
+        let mut room_updates = client.room_info_notable_update_receiver();
+        client
+            .latest_events()
+            .await
+            .unwrap()
+            .listen_to_room(room_id)
+            .await
+            .unwrap();
+        let mut told = async |id: &str, state: serde_json::Value| {
+            server
+                .mock_sync()
+                .ok_json(json!({
+                    "next_batch": id,
+                    "rooms": { "join": { room_id: {
+                        "state": { "events": state },
+                        "timeline": { "events": [{
+                            "type": "m.room.message", "event_id": id,
+                            "sender": "@writer:example.org", "origin_server_ts": 1,
+                            "content": { "msgtype": "m.text", "body": "hello" },
+                        }] },
+                    } } }
+                }))
+                .mock_once()
+                .mount()
+                .await;
+            client.sync_once(SyncSettings::default()).await.unwrap();
+            tokio::time::timeout(super::Duration::from_secs(3), async {
+                loop {
+                    let latest = super::latest(&room, &super::MembersTold::default()).await;
+                    if let Some(latest) = latest.filter(|l| l.event_id.as_deref() == Some(id)) {
+                        return latest;
+                    }
+                    room_updates.recv().await.unwrap();
+                }
+            })
+            .await
+            .expect("the message became the room preview")
+        };
+        assert_eq!(told("$open", json!([])).await.shield, None);
+        let encryption = json!([{
+            "type": "m.room.encryption", "state_key": "", "event_id": "$encryption",
+            "sender": "@writer:example.org", "origin_server_ts": 1,
+            "content": { "algorithm": "m.megolm.v1.aes-sha2" },
+        }]);
+        let clear = told("$clear", encryption).await;
+        assert_eq!(clear.shield, Some(Shield::SentInClear));
+    }
+
+    #[tokio::test]
+    async fn a_preview_names_a_sender_who_is_no_hero_of_the_room() {
+        use matrix_sdk::{
+            config::SyncSettings, ruma::room_id, test_utils::mocks::MatrixMockServer,
+        };
+        use serde_json::json;
+
+        let server = MatrixMockServer::new().await;
+        let client = server.client_builder().build().await;
+        let room_id = room_id!("!room:example.org");
+        let room = crate::account::fake::sync_joined_room(&server, &client, room_id).await;
+        let mut room_updates = client.room_info_notable_update_receiver();
+        client
+            .latest_events()
+            .await
+            .unwrap()
+            .listen_to_room(room_id)
+            .await
+            .unwrap();
+        server
+            .mock_sync()
+            .ok_json(json!({
+                "next_batch": "named",
+                "rooms": { "join": { room_id: {
+                    "summary": { "m.heroes": ["@other:example.org"] },
+                    "state": { "events": [{
+                        "type": "m.room.member", "event_id": "$writer",
+                        "state_key": "@writer:example.org", "sender": "@writer:example.org",
+                        "origin_server_ts": 1,
+                        "content": {
+                            "membership": "join", "displayname": "Wren",
+                            "avatar_url": "mxc://example.org/wren",
+                        },
+                    }] },
+                    "timeline": { "events": [{
+                        "type": "m.room.message", "event_id": "$hello",
+                        "sender": "@writer:example.org", "origin_server_ts": 2,
+                        "content": { "msgtype": "m.text", "body": "hello" },
+                    }] },
+                } } }
+            }))
+            .mock_once()
+            .mount()
+            .await;
+        client.sync_once(SyncSettings::default()).await.unwrap();
+        let requests = server.server().received_requests().await.unwrap().len();
+        let told = super::MembersTold::default();
+        let latest = tokio::time::timeout(super::Duration::from_secs(3), async {
+            loop {
+                if let Some(latest) = super::latest(&room, &told).await {
+                    return latest;
+                }
+                room_updates.recv().await.unwrap();
+            }
+        })
+        .await
+        .expect("the message became the room preview");
+        let sender = latest.sender_profile.expect("the sender is known");
+        assert_eq!(sender.user_id, "@writer:example.org");
+        assert_eq!(sender.display_name.as_deref(), Some("Wren"));
+        assert_eq!(sender.avatar_url.as_deref(), Some("mxc://example.org/wren"));
+        assert_eq!(
+            server.server().received_requests().await.unwrap().len(),
+            requests,
+            "nothing was asked for it"
+        );
     }
 
     fn device(user: &str, device: &str, intent: Option<&str>) -> CallDevice {

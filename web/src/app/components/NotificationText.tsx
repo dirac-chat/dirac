@@ -6,6 +6,7 @@ import { useMember } from '../hooks/useMembers';
 import { useNotificationSettings } from '../hooks/useNotificationSettings';
 import { useBlockedMentionsSet } from '../hooks/useBlockedMentions';
 import { getMxIdLocalPart } from '../utils/matrix';
+import { inWrittenOrder, setsDirection } from '../utils/linkWords';
 import {
   HighlightTerm,
   htmlTextHighlightRanges,
@@ -120,13 +121,14 @@ export function NotificationText({
   // Both kinds of matches are found in the unsplit text and then composed: a
   // keyword or URL cannot break a search phrase.
   const marks = composeMarks(ranges, searchRanges);
-  const renderRange = (start: number, end: number): ReactNode =>
-    markedText(text, start, end, marks, render);
+  const renderRange = (start: number, end: number, renderPart = render): ReactNode =>
+    markedText(text, start, end, marks, renderPart);
   if (!linkifyOpts) return <>{renderRange(0, text.length)}</>;
   // Tokenize before adding marks so a keyword inside a URL never splits its href.
   const options = new Options(linkifyOpts, ({ tagName, attributes, content }) =>
     React.createElement(tagName, attributes, content)
   );
+  const apart = setsDirection(text) || undefined;
   let offset = 0;
   const children = tokenize(text).map((token) => {
     const start = offset;
@@ -137,10 +139,10 @@ export function NotificationText({
     if (React.isValidElement<{ children?: ReactNode; 'data-mention-id'?: string }>(link)) {
       return React.cloneElement(
         link,
-        { key: start },
+        { key: start, ...(apart && { 'data-apart': true }) },
         link.props['data-mention-id'] || link.props.children !== token.toString()
           ? link.props.children
-          : renderRange(start, offset)
+          : renderRange(start, offset, (part) => render(inWrittenOrder(part)))
       );
     }
     return <React.Fragment key={start}>{renderRange(start, offset)}</React.Fragment>;

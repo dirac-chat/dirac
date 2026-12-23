@@ -1,8 +1,7 @@
 import { darkTheme, lightTheme } from 'folds';
 import { createContext, useContext, useSyncExternalStore } from 'react';
-import { settingsAtom } from '../state/settings';
-import { useSetting } from '../state/hooks/settings';
-import { resolveTheme, resolveThemeId, ThemeKind } from './themePreference';
+import { useSetting } from '../state/preferences';
+import { resolveTheme, resolveThemeId, type ThemeChoice, ThemeKind } from './themePreference';
 
 export { ThemeKind } from './themePreference';
 
@@ -13,19 +12,10 @@ export type Theme = {
 
 export const LightTheme: Theme = { id: lightTheme, kind: ThemeKind.Light };
 export const DarkTheme: Theme = { id: darkTheme, kind: ThemeKind.Dark };
-
-const themes = [LightTheme, DarkTheme];
-const themeNames: Record<string, string> = {
-  [LightTheme.id]: 'Light',
-  [DarkTheme.id]: 'Dark',
-};
 const byKind = {
   [ThemeKind.Light]: LightTheme,
   [ThemeKind.Dark]: DarkTheme,
 };
-
-export const useThemes = (): Theme[] => themes;
-export const useThemeNames = (): Record<string, string> => themeNames;
 export const getTheme = (id: string | undefined, fallback: ThemeKind): Theme =>
   byKind[resolveThemeId(id, fallback)];
 
@@ -40,14 +30,16 @@ const subscribeToSystemTheme = (onChange: () => void) => {
 export const useSystemThemeKind = (): ThemeKind =>
   useSyncExternalStore(subscribeToSystemTheme, getSystemTheme);
 
+export const useThemeChoice = (): ThemeChoice => {
+  const [theme] = useSetting('theme');
+  const [whenLight] = useSetting('themeWhenLight');
+  const [whenDark] = useSetting('themeWhenDark');
+  return { theme, whenLight, whenDark };
+};
+
 export const useActiveTheme = (): Theme => {
   const systemTheme = useSystemThemeKind();
-  const [useSystemTheme] = useSetting(settingsAtom, 'useSystemTheme');
-  const [themeId] = useSetting(settingsAtom, 'themeId');
-  const [lightThemeId] = useSetting(settingsAtom, 'lightThemeId');
-  const [darkThemeId] = useSetting(settingsAtom, 'darkThemeId');
-
-  return byKind[resolveTheme({ useSystemTheme, themeId, lightThemeId, darkThemeId }, systemTheme)];
+  return byKind[resolveTheme(useThemeChoice(), systemTheme)];
 };
 
 const ThemeContext = createContext<Theme | null>(null);

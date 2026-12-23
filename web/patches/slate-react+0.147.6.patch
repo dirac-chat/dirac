@@ -1,5 +1,5 @@
 diff --git a/node_modules/slate-react/dist/index.es.js b/node_modules/slate-react/dist/index.es.js
-index a847c87..70fbe60 100644
+index a847c87..cbc103d 100644
 --- a/node_modules/slate-react/dist/index.es.js
 +++ b/node_modules/slate-react/dist/index.es.js
 @@ -3084,10 +3084,30 @@ const Editable = /*#__PURE__*/forwardRef((props, forwardedRef) => {
@@ -117,7 +117,29 @@ index a847c87..70fbe60 100644
          return;
        }
        // COMPAT: If the current `activeElement` is still the previous
-@@ -4665,6 +4719,19 @@ const isInSlateText = node => {
+@@ -4355,6 +4409,21 @@ const Editable = /*#__PURE__*/forwardRef((props, forwardedRef) => {
+         if (ReactEditor.isComposing(editor) && (nativeEvent.isComposing === false || isDeletingInVoid(editor, nativeEvent))) {
+           setComposing(false);
+         }
++        // Dirac patch: a key acts on what is selected on the page now, not on
++        // what was up to a tenth of a second ago (see `onDOMSelectionChange`).
++        const root = ReactEditor.findDocumentOrShadowRoot(editor);
++        const domSelection = getSelection(root);
++        if (!IS_ANDROID && domSelection && root.activeElement === ref.current && previousSelection.current === editor.selection && previousChildren.current === editor.children && !state.isUpdatingSelection && !state.isDraggingInternally && !ReactEditor.isComposing(editor) && !IS_NODE_MAP_DIRTY.get(editor) && !isSameDomSelection(state.seenDomSelection, domSelection) && ReactEditor.hasEditableTarget(editor, domSelection.anchorNode) && ReactEditor.hasTarget(editor, domSelection.focusNode)) {
++          const range = ReactEditor.toSlateRange(editor, domSelection, {
++            exactMatch: false,
++            suppressThrow: true
++          });
++          if (range && !(editor.selection && Range.equals(range, editor.selection))) {
++            state.pendingSelection = null;
++            state.seenDomSelection = domSelectionPoints(domSelection);
++            Transforms.select(editor, range);
++          }
++        }
+         if (isEventHandled(event, attributes.onKeyDown) || ReactEditor.isComposing(editor)) {
+           return;
+         }
+@@ -4665,6 +4734,19 @@ const isInSlateText = node => {
    var _node$parentElement2;
    return isDOMNode(node) && node.nodeType === node.TEXT_NODE && !!((_node$parentElement2 = node.parentElement) !== null && _node$parentElement2 !== void 0 && _node$parentElement2.closest('[data-slate-string], [data-slate-zero-width]'));
  };

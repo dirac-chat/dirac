@@ -13,9 +13,8 @@ import { roomAvatarMxc } from '../../state/rooms';
 import { memberName, useMember } from '../../hooks/useMembers';
 import { StateEvent } from '../../../types/matrix/room';
 import { timeDateAndTime } from '../../utils/time';
-import { useSetting, useTimeZone } from '../../state/hooks/settings';
-import { settingsAtom } from '../../state/settings';
-import { InviteUserPrompt } from '../invite-user-prompt';
+import { useSetting, useTimeZone } from '../../state/preferences';
+import { InvitePeople } from '../../features/invite-people';
 
 export type RoomIntroProps = {
   room: RoomSummary;
@@ -29,8 +28,8 @@ export const RoomIntro = as<'div', RoomIntroProps>(({ room, details, direct, ...
   const { navigateRoom } = useRoomNavigate();
   const canInvite = useOwnPermissions(details).action('invite');
   const [invitePrompt, setInvitePrompt] = useState(false);
-  const [hour24Clock] = useSetting(settingsAtom, 'hour24Clock');
-  const [dateFormatString] = useSetting(settingsAtom, 'dateFormatString');
+  const [hour24Clock] = useSetting('clock24');
+  const [dateFormatString] = useSetting('dateFormat');
   const timeZone = useTimeZone();
   const createEvent = useStreamItem(
     'roomState',
@@ -94,7 +93,7 @@ export const RoomIntro = as<'div', RoomIntroProps>(({ room, details, direct, ...
             <Text size="B300">Invite Member</Text>
           </Button>
           {invitePrompt && (
-            <InviteUserPrompt roomId={room.roomId} requestClose={() => setInvitePrompt(false)} />
+            <InvitePeople roomId={room.roomId} requestClose={() => setInvitePrompt(false)} />
           )}
           {typeof prevRoomId === 'string' &&
             (prevRoom?.membership === 'joined' ? (

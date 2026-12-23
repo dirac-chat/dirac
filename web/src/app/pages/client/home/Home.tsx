@@ -1,14 +1,4 @@
-import React, {
-  MouseEventHandler,
-  RefObject,
-  forwardRef,
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-} from 'react';
+import React, { MouseEventHandler, RefObject, forwardRef, useMemo, useRef, useState } from 'react';
 import {
   Avatar,
   Box,
@@ -41,7 +31,6 @@ import {
   NavLink,
 } from '../../../components/nav';
 import {
-  getHomeCreatePath,
   getHomeInvitesPath,
   getHomeNewChatPath,
   getHomeNotificationsPath,
@@ -49,7 +38,6 @@ import {
   getHomeRoomPath,
 } from '../../pathUtils';
 import {
-  useHomeCreateSelected,
   useHomeNewChatSelected,
   useHomeSearchSelected,
   useHomeSelected,
@@ -61,12 +49,14 @@ import {
 import { useSelectedRoom } from '../../../hooks/router/useSelectedRoom';
 import { useSelectedThread } from '../../../hooks/router/useSelectedThread';
 import { useRoomThreadNavigation } from '../../../hooks/router/useRoomThreadNavigation';
+import { ExploreEntry } from '../../../features/explore-rooms';
 import { useHomeRooms } from './useHomeRooms';
 import { useDirectRooms } from '../direct/useDirectRooms';
+import { useListOrigins } from '../../../hooks/useListOrigins';
 import { useRoomList, useRooms } from '../../../hooks/useRooms';
 import { MarkAsReadMenuItem } from '../../../components/MarkAsReadMenuItem';
 import { aliasOrRoomId, byActivity, byName } from '../../../state/rooms';
-import { VirtualTile } from '../../../components/virtualizer';
+import { VirtualTile, withHeldRows } from '../../../components/virtualizer';
 import {
   PinnedRoomsCategory,
   RoomNavCategoryButton,
@@ -84,6 +74,7 @@ import { PageNav, PageNavHeader, PageNavContent } from '../../../components/page
 import { useRoomsUnread } from '../../../state/hooks/unread';
 import { useClosedNavCategoriesAtom } from '../../../state/hooks/closedNavCategories';
 import { stopPropagation } from '../../../utils/keyboard';
+import { useOpenCreateBox } from '../../../state/createBox';
 import { navigateAfterModalHistory } from '../../../hooks/useModalHistoryClose';
 import {
   RoomsNotificationPreferences,
@@ -96,7 +87,8 @@ import { usePinnedRoomIds, usePinnedRooms } from '../../../hooks/usePinnedRooms'
 import { PopOut } from '../../../components/popout';
 import { TouchReach } from '../../../styles/TouchReach.css';
 import { UnreadBadge, unreadWords } from '../../../components/unread-badge';
-import { WarmInviteSenders } from '../inbox/Invites';
+import { WarmInviteSenders } from '../inbox/useInvitations';
+import { waysToBeginAtom } from '../../../state/waysToBegin';
 
 type HomeMenuProps = {
   requestClose: () => void;
@@ -322,15 +314,14 @@ function SectionAdd({ label, pressed, onClick }: SectionAddProps) {
 
 /** The "+" of the Rooms section: create a room, or join one by its address. */
 function RoomsAdd() {
-  const navigate = useNavigate();
-  const createSelected = useHomeCreateSelected();
+  const create = useOpenCreateBox();
   const [anchor, setAnchor] = useState<RectCords>();
   const [openPrompt, prompt] = useJoinAddressPrompt(getHomeRoomPath);
   return (
     <>
       <SectionAdd
         label="Add a room"
-        pressed={!!anchor || createSelected}
+        pressed={!!anchor}
         onClick={(evt) => {
           const cords = evt.currentTarget.getBoundingClientRect();
           setAnchor((current) => (current ? undefined : cords));
@@ -366,7 +357,7 @@ function RoomsAdd() {
                     // Back would come to it again.
                     navigateAfterModalHistory(() => {
                       setAnchor(undefined);
-                      navigate(getHomeCreatePath());
+                      create({ kind: 'room' });
                     });
                   }}
                 >
@@ -397,6 +388,7 @@ function RoomsAdd() {
 
 function HomeEmpty() {
   const navigate = useNavigate();
+  const create = useOpenCreateBox();
   const [openJoinPrompt, joinPrompt] = useJoinAddressPrompt(getHomeRoomPath);
 
   return (
@@ -420,7 +412,7 @@ function HomeEmpty() {
                 Direct Message
               </Text>
             </Button>
-            <Button onClick={() => navigate(getHomeCreatePath())} variant="Secondary" size="300">
+            <Button onClick={() => create({ kind: 'room' })} variant="Secondary" size="300">
               <Text size="B300" truncate>
                 Create Room
               </Text>
@@ -437,41 +429,6 @@ function HomeEmpty() {
     </NavEmptyCenter>
   );
 }
-
-/**
- * Where each list starts in the scrolling element, kept current as the
- * sections above it change height (collapsing, pinning, an invite).
- */
-const useListOrigins = (
-  scrollRef: RefObject<HTMLDivElement | null>,
-  listRefs: RefObject<HTMLDivElement | null>[]
-): number[] => {
-  const [origins, setOrigins] = useState<number[]>(() => listRefs.map(() => 0));
-  const measure = useCallback(() => {
-    const scroll = scrollRef.current;
-    if (!scroll) return;
-    const top = scroll.getBoundingClientRect().top - scroll.scrollTop;
-    const next = listRefs.map((ref) =>
-      ref.current ? Math.round(ref.current.getBoundingClientRect().top - top) : 0
-    );
-    setOrigins((current) =>
-      current.length === next.length && current.every((value, i) => value === next[i])
-        ? current
-        : next
-    );
-    // The refs are stable; the list of them is made anew on every render.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [scrollRef]);
-  useLayoutEffect(measure);
-  useEffect(() => {
-    const content = scrollRef.current?.firstElementChild;
-    if (!content) return undefined;
-    const observer = new ResizeObserver(measure);
-    observer.observe(content);
-    return () => observer.disconnect();
-  }, [scrollRef, measure]);
-  return origins;
-};
 
 type VirtualRoomListProps = {
   roomIds: string[];
@@ -552,7 +509,10 @@ export function Home() {
   const selectedThreadId = useSelectedThread();
   const pinnedRoomIds = usePinnedRoomIds();
   const pinnedRooms = usePinnedRooms();
-  const noRoomToDisplay = rooms.length === 0 && directs.length === 0 && inviteCount === 0;
+  const noRooms = rooms.length === 0 && directs.length === 0;
+  // The page beside the list offers the ways to begin: the list then only
+  // says that it is empty.
+  const waysBeside = useAtomValue(waysToBeginAtom);
   const [closedCategories, setClosedCategories] = useAtom(useClosedNavCategoriesAtom());
 
   // Home is drawn again whenever a room changes, so that a renamed room, a
@@ -632,10 +592,13 @@ export function Home() {
 
   const visiblePinnedRooms = useMemo(() => {
     if (closedCategories.has(PINNED_CATEGORY_ID)) {
-      return sortedPinnedRooms.filter((roomId) => roomId === selectedRoomId);
+      return sortedPinnedRooms.filter(
+        (roomId) =>
+          roomId === selectedRoomId || shouldShowRoomWhenSectionCollapsed(roomToUnread.get(roomId))
+      );
     }
     return sortedPinnedRooms;
-  }, [closedCategories, sortedPinnedRooms, selectedRoomId]);
+  }, [closedCategories, sortedPinnedRooms, selectedRoomId, roomToUnread]);
 
   const visibleMutedRooms = useMemo(() => {
     if (closedCategories.has(MUTED_CATEGORY_ID)) {
@@ -654,17 +617,22 @@ export function Home() {
     roomListRef,
     mutedListRef,
   ]);
-  const virtualOptions = (roomIds: string[], scrollMargin: number) => ({
+  const virtualOptions = (
+    roomIds: string[],
+    listRef: RefObject<HTMLDivElement | null>,
+    scrollMargin: number
+  ) => ({
     count: roomIds.length,
     getScrollElement: () => scrollRef.current,
     estimateSize: () => 38,
     overscan: 10,
     scrollMargin,
     getItemKey: (index: number) => roomIds[index],
+    rangeExtractor: withHeldRows(listRef, (index) => roomIds[index]),
   });
-  const peopleVirtualizer = useVirtualizer(virtualOptions(sortedDirects, people));
-  const roomVirtualizer = useVirtualizer(virtualOptions(sortedRooms, roomsOrigin));
-  const mutedVirtualizer = useVirtualizer(virtualOptions(visibleMutedRooms, muted));
+  const peopleVirtualizer = useVirtualizer(virtualOptions(sortedDirects, peopleListRef, people));
+  const roomVirtualizer = useVirtualizer(virtualOptions(sortedRooms, roomListRef, roomsOrigin));
+  const mutedVirtualizer = useVirtualizer(virtualOptions(visibleMutedRooms, mutedListRef, muted));
 
   const handleCategoryClick = useCategoryHandler(setClosedCategories, (categoryId) =>
     closedCategories.has(categoryId)
@@ -685,10 +653,15 @@ export function Home() {
             <NotificationsNavItem />
             <InvitesNavItem />
             <MessageSearchNavItem />
+            <ExploreEntry />
           </NavCategory>
-          {noRoomToDisplay ? (
-            <HomeEmpty />
-          ) : (
+          {noRooms && waysBeside && (
+            <Text size="T300" priority="300" align="Center" style={{ padding: config.space.S400 }}>
+              No rooms yet
+            </Text>
+          )}
+          {noRooms && !waysBeside && inviteCount === 0 && <HomeEmpty />}
+          {(!noRooms || (!waysBeside && inviteCount > 0)) && (
             <>
               <PinnedRoomsCategory
                 roomIds={sortedPinnedRooms}

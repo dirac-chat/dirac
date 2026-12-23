@@ -5,7 +5,7 @@ import type { RecoveryNeed } from '../../../features/recovery/recoveryNeed';
 /**
  * What the shield on the rail points to: only what is known and needs the
  * user. Nothing under way or unknown makes it show, as keys still loading, a
- * check still running or one that failed: Settings > Devices tells those.
+ * check still running or one that failed: the settings tell those.
  */
 export const railNeed = (
   need: RecoveryNeed | undefined,

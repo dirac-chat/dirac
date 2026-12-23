@@ -12,6 +12,7 @@ import {
   keepLinkPreviewsOff,
   png,
 } from './support/homeserver.mjs';
+import { rightClick } from './support/rightClick.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
@@ -33,6 +34,8 @@ const PATIENCE = { timeout: 60_000 };
 const errors = [];
 const consoleLines = [];
 const done = {};
+/** First right clicks on a message that brought no menu: each is a fault. */
+let clicksWithoutMenu = 0;
 
 /**
  * Who the homeserver says is typing in a room, as another member's device
@@ -896,7 +899,8 @@ const run = async (page) => {
     ).setFiles({
       name,
       mimeType: 'image/png',
-      buffer: png(32, [120, 90, 50]),
+      // Larger than the smallest limit of the compression (`composerFixtures.ts`).
+      buffer: png(128, [120, 90, 50]),
     });
     await board.getByText(name).waitFor(PATIENCE);
   };
@@ -904,13 +908,17 @@ const run = async (page) => {
   const pickThreadReply = async (previous = openingQuestion, root = asked) => {
     const opener = timeline.locator(`[data-message-id="${previous}"]`);
     const rootRow = timeline.locator(`[data-message-id="${root}"]`);
-    await opener.click({ button: 'right', ...PATIENCE });
-    await page.getByText('Reply', { exact: true }).click(PATIENCE);
+    // In a room that had only just opened, Firefox once gave the press to the
+    // message and its menu to something else. Not known is to what, and why.
+    const openMenu = async (row, item) => {
+      if (!(await rightClick(row, item, PATIENCE))) clicksWithoutMenu += 1;
+      await item.click(PATIENCE);
+    };
+    await openMenu(opener, page.getByText('Reply', { exact: true }));
     const banner = quote.locator('..');
     await banner.getByText('what are you making?').waitFor(PATIENCE);
     const before = page.url();
-    await rootRow.click({ button: 'right', ...PATIENCE });
-    await page.getByText('Reply in Thread', { exact: true }).click(PATIENCE);
+    await openMenu(rootRow, page.getByText('Reply in Thread', { exact: true }));
     await banner.getByText('which plank?').waitFor(PATIENCE);
     await banner.getByText('Thread', { exact: true }).waitFor(PATIENCE);
     assert.equal(await banner.getByText('what are you making?').count(), 0);
@@ -1080,6 +1088,9 @@ const run = async (page) => {
   };
   const cancelHeldAttachment = async (card) => {
     await card.getByRole('button', { name: 'Cancel message' }).click();
+    // It waits beside the newer draft instead of going back into it.
+    await card.getByRole('button', { name: 'Put back' }).waitFor(PATIENCE);
+    await card.getByRole('button', { name: 'Delete' }).click();
     await card.waitFor({ state: 'detached', ...PATIENCE });
     await page.evaluate(() => window.refuse('timeline.sendAttachment'));
   };
@@ -1168,11 +1179,12 @@ const run = async (page) => {
         data.items.add(
           new File([new Uint8Array(bytes)], 'compression-pasted.png', { type: 'image/png' })
         );
-        document.activeElement.dispatchEvent(
-          new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true })
-        );
+        const paste = new ClipboardEvent('paste', { bubbles: true, cancelable: true });
+        // Firefox leaves out what a page gives it when it makes one.
+        Object.defineProperty(paste, 'clipboardData', { value: data });
+        document.activeElement.dispatchEvent(paste);
       },
-      [...png(32, [120, 90, 50])]
+      [...png(128, [120, 90, 50])]
     );
     await prompt.waitFor(PATIENCE);
     await eventually(() =>
@@ -1966,10 +1978,14 @@ const run = async (page) => {
   const workshopItem = mobile
     .locator(`[data-room-id="${workshop}"]`)
     .getByText('Workshop', { exact: true });
-  await galleryItem.click(PATIENCE);
-  const precedingRoom = mobile.url();
-  await workshopItem.click(PATIENCE);
-  const mainRoom = mobile.url();
+  // The address follows the press a moment later.
+  const openOnPhone = async (item, roomId) => {
+    await item.click(PATIENCE);
+    await mobile.waitForURL((url) => decodeURIComponent(url.hash).includes(roomId), PATIENCE);
+    return mobile.url();
+  };
+  const precedingRoom = await openOnPhone(galleryItem, gallery);
+  const mainRoom = await openOnPhone(workshopItem, workshop);
   await phoneMenu(mobileThreadRoot, 'Reply in Thread');
   await mobileQuote.locator('..').getByText('which plank?').waitFor(PATIENCE);
   const touchSticker = await nextSent(async () => {
@@ -2006,6 +2022,7 @@ try {
     console.error(['URL', page.url()].join(': '));
     console.error(['PAGE', text.slice(-1500)].join(': '));
     console.error(['ERRORS', JSON.stringify(errors)].join(': '));
+    console.error(['CLICKS WITHOUT A MENU', clicksWithoutMenu].join(': '));
     console.error(['CONSOLE', ...lines].join(' | '));
     if (process.env.ROOM_TEST_SCREENSHOT) {
       await page.screenshot({ path: process.env.ROOM_TEST_SCREENSHOT }).catch(() => undefined);
@@ -2014,8 +2031,10 @@ try {
     }
     throw error;
   }
-  console.log(JSON.stringify({ browser: browserName, ...done }));
   await context.close();
+  console.log(JSON.stringify({ browser: browserName, ...done, clicksWithoutMenu }));
+  // The rest ran all the same; what the page showed is printed above.
+  if (clicksWithoutMenu > 0) process.exitCode = 1;
 } finally {
   await browser.close();
 }

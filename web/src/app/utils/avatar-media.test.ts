@@ -9,6 +9,8 @@ import {
   removeAvatarMedia,
 } from './avatar-media-store';
 import { avatarMxc, avatarSize, avatarSource, localAvatar } from './media/avatarSource';
+import { avatarKeys } from './media/loadAvatarMedia';
+import type { MediaClient } from './media/mediaClient';
 import {
   buildMediaCacheKey,
   clearMediaCache,
@@ -165,6 +167,31 @@ test('avatar variants normalize legacy/authenticated URLs and measured DPR sizes
       ),
     /Untrusted/
   );
+});
+
+test('a banner is asked for whole, and kept apart from the picture at its address', () => {
+  const asked: unknown[] = [];
+  const server = 'https://matrix.example';
+  const from = {
+    getHomeserverUrl: () => server,
+    getUserId: () => '@a:a.example',
+    mxcUrlToHttp: (...args: unknown[]) => {
+      asked.push(args.slice(1, 4));
+      return `${server}/_matrix/client/v1/media/thumbnail/a.example/b?width=${args[1]}&method=${args[3]}`;
+    },
+  } as unknown as MediaClient;
+  const options = { size: 64, animated: true, authentication: true };
+  const picture = avatarKeys(from, 'mxc://a.example/b', options);
+  const banner = avatarKeys(from, 'mxc://a.example/b', { ...options, banner: true });
+  assert.deepEqual(asked, [
+    [64, 64, 'crop'],
+    [800, 600, 'scale'],
+  ]);
+  assert.equal(new Set([picture.disk, banner.disk]).size, 2);
+  assert.equal(new Set([picture.memory, banner.memory]).size, 2);
+  const uploaded = (which: boolean) =>
+    avatarKeys(from, 'mxc://a.example/b', { ...options, size: 512, banner: which }, true).disk;
+  assert.notEqual(uploaded(true), uploaded(false));
 });
 
 test('memory pools isolate avatar budgets and include avatar cross-pool reads', async () => {

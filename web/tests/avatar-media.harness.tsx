@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { MemoryRouter } from 'react-router-dom';
 import { Avatar } from 'folds';
 import { createStore, Provider } from 'jotai';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { MediaClient } from '../src/app/utils/media/mediaClient';
 import { MediaClientProvider } from '../src/app/hooks/useMediaClient';
 import { AccountProvider, BackendProvider } from '../src/backend/hooks';
@@ -10,11 +11,10 @@ import type { Replica } from '../src/backend/replica';
 import { MediaConfigProvider } from '../src/app/hooks/useMediaConfig';
 import { ScreenSizeProvider, getScreenSize } from '../src/app/hooks/useScreenSize';
 import { UserAvatar } from '../src/app/components/user-avatar';
-import { UserHero } from '../src/app/components/user-profile/UserHero';
-import { AvatarUpload, AvatarOptimizationSwitch } from '../src/app/components/avatar/AvatarUpload';
-import { useSetting } from '../src/app/state/hooks/settings';
+import { Who } from '../src/app/features/person-card/Who';
+import { PictureRow } from '../src/app/features/preferences/PictureRow';
+import { LightTheme, ThemeContextProvider } from '../src/app/hooks/useTheme';
 import { settingsAtom } from '../src/app/state/settings';
-import { useFilePicker } from '../src/app/hooks/useFilePicker';
 import {
   loadAvatarMedia,
   avatarKeys,
@@ -71,6 +71,8 @@ const backend = {
       canceledUploads.add(params.progress);
       return {};
     }
+    if (command === 'raw.request' && params.path === '/_matrix/client/v1/media/config')
+      return { 'm.upload.size': 50_000_000 };
     if (command !== 'media.upload') throw new Error(`Unexpected command ${command}`);
     const file = staged.get(params.file.id);
     staged.delete(params.file.id);
@@ -86,48 +88,40 @@ const backend = {
   onEvent: () => () => undefined,
 };
 const replica = { client: backend } as unknown as Replica;
+const queries = new QueryClient();
 const providers = (child: React.ReactNode) => (
   <Provider store={store}>
-    <BackendProvider replica={replica}>
-      <AccountProvider account="@avatar:test">
-        <MemoryRouter>
-          <ScreenSizeProvider value={getScreenSize(window.innerWidth)}>
-            <MediaClientProvider value={mx}>
-              <MediaConfigProvider value={{ 'm.upload.size': 50_000_000 }}>
-                {child}
-              </MediaConfigProvider>
-            </MediaClientProvider>
-          </ScreenSizeProvider>
-        </MemoryRouter>
-      </AccountProvider>
-    </BackendProvider>
+    <QueryClientProvider client={queries}>
+      <BackendProvider replica={replica}>
+        <AccountProvider account="@avatar:test">
+          <MemoryRouter>
+            <ScreenSizeProvider value={getScreenSize(window.innerWidth)}>
+              <MediaClientProvider value={mx}>
+                <MediaConfigProvider value={{ 'm.upload.size': 50_000_000 }}>
+                  <ThemeContextProvider value={LightTheme}>{child}</ThemeContextProvider>
+                </MediaConfigProvider>
+              </MediaClientProvider>
+            </ScreenSizeProvider>
+          </MemoryRouter>
+        </AccountProvider>
+      </BackendProvider>
+    </QueryClientProvider>
   </Provider>
 );
 const options = { size: 64, animated: true, authentication: true };
+/** A picture as the settings change it, saved by its address. */
 function UploadHarness() {
-  const [item, setItem] = React.useState<any>();
-  const [result, setResult] = React.useState('');
-  const [optimize] = useSetting(settingsAtom, 'optimizeAvatars');
-  const select = useFilePicker(
-    (file) => setItem({ id: crypto.randomUUID(), file, optimize }),
-    false
-  );
+  const [saved, setSaved] = React.useState<string>();
   return (
     <>
-      <AvatarOptimizationSwitch />
-      <button onClick={() => select('image/*')}>Select avatar</button>
-      {item && (
-        <AvatarUpload
-          key={item.id}
-          item={item}
-          onComplete={(_mxc, label) => {
-            setResult(label);
-            setItem(undefined);
-          }}
-          onRemove={() => setItem(undefined)}
-        />
-      )}
-      <div id="result">{result}</div>
+      <PictureRow
+        title="Picture"
+        of="Me"
+        face={null}
+        has={!!saved}
+        save={async (url) => setSaved(url)}
+      />
+      <div id="result">{saved}</div>
     </>
   );
 }
@@ -159,7 +153,17 @@ const file = async (name: string) => {
     ),
   unmount: () => root.render(providers(null)),
   hero: () =>
-    root.render(providers(<UserHero userId="@avatar:test" avatarUrl="mxc://server/hero" />)),
+    root.render(
+      providers(
+        <Who
+          userId="@avatar:test"
+          name="Avatar"
+          picture="mxc://server/hero"
+          presence={undefined}
+          verified={false}
+        />
+      )
+    ),
   upload: () => root.render(providers(<UploadHarness />)),
   uploads: () => uploads,
   failUpload: (value: boolean) => {

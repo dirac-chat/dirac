@@ -65,7 +65,7 @@ const locators = {
   ],
   login: ['button[type="submit"]'],
   settings: ['[data-testid="account-tab"]', nativeButton('Settings')],
-  logout: ['', nativeButton('Logout'), nativeText('Logout')],
+  logout: ['', nativeButton('Log out'), nativeText('Log out')],
   send: ['button[aria-label="Send"]', nativeButton('Send')],
   call: ['[data-testid="room-call"]:enabled', `${nativeButton('Start Call')}[@enabled="true"]`],
 };
@@ -210,7 +210,7 @@ async function hoverButton(tooltip) {
 
 const logoutSteps = {
   settings: 'open Settings for the signed-in account',
-  control: 'find Logout in Settings',
+  control: 'find Log out in Settings',
   dialog: 'observe the logout confirmation',
   done: 'confirm logout and see the signed-out screen',
 };
@@ -220,13 +220,13 @@ async function logout() {
   await click(locators.settings);
   if (mac) {
     checkpoint = logoutSteps.control;
-    // macOS exposes the footer's caption as an accessibility title.
+    // macOS exposes the entry's caption as an accessibility title.
     await click(locators.logout);
     checkpoint = logoutSteps.dialog;
     await first(['', nativeTextContaining('about to log out')]);
   } else {
     checkpoint = 'open the logout confirmation';
-    await clickText('Logout');
+    await clickText('Log out', '[data-settings-menu] button');
     await waitText('You’re about to log out. Are you sure?');
   }
   checkpoint = logoutSteps.done;
@@ -239,7 +239,7 @@ async function logout() {
 
 async function captureLogoutEvidence(tier) {
   if (!mac || !session || !Object.values(logoutSteps).includes(checkpoint)) return;
-  const labels = ['Settings', 'Devices', 'Logout', 'Cancel', 'Homeserver'];
+  const labels = ['Settings', 'Devices & Encryption', 'Log out', 'Logout', 'Cancel', 'Homeserver'];
   const readings = await Promise.allSettled(labels.map(textPresent));
   results.tiers[tier].controls = Object.fromEntries(
     labels.map((label, index) => [label, readings[index].value ?? null])

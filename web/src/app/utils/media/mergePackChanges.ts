@@ -23,7 +23,7 @@ export const mergePackChanges = (
 ): PackContent => {
   if (!isPackDeleted(base) && isPackDeleted(current)) {
     throw new Error(
-      'This pack changed while you were editing: it was deleted or reset. Reopen it before making changes.'
+      'This pack was deleted elsewhere while you were changing it. Discard your changes.'
     );
   }
   const merge = (
@@ -37,7 +37,7 @@ export const mergePackChanges = (
       if (equal(was, wanted)) return;
       if (!equal(was, is) && !equal(wanted, is)) {
         throw new Error(
-          `“${key}” changed while you were editing. Reopen the pack to review the latest version before applying.`
+          `“${key}” was changed elsewhere while you were changing it. Discard your changes to see it as it is now.`
         );
       }
       if (wanted === undefined) delete result[key];

@@ -84,6 +84,7 @@ try {
 
   const timelineText = (text) => () => page.getByTestId('timeline').getByText(text).first();
   const list = () => page.getByTestId('home-room-list');
+  const boxOf = (title) => page.locator('form[data-create]').getByRole('heading', { name: title });
   const urlOf = (address) => new RegExp(`^${escape(base)}/${escape(address)}$`);
   const at = (address) => urlOf(address);
 
@@ -135,30 +136,41 @@ try {
     [
       `#/direct/create/?userId=${enc(stranger.userId)}`,
       at(`#/home/new-chat/?userId=${enc(stranger.userId)}`),
-      () => page.locator('input[name="userIdInput"]'),
+      () => page.getByRole('button', { name: 'Start chat' }),
     ],
     [
       `#/direct/cr%65ate/?userId=${enc(stranger.userId)}`,
       at(`#/home/new-chat/?userId=${enc(stranger.userId)}`),
-      () => page.locator('input[name="userIdInput"]'),
+      () => page.getByRole('button', { name: 'Start chat' }),
     ],
     [
       `#/direct/create//?userId=${enc(stranger.userId)}`,
       at(`#/home/new-chat/?userId=${enc(stranger.userId)}`),
-      () => page.locator('input[name="userIdInput"]'),
+      () => page.getByRole('button', { name: 'Start chat' }),
     ],
-    ['#/inbox/', at('#/home/notifications/'), () => page.getByText('Notification Messages')],
+    [
+      '#/inbox/',
+      at('#/home/notifications/'),
+      () => page.getByRole('heading', { name: 'Notifications', exact: true }),
+    ],
     [
       '#/inbox/notifications/?only=highlight',
       at('#/home/notifications/?only=highlight'),
-      () => page.getByText('Notification Messages'),
+      () => page.getByRole('heading', { name: 'Notifications', exact: true }),
     ],
     ['#/inbox/invites/', at('#/home/invites/'), () => page.getByText('Address Invite')],
     ['#/inbox/invites//', at('#/home/invites/'), () => page.getByText('Address Invite')],
     ['#/inbox/inv%69tes/', at('#/home/invites/'), () => page.getByText('Address Invite')],
-    ['#/%69nbox/', at('#/home/notifications/'), () => page.getByText('Notification Messages')],
+    [
+      '#/%69nbox/',
+      at('#/home/notifications/'),
+      () => page.getByRole('heading', { name: 'Notifications', exact: true }),
+    ],
     ['#/home/join/', at('#/home/'), () => list()],
     ['#/home/j%6Fin/', at('#/home/'), () => list()],
+    // What creates something opens its box over the start page.
+    ['#/create', at('#/home/'), () => boxOf('Create a space')],
+    ['#/home/create/', at('#/home/'), () => boxOf('Create a room')],
   ];
 
   // Each opened cold, as a bookmark or a link from elsewhere.
@@ -196,6 +208,39 @@ try {
   const wrong = results.filter((result) => !result.arrived || !result.settled || !result.left);
   assert.deepEqual(wrong, [], 'old addresses that did not arrive, settle or let Back leave');
 
+  // Followed inside the app, such an address opens the box over the room that
+  // is open; Escape closes it, and Back leads out of the room as before.
+  await page.close();
+  page = await context.newPage();
+  page.on('pageerror', (error) => errors.push(error.message));
+  await page.goto(`${base}/#/home/${enc(lounge)}/`);
+  await timelineText('Lounge for old addresses')().waitFor(PATIENCE);
+  await list().locator(`[data-room-id="${chat}"]`).click(PATIENCE);
+  await timelineText('Chat for old addresses')().waitFor(PATIENCE);
+  const room = page.url();
+  await page.evaluate(() => {
+    const kept = document.querySelector('[data-testid="timeline"]');
+    kept?.setAttribute('data-kept', 'true');
+    const link = document.createElement('a');
+    link.href = '#/create';
+    document.body.append(link);
+    link.click();
+    link.remove();
+  });
+  await boxOf('Create a space').waitFor(PATIENCE);
+  assert.equal(page.url(), room, 'the room under the box keeps its address');
+  assert.equal(await page.locator('[data-testid="timeline"][data-kept]').count(), 1);
+  await page.keyboard.press('Escape');
+  await boxOf('Create a space').waitFor({ state: 'detached', ...PATIENCE });
+  assert.equal(page.url(), room);
+  // The browser made an entry for the address, which is the room's now.
+  await page.goBack({ waitUntil: 'commit' });
+  await page.waitForTimeout(500);
+  assert.equal(page.url(), room, 'the address is not opened again');
+  assert.equal(await boxOf('Create a space').count(), 0);
+  await page.goBack({ waitUntil: 'commit' });
+  await timelineText('Lounge for old addresses')().waitFor(PATIENCE);
+
   // An old address with Add Account in its query: the dialog opens over the
   // Home page it leads to, and Cancel leaves that page, not the old address.
   /** @type {[string, RegExp, RegExp, () => import('playwright-core').Locator][]} */
@@ -211,7 +256,7 @@ try {
       '#/inbox/?addAccount=1',
       at('#/home/notifications/?addAccount=1'),
       at('#/home/notifications/'),
-      () => page.getByText('Notification Messages'),
+      () => page.getByRole('heading', { name: 'Notifications', exact: true }),
     ],
   ];
   // eslint-disable-next-line no-restricted-syntax
@@ -264,7 +309,7 @@ try {
     [
       '#/inbox/?loginToken=forged-token-for-test',
       at('#/home/notifications/'),
-      () => page.getByText('Notification Messages'),
+      () => page.getByRole('heading', { name: 'Notifications', exact: true }),
     ],
   ];
   // eslint-disable-next-line no-restricted-syntax

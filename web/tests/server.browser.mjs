@@ -13,6 +13,7 @@ import { launchBackendBrowser } from './support/backendBrowser.mjs';
 import { closeTabsWhileLoading } from './support/closedTab.mjs';
 import { SERVER_SECRET, diracServer, onServerSignIn } from './support/diracServer.mjs';
 import { device, eventually, png, say } from './support/homeserver.mjs';
+import { openSettings, settingRow } from './support/openSettings.mjs';
 
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
 const accounts = JSON.parse(process.env.DIRAC_TEST_ACCOUNTS ?? '[]');
@@ -335,12 +336,10 @@ const run = async () => {
     await dropped.close();
   }
 
-  // Sign Out in the General settings ends the session of every tab of this
-  // browser.
-  await again.getByTestId('account-tab').click();
-  await again.getByRole('button', { name: 'General', exact: true }).click(PATIENCE);
-  await again.getByText('Sign Out of This Server', { exact: true }).waitFor(PATIENCE);
-  await again.getByRole('button', { name: 'Sign Out', exact: true }).click();
+  // Signing out in the settings of this browser ends the session of every
+  // tab of it.
+  await openSettings(again, 'This Browser', PATIENCE);
+  await settingRow(again, 'signOutServer').getByRole('button', { name: 'Sign out' }).click();
   await again.waitForURL(onSignIn, PATIENCE);
   const signedOut = await tab(context, 'signed out');
   await signedOut.goto(`${base}/`);

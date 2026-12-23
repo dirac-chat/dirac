@@ -136,37 +136,41 @@ export function HomeTab({
     });
   };
 
+  // The menu is beside the tile, not in it: a click in it must not open Home
+  // (React passes events up through the menu's portal).
   return (
-    <SidebarItem
-      ref={buttonRef}
-      active={homeSelected}
-      as="button"
-      type="button"
-      onClick={handleHomeClick}
-      // On the tile, not its picture: a touch lands on the tile's touch
-      // target, above the picture, and a long press's menu with it.
-      onContextMenu={handleContextMenu}
-      data-testid="home-tab"
-      data-account-current={current ? 'true' : undefined}
-      aria-label={nameWithUnread(label ? `${label}: Home` : 'Home', homeUnread)}
-    >
-      <SidebarItemTooltip tooltip={label ?? 'Home'}>
-        {(triggerRef) => (
-          <SidebarAvatar
-            ref={triggerRef}
-            className={avatarClassName}
-            outlined={!avatar}
-            data-touch-menu
-          >
-            {avatar ?? <Icon src={Icons.Home} filled={homeSelected} />}
-          </SidebarAvatar>
+    <>
+      <SidebarItem
+        ref={buttonRef}
+        active={homeSelected}
+        as="button"
+        type="button"
+        onClick={handleHomeClick}
+        // On the tile, not its picture: a touch lands on the tile's touch
+        // target, above the picture, and a long press's menu with it.
+        onContextMenu={handleContextMenu}
+        data-testid="home-tab"
+        data-account-current={current ? 'true' : undefined}
+        aria-label={nameWithUnread(label ? `${label}: Home` : 'Home', homeUnread)}
+      >
+        <SidebarItemTooltip tooltip={label ?? 'Home'}>
+          {(triggerRef) => (
+            <SidebarAvatar
+              ref={triggerRef}
+              className={avatarClassName}
+              outlined={!avatar}
+              data-touch-menu
+            >
+              {avatar ?? <Icon src={Icons.Home} filled={homeSelected} />}
+            </SidebarAvatar>
+          )}
+        </SidebarItemTooltip>
+        {homeUnread && (
+          <SidebarItemBadge hasCount={homeUnread.total > 0}>
+            <UnreadBadge highlight={homeUnread.highlight > 0} count={homeUnread.total} />
+          </SidebarItemBadge>
         )}
-      </SidebarItemTooltip>
-      {homeUnread && (
-        <SidebarItemBadge hasCount={homeUnread.total > 0}>
-          <UnreadBadge highlight={homeUnread.highlight > 0} count={homeUnread.total} />
-        </SidebarItemBadge>
-      )}
+      </SidebarItem>
       {menuAnchor && mobileMenu && (
         <MobileActionMenu open requestClose={() => setMenuAnchor(undefined)}>
           <HomeMenu
@@ -200,6 +204,6 @@ export function HomeTab({
           }
         />
       )}
-    </SidebarItem>
+    </>
   );
 }

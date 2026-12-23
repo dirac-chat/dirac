@@ -189,7 +189,7 @@ const run = async () => {
     await page.goto(`${base}/#/home/notifications/`);
     const list = page.getByTestId('inbox-notifications');
     await list
-      .or(page.getByText('No Notifications'))
+      .or(page.getByText('No new notifications'))
       .first()
       .waitFor(PATIENCE)
       .catch(() => {});

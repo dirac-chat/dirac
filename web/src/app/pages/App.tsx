@@ -1,4 +1,4 @@
-import React, { Suspense, useEffect, useMemo } from 'react';
+import React, { Suspense, useEffect, useLayoutEffect, useMemo } from 'react';
 import { Provider as JotaiProvider, getDefaultStore } from 'jotai';
 import { OverlayContainerProvider, PopOutContainerProvider, TooltipContainerProvider } from 'folds';
 import { RouterProvider } from 'react-router-dom';
@@ -27,6 +27,7 @@ import { DesktopUpdateInstall } from '../components/DesktopUpdateInstall';
 import { MeteredConnectionBinder } from '../state/hooks/meteredConnection';
 import { PWAInstallRenderer } from '../components/pwa-install';
 import { mobileOrTablet } from '../utils/user-agent';
+import { linkSettings } from '../state/preferences/link';
 import { queryClient } from '../state/queryClient';
 import { clearRoomInputDrafts } from '../state/room/roomInputDrafts';
 
@@ -63,6 +64,8 @@ function AppRouter({ clientConfig, screenSize, backend }: AppRouterProps) {
       known = current;
     });
   }, [backend]);
+  // Before anything is painted: the settings know the accounts from the start.
+  useLayoutEffect(() => linkSettings(backend), [backend]);
   return <RouterProvider router={router} />;
 }
 

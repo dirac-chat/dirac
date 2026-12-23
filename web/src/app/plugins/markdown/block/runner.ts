@@ -1,4 +1,4 @@
-import { replaceMatch } from '../internal';
+import { afterMatch, beforeMatch } from '../internal';
 import { BlockMDParser, BlockMDRule } from './type';
 
 /**
@@ -16,10 +16,15 @@ export const runBlockRule = (
   parse: BlockMDParser,
   parseInline?: (txt: string) => string
 ): string | undefined => {
-  const matchResult = rule.match(text);
-  if (matchResult) {
-    const content = rule.html(matchResult, parseInline);
-    return replaceMatch(text, matchResult, content, (txt) => [parse(txt, parseInline)]).join('');
+  const parts: string[] = [];
+  let rest = text;
+  for (;;) {
+    const match = rule.match(rest);
+    if (!match) break;
+    parts.push(parse(beforeMatch(rest, match), parseInline), rule.html(match, parseInline));
+    rest = afterMatch(rest, match);
   }
-  return undefined;
+  if (parts.length === 0) return undefined;
+  parts.push(parse(rest, parseInline));
+  return parts.join('');
 };

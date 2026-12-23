@@ -26,14 +26,20 @@ import { callAttemptAtom, callChatAtom, callEmbedAtom, callRefusedAtom } from '.
 import { CallEmbed, forgetCallLogs } from '../plugins/call';
 import { CallRetry } from '../plugins/call/CallRetry';
 import { useAccount, useBackend, useStreamItem } from '../../backend/hooks';
-import { startRefusal } from '../plugins/call/startParams';
+import { mediaParams, startRefusal } from '../plugins/call/startParams';
 import { ThemeKind, useTheme } from '../hooks/useTheme';
+import { useRoomSummary } from '../hooks/useRooms';
+import { ReadFailuresContext } from '../features/room/NoticeToasts';
 import { useSelectedRoom } from '../hooks/router/useSelectedRoom';
 import { ScreenSize, useScreenSizeContext } from '../hooks/useScreenSize';
 import { useDesktopSettings } from '../hooks/useDesktopSettings';
+import { usePageCovered } from '../utils/pageCover';
 
 /** Whether the page on the screen is the call's, and shows it. */
 const CallVisibleContext = createContext(false);
+
+/** The one place among the page's failures where a call's trouble is told. */
+const CALL_TROUBLE = 'call';
 
 const CALL_STARTUP_TIMEOUT_MS = 15_000;
 const noop = () => undefined;
@@ -69,6 +75,19 @@ export function CallEmbedProvider({ children }: CallEmbedProviderProps) {
   const summary = useStreamItem('accounts', {}, undefined, account);
   const theme = useTheme();
 
+  // A call that goes without the user's doing says so wherever they are: its bar and its
+  // view are gone, and nothing else would tell that nobody hears them any more.
+  const report = useContext(ReadFailuresContext);
+  const callRoomName = useRef<string>(undefined);
+  callRoomName.current = useRoomSummary(callEmbed?.roomId ?? '')?.name;
+  const tellTrouble = useCallback(
+    (what: string) => {
+      const name = callRoomName.current;
+      report(CALL_TROUBLE, { message: `The call${name ? ` in ${name}` : ''} ${what}` });
+    },
+    [report]
+  );
+
   // Starts (or, on a retry, replaces) the embed for a call. Kept in a ref so the retry
   // controller, created once, always uses the current account, theme and container.
   const setCallRefused = useSetAtom(callRefusedAtom);
@@ -89,6 +108,7 @@ export function CallEmbedProvider({ children }: CallEmbedProviderProps) {
     };
     const themeKind = theme.kind === ThemeKind.Dark ? 'dark' : 'light';
     setCallRefused(undefined);
+    report(CALL_TROUBLE);
     // The previous attempt's driver stops before the next one starts.
     setCallEmbed(undefined);
     // Held before the call's stream opens, so that no newer build takes over
@@ -150,7 +170,8 @@ export function CallEmbedProvider({ children }: CallEmbedProviderProps) {
       return;
     }
     const title = callEmbed.errorTitle ?? (callError === 'timeout' ? 'Timed out' : undefined);
-    callRetry.failed(callEmbed.roomId, callEmbed.connected, title);
+    // The next attempt starts as the user left this one, above all muted.
+    callRetry.failed(callEmbed.roomId, callEmbed.connected, title, mediaParams(callEmbed));
   }, [callEmbed, callError, callRetry]);
 
   const selectedRoom = useSelectedRoom();
@@ -186,9 +207,10 @@ export function CallEmbedProvider({ children }: CallEmbedProviderProps) {
       removePreparingErrorListener();
     };
 
-    const failStartup = () => {
+    const failStartup = (told = false) => {
       if (settled) return;
       clearStartup();
+      if (!told) tellTrouble('could not start. Try again in a moment.');
       setCallEmbed(undefined);
     };
 
@@ -201,17 +223,29 @@ export function CallEmbedProvider({ children }: CallEmbedProviderProps) {
       // the room, whose card is gone.
       const reason = startRefusal(error, callEmbed.answering !== undefined);
       if (reason) setCallRefused({ roomId: callEmbed.roomId, reason });
-      failStartup();
+      failStartup(reason !== undefined);
     });
     callEmbed.permissionReady.then((allowed) => {
       if (!allowed) clearStartup();
-      else if (!settled) startupTimer = window.setTimeout(failStartup, CALL_STARTUP_TIMEOUT_MS);
+      else if (!settled) {
+        startupTimer = window.setTimeout(() => failStartup(), CALL_STARTUP_TIMEOUT_MS);
+      }
     });
 
     return () => {
       clearStartup();
     };
-  }, [callEmbed, setCallEmbed, setCallRefused]);
+  }, [callEmbed, setCallEmbed, setCallRefused, tellTrouble]);
+
+  useEffect(
+    () =>
+      callEmbed?.onLost((error) => {
+        // The user left the room, or was removed from it: the call went with it.
+        if (error.code === 'bad_request') return;
+        tellTrouble('was cut off. You are no longer in it.');
+      }),
+    [callEmbed, tellTrouble]
+  );
 
   // The Dirac server's call relay is out of reach from this device: the call
   // ends, is not retried, and the call view says why. Left properly once it
@@ -230,8 +264,10 @@ export function CallEmbedProvider({ children }: CallEmbedProviderProps) {
   // A failed EC shows its own error page (details, Reconnect, Close), which must be seen,
   // except while it is being retried.
   const retrying = callAttempt?.roomId === callEmbed?.roomId && callAttempt?.phase === 'retrying';
+  const covered = usePageCovered();
   const callVisible =
     callEmbed &&
+    !covered &&
     callEmbed.call.account === account &&
     selectedRoom === callEmbed.roomId &&
     (joined || callError) &&

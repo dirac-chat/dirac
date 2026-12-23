@@ -37,13 +37,15 @@ export type DesktopSettings = {
 };
 
 const desktopSettingsChangedEvent = 'desktop-settings-changed';
-type ExternalUrlConfirmationHandler = (url: URL) => Promise<boolean>;
+type ExternalUrlConfirmationHandler = (url: URL, otherAddress: boolean) => Promise<boolean>;
 
 // Which window this page is: `app/host/ways.ts` answers it.
 export { isTauriApp, isDesktopApp };
 
 let openerModulePromise: Promise<typeof import('@tauri-apps/plugin-opener')> | undefined;
 let externalUrlConfirmationHandler: ExternalUrlConfirmationHandler | undefined;
+/** Whether it is asked about every link, or only about one that reads as another address. */
+let asksForEveryLink = true;
 
 const loadOpener = () => {
   if (!openerModulePromise) {
@@ -162,9 +164,11 @@ const performExternalUrlOpen = async (normalizedUrl: URL): Promise<void> => {
 };
 
 export const setExternalUrlConfirmationHandler = (
-  handler: ExternalUrlConfirmationHandler | undefined
+  handler: ExternalUrlConfirmationHandler | undefined,
+  everyLink = true
 ): (() => void) => {
   externalUrlConfirmationHandler = handler;
+  asksForEveryLink = everyLink;
 
   return () => {
     if (externalUrlConfirmationHandler === handler) {
@@ -187,7 +191,7 @@ export const setExternalUrlConfirmationHandler = (
  * the browser opens the link in a new tab, as the page asked it to.
  */
 export const linksGoThroughPage = (): boolean =>
-  isTauriApp() || externalUrlConfirmationHandler !== undefined;
+  isTauriApp() || (externalUrlConfirmationHandler !== undefined && asksForEveryLink);
 
 /**
  * Whether a link clicked with a modifier key or the middle button goes
@@ -234,11 +238,15 @@ export const pagesOpenInSystemBrowser = (): boolean => isTauriApp();
  */
 export const ownPagesOpenInFrame = (): boolean => isTauriApp();
 
-export const openExternalUrl = async (url: string | URL): Promise<boolean> => {
+/** `otherAddress`: the link reads as another address, and is always asked about. */
+export const openExternalUrl = async (
+  url: string | URL,
+  otherAddress = false
+): Promise<boolean> => {
   const normalizedUrl = url instanceof URL ? url : new URL(url);
 
-  if (externalUrlConfirmationHandler) {
-    const confirmed = await externalUrlConfirmationHandler(normalizedUrl);
+  if (externalUrlConfirmationHandler && (asksForEveryLink || otherAddress)) {
+    const confirmed = await externalUrlConfirmationHandler(normalizedUrl, otherAddress);
     if (!confirmed) return false;
   }
 
@@ -674,12 +682,16 @@ export const shellNotificationPermission = (): Promise<PermissionState> =>
   appCommand('notification_permission');
 
 /**
- * Tells the desktop app whether the user wants notifications, and whether
- * they say what a message says. It shows none while they are off, and closes
- * what it shows when they go off.
+ * Tells the desktop app whether the user wants notifications, whether they
+ * say what a message says, and which accounts stay quiet on this device. It
+ * shows none while they are off or for such an account, and closes what it
+ * shows when that changes.
  */
-export const setShellNotificationSettings = (enabled: boolean, content: boolean): Promise<void> =>
-  invoke('set_notification_settings', { enabled, content });
+export const setShellNotificationSettings = (
+  enabled: boolean,
+  content: boolean,
+  quiet: string[]
+): Promise<void> => invoke('set_notification_settings', { enabled, content, quiet });
 
 /** A notification's picture as the desktop app takes it: the pixels, row by row. */
 const shellPicture = (canvas: HTMLCanvasElement) => {

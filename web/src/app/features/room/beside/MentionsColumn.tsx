@@ -7,12 +7,9 @@ import { useKeptRead } from '../../../hooks/useKeptRead';
 import { useMember } from '../../../hooks/useMembers';
 import { useNearViewport } from '../../../hooks/useNearViewport';
 import { WithheldMention, useRoomMentions } from '../../../hooks/useRoomMentions';
-import { useSpaceIdOptionally } from '../../../hooks/useSpaceRooms';
-import { useOpenRoomSettings } from '../../../state/hooks/roomSettings';
-import { useSetting, useTimeZone } from '../../../state/hooks/settings';
-import { RoomSettingsPage } from '../../../state/roomSettings';
-import { settingsAtom } from '../../../state/settings';
+import { useSetting, useTimeZone } from '../../../state/preferences';
 import { timeDayMonYear, today, yesterday } from '../../../utils/time';
+import { useOpenSettings } from '../../preferences/useSettingsPlace';
 import { useRoomEventSummaryRenderer } from '../room-event-summary/RoomEventSummary';
 import type { BesideListProps } from './BesideColumn';
 import { BesideFrame } from './BesideFrame';
@@ -93,8 +90,8 @@ export function MentionsColumn({
   const account = useAccount();
   const command = useCommand();
   const zone = useTimeZone();
-  const [dateFormat] = useSetting(settingsAtom, 'dateFormatString');
-  const [names, setNames] = useSetting(settingsAtom, 'recentMentionsIncludeNames');
+  const [dateFormat] = useSetting('dateFormat');
+  const [names, setNames] = useSetting('mentionNames');
   const me = useMember(roomId, account);
   const displayName = me ? me.displayName ?? '' : undefined;
   const {
@@ -133,8 +130,7 @@ export function MentionsColumn({
     read: () => command('room.mentionNames', { roomId }),
     enabled: names,
   });
-  const openRoomSettings = useOpenRoomSettings();
-  const spaceId = useSpaceIdOptionally();
+  const openSettings = useOpenSettings();
   const opened = useOpenedRow(openedAt);
   const scrollRef = useRef<HTMLDivElement>(null);
 
@@ -251,13 +247,7 @@ export function MentionsColumn({
       )}
       {settled && fallbackActive && hasMore && (
         <Note words="With a search index, older mentions show at once.">
-          <Act
-            onClick={() =>
-              openRoomSettings(roomId, spaceId ?? undefined, RoomSettingsPage.SearchIndexPage)
-            }
-          >
-            Search index
-          </Act>
+          <Act onClick={() => openSettings({ room: roomId, page: 'mine-media' })}>Search index</Act>
         </Note>
       )}
     </BesideFrame>

@@ -328,3 +328,23 @@ test('nothing more is asked in a transaction that was aborted', async () => {
   assert.equal(aborts, 1);
   assert.deepEqual(asked, ['media']);
 });
+
+// WebKit keeps no files in a private window: writing the first one fails, and
+// what was asked for the others is still answered.
+test('nothing more is written once a write has failed', async () => {
+  const mod = await loadFresh();
+  const { put } = IDBObjectStore.prototype;
+  const written: string[] = [];
+  IDBObjectStore.prototype.put = function failing(this: IDBObjectStore, value, key) {
+    written.push(this.name);
+    const request = put.call(this, value, key);
+    if (this.name === 'media') this.transaction.onerror?.(new Event('error'));
+    return request;
+  };
+  try {
+    await Promise.all(['one', 'two', 'three'].map((key) => mod.putPackMedia(key, makeBlob(10))));
+  } finally {
+    IDBObjectStore.prototype.put = put;
+  }
+  assert.equal(written.filter((name) => name === 'media').length, 1);
+});

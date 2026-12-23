@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import { webkit } from 'playwright-core';
 import { device, eventually, say } from './support/homeserver.mjs';
+import { logOut } from './support/openSettings.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
@@ -58,12 +59,7 @@ try {
       /Encrypted search is unavailable in this window because Dirac cannot access the private storage/
     )
     .waitFor(patience);
-  await page.getByTestId('account-tab').click();
-  await page.getByRole('button', { name: 'Logout', exact: true }).click();
-  await page
-    .getByTestId('logout-dialog')
-    .getByRole('button', { name: 'Logout', exact: true })
-    .click();
+  await logOut(page);
   await page.waitForURL(/#\/login\//, patience);
   console.log(
     'Ephemeral WebKit signed in, opened a room, sent a message, reloaded, reported search unavailable, and signed out.'

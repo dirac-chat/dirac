@@ -103,7 +103,7 @@ try {
 
   const list = () => page.getByTestId('home-room-list');
   const row = (roomId) => list().locator(`[data-room-id="${roomId}"]`);
-  const notificationsPage = () => page.getByText('Notification Messages', { exact: true });
+  const notificationsPage = () => page.getByRole('heading', { name: 'Notifications', exact: true });
   const invitesTitle = () => page.locator('header').getByText('Invites', { exact: true });
   const back = async (target) => {
     await page.goBack({ waitUntil: 'commit' });
@@ -134,7 +134,7 @@ try {
   await eventuallyOnScreen(row(lounge), false);
   await page
     .locator('header')
-    .filter({ hasText: 'Notification Messages' })
+    .filter({ hasText: 'Notifications' })
     .getByRole('button')
     .first()
     .click();
@@ -189,8 +189,8 @@ try {
   // Message Search follows Invites in Home's list; Back returns to Home.
   const entries = await list()
     .getByRole('link')
-    .evaluateAll((links) => links.slice(0, 3).map((link) => link.innerText.split('\n')[0]));
-  assert.deepEqual(entries, ['Notifications', 'Invites', 'Message Search']);
+    .evaluateAll((links) => links.slice(0, 4).map((link) => link.innerText.split('\n')[0]));
+  assert.deepEqual(entries, ['Notifications', 'Invites', 'Message Search', 'Explore Rooms']);
   await page.getByTestId('home-message-search').click();
   await page.waitForURL(/#\/home\/search\/$/, PATIENCE);
   await eventuallyOnScreen(page.locator('input[name="searchInput"]'));
@@ -368,41 +368,18 @@ try {
 
   await members.locator(`[data-user-id="${friend.userId}"]`).tap();
   const profile = page.getByTestId('user-profile');
-  await profile.getByRole('button', { name: '2 Mutual Rooms' }).waitFor(PATIENCE);
-  const serverName = friend.server;
-  const profileMenus = [
-    ['User options', 'Block User'],
-    ['Share', 'Copy User ID'],
-    [serverName, 'Copy Server'],
-    ['2 Mutual Rooms', 'Phone Chat'],
-  ];
-  // Each menu stacks above the profile, which opened over the full-screen member list.
-  for (const [chip, action] of profileMenus) {
-    const trigger = profile.getByRole('button', { name: chip, exact: true });
-    await trigger.tap();
-    const item = drawers.last().getByText(action, { exact: true });
-    await item.waitFor(PATIENCE);
-    assert.equal(await drawers.count(), 2);
-    await page.goBack({ waitUntil: 'commit' });
-    await item.waitFor({ state: 'detached', ...PATIENCE });
-    await eventuallyOnScreen(trigger);
-    assert.equal(await trigger.getAttribute('aria-pressed'), 'false');
-  }
-  const chipBounds = await profile.evaluate((element) => {
-    const options = element.querySelector('button[aria-label="User options"]');
-    return Array.from(options.parentElement.querySelectorAll(':scope > button'), (button) => {
-      const { height } = button.getBoundingClientRect();
-      const label = button.querySelector('p');
-      return { height, fontSize: label && getComputedStyle(label).fontSize };
-    });
-  });
-  assert.ok(chipBounds.length >= 5);
-  assert.equal(new Set(chipBounds.map(({ height }) => height)).size, 1, 'profile chip heights');
-  assert.equal(
-    new Set(chipBounds.map(({ fontSize }) => fontSize).filter(Boolean)).size,
-    1,
-    'profile chip label sizes'
-  );
+  const mutualRooms = profile.getByRole('button', { name: '2 mutual rooms' });
+  await mutualRooms.waitFor(PATIENCE);
+  // Its menu stacks above the profile, which opened over the full-screen member list.
+  const more = profile.getByRole('button', { name: /^More about / });
+  await more.tap();
+  const block = drawers.last().getByRole('menuitem', { name: 'Block', exact: true });
+  await block.waitFor(PATIENCE);
+  assert.equal(await drawers.count(), 2);
+  await page.goBack({ waitUntil: 'commit' });
+  await block.waitFor({ state: 'detached', ...PATIENCE });
+  await eventuallyOnScreen(more);
+  assert.equal(await more.getAttribute('aria-expanded'), 'false');
   await checkHandle(drawers.last());
   await page.goBack({ waitUntil: 'commit' });
   await profile.waitFor({ state: 'detached', ...PATIENCE });
@@ -410,13 +387,13 @@ try {
   await page.goBack({ waitUntil: 'commit' });
   await eventuallyOnScreen(timeline().getByText('Lounge on the phone'));
 
-  // A room chosen from the profile's menu consumes the temporary history
+  // A room chosen on the profile consumes the temporary history
   // entries, so Back returns to the previous room.
   await header.getByRole('button', { name: 'More options' }).tap();
   await page.getByTestId('room-menu-members').tap();
   await members.locator(`[data-user-id="${friend.userId}"]`).tap();
-  await profile.getByRole('button', { name: '2 Mutual Rooms' }).tap();
-  await drawers.last().getByText('Phone Chat', { exact: true }).tap();
+  await mutualRooms.tap();
+  await profile.getByRole('button', { name: 'Phone Chat' }).tap();
   await eventuallyOnScreen(timeline().getByText('Chat on the phone'));
   await page.goBack({ waitUntil: 'commit' });
   await eventuallyOnScreen(timeline().getByText('Lounge on the phone'));
@@ -564,8 +541,8 @@ try {
   });
 
   // Create Room from the Rooms "+" on a phone: its menu is a drawer with a
-  // history entry of its own, which is gone once the page opens. Back returns
-  // to Home once, and Back again leaves the app.
+  // history entry of its own, which is gone once the box opens. Back closes the
+  // box over Home, and Back again leaves the app.
   await page.close();
   page = await context.newPage();
   watch(page);
@@ -574,8 +551,10 @@ try {
   await eventuallyOnScreen(row(lounge));
   await list().getByRole('button', { name: 'Add a room' }).click();
   await page.getByRole('button', { name: 'Create Room' }).click();
-  await page.waitForURL(/#\/home\/create\/$/, PATIENCE);
-  await back(home);
+  const box = page.getByRole('heading', { name: 'Create a room' }).first();
+  await box.waitFor(PATIENCE);
+  await page.goBack();
+  await box.waitFor({ state: 'detached', ...PATIENCE });
   await eventuallyOnScreen(row(lounge));
   await page.goBack({ waitUntil: 'commit' });
   await page.waitForURL('about:blank', PATIENCE);

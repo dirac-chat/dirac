@@ -108,7 +108,7 @@ test('nothing is adopted before the stream sends its first value', async () => {
   assert.equal(writes.length, 0);
 });
 
-test('a hide before the first value is written, not lost', async () => {
+test('a hide before the first value is kept, and written once the account is known', async () => {
   const { mirror, data, writes, hidden, hide } = await setup({
     local: [],
     stored: undefined,
@@ -116,20 +116,22 @@ test('a hide before the first value is written, not lost', async () => {
   });
 
   hide('user:@finn:example.test');
-  // Joined, so the write goes out at once; the stale copy never comes.
-  assert.deepEqual(writes, [
-    { type: TYPE, content: { user_ids: ['@finn:example.test'], room_ids: [] } },
-  ]);
+  // Written now, the list would take out what other devices hid meanwhile.
+  assert.equal(writes.length, 0);
+  assert.equal(storage.has(`hiddenMediaSyncWaiting${USER_ID}`), true);
 
-  // The first value is from before the write reached the sync: the hide stays
-  // and is written again rather than undone.
-  data.emit({ user_ids: [], room_ids: [] });
+  data.emit({ user_ids: ['@gale:example.test'], room_ids: [] });
   assert.equal(mirror.ready, true);
-  assert.deepEqual(hidden(), ['user:@finn:example.test']);
-  assert.equal(writes.length, 2);
+  assert.deepEqual(hidden(), ['user:@finn:example.test', 'user:@gale:example.test']);
+  assert.deepEqual(writes, [
+    {
+      type: TYPE,
+      content: { user_ids: ['@gale:example.test', '@finn:example.test'], room_ids: [] },
+    },
+  ]);
 });
 
-test('on a new device, a hide before the first value replaces the account list', async () => {
+test('on a new device, a hide before the first value joins the account list', async () => {
   const { mirror, data, writes, hidden, hide } = await setup({
     local: [],
     stored: undefined,
@@ -142,9 +144,12 @@ test('on a new device, a hide before the first value replaces the account list',
   data.emit({ user_ids: ['@gale:example.test'], room_ids: [] });
 
   assert.equal(mirror.status, 'synced');
-  assert.deepEqual(hidden(), ['user:@finn:example.test']);
+  assert.deepEqual(hidden(), ['user:@finn:example.test', 'user:@gale:example.test']);
   assert.deepEqual(writes, [
-    { type: TYPE, content: { user_ids: ['@finn:example.test'], room_ids: [] } },
+    {
+      type: TYPE,
+      content: { user_ids: ['@gale:example.test', '@finn:example.test'], room_ids: [] },
+    },
   ]);
 });
 

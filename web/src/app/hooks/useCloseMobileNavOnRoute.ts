@@ -2,12 +2,12 @@ import { useLayoutEffect } from 'react';
 import { matchPath, useLocation } from 'react-router-dom';
 import { takeCarriedNavOpen } from '../state/updateCarry';
 import { useSetMobileNavOpen } from '../state/mobileNav';
-import { HOME_PATH, SPACE_PATH, EXPLORE_PATH } from '../pages/paths';
+import { HOME_PATH, SPACE_PATH } from '../pages/paths';
 import { useJoinedSelectedSpace } from './router/useSelectedSpace';
 
 /**
  * Whether the current location is an exact top-level index path (home,
- * explore, a space of the account) with no room or sub-page selected. On
+ * a space of the account) with no room or sub-page selected. On
  * mobile these routes render nothing in the content layer — the nav IS the page.
  *
  * A space's path fits any address of one part. What the router took for a
@@ -18,7 +18,7 @@ export function useIsMobileIndexRoute(): boolean {
   const { pathname } = useLocation();
   const inSpace = useJoinedSelectedSpace() !== undefined;
   const isAt = (path: string) => matchPath({ path, end: true }, pathname) !== null;
-  return isAt(HOME_PATH) || isAt(EXPLORE_PATH) || (inSpace && isAt(SPACE_PATH));
+  return isAt(HOME_PATH) || (inSpace && isAt(SPACE_PATH));
 }
 
 /**

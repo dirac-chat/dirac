@@ -36,16 +36,14 @@ import { UseStateProvider } from '../../components/UseStateProvider';
 import { UseAsyncSearchOptions, useAsyncSearch } from '../../hooks/useAsyncSearch';
 import { useDebounce } from '../../hooks/useDebounce';
 import { TypingIndicator } from '../../components/typing-indicator';
-import { useSetting } from '../../state/hooks/settings';
-import { settingsAtom } from '../../state/settings';
+import { useSetting } from '../../state/preferences';
 import { millify } from '../../plugins/millify';
 import { ScrollTopContainer } from '../../components/scroll-top-container';
 import { UserAvatar } from '../../components/user-avatar';
 import { IPowerLevels } from '../../hooks/usePowerLevels';
 import { MembershipFilterMenu } from '../../components/MembershipFilterMenu';
 import { MemberSortMenu } from '../../components/MemberSortMenu';
-import { useOpenUserRoomProfile, useUserRoomProfileState } from '../../state/hooks/userRoomProfile';
-import { useSpaceIdOptionally } from '../../hooks/useSpaceRooms';
+import { useOpenPersonCard, useOpenedPersonCard } from '../../state/personCard';
 import { ContainerColor } from '../../styles/ContainerColor.css';
 import { TouchReach } from '../../styles/TouchReach.css';
 import { PopOut } from '../../components/popout';
@@ -56,7 +54,7 @@ import { memberName, useMembers } from '../../hooks/useMembers';
 import { usePrivilegedCreators, useRoomDetails } from '../../hooks/useRoomDetails';
 import { useRoomSummary } from '../../hooks/useRooms';
 import { useGetPowerTag } from '../../hooks/usePowerTags';
-import { AvatarPresence, PresenceBadge } from '../../components/presence';
+import { WithPresence } from '../../components/presence-dot';
 import { Presence, useOwnPresence, useRoomPresence } from '../../hooks/useUserPresence';
 import { presenceForGrouping } from '../../hooks/presenceState';
 import {
@@ -141,10 +139,7 @@ function MemberItem({ member, presence, onClick, pressed, typing }: MemberItemPr
       radii="400"
       onClick={onClick}
       before={
-        <AvatarPresence
-          variant="Background"
-          badge={!offline && presence && <PresenceBadge presence={presence} size="200" />}
-        >
+        <WithPresence presence={offline ? undefined : presence} size="Small" behind="Background">
           <Avatar size="200" aria-hidden>
             <UserAvatar
               userId={member.userId}
@@ -153,7 +148,7 @@ function MemberItem({ member, presence, onClick, pressed, typing }: MemberItemPr
               renderFallback={() => <Icon size="50" src={Icons.User} filled />}
             />
           </Avatar>
-        </AvatarPresence>
+        </WithPresence>
       }
       after={
         typing && (
@@ -219,11 +214,10 @@ function MemberList({
   const getPowerTag = useGetPowerTag(roomId, creators, powerLevels);
 
   const fetchingMembers = !details?.membersLoaded;
-  const openUserRoomProfile = useOpenUserRoomProfile();
-  const spaceId = useSpaceIdOptionally();
-  const openProfileUserId = useUserRoomProfileState()?.userId;
+  const openPersonCard = useOpenPersonCard();
+  const openedUserId = useOpenedPersonCard()?.userId;
 
-  const [orderIndex, setOrderIndex] = useSetting(settingsAtom, 'memberSortFilterIndex');
+  const [orderIndex, setOrderIndex] = useSetting('memberSort');
   const [filterIndex, setFilterIndex] = useState(0);
   const filter = MEMBER_FILTERS[filterIndex] ?? MEMBER_FILTERS[0];
   const order = MEMBER_ORDERS[orderIndex] ?? MEMBER_ORDERS[0];
@@ -247,7 +241,7 @@ function MemberList({
   const ownUserId = useAccount();
   // As before, members are grouped by presence only in the list of joined
   // members.
-  const [showPresence] = useSetting(settingsAtom, 'showPresence');
+  const [showPresence] = useSetting('whoIsOnline');
   // While the pointer is over the list, or it scrolled a moment ago, rows
   // keep their groups: a change of presence shows in the row's badge, and
   // moves the row once the list is let go.
@@ -353,7 +347,7 @@ function MemberList({
     const btn = evt.currentTarget as HTMLButtonElement;
     const userId = btn.getAttribute('data-user-id');
     if (!userId) return;
-    openUserRoomProfile(roomId, spaceId ?? undefined, userId, btn.getBoundingClientRect(), 'Left');
+    openPersonCard(roomId, userId, btn.getBoundingClientRect(), 'Left');
   };
 
   return (
@@ -592,7 +586,7 @@ function MemberList({
                       member={item}
                       presence={presence.get(item.userId)}
                       onClick={handleMemberClick}
-                      pressed={openProfileUserId === item.userId}
+                      pressed={openedUserId === item.userId}
                       typing={typing.includes(item.userId)}
                     />
                   </div>

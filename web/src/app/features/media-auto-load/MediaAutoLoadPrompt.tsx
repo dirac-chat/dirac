@@ -3,8 +3,8 @@ import { useAtomValue, useSetAtom } from 'jotai';
 import { Box, Button, Icon, Icons, Text, config } from 'folds';
 
 import { DrawerOrModal } from '../../components/drawer/DrawerOrModal';
-import { MediaAutoLoadMode, settingsAtom } from '../../state/settings';
-import { useSetSetting } from '../../state/hooks/settings';
+import { MediaAutoLoadMode } from '../../state/settings';
+import { useSetting } from '../../state/preferences';
 import { usePromptTurn } from '../../state/surfacesAbove';
 import {
   mediaAutoLoadPromptDismissedAtom,
@@ -28,8 +28,8 @@ import {
  * opened; renders nothing off Android or once a choice exists.
  */
 export function MediaAutoLoadPrompt() {
-  const setMediaAutoLoad = useSetSetting(settingsAtom, 'mediaAutoLoad');
-  const setDecided = useSetSetting(settingsAtom, 'mediaAutoLoadDecided');
+  const setMediaAutoLoad = useSetting('mediaAutoLoad')[1];
+  const setDecided = useSetting('mediaAutoLoadAnswered')[1];
   const setDismissed = useSetAtom(mediaAutoLoadPromptDismissedAtom);
   // The same derived atom the encrypted link-preview prompt reads, so the two
   // can never disagree about whether this one is up — not even for one render.
@@ -64,7 +64,7 @@ export function MediaAutoLoadPrompt() {
           Images and videos in your chats download as soon as they scroll into view. On mobile data
           — or a Wi-Fi hotspot your phone counts as mobile data — that can get through a lot of your
           allowance. Pick Wi-Fi only to hold them back there and load each one with a tap instead.
-          You can change this anytime in Settings → Messages.
+          You can change this anytime in Settings → Media.
         </Text>
         <Box gap="200" justifyContent="End">
           <Button variant="Secondary" fill="Soft" radii="300" onClick={() => choose('always')}>

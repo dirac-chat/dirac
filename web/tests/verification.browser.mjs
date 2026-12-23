@@ -24,6 +24,7 @@ import {
   waitForLinkPreviewsOff,
 } from './support/homeserver.mjs';
 import { closeDevices, keysState, openDevices } from './support/messageKeys.mjs';
+import { closeSettings, deviceRow, openSettings, settingRow } from './support/openSettings.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
@@ -385,18 +386,13 @@ const run = async () => {
   await openVault(second);
 
   // Its settings agree: this device and the first are vouched for.
-  await second.getByTestId('account-tab').click();
-  await second.getByRole('button', { name: 'Devices', exact: true }).click();
-  await second
-    .getByTestId('current-device')
-    .getByText('Verified', { exact: true })
-    .waitFor(PATIENCE);
-  await second
-    .getByTestId('other-devices')
-    .locator(`[data-device-id]:not([data-device-id="${outside.deviceId}"])`)
-    .getByText('Verified', { exact: true })
-    .waitFor(PATIENCE);
-  await second.keyboard.press('Escape');
+  await openSettings(second, 'Devices & Encryption');
+  const listed = settingRow(second, 'deviceList').locator('[data-row]');
+  const verified = listed.filter({ hasText: /Verified/ });
+  await settingRow(second, 'verified').getByText('This device is verified').waitFor(PATIENCE);
+  await verified.filter({ hasText: 'This device' }).waitFor(PATIENCE);
+  await verified.filter({ hasNotText: 'This device' }).waitFor(PATIENCE);
+  await closeSettings(second, PATIENCE);
 
   // A third device asks too, and is turned down: it says so, and stays
   // unverified.
@@ -502,66 +498,28 @@ const run = async () => {
   await dialogOf(third).waitFor({ state: 'detached', ...PATIENCE });
   await third.locator('[data-testid="recovery-tab"][data-need="verify"]').waitFor(PATIENCE);
   await eventually(async () => (await told()).every(({ closed }) => closed), PATIENCE);
-  await second.getByTestId('account-tab').click();
-  await second.getByRole('button', { name: 'Devices', exact: true }).click();
+  await openSettings(second, 'Devices & Encryption');
 
   // The second device then verifies the third from its settings, which ask
   // that device alone. The third closes the dialog while it is asked: that
   // hides it, the request goes on, and "Verification in Progress" brings the
   // dialog back.
-  const verifyThird = second
-    .getByTestId('other-devices')
-    .locator(`[data-device-id]:not([data-device-id="${outside.deviceId}"])`)
-    .getByTestId('verify-device');
+  const verifyThird = listed.getByRole('button', { name: /^Verify / });
   await verifyThird.waitFor(PATIENCE);
   assert.equal(await verifyThird.count(), 1);
   const deviceId = await verifyThird.evaluate(
-    (button) => button.closest('[data-device-id]').dataset.deviceId
+    (button) => /** @type {HTMLElement} */ (button.closest('[data-row]')).dataset.row
   );
-  const row = second.locator(`[data-device-id="${deviceId}"]`);
-  await row.getByRole('button', { name: 'Rename', exact: true }).click();
+  const row = deviceRow(second, deviceId);
+  await row.getByRole('button', { name: /^Name and details of/ }).click();
   const deviceName = 'Dirac Web (Brave on Windows) · silver-heron';
-  await row.locator('input[name="nameInput"]').fill(deviceName);
-  await row.getByRole('button', { name: 'Save', exact: true }).click();
-  const name = row.getByTestId('device-name');
-  await name.filter({ hasText: deviceName }).waitFor(PATIENCE);
-  const activity = row.getByText('Last activity:', { exact: true }).locator('..');
-  const assertRowFits = async () => {
-    assert.ok((await name.boundingBox()).width > 100, 'device name has room to wrap in words');
-    if (await activity.count()) {
-      assert.ok(
-        (await activity.boundingBox()).width > 100,
-        'last activity has room to wrap in words'
-      );
-    }
-    const { height } = await row.boundingBox();
-    assert.ok(height < 300, `device row fits within 300 px (got ${height})`);
-    const chips = row.getByRole('button').or(row.getByText('Unverified', { exact: true }));
-    for (const chip of await chips.all()) {
-      const { x, width } = await chip.boundingBox();
-      assert.ok(x >= 0 && x + width <= 321, 'device action fits inside the viewport');
-    }
-  };
-  await assertRowFits();
-  await second.evaluate(() => {
-    document.documentElement.style.fontSize = '130%';
-  });
-  await assertRowFits();
+  const field = row.getByRole('textbox', { name: /^Name of/ });
+  await field.fill(deviceName);
+  await field.press('Enter');
+  await field.waitFor({ state: 'detached', ...PATIENCE });
+  await row.getByText(deviceName).waitFor(PATIENCE);
   const captures = process.env.ROOM_TEST_SCREENSHOT;
-  if (captures) {
-    mkdirSync(captures, { recursive: true });
-    await second.emulateMedia({ colorScheme: 'dark' });
-    await row.scrollIntoViewIfNeeded();
-    await second.screenshot({ path: join(captures, 'devices-after-320-130-dark.png') });
-  }
-  await second.evaluate(() => {
-    document.documentElement.style.fontSize = '';
-  });
-  if (captures) {
-    await second.setViewportSize({ width: 360, height: 720 });
-    await row.scrollIntoViewIfNeeded();
-    await second.screenshot({ path: join(captures, 'devices-after-360-dark.png') });
-  }
+  if (captures) mkdirSync(captures, { recursive: true });
   // Both are phones from here: the one that verifies and the one verified.
   await third.setViewportSize({ width: 360, height: 720 });
   await verifyThird.click();

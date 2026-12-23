@@ -21,7 +21,7 @@ type EncUrlPreviewPromptProps = {
  * leaking it out of the E2E room), but that trade-off is too easy to miss —
  * users just see no previews and assume they're broken, and the setting resets
  * per account. Shown the first time an encrypted room is opened until the user
- * makes an explicit choice (here or in Settings → Messages). Mounted in the room
+ * makes an explicit choice (here or in Settings → Privacy). Mounted in the room
  * timeline; renders nothing for unencrypted rooms or once a choice exists.
  */
 export function EncUrlPreviewPrompt({ encrypted }: EncUrlPreviewPromptProps) {
@@ -61,7 +61,7 @@ export function EncUrlPreviewPrompt({ encrypted }: EncUrlPreviewPromptProps) {
         <Text size="T300" priority="300">
           This room is end-to-end encrypted. Generating a link preview asks your homeserver to fetch
           the link, which reveals that URL to the server. Previews stay off unless you turn them on.
-          You can change this anytime in Settings → Messages.
+          You can change this anytime in Settings → Privacy.
         </Text>
         {fxTwitterNote && (
           <Text size="T300" priority="300">

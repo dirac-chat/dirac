@@ -5,8 +5,7 @@ import { AccountDataEvent } from '../../../types/matrix/accountData';
 import { MirrorCounts, SyncController } from '../accountDataMirror';
 import { HIDDEN_MEDIA_SYNC_FEATURE, makeHiddenMediaMirrorConfig } from '../hiddenMediaSync';
 import { useHiddenMediaAtom } from './hiddenMedia';
-import { settingsAtom } from '../settings';
-import { useSetting } from './settings';
+import { useSetting } from '../preferences';
 import { useAccountDataMirror, useBackendAccountDataSource } from './accountDataMirror';
 import { SYNC_JOIN_PROMPT_PRIORITY, SyncPromptCopy } from '../syncAcrossDevices';
 import { useRegisterSyncJoinPrompt } from './syncAcrossDevices';
@@ -45,6 +44,8 @@ export const useHiddenMediaSyncController = (): SyncController => {
 };
 
 type HiddenMediaSyncProps = {
+  /** Whether lists that differ are asked about at once; off for a settings page, which offers it. */
+  ask?: boolean;
   children: ReactNode;
 };
 
@@ -66,14 +67,14 @@ type HiddenMediaSyncProps = {
  */
 const REMOTE_TYPES = [AccountDataEvent.DiracHiddenMedia];
 
-export function HiddenMediaSync({ children }: HiddenMediaSyncProps) {
+export function HiddenMediaSync({ ask = true, children }: HiddenMediaSyncProps) {
   // The account `ClientInitStorageAtom` builds the mirrored atom for, so the
   // joined marker and the prompt belong to the same account.
   const userId = useAccount();
   const source = useBackendAccountDataSource(REMOTE_TYPES);
   const hiddenMediaAtom = useHiddenMediaAtom();
   const store = useStore();
-  const [syncEnabled, setSyncEnabled] = useSetting(settingsAtom, 'syncHiddenMediaLists');
+  const [syncEnabled, setSyncEnabled] = useSetting('syncHiddenMedia');
 
   const config = useMemo(
     () => makeHiddenMediaMirrorConfig({ userId, store, hiddenMediaAtom, setSyncEnabled }),
@@ -84,7 +85,7 @@ export function HiddenMediaSync({ children }: HiddenMediaSyncProps) {
 
   const promptEntry = useMemo(
     () =>
-      controller.status === 'pending-join'
+      ask && controller.status === 'pending-join'
         ? {
             feature: HIDDEN_MEDIA_SYNC_FEATURE,
             priority: SYNC_JOIN_PROMPT_PRIORITY.hiddenMedia,
@@ -92,7 +93,7 @@ export function HiddenMediaSync({ children }: HiddenMediaSyncProps) {
             controller,
           }
         : undefined,
-    [controller]
+    [ask, controller]
   );
   useRegisterSyncJoinPrompt(promptEntry);
 

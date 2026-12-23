@@ -199,13 +199,10 @@ const mutedRoomIdsOf = (overrides: RoomNotificationOverrides): Set<string> =>
  *
  * The price: for this feature the startup table's "remote absent → push local"
  * row is unreachable once joined, because an account with neither source now
- * reads as an empty picture rather than an absent one. So a FIRST override made
- * while offline, on an account that has neither source, is adopted away on the
- * next start instead of being retried — the push failed, the dirty flag did not
- * survive the restart, and the empty account now wins. Accepted for now: it is
- * the same gap as "push fails while remote exists,
- * then the app restarts" (docs/notifications.md, Reconcile rules), and a persisted dirty flag is what
- * would close both.
+ * reads as an empty picture rather than an absent one. A first override made
+ * while offline, on an account that has neither source, is not lost by that:
+ * the mirror has it on record as unsent (docs/notifications.md, Reconcile
+ * rules).
  */
 export const readRemoteOverrides = (
   source: AccountDataSource,
@@ -289,6 +286,27 @@ export const pushRemoteOverrides = async (
   await runSequentially([...writeContent, ...mute, ...unmute]);
 };
 
+const CONTROLS = ['regularMessages', 'specialMessages', 'suppressAtRoom', 'muted'] as const;
+
+/** `remote` with each control of each room that was changed since `base`. */
+export const mergeOverrides = (
+  base: RoomNotificationOverrides,
+  local: RoomNotificationOverrides,
+  remote: RoomNotificationOverrides
+): RoomNotificationOverrides => {
+  const rooms = new Set([base, local, remote].flatMap((overrides) => Object.keys(overrides)));
+  const merged = Array.from(rooms, (roomId) => {
+    const [had, has, theirs] = [base, local, remote].map(
+      (overrides): RoomNotificationOverride => overrides[roomId] ?? {}
+    );
+    const changed = CONTROLS.filter((control) => has[control] !== had[control]);
+    const mine = changed.map((control) => [control, has[control]]);
+    return [roomId, { ...theirs, ...Object.fromEntries(mine) }] as const;
+  });
+  // Without what went back to its default.
+  return sanitizeRoomNotificationOverrides(Object.fromEntries(merged));
+};
+
 type JotaiStore = ReturnType<typeof createStore>;
 
 type RoomNotificationMirrorConfigProps = {
@@ -331,6 +349,8 @@ export const makeRoomNotificationMirrorConfig = ({
   },
   readRemote: (source, joined) => readRemoteOverrides(source, joined),
   pushRemote: (source, local, remote) => pushRemoteOverrides(source, setRoomMuted, local, remote),
+  merge: mergeOverrides,
+  restore: sanitizeRoomNotificationOverrides,
   equals: sameRoomNotificationOverrides,
   isEmpty: (overrides) => Object.keys(overrides).length === 0,
   // A mute-only room counts: it is a customization the prompts have to account

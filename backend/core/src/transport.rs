@@ -193,9 +193,9 @@ pub(crate) fn configure_where(
 #[derive(Clone, Default)]
 pub(crate) struct Connected(std::sync::Arc<std::sync::Mutex<Option<Clients>>>);
 
-/// The HTTP client of an account, and the one for the requests that carry a
-/// body.
-pub(crate) type Clients = (reqwest::Client, reqwest::Client);
+/// The HTTP client of an account, the one for the requests that carry a body,
+/// and the one for uploads of files ([`upload_client`]).
+pub(crate) type Clients = (reqwest::Client, reqwest::Client, reqwest::Client);
 
 impl Connected {
     pub(crate) fn keep(&self, clients: Clients) {
@@ -216,8 +216,9 @@ pub(crate) fn configure_with(
 ) -> Result<ClientBuilder> {
     let builder = builder
         .http_client(client_where(https_only, proxy.clone(), false)?)
-        .http_client_for_bodies(client_where(https_only, proxy.clone(), true)?);
-    // The same two again, with no connection open yet ([`fresh_for_push`],
+        .http_client_for_bodies(client_where(https_only, proxy.clone(), true)?)
+        .http_client_for_uploads(upload_client(https_only, proxy.clone())?);
+    // The same three again, with no connection open yet ([`fresh_for_push`],
     // [`matrix_sdk::Client::renew_sync`]).
     let builder = builder.renew_http_clients_with(move || {
         connected
@@ -231,13 +232,14 @@ pub(crate) fn configure_with(
 pub(crate) fn clients_where(https_only: bool, proxy: Option<String>) -> Option<Clients> {
     Some((
         client_where(https_only, proxy.clone(), false).ok()?,
-        client_where(https_only, proxy, true).ok()?,
+        client_where(https_only, proxy.clone(), true).ok()?,
+        upload_client(https_only, proxy).ok()?,
     ))
 }
 
-/// Clients to the homeserver at `base`, once both reached it; `None` when
-/// they did not within `wait`, or something else answered (a network that
-/// wants a sign-in first).
+/// Clients to the homeserver at `base`, once both that requests go over all
+/// the time reached it; `None` when they did not within `wait`, or something
+/// else answered (a network that wants a sign-in first).
 pub(crate) async fn connect(
     base: &str,
     proxy: Option<String>,
@@ -296,6 +298,28 @@ pub(crate) fn client_where(
     build_client(https_only, proxy, redirects(https_only, bodies), bodies)
 }
 
+/// The client for uploads of files: [`client_where`] for requests that carry a
+/// body, with connections of its own. A large file over a slow link fills the
+/// connection it goes over for minutes: the messages and syncs would wait
+/// behind it there, and the answer to a ping comes too late to say anything of
+/// the connection. So it has longer to come, and none is asked for once the
+/// file is there.
+fn upload_client(https_only: bool, proxy: Option<String>) -> Result<reqwest::Client> {
+    built(upload_builder(https_only, proxy)?)
+}
+
+fn upload_builder(https_only: bool, proxy: Option<String>) -> Result<reqwest::ClientBuilder> {
+    let client = client_builder(https_only, proxy, redirects(https_only, true), true)?
+        .http2_keep_alive_timeout(UPLOAD_STILL - PING_INTERVAL)
+        .http2_keep_alive_while_idle(false)
+        .pool_idle_timeout(UPLOADS_IDLE);
+    // How long what was sent may stay unacknowledged: 30 s otherwise. The
+    // other systems have a patience of their own.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    let client = client.tcp_user_timeout(UPLOAD_STILL);
+    Ok(client)
+}
+
 /// Notification artwork is fetched only from the signed-in homeserver.
 #[cfg(not(target_family = "wasm"))]
 pub(crate) fn notification_media_client(proxy: Option<String>) -> Result<reqwest::Client> {
@@ -326,6 +350,19 @@ const PING_ANSWER_WAIT: std::time::Duration = std::time::Duration::from_millis(3
 /// ping is a request the homeserver counts.
 const TCP_PROBE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(7);
 const TCP_PROBES: u32 = 3;
+
+/// How long nothing of an upload may get through before its connection is taken
+/// for dead. Longer than for the rest: the network of a plane or a train is
+/// often gone for a minute, and the file would start from its beginning. A
+/// little shorter than the SDK's own limit (`http_client::movement`), so that
+/// the file does not go over the same connection again.
+#[cfg(not(test))]
+const UPLOAD_STILL: std::time::Duration = std::time::Duration::from_secs(100);
+#[cfg(test)]
+const UPLOAD_STILL: std::time::Duration = std::time::Duration::from_millis(1500);
+
+/// How long a connection for uploads is kept for the next one.
+const UPLOADS_IDLE: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// How long a connection may take to be made. One that takes longer never
 /// is, as with the internet gone behind a router that still answers: such a
@@ -379,7 +416,11 @@ fn build_client(
     redirect: reqwest::redirect::Policy,
     bodies: bool,
 ) -> Result<reqwest::Client> {
-    client_builder(https_only, proxy, redirect, bodies)?
+    built(client_builder(https_only, proxy, redirect, bodies)?)
+}
+
+fn built(client: reqwest::ClientBuilder) -> Result<reqwest::Client> {
+    client
         .build()
         .map_err(|error| BackendError::internal(format!("the HTTP client: {error}")))
 }
@@ -1963,8 +2004,14 @@ mod tests {
     /// A client as [`client_where`] makes them (for requests with a body
     /// when `bodies`), that trusts `homeserver`'s certificate.
     fn trusting(homeserver: &H2Homeserver, bodies: bool) -> reqwest::Client {
-        client_builder(false, None, redirects(false, bodies), bodies)
-            .unwrap()
+        trusts(
+            homeserver,
+            client_builder(false, None, redirects(false, bodies), bodies).unwrap(),
+        )
+    }
+
+    fn trusts(homeserver: &H2Homeserver, client: reqwest::ClientBuilder) -> reqwest::Client {
+        client
             .tls_certs_merge(vec![
                 reqwest::Certificate::from_der(&homeserver.certificate).unwrap(),
             ])
@@ -2016,6 +2063,43 @@ mod tests {
         assert!(took >= super::PING_ANSWER_WAIT, "{took:?}");
         assert!(took < Duration::from_secs(5), "{took:?}");
         assert_eq!(homeserver.asked.load(Ordering::SeqCst), 1);
+    }
+
+    /// The answer to a ping waits behind a large file on a slow link: that ends
+    /// the connection of a message, not the one of an upload, which has one of
+    /// its own.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_ping_answered_much_later_fails_no_upload() {
+        use std::time::Duration;
+        let late = super::PING_ANSWER_WAIT * 2;
+        let homeserver = h2_homeserver(super::PING_INTERVAL * 2, 0, late).await;
+        let url =
+            |to: &H2Homeserver| format!("https://localhost:{}/_matrix/media/v3/upload", to.port);
+        trusting(&homeserver, true)
+            .post(url(&homeserver))
+            .body("a file")
+            .send()
+            .await
+            .expect_err("a message's connection is taken for dead");
+        let uploads = trusts(&homeserver, upload_builder(false, None).unwrap());
+        uploads
+            .post(url(&homeserver))
+            .body("a file")
+            .send()
+            .await
+            .expect("an upload waits longer");
+
+        // Not for ever.
+        let homeserver = h2_homeserver(super::PING_INTERVAL * 2, 0, Duration::from_secs(60)).await;
+        let uploads = trusts(&homeserver, upload_builder(false, None).unwrap());
+        let started = std::time::Instant::now();
+        uploads
+            .post(url(&homeserver))
+            .body("a file")
+            .send()
+            .await
+            .expect_err("the connection is dead");
+        assert!(started.elapsed() < super::UPLOAD_STILL * 2);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -59,6 +59,12 @@ function addNode(node: Node, range: Range, lines: Lines, preserve: boolean) {
     lines.add('\n');
     return;
   }
+  // A spoiler that is not open: that it is there, not what it says.
+  const spoiler = 'mxSpoiler' in node.dataset && node.getAttribute('aria-label');
+  if (spoiler) {
+    lines.add(`[${spoiler}]`);
+    return;
+  }
   const { display, visibility, whiteSpace } = getComputedStyle(node);
   if (display === 'none' || visibility === 'hidden') return;
   if (node instanceof HTMLImageElement) {

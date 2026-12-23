@@ -8,6 +8,7 @@ import {
   StablePollStart,
 } from '../../types/matrix/room';
 import { readPollStart, textOf } from './pollContent';
+import { hasSpoiler, wordsWithoutSpoilers } from './spoilers';
 
 /**
  * Every space the room is in, directly or around those, never the room itself.
@@ -108,14 +109,18 @@ const EVENT_WORDS = new Map<string, (content: EventContent) => string>([
   [MessageEvent.Sticker, () => 'Sticker'],
 ]);
 
-/** The words that stand for an event where only its text is shown. */
-export const getEventDisplayBody = (
-  eventType: string,
-  content: EventContent
-): string | undefined => {
-  const { body } = content;
-  return body && typeof body === 'string' ? body : EVENT_WORDS.get(eventType)?.(content);
+/**
+ * The plain text of a message, for where it shows without its formatting: a
+ * spoiler, which only the formatted text knows of, is told by its name.
+ */
+export const plainBodyOf = ({ body, formatted_body: formatted }: EventContent) => {
+  if (typeof body !== 'string') return undefined;
+  return hasSpoiler(formatted) ? wordsWithoutSpoilers(formatted) : body;
 };
+
+/** The words that stand for an event where only its text is shown. */
+export const getEventDisplayBody = (eventType: string, content: EventContent): string | undefined =>
+  plainBodyOf(content) || EVENT_WORDS.get(eventType)?.(content);
 
 type Mentions = { user_ids?: string[]; room?: boolean };
 

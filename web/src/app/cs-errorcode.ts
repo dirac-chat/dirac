@@ -5,6 +5,8 @@ export enum ErrorCode {
   M_LIMIT_EXCEEDED = 'M_LIMIT_EXCEEDED',
   M_UNRECOGNIZED = 'M_UNRECOGNIZED',
   M_USER_DEACTIVATED = 'M_USER_DEACTIVATED',
+  /** The address asked for a new room is another room's. */
+  M_ROOM_IN_USE = 'M_ROOM_IN_USE',
 
   // Signing up and changing a password
   M_USER_IN_USE = 'M_USER_IN_USE',

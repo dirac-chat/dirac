@@ -151,6 +151,14 @@ test('the text shown for an event is its body, if it has one', () => {
   );
 });
 
+test('the plain text of a message tells a spoiler by its name', () => {
+  const content = {
+    body: 'it was the cook',
+    formatted_body: 'it was <SPAN DATA-MX-SPOILER="who">the cook</SPAN>',
+  };
+  assert.equal(getEventDisplayBody('m.room.message', content), 'it was [Spoiler: who]');
+});
+
 test('a sticker or a poll without a body is named', () => {
   assert.equal(getEventDisplayBody('m.sticker', {}), 'Sticker');
   assert.equal(getEventDisplayBody('m.sticker', { body: '' }), 'Sticker');

@@ -26,16 +26,11 @@ import { SettingTile } from '../../../components/setting-tile';
 import { ContainerColor } from '../../../styles/ContainerColor.css';
 import {
   encodeSearchParamValueArray,
-  getCreatePath,
-  getExploreFeaturedPath,
-  getExplorePath,
-  getExploreServerPath,
   getSpaceLobbyPath,
   getSpacePath,
-  joinPathComponent,
   withSearchParam,
 } from '../../pathUtils';
-import { useCreateSelected } from '../../../hooks/router/useCreateSelected';
+import { useOpenCreateBox } from '../../../state/createBox';
 import { JoinAddressPrompt } from '../../../components/join-address-prompt';
 import { _RoomSearchParams } from '../../paths';
 import { ScreenSize, useScreenSizeContext } from '../../../hooks/useScreenSize';
@@ -46,8 +41,7 @@ import { useSwitchAccount } from '../../../hooks/useSwitchAccount';
 import { useAccount } from '../../../../backend/hooks';
 import { useClientConfig } from '../../../hooks/useClientConfig';
 import { useSetMobileNavOpen } from '../../../state/mobileNav';
-import { readNavToActivePath } from '../../../state/navToActivePath';
-import { getMxIdServer } from '../../../utils/matrix';
+import { EXPLORE_ROOMS, exploreStartPath } from '../../../features/explore-rooms';
 
 export type AddChoice = { account: string; name: string; picture: ReactNode };
 
@@ -73,8 +67,7 @@ export function CreateTab({ account: fixed, choices }: CreateTabProps = {}) {
   const account = choices ? picked : fixed;
   const location = useLocation();
   const switchTo = useSwitchAccount();
-  const foreign = account !== undefined;
-  const createSelected = useCreateSelected() && !foreign;
+  const create = useOpenCreateBox();
   const screenSize = useScreenSizeContext();
 
   const navigate = useNavigate();
@@ -99,26 +92,21 @@ export function CreateTab({ account: fixed, choices }: CreateTabProps = {}) {
     }
   };
 
-  const handleCreateSpace = () => {
-    openPage(getCreatePath());
-    // Asked for from the list lying over that very page.
-    if (createSelected) setMobileNavOpen(false);
+  const handleCreateSpace = async () => {
     setMenuCords(undefined);
+    if (account === undefined) {
+      create({ kind: 'space' });
+      return;
+    }
+    const outcome = await switchTo(account, { kind: 'home' }).catch(() => undefined);
+    if (outcome?.status === 'opened') create({ kind: 'space', account });
   };
 
   const clientConfig = useClientConfig();
-  /** Where Explore opens in the account: where it was left, else its server. */
-  const explorePath = (target: string): string => {
-    if (screenSize === ScreenSize.Mobile) return getExplorePath();
-    const saved = readNavToActivePath(target, 'explore');
-    if (saved) return joinPathComponent(saved);
-    if (clientConfig.featuredCommunities?.openAsDefault) return getExploreFeaturedPath();
-    const server = getMxIdServer(target);
-    return server ? getExploreServerPath(server) : getExplorePath();
-  };
-
   const handleExplore = () => {
-    openPage(explorePath(account ?? open));
+    openPage(exploreStartPath(clientConfig, account ?? open));
+    // Asked for from the list lying over that very page.
+    if (account === undefined) setMobileNavOpen(false);
     setMenuCords(undefined);
   };
 
@@ -182,9 +170,6 @@ export function CreateTab({ account: fixed, choices }: CreateTabProps = {}) {
       >
         <SettingTile before={<Icon size="400" src={Icons.Space} />}>
           <Text size="H6">Create Space</Text>
-          <Text size="T300" priority="300">
-            Build a space for your community.
-          </Text>
         </SettingTile>
       </SequenceCard>
       <SequenceCard
@@ -199,9 +184,6 @@ export function CreateTab({ account: fixed, choices }: CreateTabProps = {}) {
       >
         <SettingTile before={<Icon size="400" src={Icons.Link} />}>
           <Text size="H6">Join with Address</Text>
-          <Text size="T300" priority="300">
-            Become a part of existing community.
-          </Text>
         </SettingTile>
       </SequenceCard>
       <SequenceCard
@@ -216,10 +198,7 @@ export function CreateTab({ account: fixed, choices }: CreateTabProps = {}) {
         data-testid="explore-tab"
       >
         <SettingTile before={<Icon size="400" src={Icons.Explore} />}>
-          <Text size="H6">Explore Community</Text>
-          <Text size="T300" priority="300">
-            Find public spaces and rooms to join.
-          </Text>
+          <Text size="H6">{EXPLORE_ROOMS}</Text>
         </SettingTile>
       </SequenceCard>
     </>
@@ -268,7 +247,7 @@ export function CreateTab({ account: fixed, choices }: CreateTabProps = {}) {
   );
 
   return (
-    <SidebarItem active={createSelected}>
+    <SidebarItem>
       <SidebarItemTooltip tooltip="Add">
         {(triggerRef) => (
           <>

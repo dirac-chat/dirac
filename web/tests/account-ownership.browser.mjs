@@ -11,6 +11,7 @@
 import assert from 'node:assert/strict';
 import { launchBackendBrowser } from './support/backendBrowser.mjs';
 import { device, keepLinkPreviewsOff } from './support/homeserver.mjs';
+import { closeSettings, openRoomSettings, settingsOf } from './support/openSettings.mjs';
 import { installSwitchControls } from './support/switchControls.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
@@ -172,7 +173,7 @@ const run = async (context, page) => {
 
   await step('foreign unvisited space', async () => {
     // 1. Another account's space it never opened, from the rail on a desktop:
-    // it opens in that account, at its lobby, and offers nothing to join.
+    // it opens in that account, at its own page, and offers nothing to join.
     await page.evaluate(
       (input) => window.diracSwitchAccount(input.account, { kind: 'room', roomId: input.notes }),
       { account: a.userId, notes }
@@ -247,8 +248,8 @@ const run = async (context, page) => {
 
   await step('foreign space menu entries', async () => {
     // The menu of another account's space has the entries of the open
-    // account's own space menu, in the same order; those that need the
-    // account on the screen open the space there first, then do what they say.
+    // account's own space menu, in the same order. Invite, which needs the
+    // account on the screen, opens the space there first.
     const names = [
       'Mark as Read',
       'Pin',
@@ -298,24 +299,23 @@ const run = async (context, page) => {
     await tileOf(b, yard).click({ button: 'right', ...PATIENCE });
     assert.deepEqual(await entries(), ownOrphan, "another account's top space menu");
 
-    // Space Settings: the space opens in its account, with its settings.
+    // Space Settings: they open as that account over what is on the screen,
+    // which is still there once they are left.
     await page.getByRole('button', { name: 'Space Settings', exact: true }).click(PATIENCE);
-    await showsAccount(page, b.userId);
-    await page.getByRole('button', { name: 'Permissions', exact: true }).waitFor(PATIENCE);
-    await page.keyboard.press('Escape');
-    await page
-      .getByRole('button', { name: 'Permissions', exact: true })
-      .waitFor({ state: 'detached', ...PATIENCE });
+    const yardName = settingsOf(page).getByRole('textbox', { name: 'Name of the space' });
+    await yardName.waitFor(PATIENCE);
+    assert.match(page.url(), new RegExp(`settingsAccount=${encodeURIComponent(b.userId)}`));
+    await showsAccount(page, a.userId);
+    await closeSettings(page, PATIENCE);
+    await showsAccount(page, a.userId);
 
-    // Invite: the same, with the invite prompt.
-    await openAs(a.userId);
+    // Invite: the space opens in its account, with the invite prompt.
     await tileOf(b, yard).click({ button: 'right', ...PATIENCE });
     await page.getByRole('button', { name: 'Invite', exact: true }).click(PATIENCE);
     await showsAccount(page, b.userId);
-    const prompt = page.locator('header').filter({ hasText: /^Invite$/ });
+    const prompt = page.getByRole('dialog', { name: 'Invite people' });
     await prompt.waitFor(PATIENCE);
-    // Its own close button: Escape in its focused field stays in the field.
-    await prompt.getByRole('button').click(PATIENCE);
+    await prompt.getByRole('button', { name: 'Close', exact: true }).click(PATIENCE);
     await prompt.waitFor({ state: 'detached', ...PATIENCE });
 
     // Remove from Sidebar: taken off that account's rail at once, as that
@@ -347,7 +347,7 @@ const run = async (context, page) => {
     // 2. Join with Address from the first account's add button, while the
     // second is open: the address opens in the first account.
     await page.locator(`${group(a)} [data-testid="create-tab"]`).click();
-    await page.getByRole('button', { name: /Become a part of existing community/ }).click();
+    await page.getByRole('button', { name: 'Join with Address' }).click();
     await page.locator('input[placeholder="#community:server"]').fill(square);
     await page.getByRole('button', { name: 'Open', exact: true }).click();
     await until(async () => {
@@ -377,8 +377,8 @@ const run = async (context, page) => {
   });
 
   await step('phone dialog across switch', async () => {
-    // 4. A settings dialog open on a phone closes with a switch to another
-    // account, instead of reopening as that account.
+    // 4. The settings of a room open on a phone close with a switch to
+    // another account, instead of opening again as that account.
     await page.setViewportSize({ width: 390, height: 844 });
     await page.evaluate(
       (input) => window.diracSwitchAccount(input.account, { kind: 'room', roomId: input.hall }),
@@ -386,11 +386,9 @@ const run = async (context, page) => {
     );
     await showsAccount(page, a.userId);
     await page.getByTestId('room-title').getByText('Shared Hall').first().waitFor(PATIENCE);
-    await page.getByRole('button', { name: 'More options', exact: true }).click();
-    await page.getByRole('button', { name: 'Room Settings', exact: true }).click();
-    // On a phone the settings open full screen, on their list of pages.
-    const settingsShown = page.getByText('Emojis & Stickers', { exact: true });
-    await settingsShown.waitFor(PATIENCE);
+    const settingsShown = await openRoomSettings(page, undefined, PATIENCE);
+    // On a phone they open on their list of pages.
+    await settingsShown.getByRole('button', { name: 'Emojis & Stickers' }).waitFor(PATIENCE);
     await page.evaluate(
       (account) => window.diracSwitchAccount(account, { kind: 'notifications' }),
       b.userId
@@ -398,11 +396,13 @@ const run = async (context, page) => {
     await showsAccount(page, b.userId);
     await page.waitForTimeout(1500);
     assert.equal(
-      await settingsShown.isVisible(),
-      false,
+      await settingsShown.count(),
+      0,
       "the first account's room settings opened as the second account"
     );
     await page.setViewportSize({ width: 1280, height: 900 });
+    // The list of Home stands beside the page once the wide layout is drawn.
+    await page.getByRole('link', { name: 'Message Search', exact: true }).waitFor(PATIENCE);
   });
 
   await step('page notification click', async () => {
@@ -665,17 +665,9 @@ const run = async (context, page) => {
     try {
       await selectNotes();
       await notesTitle.waitFor(PATIENCE);
-      await page.getByRole('button', { name: 'More options', exact: true }).click(PATIENCE);
-      await page.getByRole('button', { name: 'Room Settings', exact: true }).click();
-      await page.getByRole('button', { name: 'General', exact: true }).click(PATIENCE);
-      await page.getByRole('button', { name: 'Edit', exact: true }).click(PATIENCE);
-      const name = page.locator('input[name="nameInput"]');
+      const settings = await openRoomSettings(page, 'Overview', PATIENCE);
+      const name = settings.getByRole('textbox', { name: 'Name of the room', exact: true });
       await name.fill('An unsaved room name');
-      await page.waitForFunction(
-        () => window.history.state?.__diracModalHistoryToken?.includes('room-settings-page'),
-        null,
-        { timeout: 5000 }
-      );
       await holdAccount({ attention: 'loggedOut', whyEnded: note });
       await page.evaluate(
         (account) => window.diracSwitchAccount(account, { kind: 'notifications' }),

@@ -1,5 +1,5 @@
-import React, { useCallback, useEffect, useLayoutEffect, useState } from 'react';
-import { useAtomValue, useStore } from 'jotai';
+import React, { useCallback, useEffect, useId, useLayoutEffect, useMemo, useState } from 'react';
+import { atom, useAtomValue, useStore } from 'jotai';
 import classNames from 'classnames';
 import { Badge, Box, Icon, IconButton, Icons, ProgressBar, Scroll, Spinner, Text } from 'folds';
 
@@ -10,15 +10,17 @@ import {
   MediaOutboxEntry,
   OutboxEntry,
   cancelOutboxEntry,
+  isToBeSent,
   resumeOutboxEntry,
   roomOutboxAtomFamily,
+  withdrawOutboxEntry,
 } from '../../state/outbox';
-import { TUploadItem } from '../../state/room/roomInputDrafts';
+import { TUploadItem, draftHoldsSomething } from '../../state/room/roomInputDrafts';
 import { TUploadContent } from '../../utils/matrix';
 import { getFileTypeIcon } from '../../utils/common';
 import { outboxEntryVisibilityDelay } from './outboxVisibility';
 import { timeLocaleClock } from '../../utils/time';
-import { useTimeZone } from '../../state/hooks/settings';
+import { useTimeZone } from '../../state/preferences';
 
 const MAX_THUMBS = 4;
 
@@ -69,12 +71,28 @@ type OutboxEntryCardProps = {
   threadBadge?: string;
   /** An earlier entry of the room goes first. */
   waiting: boolean;
-  onDiscard: (entry: MediaOutboxEntry) => void;
+  /** The draft the message goes back to, and whether it holds something else. */
+  draft: string;
+  draftBusy: boolean;
+  onRestore: (entry: MediaOutboxEntry) => boolean;
 };
-function OutboxEntryCard({ entry, waiting, threadBadge, onDiscard }: OutboxEntryCardProps) {
+function OutboxEntryCard({
+  entry,
+  waiting,
+  threadBadge,
+  draft,
+  draftBusy,
+  onRestore,
+}: OutboxEntryCardProps) {
   const store = useStore();
   const zone = useTimeZone();
   const failed = entry.status === 'failed';
+  const withdrawn = entry.status === 'withdrawn';
+  const parkedBusy = useAtomValue(
+    useMemo(() => atom((get) => draftHoldsSomething(get, draft)), [draft])
+  );
+  const busy = draftBusy || parkedBusy;
+  const waitId = useId();
   // Files the backend already has are in the timeline; the card is about the
   // rest.
   const left = entry.items.length - Math.min(entry.issued, entry.items.length);
@@ -111,10 +129,17 @@ function OutboxEntryCard({ entry, waiting, threadBadge, onDiscard }: OutboxEntry
     return entry.error ? `Failed — ${entry.error}` : 'Failed';
   };
 
-  const handleDiscard = useCallback(() => {
+  const handleDelete = useCallback(() => {
     cancelOutboxEntry(store, entry);
-    onDiscard(entry);
-  }, [store, entry, onDiscard]);
+  }, [store, entry]);
+
+  // What the user wrote goes back to its message box; where that holds
+  // something else by now, it waits here instead, so that neither is lost
+  // and the two are not mixed.
+  const handleTakeBack = useCallback(() => {
+    if (onRestore(entry)) cancelOutboxEntry(store, entry);
+    else withdrawOutboxEntry(store, entry);
+  }, [store, entry, onRestore]);
 
   const handleRetry = useCallback(() => {
     resumeOutboxEntry(store, entry);
@@ -151,17 +176,44 @@ function OutboxEntryCard({ entry, waiting, threadBadge, onDiscard }: OutboxEntry
               <Text size="L400">{threadBadge}</Text>
             </Badge>
           )}
-          <IconButton
-            onClick={handleDiscard}
-            aria-label="Cancel message"
-            variant="SurfaceVariant"
-            radii="Pill"
-            size="300"
-          >
-            <Icon src={Icons.Cross} size="100" />
-          </IconButton>
+          {!withdrawn && (
+            <IconButton
+              onClick={handleTakeBack}
+              aria-label="Cancel message"
+              variant="SurfaceVariant"
+              radii="Pill"
+              size="300"
+            >
+              <Icon src={Icons.Cross} size="100" />
+            </IconButton>
+          )}
         </div>
       </div>
+      {withdrawn && (
+        <div className={css.OutboxStatus}>
+          <Text as="span" size="T200" priority="300" id={waitId}>
+            {busy ? 'Not sent. Put it back once the message box is empty' : 'Not sent'}
+          </Text>
+          <div className={css.OutboxActions}>
+            <button
+              className={css.OutboxAction}
+              type="button"
+              aria-disabled={busy}
+              aria-describedby={waitId}
+              onClick={busy ? undefined : handleTakeBack}
+            >
+              <Text as="span" size="T200">
+                Put back
+              </Text>
+            </button>
+            <button className={css.OutboxAction} type="button" onClick={handleDelete}>
+              <Text as="span" size="T200">
+                Delete
+              </Text>
+            </button>
+          </div>
+        </div>
+      )}
       {failed && (
         <div className={classNames(css.OutboxStatus, css.OutboxFailedStatus)}>
           <Box alignItems="Center" gap="100">
@@ -176,7 +228,7 @@ function OutboxEntryCard({ entry, waiting, threadBadge, onDiscard }: OutboxEntry
                 Retry
               </Text>
             </button>
-            <button className={css.OutboxAction} type="button" onClick={handleDiscard}>
+            <button className={css.OutboxAction} type="button" onClick={handleTakeBack}>
               <Text as="span" size="T200">
                 Remove
               </Text>
@@ -184,7 +236,7 @@ function OutboxEntryCard({ entry, waiting, threadBadge, onDiscard }: OutboxEntry
           </div>
         </div>
       )}
-      {!failed && (
+      {!failed && !withdrawn && (
         <div className={css.OutboxStatus} data-outbox-state={direct ? 'uploading' : undefined}>
           <Box grow="Yes" direction="Column" gap="100">
             <Box alignItems="Center" gap="100">
@@ -217,8 +269,16 @@ function OutboxEntryCard({ entry, waiting, threadBadge, onDiscard }: OutboxEntry
 type RoomOutboxTrayProps = {
   roomId: string;
   threadRootId?: string;
-  /** Cheap undo: hands the canceled entry's composer text, reply and files back. */
-  onRestoreEntry: (entry: MediaOutboxEntry) => void;
+  /**
+   * Cheap undo: hands the canceled entry's composer text, reply and files
+   * back. Answers false when its draft holds something else.
+   */
+  onRestoreEntry: (entry: MediaOutboxEntry) => boolean;
+  /** The draft an entry was written in, by its key. */
+  draftOf: (entry: MediaOutboxEntry) => string;
+  /** The draft of the message box below, and whether that holds something. */
+  openDraft: string;
+  openDraftBusy: boolean;
   onCardsChanged?: () => void;
 };
 /**
@@ -230,6 +290,9 @@ export function RoomOutboxTray({
   roomId,
   threadRootId,
   onRestoreEntry,
+  draftOf,
+  openDraft,
+  openDraftBusy,
   onCardsChanged,
 }: RoomOutboxTrayProps) {
   const entries = useAtomValue(roomOutboxAtomFamily(roomId));
@@ -241,7 +304,8 @@ export function RoomOutboxTray({
   entries.forEach((entry, index) => {
     const delay = outboxEntryVisibilityDelay(entry, now);
     if (delay === 0) {
-      visibleEntries.push({ entry, waiting: index > 0 && entry.status !== 'failed' });
+      const waiting = entry.status === 'preparing' && entries.slice(0, index).some(isToBeSent);
+      visibleEntries.push({ entry, waiting });
     } else {
       nextRevealAt = Math.min(nextRevealAt, now + delay);
     }
@@ -279,7 +343,9 @@ export function RoomOutboxTray({
                   // Badge in both directions: a thread entry seen from main, and a
                   // main-timeline entry seen from a thread view.
                   threadBadge={threadBadgeFor(entry, threadRootId)}
-                  onDiscard={onRestoreEntry}
+                  draft={draftOf(entry)}
+                  draftBusy={openDraftBusy && draftOf(entry) === openDraft}
+                  onRestore={onRestoreEntry}
                 />
               ))}
             </div>

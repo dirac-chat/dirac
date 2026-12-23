@@ -7,6 +7,8 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { chromium, firefox, webkit } from 'playwright-core';
 import { device, eventually, png, say } from './support/homeserver.mjs';
+import { flipSetting } from './support/openSettings.mjs';
+import { invitePerson } from './support/invitePeople.mjs';
 
 /**
  * Home's notifications, from the Notifications row of Home's list. Home is
@@ -594,19 +596,9 @@ const run = async () => {
   await page.getByRole('button', { name: 'Copy Link' }).waitFor(PATIENCE);
   assert.equal(await page.getByRole('button', { name: 'Show Hidden Content' }).count(), 0);
   await page.keyboard.press('Escape');
-  // With "Show Redacted Content" on in the settings, the kept text shows
+  // With "What deleted messages said" on in the settings, the kept text shows
   // without asking, and the menu hides it for that message only.
-  const switchRedactedContent = async () => {
-    await page.getByTestId('account-tab').click();
-    await page.getByRole('button', { name: 'Messages', exact: true }).click(PATIENCE);
-    const title = page.getByText('Show Redacted Content', { exact: true });
-    const toggle = title.locator('xpath=../..').getByRole('switch');
-    await toggle.click(PATIENCE);
-    const on = await toggle.getAttribute('aria-checked');
-    await page.keyboard.press('Escape');
-    await title.waitFor({ state: 'detached', ...PATIENCE });
-    return on;
-  };
+  const switchRedactedContent = () => flipSetting(page, 'Messages', 'deleted', PATIENCE);
   assert.equal(await switchRedactedContent(), 'true');
   await kept.waitFor(PATIENCE);
   await openOptions(deleted);
@@ -702,8 +694,8 @@ const run = async () => {
       first >= 0 && !frames.slice(first).includes(false),
       `the row went and came back: ${frames.map((shown) => (shown ? 1 : 0)).join('')}`
     );
-    // Its Open goes to the message in its room, highlighted for a moment.
-    await listedIn(inboxList, called).getByText('Open', { exact: true }).click();
+    // A click on it goes to the message in its room, highlighted for a moment.
+    await listedIn(inboxList, called).getByText('keeper called').click();
     await highlightEnds(called, 'from Notifications');
     done.notificationJump = true;
   }
@@ -880,8 +872,7 @@ const run = async () => {
   await friendTimeline.getByText('the creek rose overnight').waitFor(PATIENCE);
   await friendPage.getByRole('button', { name: 'More options' }).click();
   await friendPage.getByRole('button', { name: 'Invite', exact: true }).click();
-  await friendPage.locator('input[name="userIdInput"]').fill(me.userId);
-  await friendPage.getByRole('button', { name: 'Invite', exact: true }).last().click();
+  await invitePerson(friendPage, me.userId);
   await eventually(async () => {
     const member = await friend
       .get(
@@ -898,7 +889,7 @@ const run = async () => {
     await page.getByTestId('home-invites').click();
     return shows(page.getByText('Field notes', { exact: true }));
   }, PATIENCE);
-  await page.getByRole('button', { name: 'Accept', exact: true }).click();
+  await page.getByRole('button', { name: 'Accept: Field notes', exact: true }).click();
   await page.getByTestId('room-title').getByText('Field notes', { exact: true }).waitFor(PATIENCE);
   // Sent away without an answer, the question waits for another launch.
   await question(page).waitFor(PATIENCE);
@@ -1034,23 +1025,13 @@ const run = async () => {
   await typing().waitFor({ state: 'detached', ...PATIENCE });
   await openRoom(page, notes, 'Field notes');
   await typing().waitFor(PATIENCE);
-  // With "Hide Typing & Read Receipts" switched on while they type, no row
-  // shows it; switched off again, the row shows it again.
-  const switchHideActivity = async () => {
-    await page.getByTestId('account-tab').click();
-    await page.getByRole('button', { name: 'General', exact: true }).click(PATIENCE);
-    const title = page.getByText('Hide Typing & Read Receipts', { exact: true });
-    const toggle = title.locator('xpath=../..').getByRole('switch');
-    await toggle.click(PATIENCE);
-    const on = await toggle.getAttribute('aria-checked');
-    await page.keyboard.press('Escape');
-    await title.waitFor({ state: 'detached', ...PATIENCE });
-    return on;
-  };
+  // With "Typing and read receipts" switched off while they type, no row
+  // shows it; switched on again, the row shows it again.
+  const switchActivity = () => flipSetting(page, 'Privacy', 'activity', PATIENCE);
   await friend.setTyping(details, true);
-  assert.equal(await switchHideActivity(), 'true');
+  assert.equal(await switchActivity(), 'false');
   await typing().waitFor({ state: 'detached', ...PATIENCE });
-  assert.equal(await switchHideActivity(), 'false');
+  assert.equal(await switchActivity(), 'true');
   await typing().waitFor(PATIENCE);
   await friend.setTyping(details, false);
   done.typing = true;

@@ -18,6 +18,17 @@ test('each press of Answer names itself, and its retries and reconnects keep it'
   assert.equal(reconnectParams(undefined)(first).launch, first.launch);
 });
 
+test('a call started again joins the one going on only once it had connected', () => {
+  const pref = { microphone: false, video: true, sound: true };
+  const embed = (connected: boolean) => ({ connected, mediaChoices: () => pref });
+  const started = startParams('!room:example.org', true, false);
+  assert.deepEqual(reconnectParams(embed(false))(started), { ...started, pref });
+  assert.deepEqual(reconnectParams(embed(true))(started), { ...started, ongoing: true, pref });
+  // One that joined a call others are in joins it again either way.
+  const joined = startParams('!room:example.org', true, true);
+  assert.equal(reconnectParams(embed(false))(joined).ongoing, true);
+});
+
 test('a call that answers no ring names no press of Answer', () => {
   assert.equal(startParams('!room:example.org', false, false).launch, undefined);
 });

@@ -33,7 +33,7 @@ import { VirtualTile } from '../src/app/components/virtualizer';
 import { MediaClientProvider } from '../src/app/hooks/useMediaClient';
 import { ThemeKind, getTheme } from '../src/app/hooks/useTheme';
 import { ContainerColor } from '../src/app/styles/ContainerColor.css';
-import { BreakWord, LineClamp2, LineClamp3 } from '../src/app/styles/Text.css';
+import { BreakWord, LineClamp3 } from '../src/app/styles/Text.css';
 import type { MediaClient } from '../src/app/utils/media/mediaClient';
 import colorMXID from '../src/util/colorMXID';
 import { disabledOpacity, themeValue } from './support/themeProbe';
@@ -190,7 +190,7 @@ function Cards() {
         <div data-testid="cutout-body" style={{ height: 30, background: 'rgb(1, 2, 3)' }} />
       </CutoutCard>
       {(['Background', 'Surface', 'Success', 'Critical'] as const).map((variant) => (
-        <CutoutCard key={variant} data-testid={`cutout-${variant}`} variant={variant}>
+        <CutoutCard as="section" key={variant} data-testid={`cutout-${variant}`} variant={variant}>
           Card
         </CutoutCard>
       ))}
@@ -306,14 +306,18 @@ const ICONS: [string, { joinRule?: string; roomType?: string }, keyof typeof Ico
 ];
 
 function Avatars() {
-  const { src } = useView({ src: params.get('src') ?? undefined });
+  const { src, userId, roomId } = useView({
+    src: params.get('src') ?? undefined,
+    userId: '@someone:example.org',
+    roomId: '!room:example.org',
+  });
   return (
     <MediaClientProvider value={mediaClient}>
       <Box gap="200" style={{ padding: 20 }}>
         <Avatar data-testid="user">
           <UserAvatar
             className="own"
-            userId="@someone:example.org"
+            userId={userId}
             src={src}
             alt="Someone"
             renderFallback={() => <span data-testid="user-initial">so</span>}
@@ -321,7 +325,7 @@ function Avatars() {
         </Avatar>
         <Avatar data-testid="room">
           <RoomAvatar
-            roomId="!room:example.org"
+            roomId={roomId}
             src={src}
             alt="A room"
             renderFallback={() => <span data-testid="room-initial">ro</span>}
@@ -360,6 +364,7 @@ function ScrollTop() {
     >
       {state.shown && (
         <ScrollTopContainer
+          as="nav"
           ref={refs.scrollTop}
           className="own"
           data-testid="scroll-top"
@@ -409,9 +414,6 @@ function Helpers() {
         <p className={BreakWord} data-testid="break" style={{ margin: 0 }}>
           {LONG}
         </p>
-        <span className={LineClamp2} data-testid="clamp-2">
-          {WORDS}
-        </span>
         <span className={LineClamp3} data-testid="clamp-3">
           {WORDS}
         </span>
@@ -438,6 +440,7 @@ function Helpers() {
           Row
         </VirtualTile>
         <VirtualTile
+          as="section"
           data-testid="tile-moved"
           virtualItem={{ key: 'b', index: 5, start: 90, end: 120, size: 30, lane: 0 }}
           style={{ top: 130 }}

@@ -35,6 +35,7 @@ import {
   toRem,
 } from 'folds';
 import { Opts as LinkifyOpts } from 'linkifyjs';
+import { onPageCover } from '../../utils/pageCover';
 import {
   DefaultPlaceholder,
   CompactPlaceholder,
@@ -52,12 +53,11 @@ import {
   UtdContent,
   ImageThumbnailPreference,
 } from '../../components/message';
-import { getEventDisplayBody } from '../../utils/room';
-import { useSetting, useTimeZone } from '../../state/hooks/settings';
+import { getEventDisplayBody, plainBodyOf } from '../../utils/room';
+import { useSetting, useTimeZone, type SettingValue } from '../../state/preferences';
 import { useConnectionState } from '../../state/hooks/connectionState';
 import { isConnected } from '../../state/connectionState';
 import { carriedEditIn, onUpdateReload, takeCarriedPosition } from '../../state/updateCarry';
-import { MessageLayout, MessageSpacing, settingsAtom } from '../../state/settings';
 import { Reactions, Message, Event } from './message';
 import { MessageViewerRenderer } from './message/MessageViewerRenderer';
 import { isMacWebKit, mobileOrTablet, onTouchWebKit } from '../../utils/user-agent';
@@ -78,8 +78,7 @@ import { isEditorLocked } from '../../components/editor/lock';
 import { draftKey, roomIdToReplyDraftAtomFamily } from '../../state/room/roomInputDrafts';
 import { IImageContent } from '../../../types/matrix/common';
 import { useRoomMediaAutoLoad } from '../../state/hooks/hiddenMedia';
-import { useOpenUserRoomProfile } from '../../state/hooks/userRoomProfile';
-import { useSpaceIdOptionally } from '../../hooks/useSpaceRooms';
+import { useOpenPersonCard } from '../../state/personCard';
 import { useDocumentFocusChange } from '../../hooks/useDocumentFocusChange';
 import { RenderMessageContent } from '../../components/RenderMessageContent';
 import { Image } from '../../components/media';
@@ -265,7 +264,7 @@ type TimelineGapProps = {
   gapId: string;
   failed: boolean;
   loading: boolean;
-  space: MessageSpacing;
+  space: SettingValue<'messageSpacing'>;
   observer: React.RefObject<IntersectionObserver | undefined>;
   onLoad: (gapId: string) => void;
 };
@@ -349,8 +348,8 @@ type TimelineRowContext = {
   roomId: string;
   focus: Focus;
   showHidden: boolean;
-  messageSpacing: MessageSpacing;
-  messageLayout: MessageLayout;
+  messageSpacing: SettingValue<'messageSpacing'>;
+  messageLayout: SettingValue<'messageLayout'>;
   canRedact: boolean;
   canDeleteOwn: boolean;
   canSendReaction: boolean;
@@ -424,7 +423,9 @@ const previousBodies = (item: EventItem): string[] => {
   const bodies: string[] = [];
   item.previousContents.forEach((content) => {
     const { body } = asObject(content);
-    if (typeof body === 'string' && body !== current && !bodies.includes(body)) bodies.push(body);
+    if (typeof body !== 'string' || body === current) return;
+    const shown = plainBodyOf(asObject(content)) ?? body;
+    if (!bodies.includes(shown)) bodies.push(shown);
   });
   return bodies;
 };
@@ -440,7 +441,7 @@ const keepText = (account: string, item: EventItem) => {
   cacheMessage(
     account,
     item.eventId,
-    typeof content.body === 'string' ? content.body : '',
+    plainBodyOf(content) ?? '',
     item.sender,
     item.ts,
     typeof content.msgtype === 'string' ? content.msgtype : undefined
@@ -886,7 +887,7 @@ function TimelineRowInner({
           <Time
             data-copy="skip"
             ts={item.ts}
-            compact={ctx.messageLayout === MessageLayout.Compact}
+            compact={ctx.messageLayout === 'compact'}
             hour24Clock={ctx.hour24Clock}
             dateFormatString={ctx.dateFormatString}
           />
@@ -1020,25 +1021,24 @@ export function RoomTimeline({
   onClosed,
 }: RoomTimelineProps) {
   const { roomId } = room;
-  const openUserRoomProfile = useOpenUserRoomProfile();
-  const spaceId = useSpaceIdOptionally();
+  const openPersonCard = useOpenPersonCard();
   const account = useAccount();
   const command = useCommand();
   const rooms = useRooms();
   const memberOf = useMemberLookup(roomId);
   const pushNotice = usePushNotice();
 
-  const [hideActivity] = useSetting(settingsAtom, 'hideActivity');
-  const [messageLayout] = useSetting(settingsAtom, 'messageLayout');
-  const [messageSpacing] = useSetting(settingsAtom, 'messageSpacing');
-  const [hideMembershipEvents] = useSetting(settingsAtom, 'hideMembershipEvents');
-  const [hideNickAvatarEvents] = useSetting(settingsAtom, 'hideNickAvatarEvents');
+  const hideActivity = !useSetting('activity')[0];
+  const [messageLayout] = useSetting('messageLayout');
+  const [messageSpacing] = useSetting('messageSpacing');
+  const hideMembershipEvents = !useSetting('showMembership')[0];
+  const hideNickAvatarEvents = !useSetting('showProfileChanges')[0];
   const mediaAutoLoad = useRoomMediaAutoLoad(roomId);
   const showUrlPreview = useLinkPreviews(room);
-  const [showRedactedContent] = useSetting(settingsAtom, 'showRedactedContent');
-  const [showDeveloperTools] = useSetting(settingsAtom, 'developerTools');
-  const [hour24Clock] = useSetting(settingsAtom, 'hour24Clock');
-  const [dateFormatString] = useSetting(settingsAtom, 'dateFormatString');
+  const [showRedactedContent] = useSetting('showDeleted');
+  const [showDeveloperTools] = useSetting('developerTools');
+  const [hour24Clock] = useSetting('clock24');
+  const [dateFormatString] = useSetting('dateFormat');
   const timeZone = useTimeZone();
 
   // A reply picked here goes to the draft of this timeline: the room's main
@@ -1079,10 +1079,11 @@ export function RoomTimeline({
   const atRoomStart = reachedStart(items);
   const atStart = atRoomStart || startReachedFor === params;
 
-  const [compactImages] = useSetting(settingsAtom, 'compactImageAttachmentMessages');
+  const [pictureRows] = useSetting('pictureRows');
+  const compactImages = pictureRows !== 'separate';
+  const wrapImageGroups = pictureRows === 'wrapped';
   const ignoredUserList = useIgnoredUsers();
   const ignoredUsers = useMemo(() => new Set(ignoredUserList), [ignoredUserList]);
-  const [wrapImageGroups] = useSetting(settingsAtom, 'wrapCompactImageAttachmentMessages');
   // How each picture was shown when the rows were last built: one shown on
   // its own does not join a group that loads above it.
   const imageRolesRef = useRef<ReadonlyMap<string, ImageRole>>(new Map());
@@ -1397,7 +1398,7 @@ export function RoomTimeline({
 
   // One image viewer for the timeline, stepping through all its pictures.
   const imageViewer = useTimelineImageViewer(items, room.roomId);
-  const [timelineImageThumbnails] = useSetting(settingsAtom, 'timelineImageThumbnails');
+  const [timelineImageThumbnails] = useSetting('pictureThumbnails');
   const thumbnailPreference = useMemo<ImageThumbnailPreference | undefined>(() => {
     if (!timelineImageThumbnails) return undefined;
     const dpr = typeof window === 'undefined' ? 1 : Math.min(window.devicePixelRatio || 1, 2);
@@ -2160,7 +2161,14 @@ export function RoomTimeline({
     paintFrameRef.current = requestAnimationFrame(afterPaint);
   }, [onReady]);
 
-  // After every change to what is rendered, put the view back where it was.
+  // What stands above and below the rows comes and goes without them, as an
+  // answer that there is nothing older can come before the last messages.
+  const showPlaceholders = status !== 'ready' || range.start > 0 || !atStart;
+  const showNewerPlaceholder = status === 'ready' && (range.end < allRows.length || !atEnd);
+  const showOlderFailed = showPlaceholders && status === 'ready' && backFailedFor === params;
+
+  // After every change to what is rendered, put the view back where it was: at
+  // once, as a click can come before the next frame and goes to what is there.
   useLayoutEffect(() => {
     const scroll = scrollRef.current;
     if (!scroll || status !== 'ready') return;
@@ -2221,6 +2229,9 @@ export function RoomTimeline({
     live,
     liveHandoff,
     visit,
+    showPlaceholders,
+    showNewerPlaceholder,
+    showOlderFailed,
   ]);
 
   useLayoutEffect(() => {
@@ -2760,8 +2771,12 @@ export function RoomTimeline({
       if (covered.timer !== undefined) markReadCheckRef.current();
     });
     if (portal) observer.observe(portal, { childList: true });
+    const stopCover = onPageCover(() => {
+      if (covered.timer !== undefined) markReadCheckRef.current();
+    });
     return () => {
       observer.disconnect();
+      stopCover();
       if (lookFrameRef.current !== undefined) cancelAnimationFrame(lookFrameRef.current);
       lookFrameRef.current = undefined;
       window.clearTimeout(covered.timer);
@@ -3054,14 +3069,9 @@ export function RoomTimeline({
       evt.stopPropagation();
       const userId = evt.currentTarget.getAttribute('data-user-id');
       if (!userId) return;
-      openUserRoomProfile(
-        roomId,
-        spaceId ?? undefined,
-        userId,
-        evt.currentTarget.getBoundingClientRect()
-      );
+      openPersonCard(roomId, userId, evt.currentTarget.getBoundingClientRect());
     },
-    [roomId, spaceId, openUserRoomProfile]
+    [roomId, openPersonCard]
   );
 
   const handleUsernameClick: MouseEventHandler<HTMLButtonElement> = useCallback(
@@ -3321,7 +3331,7 @@ export function RoomTimeline({
     ]
   );
 
-  const eventErrorInset = messageLayout === MessageLayout.Compact ? config.space.S400 : toRem(64);
+  const eventErrorInset = messageLayout === 'compact' ? config.space.S400 : toRem(64);
 
   const renderGap = (gapId: string) => (
     <TimelineGap
@@ -3391,9 +3401,6 @@ export function RoomTimeline({
     );
   };
 
-  const showPlaceholders = status !== 'ready' || range.start > 0 || !atStart;
-  const showNewerPlaceholder = status === 'ready' && (range.end < allRows.length || !atEnd);
-
   const spaceBelow = place.fromBottom && <div ref={place.spaceRef} data-space-below />;
 
   return (
@@ -3425,14 +3432,14 @@ export function RoomTimeline({
                 data-room-intro
                 style={{
                   padding: `${config.space.S700} ${config.space.S400} ${config.space.S600} ${
-                    messageLayout === MessageLayout.Compact ? config.space.S400 : toRem(64)
+                    messageLayout === 'compact' ? config.space.S400 : toRem(64)
                   }`,
                 }}
               >
                 <RoomIntro room={room} details={details} direct={direct} />
               </div>
             )}
-            {showPlaceholders && status === 'ready' && backFailedFor === params && (
+            {showOlderFailed && (
               <MessageBase space={messageSpacing} data-older-failed>
                 <TimelineDivider variant="Surface">
                   <Chip
@@ -3449,7 +3456,7 @@ export function RoomTimeline({
             )}
             {showPlaceholders && (
               <div data-older-placeholders ref={status === 'ready' ? observeBackAnchor : undefined}>
-                {messageLayout === MessageLayout.Compact ? (
+                {messageLayout === 'compact' ? (
                   <>
                     <MessageBase>
                       <CompactPlaceholder />
@@ -3487,11 +3494,7 @@ export function RoomTimeline({
             {showNewerPlaceholder && (
               <div data-newer-placeholder ref={observeFrontAnchor}>
                 <MessageBase>
-                  {messageLayout === MessageLayout.Compact ? (
-                    <CompactPlaceholder />
-                  ) : (
-                    <DefaultPlaceholder />
-                  )}
+                  {messageLayout === 'compact' ? <CompactPlaceholder /> : <DefaultPlaceholder />}
                 </MessageBase>
                 {spaceBelow}
               </div>

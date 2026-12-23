@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { useAtomValue } from 'jotai';
 import { useAccount, useCommand, useReplica, useSignIn } from '../../../backend/hooks';
 import {
   AccountDataMirror,
@@ -8,6 +9,7 @@ import {
   SyncController,
 } from '../accountDataMirror';
 import { backendAccountDataSource } from '../backendAccountDataSource';
+import { connectedAtom } from '../connectionState';
 
 /**
  * An `AccountDataSource` on the backend for the given global account data
@@ -103,6 +105,12 @@ export function useAccountDataMirror<TLocal>(
   useEffect(() => {
     mirrorRef.current?.setSyncEnabled(syncEnabled);
   }, [syncEnabled]);
+
+  // What could not be sent goes once the homeserver is reached again.
+  const connected = useAtomValue(connectedAtom);
+  useEffect(() => {
+    if (connected) mirrorRef.current?.retry();
+  }, [connected]);
 
   return useMemo(
     () => ({

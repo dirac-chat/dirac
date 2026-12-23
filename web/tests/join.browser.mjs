@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import { chromium, firefox, webkit } from 'playwright-core';
 import { device, eventually, keepLinkPreviewsOff } from './support/homeserver.mjs';
 import { matrixProxy } from './support/matrixProxy.mjs';
+import { pickByAddress } from './support/invitePeople.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
@@ -51,11 +52,11 @@ const proxy = await matrixProxy(homeserver, (method, url) => {
   summaryRequests.push({ route, fixture: fixture?.body.name });
   if (!fixture) return undefined;
   fixture.requests.push({ route, via: url.searchParams.getAll('via') });
-  if (route === 1 && fixture.denied) {
-    return { status: 403, body: { errcode: 'M_FORBIDDEN', error: 'Preview denied' } };
-  }
   if (route < fixture.firstSupportedRoute) {
     return { status: 404, body: { errcode: 'M_UNRECOGNIZED', error: 'Unknown endpoint' } };
+  }
+  if (fixture.denied) {
+    return { status: 403, body: { errcode: 'M_FORBIDDEN', error: 'Preview denied' } };
   }
   return { body: fixture.body };
 });
@@ -91,10 +92,10 @@ const run = async (page) => {
 
   // An account without rooms is offered to make one. The new room opens and
   // is listed.
-  await page.getByText('You do not have any rooms or direct messages yet.').waitFor(PATIENCE);
-  await page.getByRole('button', { name: 'Create Room' }).click();
-  await page.locator('input[name="nameInput"]').fill('Workshop');
-  await page.getByRole('button', { name: 'Create', exact: true }).click();
+  await page.getByText('No rooms yet', { exact: true }).waitFor(PATIENCE);
+  await page.getByRole('button', { name: 'Create a room' }).click();
+  await page.getByLabel('Name', { exact: true }).fill('Workshop');
+  await page.getByRole('button', { name: 'Create room', exact: true }).click();
   await title.getByText('Workshop', { exact: true }).waitFor(PATIENCE);
   await page.locator('[data-room-id]').getByText('Workshop', { exact: true }).waitFor(PATIENCE);
 
@@ -127,10 +128,10 @@ const run = async (page) => {
   await row(openHouse).waitFor(PATIENCE);
 
   // An invite from someone the account shares a room with is counted on
-  // Home's Invites row and listed first; accepting it opens the room.
+  // Home's Invites row and stands first; accepting it opens the room.
   const invitation = await friend.createRoom({ name: 'Planning', preset: 'private_chat' });
   await friend.invite(invitation, me.userId);
-  // One from a stranger goes to the list of the others, and can be declined.
+  // One from a stranger stands under a heading of its own, and can be declined.
   const cold = await stranger.createRoom({ name: 'Cold call', preset: 'private_chat' });
   await stranger.invite(cold, me.userId);
 
@@ -140,25 +141,25 @@ const run = async (page) => {
     timeout: 60_000,
   });
   await invitesRow.click();
-  await page.getByText('Planning', { exact: true }).waitFor(PATIENCE);
-  assert.equal(await page.getByText('Cold call', { exact: true }).count(), 0);
-  await page.getByRole('button', { name: 'Accept', exact: true }).click();
+  const known = page.getByRole('region', { name: 'From people you know' });
+  const unknown = page.getByRole('region', { name: 'From people you share no room with' });
+  await known.getByText('Planning', { exact: true }).waitFor(PATIENCE);
+  await unknown.getByText('Cold call', { exact: true }).waitFor(PATIENCE);
+  await page.getByRole('button', { name: 'Accept: Planning', exact: true }).click();
   await title.getByText('Planning', { exact: true }).waitFor(PATIENCE);
 
   await invitesRow.click();
-  await page.getByText('Public', { exact: true }).first().click();
-  await page.getByText('Cold call', { exact: true }).waitFor(PATIENCE);
-  await page.getByRole('button', { name: 'Decline', exact: true }).click();
+  await page.getByRole('button', { name: 'Decline: Cold call', exact: true }).click();
   await page.getByText('Cold call', { exact: true }).waitFor({ state: 'detached', ...PATIENCE });
 
-  // A direct chat is started with a user ID from People's "+" in Home (the
+  // A direct chat is started with an address from People's "+" in Home (the
   // old Direct address leads there). It opens in Home, and is recorded as a
   // direct chat for the account's other devices.
   await page.goto(`${base}/#/direct/`);
   await page.waitForURL(/#\/home\/$/, PATIENCE);
   await page.getByRole('button', { name: 'Direct Message' }).click();
-  await page.locator('input[name="userIdInput"]').fill(friend.userId);
-  await page.getByRole('button', { name: 'Create', exact: true }).click();
+  await pickByAddress(page.getByRole('combobox', { name: 'Find someone' }), friend.userId);
+  await page.getByRole('button', { name: 'Start chat' }).click();
   await page.waitForURL(/#\/home\/!/, PATIENCE);
   await page.getByTestId('timeline').waitFor(PATIENCE);
   const direct = await eventually(async () => {
@@ -170,13 +171,13 @@ const run = async (page) => {
   // A space is made from the sidebar and opens with its own list.
   await page.getByTestId('create-tab').click();
   await page.getByText('Create Space', { exact: true }).click();
-  await page.locator('input[name="nameInput"]').fill('Guild');
-  await page.getByRole('button', { name: 'Create', exact: true }).click();
+  await page.getByLabel('Name', { exact: true }).fill('Guild');
+  await page.getByRole('button', { name: 'Create space', exact: true }).click();
   await page.waitForURL(/#\/!/, PATIENCE);
   await page.getByText('Guild', { exact: true }).first().waitFor(PATIENCE);
 
-  // A space opens on its lobby, which lists what the space holds, joined or
-  // not. A room is joined from its card there and opens inside the space.
+  // A space opens on Browse Rooms, which lists what the space holds, joined
+  // or not. A room is joined from its row there and opens inside the space.
   const harbor = await friend.createRoom({
     name: 'Harbor',
     preset: 'public_chat',
@@ -192,11 +193,10 @@ const run = async (page) => {
   await me.join(harbor);
   await page.locator(`button[data-id="${harbor}"]`).click(PATIENCE);
   await page.waitForURL(/lobby/, PATIENCE);
-  const lobby = page.getByTestId('space-lobby');
-  const dock = lobby.locator(`[data-lobby-id="${docks}"]`);
+  const dock = page.getByTestId('browse-rooms').locator(`[data-row="${docks}"]`);
   await dock.getByText('Ships come and go').waitFor(PATIENCE);
-  await dock.getByRole('button', { name: 'Join', exact: true }).click();
-  await dock.getByRole('button', { name: 'Open Room', exact: true }).click(PATIENCE);
+  await dock.getByRole('button', { name: 'Join: Docks', exact: true }).click();
+  await dock.getByRole('button', { name: 'Docks', exact: true }).click(PATIENCE);
   await title.getByText('Docks', { exact: true }).waitFor(PATIENCE);
   await page.getByTestId('timeline').getByText('ahoy').waitFor(PATIENCE);
   await row(docks).waitFor(PATIENCE);
@@ -216,39 +216,47 @@ const run = async (page) => {
   const listed =
     (await friend.get(`/directory/list/room/${encodeURIComponent(square)}`)).visibility ===
     'public';
-  // Explore Community is in the rail's add menu.
+  // Explore Rooms is in the rail's add menu, and opens the own server.
   await page.getByTestId('create-tab').click();
   await page.getByTestId('explore-tab').click();
   await page.waitForURL(/#\/explore\//, PATIENCE);
+  const explore = page.getByTestId('explore-rooms');
+  const listedRoom = (roomId) => explore.locator(`[data-row="${roomId}"]`);
+  // An empty directory has no number.
+  await explore
+    .getByText(/^[\d,]+ (room|space)|^No public rooms$/)
+    .first()
+    .waitFor(PATIENCE);
+  assert.equal(featuredRoutes.length, 0, 'the suggestions are not asked about');
   const search = page.locator('input[name="searchInput"]');
-  await search.waitFor(PATIENCE);
+  await search.fill(marker);
+  await page.keyboard.press('Enter');
   if (listed) {
-    await search.fill(marker);
-    await page.keyboard.press('Enter');
-    // The room can be on screen before the search narrows the directory,
-    // among other rooms with their own Join buttons: its own card is used.
-    const town = card(page, `Town ${marker}`);
+    // The room can be on screen before the search narrows the directory.
+    await explore.locator('[data-count]').getByText('1 found').waitFor(PATIENCE);
+    const town = listedRoom(square);
     await town.getByText('Everyone welcome').waitFor(PATIENCE);
-    await town.getByRole('button', { name: 'Join', exact: true }).click();
-    await town.getByRole('button', { name: 'View', exact: true }).click(PATIENCE);
+    await town.getByRole('button', { name: `Join: Town ${marker}`, exact: true }).click();
+    await town.getByText('Joined', { exact: true }).waitFor(PATIENCE);
+    await town.getByRole('button', { name: `Town ${marker}`, exact: true }).click();
     await title.getByText(`Town ${marker}`, { exact: true }).waitFor(PATIENCE);
     await page.getByTestId('timeline').getByText('come on in').waitFor(PATIENCE);
   } else {
-    await search.fill(marker);
-    await page.keyboard.press('Enter');
-    await page.getByText('No communities found!').waitFor(PATIENCE);
+    await explore.getByText('No rooms found', { exact: true }).waitFor(PATIENCE);
   }
 
-  await page.getByTestId('create-tab').click();
-  await page.getByTestId('explore-tab').click();
-  await page.getByRole('link', { name: 'Featured', exact: true }).click();
-  await card(page, 'Featured harbor').getByText('Sail from here').waitFor(PATIENCE);
+  // The suggestions: the first room finds the address of summaries this
+  // homeserver knows, the next one goes there at once.
+  await page.getByTestId('home-explore-rooms').click();
+  await page.getByRole('tab', { name: 'Suggested by Dirac', exact: true }).click();
+  await listedRoom(featured).getByText('Sail from here').waitFor(PATIENCE);
   await eventually(() => deniedRoutes.length > 0, PATIENCE);
   assert.deepEqual(
     featuredRoutes,
     [1, 2].map((route) => ({ route, via: [] }))
   );
-  assert.ok(deniedRoutes.every(({ route }) => route === 1));
+  assert.deepEqual(deniedRoutes, [{ route: 2, via: [] }]);
+  await listedRoom(denied).getByRole('button').waitFor(PATIENCE);
   assert.equal(await page.getByText('Private topic', { exact: true }).count(), 0);
 
   // A room open on screen that the account is kicked from closes into its

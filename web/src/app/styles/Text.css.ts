@@ -1,19 +1,21 @@
 import { style } from '@vanilla-extract/css';
 
-export const BreakWord = style({
-  wordBreak: 'break-word',
-});
-
-export const LineClamp2 = style({
-  display: '-webkit-box',
-  WebkitLineClamp: 2,
-  WebkitBoxOrient: 'vertical',
-  overflow: 'hidden',
-});
+/** Breaks a word that is longer than its column, however narrow a flex row makes it. */
+export const BreakWord = style({ overflowWrap: 'anywhere' });
 
 export const LineClamp3 = style({
   display: '-webkit-box',
-  WebkitLineClamp: 3,
   WebkitBoxOrient: 'vertical',
+  WebkitLineClamp: 3,
   overflow: 'hidden',
+});
+
+/** Words for a screen reader alone. */
+export const Spoken = style({
+  position: 'absolute',
+  width: 1,
+  height: 1,
+  overflow: 'hidden',
+  clipPath: 'inset(50%)',
+  whiteSpace: 'nowrap',
 });

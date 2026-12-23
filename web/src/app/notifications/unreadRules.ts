@@ -21,12 +21,16 @@ const SPECIAL_LEVELS: Record<SpecialNotificationLevel, SpecialLevel> = {
 };
 
 /**
- * This device's notification settings as the backend takes them. The
- * settings stay on this device; the backend matches events against them for
- * the counts every tab and the account's totals show, for the notifications
- * and for what the timeline marks, so the rules live in one place.
+ * This device's notification settings as the backend takes them: it matches
+ * events against them for the counts every tab and the account's totals
+ * show, for the notifications and for what the timeline marks, so the rules
+ * live in one place. `fromSettings` where the levels and keywords are what
+ * the account's backend says they are.
  */
-export const unreadRulesOf = (settings: NotificationSettings): UnreadRules => {
+export const unreadRulesOf = (
+  settings: NotificationSettings,
+  fromSettings = false
+): UnreadRules => {
   const rooms: RoomUnreadRule[] = Object.keys(settings.roomOverrides)
     .sort()
     .flatMap((roomId) => {
@@ -59,5 +63,6 @@ export const unreadRulesOf = (settings: NotificationSettings): UnreadRules => {
     keywords: settings.keywords,
     keywordMatch: settings.keywordMatchMode === 'substring' ? 'substring' : 'wholeWord',
     rooms,
+    fromSettings,
   };
 };

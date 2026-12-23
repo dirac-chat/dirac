@@ -24,9 +24,22 @@ import { diracColor } from '../../../colors.css';
  */
 
 const wideBox = style([DefaultReset, { display: 'flex', minWidth: 0, minHeight: 0 }]);
-export const wideLayoutRoot = style([wideBox, { flexGrow: 1 }]);
-export const wideRail = style([wideBox, { flexShrink: 0 }]);
-export const widePage = style([wideBox, { flexGrow: 1 }]);
+export const wideLayoutRoot = style([
+  wideBox,
+  {
+    display: 'grid',
+    // The rail, the list of the page, the page.
+    gridTemplate: 'minmax(0, 1fr) / auto auto minmax(0, 1fr)',
+    flexGrow: 1,
+  },
+]);
+/** No box of its own: the rail and the list in it are columns of the window. */
+export const wideNav = style({ display: 'contents' });
+export const wideRail = style({ gridArea: '1 / 1' });
+export const wideList = style([wideBox, { gridArea: '1 / 2' }]);
+export const widePage = style([wideBox, { gridArea: '1 / 3' }]);
+/** The place of the page and its list, which what stands over the page takes. */
+export const PAGE_PLACE = '1 / 2 / 2 / 4';
 
 /** No box of its own: the frame is placed in the layer (or window) around it. */
 export const callSlot = style({ display: 'contents' });
@@ -164,3 +177,10 @@ export const mobileContentOverlay = style({
     },
   },
 });
+
+/*
+ * Under what stands over it the page keeps its size, its scroll position and
+ * everything in it, unseen: nothing in it is painted or found by a pointer.
+ */
+globalStyle('[data-covered="true"]', { visibility: 'hidden' });
+globalStyle('[data-covered="true"] *', { visibility: 'hidden !important' as 'hidden' });

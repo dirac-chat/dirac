@@ -135,9 +135,10 @@ const ABANDONED_AFTER: Duration = Duration::from_secs(5);
 /// The most a fetch of a file held whole may take where memory is short:
 /// as long as the page goes on asking (`NATIVE_PATIENCE_MS` in
 /// `mediaClient.ts`). One that takes longer stops, so it never holds the
-/// budget that the next video waits for.
+/// budget that the next video waits for. One in which nothing comes stops
+/// long before that, and so does one nobody waits for anymore.
 const READ_DEADLINE: Option<Duration> = if cfg!(target_os = "android") {
-    Some(Duration::from_secs(10 * 60))
+    Some(Duration::from_secs(90 * 60))
 } else {
     None
 };

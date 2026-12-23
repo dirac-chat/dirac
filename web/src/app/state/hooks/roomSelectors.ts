@@ -23,7 +23,6 @@ const RULES = {
   railSpaces: { kind: 'space', place: inNoSpace },
   roomsBelow: { kind: 'room', place: belowTheSpace },
   searchedBelow: { kind: 'room', direct: false, place: belowTheSpace },
-  spacesBelow: { kind: 'space', place: belowTheSpace },
 } satisfies Record<string, Rule>;
 
 // For the rules that do not ask.
@@ -79,6 +78,3 @@ export const useRecursiveChildRoomScope = (
   mDirects: Set<string>,
   roomToParents: RoomToParents
 ) => useRule(RULES.searchedBelow, rooms, roomToParents, mDirects);
-
-export const useRecursiveChildSpaceScope = (rooms: Rooms, roomToParents: RoomToParents) =>
-  useRule(RULES.spacesBelow, rooms, roomToParents);

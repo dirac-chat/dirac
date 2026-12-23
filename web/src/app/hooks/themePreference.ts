@@ -1,13 +1,15 @@
+import type { SettingValue } from '../state/preferences';
+
 export enum ThemeKind {
   Light = 'light',
   Dark = 'dark',
 }
 
-type ThemePreferences = {
-  useSystemTheme?: boolean;
-  themeId?: string;
-  lightThemeId?: string;
-  darkThemeId?: string;
+/** What the user chose: one theme, or one for each of the system's. */
+export type ThemeChoice = {
+  theme: SettingValue<'theme'>;
+  whenLight: SettingValue<'themeWhenLight'>;
+  whenDark: SettingValue<'themeWhenDark'>;
 };
 
 export const resolveThemeId = (id: string | undefined, fallback: ThemeKind): ThemeKind => {
@@ -23,9 +25,9 @@ export const resolveThemeId = (id: string | undefined, fallback: ThemeKind): The
   }
 };
 
-export const resolveTheme = (settings: ThemePreferences, systemTheme: ThemeKind): ThemeKind => {
-  if (settings.useSystemTheme === false) return resolveThemeId(settings.themeId, ThemeKind.Light);
-
-  const preferredId = systemTheme === ThemeKind.Dark ? settings.darkThemeId : settings.lightThemeId;
-  return resolveThemeId(preferredId, systemTheme);
+/** The theme to show while the system has `systemTheme`. */
+export const resolveTheme = (choice: ThemeChoice, systemTheme: ThemeKind): ThemeKind => {
+  const underSystem = systemTheme === ThemeKind.Dark ? choice.whenDark : choice.whenLight;
+  const shown = choice.theme === 'system' ? underSystem : choice.theme;
+  return shown === 'dark' ? ThemeKind.Dark : ThemeKind.Light;
 };

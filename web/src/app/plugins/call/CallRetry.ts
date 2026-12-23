@@ -96,11 +96,20 @@ export class CallRetry<P extends CallStartParams> {
     this.set({ ...this.current, phase: 'connected' });
   }
 
-  /** The running attempt failed; `connected` tells whether it had connected first. */
-  public failed(roomId: string, connected: boolean, errorTitle?: string): void {
+  /**
+   * The running attempt failed; `connected` tells whether it had connected first. The next
+   * attempts, the user's own retry included, start with the parameters `update` gives.
+   */
+  public failed(
+    roomId: string,
+    connected: boolean,
+    errorTitle?: string,
+    update: (params: P) => P = (params) => params
+  ): void {
     const { current } = this;
     if (!current || current.roomId !== roomId || !this.inProgress || connected) return;
     this.inProgress = false;
+    if (this.params) this.params = update(this.params);
 
     if (current.attempt >= current.maxAttempts) {
       this.set({ ...current, phase: 'failed', lastErrorTitle: errorTitle });

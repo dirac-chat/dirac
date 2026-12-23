@@ -28,8 +28,7 @@ import { toggled } from '../../message-search/filters/pickOrder';
 import * as css from '../../message-search/filters/pick.css';
 import { useRooms } from '../../../hooks/useRooms';
 import { decodeSearchParamValueArray } from '../../../pages/pathUtils';
-import { useSetting, useTimeZone } from '../../../state/hooks/settings';
-import { settingsAtom } from '../../../state/settings';
+import { useSetting, useTimeZone } from '../../../state/preferences';
 import { timeDateAndTime } from '../../../utils/time';
 
 type ColumnFiltersProps = {
@@ -91,8 +90,8 @@ export function ColumnFilters({
   const personOf = usePeopleNamed(filters, searched);
   // The dates shown and entered are the chosen zone's.
   const timeZone = useTimeZone();
-  const [dateFormat] = useSetting(settingsAtom, 'dateFormatString');
-  const [hour24] = useSetting(settingsAtom, 'hour24Clock');
+  const [dateFormat] = useSetting('dateFormat');
+  const [hour24] = useSetting('clock24');
 
   const set = (key: string, value?: string) => onChange(withParam(params, key, value));
   const global = params.get('global') === 'true';

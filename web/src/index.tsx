@@ -13,7 +13,7 @@ import App from './app/pages/App';
 
 import { AppErrorBoundary } from './app/components/error-boundary';
 import { setUpdateReload, startWebUpdateChecks } from './app/state/webUpdate';
-import { carryOverAndReload, restoreCarriedOver } from './app/state/updateCarry';
+import { carryOverAndReload, followUpdate, restoreCarriedOver } from './app/state/updateCarry';
 import { installTouchFocusGuard } from './app/utils/touchFocusGuard';
 import './app/utils/pointerInput';
 import { holdSendsNoMenu, openMenusOnHold } from './app/utils/touchHoldMenu';
@@ -33,7 +33,7 @@ window.addEventListener('pageshow', revalidateRestoredSso);
 // A page from a site checks it for a newer build; the apps' pages come with them.
 if (backendRuns() !== 'app') startWebUpdateChecks();
 // An update's reload keeps the drafts; the reload that just happened may have left some.
-setUpdateReload(carryOverAndReload);
+setUpdateReload(carryOverAndReload, followUpdate);
 restoreCarriedOver();
 
 // Register Service Worker. The desktop and mobile apps have none: their

@@ -1,9 +1,8 @@
-// The time zone setting in the real app against a real homeserver: offered
-// in Settings > General only while developer tools are on, a zone picked
-// there applies at once to the times beside messages and to the date lines,
-// without a reload and without the rows being drawn anew, and gives a date
-// entered in the search filters its meaning; it stays in effect when
-// developer tools are turned off, and System brings back the system's zone.
+// The time zone setting in the real app against a real homeserver: a zone
+// picked under Settings > Appearance applies at once to the times beside
+// messages and to the date lines, without a reload and without the rows being
+// drawn anew, and gives a date entered in the search filters its meaning;
+// "Same as the system" brings back the system's zone.
 // Nothing about it reaches the homeserver. Two messages are shown as sent on
 // fixed days in March: the suite rewrites their times in what the homeserver
 // answers. It needs what the `search` suite needs; see the README.
@@ -13,9 +12,11 @@ import { launchBackendBrowser } from './support/backendBrowser.mjs';
 import {
   continueForNow,
   device,
+  eventually,
   goOnUnverified,
   keepLinkPreviewsOff,
 } from './support/homeserver.mjs';
+import { closeSettings, openSettings, settingRow } from './support/openSettings.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
@@ -192,50 +193,29 @@ const run = async () => {
   await expectTimeline('system', ...systemTimeline);
   step('system zone: times and date lines');
 
-  // Settings > General: no time zone while developer tools are off.
-  const menu = (name) => p.getByRole('button', { name, exact: true });
-  const tile = (title) => p.getByText(title, { exact: true }).locator('xpath=../..');
-  const zoneButton = p.getByTestId('time-zone-button');
-  await p.getByTestId('account-tab').click();
-  await tile('24-Hour Time Format').waitFor(PATIENCE);
-  assert.equal(await zoneButton.count(), 0, 'offered with developer tools off');
-  const devTools = async (on) => {
-    await menu('Developer Tools').click();
-    const toggle = p.getByRole('switch', { name: 'Enable Developer Tools' });
-    await toggle.waitFor(PATIENCE);
-    if ((await toggle.getAttribute('aria-checked')) !== String(on)) await toggle.click();
-    assert.equal(await toggle.getAttribute('aria-checked'), String(on));
-    await menu('General').click();
-    await tile('24-Hour Time Format').waitFor(PATIENCE);
-  };
-  await devTools(true);
-  await zoneButton.waitFor(PATIENCE);
-  assert.equal(await zoneButton.innerText(), 'System');
-  // The menu: System first, then every zone with its offset, found by name.
-  await zoneButton.click();
-  const systemItem = p.locator('[data-time-zone=""]');
-  await systemItem.waitFor(PATIENCE);
-  assert.match(await systemItem.innerText(), /^System/);
-  const zoneCount = await p.locator('[data-time-zone]').count();
+  // Settings > Appearance: the system's zone first, then every zone with its
+  // offset, found by name.
+  await openSettings(p, 'Appearance', PATIENCE);
+  const zoneRow = settingRow(p, 'timeZone');
+  const zones = p.getByRole('menuitemradio');
+  await zoneRow.getByRole('button', { name: /Same as the system/ }).click(PATIENCE);
+  await zones.first().waitFor(PATIENCE);
+  assert.match(await zones.first().innerText(), /^Same as the system/);
+  const zoneCount = await zones.count();
   assert.ok(zoneCount > 50, `${zoneCount} zones offered`);
-  await p.locator('input[name="timeZoneQueryInput"]').fill('kiritimati');
-  const zoneItem = p.locator(`[data-time-zone="${ZONE}"]`);
-  await zoneItem.waitFor(PATIENCE);
-  assert.match(await zoneItem.innerText(), /UTC\+14:00/);
-  assert.equal(await p.locator('[data-time-zone]').count(), 1, 'one zone matches');
-  await zoneItem.click();
-  await p
-    .locator('[data-time-zone]')
-    .first()
-    .waitFor({ state: 'detached', ...PATIENCE });
-  assert.equal(await zoneButton.innerText(), ZONE);
+  await p.getByRole('textbox', { name: 'City or offset' }).fill('kiritimati');
+  await eventually(async () => (await zones.count()) === 1, PATIENCE);
+  assert.match(await zones.innerText(), /UTC\+14:00/);
+  await zones.click();
+  await p.getByRole('menu').waitFor({ state: 'detached', ...PATIENCE });
+  await zoneRow.getByText('UTC+14:00').waitFor(PATIENCE);
   const stored = await p.evaluate(() => JSON.parse(localStorage.getItem('settings') ?? '{}'));
   assert.equal(stored.timeZone, ZONE);
-  step('developer tools on: the zone picked', { zones: zoneCount });
+  step('the zone picked', { zones: zoneCount });
 
   // Back in the room, no reload: the times are UTC+14's, both messages on
   // 5 March, under one line; the rows are the same elements as before.
-  await p.keyboard.press('Escape');
+  await closeSettings(p, PATIENCE);
   await openRoom();
   await expectTimeline(
     'UTC+14 after a visit',
@@ -341,32 +321,13 @@ const run = async () => {
   await closeSearch();
   step('search: a date entered is the zone’s', { afterTs: zonedAfter });
 
-  // Developer tools off: the setting is not offered, and still applies.
-  await p.getByTestId('account-tab').click();
-  await tile('24-Hour Time Format').waitFor(PATIENCE);
-  await devTools(false);
-  assert.equal(await zoneButton.count(), 0, 'offered with developer tools off');
-  await p.keyboard.press('Escape');
-  await openRoom();
-  await expectTimeline(
-    'UTC+14, developer tools off',
-    ['5 Mar 2026 01:30 PM', '5 Mar 2026 02:30 PM'],
-    ['line 5 Mar 2026', 0, 1, 'line Today', 2]
-  );
-  step('developer tools off: still in effect');
-
-  // On again, System: the system's zone again, everywhere.
-  await p.getByTestId('account-tab').click();
-  await tile('24-Hour Time Format').waitFor(PATIENCE);
-  await devTools(true);
-  await zoneButton.click();
-  await p.locator('[data-time-zone=""]').click();
-  await p
-    .locator('[data-time-zone]')
-    .first()
-    .waitFor({ state: 'detached', ...PATIENCE });
-  assert.equal(await zoneButton.innerText(), 'System');
-  await p.keyboard.press('Escape');
+  // The system's zone again, everywhere.
+  await openSettings(p, 'Appearance', PATIENCE);
+  await zoneRow.getByRole('button').click(PATIENCE);
+  await p.getByRole('menuitemradio', { name: /^Same as the system/ }).click(PATIENCE);
+  await p.getByRole('menu').waitFor({ state: 'detached', ...PATIENCE });
+  await zoneRow.getByRole('button', { name: /Same as the system/ }).waitFor(PATIENCE);
+  await closeSettings(p, PATIENCE);
   await openRoom();
   await expectTimeline('system after System', ...systemTimeline);
   const systemAfter = await searchAfter('2026-03-05T00:00');

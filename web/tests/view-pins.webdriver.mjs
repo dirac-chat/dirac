@@ -11,6 +11,7 @@
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync, readdirSync, readlinkSync } from 'node:fs';
 import { chromium } from 'playwright-core';
+import { desktopSettings } from './support/desktopSettings.mjs';
 import { elementId, eventually, webdriver } from './support/webdriver.mjs';
 import { device, goOnUnverified } from './support/homeserver.mjs';
 
@@ -171,10 +172,10 @@ const signInWindow = async () => {
 };
 
 const openInBrowser = async () => {
-  await click('[data-testid="account-tab"]');
-  await clickText('button', 'Desktop');
+  const settings = desktopSettings({ js });
+  await settings.open('Desktop App');
   const before = openedUrls().length;
-  await clickText('button', 'Open in Browser');
+  await settings.press('Open Dirac in your browser');
   return eventually(() => openedUrls()[before], { ...PATIENCE, what: 'the opening address' });
 };
 

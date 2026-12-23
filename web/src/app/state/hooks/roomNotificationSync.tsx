@@ -8,8 +8,7 @@ import {
   makeRoomNotificationMirrorConfig,
 } from '../roomNotificationSync';
 import { useRoomNotificationOverridesAtom } from './roomNotificationOverrides';
-import { settingsAtom } from '../settings';
-import { useSetting } from './settings';
+import { useSetting } from '../preferences';
 import { useAccountDataMirror, useBackendAccountDataSource } from './accountDataMirror';
 import { SYNC_JOIN_PROMPT_PRIORITY, SyncPromptCopy } from '../syncAcrossDevices';
 import { useRegisterSyncJoinPrompt } from './syncAcrossDevices';
@@ -50,6 +49,8 @@ export const useRoomNotificationSyncController = (): SyncController => {
 };
 
 type RoomNotificationSyncProps = {
+  /** Whether lists that differ are asked about at once; off for a settings page, which offers it. */
+  ask?: boolean;
   children: ReactNode;
 };
 
@@ -73,14 +74,14 @@ type RoomNotificationSyncProps = {
  */
 const REMOTE_TYPES = [AccountDataEvent.DiracRoomNotifications, AccountDataEvent.PushRules];
 
-export function RoomNotificationSync({ children }: RoomNotificationSyncProps) {
+export function RoomNotificationSync({ ask = true, children }: RoomNotificationSyncProps) {
   // The account `ClientInitStorageAtom` builds the overrides atom for, so the
   // joined marker and the prompt belong to the same account.
   const userId = useAccount();
   const command = useCommand();
   const overridesAtom = useRoomNotificationOverridesAtom();
   const store = useStore();
-  const [syncEnabled, setSyncEnabled] = useSetting(settingsAtom, 'syncRoomNotificationOverrides');
+  const [syncEnabled, setSyncEnabled] = useSetting('syncRoomLevels');
 
   const source = useBackendAccountDataSource(REMOTE_TYPES);
   const config = useMemo(
@@ -101,7 +102,7 @@ export function RoomNotificationSync({ children }: RoomNotificationSyncProps) {
 
   const promptEntry = useMemo(
     () =>
-      controller.status === 'pending-join'
+      ask && controller.status === 'pending-join'
         ? {
             feature: ROOM_NOTIFICATION_SYNC_FEATURE,
             priority: SYNC_JOIN_PROMPT_PRIORITY.roomNotifications,
@@ -109,7 +110,7 @@ export function RoomNotificationSync({ children }: RoomNotificationSyncProps) {
             controller,
           }
         : undefined,
-    [controller]
+    [ask, controller]
   );
   useRegisterSyncJoinPrompt(promptEntry);
 

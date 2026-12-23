@@ -1,7 +1,15 @@
 /* eslint-disable no-param-reassign */
 import { Descendant, Text } from 'slate';
 import { htmlToDOM as parse } from 'html-react-parser';
-import { ChildNode, Element, isText, isTag } from 'domhandler';
+import {
+  ChildNode,
+  Element,
+  ParentNode,
+  Text as TextNode,
+  hasChildren,
+  isText,
+  isTag,
+} from 'domhandler';
 
 import { sanitizeCustomHtml } from '../../utils/sanitize';
 import { BlockType, MarkType } from './types';
@@ -31,7 +39,16 @@ import {
   escapeMarkdownBlockSequences,
 } from '../../plugins/markdown';
 
-type ProcessTextCallback = (text: string) => string;
+/** What to write for a part of the text, which may be the first of a line of its own. */
+type ProcessTextCallback = (text: string, startsLine: boolean) => string;
+
+/** Tags that stand on lines of their own. */
+const BLOCK_TAG =
+  /^(?:p|div|ul|ol|li|blockquote|h[1-6]|pre|hr|table|caption|thead|tbody|tr|details|summary)$/;
+
+/** Among the pieces of a text: a line break, and the edge of a block, which ends a line if there is one. */
+const LINE_BREAK = '\n';
+const BLOCK_EDGE = '\r';
 
 const getText = (node: ChildNode): string => {
   if (isText(node)) {
@@ -41,6 +58,32 @@ const getText = (node: ChildNode): string => {
     return node.children.map((child) => getText(child)).join('');
   }
   return '';
+};
+
+const isBlock = (node: ChildNode | null): boolean =>
+  !!node && isTag(node) && BLOCK_TAG.test(node.name);
+
+const isCell = (node: ChildNode | null): boolean =>
+  !!node && isTag(node) && /^t[dh]$/.test(node.name);
+
+/** Whether a line starts or ends between a node and the one beside it, or the edge of its parent. */
+const isLineEdge = (beside: ChildNode | null, parent: ParentNode | null): boolean => {
+  if (beside) return isBlock(beside) || (isTag(beside) && beside.name === 'br');
+  return !parent || !isTag(parent) || isBlock(parent);
+};
+
+const joinSourceLines = (text: string): string => text.replace(/[\r\n]+[^\S\u00a0]*/g, ' ');
+
+/** The text as HTML shows it: a line break in the source is a space, and nothing at the edge of a line. */
+const getShownText = ({ data, prev, next, parent }: TextNode): string => {
+  if (!data.trim() && [prev, next].some((node) => isBlock(node) || isCell(node))) return '';
+  let text = data;
+  if (isLineEdge(prev, parent)) text = text.replace(/^[^\S\u00a0]*[\r\n][^\S\u00a0]*/, '');
+  if (isLineEdge(next, parent)) {
+    const trimmed = text.trimEnd();
+    if (/[\r\n]/.test(text.slice(trimmed.length))) text = trimmed;
+  }
+  return joinSourceLines(text);
 };
 
 const getInlineNodeMarkType = (node: Element): MarkType | undefined => {
@@ -56,7 +99,7 @@ const getInlineNodeMarkType = (node: Element): MarkType | undefined => {
     return MarkType.Underline;
   }
 
-  if (node.name === 's' || node.name === 'del') {
+  if (node.name === 's' || node.name === 'del' || node.name === 'strike') {
     return MarkType.StrikeThrough;
   }
 
@@ -135,17 +178,46 @@ const getInlineNonMarkElement = (node: Element): MentionElement | EmoticonElemen
   return undefined;
 };
 
+/** The lines of code, without the empty ones around it, but with its first line's indentation. */
+const getCodeLines = (node: Element): string[] =>
+  getText(node)
+    .replace(/^(?:[^\S\n]*\n)+/, '')
+    .trimEnd()
+    .split('\n');
+
 const getInlineElement = (node: ChildNode, processText: ProcessTextCallback): InlineElement[] => {
   if (isText(node)) {
-    return [{ text: processText(node.data) }];
+    const text = getShownText(node);
+    return text ? [{ text: processText(text, isLineEdge(node.prev, node.parent)) }] : [];
   }
 
   if (isTag(node)) {
+    const getChildren = () =>
+      node.children.flatMap((child) => getInlineElement(child, processText));
+
+    if (node.name === 'br') return [{ text: LINE_BREAK }];
+    if (node.name === 'pre') {
+      return getCodeLines(node).flatMap((text) => [
+        { text: BLOCK_EDGE },
+        { text: processText(text, false) },
+        { text: BLOCK_EDGE },
+      ]);
+    }
+    if (BLOCK_TAG.test(node.name)) {
+      return [{ text: BLOCK_EDGE }, ...getChildren(), { text: BLOCK_EDGE }];
+    }
+    // The cells of a row, one after the other.
+    if (isCell(node)) {
+      const before = node.prev && isText(node.prev) ? node.prev.prev : node.prev;
+      return before ? [{ text: ' ' }, ...getChildren()] : getChildren();
+    }
+
     const markType = getInlineNodeMarkType(node);
     if (markType) {
       return getInlineMarkElement(markType, node, (child) => {
-        if (markType === MarkType.Code) return [{ text: getText(child) }];
-        return getInlineElement(child, processText);
+        if (markType !== MarkType.Code) return getInlineElement(child, processText);
+        if (isTag(child) && child.name === 'br') return [{ text: LINE_BREAK }];
+        return [{ text: joinSourceLines(getText(child)) }];
       });
     }
 
@@ -153,54 +225,47 @@ const getInlineElement = (node: ChildNode, processText: ProcessTextCallback): In
     if (inlineNode) return [inlineNode];
 
     if (node.name === 'a') {
-      const children = node.childNodes.flatMap((child) => getInlineElement(child, processText));
-      children.unshift({ text: '[' });
-      children.push({ text: `](${node.attribs.href})` });
-      return children;
+      return [{ text: '[' }, ...getChildren(), { text: `](${node.attribs.href})` }];
     }
 
-    return node.childNodes.flatMap((child) => getInlineElement(child, processText));
+    return getChildren();
   }
 
   return [];
+};
+
+/** What stands in these nodes, line by line. */
+const getLines = (nodes: ChildNode[], processText: ProcessTextCallback): InlineElement[][] => {
+  const lines: InlineElement[][] = [];
+  let line: InlineElement[] = [];
+
+  nodes
+    .flatMap((node) => getInlineElement(node, processText))
+    .forEach((element) => {
+      const text = Text.isText(element) ? element.text : undefined;
+      if (text === LINE_BREAK) line.push({ text: '' });
+      else if (text !== BLOCK_EDGE) {
+        line.push(element);
+        return;
+      }
+      if (line.length > 0) lines.push(line);
+      line = [];
+    });
+  if (line.length > 0) lines.push(line);
+  return lines;
+};
+
+/** The same, and one empty line for nothing. */
+const getLinesOfBlock = (block: Element, processText: ProcessTextCallback): InlineElement[][] => {
+  const lines = getLines(block.children, processText);
+  return lines.length > 0 ? lines : [[{ text: '' }]];
 };
 
 const parseBlockquoteNode = (
   node: Element,
   processText: ProcessTextCallback
 ): BlockQuoteElement[] | ParagraphElement[] => {
-  const quoteLines: Array<InlineElement[]> = [];
-  let lineHolder: InlineElement[] = [];
-
-  const appendLine = () => {
-    if (lineHolder.length === 0) return;
-
-    quoteLines.push(lineHolder);
-    lineHolder = [];
-  };
-
-  node.children.forEach((child) => {
-    if (isText(child)) {
-      lineHolder.push({ text: processText(child.data) });
-      return;
-    }
-    if (isTag(child)) {
-      if (child.name === 'br') {
-        lineHolder.push({ text: '' });
-        appendLine();
-        return;
-      }
-
-      if (child.name === 'p') {
-        appendLine();
-        quoteLines.push(child.children.flatMap((c) => getInlineElement(c, processText)));
-        return;
-      }
-
-      lineHolder.push(...getInlineElement(child, processText));
-    }
-  });
-  appendLine();
+  const quoteLines = getLinesOfBlock(node, processText);
 
   const mdSequence = node.attribs['data-md'];
   if (mdSequence !== undefined) {
@@ -221,11 +286,7 @@ const parseBlockquoteNode = (
   ];
 };
 const parseCodeBlockNode = (node: Element): CodeBlockElement[] | ParagraphElement[] => {
-  // Without the empty lines around it, but with its first line's indentation.
-  const codeLines = getText(node)
-    .replace(/^(?:[^\S\n]*\n)+/, '')
-    .trimEnd()
-    .split('\n');
+  const codeLines = getCodeLines(node);
 
   const mdSequence = node.attribs['data-md'];
   if (mdSequence !== undefined) {
@@ -272,38 +333,12 @@ const parseListNode = (
   node: Element,
   processText: ProcessTextCallback
 ): OrderedListElement[] | UnorderedListElement[] | ParagraphElement[] => {
-  const listLines: Array<InlineElement[]> = [];
-  let lineHolder: InlineElement[] = [];
-
-  const appendLine = () => {
-    if (lineHolder.length === 0) return;
-
-    listLines.push(lineHolder);
-    lineHolder = [];
-  };
-
-  node.children.forEach((child) => {
-    if (isText(child)) {
-      lineHolder.push({ text: processText(child.data) });
-      return;
-    }
-    if (isTag(child)) {
-      if (child.name === 'br') {
-        lineHolder.push({ text: '' });
-        appendLine();
-        return;
-      }
-
-      if (child.name === 'li') {
-        appendLine();
-        listLines.push(child.children.flatMap((c) => getInlineElement(c, processText)));
-        return;
-      }
-
-      lineHolder.push(...getInlineElement(child, processText));
-    }
-  });
-  appendLine();
+  const listLines = node.children.flatMap((child) =>
+    isTag(child) && child.name === 'li'
+      ? getLinesOfBlock(child, processText)
+      : getLines([child], processText)
+  );
+  if (listLines.length === 0) listLines.push([{ text: '' }]);
 
   const mdSequence = node.attribs['data-md'];
   if (mdSequence !== undefined) {
@@ -340,7 +375,10 @@ const parseHeadingNode = (
   node: Element,
   processText: ProcessTextCallback
 ): HeadingElement | ParagraphElement => {
-  const children = node.children.flatMap((child) => getInlineElement(child, processText));
+  // A heading is one line.
+  const children = getLinesOfBlock(node, processText).flatMap((lineChildren, index) =>
+    index === 0 ? lineChildren : [{ text: ' ' }, ...lineChildren]
+  );
 
   const headingMatch = node.name.match(/^h([123456])$/);
   const [, g1AsLevel] = headingMatch ?? ['h3', '3'];
@@ -363,77 +401,46 @@ const parseHeadingNode = (
 
 export const domToEditorInput = (
   domNodes: ChildNode[],
-  processText: ProcessTextCallback,
-  processLineStartText: ProcessTextCallback
+  processText: (text: string) => string,
+  processLineStartText: (text: string) => string
 ): Descendant[] => {
   const children: Descendant[] = [];
+  const processPart: ProcessTextCallback = (text) => processText(text);
+  // The first part of a line may start as a block of Markdown does, which needs escaping.
+  const processLinePart: ProcessTextCallback = (text, startsLine) =>
+    startsLine ? processLineStartText(text) : processText(text);
 
-  let lineHolder: InlineElement[] = [];
-
-  const appendLine = () => {
-    if (lineHolder.length === 0) return;
-
-    children.push({
-      type: BlockType.Paragraph,
-      children: lineHolder,
+  let held: ChildNode[] = [];
+  const appendHeld = () => {
+    getLines(held, processLinePart).forEach((line) => {
+      children.push({ type: BlockType.Paragraph, children: line });
     });
-    lineHolder = [];
+    held = [];
   };
 
   domNodes.forEach((node) => {
-    if (isText(node)) {
-      if (lineHolder.length === 0) {
-        // we are inserting first part of line
-        // it may contain block markdown starting data
-        // that we may need to escape.
-        lineHolder.push({ text: processLineStartText(node.data) });
-        return;
-      }
-      lineHolder.push({ text: processText(node.data) });
+    if (!isTag(node) || !/^(?:p|div|details|blockquote|pre|ol|ul|h[1-6])$/.test(node.name)) {
+      held.push(node);
       return;
     }
-    if (isTag(node)) {
-      if (node.name === 'br') {
-        lineHolder.push({ text: '' });
-        appendLine();
-        return;
-      }
-
-      if (node.name === 'p') {
-        appendLine();
-        children.push({
-          type: BlockType.Paragraph,
-          children: node.children.flatMap((child) => getInlineElement(child, processText)),
-        });
-        return;
-      }
-
-      if (node.name === 'blockquote') {
-        appendLine();
-        children.push(...parseBlockquoteNode(node, processText));
-        return;
-      }
-      if (node.name === 'pre') {
-        appendLine();
-        children.push(...parseCodeBlockNode(node));
-        return;
-      }
-      if (node.name === 'ol' || node.name === 'ul') {
-        appendLine();
-        children.push(...parseListNode(node, processText));
-        return;
-      }
-
-      if (node.name.match(/^h[123456]$/)) {
-        appendLine();
-        children.push(parseHeadingNode(node, processText));
-        return;
-      }
-
-      lineHolder.push(...getInlineElement(node, processText));
+    appendHeld();
+    if (node.name === 'blockquote') {
+      children.push(...parseBlockquoteNode(node, processPart));
+    } else if (node.name === 'pre') {
+      children.push(...parseCodeBlockNode(node));
+    } else if (node.name === 'ol' || node.name === 'ul') {
+      children.push(...parseListNode(node, processPart));
+    } else if (/^h[1-6]$/.test(node.name)) {
+      children.push(parseHeadingNode(node, processPart));
+    } else if (hasChildren(node) && node.children.length > 0) {
+      domToEditorInput(node.children, processText, processLineStartText).forEach((child) => {
+        children.push(child);
+      });
+    } else {
+      children.push({ type: BlockType.Paragraph, children: [{ text: '' }] });
     }
   });
-  appendLine();
+  appendHeld();
 
   return children;
 };

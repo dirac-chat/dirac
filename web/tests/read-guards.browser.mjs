@@ -11,6 +11,7 @@
 import assert from 'node:assert/strict';
 import { eventually } from './support/homeserver.mjs';
 import { PATIENCE, SETTLE, pause, readAccounts, readPage } from './support/readSuite.mjs';
+import { inviteField } from './support/invitePeople.mjs';
 
 const { me, friend, markers, room } = await readAccounts();
 const origin = await room('Square');
@@ -120,8 +121,8 @@ try {
     );
   });
 
-  // Escape belongs to a dialog that is open, also when it stays open (in its
-  // reason field): it does not read the room. (The room's own reads are
+  // Escape belongs to a dialog that is open, also when it stays open (to
+  // empty its field): it does not read the room. (The room's own reads are
   // held, so that only Escape could read it.)
   await check('Escape in a dialog does not read the room', async () => {
     const controls = (name, ...args) =>
@@ -133,9 +134,8 @@ try {
     await open(escaped);
     await page.getByRole('button', { name: 'More options' }).click();
     await page.getByRole('button', { name: 'Invite', exact: true }).click();
-    const reason = page.locator('textarea[name="reasonInput"]');
-    await reason.waitFor(PATIENCE);
-    await reason.focus();
+    const field = inviteField(page);
+    await field.fill('someone');
     await page.keyboard.press('Escape');
     await pause(SETTLE);
     const escapes = (await controls('reads')).filter(
@@ -143,7 +143,7 @@ try {
     );
     assert.equal(escapes.length, 0, 'Escape in the dialog read the room');
     await page.mouse.click(4, 4);
-    await reason.waitFor({ state: 'detached', ...PATIENCE });
+    await field.waitFor({ state: 'detached', ...PATIENCE });
     await controls('releaseReads');
   });
 

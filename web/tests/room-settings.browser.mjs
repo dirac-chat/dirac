@@ -7,6 +7,7 @@
 import assert from 'node:assert/strict';
 import { chromium, firefox, webkit } from 'playwright-core';
 import { device, eventually, keepLinkPreviewsOff } from './support/homeserver.mjs';
+import { closeSettings, openPage, openRoomSettings, settingsOf } from './support/openSettings.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
@@ -42,7 +43,19 @@ const run = async (page) => {
   const state = (roomId, type) =>
     me.get(`/rooms/${encodeURIComponent(roomId)}/state/${type}/`).catch(() => ({}));
   const button = (name) => page.getByRole('button', { name, exact: true });
-  const tile = (title) => page.getByText(title, { exact: true }).locator('xpath=../..');
+  const settings = settingsOf(page);
+  /** Chooses `next` in the menu that the button of a setting opens. */
+  const choose = async (setting, next) => {
+    await settings.getByRole('button', { name: setting }).click(PATIENCE);
+    await page.getByRole('menuitemradio', { name: next }).click(PATIENCE);
+    await page.getByRole('menu').waitFor({ state: 'detached', ...PATIENCE });
+  };
+  /** Types into a field that is kept with Enter. */
+  const type = async (field, text) => {
+    const box = settings.getByRole('textbox', { name: field, exact: true });
+    await box.fill(text, PATIENCE);
+    await box.press('Enter');
+  };
 
   await page.goto(loginUrl);
   await page.locator('input[name="usernameInput"]').fill(accounts[0].user);
@@ -51,87 +64,86 @@ const run = async (page) => {
   await page.locator(`[data-room-id="${workshop}"]`).getByText('Workshop').click(PATIENCE);
   await page.getByTestId('room-title').getByText('Workshop').waitFor(PATIENCE);
 
-  // The room's menu opens its settings.
-  await button('More options').click();
-  await button('Room Settings').click();
-  await page.getByText('Room Access', { exact: true }).waitFor(PATIENCE);
+  // The room's menu opens its settings, which list its members.
+  await openRoomSettings(page, 'Members', PATIENCE);
+  await settings.getByText(me.userId).first().waitFor(PATIENCE);
 
-  await page.getByText('Members', { exact: true }).click();
-  const members = page.locator('#portalContainer').getByTestId('members-drawer');
-  await members.locator(`[data-user-id="${me.userId}"]`).waitFor(PATIENCE);
-  await button('General').click();
-
-  // Name and topic are changed together, and the room shows them at once.
-  await button('Edit').click();
-  await page.locator('input[name="nameInput"]').fill('Machine shop');
-  await page.locator('textarea[name="topicTextArea"]').fill('Mind the lathe');
-  await button('Save').click();
+  // The name and the topic are kept as they are typed, and the room shows
+  // them at once.
+  await openPage(page, 'Overview', PATIENCE);
+  await type('Name of the room', 'Machine shop');
   await eventually(async () => (await state(workshop, 'm.room.name')).name === 'Machine shop');
+  const topic = settings.getByRole('textbox', { name: 'Topic of the room', exact: true });
+  await topic.fill('Mind the lathe');
+  await settings.getByRole('button', { name: /Save/ }).click(PATIENCE);
   await eventually(
     async () => (await state(workshop, 'm.room.topic')).topic === 'Mind the lathe',
     PATIENCE
   );
-  await page.getByTestId('room-title').getByText('Machine shop').waitFor(PATIENCE);
+  // It lies under the settings.
+  await page
+    .getByTestId('room-title')
+    .getByText('Machine shop')
+    .waitFor({ state: 'attached', ...PATIENCE });
 
   // Who may join.
-  await tile('Room Access').getByRole('button', { name: 'Invite Only' }).click();
-  await button('Public').click();
+  await openPage(page, 'Access', PATIENCE);
+  await choose(/^Who can join: Invited people/, /^Anyone/);
   await eventually(
     async () => (await state(workshop, 'm.room.join_rules')).join_rule === 'public',
     PATIENCE
   );
 
   // Who sees what was written before they came.
-  await tile('Message History Visibility').getByRole('button').click();
-  await button('After Join').click();
+  await choose(/^Who can read older messages/, 'Members since they joined');
   await eventually(
     async () =>
       (await state(workshop, 'm.room.history_visibility')).history_visibility === 'joined',
     PATIENCE
   );
 
-  // Encryption is turned on after a warning, for good.
-  await tile('Room Encryption').getByRole('button', { name: 'Enable' }).click();
-  await button('Enable E2E Encryption').click();
+  // Encryption is turned on after a question, for good.
+  await settings.getByRole('switch', { name: 'Encryption' }).click(PATIENCE);
+  await page
+    .getByTestId('settings-question')
+    .getByRole('button', { name: 'Turn on encryption' })
+    .click(PATIENCE);
   await eventually(
     async () => (await state(workshop, 'm.room.encryption')).algorithm === 'm.megolm.v1.aes-sha2',
     PATIENCE
   );
-  await tile('Room Encryption').getByText('Enabled').waitFor(PATIENCE);
+  await settings.getByText('It cannot be turned off.').waitFor(PATIENCE);
 
-  // A local address is added and listed.
+  // An address is added and listed.
   const alias = `machine-shop-${Date.now()}`;
-  await tile('Local Addresses').getByRole('button', { name: 'Expand' }).click();
-  await page.locator('input[name="aliasInput"]').fill(alias);
-  await page.locator('input[name="aliasInput"]').press('Enter');
-  await page
+  await settings.getByRole('button', { name: 'Add an address' }).click(PATIENCE);
+  const address = settings.getByRole('textbox', { name: /^New address/ });
+  await address.fill(alias);
+  await address.press('Enter');
+  await settings
     .getByText(new RegExp(`^#${alias}:`))
     .first()
     .waitFor(PATIENCE);
   await eventually(async () => {
     const { aliases } = await me.get(`/rooms/${encodeURIComponent(workshop)}/aliases`);
-    return aliases.some((address) => address.startsWith(`#${alias}:`));
+    return aliases.some((one) => one.startsWith(`#${alias}:`));
   }, PATIENCE);
 
   // A permission is raised: banning takes an admin.
-  await button('Permissions').click();
-  const ban = tile('Ban');
-  await ban.waitFor(PATIENCE);
-  await ban.getByRole('button').click();
-  // The level is picked from a menu that lists each with its number.
-  await page.getByRole('button', { name: /^Admin\s*100$/ }).click();
-  await button('Apply Changes').click();
+  await openPage(page, 'Permissions', PATIENCE);
+  await choose(/^Ban: /, 'Admins');
+  await settings.getByRole('button', { name: 'Apply', exact: true }).click(PATIENCE);
   await eventually(
     async () => (await state(workshop, 'm.room.power_levels')).ban === 100,
     PATIENCE
   );
+  await closeSettings(page, PATIENCE);
 
   // A room that replaces another links back to it, and the old room opens
   // at the event the new one names, both from the start of the new room and
   // from its settings. The test homeservers no longer name that event when
   // they upgrade a room, but rooms upgraded by older ones do: the new room
   // is made here with such a creation event.
-  await page.keyboard.press('Escape');
   const forge = await me.createRoom({ name: 'Forge', preset: 'private_chat' });
   const lastCall = await me.send(forge, 'last call before the move');
   for (let n = 1; n <= 145; n += 1) await me.send(forge, `stragglers ${n}`);
@@ -201,21 +213,18 @@ const run = async (page) => {
   await page.waitForURL(loadedLink, PATIENCE);
   await eventually(inViewport, PATIENCE);
 
-  // The General page's own Back returns to the mobile menu. Opening an
-  // old room from General closes the whole settings surface.
+  // On a phone, opening the old room from the settings closes them, and Back
+  // from there leads to the room, not to the settings.
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(`${base}/#/home/${encodeURIComponent(newForge)}/`);
   await page.getByTestId('room-title').getByText('Forge, continued').waitFor(PATIENCE);
-  await button('More options').click();
-  await button('Room Settings').click();
-  await button('General').click(PATIENCE);
-  await button('Old Room').click(PATIENCE);
+  await openRoomSettings(page, 'Advanced', PATIENCE);
+  await settings.getByRole('button', { name: 'Open the old room' }).click(PATIENCE);
   await openedOld();
-  await page.getByText('Room Access', { exact: true }).waitFor({ state: 'hidden', ...PATIENCE });
-  await button('General').waitFor({ state: 'hidden', ...PATIENCE });
+  await settings.waitFor({ state: 'detached', ...PATIENCE });
   await page.goBack();
   await page.getByTestId('room-title').getByText('Forge, continued').waitFor(PATIENCE);
-  await button('General').waitFor({ state: 'hidden', ...PATIENCE });
+  assert.equal(await settings.count(), 0);
   await page.setViewportSize({ width: 1280, height: 900 });
 
   // A space has settings of its own, opened from its menu.
@@ -223,30 +232,27 @@ const run = async (page) => {
   await page.getByText('Guild', { exact: true }).first().waitFor(PATIENCE);
   await button('Space options').click();
   await button('Space Settings').click();
-  await page.getByText('Space Access', { exact: true }).waitFor(PATIENCE);
-  await page.getByText('Members', { exact: true }).click();
-  await members.locator(`[data-user-id="${me.userId}"]`).waitFor(PATIENCE);
-  await button('General').click();
-  await button('Edit').click();
-  await page.locator('input[name="nameInput"]').fill('Guildhall');
-  await button('Save').click();
+  await openPage(page, 'Members', PATIENCE);
+  await settings.getByText(me.userId).first().waitFor(PATIENCE);
+  await openPage(page, 'Overview', PATIENCE);
+  await type('Name of the space', 'Guildhall');
   await eventually(async () => (await state(guild, 'm.room.name')).name === 'Guildhall', PATIENCE);
 
-  // An upgrade the homeserver refuses leaves the dialog open with its
-  // answer, as it did before. Here the user gives up the right to upgrade
-  // after the dialog opened.
-  await button('Upgrade').click();
-  await page.getByText('Space Upgrade', { exact: true }).waitFor(PATIENCE);
+  // An upgrade the homeserver refuses leaves the question open with its
+  // answer. Here the user gives up the right to upgrade after it opened.
+  await openPage(page, 'Advanced', PATIENCE);
+  await settings.getByRole('button', { name: 'Upgrade this space' }).click(PATIENCE);
+  const question = page.getByTestId('settings-question');
+  await question.waitFor(PATIENCE);
   const levels = await state(guild, 'm.room.power_levels');
   await me.put(`/rooms/${encodeURIComponent(guild)}/state/m.room.power_levels/`, {
     ...levels,
     users: { ...levels.users, [me.userId]: 50 },
   });
-  const upgradeSpace = button('Upgrade Space');
-  await upgradeSpace.click();
-  await page.getByRole('alert').waitFor(PATIENCE);
-  assert.ok(!(await upgradeSpace.isDisabled()));
-  assert.ok(await page.getByText('Space Upgrade', { exact: true }).isVisible());
+  const upgrade = question.getByRole('button', { name: 'Upgrade', exact: true });
+  await upgrade.click();
+  await question.getByRole('alert').waitFor(PATIENCE);
+  assert.ok(!(await upgrade.isDisabled()));
   assert.equal((await state(guild, 'm.room.tombstone')).replacement_room, undefined);
   await page.keyboard.press('Escape');
 

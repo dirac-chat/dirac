@@ -66,7 +66,7 @@ test('home, notifications and invites have fixed addresses', () => {
   assert.equal(destinationPath(v, { kind: 'home' }), '/home/');
   assert.equal(destinationPath(v, { kind: 'notifications' }), '/home/notifications/');
   assert.equal(destinationPath(v, { kind: 'invites' }), '/home/invites/');
-  assert.equal(destinationPath(v, { kind: 'path', path: '/create/' }), '/create/');
+  assert.equal(destinationPath(v, { kind: 'path', path: '/explore/' }), '/explore/');
 });
 
 test('a space opens at the room last open in it', () => {
@@ -223,8 +223,8 @@ test('Home opens at its last room while that room is there, else at its list', (
   assert.equal(destinationPath(view([], [], saved), { kind: 'home' }), '/home/');
   assert.equal(destinationPath(view([stray], [], saved, true), { kind: 'home' }), '/home/');
   assert.equal(
-    destinationPath(view([], [], { home: path('/home/create/') }), { kind: 'home' }),
-    '/home/create/'
+    destinationPath(view([], [], { home: path('/home/search/') }), { kind: 'home' }),
+    '/home/search/'
   );
 });
 

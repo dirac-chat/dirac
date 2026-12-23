@@ -17,6 +17,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { launchBackendBrowser } from './support/backendBrowser.mjs';
 import { continueForNow, device, keepLinkPreviewsOff, say } from './support/homeserver.mjs';
+import { closeSettings, exportKeys, openSettings, settingRow } from './support/openSettings.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
@@ -76,9 +77,8 @@ const openVault = async (page, vault) => {
 };
 
 const openDevices = async (page) => {
-  await page.getByTestId('account-tab').click();
-  await page.getByRole('button', { name: 'Devices', exact: true }).click();
-  await page.getByTestId('device-security').waitFor(PATIENCE);
+  await openSettings(page, 'Devices & Encryption');
+  await settingRow(page, 'verified').waitFor(PATIENCE);
 };
 
 /**
@@ -86,8 +86,8 @@ const openDevices = async (page) => {
  * the new passphrase.
  */
 const startReset = async (page) => {
-  await page.getByRole('button', { name: 'Verification Options' }).click();
-  await page.getByText('Reset', { exact: true }).click();
+  await settingRow(page, 'recovery').getByRole('button', { name: 'Recovery key: Change' }).click();
+  await page.getByRole('menuitemradio', { name: /^Reset your identity/ }).click();
   const dialog = page.getByTestId('reset-dialog');
   const phase = (name) => page.locator(`[data-testid="reset-dialog"][data-phase="${name}"]`);
   await phase('warning').waitFor(PATIENCE);
@@ -126,10 +126,7 @@ const run = async () => {
 
   // It exports its room keys to a file protected by a password.
   await openDevices(first);
-  const backup = first.getByTestId('local-backup');
-  await backup.getByRole('button', { name: 'Expand' }).click();
-  await backup.locator('input[name="passwordInput"]').fill(FILE_PASSWORD);
-  await backup.locator('input[name="confirmPasswordInput"]').fill(FILE_PASSWORD);
+  const backup = await exportKeys(first, FILE_PASSWORD, PATIENCE);
 
   // An export that never answers is given up, and the page says so: once
   // its key derivation never ends, once its answer never reaches the tab
@@ -188,6 +185,8 @@ const run = async () => {
   assert.ok(exported.startsWith(HEADER), exported.slice(0, 80));
 
   // Back to the room list, without the settings.
+  await backup.getByRole('button', { name: 'Close' }).click();
+  await closeSettings(first, PATIENCE);
   await first.reload();
 
   // The first device sets recovery up: a key backup, and the secret storage
@@ -229,6 +228,7 @@ const run = async () => {
   await stopReset(first, undefined);
   await stopReset(first, 'not the password');
   assert.deepEqual(await recovery(), before, 'the account is as it was');
+  await closeSettings(first, PATIENCE);
   await first.reload();
 
   // A second device, with no way to open recovery, cannot read the message.
@@ -245,19 +245,20 @@ const run = async () => {
   // It imports the file: a wrong password is refused, the right one brings
   // the key in.
   await openDevices(second);
-  const imports = second.getByTestId('local-backup');
+  await settingRow(second, 'keyFile').getByRole('button', { name: 'Import message keys' }).click();
+  const imports = second.getByTestId('import-keys');
   const [chooser] = await Promise.all([
     second.waitForEvent('filechooser', PATIENCE),
-    imports.getByRole('button', { name: 'Import', exact: true }).click(),
+    imports.getByRole('button', { name: 'Choose a file' }).click(),
   ]);
   await chooser.setFiles(keyFile);
-  const filePassword = imports.locator('input[name="passwordInput"]');
+  const filePassword = imports.getByLabel('Password of the file', { exact: true });
   await filePassword.fill('not the password');
-  await imports.getByRole('button', { name: 'Decrypt', exact: true }).click();
-  await imports.getByText('That is not the password of this file.').waitFor(PATIENCE);
+  await imports.getByRole('button', { name: 'Import', exact: true }).click();
+  await imports.getByText('That is not the password of this file').waitFor(PATIENCE);
   await filePassword.fill(FILE_PASSWORD);
-  await imports.getByRole('button', { name: 'Decrypt', exact: true }).click();
-  const imported = imports.getByTestId('keys-imported');
+  await imports.getByRole('button', { name: 'Import', exact: true }).click();
+  const imported = imports.getByRole('status');
   await imported.waitFor(PATIENCE);
   assert.match(
     await imported.innerText(),
@@ -265,6 +266,8 @@ const run = async () => {
   );
 
   // The message is readable, also after a reload.
+  await imports.getByRole('button', { name: 'Close' }).click();
+  await closeSettings(second, PATIENCE);
   await second.reload();
   await openVault(second, vault);
   await second.getByTestId('timeline').getByText(SECRET).waitFor(PATIENCE);
@@ -274,8 +277,12 @@ const run = async () => {
   // open, also after a reload.
   await first.reload();
   await openDevices(first);
-  const security = first.locator('[data-testid="device-security"][data-recovery="enabled"]');
-  await security.getByText('Verified', { exact: true }).waitFor(PATIENCE);
+  const isVerified = async () => {
+    await settingRow(first, 'verified').getByText('This device is verified').waitFor(PATIENCE);
+    await settingRow(first, 'recovery').getByText('Recovery key is set up').waitFor(PATIENCE);
+  };
+  await isVerified();
+  await closeSettings(first, PATIENCE);
   await first.reload();
 
   // The second device holds none of the identity's keys. A reset it stops
@@ -288,12 +295,14 @@ const run = async () => {
   await stopReset(second, 'not the password');
   assert.deepEqual(await recovery(), before, 'the account is as it was');
   await openDevices(first);
-  await security.getByText('Verified', { exact: true }).waitFor(PATIENCE);
+  await isVerified();
+  await closeSettings(first, PATIENCE);
   await first.reload();
-  const seenBySecond = second.getByTestId('other-devices');
-  await seenBySecond.getByRole('button', { name: 'Rename' }).first().waitFor(PATIENCE);
-  assert.equal(await seenBySecond.getByText('Verified', { exact: true }).count(), 0);
-  assert.equal(await seenBySecond.getByText('Unverified', { exact: true }).count(), 0);
+  const seenBySecond = settingRow(second, 'deviceList')
+    .locator('[data-row]')
+    .filter({ hasNotText: 'This device' });
+  await seenBySecond.first().waitFor(PATIENCE);
+  assert.equal(await seenBySecond.getByText(/\b(Not )?verified/i).count(), 0);
 
   // The second device resets the account's identity. A homeserver that asks
   // who is there gets the password: a wrong one is refused, the right one
@@ -309,7 +318,8 @@ const run = async () => {
     await keepLinkPreviewsOff(twin);
     twin.on('pageerror', (error) => errors.push(error.message));
     pages.push(twin);
-    await twin.goto(second.url());
+    // Without the settings that are open there.
+    await twin.goto(second.url().split('?')[0]);
     await openDevices(twin);
     const { dialog: twinReset, phase: twinPhase } = await startReset(twin);
     await twin.waitForTimeout(2_000);
@@ -362,10 +372,7 @@ const run = async () => {
 
   // The device that reset is verified by the new identity, and the
   // account has recovery again.
-  await second
-    .getByTestId('device-security')
-    .getByText('Verified', { exact: true })
-    .waitFor(PATIENCE);
+  await settingRow(second, 'verified').getByText('This device is verified').waitFor(PATIENCE);
   await second.getByTestId('recovery-tab').waitFor({ state: 'detached', ...PATIENCE });
 
   // The first device is no longer verified, and joins the new identity with

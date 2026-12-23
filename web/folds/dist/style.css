@@ -1852,7 +1852,8 @@ input:not(:placeholder-shown) + ._1rrvnjmu {
   overflow-x: scroll;
 }
 ._4yxtfdi {
-  overflow-y: scroll;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
 }
 ._4yxtfdj {
   overflow: scroll;

@@ -11,6 +11,7 @@ import { readFile } from 'node:fs/promises';
 import { launchBackendBrowser } from './support/backendBrowser.mjs';
 import { answerConfig } from './support/clientConfig.mjs';
 import { device, goOnUnverified, keepLinkPreviewsOff, png, say } from './support/homeserver.mjs';
+import { logOut } from './support/openSettings.mjs';
 
 // Options also come from `tmp/account-switch.<PORT>.json` or else
 // `tmp/account-switch.json` (in `web/`), for runners that pass no environment
@@ -488,8 +489,14 @@ const checkRailPictures = async (page, entries, checkBackground = false) => {
     const originalFetch = window.fetch;
     window.fetch = (...args) => {
       const input = args[0];
-      const path = new URL(input instanceof Request ? input.url : input, location.href).pathname;
-      if (path.includes('/media/thumbnail/')) trace.requests.push(path);
+      const { pathname, searchParams } = new URL(
+        input instanceof Request ? input.url : input,
+        location.href
+      );
+      // In the size of the rail: the page of a space shows its picture larger.
+      if (pathname.includes('/media/thumbnail/') && searchParams.get('width') === '64') {
+        trace.requests.push(pathname);
+      }
       return originalFetch(...args);
     };
     const revoke = URL.revokeObjectURL;
@@ -539,6 +546,7 @@ const checkRailPictures = async (page, entries, checkBackground = false) => {
   }
   const trace = () => page.evaluate(() => Reflect.get(window, 'railPictureTrace'));
   const initial = await trace();
+  assert.ok(initial.requests.length > 0, 'the rail asked for its pictures');
   const problems = [];
   const scenarios = [
     ['first-after-reload', [{ account: cold.account, tile: 'home' }]],
@@ -589,12 +597,7 @@ const checkRailPictureRelease = async (page, { trace, active }) => {
   const group = page.locator(`[data-testid="account-group"][data-account="${active}"]`);
   const urls = await group.locator('img').evaluateAll((images) => images.map((image) => image.src));
   assert.ok(urls.length >= 2 && urls.every((url) => url.startsWith('blob:')));
-  await page.getByTestId('account-tab').click(PATIENCE);
-  await page.getByRole('button', { name: 'Logout', exact: true }).click(PATIENCE);
-  await page
-    .getByTestId('logout-dialog')
-    .getByRole('button', { name: 'Logout', exact: true })
-    .click(PATIENCE);
+  await logOut(page, PATIENCE);
   await group.waitFor({ state: 'detached', ...PATIENCE });
   await until(async () => {
     const { revoked, attachedRevocations } = await trace();

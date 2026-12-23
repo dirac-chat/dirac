@@ -10,6 +10,7 @@ import {
   restoreRoomInputDraftAtom,
   roomIdToMsgDraftAtomFamily,
   roomIdToReplyDraftAtomFamily,
+  roomIdToHandedFilesAtomFamily,
   roomIdToUploadItemsAtomFamily,
   TUploadItem,
 } from './roomInputDrafts';
@@ -73,6 +74,7 @@ test('a canceled message goes back only to a draft with nothing in it', () => {
     ['text', (key) => store.set(roomIdToMsgDraftAtomFamily(key), textToDraft('newer'))],
     ['reply', (key) => store.set(roomIdToReplyDraftAtomFamily(key), reply)],
     ['file', (key) => store.set(roomIdToUploadItemsAtomFamily(key), { type: 'PUT', item })],
+    ['shared', (key) => store.set(roomIdToHandedFilesAtomFamily(key), [file])],
   ];
   occupied.forEach(([what, fill]) => {
     const key = draftKey('@back:example.org', `!${what}:example.org`);

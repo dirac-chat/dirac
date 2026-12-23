@@ -40,8 +40,8 @@ import * as css from './RoomViewHeader.css';
 import { copyToClipboard } from '../../utils/dom';
 import { copyRoomLinkWithVia } from '../../utils/copyRoomLink';
 import { usePushNotice } from '../../hooks/useNotice';
-import { LeaveRoomPrompt } from '../../components/leave-room-prompt';
-import { InviteUserPrompt } from '../../components/invite-user-prompt';
+import { LeavePrompt } from '../../components/leave-prompt';
+import { InvitePeople } from '../invite-people';
 import { RoomNotificationModeSwitcher } from '../../components/RoomNotificationSwitcher';
 import {
   getRoomNotificationMode,
@@ -49,7 +49,7 @@ import {
   useRoomsNotificationPreferencesContext,
 } from '../../hooks/useRoomsNotificationPreferences';
 import { JumpToTime } from './jump-to-time';
-import { useOpenRoomSettings } from '../../state/hooks/roomSettings';
+import { useOpenSettings } from '../preferences/useSettingsPlace';
 import { useRoomNavigate } from '../../hooks/useRoomNavigate';
 import { navigateAfterModalHistory } from '../../hooks/useModalHistoryClose';
 import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
@@ -116,10 +116,9 @@ type RoomMenuProps = {
 };
 const RoomMenu = forwardRef<HTMLDivElement, RoomMenuProps>(
   ({ room, phoneItems, via, canInvite, requestClose, openDialog }, ref) => {
-    const openSettings = useOpenRoomSettings();
-    const spaceId = useSpaceIdOptionally();
+    const openSettings = useOpenSettings();
     const handleOpenSettings = () => {
-      openSettings(room.roomId, spaceId ?? undefined);
+      openSettings({ room: room.roomId });
       requestClose();
     };
     const notificationPreferences = useRoomsNotificationPreferencesContext();
@@ -764,7 +763,7 @@ export function RoomViewHeader({
             </Box>
           )}
           {dialog === 'invite' && (
-            <InviteUserPrompt roomId={room.roomId} requestClose={() => setDialog(undefined)} />
+            <InvitePeople roomId={room.roomId} requestClose={() => setDialog(undefined)} />
           )}
           {dialog === 'jump' && (
             <JumpToTime
@@ -777,7 +776,7 @@ export function RoomViewHeader({
             />
           )}
           {dialog === 'leave' && (
-            <LeaveRoomPrompt
+            <LeavePrompt
               roomId={room.roomId}
               onDone={() => setDialog(undefined)}
               onCancel={() => setDialog(undefined)}

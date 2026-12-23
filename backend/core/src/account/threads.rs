@@ -556,6 +556,7 @@ fn summary(event: &Value, edits: &[Value]) -> EventSummary {
         body: body_from_raw(&shown),
         local: false,
         failed: false,
+        shield: None,
     }
 }
 

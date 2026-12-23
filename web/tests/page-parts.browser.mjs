@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { isChromium, openHarnessBrowser } from './support/harnessBrowser.mjs';
-import { assertStyles, box, paintedOn, styles } from './support/seen.mjs';
+import { assertStyles, box, freeBeside, paintedOn, styles } from './support/seen.mjs';
 
 const browser = await openHarnessBrowser(process.env.PAGE_PARTS_TEST_BROWSER ?? 'msedge');
 const base = process.env.PAGE_PARTS_TEST_URL ?? 'http://127.0.0.1:8086';
@@ -96,6 +96,13 @@ const passedOn = async () => {
     paddingTop: '0px',
     paddingBottom: '40px',
   });
+  for (const tag of ['main', 'section', 'article', 'form']) {
+    assert.equal(
+      await page.getByTestId(`as-${tag}`).evaluate((el) => el.localName),
+      tag,
+      'a part is the element asked for'
+    );
+  }
   await page.close();
 
   const frame = await open('view=frame');
@@ -127,6 +134,13 @@ const wideFrame = async () => {
       assert.equal(shown.left, 66 + column + 1, `the page starts after a line at ${what}`);
       assert.equal(shown.right, width, `the page ends at the window at ${what}`);
       assert.equal(shown.height, 900);
+      // Content that neither wraps nor shrinks makes the page no larger.
+      await page.getByTestId('page-content').evaluate((el) => {
+        const block = document.createElement('div');
+        block.style.cssText = 'width:3000px;height:3000px';
+        el.append(block);
+      });
+      assert.deepEqual(await box(page.getByTestId('page')), shown, `its content at ${what}`);
     }
     await page.close();
   }
@@ -201,6 +215,11 @@ const phoneFrame = async () => {
     assert.equal(await seen('nav-header'), true, 'the list is there once the page is aside');
     await page.close();
   }
+  // What a page brings along stands beside it, not above it.
+  const beside = await open('view=frame&wide=1', { width: 390, height: 844 });
+  const { left, top } = await box(beside.getByTestId('page'));
+  assert.deepEqual([left, top], [3000, 0]);
+  await beside.close();
   console.log('phone frame: the list beside the rail, the page over both');
 };
 
@@ -220,6 +239,165 @@ const kept = async () => {
     await page.close();
   }
   console.log('frame: neither the list nor the page starts over on a new address');
+};
+
+/** What stands where, and on which color, for one frame to be compared with another. */
+const arrangement = (page) =>
+  page.evaluate(async () => {
+    // A line is lower in the font that stands in while the app's own loads.
+    await document.fonts.ready;
+    const ids = [
+      'client-layout',
+      'client-rail',
+      'client-content',
+      'nav-header',
+      'nav-content',
+      'page',
+      'page-header',
+      'page-scroll',
+      'page-content',
+      'page-center',
+    ];
+    return ids.map((id) => {
+      const el = document.querySelector(`[data-testid="${id}"]`);
+      if (!el) return [id];
+      const { left, top, width, height } = el.getBoundingClientRect();
+      const { backgroundColor, color, transform } = getComputedStyle(el);
+      const inert = !!el.closest('[inert]');
+      return [id, left, top, width, height, backgroundColor, color, transform, inert];
+    });
+  });
+
+/**
+ * A window that crosses the width of a phone, as when a tablet is turned: the
+ * list and the page stay as they are, and stand as if opened at that width.
+ */
+const crossed = async () => {
+  const PHONE = { width: 700, height: 900 };
+  const TABLET = { width: 900, height: 900 };
+  const opened = async (size) => {
+    const page = await open('view=frame&filled', size);
+    assert.deepEqual(
+      await page.evaluate(() => window.pageParts.mounts),
+      { nav: 1, page: 1 },
+      `the list and the page start once at ${size.width} px`
+    );
+    const seen = await arrangement(page);
+    await page.close();
+    return seen;
+  };
+  const expected = new Map([
+    [PHONE, await opened(PHONE)],
+    [TABLET, await opened(TABLET)],
+  ]);
+  const cross = async (page, size) => {
+    await page.setViewportSize(size);
+    await page.getByTestId('client-content').waitFor({
+      state: size === PHONE ? 'attached' : 'detached',
+    });
+  };
+  const slidTo = (page, left) =>
+    page.waitForFunction((x) => {
+      const shown = document.querySelector('[data-testid="page"]')?.getBoundingClientRect();
+      return shown && Math.round(shown.left) === x;
+    }, left);
+
+  for (const view of ['frame', 'routed']) {
+    for (const [from, to] of [
+      [PHONE, TABLET],
+      [TABLET, PHONE],
+    ]) {
+      const page = await open(`view=${view}&filled`, from);
+      const what = `${view}, from ${from.width} to ${to.width} px`;
+      const parts = [page.locator('[data-scroll-ref]'), page.getByTestId('page-scroll')];
+      if (from === PHONE) {
+        await page.evaluate(() => window.pageParts.openNav(true));
+        await slidTo(page, PHONE.width - 56);
+      }
+      await page.getByLabel('Filter').fill('typed in the list');
+      if (from === PHONE) {
+        await page.evaluate(() => window.pageParts.openNav(false));
+        await slidTo(page, 0);
+      }
+      await page.getByLabel('Message').fill('typed on the page');
+      await parts[0].evaluate((el) => {
+        el.scrollTop = 210;
+      });
+      await parts[1].evaluate((el) => {
+        el.scrollTop = 1230;
+      });
+      const same = async (when) => {
+        assert.deepEqual(
+          await page.evaluate(() => window.pageParts.mounts),
+          { nav: 1, page: 1 },
+          `nothing starts over ${when}`
+        );
+        const tops = await Promise.all(parts.map((part) => part.evaluate((el) => el.scrollTop)));
+        assert.deepEqual(tops, [210, 1230], `the scroll positions ${when}`);
+        assert.equal(await page.getByLabel('Filter').inputValue(), 'typed in the list', when);
+        assert.equal(await page.getByLabel('Message').inputValue(), 'typed on the page', when);
+        assert.equal(
+          await page.evaluate(() => document.activeElement?.getAttribute('aria-label')),
+          'Message',
+          `the focus ${when}`
+        );
+      };
+      await cross(page, to);
+      await same(`(${what})`);
+      await cross(page, from);
+      await same(`(${what} and back)`);
+      await cross(page, to);
+      await parts[0].evaluate((el) => {
+        el.scrollTop = 0;
+      });
+      await parts[1].evaluate((el) => {
+        el.scrollTop = 0;
+      });
+      assert.deepEqual(await arrangement(page), expected.get(to), `the arrangement: ${what}`);
+      // Nor does an address gone to afterwards start anything over.
+      await page.evaluate(() => window.pageParts.go('/home/other-room'));
+      await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(resolve)));
+      assert.deepEqual(await page.evaluate(() => window.pageParts.mounts), { nav: 1, page: 1 });
+      await page.close();
+    }
+  }
+
+  // The layers of a phone work where the window became one, and leave nothing
+  // behind where it no longer is: an open list, the dim, the closing by a link.
+  const page = await open('view=frame&filled', TABLET);
+  const scrim = page.getByRole('button', { name: 'Close navigation', exact: true });
+  assert.equal(await scrim.count(), 0);
+  await page.evaluate(() => window.pageParts.openNav(true));
+  await cross(page, PHONE);
+  await slidTo(page, 0);
+  await page.evaluate(() => window.pageParts.openNav(true));
+  await slidTo(page, PHONE.width - 56);
+  await scrim.click();
+  await slidTo(page, 0);
+  const openList = async () => {
+    await page.evaluate(() => window.pageParts.openNav(true));
+    await slidTo(page, PHONE.width - 56);
+  };
+  const clickLink = () =>
+    page
+      .getByTestId('room')
+      .first()
+      .evaluate((el) => {
+        const link = document.createElement('a');
+        el.append(link);
+        link.click();
+        link.remove();
+      });
+  await openList();
+  await clickLink();
+  await slidTo(page, 0);
+  await openList();
+  await cross(page, TABLET);
+  assert.deepEqual(await arrangement(page), expected.get(TABLET), 'widened with the list open');
+  assert.equal(await scrim.count(), 0);
+  assert.deepEqual(await page.evaluate(() => window.pageParts.mounts), { nav: 1, page: 1 });
+  await page.close();
+  console.log('crossing 750 px: state, scrolling, text and focus stay, and the layout is right');
 };
 
 /** The list under its header: the room around the rows, and its scrolling. */
@@ -252,11 +430,12 @@ const list = async () => {
 
 /** The content of a page: its margins, its widest width, and the hero. */
 const content = async () => {
-  for (const [width, center, section] of [
-    [390, 358, 358],
-    [900, 545, 466],
-    [1280, 925, 466],
-    [1600, 964, 466],
+  // Beside the 16 px at its left, and what is kept free for the bar at its right.
+  for (const [width, room] of [
+    [390, 374],
+    [900, 561],
+    [1280, 941],
+    [1600, 1261],
   ]) {
     const page = await open('view=frame', { width });
     await assertStyles(`the content at ${width} px`, page.getByTestId('page-content'), {
@@ -268,8 +447,9 @@ const content = async () => {
     const outer = await box(page.getByTestId('page-content'));
     const middle = await box(page.getByTestId('page-center'));
     const inner = await box(page.getByTestId('page-hero-section'));
+    const center = Math.min(964, room - (await freeBeside(page.getByTestId('page-center'))));
     assert.equal(middle.width, center, `the center at ${width} px`);
-    assert.equal(inner.width, section, `the section at ${width} px`);
+    assert.equal(inner.width, Math.min(466, center), `the section at ${width} px`);
     const centered = (part, from, to) =>
       assert.ok(Math.abs(part.left - from - (to - part.right)) < 0.1, `centered at ${width} px`);
     centered(middle, outer.left + 16, outer.right);
@@ -362,6 +542,11 @@ const crashes = async () => {
     await said('This page').waitFor();
     assert.equal(await page.getByTestId('nav-header').count(), 1, 'the list stays');
     assert.equal(await said('Navigation').count(), 0);
+    assert.equal(
+      await paintedOn(page.locator('[role="alert"]')),
+      await theme(page, 'Background.Container'),
+      `the color under the message at ${width} px`
+    );
     await page.evaluate(() => {
       window.pageParts.crash(undefined);
       window.pageParts.go('/home/other-room');
@@ -411,14 +596,6 @@ const baseStyles = async () => {
     });
     await link.hover();
     assert.equal((await styles(link, 'textDecorationLine')).textDecorationLine, 'underline');
-    await assertStyles('a link in a hidden spoiler', page.locator('a[href="#two"]'), {
-      color: NONE,
-      pointerEvents: 'none',
-    });
-    await assertStyles('a link in an open spoiler', page.locator('a[href="#three"]'), {
-      color: await theme(page, 'dirac.Link'),
-      pointerEvents: 'auto',
-    });
     await page.close();
   }
 
@@ -463,7 +640,7 @@ const baseStyles = async () => {
     'loaded'
   );
   await page.close();
-  console.log('base: text, links, spoilers, controls and the emoji font');
+  console.log('base: text, links, controls and the emoji font');
 };
 
 /** The edges the app keeps clear of, by platform. */
@@ -573,6 +750,28 @@ const stripColor = async () => {
   );
   await android.close();
 
+  // The layers of a phone color the strips as well: with the list open they are
+  // the list's, and once the window is wider the page's again.
+  const turned = await open('view=frame', { userAgent: ANDROID, width: 700 });
+  const painted = async (role, when) => {
+    const expected = await theme(turned, role);
+    await turned.waitForFunction(
+      (color) => getComputedStyle(document.body).backgroundColor === color,
+      expected
+    );
+    assert.equal(await paintedOn(turned.locator('body')), expected, when);
+  };
+  await painted('Surface.Container', 'a page on a phone');
+  await turned.evaluate(() => window.pageParts.openNav(true));
+  await painted('Background.Container', 'the list on a phone');
+  await turned.setViewportSize({ width: 900, height: 700 });
+  await turned.getByTestId('client-content').waitFor({ state: 'detached' });
+  await painted('Surface.Container', 'the page once the window is wider');
+  await turned.evaluate(() => window.pageParts.showPage(false));
+  await painted('Background.Container', 'no page');
+  assert.equal(await strip(turned), '');
+  await turned.close();
+
   const plain = await open('view=frame');
   assert.equal(await strip(plain), '');
   await plain.close();
@@ -621,7 +820,7 @@ const modals = async () => {
 try {
   await Promise.all([headers(), passedOn(), wideFrame(), phoneFrame()]);
   await Promise.all([kept(), list(), content(), heroEmpty()]);
-  await Promise.all([crashes(), baseStyles(), edges(), stripColor(), modals()]);
+  await Promise.all([crashes(), baseStyles(), edges(), stripColor(), modals(), crossed()]);
   assert.deepEqual(errors, []);
 } finally {
   await browser.close();

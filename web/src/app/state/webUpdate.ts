@@ -158,12 +158,20 @@ export const useWebUpdateAvailable = () =>
   useSyncExternalStore(monitor.subscribe, monitor.getSnapshot);
 
 /**
- * How a tab reloads into the update; the app sets one that keeps the drafts
+ * How a tab reloads into the update, when its user asks and when another tab
+ * does; the app sets ways that keep the drafts, and for another tab a call
  * (`updateCarry`), kept apart so that this module stays light to load.
  */
 let reloadTab: () => void = () => window.location.reload();
-export const setUpdateReload = (reload: () => void) => {
+let followTab: () => void = reloadTab;
+export const setUpdateReload = (reload: () => void, follow: () => void) => {
   reloadTab = reload;
+  followTab = follow;
+};
+
+/** Another tab took the update: this one follows, unless it is already there. */
+export const takeUpdate = (build: unknown) => {
+  if (validBuildId(build) && build !== BUILD) followTab();
 };
 
 /**
@@ -234,9 +242,8 @@ export function startWebUpdateChecks() {
     channel = new BroadcastChannel(WEB_UPDATE_CHANNEL);
     channel.onmessage = ({ data }) => {
       const message = data as Partial<WebUpdateMessage> | null;
-      // Another tab took the update: this one follows unless it is already there.
       if (message?.type === 'update-now') {
-        if (validBuildId(message.build) && message.build !== BUILD) reloadTab();
+        takeUpdate(message.build);
         return;
       }
       monitor.receive(data);

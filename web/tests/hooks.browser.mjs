@@ -332,55 +332,6 @@ const asyncCases = async (page, strict, mode) => {
     assert.deepEqual(seen, ['success of a', 'loading -', 'loading -', 'success of b']);
   });
 
-  await test(`a value loads by itself, and again for another callback (${mode})`, async () => {
-    const seen = await page.evaluate(async (on) => {
-      const t = window.hookTests;
-      const now = () => t.line(t.asyncValue.latest[0]);
-      const newest = () => t.asks[t.asks.length - 1];
-      t.clear();
-      t.asyncValue.mount({ by: 'room a' }, on);
-      await t.settle();
-      const shown = [now()];
-      const mounted = t.asks.length;
-      newest().resolve('of a');
-      await t.settle();
-      shown.push(now());
-      t.asyncValue.render();
-      await t.settle();
-      const rendered = t.asks.length - mounted;
-      t.asyncValue.latest[1]();
-      await t.settle();
-      shown.push(now());
-      newest().resolve('of a again');
-      await t.settle();
-      shown.push(now());
-      const asked = t.asks.length;
-      t.asyncValue.render({ by: 'room b' });
-      await t.settle();
-      const changed = t.asks.slice(asked).map(({ by }) => by);
-      shown.push(now());
-      // A failure is in the state, and nowhere else: the page would report
-      // a rejection that nobody took.
-      newest().reject(new Error('unreachable'));
-      await t.settle();
-      shown.push(now());
-      return { mounted, rendered, changed, shown };
-    }, strict);
-    assert.deepEqual(seen, {
-      mounted: strict ? 2 : 1,
-      rendered: 0,
-      changed: ['room b'],
-      shown: [
-        'loading -',
-        'success of a',
-        'loading of a',
-        'success of a again',
-        'loading -',
-        'error unreachable',
-      ],
-    });
-  });
-
   await test(`alive is true while mounted, and the same function (${mode})`, async () => {
     const seen = await page.evaluate((on) => {
       const t = window.hookTests;

@@ -205,9 +205,6 @@ try {
       await eventually(() => controls('heldHas', dialog.roomId, notPainted), PATIENCE).catch(() =>
         assert.fail('the last message never reached the page')
       );
-      // Escape in a field does not close the dialog: back from the address
-      // field to the dialog's close button, which is before it.
-      await page.keyboard.press('Shift+Tab');
       await page.keyboard.press('Escape');
       await eventually(async () => !(await covered()), PATIENCE).catch(async () =>
         assert.fail(

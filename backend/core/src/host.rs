@@ -57,6 +57,17 @@ impl<'a> Stores<'a> {
     }
 }
 
+/// How much room an account's stores take, in bytes ([`Host::stores_size`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StoresSize {
+    /// Its rooms, messages and encryption keys.
+    pub rooms: u64,
+    /// The SDK's media cache.
+    pub media: u64,
+    /// The search index.
+    pub index: u64,
+}
+
 /// Storage and identity of a host. Small values (the account registry, each
 /// account's session) go through `load` and `save`; the SDK's own stores are
 /// opened by the backend at `store_location`.
@@ -106,6 +117,13 @@ pub trait Host: SendOutsideWasm + SyncOutsideWasm + 'static {
     /// directory on native, a database name on the web. The search index
     /// the backend keeps itself is there too.
     fn store_location(&self, slot: &str, stores: Stores<'_>) -> String;
+
+    /// How much room the stores of the account in `slot` take, all its
+    /// logins' together. None where the host cannot tell. Cheap: it is
+    /// asked each time the settings show it.
+    async fn stores_size(&self, _slot: &str) -> Option<StoresSize> {
+        None
+    }
 
     /// Deletes every store of the account in `slot` but those of `keep`,
     /// whatever login made them: all of them when `keep` is None. A host
@@ -400,7 +418,7 @@ pub mod native {
     use dirac_protocol::{Capability, HostKind};
     use matrix_sdk::async_trait;
 
-    use super::{Host, Stores};
+    use super::{Host, Stores, StoresSize};
     use crate::store_key::{StoreKey, is_sealed};
 
     /// A file handed to the host: its bytes, where it is on disk, or a copy
@@ -714,6 +732,13 @@ pub mod native {
             dir.to_string_lossy().into_owned()
         }
 
+        async fn stores_size(&self, slot: &str) -> Option<StoresSize> {
+            let dir = PathBuf::from(self.store_location(slot, Stores::Legacy));
+            tokio::task::spawn_blocking(move || stores_size(&dir))
+                .await
+                .ok()?
+        }
+
         async fn delete_stores(&self, slot: &str, keep: Option<Stores<'_>>) -> Result<(), String> {
             // Both from the location, the one spelling of a path.
             let dir = PathBuf::from(self.store_location(slot, Stores::Legacy));
@@ -1009,6 +1034,42 @@ pub mod native {
         failed.map_or(Ok(()), Err)
     }
 
+    /// Adds up the databases of a slot: the few files of its directory and of
+    /// each login's in it, by their names. A login that goes meanwhile
+    /// counts for nothing.
+    fn stores_size(slot: &Path) -> Option<StoresSize> {
+        let mut size = StoresSize::default();
+        let mut logins = Vec::new();
+        for entry in std::fs::read_dir(slot).ok()?.flatten() {
+            if entry.path().is_dir() {
+                logins.push(entry.path());
+            } else {
+                add_size(&mut size, &entry);
+            }
+        }
+        for login in logins {
+            for entry in std::fs::read_dir(login).into_iter().flatten().flatten() {
+                add_size(&mut size, &entry);
+            }
+        }
+        Some(size)
+    }
+
+    /// Counts a file by its name, the journal files SQLite keeps beside a
+    /// database with it.
+    fn add_size(size: &mut StoresSize, file: &std::fs::DirEntry) {
+        let name = file.file_name();
+        let name = name.to_string_lossy();
+        let kind = if name.starts_with(crate::account::search::FILE) {
+            &mut size.index
+        } else if name.starts_with(MEDIA_STORE_FILE) {
+            &mut size.media
+        } else {
+            &mut size.rooms
+        };
+        *kind += file.metadata().map_or(0, |about| about.len());
+    }
+
     /// The lock on a data directory, held by the one process that opens or
     /// deletes the stores under it. The operating system lets go of it when
     /// the process ends, however it ends.
@@ -1019,6 +1080,9 @@ pub mod native {
 
     /// The file of the SDK's crypto store among a login's stores.
     const CRYPTO_STORE_FILE: &str = "matrix-sdk-crypto.sqlite3";
+
+    /// The file of the SDK's media cache among a login's stores.
+    const MEDIA_STORE_FILE: &str = "matrix-sdk-media.sqlite3";
 
     /// The file in a data directory that `lock_root` locks.
     const ROOT_LOCK_FILE: &str = "stores.lock";
@@ -1078,7 +1142,46 @@ pub mod native {
     mod tests {
         use std::{fs, os::unix::fs::PermissionsExt, time::Duration};
 
-        use super::{DirHost, Host};
+        use super::{DirHost, Host, Stores, StoresSize};
+
+        #[tokio::test]
+        async fn a_slot_s_size_is_that_of_its_logins_databases_by_kind() {
+            let root =
+                std::env::temp_dir().join(format!("dirac-host-test-{}", crate::util::random_id()));
+            let host = DirHost::new(&root, "Dirac test");
+            assert_eq!(host.stores_size("slot").await, None);
+            let old = Stores::new_name();
+            let new = Stores::new_name();
+            for login in [&old, &new] {
+                let dir = host.store_location("slot", Stores::Login(login));
+                fs::create_dir_all(&dir).unwrap();
+                for (file, bytes) in [
+                    ("matrix-sdk-state.sqlite3", 1),
+                    ("matrix-sdk-crypto.sqlite3", 10),
+                    ("matrix-sdk-crypto.sqlite3-wal", 100),
+                    ("matrix-sdk-media.sqlite3", 1_000),
+                    ("search.sqlite3", 10_000),
+                    ("search.sqlite3-wal", 100_000),
+                ] {
+                    fs::write(format!("{dir}/{file}"), vec![0; bytes]).unwrap();
+                }
+            }
+            // What an account without names for its logins has beside them.
+            let legacy = host.store_location("slot", Stores::Legacy);
+            fs::write(format!("{legacy}/matrix-sdk-state.sqlite3"), [0; 7]).unwrap();
+            // Another account's is its own.
+            fs::create_dir_all(host.store_location("other", Stores::Login(&new))).unwrap();
+            assert_eq!(
+                host.stores_size("slot").await,
+                Some(StoresSize {
+                    rooms: 229,
+                    media: 2_000,
+                    index: 220_000,
+                })
+            );
+            assert_eq!(host.stores_size("other").await, Some(StoresSize::default()));
+            fs::remove_dir_all(root).unwrap();
+        }
 
         #[tokio::test]
         async fn stores_that_cannot_go_yet_go_once_they_can() {

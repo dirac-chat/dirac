@@ -2007,6 +2007,14 @@ async fn erase_stored(
         host.remove(&super::unread::rules_key(slot))
             .await
             .context("removing the unread rules")?;
+        for key in [
+            super::settings::record_key(slot),
+            super::settings::aside_key(slot),
+        ] {
+            host.remove(&key)
+                .await
+                .context("removing the settings kept here")?;
+        }
         host.remove(&super::presence::idle_key(slot))
             .await
             .context("removing the account's idle")?;
@@ -3853,6 +3861,9 @@ impl Inner {
             stored_blocked.users.clone(),
         ));
         let book = Arc::new(super::ledger::Book::default());
+        let settings =
+            super::settings::Settings::load(self.host.clone(), &self.slot, user_id.as_str(), fresh)
+                .await;
         let active = Arc::new(Active {
             client: client.clone(),
             sync: sync.clone(),
@@ -3874,8 +3885,9 @@ impl Inner {
             verifications,
             qr: Default::default(),
             unread_rules: watch::channel(Arc::new(
-                unread::Rules::new_with_blocked(
+                unread::Rules::with_settings(
                     self.load_unread_rules().await,
+                    &settings.current(),
                     Arc::new(stored_blocked.users),
                 )
                 // A fresh sign-in knows the list once its first sync is in.
@@ -3938,6 +3950,7 @@ impl Inner {
                 recovery.map(|binding| binding.previous_owner),
             ),
             emoji: Default::default(),
+            settings,
             recency: Default::default(),
             people: Default::default(),
             own_typing: Default::default(),
@@ -4001,6 +4014,7 @@ impl Inner {
         active.queue_gate.waits.hold_only(queued.held_by);
         // Before sync starts, so that no journal it brings is missed.
         let emoji = super::emoji::listen(&active, snapshot).await;
+        let settings = super::settings::listen(&client);
 
         self.update_summary(|s| {
             s.user_id = Some(user_id.to_string());
@@ -4331,6 +4345,7 @@ impl Inner {
         // Subscribed to here, before the queue can send anything.
         let sends = client.send_queue().subscribe();
         active.keep(spawn(super::emoji::run(active.clone(), sends, emoji)));
+        active.keep(spawn(super::settings::run(active.clone(), settings)));
         active.keep(spawn(super::send_queue::keep_going(active.clone())));
         active.keep(spawn(super::send_queue::follow_sync(active.clone())));
         active.keep(spawn(super::send_queue::release(active.clone())));
@@ -4589,7 +4604,11 @@ impl Inner {
         // homeserver without delayed leaves. A deleted account left its
         // calls with its rooms.
         if end {
-            active.end_calls(super::LEAVE_PATIENCE).await;
+            // The settings changed last are written while it works, too.
+            futures_util::join!(
+                active.end_calls(super::LEAVE_PATIENCE),
+                active.settings.flush()
+            );
         }
         super::stop_sync(&active.sync).await;
         // Pushes for a device that is gone would only wake this one.

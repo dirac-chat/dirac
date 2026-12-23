@@ -552,6 +552,13 @@ pub struct EventSummary {
     pub local: bool,
     /// A local echo that could not be sent.
     pub failed: bool,
+    /// What the timeline warns about the sender's authenticity, for the
+    /// latest event of a room (`RoomSummary::latest`): a preview then says
+    /// nothing of the event. Absent when it warns of nothing, and in every
+    /// other summary.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub shield: Option<Shield>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1082,4 +1089,27 @@ pub struct ReadersParams {
     pub event_id: String,
     #[serde(default)]
     pub focus: Focus,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_summary_without_a_shield_reads_and_writes_as_before() {
+        let old = json!({
+            "sender": "@ana:example.org", "ts": 1,
+            "body": { "t": "message", "eventType": "m.room.message", "content": {} },
+            "local": false, "failed": false,
+        });
+        let mut summary: EventSummary = serde_json::from_value(old.clone()).unwrap();
+        assert_eq!(summary.shield, None);
+        assert_eq!(serde_json::to_value(&summary).unwrap(), old);
+        summary.shield = Some(Shield::SentInClear);
+        assert_eq!(
+            serde_json::to_value(&summary).unwrap()["shield"],
+            "sentInClear"
+        );
+    }
 }

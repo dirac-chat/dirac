@@ -4,7 +4,7 @@
 // pressed and disabled.
 
 import assert from 'node:assert/strict';
-import { assertStyles, box, styles } from './support/seen.mjs';
+import { assertStyles, box, freeBeside, styles } from './support/seen.mjs';
 import { DEVICES, eventually, textEditorSuite } from './support/textEditor.mjs';
 
 const THEMES = /** @type {const} */ (['light', 'dark']);
@@ -387,7 +387,7 @@ await textEditorSuite((check) => {
         });
         const { left, top, width: wide, height: high } = await box(row);
         assert.deepEqual([left - menu.left, top - menu.top], [9, 49]);
-        assert.deepEqual([wide, high], [menu.width - 34, 40]);
+        assert.deepEqual([wide, high], [menu.width - 18 - (await freeBeside(row)), 40]);
         const name = row.getByText('Robin Vale', { exact: true });
         await assertStyles('a name', name, {
           fontSize: '14px',

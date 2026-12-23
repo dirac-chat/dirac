@@ -22,6 +22,13 @@ import {
   signInPrompt,
 } from './support/homeserver.mjs';
 import { keysState, openDevices, restoreOver, watchShield } from './support/messageKeys.mjs';
+import {
+  backupDetails,
+  closeSettings,
+  indexRoom,
+  openSettings,
+  settingRow,
+} from './support/openSettings.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
@@ -226,15 +233,16 @@ const run = async () => {
   secret.release();
 
   await eventually(async () => whole.length > 0, PATIENCE);
+  // The page of the settings is still the one open.
   await second.reload();
+  await settingRow(second, 'verified').waitFor(PATIENCE);
   await openDevices(second, PATIENCE);
-  const security = second.getByTestId('device-security');
-  await security.getByText('Verified', { exact: true }).waitFor(PATIENCE);
-  await security.getByText('Message keys are still loading', { exact: false }).waitFor(PATIENCE);
-  assert.equal(await security.getByRole('button', { name: 'Verify', exact: true }).count(), 0);
+  const verified = settingRow(second, 'verified');
+  await verified.getByText('Message keys are still loading', { exact: false }).waitFor(PATIENCE);
+  assert.equal(await verified.getByRole('button', { name: 'Verify this device' }).count(), 0);
   await second.getByTestId('backup-restore-progress').waitFor(PATIENCE);
   assert.equal(await keysState(second), 'loading');
-  await second.keyboard.press('Escape');
+  await closeSettings(second, PATIENCE);
 
   // Inspect a real encrypted row while its key is still in the held backup.
   await roomRow(second).click(PATIENCE);
@@ -306,13 +314,9 @@ const run = async () => {
       () => true
     );
   if (available) {
-    await second.getByTestId('account-tab').click();
-    await second.getByRole('button', { name: 'Search', exact: true }).click();
-    await second.getByText('Index a Room', { exact: true }).click(PATIENCE);
-    const picker = second.getByTestId('index-room-picker');
-    await picker.locator(`[data-room-id="${vault}"]`).click(PATIENCE);
-    await picker.waitFor({ state: 'detached', ...PATIENCE });
-    await second.keyboard.press('Escape');
+    await openSettings(second, 'Storage');
+    await indexRoom(second, 'Logbook', PATIENCE);
+    await closeSettings(second, PATIENCE);
     await second.getByTestId('home-message-search').click();
     const input = second.locator('input[name="searchInput"]');
     await input.fill('keeper');
@@ -336,23 +340,18 @@ const run = async () => {
     await second.getByTestId('timeline').getByText(text, { exact: true }).waitFor(PATIENCE);
   }
 
-  // Restore Backup on the Devices page fetches the backup again, and says
+  // Restoring from the Devices page fetches the backup again, and says
   // that this device held every key already.
-  await second.getByTestId('account-tab').click();
-  await second.getByRole('button', { name: 'Devices', exact: true }).click();
-  const backup = second.locator('[data-testid="key-backup"][data-state="enabled"]');
-  await backup.waitFor(PATIENCE);
-  await backup.getByLabel('Backup Options').click();
-  await second
-    .locator('button[aria-disabled="false"]', { hasText: 'Restore Backup' })
-    .click(PATIENCE);
-  await second
-    .getByTestId('backup-restored')
+  await openSettings(second, 'Devices & Encryption');
+  const dialog = await backupDetails(second, PATIENCE);
+  const restore = dialog.getByRole('button', { name: 'Restore to this device' });
+  await restore.click(PATIENCE);
+  await dialog
     .getByText(
       /^Restored [1-9]\d* keys? of the \d+ in the backup: 0 new, \d+ already on this device\.$/
     )
     .waitFor(PATIENCE);
-  assert.equal(whole.length, automaticRequests + 1, 'Restore Backup fetches the backup again');
+  assert.equal(whole.length, automaticRequests + 1, 'restoring fetches the backup again');
 
   // The key stays readable on this device when the backup's answer has
   // extra entries that cannot be imported. Refuse only the answer through
@@ -371,13 +370,12 @@ const run = async () => {
     (total, entry) => total + Object.keys(entry.sessions).length,
     2
   );
-  const firstFailure = `This device is verified. 2 of ${count} message keys could not be loaded.`;
-  await backup.getByLabel('Backup Options').click();
-  await second
-    .locator('button[aria-disabled="false"]', { hasText: 'Restore Backup' })
-    .click(PATIENCE);
-  await security.getByText(firstFailure, { exact: true }).waitFor(PATIENCE);
-  await second.keyboard.press('Escape');
+  await restore.click(PATIENCE);
+  await verified
+    .getByText(`2 of ${count} message keys could not be loaded.`, { exact: true })
+    .waitFor(PATIENCE);
+  await dialog.getByRole('button', { name: 'Close' }).click();
+  await closeSettings(second, PATIENCE);
   assert.deepEqual(rail.shields(), [], 'the rail shows no shield once the device is verified');
   await second.getByTestId('timeline').getByText(MESSAGES[0], { exact: true }).waitFor(PATIENCE);
   assert.equal((await outside.get('/room_keys/version')).version, version);

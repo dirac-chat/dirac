@@ -4,6 +4,7 @@
 // where it was.
 import assert from 'node:assert/strict';
 import { eventually, mainViewSuite } from './support/mainView.mjs';
+import { openPage, settingsOf } from './support/openSettings.mjs';
 
 const BRAM = '@bram:example.org';
 const HARBOR = '!harbor:example.org';
@@ -29,7 +30,8 @@ const focused = (view) =>
       return `field: ${(named || element.placeholder || element.name).replace(/\s+/g, ' ').trim()}`;
     }
     if (element instanceof HTMLButtonElement) {
-      return `button: ${element.getAttribute('aria-label') ?? element.innerText.trim()}`;
+      const label = element.labels?.[0]?.innerText.split('\n')[0];
+      return `button: ${element.getAttribute('aria-label') ?? label ?? element.innerText.trim()}`;
     }
     return element.matches('[data-dialog-frame], [data-mobile-fullscreen], [role="dialog"]')
       ? 'the dialog'
@@ -48,12 +50,13 @@ const asked = (view) =>
 /**
  * Opens a dialog over the room and checks how it takes keys. `start` is what
  * has the focus then; `back`, what has it once Escape closed the dialog;
- * `search` says that its field only searches: one Escape closes it, text or no.
+ * `search` says that its field only searches: one Escape closes it, text or no;
+ * `empties`, that the first one empties the field and stays in it.
  */
 const worked = async (
   view,
   name,
-  { open, shows, start, back = 'the message box', search = false }
+  { open, shows, start, back = 'the message box', search = false, empties = false }
 ) => {
   const { page, over } = view;
   const says = (what) => `${name}: ${what}`;
@@ -72,7 +75,11 @@ const worked = async (
   if (start.startsWith('field')) {
     const field = page.locator(':focus');
     assert.equal(await field.inputValue(), 'xyz', says('typed into its field'));
-    if (!search) {
+    if (empties) {
+      await page.keyboard.press('Escape');
+      await eventually(() => field.inputValue(), '', says('Escape empties the field'));
+      assert.equal(await focused(view), start, says('and stays in it'));
+    } else if (!search) {
       // One Escape never throws away what was typed: it only leaves the field.
       await page.keyboard.press('Escape');
       await eventually(() => focused(view), ITSELF, says('Escape leaves the field'));
@@ -177,8 +184,9 @@ await mainViewSuite((check) => {
     await eachOf(view, {
       Invite: {
         open: fromHeader(view, 'Invite'),
-        shows: 'Reason (Optional)',
-        start: 'field: User ID',
+        shows: 'Invite people',
+        start: 'field: Invite to Harbor Plans',
+        empties: true,
       },
       'Jump to Time': {
         open: fromHeader(view, 'Jump to Time'),
@@ -187,12 +195,7 @@ await mainViewSuite((check) => {
       },
       'Leave Room': {
         open: fromHeader(view, 'Leave Room'),
-        shows: 'Are you sure you want to leave this room?',
-        start: ITSELF,
-      },
-      'Room Settings': {
-        open: fromHeader(view, 'Room Settings'),
-        shows: 'Room Encryption',
+        shows: 'Leave Harbor Plans?',
         start: ITSELF,
       },
       topic: {
@@ -214,60 +217,75 @@ await mainViewSuite((check) => {
     });
   });
 
-  check("a dialog over a person's profile leads back to it", { at }, async (view) => {
+  check("a question on a person's card keeps what is typed", { at }, async (view) => {
     const { page, over } = view;
     await view.message(PIER).waitFor();
     await view.composer.click();
     await page.keyboard.type(DRAFT);
     await view.button('Ada Quill').last().click();
-    await worked(view, 'Report User', {
-      open: async () => {
-        await over.getByRole('button', { name: 'User options' }).click();
-        await view.choose('Report User');
-      },
-      shows: 'Report User',
-      start: 'field: Reason',
-      back: 'button: User options',
-    });
+    await over.getByRole('button', { name: 'More about Ada Quill' }).click();
+    await page.getByRole('menuitem', { name: 'Report…' }).click();
+    const reason = over.getByRole('textbox', { name: 'Reason' });
+    await reason.waitFor();
+    await eventually(() => focused(view), 'field: Reason');
+    const before = await asked(view);
+    await page.keyboard.type('xyz');
+    // One Escape never throws away what was typed: it only leaves the field.
     await page.keyboard.press('Escape');
-    await over.getByRole('button', { name: 'User options' }).waitFor({ state: 'detached' });
+    await eventually(() => focused(view), ITSELF);
+    assert.equal(await reason.inputValue(), 'xyz');
+    await page.keyboard.press('Escape');
+    await over.getByTestId('user-profile').waitFor({ state: 'detached' });
+    assert.deepEqual(await asked(view), before);
+    await eventually(() => focused(view), 'the message box');
     assert.equal(await view.composer.innerText(), DRAFT);
   });
 
-  check('dialogs in Settings lead back to Settings', { at }, async (view) => {
-    const { page, over } = view;
+  check('dialogs in the settings lead back to them', { at }, async (view) => {
+    const { page } = view;
+    const settings = settingsOf(page);
     await view.message(PIER).waitFor();
     await view.composer.click();
+    await page.keyboard.type(DRAFT);
     await view.button('Settings').click();
-    await over.getByText('Logout', { exact: true }).waitFor();
-    await eventually(() => focused(view), ITSELF);
-    await worked(view, 'Logout', {
-      open: () => view.choose('Logout'),
+    await settings.waitFor();
+    await eventually(
+      () => settings.evaluate((area) => area.contains(document.activeElement)),
+      true,
+      'the settings take the focus'
+    );
+    await worked(view, 'Log out', {
+      open: () => settings.getByRole('button', { name: 'Log out', exact: true }).first().click(),
       shows: 'You’re about to log out. Are you sure?',
       start: ITSELF,
-      back: 'button: Logout',
+      back: 'button: Log out',
     });
     await page.keyboard.press('Escape');
-    await over.getByText('Logout', { exact: true }).waitFor({ state: 'detached' });
+    await settings.waitFor({ state: 'detached' });
+    await eventually(() => focused(view), 'the message box');
+    assert.equal(await view.composer.innerText(), DRAFT);
   });
 
   check('dialogs that change a room for good are never answered by habit', { at }, async (view) => {
-    const { over } = view;
+    const { page } = view;
+    const settings = settingsOf(page);
     await view.message(PIER).waitFor();
     await fromHeader(view, 'Room Settings')();
-    await worked(view, 'Enable Encryption', {
-      open: () => view.choose('Enable'),
-      shows: 'Enable Encryption',
+    await openPage(page, 'Access', undefined);
+    await worked(view, 'Encryption', {
+      open: () => settings.getByRole('switch', { name: 'Encryption' }).click(),
+      shows: 'Turn on encryption?',
       start: ITSELF,
-      back: 'button: Enable',
+      back: 'button: Encryption',
     });
-    await worked(view, 'Room Upgrade', {
-      open: () => view.choose('Upgrade'),
-      shows: 'This action is irreversible!',
+    await openPage(page, 'Advanced', undefined);
+    await worked(view, 'Upgrade', {
+      open: () => settings.getByRole('button', { name: 'Upgrade this room' }).click(),
+      shows: 'Upgrade this room?',
       start: ITSELF,
-      back: 'button: Upgrade',
+      back: 'button: Upgrade this room',
     });
-    await over.getByText('Room Encryption', { exact: true }).waitFor();
+    assert.equal(await settings.count(), 1);
   });
 
   check('dialogs to join, make and add rooms start at their field', { at }, async (view) => {
@@ -285,42 +303,29 @@ await mainViewSuite((check) => {
       .getByRole('button', { name: /^Makers Guild/ })
       .first()
       .click();
-    await view.link('Lobby').click();
-    const lobby = page.getByTestId('space-lobby');
+    await view.link('Browse Rooms').click();
     const add = (item) => async () => {
-      await lobby.getByRole('button', { name: 'Add Room', exact: true }).first().click();
-      await view.choose(item);
+      await view.button('Add to Makers Guild').click();
+      await page.getByRole('menuitem', { name: item, exact: true }).click();
     };
-    await worked(view, 'New Chat Room', {
-      open: add('Chat Room'),
-      shows: 'New Chat Room',
+    const back = 'button: Add to Makers Guild';
+    await worked(view, 'New room', {
+      open: add('New room'),
+      shows: 'Create a room',
       start: 'field: Name',
-      back: 'button: Add Room',
+      back,
     });
-    await worked(view, 'Add Existing', {
-      open: add('Existing Room'),
+    await worked(view, 'Existing room', {
+      open: add('Existing room'),
       shows: 'Add Existing',
       start: 'field: Search',
-      back: 'button: Add Room',
+      back,
     });
-    await worked(view, 'New Space', {
-      open: async () => {
-        await lobby.getByRole('button', { name: 'Add Space', exact: true }).click();
-        await view.choose('New Space');
-      },
-      shows: 'New Space',
+    await worked(view, 'New space', {
+      open: add('New space'),
+      shows: 'Create a space',
       start: 'field: Name',
-      back: 'button: Add Space',
-    });
-  });
-
-  check('the dialog to add a server starts at its field', { at: '/explore/' }, async (view) => {
-    await view.button('Add Server').first().waitFor();
-    await worked(view, 'Add Server', {
-      open: () => view.button('Add Server').first().click(),
-      shows: 'Server Name',
-      start: 'field: Server Name',
-      back: 'button: Add Server',
+      back,
     });
   });
 
@@ -495,7 +500,7 @@ await mainViewSuite((check) => {
       { at, ...SCREENS[name] },
       async (view) => {
         const { page } = view;
-        const question = page.getByText('Are you sure you want to leave this room?');
+        const question = page.getByTestId('leave-prompt').getByText('Leave Harbor Plans?');
         await view.message(PIER).waitFor();
         await view.composer.click();
         await page.keyboard.type('Dear a');
@@ -532,6 +537,21 @@ await mainViewSuite((check) => {
       await page.keyboard.press('Enter');
       await eventually(() => view.title.innerText(), 'Attic');
       assert.deepEqual(await view.asked('timeline.send'), []);
+    }
+  );
+
+  check(
+    "a tablet's keyboard finds whom to invite at once",
+    { at, ...SCREENS['wide tablet'] },
+    async (view) => {
+      const { page } = view;
+      await view.message(PIER).waitFor();
+      await view.button('More options').first().tap();
+      await page.getByRole('button', { name: 'Invite', exact: true }).tap();
+      await page.getByRole('combobox', { name: 'Invite to Harbor Plans' }).waitFor();
+      await eventually(() => focused(view), 'field: Invite to Harbor Plans');
+      await page.keyboard.type('Cleo');
+      assert.equal(await page.getByRole('combobox').inputValue(), 'Cleo');
     }
   );
 
@@ -572,7 +592,7 @@ await mainViewSuite((check) => {
     await eventually(() => focused(view), 'the message box');
     await view.button('More options').first().click();
     await sheet.getByRole('button', { name: 'Leave Room', exact: true }).click();
-    await sheet.getByText('Are you sure you want to leave this room?').waitFor();
+    await sheet.getByText('Leave Harbor Plans?').last().waitFor();
     await eventually(() => focused(view), ITSELF);
     await page.keyboard.type('xyz');
     await page.keyboard.press('Enter');
@@ -587,7 +607,7 @@ await mainViewSuite((check) => {
     const more = view.button('More options');
     await more.tap();
     await sheet.getByRole('button', { name: 'Invite', exact: true }).tap();
-    await sheet.getByPlaceholder('@username:server').waitFor();
+    await sheet.getByRole('combobox', { name: 'Invite to Harbor Plans' }).waitFor();
     await page.waitForTimeout(300);
     assert.doesNotMatch(await focused(view), /^field|message box/);
     await page.goBack();

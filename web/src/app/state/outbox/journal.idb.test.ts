@@ -369,6 +369,21 @@ test("another tab's submissions are what a later message of this tab waits behin
   controller.abort();
 });
 
+test('a submission the user took back holds nothing up, and is found so again', async () => {
+  const account = newAccount();
+  const mine = await openTab();
+  const other = await openTab();
+  await other.takeJournalRecords(account, DEVICE);
+  await write(other, account, 'back');
+  await other.markJournalWithdrawn(account, 'back');
+  assert.deepEqual(await mine.otherTabsSubmissions(account), []);
+  const [record] = await other.takeJournalRecords(account, DEVICE);
+  assert.equal(record.withdrawn, true);
+  // Of one that is gone nothing is written down.
+  await other.markJournalWithdrawn(account, 'gone');
+  assert.deepEqual(ids(await other.takeJournalRecords(account, DEVICE)), ['back']);
+});
+
 test('a submission older than seven days is deleted, in any account', async () => {
   const account = newAccount();
   const other = newAccount();

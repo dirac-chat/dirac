@@ -19,6 +19,7 @@ import {
   type IReplyDraft,
 } from './room/roomInputDrafts';
 import { anySendsInHand, noSendsInAnyTab } from '../utils/updateHold';
+import { callEmbedAtom } from './callEmbed';
 import { mobileNavOpenAtom } from './mobileNav';
 
 const CARRY_KEY = 'dirac.updateCarry';
@@ -364,6 +365,34 @@ export async function carryOverAndReload() {
     // Without session storage the reload still happens; the drafts stay behind.
   }
   window.location.reload();
+}
+
+/**
+ * Resolves once this tab is in no call. One that is tried again or reconnected is the same
+ * call: its new frame takes the place of the old one at once.
+ */
+export const callOver = (store: Store = getDefaultStore()): Promise<void> =>
+  new Promise((resolve) => {
+    let stop: (() => void) | undefined;
+    const look = () => {
+      if (store.get(callEmbedAtom)) return;
+      queueMicrotask(() => {
+        if (store.get(callEmbedAtom)) return;
+        stop?.();
+        resolve();
+      });
+    };
+    stop = store.sub(callEmbedAtom, look);
+    look();
+  });
+
+/**
+ * Takes the update another tab asked for. The user did not ask here: a call this tab is in
+ * goes on, and the tab reloads when it is over, as the backend waits for it too.
+ */
+export async function followUpdate() {
+  await callOver();
+  await carryOverAndReload();
 }
 
 /** How long a restart waits for messages being sent: the way to the backend may be dead. */

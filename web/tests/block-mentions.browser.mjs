@@ -1,12 +1,13 @@
 // Drives "block someone from mentioning you" in the real web app against a
 // real homeserver: rail badge, room list badge, favicon, timeline highlight
 // row, inline text highlight and self-mention pill, Recent Mentions, Inbox,
-// User Profile menu ("Block Mentions" / "Allow Mentions"), and Settings >
+// profile menu ("Block mentions" / "Allow mentions"), and Settings >
 // Notifications (persisted via account data across reload).
 
 import assert from 'node:assert/strict';
 import { chromium, firefox, webkit } from 'playwright-core';
 import { device, eventually, goOnUnverified } from './support/homeserver.mjs';
+import { openSettings, settingRow, settingsOf } from './support/openSettings.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
@@ -170,16 +171,21 @@ const run = async () => {
   await page.keyboard.press('Escape');
   await mentions.waitFor({ state: 'detached', ...PATIENCE });
 
-  // 4) Block noisy via Settings > Notifications > Blocked Mentions!
-  await page.getByTestId('account-tab').click();
-  await page.getByRole('button', { name: 'Notifications', exact: true }).click();
-  const blockedSection = page.getByText('Blocked Mentions', { exact: true }).locator('..');
-  await blockedSection.waitFor(PATIENCE);
-  await blockedSection.locator('input[name="userIdInput"]').fill(noisy.userId);
-  await blockedSection.getByRole('button', { name: 'Block', exact: true }).click();
-  // Chip for noisy appears once homeserver confirms write.
-  await blockedSection.getByText(noisy.userId, { exact: true }).waitFor(PATIENCE);
-  await blockedSection.scrollIntoViewIfNeeded();
+  // 4) Quiet noisy via Settings > Privacy > People!
+  await openSettings(page, 'Privacy');
+  const people = settingRow(page, 'people');
+  await people.getByRole('textbox').fill(noisy.userId);
+  await people.getByRole('button', { name: 'Add as: Blocked', exact: true }).click();
+  await page.getByRole('menuitemradio', { name: 'Mentions quiet', exact: true }).click();
+  await people.getByRole('button', { name: 'Add', exact: true }).click();
+  const flag = (what, on) =>
+    settingsOf(page)
+      .locator(`[data-row="${noisy.userId}"]`)
+      .locator(`[aria-pressed="${on}"]`)
+      .and(page.getByRole('button', { name: new RegExp(`: ${what}$`) }));
+  // Only their mentions: what they write stays.
+  await flag('Mentions quiet', true).waitFor(PATIENCE);
+  await flag('Blocked', false).waitFor(PATIENCE);
   await shot('desktop-settings-blocked');
   await page.keyboard.press('Escape');
 
@@ -226,10 +232,10 @@ const run = async () => {
   }, PATIENCE);
   await page.keyboard.press('Escape');
 
-  //    d) Inbox (Highlighted): noisy's only-noisy-ping is NOT listed!
+  //    d) Notifications (Mentions): noisy's only-noisy-ping is NOT listed!
   await page.getByTestId('home-notifications').click();
   await page.getByTestId('inbox-notifications').waitFor(PATIENCE);
-  await page.getByRole('button', { name: 'Highlighted', exact: true }).click();
+  await page.getByRole('button', { name: 'Mentions', exact: true }).click();
   await page
     .getByTestId('notifications-loading')
     .waitFor({ state: 'detached', ...PATIENCE })
@@ -238,7 +244,7 @@ const run = async () => {
   const inboxText = await page.getByTestId('inbox-notifications').innerText();
   assert.ok(
     !inboxText.includes('only-noisy-ping'),
-    'blocked sender mention must not appear in Highlighted inbox'
+    'blocked sender mention must not appear among the mentions'
   );
 
   // 6) Reload the page: block MUST persist from account data!
@@ -249,7 +255,7 @@ const run = async () => {
     return only !== undefined && only.count === 0 && only.highlight === false;
   }, PATIENCE);
 
-  // 7) Allow Mentions via User Profile menu ("Allow Mentions" -> then "Block Mentions"):
+  // 7) Mentions are allowed again in the menu of their profile:
   await page
     .locator(`[data-room-id="${sharedRoom}"]`)
     .getByText('BlockMentionsShared', { exact: true })
@@ -263,18 +269,12 @@ const run = async () => {
     .click(PATIENCE);
   const profile = page.getByTestId('user-profile');
   await profile.waitFor(PATIENCE);
-  await profile.getByRole('button', { name: 'User options', exact: true }).click();
-  await page.getByText('Allow Mentions', { exact: true }).waitFor(PATIENCE);
+  await profile.getByRole('button', { name: /^More about / }).click();
+  const allowItem = page.getByRole('menuitem', { name: 'Allow mentions', exact: true });
+  await allowItem.waitFor(PATIENCE);
   await shot('desktop-profile-menu-blocked');
-  await page
-    .getByRole('menuitem', { name: 'Allow Mentions', exact: true })
-    .or(page.getByRole('button', { name: 'Allow Mentions', exact: true }))
-    .first()
-    .click();
-  // The menu stays, with a spinner, until the homeserver has the change.
-  await page
-    .getByText('Allow Mentions', { exact: true })
-    .waitFor({ state: 'detached', ...PATIENCE });
+  await allowItem.click();
+  await allowItem.waitFor({ state: 'detached', ...PATIENCE });
   await page.keyboard.press('Escape');
   await profile.waitFor({ state: 'detached', ...PATIENCE });
 
@@ -295,7 +295,7 @@ const run = async () => {
 
   await shot('desktop-timeline-allowed');
 
-  // 9) At phone width, Block Mentions from the profile menu blocks again, and
+  // 9) At phone width, Block mentions from the profile menu blocks again, and
   //    the settings list shows the person.
   await page.setViewportSize({ width: 390, height: 844 });
   await timeline
@@ -304,8 +304,8 @@ const run = async () => {
     .first()
     .click(PATIENCE);
   await profile.waitFor(PATIENCE);
-  await profile.getByRole('button', { name: 'User options', exact: true }).click();
-  const blockItem = page.getByText('Block Mentions', { exact: true });
+  await profile.getByRole('button', { name: /^More about / }).click();
+  const blockItem = page.getByRole('menuitem', { name: 'Block mentions', exact: true });
   await blockItem.waitFor(PATIENCE);
   if (captures) {
     // The menu slides up as a sheet on a phone.
@@ -326,11 +326,8 @@ const run = async () => {
   await shot('phone-timeline-blocked');
   // Home, with the rail, on a phone.
   await page.goto(`${base}/#/home/`);
-  await page.getByTestId('account-tab').click(PATIENCE);
-  await page.getByRole('button', { name: 'Notifications', exact: true }).click(PATIENCE);
-  const phoneSection = page.getByText('Blocked Mentions', { exact: true }).locator('..');
-  await phoneSection.getByText(noisy.userId, { exact: true }).waitFor(PATIENCE);
-  await phoneSection.scrollIntoViewIfNeeded();
+  await openSettings(page, 'Privacy', PATIENCE);
+  await flag('Mentions quiet', true).waitFor(PATIENCE);
   await shot('phone-settings-blocked');
 
   assert.deepEqual(errors, [], `page errors: ${errors.join('\n')}`);

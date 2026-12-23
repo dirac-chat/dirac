@@ -4,7 +4,7 @@ import { UserAvatar } from '../../components/user-avatar';
 import { memberName, useMembersOf } from '../../hooks/useMembers';
 import { useMediaUrl } from '../../hooks/useMediaClient';
 import { StackedAvatar } from '../../components/stacked-avatar';
-import { useOpenUserRoomProfile } from '../../state/hooks/userRoomProfile';
+import { useOpenPersonCard } from '../../state/personCard';
 import { getMouseEventCords } from '../../utils/dom';
 import * as css from './styles.css';
 import { type CallEntry, speakingKeys } from './entries';
@@ -19,7 +19,7 @@ type MemberGlanceProps = {
 };
 export function MemberGlance({ roomId, members, speakers, max = 6 }: MemberGlanceProps) {
   const mediaUrl = useMediaUrl();
-  const openUserProfile = useOpenUserRoomProfile();
+  const openPersonCard = useOpenPersonCard();
 
   const visibleMembers = members.slice(0, max);
   const lookup = useMembersOf(
@@ -46,7 +46,7 @@ export function MemberGlance({ roomId, members, speakers, max = 6 }: MemberGlanc
             size="200"
             radii="Pill"
             onClick={(evt) =>
-              openUserProfile(roomId, undefined, userId, getMouseEventCords(evt.nativeEvent), 'Top')
+              openPersonCard(roomId, userId, getMouseEventCords(evt.nativeEvent), 'Top')
             }
           >
             <UserAvatar

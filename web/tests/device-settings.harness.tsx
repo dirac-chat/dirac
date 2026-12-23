@@ -1,4 +1,4 @@
-// Settings > Devices on the mock backend, with the verification dialog beside
+// Devices & Encryption on the mock backend, with the verification dialog beside
 // it as in the app, for what the page asks of the backend: each command is
 // answered at once, with what the suite (`device-settings.browser.mjs`) set
 // for it. The homeserver behind it asks for the account's password before it
@@ -8,6 +8,7 @@
 import { native } from './device-settings.tauri';
 import React from 'react';
 import { createRoot } from 'react-dom/client';
+import { MemoryRouter } from 'react-router-dom';
 import { configClass, varsClass } from 'folds';
 import 'folds/dist/style.css';
 import '@fontsource/inter/variable.css';
@@ -16,9 +17,10 @@ import '../src/colors.css';
 import { AccountVerification } from '../src/app/features/verification/DeviceVerification';
 import { MessageKeysProvider } from '../src/app/features/recovery/MessageKeysProvider';
 import { BACKUP_DISABLED_EVENT, KEY_BACKUP_EVENT } from '../src/app/features/recovery/backupChoice';
-import { Devices } from '../src/app/features/settings/devices';
+import { DevicesPage } from '../src/app/features/preferences/pages/DevicesPage';
 import { ScreenSize, ScreenSizeProvider } from '../src/app/hooks/useScreenSize';
 import type {
+  AccountSummary,
   BackendError as BackendErrorData,
   BackupInfo,
   Device,
@@ -40,6 +42,14 @@ document.body.classList.add(configClass, varsClass);
 
 const PASSWORD = 'the account password';
 const backend = new MockBackend({ account: '@me:example.org' });
+const ACCOUNT: AccountSummary = {
+  account: '@me:example.org',
+  slot: 'slot-0',
+  phase: 'ready',
+  order: 0,
+  sync: 'running',
+  unread: { notifications: 0, mentions: 0 },
+};
 
 const session = backend.value(
   'session',
@@ -262,7 +272,9 @@ createRoot(document.getElementById('root') as HTMLElement).render(
   <MockBackendProvider backend={backend}>
     <ScreenSizeProvider value={ScreenSize.Desktop}>
       <MessageKeysProvider>
-        <Devices requestClose={() => undefined} />
+        <MemoryRouter>
+          <DevicesPage who={ACCOUNT} accounts={[ACCOUNT]} />
+        </MemoryRouter>
         <AccountVerification named={false} />
       </MessageKeysProvider>
     </ScreenSizeProvider>

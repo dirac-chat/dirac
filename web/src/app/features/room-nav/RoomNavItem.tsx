@@ -5,6 +5,8 @@ import React, {
   forwardRef,
   useCallback,
   useEffect,
+  useLayoutEffect,
+  useRef,
   useState,
 } from 'react';
 import {
@@ -39,16 +41,13 @@ import {
 } from '../../components/unread-badge';
 import { RoomAvatar, RoomIcon } from '../../components/room-avatar';
 import { nameInitials } from '../../utils/common';
+import { giveFocusBack } from '../../utils/focusBack';
 import { useRoomUnread } from '../../state/hooks/unread';
 import { roomToUnreadAtom } from '../../state/room/roomToUnread';
-import { copyToClipboard } from '../../utils/dom';
-import { copyRoomLinkWithVia } from '../../utils/copyRoomLink';
-import { usePushNotice } from '../../hooks/useNotice';
+import { useCopyRoomLink } from '../../hooks/useCopyRoomLink';
 import { UseStateProvider } from '../../components/UseStateProvider';
-import { LeaveRoomPrompt } from '../../components/leave-room-prompt';
+import { LeavePrompt } from '../../components/leave-prompt';
 import { stopPropagation } from '../../utils/keyboard';
-import { getMatrixToRoom } from '../../plugins/matrix-to';
-import { isRoomAlias } from '../../utils/matrix';
 import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
 import { useSelectedRoom } from '../../hooks/router/useSelectedRoom';
 import {
@@ -60,24 +59,21 @@ import {
 } from '../../hooks/useRoomsNotificationPreferences';
 import { RoomMediaAutoLoadItem } from '../../components/RoomMediaAutoLoadItem';
 import { RoomNotificationModeSwitcher } from '../../components/RoomNotificationSwitcher';
-import { useOpenRoomSettings } from '../../state/hooks/roomSettings';
-import { useSpaceIdOptionally } from '../../hooks/useSpaceRooms';
+import { useOpenSettings } from '../preferences/useSettingsPlace';
 import { usePinnedRooms, usePinnedRoomsActions } from '../../hooks/usePinnedRooms';
 import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
 import { PopOut } from '../../components/popout';
-import { useAccount, useCommand, useStreamItem } from '../../../backend/hooks';
+import { useAccount, useStreamItem } from '../../../backend/hooks';
 import { TypingIndicator } from '../../components/typing-indicator';
 import { useWarmRoom } from '../../hooks/useWarmRoom';
-import { useSetting } from '../../state/hooks/settings';
-import { settingsAtom } from '../../state/settings';
+import { useSetting } from '../../state/preferences';
 import { RoomSummary } from '../../../backend/protocol.gen';
-import { useRoomSummary, useRooms } from '../../hooks/useRooms';
+import { useRoomSummary } from '../../hooks/useRooms';
 import { useMarkAsRead } from '../../hooks/useMarkAsRead';
-import { aliasOrRoomId, isCallRoom, roomAvatarMxc } from '../../state/rooms';
-import { RoomSettingsPage } from '../../state/roomSettings';
+import { isCallRoom, roomAvatarMxc } from '../../state/rooms';
 import { useEncryptedSearchAvailability } from '../message-search/searchIndex';
 import { useOwnPermissions, useRoomDetails } from '../../hooks/useRoomDetails';
-import { InviteUserPrompt } from '../../components/invite-user-prompt';
+import { InvitePeople } from '../invite-people';
 import { StackedAvatar } from '../../components/stacked-avatar';
 import { UserAvatar } from '../../components/user-avatar';
 import { memberName, useMembersOf } from '../../hooks/useMembers';
@@ -114,8 +110,6 @@ type RoomNavItemMenuProps = {
 };
 const RoomNavItemMenu = forwardRef<HTMLDivElement, RoomNavItemMenuProps>(
   ({ room, requestClose }, ref) => {
-    const rooms = useRooms();
-    const command = useCommand();
     const markAsRead = useMarkAsRead();
     const unread = useRoomUnread(room.roomId, roomToUnreadAtom);
     const notificationPreferences = useRoomsNotificationPreferencesContext();
@@ -145,10 +139,9 @@ const RoomNavItemMenu = forwardRef<HTMLDivElement, RoomNavItemMenuProps>(
       requestClose();
     };
 
-    const openSettings = useOpenRoomSettings();
-    const spaceId = useSpaceIdOptionally();
+    const openSettings = useOpenSettings();
     const handleOpenSettings = () => {
-      openSettings(room.roomId, spaceId ?? undefined);
+      openSettings({ room: room.roomId });
       requestClose();
     };
     const { encryptedSearchEnabled, unavailableReason: searchUnavailable } =
@@ -158,25 +151,16 @@ const RoomNavItemMenu = forwardRef<HTMLDivElement, RoomNavItemMenuProps>(
       setInvitePrompt(true);
     };
 
-    const pushNotice = usePushNotice();
-    // Within the click, as in v1.9.3: a browser may refuse a later write. A
-    // link by room ID only works with servers to reach the room through, so
-    // the clipboard gets it once they are looked up, never without them.
+    const copyLink = useCopyRoomLink('room');
     const handleCopyLink = () => {
-      const roomIdOrAlias = aliasOrRoomId(rooms, room.roomId);
-      const copied = isRoomAlias(roomIdOrAlias)
-        ? copyToClipboard(getMatrixToRoom(roomIdOrAlias))
-        : copyRoomLinkWithVia(roomIdOrAlias, command('room.via', { roomId: room.roomId }));
-      copied.then((done) => {
-        if (!done) pushNotice('Could not copy the link to the room.', 'error');
-      });
+      copyLink(room.roomId);
       requestClose();
     };
 
     return (
       <Menu ref={ref} style={{ maxWidth: toRem(160), width: '100vw' }}>
         {invitePrompt && (
-          <InviteUserPrompt roomId={room.roomId} requestClose={() => setInvitePrompt(false)} />
+          <InvitePeople roomId={room.roomId} requestClose={() => setInvitePrompt(false)} />
         )}
         <Box direction="Column" gap="100" style={{ padding: config.space.S100 }}>
           <MenuItem
@@ -209,7 +193,7 @@ const RoomNavItemMenu = forwardRef<HTMLDivElement, RoomNavItemMenuProps>(
           {room.encrypted && encryptedSearchEnabled && (
             <MenuItem
               onClick={() => {
-                openSettings(room.roomId, undefined, RoomSettingsPage.SearchIndexPage);
+                openSettings({ room: room.roomId, page: 'mine-media' });
                 requestClose();
               }}
               size="300"
@@ -295,7 +279,7 @@ const RoomNavItemMenu = forwardRef<HTMLDivElement, RoomNavItemMenuProps>(
                   </Text>
                 </MenuItem>
                 {promptLeave && (
-                  <LeaveRoomPrompt
+                  <LeavePrompt
                     roomId={room.roomId}
                     onDone={requestClose}
                     onCancel={() => setPromptLeave(false)}
@@ -402,6 +386,17 @@ function RoomNavRow({
   const [hover, setHover] = useState(false);
   const { hoverProps } = useHover({ onHoverChange: setHover });
   const { focusWithinProps } = useFocusWithin({ onFocusWithinChange: setHover });
+  // A row that goes, or moves to another section, leaves the focus in the list.
+  const rowRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const row = rowRef.current;
+    return () => {
+      const active = document.activeElement;
+      if (active && row?.contains(active) && active.matches(':focus-visible')) {
+        giveFocusBack(active);
+      }
+    };
+  }, []);
   // A room under the pointer or the focus is likely to be opened next.
   useWarmRoom(room.roomId, hover && !selected);
   const [menuAnchor, setMenuAnchor] = useState<RectCords>();
@@ -429,7 +424,7 @@ function RoomNavRow({
   const account = useAccount();
   const typing = useStreamItem('typingRooms', {}, account, room.roomId);
   // "Hide Typing & Read Receipts" hides who is typing here too.
-  const [hideActivity] = useSetting(settingsAtom, 'hideActivity');
+  const hideActivity = !useSetting('activity')[0];
   const hideRoomActivity = shouldHideRoomActivityOutsideRoom(notificationMode) || hideActivity;
 
   const callRoom = isCallRoom(room);
@@ -442,8 +437,10 @@ function RoomNavRow({
   const callsDisabled = desktopSettings ? desktopSettings.callsDisabled : areCallsDisabled();
   // Joining writes the account's call membership: only with the level for it.
   const [canCall, setCanCall] = useState(false);
-  // A call room's row, clicked again once the room is open, joins its call.
+  // A call room's row, clicked again once the room is open, joins its call. Not on a phone:
+  // there the list lies over the open room, and its row is the way back to it.
   const handleStartCall: MouseEventHandler<HTMLAnchorElement> = (evt) => {
+    if (screenSize === ScreenSize.Mobile) return;
     // Falls through to plain navigation; the call view then says why there
     // is no call instead of silently doing nothing.
     if (callsDisabled || webrtcMissing()) return;
@@ -525,6 +522,7 @@ function RoomNavRow({
 
   return (
     <NavItem
+      ref={rowRef}
       variant="Background"
       radii="400"
       highlight={unread !== undefined}

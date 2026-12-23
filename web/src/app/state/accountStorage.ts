@@ -1,4 +1,4 @@
-import { syncJoinedKey } from './accountDataMirror';
+import { syncJoinedKey, syncWaitingKey } from './accountDataMirror';
 import { HIDDEN_MEDIA_SYNC_FEATURE } from './hiddenMediaSync';
 import { ROOM_NOTIFICATION_SYNC_FEATURE } from './roomNotificationSync';
 
@@ -33,13 +33,20 @@ export const accountStorageKeys = (account: string): string[] =>
     'callPreferences',
     'hiddenMedia',
     'roomNotificationOverrides',
+    // Whether it stays quiet on this device (`quietAccounts`).
+    'quietAccount',
     'spaceRooms',
+    // The settings it keeps, as the page last knew them (`preferences/layer`).
+    'settingsOf',
   ]
     .map((prefix) => `${prefix}${account}`)
-    .concat([
-      syncJoinedKey(HIDDEN_MEDIA_SYNC_FEATURE, account),
-      syncJoinedKey(ROOM_NOTIFICATION_SYNC_FEATURE, account),
-    ]);
+    .concat(
+      [HIDDEN_MEDIA_SYNC_FEATURE, ROOM_NOTIFICATION_SYNC_FEATURE].flatMap((feature) => [
+        // The marker last: without it nothing is written for the account.
+        syncWaitingKey(feature, account),
+        syncJoinedKey(feature, account),
+      ])
+    );
 
 const browserStorage = (): KeyStorage | undefined => {
   try {
@@ -60,9 +67,9 @@ const draftKeys = (account: string, storage: KeyStorage): string[] => {
         )
       : Object.keys(storage);
   return keys.filter(
-    (key) =>
-      key.startsWith(`dirac.draft.text:${draftOwner}`) ||
-      key.startsWith(`dirac.draft.reply:${draftOwner}`)
+    (one) =>
+      one.startsWith(`dirac.draft.text:${draftOwner}`) ||
+      one.startsWith(`dirac.draft.reply:${draftOwner}`)
   );
 };
 

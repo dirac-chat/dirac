@@ -1,6 +1,8 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback } from 'react';
 import { Box, Text } from 'folds';
 import { copyToClipboard } from '../../utils/dom';
+import { useTimeoutToggle } from '../../hooks/useTimeoutToggle';
+import { usePushNotice } from '../../hooks/useNotice';
 import * as customHtmlCss from '../../styles/CustomHtml.css';
 
 const shortenEventId = (eventId: string): string =>
@@ -19,18 +21,16 @@ type EventDeveloperInfoProps = {
  * id; the title carries type, state key and id in full.
  */
 export function EventDeveloperInfo({ eventId, eventType, stateKey }: EventDeveloperInfoProps) {
-  const [copied, setCopied] = useState(false);
-  const timeoutRef = useRef<number>(undefined);
-
-  useEffect(() => () => window.clearTimeout(timeoutRef.current), []);
+  const [copied, setCopied] = useTimeoutToggle();
+  const pushNotice = usePushNotice();
 
   const handleCopy = useCallback(() => {
     if (!eventId) return;
-    copyToClipboard(eventId);
-    setCopied(true);
-    window.clearTimeout(timeoutRef.current);
-    timeoutRef.current = window.setTimeout(() => setCopied(false), 1500);
-  }, [eventId]);
+    copyToClipboard(eventId).then((done) => {
+      if (done) setCopied();
+      else pushNotice('Could not copy the ID of the event.', 'error');
+    });
+  }, [eventId, setCopied, pushNotice]);
 
   if (!eventId && !eventType) return null;
 

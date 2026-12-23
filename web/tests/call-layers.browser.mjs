@@ -435,6 +435,46 @@ const checkResize = async () => {
   await done();
 };
 
+/**
+ * From a tablet's width to a phone's and back: the call's frame and the list
+ * are the same elements all along, never taken out of the document, so that
+ * neither starts over.
+ */
+const checkCrossing = async () => {
+  const { page, done } = await open({ width: 1000 });
+  await join(page);
+  await callSeen(page, { why: 'the call at 1000' });
+  const started = await loadedAt(page);
+  const watch = await page.evaluateHandle(() => {
+    const frame = document.querySelector('[data-call-embed-container] iframe');
+    const list = document.querySelector('a[href*="lounge"]');
+    let taken = 0;
+    new MutationObserver((changes) => {
+      changes.forEach(({ removedNodes }) =>
+        removedNodes.forEach((node) => {
+          if (node.contains(frame) || node.contains(list)) taken += 1;
+        })
+      );
+    }).observe(document.body, { childList: true, subtree: true });
+    return () => ({ taken, frame: frame.isConnected, list: list.isConnected });
+  });
+  for (const width of [600, 1000]) {
+    // eslint-disable-next-line no-await-in-loop
+    await page.setViewportSize({ width, height: 844 });
+    // eslint-disable-next-line no-await-in-loop
+    await callSeen(page, { why: `the call at ${width}` });
+    // eslint-disable-next-line no-await-in-loop
+    assert.equal(await loadedAt(page), started, `the call goes on at ${width}`);
+    assert.deepEqual(
+      // eslint-disable-next-line no-await-in-loop
+      await watch.evaluate((seen) => seen()),
+      { taken: 0, frame: true, list: true },
+      `the call's frame and the list stay in the document at ${width}`
+    );
+  }
+  await done();
+};
+
 /** A banner across the top moves the page down, and the call with it. */
 const checkBanner = async (view) => {
   const { page, done } = await open({ ...view, query: '?banner' });
@@ -444,7 +484,7 @@ const checkBanner = async (view) => {
 };
 
 try {
-  await Promise.all([...VIEWS.map(checkView), checkResize()]);
+  await Promise.all([...VIEWS.map(checkView), checkResize(), checkCrossing()]);
   await Promise.all(
     VIEWS.filter(({ name }) => /^(phone|Android|desktop)/.test(name)).map(checkBanner)
   );

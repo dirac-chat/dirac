@@ -66,7 +66,7 @@ fn tabs_page(status: StatusCode, mark: &str, error: Option<&str>) -> Response<Bo
         .map(|e| format!("<p class=\"error\" role=\"alert\">{}</p>", escape(e)))
         .unwrap_or_default();
     let body = format!(
-        "<p>This browser is not connected to Dirac. To use Dirac here, choose Open in Browser in Dirac: in the menu of its tray icon, or in Settings, Desktop.</p>{error}"
+        "<p>This browser is not connected to Dirac. To use Dirac here, choose Open in Browser in the menu of Dirac's tray icon, or open it from Dirac's settings, under Desktop App.</p>{error}"
     );
     document(status, mark, "Dirac", "Dirac", &body)
 }
@@ -252,7 +252,7 @@ pub(crate) async fn open(
             StatusCode::FORBIDDEN,
             &server.mark,
             Some(
-                "This address was used already, or has expired. Choose Open in Browser in Dirac again.",
+                "This address was used already, or has expired. Open Dirac in your browser from the app again.",
             ),
         );
     }

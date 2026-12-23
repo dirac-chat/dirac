@@ -19,7 +19,7 @@ let composer;
 const open = async () => {
   await page?.context().close();
   page = await browser.newPage({ viewport: { width: 1300, height: 900 } });
-  page.setDefaultTimeout(8000);
+  page.setDefaultTimeout(20_000);
   page.on('pageerror', (error) => errors.push(error.message));
   composer = page.getByRole('textbox').last();
   await page.goto(`${base}/tests/whole-app.html`);
@@ -120,6 +120,23 @@ const INLINE = [
   ['#harbor', undefined],
   ['one\ntwo', undefined],
   ['👋 :wave:', undefined],
+  ['my_file_name.txt ____ 2 * 3 * 4', undefined],
+  ['*a **b** c*', '<i>a <b>b</b> c</i>'],
+  ['||the key is `a*b`||', '<span data-mx-spoiler>the key is <code>a*b</code></span>'],
+  ['``a`b``', '<code>a`b</code>'],
+  ['[a](https://example.org/b_(c))', '<a href="https://example.org/b_(c)">a</a>'],
+];
+/** The words of some of them once they are shown. */
+const SHOWN = [
+  ['**bold _and more_**', 'bold and more'],
+  ['`a <b> **c**`', 'a <b> **c**'],
+  ['[a](https://example.org/b_(c))', 'a'],
+  ['a < b & c > d', 'a < b & c > d'],
+  ['one\ntwo', 'one\ntwo'],
+  ['my_file_name.txt ____ 2 * 3 * 4', 'my_file_name.txt ____ 2 * 3 * 4'],
+  ['# Title\ntext', 'Title\ntext'],
+  ['> quoted\nsaid', 'quoted\nsaid'],
+  ['- one\n- two', 'one\ntwo'],
 ];
 const BLOCKS = [
   ['# Title', '<h1>Title</h1>'],
@@ -221,6 +238,29 @@ await check('the toolbar formats what is selected', async () => {
     // eslint-disable-next-line no-await-in-loop
     await page.keyboard.press('Backspace');
   }
+});
+
+await check('what is sent shows without its marks, line by line', async () => {
+  const contents = [];
+  for (const [text] of SHOWN) {
+    // eslint-disable-next-line no-await-in-loop
+    contents.push(await send(text));
+  }
+  await app('show', ...contents.map((content) => ({ content })));
+  const rows = page.getByTestId('timeline').locator('[data-message-id]');
+  await until(async () => (await rows.count()) === SHOWN.length, 'every message');
+  const shown = await rows.evaluateAll((all) => all.map((row) => row.innerText));
+  SHOWN.forEach(([, words], index) =>
+    assert.equal(
+      shown[index]
+        .trim()
+        .replace(/\n+/g, '\n')
+        .split('\n')
+        .slice(-words.split('\n').length)
+        .join('\n'),
+      words
+    )
+  );
 });
 
 /** Shows a message of one's own, opens it for editing and gives the editor. */

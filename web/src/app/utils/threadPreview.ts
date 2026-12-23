@@ -1,5 +1,5 @@
 import { EventSummary, RoomThread } from '../../backend/protocol.gen';
-import { trimReplyFromBody } from './room';
+import { plainBodyOf, trimReplyFromBody } from './room';
 
 const trimSnippet = (value: string, max = 80): string => {
   const cleaned = value.replace(/\s+/g, ' ').trim();
@@ -15,7 +15,8 @@ const contentSnippet = (
   max: number
 ): string | undefined => {
   if (eventType === 'm.room.message') {
-    const body = typeof content.body === 'string' ? trimReplyFromBody(content.body) : undefined;
+    const plain = plainBodyOf(content);
+    const body = plain === undefined ? undefined : trimReplyFromBody(plain);
     const filename = typeof content.filename === 'string' ? content.filename : undefined;
     const msgType = content.msgtype;
     const textBody = typeof body === 'string' && body.trim().length > 0 ? body : undefined;

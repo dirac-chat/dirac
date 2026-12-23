@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import { launchBackendBrowser } from './support/backendBrowser.mjs';
 import { device, png } from './support/homeserver.mjs';
 import { watchKeptShown } from './support/keptShown.mjs';
+import { logOut } from './support/openSettings.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
@@ -282,15 +283,6 @@ const run = async (context, page) => {
   await markSpaceRead.waitFor({ state: 'detached', ...PATIENCE });
   await page.locator(`[data-room-id="${bench}"][data-highlight="false"]`).waitFor(PATIENCE);
 
-  const logOut = async () => {
-    await page.getByTestId('account-tab').click();
-    await page.getByRole('button', { name: 'Logout', exact: true }).click();
-    await page
-      .getByTestId('logout-dialog')
-      .getByRole('button', { name: 'Logout', exact: true })
-      .click();
-  };
-
   // Both accounts have a saved event. Signing out here must open the other
   // account at its event, and a fresh launch must still open at that address.
   const otherRoom = await friend.createRoom({ name: 'Field notes' });
@@ -321,7 +313,7 @@ const run = async (context, page) => {
 
   await page.goto(`${base}/#/home/${loungePath}`);
   await page.getByTestId('timeline').getByText('anyone here?').waitFor(PATIENCE);
-  await logOut();
+  await logOut(page);
   await page.waitForURL(otherUrl, PATIENCE);
   await page.getByTestId('timeline').getByText('notes for the second account').waitFor(PATIENCE);
   assert.equal(
@@ -336,7 +328,7 @@ const run = async (context, page) => {
   await restart.close();
 
   // Logging out of the last account returns to the login page for good.
-  await logOut();
+  await logOut(page);
   await page.waitForURL(/#\/login\//, PATIENCE);
   await page.goto(`${base}/#/home/`);
   await page.waitForURL(/#\/login\//);
@@ -351,7 +343,7 @@ const run = async (context, page) => {
   await page.evaluate(() => {
     document.documentElement.dataset.accountSwitch = 'same';
   });
-  await logOut();
+  await logOut(page);
   await page.waitForURL(/#\/login\//, PATIENCE);
   await page.locator('input[name="usernameInput"]').waitFor(PATIENCE);
   await fillLogin(page, accounts[1].user, accounts[1].password);
@@ -359,7 +351,7 @@ const run = async (context, page) => {
   await composer.waitFor(PATIENCE);
   assert.equal(await page.locator('html').getAttribute('data-account-switch'), 'same');
   assert.ok(!(await composer.innerText()).includes('Private draft for the first account'));
-  await logOut();
+  await logOut(page);
   await page.waitForURL(/#\/login\//, PATIENCE);
 
   assert.deepEqual(errors, []);

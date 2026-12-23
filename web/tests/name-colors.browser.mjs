@@ -1,5 +1,5 @@
 // Name colors from profile pictures, against a real homeserver: with the
-// switch in Settings > Messages off, names have their role's color; with it
+// switch in Settings > Appearance off, names have their role's color; with it
 // on, a sender's name in the timeline, in a reply line and on their profile
 // takes the hue of their picture, at once after a reload, and follows a new
 // picture, and a search result shows the color the timeline shows; a sender
@@ -10,6 +10,7 @@ import assert from 'node:assert/strict';
 import { chromium, firefox, webkit } from 'playwright-core';
 import { device, eventually, goOnUnverified, png } from './support/homeserver.mjs';
 import { openRoomSearchPage } from './support/searchResults.mjs';
+import { closeSettings, openSettings, settingRow } from './support/openSettings.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
@@ -201,21 +202,18 @@ const run = async (page) => {
   const searchBefore = await searchColors();
   assert.equal(searchBefore, roleColors[red.userId], 'a search result has the role color');
 
-  // The switch, in Settings > Messages, off by default.
+  // The switch, in Settings > Appearance, off by default.
+  const toggle = settingRow(page, 'nameColors').getByRole('switch');
   const setSwitch = async (on) => {
-    await page.getByTestId('account-tab').click();
-    await page.getByRole('button', { name: 'Messages', exact: true }).click();
-    const toggle = page.getByTestId('picture-name-colors');
+    await openSettings(page, 'Appearance');
     await toggle.waitFor(PATIENCE);
     if ((await toggle.getAttribute('aria-checked')) !== String(on)) await toggle.click();
     assert.equal(await toggle.getAttribute('aria-checked'), String(on));
-    await page.keyboard.press('Escape');
-    await toggle.waitFor({ state: 'detached' });
+    await closeSettings(page, PATIENCE);
   };
-  await page.getByTestId('account-tab').click();
-  await page.getByRole('button', { name: 'Messages', exact: true }).click();
-  assert.equal(await page.getByTestId('picture-name-colors').getAttribute('aria-checked'), 'false');
-  await page.keyboard.press('Escape');
+  await openSettings(page, 'Appearance');
+  assert.equal(await toggle.getAttribute('aria-checked'), 'false');
+  await closeSettings(page, PATIENCE);
   await setSwitch(true);
 
   // Switch on: each name takes its picture's hue; the one without keeps its color.

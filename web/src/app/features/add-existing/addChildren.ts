@@ -1,5 +1,5 @@
 import { rateLimitedActions } from '../../utils/matrix';
-import { ChildContent, isListed } from '../lobby/spaceChildren';
+import { ChildContent, isListed } from '../space-rooms/spaceChildren';
 
 export type AddChildrenIO = {
   /** The space's child event for a room, as the homeserver has it now. */

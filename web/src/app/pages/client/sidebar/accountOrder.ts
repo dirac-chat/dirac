@@ -23,6 +23,9 @@ export const movedOrder = (
   return next;
 };
 
+/** What the rail and the Reorder Accounts sheet say when a save failed. */
+export const ORDER_NOT_SAVED = 'The new order could not be saved. Try again.';
+
 export type AccountOrder = {
   /** The accounts in the order shown: a move shows at once. */
   accounts: AccountSummary[];

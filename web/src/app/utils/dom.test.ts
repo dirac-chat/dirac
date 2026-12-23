@@ -6,7 +6,6 @@ import {
   getMouseEventCords,
   getThumbnailDimensions,
   getVideoFileUrl,
-  syntaxErrorPosition,
   tryDecodeURIComponent,
 } from './dom';
 
@@ -71,19 +70,6 @@ test('an address that cannot be decoded is shown as it is', () => {
   assert.equal(tryDecodeURIComponent(''), '');
 });
 
-test('the place of a mistake in JSON is read from the message where it names one', () => {
-  const place = (message: string) => syntaxErrorPosition(new SyntaxError(message));
-  assert.equal(place("Expected ',' or '}' in JSON at position 12 (line 1 column 13)"), 12);
-  assert.equal(place('Unexpected token in JSON at position 0 (line 1 column 1)'), 0);
-  // Browsers that name no position, or count lines and columns.
-  assert.equal(place('Unexpected end of JSON input'), undefined);
-  assert.equal(
-    place('JSON.parse: unexpected character at line 1 column 2 of the JSON data'),
-    undefined
-  );
-  assert.equal(place(''), undefined);
-});
-
 test('a very flat or a very narrow video has a thumbnail a pixel wide', () => {
   assert.deepEqual(getThumbnailDimensions(4000, 2), [400, 1]);
   assert.deepEqual(getThumbnailDimensions(2, 4000), [1, 300]);
@@ -91,22 +77,6 @@ test('a very flat or a very narrow video has a thumbnail a pixel wide', () => {
   for (let height = 1; height <= 300; height += 1) {
     assert.deepEqual(getThumbnailDimensions(400 * 7, height * 7), [400, height]);
   }
-});
-
-test('the place of a mistake is found in the text where the message names none', () => {
-  const place = (text: string) => {
-    try {
-      JSON.parse(text.trim());
-    } catch (error) {
-      return syntaxErrorPosition(error as SyntaxError, text);
-    }
-    return assert.fail('no mistake');
-  };
-  assert.equal(place('{"a": x}'), 6);
-  assert.equal(place('  {"a": x}'), 8);
-  assert.equal(place('{"a": 1'), 7);
-  // The app's own error about a text that is JSON, but no object.
-  assert.equal(syntaxErrorPosition(new SyntaxError('must be a JSON object'), '[]'), undefined);
 });
 
 test('a click is a place without a size', () => {

@@ -80,6 +80,7 @@ import {
   TUploadMetadata,
   draftKey,
   keepLiveMsgDraft,
+  restoreDraftWordsAtom,
   restoreRoomInputDraftAtom,
   roomIdToHandedFilesAtomFamily,
   roomIdToMsgDraftAtomFamily,
@@ -102,6 +103,7 @@ import {
   MediaOutboxEntry,
   createOutboxEntry,
   createTextOutboxEntry,
+  isToBeSent,
   roomOutboxAtomFamily,
   outboxAtom,
   registerOutboxThumbnailClient,
@@ -118,9 +120,9 @@ import { CommandAutocomplete } from './CommandAutocomplete';
 import { PollCreateDialog } from '../../components/poll-create/PollCreateDialog';
 import { POLL_REFUSED, useCanStartPoll } from '../../components/poll-create/pollPermission';
 import { Command, useCommands } from '../../hooks/useCommands';
-import { useSetting } from '../../state/hooks/settings';
-import { settingsAtom } from '../../state/settings';
+import { useSetting } from '../../state/preferences';
 import { getMentionContent, trimReplyFromBody } from '../../utils/room';
+import { hasSpoiler } from '../../utils/spoilers';
 import { scaleSystemEmojiWithSpoilers } from '../../plugins/react-custom-html-parser';
 import { EditAborted, getMessageEditInitialValue, saveMessageEdit } from './message/messageEdit';
 import { isCancelledEdit, useEditSave } from './message/useEditSave';
@@ -225,12 +227,13 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
     const command = useCommand();
     const focus = sendFocus;
     const commands = useCommands(roomId);
-    const [pollDialog, setPollDialog] = useState(false);
+    // What the poll being made asked at first; undefined while none is made.
+    const [pollDialog, setPollDialog] = useState<string>();
     // On a phone, polls are made from the add menu instead.
     const mobileScreen = useScreenSizeContext() === ScreenSize.Mobile;
-    const [enterForNewline] = useSetting(settingsAtom, 'enterForNewline');
-    const [isMarkdown] = useSetting(settingsAtom, 'isMarkdown');
-    const [hideActivity] = useSetting(settingsAtom, 'hideActivity');
+    const [enterForNewline] = useSetting('enterForNewline');
+    const [isMarkdown] = useSetting('markdown');
+    const hideActivity = !useSetting('activity')[0];
     const emojiBtnRef = useRef<HTMLButtonElement>(null);
     const pushNotice = usePushNotice();
 
@@ -327,7 +330,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       replyColorUser ? senderLook(replyColorUser) : undefined
     );
 
-    const [toolbar, setToolbar] = useSetting(settingsAtom, 'editorToolbar');
+    const [toolbar, setToolbar] = useSetting('formattingToolbar');
     const [draftQuery, setAutocompleteQuery] = useState<AutocompleteQuery<AutocompletePrefix>>();
     const autocompleteQuery = canSend ? draftQuery : undefined;
 
@@ -383,7 +386,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
         };
         // A submission already waiting behind another entry can open its
         // destination at once. A direct submission waits for queue acceptance.
-        const waiting = jotaiStore.get(roomOutboxAtomFamily(roomId)).length > 0;
+        const waiting = jotaiStore.get(roomOutboxAtomFamily(roomId)).some(isToBeSent);
         setOutbox({
           type: 'ADD',
           entry: createTextOutboxEntry({
@@ -728,16 +731,27 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       handleRemoveUpload(uploads.map((upload) => upload.file));
     };
 
-    // A canceled message goes back to the view it was composed in, if
-    // there is room for it. Earlier journal records only know the destination.
-    const restoreCancelledEntry = useCallback(
+    /** Whether the composer holds nothing of the draft `key` that is not in the draft itself. */
+    const boxFreeRef = useRef<(key: string) => boolean>(() => true);
+    boxFreeRef.current = (key) =>
+      !readingRef.current.get(key) &&
+      (key !== draftId || (!editing && isEmptyEditor(editor) && !isEditorLocked(editor)));
+
+    // Earlier journal records only know the destination.
+    const draftOfEntry = useCallback(
       (entry: MediaOutboxEntry) => {
-        if (entry.text?.eventType) return; // A sticker has no composer draft.
         const origin = entry.draftThreadId === undefined ? entry.threadId : entry.draftThreadId;
-        const key = draftKey(ownUserId, entry.roomId, origin ?? undefined, signIn);
-        if (key === draftId && (editing || !isEmptyEditor(editor) || isEditorLocked(editor))) {
-          return;
-        }
+        return draftKey(ownUserId, entry.roomId, origin ?? undefined, signIn);
+      },
+      [ownUserId, signIn]
+    );
+    // A canceled message goes back to the view it was composed in. Answers
+    // false when there is no room for it: something else is being written.
+    const restoreCancelledEntry = useCallback(
+      (entry: MediaOutboxEntry): boolean => {
+        if (entry.text?.eventType) return true; // A sticker has no composer draft.
+        const key = draftOfEntry(entry);
+        if (!boxFreeRef.current(key)) return false;
         const legacyId = entry.replyTo ? undefined : entry.text?.replyTo;
         const legacyReply: IReplyDraft | undefined = legacyId
           ? { eventId: legacyId, body: 'Message unavailable', threadRoot: entry.threadId }
@@ -763,9 +777,9 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
           replied ? undefined : entry.replyTo ?? legacyReply,
           files
         );
-        if (!restored) return;
+        if (!restored) return false;
         if (key === draftId && files.length > 0) setUploadBoard(true);
-        if (!legacyReply) return;
+        if (!legacyReply) return true;
 
         // Keep the explicit relation even if the original event is unavailable.
         const replyAtom = roomIdToReplyDraftAtomFamily(key);
@@ -782,9 +796,12 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
           },
           () => undefined
         );
+        return true;
       },
-      [ownUserId, draftId, editing, editor, jotaiStore, command, signIn]
+      [draftOfEntry, draftId, jotaiStore, command]
     );
+    // Whether words stand in the box: a message taken back waits for it.
+    const [wordsInBox, setWordsInBox] = useState(false);
 
     useElementSizeObserver(
       useCallback(() => composerRef.current ?? document.body, []),
@@ -818,7 +835,8 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
     }, [editor]);
     const handleEditorChange = useCallback(() => {
       if (editor.operations.some((operation) => operation.type !== 'set_selection')) {
-        keepLiveDraft();
+        setWordsInBox(!isEmptyEditor(editor));
+        if (pageMayEndUnheard()) keepLiveDraft();
       }
     }, [editor, keepLiveDraft]);
 
@@ -1147,7 +1165,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
         plainText = `${UNFLIP} ${plainText}`;
         customHtml = `${UNFLIP} ${customHtml}`;
       } else if (commandName === Command.Poll) {
-        setPollDialog(true);
+        setPollDialog(plainText.replace(/\s*\n\s*/g, ' ').trim());
         composerSent(ownUserId, movedTextsRoom, plainText);
         resetEditor(editor);
         resetEditorHistory(editor);
@@ -1161,7 +1179,17 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
           if (hasFiles) onSent?.(threadId);
           return;
         }
-        commandContent.exe(plainText);
+        const typed = editor.children;
+        const words = `/${commandName} ${plainText}`.trim();
+        commandContent.exe(plainText).then((failure) => {
+          if (!failure) return;
+          // Back to be corrected, unless the user wrote on: then the notice
+          // is all that is left of the words, and stays.
+          const back =
+            boxFreeRef.current(draftId) && jotaiStore.set(restoreDraftWordsAtom, draftId, typed);
+          if (back) pushNotice(failure, 'error');
+          else pushNotice(`${failure}. You typed: ${words}`, 'error', true);
+        });
         composerSent(ownUserId, movedTextsRoom, plainText);
         resetEditor(editor);
         resetEditorHistory(editor);
@@ -1236,6 +1264,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       canSend,
       draftId,
       ownUserId,
+      jotaiStore,
       roomId,
       movedTextsRoom,
       editFocus,
@@ -1639,6 +1668,9 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
             roomId={roomId}
             threadRootId={threadRootId}
             onRestoreEntry={restoreCancelledEntry}
+            draftOf={draftOfEntry}
+            openDraft={draftId}
+            openDraftBusy={wordsInBox || editing}
             onCardsChanged={onOutboxCardsChanged}
           />
         )}
@@ -1718,12 +1750,13 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
             requestClose={handleCloseAutocomplete}
           />
         )}
-        {pollDialog && (
+        {pollDialog !== undefined && (
           <PollCreateDialog
             roomId={roomId}
             focus={focus}
             showHidden={showHidden}
-            onClose={() => setPollDialog(false)}
+            question={pollDialog}
+            onClose={() => setPollDialog(undefined)}
             // A poll made in a thread goes to the room, not to what is shown.
             onSent={focus.t === 'thread' ? undefined : () => onSent?.()}
           />
@@ -1750,7 +1783,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
           editableName="RoomInput"
           editor={editor}
           placeholder={canSend ? 'Send a message...' : 'Write a draft...'}
-          onChange={pageMayEndUnheard() ? handleEditorChange : undefined}
+          onChange={handleEditorChange}
           onKeyDown={handleKeyDown}
           onKeyUp={handleKeyUp}
           onPaste={handlePaste}
@@ -1759,7 +1792,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
               disabled={!canSend || editing}
               onPickFile={() => pickFile('*')}
               onPickPhoto={() => pickFile('image/*,video/*')}
-              onCreatePoll={canPoll ? () => setPollDialog(true) : undefined}
+              onCreatePoll={canPoll ? () => setPollDialog('') : undefined}
             />
           }
           top={
@@ -1825,7 +1858,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
                           <Text size="T300" truncate>
                             {(() => {
                               if (replyIgnored) return 'Message unavailable';
-                              return replyDraft.formattedBody?.includes('data-mx-spoiler')
+                              return hasSpoiler(replyDraft.formattedBody)
                                 ? scaleSystemEmojiWithSpoilers(replyDraft.formattedBody)
                                 : trimReplyFromBody(replyDraft.body);
                             })()}
@@ -1850,7 +1883,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
                   // Same keyboard/focus preservation as the other composer
                   // buttons: don't let the trigger blur the Slate input.
                   onMouseDown={(evt: React.MouseEvent) => evt.preventDefault()}
-                  onClick={() => setPollDialog(true)}
+                  onClick={() => setPollDialog('')}
                 >
                   <Icon src={Icons.OrderList} />
                 </IconButton>

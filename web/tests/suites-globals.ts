@@ -14,6 +14,7 @@ import type {} from './crypto-dialogs.harness';
 import type {} from './device-settings.harness';
 import type {} from './emoji-board.harness';
 import type {} from './emoji-usage.harness';
+import type {} from './explore-rooms.harness';
 import type {} from './hooks.harness';
 import type {} from './inline-preview.harness';
 import type {} from './login-switch.harness';
@@ -25,10 +26,11 @@ import type {} from './quick-switcher.harness';
 import type {} from './received-pictures.harness';
 import type {} from './page-parts.harness';
 import type {} from './room-options.harness';
-import type {} from './search-settings.harness';
+import type {} from './preferences.harness';
 import type {} from './shared-helpers.harness';
 import type {} from './shared-state.harness';
 import type {} from './settings-values.harness';
+import type {} from './space-rooms.harness';
 import type {} from './support/mockBackend';
 import type {} from './text-editor.harness';
 import type {} from './top-banner.harness';
@@ -104,6 +106,13 @@ declare global {
     diracTestShare: (files: File[], text?: string, receivedAt?: number) => void;
     /** The bundles suite's handle on the `accounts` stream. */
     accountsHandle?: number;
+    /** The stand-ins of the apps' own commands, for the preferences suite. */
+    androidApp: any;
+    desktopApp: any;
+    /** What a stand-in of the browser's question answers. */
+    answer: any;
+    /** The addresses opened in new tabs. */
+    opened: any;
     answerTakeover: any;
     autocompleteBlurs: any;
     avatarTests: any;
@@ -119,8 +128,12 @@ declare global {
     tabWalk: any;
     said: { text: string; live: string }[];
     clipboardAsked: string[];
+    /** What a right click met in the page (`support/rightClick.mjs`). */
+    clickRecord?: { lines: string[]; stop: () => void };
     copies: any;
     copied: any;
+    /** What the rows were made of, for the main-view-row suite. */
+    parts: Set<Element>;
     composerCopy: any;
     deletionWaits: any;
     deleteMention: any;
@@ -141,6 +154,10 @@ declare global {
     /** What had the focus as a list beside a room came and went (main-view-pins). */
     focusSeen: string[];
     freeValues: any;
+    /** What the page took away while the lists suite looked. */
+    gone: (string | null)[];
+    /** What the rail and a room list have shown, one after the other. */
+    placesSeen: { rail: string[]; list: string[] };
     heard: any;
     heldDatabase: any;
     pruneStarted: boolean;
@@ -166,6 +183,9 @@ declare global {
     logout: any;
     lookedUp: any;
     lookup: any;
+    /** The parts of the page the settings-layout suite follows, and where they are now. */
+    layoutParts: Record<string, HTMLElement | null>;
+    layoutNow: () => any;
     /** The call-layers suite's stand-in for Element Call: when it loaded, and the presses it took. */
     loadedAt: number;
     presses: number;
@@ -193,6 +213,8 @@ declare global {
     releaseWorkerLock: any;
     removals: any;
     removed: any;
+    /** Where a message stood after each change of the page (main-view-timeline). */
+    stood: number[];
     takeoverAsked: any;
     testNotifications: any;
     testSounds: any;

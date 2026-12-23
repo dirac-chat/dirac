@@ -1,5 +1,5 @@
 import React, { ComponentProps, createContext, forwardRef, useContext, useId } from 'react';
-import { as, Button, Checkbox, Chip, Input, Switch } from 'folds';
+import { as, Button, Input, Switch } from 'folds';
 
 type SettingRow = { titleId?: string; descriptionId?: string };
 
@@ -29,11 +29,6 @@ export const SettingSwitch = forwardRef<HTMLButtonElement, ComponentProps<typeof
   (props, ref) => <Switch {...useRowNames()} {...props} ref={ref} />
 );
 
-/** The checkbox of a `SettingTile`, named by the row. */
-export const SettingCheckbox = forwardRef<HTMLInputElement, ComponentProps<typeof Checkbox>>(
-  (props, ref) => <Checkbox {...useRowNames()} {...props} ref={ref} />
-);
-
 /** The field of a `SettingTile`, named by the row. */
 export const SettingInput = forwardRef<HTMLInputElement, ComponentProps<typeof Input>>(
   (props, ref) => <Input {...useRowNames()} {...props} ref={ref} />
@@ -42,9 +37,4 @@ export const SettingInput = forwardRef<HTMLInputElement, ComponentProps<typeof I
 /** The drop-down button of a `SettingTile`, named by the row and the value it shows. */
 export const SettingMenuButton = as<'button', ComponentProps<typeof Button>>(
   ({ id, ...props }, ref) => <Button {...props} {...useRowValueNames(id)} ref={ref} />
-);
-
-/** As `SettingMenuButton`, for a chip. */
-export const SettingMenuChip = as<'button', ComponentProps<typeof Chip>>(
-  ({ id, ...props }, ref) => <Chip {...props} {...useRowValueNames(id)} ref={ref} />
 );

@@ -295,7 +295,7 @@ await mainViewSuite((check) => {
       await whole('message', 'at the start of the room');
 
       await view.timeline.getByRole('button', { name: 'Ada Quill' }).first().click();
-      await page.getByText('Mutual Rooms').first().waitFor();
+      await page.getByRole('button', { name: /mutual rooms/ }).waitFor();
       await page.waitForTimeout(400);
       await whole('profile', 'on a profile');
       await page.keyboard.press('Escape');
@@ -317,6 +317,55 @@ await mainViewSuite((check) => {
       await view.sees(view.button('Settings'));
       await tree(view).click();
       assert.equal(await isOn(view), true);
+    }
+  );
+
+  check(
+    'the page of a new account is a landscape, that of others is not',
+    { now },
+    async (view) => {
+      const { page } = view;
+      const start = page.getByTestId('start-page');
+      const under = start.locator('header + *');
+      /** The pictures behind the page's words. */
+      const scenes = () =>
+        under.evaluate((one) =>
+          [one, ...one.querySelectorAll('*')]
+            .flatMap((part) =>
+              [null, '::before', '::after'].map((of) => getComputedStyle(part, of))
+            )
+            .filter(({ backgroundImage }) => backgroundImage.includes('url('))
+            .map(({ backgroundImage }) => backgroundImage.slice(0, 40))
+        );
+      await start.locator('[data-room]').first().waitFor();
+      assert.deepEqual(await scenes(), []);
+      await tree(view).click();
+      await page.locator(on).waitFor({ state: 'attached' });
+      assert.deepEqual(await scenes(), [], 'quiet behind the rooms');
+
+      const ids = [
+        'ada',
+        'attic',
+        'dov',
+        'garden',
+        'harbor',
+        'kilns',
+        'ledger',
+        'looms',
+        'notices',
+      ];
+      await Promise.all([...ids, 'trail'].map((id) => view.world('forget', `!${id}:example.org`)));
+      const welcome = start.getByRole('heading', { name: 'Welcome to Dirac' });
+      await welcome.waitFor();
+      assert.notDeepEqual(await scenes(), []);
+      const { all, cut, covered } = await hats(view);
+      assert.equal(all.length, 1, 'a hat on the logo');
+      assert.deepEqual([cut, covered], [[], []]);
+      const before = await welcome.boundingBox();
+      await tree(view).click();
+      await page.locator(on).waitFor({ state: 'detached' });
+      assert.deepEqual(await welcome.boundingBox(), before, 'no line moves');
+      assert.deepEqual(await scenes(), []);
     }
   );
 

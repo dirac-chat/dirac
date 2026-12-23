@@ -434,6 +434,20 @@ test('the only account deleted and the app killed at once: the next start keeps 
   assert.deepEqual(backend.kept(), []);
 });
 
+test('a page that goes on after the last sign-out has the defaults, and writes no old setting back', async () => {
+  const { sweepRetired } = await import('./accountRemoval');
+  const { settings } = await import('../state/preferences');
+  settings.setAll({ clock24: true, keywords: ['tea'] });
+  assert.ok((storage.getItem('settings') ?? '').includes('tea'));
+  const backend = fakeBackend([], [], {
+    retired: [{ account: '@only:example.org', signIn: 'sign-in-32' }],
+  });
+  await sweepRetired(backend as never);
+  assert.equal(settings.get('clock24'), false);
+  settings.set('markdown', false);
+  assert.deepEqual(JSON.parse(storage.getItem('settings') ?? '{}'), { isMarkdown: false });
+});
+
 test("the UI's settings stay when a sign-in began while the last account's data was deleted", async () => {
   const { sweepRetired } = await import('./accountRemoval');
   storage.setItem('settings', '{"theme":"dark"}');

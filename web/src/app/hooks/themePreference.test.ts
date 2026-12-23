@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
+import { definitionOf, type OldStore } from '../state/preferences/table';
 import { resolveTheme, ThemeKind } from './themePreference';
 
 const html = readFileSync(new URL('../../../index.html', import.meta.url), 'utf8');
@@ -25,10 +26,22 @@ const firstPaintTheme = (settings: string | null, systemTheme: ThemeKind, around
   return [...classes][0];
 };
 
+/** The theme the page shows with what is stored. */
+const shownTheme = (settings: OldStore, systemTheme: ThemeKind) => {
+  const read = <K extends 'theme' | 'themeWhenLight' | 'themeWhenDark'>(name: K) => {
+    const definition = definitionOf(name);
+    return definition.check(definition.fromOld(settings)) ?? definition.fallback();
+  };
+  return resolveTheme(
+    { theme: read('theme'), whenLight: read('themeWhenLight'), whenDark: read('themeWhenDark') },
+    systemTheme
+  );
+};
+
 const { Light, Dark } = ThemeKind;
 const cases: {
   name: string;
-  settings: Parameters<typeof resolveTheme>[0];
+  settings: OldStore;
   system: ThemeKind;
   expected: ThemeKind;
 }[] = [
@@ -80,7 +93,7 @@ const cases: {
 
 cases.forEach(({ name, settings, system, expected }) => {
   test(name, () => {
-    assert.equal(resolveTheme(settings, system), expected);
+    assert.equal(shownTheme(settings, system), expected);
     assert.equal(firstPaintTheme(JSON.stringify(settings), system), `${expected}-theme`);
   });
 });
@@ -116,7 +129,7 @@ test('the deployed policies allow the first-paint script', () => {
 
 test('first paint tells the desktop app the theme under each system theme', () => {
   const reported: { command: string; args: unknown }[] = [];
-  const report = (settings: Parameters<typeof resolveTheme>[0], system: ThemeKind) => {
+  const report = (settings: OldStore, system: ThemeKind) => {
     reported.length = 0;
     runInNewContext(bootstrap, {
       document: { documentElement: { classList: new Set<string>() } },
@@ -141,9 +154,9 @@ test('first paint tells the desktop app the theme under each system theme', () =
         {
           command: 'set_appearance',
           args: {
-            whenLight: resolveTheme(settings, Light),
-            whenDark: resolveTheme(settings, Dark),
-            dark: resolveTheme(settings, system) === Dark,
+            whenLight: shownTheme(settings, Light),
+            whenDark: shownTheme(settings, Dark),
+            dark: shownTheme(settings, system) === Dark,
           },
         },
       ],

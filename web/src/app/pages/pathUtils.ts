@@ -3,7 +3,6 @@ import {
   EXPLORE_FEATURED_PATH,
   EXPLORE_PATH,
   EXPLORE_SERVER_PATH,
-  HOME_CREATE_PATH,
   HOME_INVITES_PATH,
   HOME_JOIN_PATH,
   HOME_NEW_CHAT_PATH,
@@ -19,7 +18,6 @@ import {
   SPACE_PATH,
   SPACE_ROOM_PATH,
   SPACE_SEARCH_PATH,
-  CREATE_PATH,
 } from './paths';
 import { trimLeadingSlash, trimTrailingSlash } from '../utils/common';
 import { HashRouterConfig } from '../hooks/useClientConfig';
@@ -86,7 +84,6 @@ export const getResetPasswordPath = (server?: string): string => {
 };
 
 export const getHomePath = (): string => HOME_PATH;
-export const getHomeCreatePath = (): string => HOME_CREATE_PATH;
 export const getHomeJoinPath = (): string => HOME_JOIN_PATH;
 export const getHomeSearchPath = (): string => HOME_SEARCH_PATH;
 export const getHomeRoomPath = (roomIdOrAlias: string, eventId?: string): string => {
@@ -151,8 +148,6 @@ export const getExploreServerPath = (server: string): string => {
   };
   return generatePath(EXPLORE_SERVER_PATH, params);
 };
-
-export const getCreatePath = (): string => CREATE_PATH;
 
 /** @deprecated use getHomeNotificationsPath */
 export const getInboxPath = (): string => HOME_NOTIFICATIONS_PATH;

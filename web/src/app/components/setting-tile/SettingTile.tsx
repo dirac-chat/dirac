@@ -1,5 +1,6 @@
 import React, { ReactNode, useId, useMemo } from 'react';
-import { Box, Text } from 'folds';
+import classNames from 'classnames';
+import { Text } from 'folds';
 import { BreakWord } from '../../styles/Text.css';
 import { SettingRowContext } from './SettingControls';
 import * as css from './SettingTile.css';
@@ -12,6 +13,7 @@ type SettingTileProps = {
   before?: ReactNode;
   after?: ReactNode;
   children?: ReactNode;
+  /** Gives `after` a line of its own below the text at any width. */
   stackActions?: boolean;
 };
 /**
@@ -28,34 +30,15 @@ export function SettingTile({
   stackActions,
 }: SettingTileProps) {
   const id = useId();
-  const titleId = givenTitleId ?? `${id}title`;
-  const descriptionId = `${id}description`;
-  const hasTitle = !!title;
-  const hasDescription = !!description;
-  const row = useMemo(
-    () => ({
-      titleId: hasTitle ? titleId : undefined,
-      descriptionId: hasDescription ? descriptionId : undefined,
-    }),
-    [hasTitle, titleId, hasDescription, descriptionId]
-  );
+  const titleId = title ? givenTitleId ?? `${id}title` : undefined;
+  const descriptionId = description ? `${id}description` : undefined;
+  const names = useMemo(() => ({ titleId, descriptionId }), [titleId, descriptionId]);
 
   return (
-    <SettingRowContext.Provider value={row}>
-      <Box
-        className={stackActions ? undefined : css.SettingTileRow}
-        alignItems={stackActions ? 'Start' : 'Center'}
-        gap="300"
-        style={stackActions ? { flexWrap: 'wrap' } : undefined}
-      >
-        {before && <Box shrink="No">{before}</Box>}
-        <Box
-          className={stackActions ? undefined : css.SettingTileText}
-          grow="Yes"
-          direction="Column"
-          gap="100"
-          style={stackActions ? { flexBasis: 0, minWidth: 0 } : undefined}
-        >
+    <SettingRowContext.Provider value={names}>
+      <div className={classNames(css.tile, stackActions && css.stacked)}>
+        {before && <div className={css.before}>{before}</div>}
+        <div className={css.words}>
           {title && (
             <Text id={titleId} className={BreakWord} size="T300">
               {title}
@@ -67,17 +50,9 @@ export function SettingTile({
             </Text>
           )}
           {children}
-        </Box>
-        {after && (
-          <Box
-            className={stackActions ? undefined : css.SettingTileAfter}
-            shrink="No"
-            style={stackActions ? { flexBasis: '100%', minWidth: 0 } : undefined}
-          >
-            {after}
-          </Box>
-        )}
-      </Box>
+        </div>
+        {after && <div className={css.control}>{after}</div>}
+      </div>
     </SettingRowContext.Provider>
   );
 }

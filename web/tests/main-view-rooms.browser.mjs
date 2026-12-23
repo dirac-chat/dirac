@@ -13,7 +13,7 @@ const HARBOR = '!harbor:example.org';
 const LEDGER = '!ledger:example.org';
 const NOTICES = '!notices:example.org';
 const TRAIL = '!trail:example.org';
-const PAGES = ['Notifications', 'Invites', 'Message Search'];
+const PAGES = ['Notifications', 'Invites', 'Message Search', 'Explore Rooms'];
 const PEOPLE = ['PEOPLE', 'Ada Quill', 'Dov Ashby'];
 const HOME = [
   ...PAGES,
@@ -300,27 +300,26 @@ await mainViewSuite((check) => {
     const { over } = view;
     await view.actOn('Harbor Plans', 'Invite');
     const invite = over.getByRole('button', { name: 'Invite', exact: true }).last();
-    await over.getByPlaceholder('@username:server').waitFor();
+    const field = over.getByRole('combobox', { name: 'Invite to Harbor Plans' });
+    await field.waitFor();
     assert.ok(await invite.isDisabled(), 'nobody to invite yet');
     await view.world('refuse', 'room.invite', 'They cannot be invited');
-    await over.getByPlaceholder('@username:server').fill('@fern:example.org');
+    await field.fill('@fern:example.org');
+    await field.press('Enter');
     await invite.click();
     await over.getByText('They cannot be invited').waitFor();
     await view.world('allow', 'room.invite');
     await invite.click();
     const fern = { roomId: HARBOR, userId: '@fern:example.org' };
     await view.askedFor('room.invite', fern, fern);
-    await eventually(
-      () => over.getByPlaceholder('@username:server').inputValue(),
-      '',
-      'ready for someone else'
-    );
+    await over.getByText('fern is invited.').waitFor();
+    assert.equal(await field.inputValue(), '', 'ready for someone else');
   });
 
   check('a room is left once it is confirmed', {}, async (view) => {
     const { page, over } = view;
     await view.actOn('Notices', 'Leave Room');
-    const question = over.getByText('Are you sure you want to leave this room?');
+    const question = over.getByRole('heading', { name: 'Leave Notices?' });
     await question.waitFor();
     await page.keyboard.press('Escape');
     await question.waitFor({ state: 'detached' });
@@ -334,7 +333,7 @@ await mainViewSuite((check) => {
     await view.actOn('Notices', 'Leave Room');
     await view.world('refuse', 'room.leave', 'Not today');
     await view.choose('Leave');
-    await over.getByText('Failed to leave room! Not today').waitFor();
+    await over.getByRole('status').getByText('Not today').waitFor();
     await view.world('allow', 'room.leave');
     await view.choose('Leave');
     await view.askedFor('room.leave', { roomId: NOTICES }, { roomId: NOTICES });
@@ -359,59 +358,17 @@ await mainViewSuite((check) => {
     await page.getByText('Night Watch').first().waitFor();
 
     await view.button('Direct Message').click();
-    await page.getByText('Start a private, encrypted chat by entering a user ID.').waitFor();
+    await page.getByRole('heading', { name: 'New chat', exact: true }).waitFor();
     await view.button('Add a room').click();
     assert.deepEqual(await view.offered(), ['Create Room', 'Join with Address']);
     await view.choose('Create Room');
-    await eventually(() => page.url().endsWith('#/home/create/'), true, 'the page for a new room');
+    const box = page.getByRole('dialog', { name: 'Create a room' });
+    await box.waitFor();
+    await page.keyboard.press('Escape');
+    await box.waitFor({ state: 'detached' });
     await view.button('Add a room').click();
     await view.choose('Join with Address');
     await over.getByPlaceholder('#community:server').waitFor();
-  });
-
-  check('Block All ignores everyone who sent spam, and nobody else', {}, async (view) => {
-    const { page } = view;
-    // The words in a room's name make its invite spam.
-    const invite = (id, name, userId) =>
-      view.world('addRoom', {
-        roomId: `!${id}:example.org`,
-        name,
-        membership: 'invited',
-        inviter: { userId },
-      });
-    const wren = '@wren:example.org';
-    const odd = '@odd one:odd.example';
-    await invite('watch', 'Night Watch', ADA);
-    await invite('museum', 'Torture Museum', wren);
-    await invite('tour', 'Torture Tour', wren);
-    await invite('tales', 'Torture Tales', odd);
-    await view.link('Invites 4 invites').click();
-    await view.button('Spam 3').click();
-    await page.getByText('3 Spam Invites', { exact: true }).waitFor();
-
-    const block = view.button('Block All');
-    await view.world('refuse', 'user.ignore', 'Not now');
-    await block.click();
-    await eventually(async () => (await view.asked('user.ignore')).length, 1, 'asked once');
-    await eventually(() => block.isEnabled(), true, 'a refused one can be pressed again');
-    await view.world('allow', 'user.ignore');
-    await block.click();
-    await eventually(
-      async () => (await view.asked('user.ignore')).map(({ userIds }) => userIds.sort()),
-      [
-        [odd, wren],
-        [odd, wren],
-      ],
-      'both senders, each once, and not the sender of the other invite'
-    );
-    // Nobody is left to block; the invites stay until they are declined.
-    await block.waitFor({ state: 'detached' });
-    await page.getByText('3 Spam Invites', { exact: true }).waitFor();
-    // Another spam invite of someone already blocked brings nobody to block.
-    await invite('trial', 'Torture Trial', wren);
-    await page.getByText('4 Spam Invites', { exact: true }).waitFor();
-    assert.equal(await block.count(), 0);
-    await view.button('Decline All').waitFor();
   });
 
   check('a room is found by its name', {}, async (view) => {
@@ -467,7 +424,7 @@ await mainViewSuite((check) => {
     const guild = page.getByRole('button', { name: /^Makers Guild/ }).first();
     await eventually(() => guild.innerText(), 'Ma\n\n3');
     await guild.click();
-    const pages = ['Lobby', 'Message Search'];
+    const pages = ['Browse Rooms', 'Message Search'];
     await lists(view, [...pages, 'ROOMS', 'Looms', 'CRAFTS', 'Kilns 3']);
     await view.button('Rooms').first().click();
     await view.button('Crafts').first().click();
@@ -496,122 +453,83 @@ await mainViewSuite((check) => {
     await lists(view, HOME, 'back at home');
   });
 
-  // Whether a space may be moved is known only after the first of them show.
-  check('the spaces first on the screen of a lobby can be dragged', {}, async (view) => {
-    const { page } = view;
-    const child = (roomId, order) => ({
-      roomId,
-      via: ['example.org'],
-      order,
-      suggested: false,
-      ts: 0,
-    });
-    const idOf = (name) => `!${name.toLowerCase().replace(' ', '')}:example.org`;
-    for (const hall of ['Hall 1', 'Hall 2']) {
-      await view.world('addRoom', { roomId: idOf(hall), name: hall, isSpace: true });
-      await view.world('addRoom', { roomId: idOf(`${hall}a`), name: `Bench ${hall}a` });
+  check(
+    'a space dragged far down Browse Rooms and let go beside it goes back',
+    {},
+    async (view) => {
+      const { page } = view;
+      const via = ['example.org'];
+      const child = (roomId, order) => ({ roomId, via, order, suggested: false, ts: 0 });
+      const halls = Array.from({ length: 30 }, (_, index) => `Hall ${index + 10}`);
+      const idOf = (name) => `!${name.toLowerCase().replace(' ', '')}:example.org`;
+      const benchesOf = (hall) => ['a', 'b', 'c', 'd'].map((bench) => `${hall}${bench}`);
+      await Promise.all(
+        halls.flatMap((hall) => [
+          view.world('addRoom', { roomId: idOf(hall), name: hall, isSpace: true }),
+          ...benchesOf(hall).map((bench) =>
+            view.world('addRoom', { roomId: idOf(bench), name: `Bench ${bench}` })
+          ),
+        ])
+      );
+      await view.world('setSpaces', [
+        { roomId: '!guild:example.org', children: halls.map((hall) => child(idOf(hall), hall)) },
+        ...halls.map((hall) => ({
+          roomId: idOf(hall),
+          children: benchesOf(hall).map((bench) => child(idOf(bench), bench)),
+        })),
+      ]);
+      await page
+        .getByRole('button', { name: /^Makers Guild/ })
+        .first()
+        .click();
+      await view.link('Browse Rooms').click();
+      const browse = page.getByTestId('browse-rooms');
+      const groupOf = (hall) => browse.locator(`[data-group="${idOf(hall)}"]`);
+      const order = () =>
+        browse.locator('[data-group]').evaluateAll((all) => all.map((one) => one.dataset.group));
+      await groupOf('Hall 39').getByText('Bench Hall 39d', { exact: true }).waitFor();
+      await browse.getByRole('button', { name: 'Arrange', exact: true }).click();
+      const before = await order();
+      assert.equal(before.length, 31);
+      const grip = groupOf('Hall 14').locator('[data-heading] [data-grip]');
+      await grip.scrollIntoViewIfNeeded();
+      // What was scrolled is where the pointer finds it a frame later.
+      await page.waitForTimeout(100);
+
+      const started = await browse.locator('[data-page-scroll]').evaluate((one) => one.scrollTop);
+      const { x, y, width, height } = await grip.boundingBox();
+      await page.mouse.move(x + width / 2, y + height / 2);
+      await page.mouse.down();
+      // Held near the lower edge, the page goes on by itself, far from it.
+      await page.mouse.move(x + width / 2, 795, { steps: 6 });
+      await browse.locator('[data-dragged="true"]').waitFor();
+      await page.waitForFunction((from) => {
+        const one = document.querySelector('[data-page-scroll]');
+        return one.scrollTop > from + 4 * one.clientHeight;
+      }, started);
+      // Let go beside the page, it goes back to its place.
+      await page.mouse.move(700, 5, { steps: 6 });
+      await page.mouse.up();
+      await browse.locator('[data-dragged="true"]').waitFor({ state: 'detached' });
+      assert.deepEqual(await order(), before);
+      const written = await page.evaluate(() =>
+        window.mockBackend.calls().filter(({ method }) => method === 'room.setState')
+      );
+      assert.deepEqual(written, []);
     }
-    await view.world('setSpaces', [
-      {
-        roomId: '!guild:example.org',
-        children: ['Hall 1', 'Hall 2'].map((hall) => child(idOf(hall), hall)),
-      },
-      ...['Hall 1', 'Hall 2'].map((hall) => ({
-        roomId: idOf(hall),
-        children: [child(idOf(`${hall}a`), 'a')],
-      })),
-    ]);
-    await page
-      .getByRole('button', { name: /^Makers Guild/ })
-      .first()
-      .click();
-    await view.link('Lobby').click();
-    const lobby = page.getByTestId('space-lobby');
-    const bench = lobby.getByText('Bench Hall 1a', { exact: true });
-    await bench.waitFor();
-    const { x, y, width, height } = await lobby.getByText('Hall 2', { exact: true }).boundingBox();
-    await page.mouse.move(x + width / 2, y + height / 2);
-    await page.mouse.down();
-    await page.mouse.move(x + width / 2, y + height / 2 + 12, { steps: 4 });
-    // While a space is dragged, the rooms of all are folded away.
-    await bench.waitFor({ state: 'detached' });
-    await page.mouse.up();
-    await bench.waitFor();
-  });
-
-  check('a space dragged in a long lobby and let go comes back', {}, async (view) => {
-    const { page } = view;
-    const via = ['example.org'];
-    const child = (roomId, order) => ({ roomId, via, order, suggested: false, ts: 0 });
-    const halls = Array.from({ length: 30 }, (_, index) => `Hall ${index + 10}`);
-    const idOf = (name) => `!${name.toLowerCase().replace(' ', '')}:example.org`;
-    const benchesOf = (hall) => ['a', 'b', 'c', 'd'].map((bench) => `${hall}${bench}`);
-    await Promise.all(
-      halls.flatMap((hall) => [
-        view.world('addRoom', { roomId: idOf(hall), name: hall, isSpace: true }),
-        ...benchesOf(hall).map((bench) =>
-          view.world('addRoom', { roomId: idOf(bench), name: `Bench ${bench}` })
-        ),
-      ])
-    );
-    await view.world('setSpaces', [
-      { roomId: '!guild:example.org', children: halls.map((hall) => child(idOf(hall), hall)) },
-      ...halls.map((hall) => ({
-        roomId: idOf(hall),
-        children: benchesOf(hall).map((bench) => child(idOf(bench), bench)),
-      })),
-    ]);
-    await page
-      .getByRole('button', { name: /^Makers Guild/ })
-      .first()
-      .click();
-    await view.link('Lobby').click();
-    const lobby = page.getByTestId('space-lobby');
-    const hall = lobby.getByText('Hall 14', { exact: true });
-    const bench = lobby.getByText('Bench Hall 14a', { exact: true });
-    await lobby.getByText('Bench Hall 10a', { exact: true }).waitFor();
-    // Further down, page by page: only what is near the window is there.
-    await page.mouse.move(700, 400);
-    await eventually(async () => {
-      if (await view.inSight(hall)) return true;
-      await page.mouse.wheel(0, 250);
-      await page.waitForTimeout(50);
-      return false;
-    }, true);
-
-    const { x, y, width, height } = await view.atRest(hall);
-    await page.mouse.move(x + width / 2, y + height / 2);
-    await page.mouse.down();
-    await page.mouse.move(x + width / 2, y + height / 2 + 12, { steps: 4 });
-    // While a space is dragged, the rooms of all are folded away.
-    await bench.waitFor({ state: 'detached' });
-    // Held near the lower edge, the list goes on by itself, far from it.
-    const last = lobby.getByText('Hall 39', { exact: true });
-    let step = 0;
-    await eventually(
-      async () => {
-        step += 1;
-        await page.mouse.move(x + width / 2 + (step % 2), 780);
-        return view.inSight(last);
-      },
-      true,
-      'the end of the list'
-    );
-    await page.mouse.move(700, 5, { steps: 6 });
-    await page.waitForTimeout(100);
-    await page.mouse.up();
-    await lobby
-      .getByText(/^Bench Hall/)
-      .first()
-      .waitFor();
-  });
+  );
 
   check('an account without rooms is told how to start', {}, async (view) => {
     const { page } = view;
     await view.sees(view.row('Harbor Plans'));
     const ids = ['ada', 'attic', 'dov', 'garden', 'harbor', 'ledger', 'notices', 'trail'];
     await Promise.all(ids.map((id) => view.world('forget', `!${id}:example.org`)));
-    await page.getByText('No Rooms', { exact: true }).waitFor();
     await lists(view, [...PAGES, 'Direct Message', 'Create Room', 'Join with Address']);
+    // Out of the rooms of its spaces too, the page beside the list has the ways to start.
+    await Promise.all(['kilns', 'looms'].map((id) => view.world('forget', `!${id}:example.org`)));
+    await page.getByText('No rooms yet', { exact: true }).waitFor();
+    await lists(view, PAGES);
+    await view.link('Invites').click();
+    await page.getByText('No Rooms', { exact: true }).waitFor();
   });
 });

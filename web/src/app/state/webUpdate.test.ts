@@ -1,6 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createWebUpdateMonitor, parseWebBuild } from './webUpdate';
+import {
+  createWebUpdateMonitor,
+  parseWebBuild,
+  reloadIntoUpdate,
+  setUpdateReload,
+  takeUpdate,
+} from './webUpdate';
 
 const build = (builtAt: number, retained: number[] = []) => ({
   builtAt,
@@ -8,6 +14,21 @@ const build = (builtAt: number, retained: number[] = []) => ({
   version: `2.0.0-alpha.${builtAt}`,
   protocol: 45,
   retained,
+});
+
+test('an update asked for in another tab is followed, not taken at once', () => {
+  const done: string[] = [];
+  setUpdateReload(
+    () => done.push('reload'),
+    () => done.push('follow')
+  );
+  takeUpdate('2');
+  takeUpdate(undefined);
+  assert.deepEqual(done, []);
+  takeUpdate(2);
+  assert.deepEqual(done, ['follow']);
+  reloadIntoUpdate();
+  assert.deepEqual(done, ['follow', 'reload'], 'the user of this tab asked');
 });
 
 test('accepts build metadata and rejects partial or invalid data', () => {

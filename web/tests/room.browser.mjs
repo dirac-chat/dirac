@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { launchBackendBrowser } from './support/backendBrowser.mjs';
 import { device, eventually, keepLinkPreviewsOff, png } from './support/homeserver.mjs';
+import { closeSettings, flipSetting, openSettings, settingRow } from './support/openSettings.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
@@ -544,7 +545,7 @@ const run = async (page) => {
   const roomSize = page.viewportSize();
   await page.setViewportSize({ width: 360, height: 780 });
   for (const zoom of [100, 150]) {
-    // As Settings > General > Page Zoom sets it.
+    // As Settings > Appearance sets it.
     // eslint-disable-next-line no-await-in-loop
     await page.evaluate((percent) => {
       document.documentElement.style.fontSize =
@@ -659,27 +660,18 @@ const run = async (page) => {
 
   // The settings for pictures: wrapped rows, no grouping, and originals in
   // the timeline instead of thumbnails.
-  const imageSetting = (title) =>
-    page.getByText(title, { exact: true }).locator('xpath=../..').getByRole('switch');
-  const changeImageSettings = async (titles) => {
-    await page.getByTestId('account-tab').click();
-    await page.getByRole('button', { name: 'Messages', exact: true }).click();
-    await titles.reduce(
-      (done, title) => done.then(() => imageSetting(title).click(PATIENCE)),
-      Promise.resolve()
-    );
-    await page.keyboard.press('Escape');
+  const inARow = async (name) => {
+    await openSettings(page, 'Media', PATIENCE);
+    await settingRow(page, 'grouped').getByRole('radio', { name, exact: true }).click(PATIENCE);
+    await closeSettings(page, PATIENCE);
     await timeline.waitFor(PATIENCE);
   };
   const wrapped = group.locator('[style*="flex-wrap: wrap"]');
   assert.equal(await wrapped.count(), 0);
-  await changeImageSettings(['Wrap Compacted Image Attachments']);
+  await inARow('Several lines');
   await wrapped.first().waitFor(PATIENCE);
-  await changeImageSettings([
-    'Wrap Compacted Image Attachments',
-    'Compact Consecutive Image Attachments',
-    'Use Thumbnails for Timeline Images',
-  ]);
+  await inARow('Apart');
+  assert.equal(await flipSetting(page, 'Media', 'thumbnails', PATIENCE), 'false');
   await group.waitFor({ state: 'detached', ...PATIENCE });
   await timeline
     .locator(`[data-message-id="${secondPicture}"]`)
@@ -693,10 +685,8 @@ const run = async (page) => {
     false
   );
   assert.equal(await timeline.getByTestId('image-group').count(), 0);
-  await changeImageSettings([
-    'Compact Consecutive Image Attachments',
-    'Use Thumbnails for Timeline Images',
-  ]);
+  await inARow('One line');
+  assert.equal(await flipSetting(page, 'Media', 'thumbnails', PATIENCE), 'true');
   await group.waitFor(PATIENCE);
 
   // Someone typing is announced, and the announcement goes away.
@@ -1333,7 +1323,7 @@ const run = async (page) => {
   const jumpDialog = page
     .getByRole('button', { name: 'Open Timeline', exact: true })
     .locator('xpath=ancestor::*[.//*[text()="Jump to Time"]][1]');
-  // Its date is in the format chosen in Settings > General, as every date
+  // Its date is in the format chosen in Settings > Appearance, as every date
   // in the app (by default D MMM YYYY), not one fixed in the dialog.
   const todayInFormat = await page.evaluate(() =>
     new Date().toLocaleDateString('en-US', { day: 'numeric', month: 'short', year: 'numeric' })
@@ -1532,7 +1522,7 @@ const run = async (page) => {
   await timeline.getByText('This is the beginning of conversation.').waitFor(PATIENCE);
   await timeline.getByText('entry 1', { exact: true }).waitFor(PATIENCE);
   // The room's intro says when it was created in the date format chosen in
-  // Settings > General (D MMM YYYY by default), and follows a change of it.
+  // Settings > Appearance (D MMM YYYY by default), and follows a change of it.
   const created = timeline.getByText(/^Created by .* on /);
   const today = await page.evaluate(() => {
     const now = new Date();
@@ -1680,7 +1670,8 @@ const run = async (page) => {
     window.emptyVia = true;
     window.copies = [];
   });
-  const failure = page.getByText('Could not copy the link to the room.');
+  // The bar itself, after what is announced of it.
+  const failure = page.getByText('Could not copy the link to the room.').last();
   const dismissFailure = async () => {
     await failure.waitFor(PATIENCE);
     assert.ok((await page.evaluate(() => window.copies)).every((copy) => copy.text === undefined));

@@ -126,7 +126,7 @@ const lastPathInHome = (view: AccountView): string | undefined => {
   const saved = view.savedPath('home');
   if (!saved || !saved.pathname.startsWith(HOME_PATH)) return undefined;
   const roomIdOrAlias = matchPath(HOME_ROOM_PATH, saved.pathname)?.params.roomIdOrAlias;
-  if (!roomIdOrAlias || ['create', 'join', 'search'].includes(roomIdOrAlias)) {
+  if (!roomIdOrAlias || ['join', 'search'].includes(roomIdOrAlias)) {
     return joinPathComponent(saved);
   }
   const roomId = roomOfIdOrAlias(view.rooms, decodeURIComponent(roomIdOrAlias));

@@ -8,10 +8,11 @@ import { preparePackMedia } from '../src/app/utils/media/preparePackMedia';
 import { PackUploadClient, PackUploadSession } from '../src/app/utils/media/uploadPackMedia';
 import { makeUploader } from '../src/app/utils/upload';
 import type { MediaClient } from '../src/app/utils/media/mediaClient';
-import { ImageUsage, type PackImages } from '../src/app/plugins/custom-emoji/types';
+import { ImageUsage, type PackContent } from '../src/app/plugins/custom-emoji/types';
 import type { IImageContent } from '../src/types/matrix/common';
 import { ImagePack } from '../src/app/plugins/custom-emoji/ImagePack';
-import { ImagePackContent } from '../src/app/components/image-pack-view/ImagePackContent';
+import { EditableProvider } from '../src/app/features/preferences/editable';
+import { PackEditor } from '../src/app/features/preferences/packs/PackEditor';
 import { MediaConfigProvider } from '../src/app/hooks/useMediaConfig';
 import { HiddenMediaProvider } from '../src/app/state/hooks/hiddenMedia';
 import { makeHiddenMediaAtom } from '../src/app/state/hiddenMedia';
@@ -51,7 +52,8 @@ const store = createStore();
 const drawerRef = React.createRef<HTMLDivElement>();
 const drawerPreview = atom<any>(undefined);
 let uploads: { size: number; type: string; url: string }[] = [];
-let applied: unknown[] = [];
+let applied: { draft: PackContent; base: PackContent }[] = [];
+let packs = 0;
 let uploadFailure = false;
 const uploadDelay = 40;
 /** While set, uploads wait for it instead of their delay: the suite releases them. */
@@ -91,6 +93,11 @@ backend.handle('media.upload', async ({ file, mimeType, progress }) => {
   const url = `mxc://uploaded/${uploads.length}`;
   uploads.push({ size: staged.size, type: mimeType, url });
   return { url };
+});
+backend.handle('raw.request', async ({ method, path }) => {
+  if (method === 'GET' && path === '/_matrix/client/v1/media/config')
+    return { 'm.upload.size': 50_000_000 };
+  throw backend.unsupported(`raw.request ${method} ${path}`);
 });
 backend.handle('media.cancelUpload', ({ progress }) => {
   inFlight.get(progress)?.();
@@ -235,32 +242,43 @@ const api = {
   setting: (key: string, value: unknown) =>
     store.set(settingsAtom, { ...store.get(settingsAtom), [key]: value }),
   mountPack: (editable = true, existing = false) => {
-    const pack = new ImagePack(
-      'test',
-      {
-        pack: { display_name: 'Test pack', usage: [ImageUsage.Emoticon] },
-        images: existing
-          ? ({
-              smile: {
-                url: 'mxc://fixture/graphic',
-                info: { mimetype: 'image/png', w: 768, h: 512, 'vendor.license': 'CC0' },
-                body: 'Original description',
-                vendor: 'preserved',
-              },
-            } as PackImages)
-          : {},
-      },
-      undefined
-    );
+    const kept: PackContent = {
+      pack: { display_name: 'Test pack', usage: [ImageUsage.Emoticon] },
+      images: existing
+        ? ({
+            smile: {
+              url: 'mxc://fixture/graphic',
+              info: { mimetype: 'image/png', w: 768, h: 512, 'vendor.license': 'CC0' },
+              body: 'Original description',
+              vendor: 'preserved',
+            },
+          } as PackContent['images'])
+        : {},
+    };
+    let now = kept;
+    packs += 1;
     root.render(
       providers(
-        <ImagePackContent
-          imagePack={pack}
-          canEdit={editable}
-          onUpdate={async (draft, base) => {
-            applied.push({ draft, base });
-          }}
-        />
+        <EditableProvider value={editable}>
+          <PackEditor
+            key={packs}
+            packKey={`pack ${packs}`}
+            content={kept}
+            place={{
+              read: async () => now,
+              write: async (draft) => {
+                applied.push({ draft, base: now });
+                now = draft;
+              },
+            }}
+            deleting={{
+              title: 'Deleting',
+              act: 'Delete the pack',
+              question: 'It goes.',
+              run: async () => undefined,
+            }}
+          />
+        </EditableProvider>
       )
     );
   },

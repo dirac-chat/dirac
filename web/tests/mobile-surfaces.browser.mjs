@@ -46,16 +46,11 @@ try {
   await page.locator('input[name="addressInput"]').fill('#community:test');
   await page.getByRole('button', { name: 'Open', exact: true }).click();
   await page.getByTestId('address').filter({ hasText: '#community:test' }).waitFor();
-
-  await page.getByRole('button', { name: 'Add Server', exact: true }).click();
-  await fullScreen('Add Server');
-  await page.locator('input[name="serverInput"]').fill('chat.example.net');
-  await page.getByRole('button', { name: 'View', exact: true }).click();
-  await page.getByTestId('location').filter({ hasText: 'chat.example.net' }).waitFor();
+  await page.getByTestId('location').filter({ hasText: '/opened/' }).waitFor();
 
   for (const [button, title] of [
-    ['create-room', 'New Chat Room'],
-    ['create-space', 'New Space'],
+    ['create-room', 'Create a room'],
+    ['create-space', 'Create a space'],
   ]) {
     await page.getByRole('button', { name: button, exact: true }).click();
     await fullScreen(title);
@@ -238,10 +233,10 @@ try {
     const before = historyPage.url();
     await historyPage.goto(`${base}/tests/mobile-surfaces.html?router=${router}`);
     const start = historyPage.url();
-    await historyPage.getByRole('button', { name: 'Add Server', exact: true }).click();
-    await historyPage.locator('input[name="serverInput"]').fill('chat.example.net');
-    await historyPage.getByRole('button', { name: 'View', exact: true }).click();
-    await historyPage.getByTestId('location').filter({ hasText: 'chat.example.net' }).waitFor();
+    await historyPage.getByRole('button', { name: 'join', exact: true }).click();
+    await historyPage.locator('input[name="addressInput"]').fill('#community:test');
+    await historyPage.getByRole('button', { name: 'Open', exact: true }).click();
+    await historyPage.getByTestId('location').filter({ hasText: '/opened/' }).waitFor();
     await historyPage.goBack();
     assert.equal(historyPage.url(), start, 'one Back returns to the original route');
     assert.deepEqual(await historyPage.evaluate(() => window.mockBackend.unhandled()), [], router);

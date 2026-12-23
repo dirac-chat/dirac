@@ -2584,6 +2584,9 @@ impl Active {
         };
         let fresh = client.get_room(room_id);
         let current = fresh.is_some() && account_data == AccountData::Current;
+        if current && let Some(room) = &fresh {
+            self.take_settings_from(&room.client()).await;
+        }
         Fresh::Event {
             raw,
             info,
@@ -5174,6 +5177,85 @@ mod tests {
         );
         assert_eq!(account_data_asked(&log), 1);
         assert_eq!(told.lock().unwrap().len(), 1);
+
+        account.shutdown().await;
+        drop((account, active));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// With the app closed, a level the user changed on another device counts
+    /// for the next push already: its small sync brings the account's
+    /// settings, and nothing else is asked for them.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_push_goes_by_a_level_changed_on_another_device() {
+        use dirac_protocol::notifications::UnreadRules;
+        let level = Arc::new(Mutex::new("ignore"));
+        let said = level.clone();
+        let events = Arc::new(AtomicUsize::new(0));
+        let (account, active, dir, log) = crate::account::auth::tests::signed_in(move |received| {
+            let path = received.path.as_str();
+            if received.method == "POST" && path.contains("/join") {
+                Some((200, json!({ "room_id": BLOCK_ROOM })))
+            } else if path.ends_with("/sync") && received.body["conn_id"] == "notifications" {
+                let nth = events.fetch_add(1, Ordering::SeqCst);
+                let entry = json!({ "v": *said.lock().unwrap(), "t": 1_000 + nth });
+                Some((
+                    200,
+                    json!({
+                        "pos": nth.to_string(),
+                        "rooms": { BLOCK_ROOM: {
+                            "initial": true,
+                            "timeline": [pushed_message(&format!("$plain{nth}"), false)],
+                        } },
+                        "extensions": { "account_data": { "global": [{
+                            "type": "chat.dirac.account_settings",
+                            "content": { "v": 1, "s": { "levels.room": entry } },
+                        }] } },
+                    }),
+                ))
+            } else if path.ends_with("/sync") {
+                Some((400, json!({ "errcode": "M_BAD_JSON", "error": "not now" })))
+            } else if received.method == "GET"
+                && (path.contains("/event/") || path.contains("/context/"))
+            {
+                let id = path.rsplit('/').next().unwrap().replace("%24", "$");
+                let event = pushed_message(&id, false);
+                Some((
+                    200,
+                    match path.contains("/event/") {
+                        true => event,
+                        false => json!({
+                            "event": event,
+                            "events_before": [], "events_after": [], "state": [],
+                        }),
+                    },
+                ))
+            } else {
+                None
+            }
+        })
+        .await;
+        let room_id = room_id!("!hall:example.org");
+        active.client.join_room_by_id(room_id).await.unwrap();
+        let rules = UnreadRules {
+            from_settings: true,
+            ..UnreadRules::default()
+        };
+        account.inner.set_unread_rules(rules).await.unwrap();
+        let (_notifier, told) = notifier(&active);
+        for (id, now, outcome) in [
+            ("$plain0", "ignore", PushOutcome::Nothing),
+            ("$plain1", "notifyLoud", PushOutcome::Notified),
+            ("$plain2", "showUnread", PushOutcome::Nothing),
+        ] {
+            *level.lock().unwrap() = now;
+            let deadline = Instant::now() + Duration::from_secs(10);
+            let push = pushed(BLOCK_ROOM, id);
+            assert_eq!(active.handle_push(&push, deadline).await, outcome, "{now}");
+        }
+        assert_eq!(told.lock().unwrap().len(), 1);
+        let asks = |line: &String| line.contains("/account_data/chat.dirac.account");
+        assert!(!log.lock().unwrap().iter().any(asks));
 
         account.shutdown().await;
         drop((account, active));

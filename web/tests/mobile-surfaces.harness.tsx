@@ -1,7 +1,13 @@
 import React, { useState } from 'react';
 import FocusTrap from 'focus-trap-react';
 import { createRoot } from 'react-dom/client';
-import { BrowserRouter, HashRouter, MemoryRouter, useLocation } from 'react-router-dom';
+import {
+  BrowserRouter,
+  HashRouter,
+  MemoryRouter,
+  useLocation,
+  useNavigate,
+} from 'react-router-dom';
 import { Provider, useSetAtom } from 'jotai';
 import {
   Box,
@@ -17,18 +23,14 @@ import {
 import 'folds/dist/style.css';
 import '../src/index.css';
 import { CapabilitiesProvider } from '../src/app/hooks/useCapabilities';
-import { useOpenCreateRoomModal } from '../src/app/state/hooks/createRoomModal';
-import { useOpenCreateSpaceModal } from '../src/app/state/hooks/createSpaceModal';
-import { CreateRoomModalRenderer } from '../src/app/features/create-room/CreateRoomModal';
-import { CreateSpaceModalRenderer } from '../src/app/features/create-space/CreateSpaceModal';
+import { useOpenCreateBox } from '../src/app/state/createBox';
+import { CreateBox } from '../src/app/features/create';
 import { ScreenSize, ScreenSizeProvider } from '../src/app/hooks/useScreenSize';
 import { Drawer } from '../src/app/components/drawer/Drawer';
 import { DrawerOrModal } from '../src/app/components/drawer/DrawerOrModal';
-import { SettingsModal } from '../src/app/components/SettingsModal';
 import { RoomTopicViewer } from '../src/app/components/room-topic-viewer';
 import { JoinAddressPrompt } from '../src/app/components/join-address-prompt';
 import { Search } from '../src/app/features/search';
-import { AddServer } from '../src/app/pages/client/explore/Explore';
 import { PWAInstallPrompt } from '../src/app/components/pwa-install/PWAInstallPrompt';
 import { pwaInstallAtom, BeforeInstallPromptEvent } from '../src/app/state/pwaInstall';
 import { MessageSourceCodeItem, MessageReportItem } from '../src/app/features/room/message/Message';
@@ -112,6 +114,9 @@ backend.handle('raw.request', async (request) => {
   if (request.method === 'GET' && request.path.startsWith(eventPath)) {
     return served(decodeURIComponent(request.path.slice(eventPath.length)));
   }
+  if (request.method === 'GET' && request.path.endsWith('/v3/capabilities')) {
+    return { capabilities: {} };
+  }
   // The pack sweep reads the user's own pack from the homeserver.
   if (request.method === 'GET' && request.path.endsWith('/account_data/im.ponies.user_emotes')) {
     return {};
@@ -186,13 +191,13 @@ function StackHarness() {
 }
 
 function Harness() {
-  const openCreateRoom = useOpenCreateRoomModal();
-  const openCreateSpace = useOpenCreateSpaceModal();
+  const create = useOpenCreateBox();
   const [surface, setSurface] = useState('');
   const [nested, setNested] = useState(false);
   const [openedAddress, setOpenedAddress] = useState('');
   const setPWA = useSetAtom(pwaInstallAtom);
   const location = useLocation();
+  const navigate = useNavigate();
   const close = () => setSurface('');
   const messageMenu = (
     <Menu>
@@ -211,9 +216,8 @@ function Harness() {
             </Button>
           )
         )}
-        <Button onClick={() => openCreateRoom()}>create-room</Button>
-        <Button onClick={() => openCreateSpace()}>create-space</Button>
-        <AddServer />
+        <Button onClick={() => create({ kind: 'room' })}>create-room</Button>
+        <Button onClick={() => create({ kind: 'space' })}>create-space</Button>
         <Button
           onClick={() =>
             setPWA({
@@ -249,6 +253,7 @@ function Harness() {
           onOpen={(address) => {
             setOpenedAddress(address);
             close();
+            navigate(`/opened/${encodeURIComponent(address)}`);
           }}
         />
       )}
@@ -270,7 +275,7 @@ function Harness() {
           messageMenu
         ))}
       {surface === 'settings' && (
-        <SettingsModal requestClose={close}>
+        <FullScreenView scope="test-settings" title="Settings" requestClose={close}>
           <Box direction="Column">
             <Button onClick={() => setNested(true)}>Open nested confirmation</Button>
             {nested && (
@@ -289,10 +294,9 @@ function Harness() {
               </DrawerOrModal>
             )}
           </Box>
-        </SettingsModal>
+        </FullScreenView>
       )}
-      <CreateRoomModalRenderer />
-      <CreateSpaceModalRenderer />
+      <CreateBox />
       <MessageViewerRenderer />
       <PWAInstallPrompt />
     </>

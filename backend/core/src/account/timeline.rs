@@ -1708,6 +1708,7 @@ fn embedded(
                 ),
                 local: matches!(event.identifier, TimelineEventItemId::TransactionId(_)),
                 failed: false,
+                shield: None,
             }),
         },
         TimelineDetails::Pending => Embedded::Loading,
@@ -4738,6 +4739,7 @@ pub(super) async fn summary_of(
         ),
         local: false,
         failed: false,
+        shield: None,
     })
 }
 

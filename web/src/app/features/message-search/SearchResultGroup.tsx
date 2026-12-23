@@ -50,7 +50,6 @@ import { ResultItem, SearchProfile } from './useMessageSearch';
 import { SequenceCard } from '../../components/sequence-card';
 import { UserAvatar } from '../../components/user-avatar';
 import { useMentionClickHandler } from '../../hooks/useMentionClickHandler';
-import { useSpoilerClickHandler } from '../../hooks/useSpoilerClickHandler';
 import { useMediaClient, useMediaUrl } from '../../hooks/useMediaClient';
 import { useRooms } from '../../hooks/useRooms';
 import { roomAvatarMxc, roomIdForAlias } from '../../state/rooms';
@@ -64,9 +63,8 @@ import { copyToClipboard } from '../../utils/dom';
 import { stopPropagation } from '../../utils/keyboard';
 import type { ReactionCount, SearchHit } from '../../../backend/protocol.gen';
 import { SearchEvent, debugCopy, heldHit, useSearchIndexStateRef } from './searchIndex';
-import { useSetting } from '../../state/hooks/settings';
+import { useSetting } from '../../state/preferences';
 import { useRoomMediaAutoLoad } from '../../state/hooks/hiddenMedia';
-import { settingsAtom } from '../../state/settings';
 import { PopOut } from '../../components/popout';
 import { IImageContent } from '../../../types/matrix/common';
 import { BackendError } from '../../../backend/client';
@@ -75,6 +73,7 @@ import { useAccount, useCommand } from '../../../backend/hooks';
 import { Embedded, RoomSummary, SearchFilter } from '../../../backend/protocol.gen';
 import { useLinkPreviews } from '../../state/hooks/encUrlPreview';
 import { readPollStart } from '../../utils/pollContent';
+import { plainBodyOf } from '../../utils/room';
 import { MediaShownForProvider } from '../../hooks/useMediaShownFor';
 
 const POLL_START_TYPES = ['m.poll.start', 'org.matrix.msc3381.poll.start'];
@@ -156,7 +155,7 @@ function getAttachmentPlaceholder(event: SearchEvent): { label: string; name?: s
   const hasMediaSource = typeof content.url === 'string' || typeof content.file === 'object';
   if (hasMediaSource) return null;
 
-  const name = typeof content.body === 'string' ? content.body : undefined;
+  const name = plainBodyOf({ ...content });
   if (type === 'm.sticker') return { label: 'Sticker', name };
   const label =
     typeof content.msgtype === 'string' ? ATTACHMENT_LABELS[content.msgtype] : undefined;
@@ -299,7 +298,7 @@ function SearchResultGroupView({
   // As the room's own timeline would: the encrypted rooms' answer for
   // messages that were encrypted.
   const urlPreview = useLinkPreviews(room);
-  const [developerTools] = useSetting(settingsAtom, 'developerTools');
+  const [developerTools] = useSetting('developerTools');
   const [debugMenuAnchor, setDebugMenuAnchor] = useState<RectCords>();
   const [debugSelection, setDebugSelection] = useState<DebugSelection>();
   const highlightRegex = useMemo(() => makeHighlightRegex(highlights), [highlights]);
@@ -323,7 +322,6 @@ function SearchResultGroupView({
   }, [items]);
 
   const mentionClickHandler = useMentionClickHandler(room.roomId);
-  const spoilerClickHandler = useSpoilerClickHandler();
 
   const renderContext = useMemo<MessageRenderContext>(
     () => ({
@@ -354,17 +352,9 @@ function SearchResultGroupView({
       getHtmlParser(renderContext, room.roomId, {
         linkifyOpts,
         highlightRegex,
-        handleSpoilerClick: spoilerClickHandler,
         handleMentionClick: mentionClickHandler,
       }),
-    [
-      renderContext,
-      room.roomId,
-      linkifyOpts,
-      highlightRegex,
-      mentionClickHandler,
-      spoilerClickHandler,
-    ]
+    [renderContext, room.roomId, linkifyOpts, highlightRegex, mentionClickHandler]
   );
 
   const renderBody = (event: SearchEvent, displayName: string): ReactNode => {

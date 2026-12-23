@@ -14,8 +14,7 @@ import { useRooms } from './useRooms';
 import { roomToParentsAtom } from '../state/room/roomToParents';
 import { RoomToParents } from '../../types/matrix/room';
 import { useSelectedSpace } from './router/useSelectedSpace';
-import { settingsAtom } from '../state/settings';
-import { useSetting } from '../state/hooks/settings';
+import { useSetting } from '../state/preferences';
 
 // One for the whole app: a navigation in any component supersedes one still
 // looking up where to go in another.
@@ -33,7 +32,7 @@ export const useRoomNavigate = (spaceGraph?: RoomToParents) => {
   const boundParents = useAtomValue(roomToParentsAtom);
   const roomToParents = spaceGraph ?? boundParents;
   const spaceSelectedId = useSelectedSpace();
-  const [developerTools] = useSetting(settingsAtom, 'developerTools');
+  const [developerTools] = useSetting('developerTools');
   const account = useAccount();
   const readValue = useReadStreamValue();
 

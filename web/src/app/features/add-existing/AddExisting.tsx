@@ -43,7 +43,7 @@ import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
 import { useAlive } from '../../hooks/useAlive';
 import { useAccount, useCommand } from '../../../backend/hooks';
 import { getMxIdServer } from '../../utils/matrix';
-import { useSpaceChildState } from '../lobby/spaceChildren';
+import { useSpaceChildState } from '../space-rooms/spaceChildren';
 import { addChildren } from './addChildren';
 import { RoomSummary } from '../../../backend/protocol.gen';
 import { useRooms } from '../../hooks/useRooms';

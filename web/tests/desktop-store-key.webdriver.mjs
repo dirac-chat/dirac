@@ -40,7 +40,7 @@ import {
 import { basename, join } from 'node:path';
 import { device, png } from './support/homeserver.mjs';
 import { desktopPlatform, installOver } from './support/desktopPlatform.mjs';
-import { prefetchSettings } from './support/prefetchSettings.mjs';
+import { desktopSettings } from './support/desktopSettings.mjs';
 import { scrubber } from './support/scrub.mjs';
 import { sealedPicture } from './support/sealedPicture.mjs';
 import { elementId, eventually, webdriver } from './support/webdriver.mjs';
@@ -234,34 +234,20 @@ const sendFile = async (name, content) => {
   );
 };
 
-/** How the About page says the data is kept. */
+const settings = desktopSettings({ js });
+
+/** How the Storage page says the data is kept. */
 const encryptionShown = async () => {
-  await js(`document.querySelector('[data-testid="account-tab"]')?.click()`);
-  await clickText('button', 'About');
-  const shown = await eventually(
-    () =>
-      js(
-        `const el = document.querySelector('[data-testid="store-encryption"]');
-         return el ? { state: el.dataset.state, text: el.innerText } : null`
-      ),
+  await settings.open('Storage');
+  const text = await eventually(
+    async () => {
+      const row = await settings.row('used');
+      return /encrypted/i.test(row ?? '') ? row : undefined;
+    },
     { ...PATIENCE, what: 'the line about the data on this device' }
   );
-  // The close button of the settings page's header.
-  await js(
-    `const title = Array.from(document.querySelectorAll('header *')).find(
-       (el) => el.childElementCount === 0 && el.textContent === 'About');
-     const header = title && title.closest('header');
-     const buttons = header ? header.querySelectorAll('button') : [];
-     buttons[buttons.length - 1]?.click();`
-  );
-  await eventually(
-    () => js(`return !document.querySelector('[data-testid="store-encryption"]') || null`),
-    {
-      ...PATIENCE,
-      what: 'the settings to close',
-    }
-  );
-  return shown;
+  await settings.close();
+  return { state: /Not encrypted/.test(text) ? 'plain' : 'encrypted', text };
 };
 
 const walk = (dir, files = []) => {
@@ -494,6 +480,8 @@ const run = async () => {
   await me.send(vault, 'warming the session');
   await friend.send(vault, SECRET_TEXTS[0]);
   await openRoom(vault, SECRET_TEXTS[0]);
+  // The first encrypted room asks this, and nothing else takes the keys until it is answered.
+  await clickText('button', 'Keep off');
   // A draft, written down once its room is left, and a setting.
   await waitFor('[data-editable-name="RoomInput"]');
   await typeInto('[data-editable-name="RoomInput"]', DRAFT);
@@ -649,9 +637,8 @@ const run = async () => {
   // Windows has a worker of its own: `desktop-thumbnails.webdriver.mjs`.
   if (onLinux) {
     stage('make a thumbnail');
-    const settings = prefetchSettings({ js, clickText });
-    await settings.open();
-    await settings.set(true);
+    await settings.open('Storage');
+    await settings.set('prefetch', true);
     await settings.close();
     const picture = png(900, 'noise');
     const posted = await friend.sendEvent(
@@ -690,8 +677,8 @@ const run = async () => {
       ...PATIENCE,
       what: 'no worker to be left',
     });
-    await settings.open();
-    await settings.set(false);
+    await settings.open('Storage');
+    await settings.set('prefetch', false);
     await settings.close();
     console.log('ok: the desktop app makes a thumbnail of an encrypted picture');
   }

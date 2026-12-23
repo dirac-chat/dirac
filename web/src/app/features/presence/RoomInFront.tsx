@@ -5,6 +5,7 @@ import { useCommand } from '../../../backend/hooks';
 import { isRoomAlias } from '../../utils/matrix';
 import { onUserReturn, windowInFront } from '../../utils/userAtWindow';
 import { useRoomIdForAlias } from '../../hooks/useRooms';
+import { usePageCovered } from '../../utils/pageCover';
 
 /** How often the window says it again: the backend counts it for 75 s. */
 const AGAIN_MS = 30_000;
@@ -27,7 +28,10 @@ export function RoomInFront() {
   const roomIdOrAlias = matches[matches.length - 1]?.params.roomIdOrAlias;
   const alias = roomIdOrAlias && isRoomAlias(roomIdOrAlias) ? roomIdOrAlias : undefined;
   const aliasRoomId = useRoomIdForAlias(alias);
-  const roomId = alias ? aliasRoomId : roomIdOrAlias;
+  // Under the settings the room is not in front of the user.
+  const covered = usePageCovered();
+  const shownRoom = alias ? aliasRoomId : roomIdOrAlias;
+  const roomId = covered ? undefined : shownRoom;
 
   useEffect(() => {
     if (!roomId) return undefined;

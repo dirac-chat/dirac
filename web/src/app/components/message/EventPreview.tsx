@@ -6,6 +6,7 @@ import { useAccount, useCommand, useStreamList, useStreamStatus } from '../../..
 import { EventItem, Focus } from '../../../backend/protocol.gen';
 import { memberName, useMember } from '../../hooks/useMembers';
 import { useIgnoredUsers } from '../../hooks/useIgnoredUsers';
+import { nameApart } from '../nameApart';
 import { KeptPreview, keptPreviewOf } from './eventPreviewText';
 import { rawEventQuery } from './rawEventQuery';
 
@@ -105,7 +106,7 @@ export function EventPreview({
       style={{ maxWidth: '100%' }}
     >
       <Text size="T200" truncate style={{ maxWidth: toRem(420) }}>
-        {sender && <b>{`${sender}: `}</b>}
+        {sender && <b>{nameApart(sender)}: </b>}
         {muted ? <i>{body}</i> : scaleSystemEmoji(body)}
       </Text>
     </Chip>

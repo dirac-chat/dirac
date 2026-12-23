@@ -32,6 +32,7 @@ test('one to ten emoji and shortcodes alone are shown large', () => {
     'hello 😀',
     ' 😀',
     ':wave: hello',
+    ':wave: hello :wave:',
     ':wave',
     '::',
     ':wa\nve:',

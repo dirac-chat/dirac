@@ -3,12 +3,16 @@
 //! front of the test homeserver, whose authority `SSL_CERT_FILE` names) has
 //! the device reach the homeserver over it, as it does outside the tests.
 //! `DIRAC_TEST_FLIGHT` names what a flight goes through, to measure it
-//! (`a_flight`): `rooms:30 start talk:12 silence:180 gone:60 flap:8`.
+//! (`a_flight`): `rooms:30 start talk:12 silence:180 gone:60 flap:8`. With a
+//! room more than the one they talk in, `file:5000` sends a file of so many
+//! kilobytes, `file-silence:5000` with nothing getting through for 40 seconds
+//! in the middle, and `file-lost:5000` with its connection lost there.
 //! With `page:60`, everything leads to `DIRAC_TEST_TLS_PAGE` for a while, a
 //! server whose certificate nobody trusts, as on a Wi-Fi with a sign-in page.
 
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
+use dirac_core::host::native::DirHost;
 use matrix_sdk::{
     media::{MediaFormat, MediaRequestParameters},
     ruma::{OwnedMxcUri, events::room::MediaSource},
@@ -16,21 +20,22 @@ use matrix_sdk::{
 
 use super::offline::{FLIGHT_ACCOUNTS, ours, shared_room, text, write};
 use super::{
-    Backend, Empty, Ui, Value, data_dir, live, live_timeline, login, messages, p, some_bytes,
-    start, tokio,
+    Backend, Empty, Focus, Ui, Value, attachment, data_dir, json, live, live_timeline, login,
+    messages, p, some_bytes, start, start_with_host, tokio,
 };
-use crate::support::link::{Link, Quality};
+use crate::support::{
+    Proxy, Verdict,
+    link::{Link, Quality},
+};
 use tokio::time::Instant;
 
-/// The network of a test, and the homeserver's address over it.
+/// The network of a test, and the homeserver's address over it. The proxy at
+/// its other end keeps the device from being told the homeserver's own
+/// address, which leads around the network.
 async fn network(homeserver: &str) -> (Link, String) {
     let front = std::env::var("DIRAC_TEST_TLS_FRONT").ok();
-    let url = url::Url::parse(homeserver).expect("the homeserver's URL");
-    let plain = format!(
-        "{}:{}",
-        url.host_str().expect("a host"),
-        url.port_or_known_default().expect("a port")
-    );
+    let proxy = Proxy::start(homeserver, |_| Verdict::Forward).await;
+    let plain = proxy.url.replace("http://", "");
     let link = Link::start(front.as_deref().unwrap_or(&plain), Quality::GOOD).await;
     let url = match front {
         Some(_) => format!("https://localhost:{}", link.port),
@@ -105,6 +110,7 @@ struct Flight {
     friends: u32,
     ui: Ui,
     backend: Backend,
+    host: Arc<DirHost>,
     me: String,
     room_id: String,
     mine: u32,
@@ -112,6 +118,16 @@ struct Flight {
     /// What was written on board, in order.
     written: Vec<String>,
     dirs: [std::path::PathBuf; 2],
+}
+
+/// What happens in the middle of a file on its way.
+#[derive(Clone, Copy, Debug)]
+enum Trouble {
+    None,
+    /// Nothing gets through for this long.
+    Silence(Duration),
+    /// The connections carry nothing anymore, with no word of it.
+    Lost,
 }
 
 /// How long it took: until everything written on the ground was read on
@@ -134,7 +150,7 @@ impl Flight {
         let friend_backend = start(&dirs[0]).await;
         let mut there = Ui::connect(&friend_backend);
         let friend = login(&mut there, &homeserver, friends).await;
-        let backend = start(&dirs[1]).await;
+        let (backend, host) = start_with_host(&dirs[1]).await;
         let mut ui = Ui::connect(&backend);
         let me = login(&mut ui, &url, mine).await;
         let room_id = shared_room(&mut there, &friend, &mut ui, &me, "On board", true).await;
@@ -154,6 +170,7 @@ impl Flight {
             friends,
             ui,
             backend,
+            host,
             me,
             room_id,
             mine: 0,
@@ -174,6 +191,8 @@ impl Flight {
             })
             .await;
         flight.ui.pump_for(Duration::from_secs(3)).await;
+        let (_, up, _) = flight.link.carried();
+        assert!(up > 0, "the device went around the network");
         flight.link.be(Quality::PLANE);
         Some(flight)
     }
@@ -232,7 +251,7 @@ impl Flight {
         let before = self.link.carried();
         let began = Instant::now();
         (0..5).for_each(|n| coming.sent(&format!("away {n}")));
-        self.backend = start(&self.dirs[1]).await;
+        (self.backend, self.host) = start_with_host(&self.dirs[1]).await;
         self.ui = Ui::connect(&self.backend);
         let list = self.ui.subscribe::<p::Accounts>(None, Empty {}).await;
         self.ui
@@ -358,6 +377,100 @@ impl Flight {
             said.push(format!("{at:.0?} {}", loaded.is_ok()));
         }
         eprintln!("NET pictures: {said:?}");
+    }
+
+    /// Sends a file of so many `kilobytes` with a message after it, while both
+    /// write on, on board in another room. Gives how long the message after
+    /// the file waited, and how much went up for each byte of the file.
+    async fn file(&mut self, kilobytes: u64, trouble: Trouble) -> (Duration, f64) {
+        let size = kilobytes * 1000;
+        let round = self.written.len();
+        let (name, after) = (format!("file {round}.png"), format!("after file {round}"));
+        let elsewhere = self.others.first().expect("another room").clone();
+        let there = self
+            .ui
+            .subscribe::<p::Timeline>(Some(&self.me), live_timeline(&elsewhere))
+            .await;
+        let (mut coming, mut going, mut other) =
+            (Trips::default(), Trips::default(), Trips::default());
+        let mut middle = Some(trouble);
+        let before = self.link.carried();
+        self.host.put_file(&name, some_bytes(size as usize, 5));
+        self.written.push(name.clone());
+        self.ui
+            .request::<p::TimelineSendAttachment>(
+                Some(&self.me),
+                attachment(&self.room_id, Focus::Live, &name, &name, json!({})),
+            )
+            .await;
+        going.sent(&name);
+        self.write(&after).await;
+        going.sent(&after);
+        let began = Instant::now();
+        let most = Duration::from_secs(300) + Duration::from_millis(4 * size / 8);
+        let mut said = 0;
+        while !(coming.whole() && going.whole() && other.whole()) && began.elapsed() < most {
+            if began.elapsed().as_secs() / 20 >= said && !going.whole() {
+                let (ground, air) = (
+                    format!("ground {round}.{said}"),
+                    format!("air {round}.{said}"),
+                );
+                said += 1;
+                coming.sent(&ground);
+                self.friend_writes(&ground).await;
+                other.sent(&air);
+                self.ui
+                    .request::<p::TimelineSend>(Some(&self.me), text(&elsewhere, &air))
+                    .await;
+                let states = messages(&self.ui.replica(self.mine).list)
+                    .iter()
+                    .filter(|(item, _)| item["eventId"].is_null())
+                    .map(|(item, body)| format!("{body}: {}", item["sendState"]))
+                    .collect::<Vec<_>>();
+                let up = self.link.carried().1 - before.1;
+                eprintln!("NET file {:.0?}: up {up}, {states:?}", began.elapsed());
+            }
+            self.watch(Duration::from_millis(250), &mut coming, &mut going)
+                .await;
+            let sent = messages(&self.ui.replica(there).list);
+            other.there(
+                sent.iter()
+                    .filter(|(item, _)| item["eventId"].is_string())
+                    .map(|(_, body)| *body),
+            );
+            if self.link.carried().1 - before.1 > size / 3
+                && let Some(trouble) = middle.take()
+            {
+                match trouble {
+                    Trouble::None => {}
+                    Trouble::Silence(time) => {
+                        self.link.open(false);
+                        self.watch(time, &mut coming, &mut going).await;
+                        self.link.open(true);
+                    }
+                    Trouble::Lost => self.link.lose(),
+                }
+                eprintln!("NET file {:.0?}: {trouble:?} is over", began.elapsed());
+            }
+        }
+        self.ui.unsubscribe(there);
+        let took = |body: &str| going.0[body].1.expect("sent") - going.0[body].0;
+        assert!(going.whole(), "not sent: {}", going.said());
+        eprintln!(
+            "NET file: out after {:.1?}, what was behind it after {:.1?}",
+            took(&name),
+            took(&after)
+        );
+        eprintln!("NET file: in the other room: out {}", other.said());
+        self.report(
+            &format!("file {kilobytes} kB, {trouble:?}"),
+            &coming,
+            &going,
+            before,
+        );
+        let up = self.link.carried().1 - before.1;
+        assert!(other.whole() && coming.whole());
+        (took(&after), up as f64 / size as f64)
     }
 
     /// Nothing gets through for a while, in which both write; with `cut` the
@@ -521,6 +634,12 @@ async fn a_flight() {
             "talk" => _ = flight.talk(much as usize).await,
             "silence" => _ = flight.away(Duration::from_secs(much), false).await,
             "gone" => _ = flight.away(Duration::from_secs(much), true).await,
+            "file" => _ = flight.file(much, Trouble::None).await,
+            "file-silence" => {
+                let gone = Trouble::Silence(Duration::from_secs(40));
+                _ = flight.file(much, gone).await;
+            }
+            "file-lost" => _ = flight.file(much, Trouble::Lost).await,
             "pictures" => flight.pictures(much as usize).await,
             "page" => flight.page(Duration::from_secs(much)).await,
             "flap" => flight.flap(much as usize).await,
@@ -543,8 +662,24 @@ async fn a_chat_goes_on_over_a_network_that_comes_and_goes() {
     let took = flight.talk(4).await;
     assert!(took.coming < Duration::from_secs(20), "{:?}", took.coming);
     assert!(took.going < Duration::from_secs(20), "{:?}", took.going);
+    // At most 28 s in 24 measured returns, and 36 s in one where the homeserver
+    // had forgotten the sync's position and sent all of it again.
     let took = flight.away(Duration::from_secs(60), true).await;
-    assert!(took.coming < Duration::from_secs(25), "{:?}", took.coming);
-    assert!(took.going < Duration::from_secs(35), "{:?}", took.going);
+    assert!(took.coming < Duration::from_secs(35), "{:?}", took.coming);
+    assert!(took.going < Duration::from_secs(50), "{:?}", took.going);
+    flight.land().await;
+}
+
+/// A file goes on where it was after a while in which nothing got through,
+/// and is sent once. What was written after it in its room waits for it; what
+/// is written elsewhere goes meanwhile, and what others write comes in.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_goes_on_after_a_gap_in_a_bad_network() {
+    let Some(mut flight) = Flight::ready("file-over-a-gap", 1).await else {
+        return;
+    };
+    let gone = Trouble::Silence(Duration::from_secs(35));
+    let (_, up) = flight.file(300, gone).await;
+    assert!(up < 1.6, "the file went up {up:.1} times");
     flight.land().await;
 }

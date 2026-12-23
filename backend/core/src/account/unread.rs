@@ -13,9 +13,10 @@
 //! - Each message counts as its latest edit reads, and an edit of a message
 //!   read before by what it adds that the message still shows.
 //!
-//! The settings themselves stay where the user makes them, on this device;
-//! this module is the one place that turns them into counts, for every tab
-//! and for the account's totals.
+//! The rooms' own settings stay where the user makes them, on this device;
+//! the levels and keywords are the account's (`settings`) where the UI says
+//! so. This module is the one place that turns them into counts, for every
+//! tab and for the account's totals.
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
@@ -23,7 +24,12 @@ use std::{
     sync::Arc,
 };
 
-use dirac_protocol::notifications::{KeywordMatch, MessageLevel, RoomUnreadRule, UnreadRules};
+use dirac_protocol::{
+    notifications::{
+        KeywordMatch, LevelDefaults, MessageLevel, RoomUnreadRule, SpecialLevels, UnreadRules,
+    },
+    settings::{AccountSettings, SettingKey, SettingsKept, SettingsOf},
+};
 use futures_util::{Stream, stream};
 use matrix_sdk::{
     Room,
@@ -33,7 +39,7 @@ use matrix_sdk::{
     ruma::{EventId, OwnedEventId, OwnedRoomId, RoomId, UserId, events::relation::RelationType},
     sync::{JoinedRoomUpdate, RoomUpdates},
 };
-use serde::Deserialize;
+use serde::{Deserialize, de::DeserializeOwned};
 use tokio::sync::broadcast::error::RecvError;
 
 use super::{
@@ -49,7 +55,10 @@ use crate::{
 /// composed with the account's blocked-mentions set.
 #[derive(Debug, Default)]
 pub(crate) struct Rules {
+    /// The rules in force.
     pub rules: UnreadRules,
+    /// As the UI gave them (`UnreadRules::from_settings`).
+    given: UnreadRules,
     rooms: HashMap<String, RoomUnreadRule>,
     /// Each keyword normalized, with the way the user wrote it.
     pub keywords: Vec<(String, String)>,
@@ -77,6 +86,54 @@ fn hash_blocked(blocked: &BTreeSet<String>) -> u64 {
     hash
 }
 
+/// What the user chose for `key`; the default for a value that is not there,
+/// or that this version does not know.
+fn chosen<T: DeserializeOwned>(of: &SettingsOf, key: SettingKey, default: T) -> T {
+    let value = of.values.get(key.name()).cloned();
+    value
+        .and_then(|value| serde_json::from_value(value).ok())
+        .unwrap_or(default)
+}
+
+/// `given`, with the levels and keywords of the account's settings where it
+/// goes by those and they are known.
+fn in_force(given: &UnreadRules, settings: &AccountSettings) -> UnreadRules {
+    let mut rules = given.clone();
+    if !given.from_settings {
+        return rules;
+    }
+    let defaults = UnreadRules::default();
+    let known = |of: &SettingsOf| of.kept != SettingsKept::Unknown || !of.values.is_empty();
+    let account = &settings.account;
+    if known(account) {
+        let level = |key, default| chosen(account, key, default);
+        rules.defaults = LevelDefaults {
+            dm: level(SettingKey::LevelDm, defaults.defaults.dm),
+            encrypted_dm: level(SettingKey::LevelEncryptedDm, defaults.defaults.encrypted_dm),
+            room: level(SettingKey::LevelRoom, defaults.defaults.room),
+            encrypted_room: level(
+                SettingKey::LevelEncryptedRoom,
+                defaults.defaults.encrypted_room,
+            ),
+        };
+        let level = |key, default| chosen(account, key, default);
+        rules.specials = SpecialLevels {
+            user_mention: level(SettingKey::LevelUserMention, defaults.specials.user_mention),
+            display_name: level(SettingKey::LevelDisplayName, defaults.specials.display_name),
+            username: level(SettingKey::LevelUsername, defaults.specials.username),
+            room_mention: level(SettingKey::LevelRoomMention, defaults.specials.room_mention),
+            at_room: level(SettingKey::LevelAtRoom, defaults.specials.at_room),
+            keyword: level(SettingKey::LevelKeyword, defaults.specials.keyword),
+        };
+    }
+    let private = &settings.account_private;
+    if known(private) || !settings.keywords.is_empty() {
+        rules.keywords = settings.keywords.clone();
+        rules.keyword_match = chosen(private, SettingKey::KeywordMatch, defaults.keyword_match);
+    }
+    rules
+}
+
 impl Rules {
     #[cfg(test)]
     pub fn new(rules: UnreadRules) -> Self {
@@ -94,6 +151,7 @@ impl Rules {
         (&keywords, rules.keyword_match == KeywordMatch::Substring).hash(&mut hasher);
         let blocked_hash = hash_blocked(&blocked_mentions);
         Self {
+            given: rules.clone(),
             rules,
             rooms,
             keywords,
@@ -104,10 +162,24 @@ impl Rules {
         }
     }
 
+    /// The rules the UI gave, with what the account's settings say of them.
+    pub fn with_settings(
+        given: UnreadRules,
+        settings: &AccountSettings,
+        blocked_mentions: Arc<BTreeSet<String>>,
+    ) -> Self {
+        let rules = in_force(&given, settings);
+        Self {
+            given,
+            ..Self::new_with_blocked(rules, blocked_mentions)
+        }
+    }
+
     pub fn with_blocked_mentions(&self, blocked_mentions: Arc<BTreeSet<String>>) -> Self {
         let blocked_hash = hash_blocked(&blocked_mentions);
         Self {
             rules: self.rules.clone(),
+            given: self.given.clone(),
             rooms: self.rooms.clone(),
             keywords: self.keywords.clone(),
             generation: self.generation,
@@ -1790,7 +1862,7 @@ impl Inner {
 
     pub(super) async fn set_unread_rules(&self, rules: UnreadRules) -> Result<()> {
         let active = self.active().await?;
-        if active.unread_rules.borrow().rules == rules {
+        if active.unread_rules.borrow().given == rules {
             return Ok(());
         }
         let json = serde_json::to_string(&rules).context("storing the unread rules")?;
@@ -1803,15 +1875,32 @@ impl Inner {
             let current = active.unread_rules.borrow();
             (current.blocked_mentions().clone(), current.blocked_known())
         };
-        active.unread_rules.send_replace(Arc::new(
-            Rules::new_with_blocked(rules, blocked).with_blocked_known(known),
-        ));
+        let rules = Rules::with_settings(rules, &active.settings.current(), blocked);
+        active
+            .unread_rules
+            .send_replace(Arc::new(rules.with_blocked_known(known)));
         *guard += 1;
         Ok(())
     }
 }
 
 impl Active {
+    /// The account's settings may say something else than they did: the
+    /// rules that go by them do too.
+    pub(super) fn rules_follow_settings(&self) {
+        let mut guard = self.rules_lock.lock().unwrap();
+        let current = self.rules();
+        let settings = self.settings.current();
+        if in_force(&current.given, &settings) == current.rules {
+            return;
+        }
+        let blocked = current.blocked_mentions().clone();
+        let rules = Rules::with_settings(current.given.clone(), &settings, blocked);
+        self.unread_rules
+            .send_replace(Arc::new(rules.with_blocked_known(current.blocked_known())));
+        *guard += 1;
+    }
+
     pub(crate) fn rules(&self) -> Arc<Rules> {
         self.unread_rules.borrow().clone()
     }
@@ -2503,6 +2592,71 @@ mod tests {
                 .kinds
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn the_levels_and_keywords_are_the_account_s_where_the_ui_says_so() {
+        use dirac_protocol::notifications::SpecialLevel;
+        let given = UnreadRules {
+            defaults: LevelDefaults {
+                dm: MessageLevel::Ignore,
+                ..UnreadRules::default().defaults
+            },
+            keywords: vec!["given".to_owned()],
+            rooms: vec![room(None, true)],
+            ..UnreadRules::default()
+        };
+        let mut settings = AccountSettings::default();
+        let rules = |given: &UnreadRules, settings: &AccountSettings| {
+            let rules = Rules::with_settings(given.clone(), settings, Arc::default());
+            assert_eq!(&rules.given, given);
+            assert_eq!(rules.rules.rooms, given.rooms);
+            rules
+        };
+        settings.account.kept = SettingsKept::Something;
+        settings.account.values = [
+            ("levels.room", serde_json::json!("notifyLoud")),
+            ("levels.keyword", serde_json::json!("showPing")),
+            // Of a newer version, which this one does not know.
+            ("levels.atRoom", serde_json::json!("whisper")),
+        ]
+        .map(|(name, value)| (name.to_owned(), value))
+        .into();
+        settings.keywords = vec!["Engine".to_owned()];
+        assert_eq!(rules(&given, &settings).rules, given, "not said");
+
+        let given = UnreadRules {
+            from_settings: true,
+            ..given
+        };
+        let nothing_known = AccountSettings::default();
+        assert_eq!(rules(&given, &nothing_known).rules, given);
+        let followed = rules(&given, &settings);
+        let defaults = UnreadRules::default();
+        assert_eq!(
+            followed.rules.defaults,
+            LevelDefaults {
+                room: MessageLevel::NotifyLoud,
+                ..defaults.defaults
+            }
+        );
+        assert_eq!(
+            followed.rules.specials,
+            SpecialLevels {
+                keyword: SpecialLevel::ShowPing,
+                ..defaults.specials
+            }
+        );
+        assert_eq!(followed.rules.keywords, ["Engine"]);
+        assert_eq!(
+            followed.keywords,
+            matching::prepare_keywords(&settings.keywords)
+        );
+        // The levels are known, the encrypted part is not.
+        settings.keywords.clear();
+        assert_eq!(rules(&given, &settings).rules.keywords, ["given"]);
+        settings.account_private.kept = SettingsKept::Nothing;
+        assert_eq!(rules(&given, &settings).rules.keywords, [""; 0]);
     }
 
     #[test]

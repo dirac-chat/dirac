@@ -72,6 +72,75 @@ test('a year at the start of a line, or an escaped number, is text', () => {
   );
 });
 
+test('a long text full of marks is sent, and edits back as it was', () => {
+  const typed = '| my_file | 2 * 3 |\n'.repeat(1500).trimEnd();
+  const html = sent(typed);
+  assert.equal(edited(html), typed);
+  assert.equal(edited(html).split('\n').length, 1500);
+});
+
+test('signs in formatted words from another app, or from the toolbar, stay the signs they are', () => {
+  const html =
+    '<strong>snake_case_</strong> <i>2*3*4</i> <span data-mx-spoiler>a ~~b~~</span> ' +
+    '<code>a\\*b_c_</code><blockquote><u>_x_</u><br/></blockquote>';
+  const editor = htmlToEditorInput(html, true);
+  assert.equal(
+    trimCustomHtml(
+      toMatrixCustomHTML(editor, {
+        allowTextFormatting: true,
+        allowBlockMarkdown: true,
+        allowInlineMarkdown: true,
+      })
+    ),
+    html.replace('</code>', '</code><br/>')
+  );
+  assert.equal(toPlainText(editor, true).split('\n')[0], 'snake_case_ 2*3*4 a ~~b~~ a\\*b_c_');
+});
+
+test('whatever is typed is there again to edit, and goes out the same again', () => {
+  const texts = [
+    'plain words',
+    'one\n\n  two  spaces',
+    '**bold** *it* _it_ __under__ ~~gone~~ ||hidden|| `code`',
+    '**bold _and *more* of_ it**',
+    '||a `b` **c**||',
+    '``a`b`` and ```npm test```',
+    '[a **b**](https://example.org/c_(d)) https://example.org/*e*_f_',
+    '\\*a\\* \\_b\\_ \\`c\\` \\~~d~~ \\||e||',
+    'a \\ b \\\\ c \\d',
+    '____ ***** 2 * 3 * 4 my_file_name',
+    'a < b & c > d "e" \'f\' &amp; <b>g</b>',
+    '# One\n## Two\n### Three\ntext',
+    '\\# one\n\\> two\n\\- three\n\\1. four',
+    '> quoted **bold**\n> ||hidden||\nsaid',
+    '- one\n- **two**\n- `three`\nafter',
+    '5. five\n6. six',
+    '```js\nconst a = "*b*";\n\n  c < d;\n```\nafter',
+    '```\n# no title\n> no quote\n```',
+    '\u05E9\u05DC\u05D5\u05DD, **world** 🎉 :ship:',
+  ];
+  texts.forEach((text) => {
+    const html = sent(text);
+    const again = htmlToEditorInput(html, true);
+    // The plain text goes out without the backslashes that keep a sign from formatting.
+    const typed: Descendant[] = text
+      .split('\n')
+      .map((line) => ({ type: BlockType.Paragraph, children: [{ text: line }] }));
+    assert.equal(edited(html), toPlainText(typed, true).trimEnd());
+    assert.equal(
+      trimCustomHtml(
+        toMatrixCustomHTML(again, {
+          allowTextFormatting: true,
+          allowBlockMarkdown: true,
+          allowInlineMarkdown: true,
+        })
+      ),
+      html,
+      text
+    );
+  });
+});
+
 test('a spoiler from another app keeps its reason when it is edited', () => {
   const again = (html: string) =>
     trimCustomHtml(

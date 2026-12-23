@@ -95,26 +95,13 @@ const run = async () => {
     const start = performance.now();
     const note = (what) => {
       const pageState = document.querySelector('[data-testid="page-state"]')?.textContent;
-      events.push(
-        `${Math.round(performance.now() - start)}ms ${what} ` +
-          `depth=${window.history.state?.__diracModalHistoryDepth ?? 0} state=${pageState}`
-      );
+      events.push(`${Math.round(performance.now() - start)}ms ${what} state=${pageState}`);
       if (events.length > 40) events.shift();
     };
     ['touchstart', 'touchend', 'touchcancel'].forEach((type) =>
       window.addEventListener(type, () => note(type), true)
     );
-    window.addEventListener('popstate', () => note('popstate'));
     window.addEventListener('resize', () => note('resize'));
-    const { pushState, back } = window.history;
-    window.history.pushState = (...args) => {
-      note('pushState');
-      pushState.apply(window.history, args);
-    };
-    window.history.back = () => {
-      note('back');
-      back.apply(window.history);
-    };
     /** @type {any} */ (window).settingsNavEvents = events;
   });
   const explain = (wait) =>
@@ -125,7 +112,6 @@ const run = async () => {
           const layer = el?.parentElement?.parentElement;
           return {
             state: document.querySelector('[data-testid="page-state"]')?.textContent,
-            depth: window.history.state?.__diracModalHistoryDepth ?? 0,
             left: el?.getBoundingClientRect().left,
             transform: layer?.style.transform,
             transition: layer?.style.transition,
@@ -142,13 +128,6 @@ const run = async () => {
     explain(
       page.waitForFunction(
         (value) => document.querySelector('[data-testid="page-state"]')?.textContent === value,
-        expected
-      )
-    );
-  const depth = async (expected) =>
-    explain(
-      page.waitForFunction(
-        (value) => (history.state?.__diracModalHistoryDepth ?? 0) === value,
         expected
       )
     );
@@ -171,14 +150,12 @@ const run = async () => {
   await load();
   await page.getByRole('button', { name: 'Open settings', exact: true }).click();
   await state('menu');
-  await depth(1);
   await swipe(290, 500, 70, 500);
   await state('menu');
   assert.equal(await page.getByTestId('page').count(), 0, 'fresh menu cannot reveal empty content');
   assert.equal((await page.getByTestId('menu').boundingBox()).width, 390);
   await page.getByRole('button', { name: 'General', exact: true }).click();
   await state('page');
-  await depth(2);
   await position(0);
   const draft = page.getByRole('textbox', { name: 'Draft', exact: true });
   await draft.fill('unsaved draft');
@@ -189,7 +166,6 @@ const run = async () => {
   await swipe(70, 500, 285, 500);
   await state('menu');
   await position(334);
-  await depth(1);
   assert.equal(await page.getByTestId('page').evaluate((el) => el.scrollTop), 300);
   assert.equal(await page.getByTestId('main-nav-state').textContent(), 'closed');
   assert.equal(
@@ -199,7 +175,6 @@ const run = async () => {
   await swipe(285, 500, 70, 500);
   await state('page');
   await position(0);
-  await depth(2);
   assert.equal(await draft.inputValue(), 'unsaved draft');
   assert.equal(await page.getByTestId('page').evaluate((el) => el.scrollTop), 300);
   await swipe(70, 500, 110, 500, 400);
@@ -259,7 +234,6 @@ const run = async () => {
   await state('page');
   await position(0);
   await page.getByRole('button', { name: 'Open nested', exact: true }).click();
-  await depth(3);
   // Dispatch inside the child to check listener isolation without Chromium's
   // native horizontal overscroll invoking browser Back on the child itself.
   await page.getByRole('textbox', { name: 'Nested field' }).evaluate((el) => {
@@ -281,14 +255,11 @@ const run = async () => {
   await state('page');
   await page.evaluate(() => history.back());
   await page.getByRole('textbox', { name: 'Nested field' }).waitFor({ state: 'detached' });
-  await depth(2);
-  await page.evaluate(() => history.back());
+  await page.getByRole('button', { name: 'Back to menu', exact: true }).click();
   await state('menu');
   await position(334);
-  await depth(1);
   await page.touchscreen.tap(365, 500);
   await state('page');
-  await depth(2);
   await position(0);
   // The same 80 px fling, too short to toggle by distance, at 0.4 and then
   // 0.8 px/ms: only the faster one crosses the 0.5 px/ms that snaps the menu
@@ -339,47 +310,12 @@ const run = async () => {
   await page.keyboard.press('Enter');
   await state('page');
   await position(0);
-  // Model a delayed WebView history traversal: reopening must wait until the
-  // previous page entry is consumed, rather than pushing above a stale token.
-  await page.evaluate(() => {
-    const back = history.back.bind(history);
-    history.back = () => {
-      window.setTimeout(back, 80);
-    };
-  });
-  for (let i = 0; i < 5; i += 1) {
-    await page
-      .getByRole('button', { name: 'Back to menu', exact: true })
-      .evaluate((el) => el.click());
-    await state('menu');
-    await page.getByRole('button', { name: 'Account', exact: true }).evaluate((el) => el.click());
-    await state('page');
-    await depth(2);
-    await position(0);
-  }
-  await page.evaluate(() => history.back());
-  await state('menu');
-  await depth(1);
-  await page.evaluate(() => history.back());
-  await page.getByTestId('page-state').waitFor({ state: 'detached' });
-  await depth(0);
-  await load('?direct=0');
-  await page.getByRole('button', { name: 'Open settings', exact: true }).click();
-  await state('page');
-  await depth(2);
-  await position(0);
-  await page.evaluate(() => history.back());
-  await state('menu');
-  await depth(1);
-  await page.evaluate(() => history.back());
-  await page.getByTestId('page-state').waitFor({ state: 'detached' });
   // Landscape safe-area padding narrows the actual settings surface. The peek
   // must remain inside that surface, even though innerWidth includes the insets.
   await page.setViewportSize({ width: 740, height: 390 });
   await load('?direct=0');
   await page.getByRole('button', { name: 'Open settings', exact: true }).click();
-  await depth(2);
-  await page.locator('[data-mobile-fullscreen]').evaluate((el) => {
+  await page.getByTestId('frame').evaluate((el) => {
     el.style.paddingLeft = '44px';
     el.style.paddingRight = '44px';
   });
@@ -395,15 +331,15 @@ const run = async () => {
   const desktop = await browser.newPage({ viewport: { width: 1280, height: 900 } });
   desktop.on('pageerror', (error) => errors.push(error.message));
   const loadDesktop = await openHarness(desktop);
-  await loadDesktop('?mobile=false');
+  await loadDesktop('?mobile=false&direct=0');
   await desktop.getByRole('button', { name: 'Open settings', exact: true }).click();
   await desktop.getByTestId('page').waitFor();
   assert.equal(await desktop.getByRole('button', { name: 'Return to settings page' }).count(), 0);
-  await desktop.getByRole('button', { name: 'Back to menu', exact: true }).click();
-  await desktop.getByTestId('page').waitFor({ state: 'detached' });
+  // Side by side there is nothing to slide aside.
+  assert.equal(await desktop.getByTestId('menu').isVisible(), true);
   assert.deepEqual(errors, []);
   console.log(
-    'Settings swipes, retained input/scroll, gesture exclusions, history, nested surfaces, resize, and desktop checks passed.'
+    'Settings swipes, retained input and scroll, what a swipe leaves alone, nested surfaces, resize and the wide window passed.'
   );
 };
 try {

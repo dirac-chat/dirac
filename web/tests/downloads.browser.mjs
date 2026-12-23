@@ -42,6 +42,7 @@ import {
 } from './support/homeserver.mjs';
 import { sealedFile } from './support/sealedPicture.mjs';
 import { missingFor, openView, viewOfRun, watchPage } from './support/views.mjs';
+import { exportKeys, openSettings } from './support/openSettings.mjs';
 
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
 const accounts = JSON.parse(process.env.DIRAC_TEST_ACCOUNTS ?? '[]');
@@ -404,7 +405,7 @@ const main = async () => {
       .first()
       .click(PATIENCE);
     const profile = page.getByTestId('user-profile');
-    await profile.locator(`button:has(img[alt="${friend.userId}"])`).click(PATIENCE);
+    await profile.getByRole('button', { name: /^Picture of / }).click(PATIENCE);
     await page.getByRole('button', { name: 'Close image viewer' }).first().waitFor(PATIENCE);
     try {
       await saves(viewerDownload(), picture, /\.png$/);
@@ -475,12 +476,8 @@ const main = async () => {
     return (await savedBytes(download)).toString('utf8');
   };
   await step('the exported keys', async () => {
-    await page.getByTestId('account-tab').click(PATIENCE);
-    await page.getByRole('button', { name: 'Devices', exact: true }).click(PATIENCE);
-    const keys = page.getByTestId('local-backup');
-    await keys.getByRole('button', { name: 'Expand' }).click(PATIENCE);
-    await keys.locator('input[name="passwordInput"]').fill('a password for the file');
-    await keys.locator('input[name="confirmPasswordInput"]').fill('a password for the file');
+    await openSettings(page, 'Devices & Encryption', PATIENCE);
+    const keys = await exportKeys(page, 'a password for the file', PATIENCE);
     const exported = await savesText(
       keys.getByRole('button', { name: 'Export', exact: true }),
       'dirac-keys.txt'

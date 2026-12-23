@@ -37,7 +37,7 @@ await mainViewSuite((check) => {
       'Reply in Thread',
       'Read Receipts',
       'Copy Text',
-      "Hide User's Media",
+      'Hide media',
       'Copy Link',
       'Pin Message',
       'Delete',
@@ -616,9 +616,9 @@ await mainViewSuite((check) => {
     await page.keyboard.press('Enter');
     await eventually(async () => (await sent(view)).content?.['m.mentions'], { user_ids: [ADA] });
     await ada.click({ button: 'right' });
-    await view.over.getByText('@ada', { exact: true }).waitFor();
+    await view.over.getByText(ADA, { exact: true }).waitFor();
     await over.getByRole('button', { name: 'Message', exact: true }).waitFor();
     await page.keyboard.press('Escape');
-    await over.getByText('@ada', { exact: true }).waitFor({ state: 'detached' });
+    await over.getByText(ADA, { exact: true }).waitFor({ state: 'detached' });
   });
 });

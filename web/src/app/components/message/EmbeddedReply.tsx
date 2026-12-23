@@ -1,6 +1,7 @@
 import { Box, Text, as, color, toRem } from 'folds';
 import React, { MouseEventHandler, ReactNode, useMemo } from 'react';
 import { getEventDisplayBody, trimReplyFromBody } from '../../utils/room';
+import { hasSpoiler } from '../../utils/spoilers';
 import { LinePlaceholder } from './placeholder';
 import { randomNumberBetween } from '../../utils/common';
 import { MessageDeletedContent, MessageFailedContent, UtdContent } from './content';
@@ -29,12 +30,8 @@ const previewOf = (body: EventBody): ReactNode => {
         body.content && typeof body.content === 'object' && !Array.isArray(body.content)
           ? (body.content as Record<string, unknown>)
           : {};
-      const formattedBody =
-        content.format === 'org.matrix.custom.html' && typeof content.formatted_body === 'string'
-          ? content.formatted_body
-          : undefined;
-      if (formattedBody?.includes('data-mx-spoiler')) {
-        return scaleSystemEmojiWithSpoilers(formattedBody);
+      if (hasSpoiler(content.formatted_body)) {
+        return scaleSystemEmojiWithSpoilers(content.formatted_body);
       }
       const text = getEventDisplayBody(
         body.t === 'sticker' ? 'm.sticker' : body.eventType,

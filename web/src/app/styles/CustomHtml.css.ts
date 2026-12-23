@@ -1,6 +1,6 @@
-import { style } from '@vanilla-extract/css';
+import { globalStyle, style } from '@vanilla-extract/css';
 import { recipe } from '@vanilla-extract/recipes';
-import { color, config, DefaultReset, toRem } from 'folds';
+import { color, config, darkTheme, DefaultReset, lightTheme, toRem } from 'folds';
 import { diracColor } from '../../colors.css';
 import { ContainerColor } from './ContainerColor.css';
 
@@ -36,8 +36,8 @@ export const BlockQuote = style([
   DefaultReset,
   MarginSpaced,
   {
-    paddingLeft: config.space.S200,
-    borderLeft: `${config.borderWidth.B700} solid ${color.SurfaceVariant.ContainerLine}`,
+    paddingInlineStart: config.space.S200,
+    borderInlineStart: `${config.borderWidth.B700} solid ${color.SurfaceVariant.ContainerLine}`,
     fontStyle: 'italic',
   },
 ]);
@@ -68,18 +68,38 @@ export const Spoiler = recipe({
       padding: `0 ${config.space.S100}`,
       backgroundColor: color.SurfaceVariant.ContainerActive,
       borderRadius: config.radii.R300,
-      selectors: {
-        '&[aria-pressed=true]': {
-          color: 'transparent',
-        },
-      },
     },
   ],
   variants: {
-    active: {
+    closed: {
       true: {
-        color: 'transparent',
+        cursor: 'pointer',
       },
+    },
+    // As large as what is in it, also where that is more than words in a line.
+    holds: {
+      picture: { display: 'inline-block', maxWidth: '100%' },
+      blocks: { display: 'block' },
+    },
+  },
+});
+/** What is in a closed spoiler takes its place, and nothing of it is seen, heard or copied. */
+export const SpoilerClosed = style({
+  visibility: 'hidden',
+  userSelect: 'none',
+  WebkitUserSelect: 'none',
+});
+
+/** Text, and links in it, in colors of their own for each theme (`inkStyle`). */
+export const OwnInk = style({
+  selectors: {
+    [`:root.${lightTheme} &`]: {
+      color: 'var(--ink-light)',
+      vars: { '--tc-link': 'var(--ink-link-light)' },
+    },
+    [`:root.${darkTheme} &`]: {
+      color: 'var(--ink-dark)',
+      vars: { '--tc-link': 'var(--ink-link-dark)' },
     },
   },
 });
@@ -102,6 +122,8 @@ export const CodeBlockHeader = style([
     gap: config.space.S200,
   },
 ]);
+/** What its sender calls the code: in the letters of the code, not in the app's. */
+export const CodeBlockName = style([CodeFont, { fontWeight: config.fontWeight.W400 }]);
 export const CodeBlockLines = style({
   flexShrink: 0,
 });
@@ -130,12 +152,34 @@ export const List = style([
   MarginSpaced,
   {
     padding: `0 ${config.space.S100}`,
-    paddingLeft: config.space.S600,
+    paddingInlineStart: config.space.S600,
   },
 ]);
 
-/** The widest a picture within the text of a message is, in pixels. */
+// Lists and quotes further within each other than anyone writes them go no
+// further in, so that there is room for their words on a phone.
+const MOST_INDENTED = 6;
+globalStyle(`:is(${List}, ${BlockQuote}) `.repeat(MOST_INDENTED + 1).trim(), {
+  paddingInlineStart: 0,
+  borderInlineStartWidth: 0,
+});
+
+/** A table is as wide as its words need, and scrolls in its message when that is too wide. */
+export const TableScroll = style([MarginSpaced, { maxWidth: '100%', overflowX: 'auto' }]);
+export const Table = style({ borderCollapse: 'collapse' });
+globalStyle(`${Table} :is(td, th)`, {
+  padding: `${config.space.S100} ${config.space.S200}`,
+  border: `${config.borderWidth.B300} solid ${color.SurfaceVariant.ContainerLine}`,
+  // Only a word that is longer than a cell may be is broken.
+  wordBreak: 'normal',
+  overflowWrap: 'break-word',
+  maxWidth: toRem(320),
+  textAlign: 'start',
+});
+
+/** The largest a picture within the text of a message is, in pixels. */
 export const IMG_MAX_WIDTH = 296;
+export const IMG_MAX_HEIGHT = 640;
 
 export const InlinePicture = style([
   DefaultReset,
@@ -150,6 +194,8 @@ export const InlinePictureImg = style([
   DefaultReset,
   {
     maxWidth: '100%',
+    maxHeight: toRem(IMG_MAX_HEIGHT),
+    objectFit: 'contain',
     borderRadius: config.radii.R300,
   },
 ]);
@@ -229,6 +275,7 @@ export const EmoticonBase = style([
     display: 'inline-block',
     padding: '0.05rem',
     height: '1em',
+    maxWidth: '100%',
     verticalAlign: 'middle',
   },
 ]);
@@ -243,6 +290,7 @@ export const Emoticon = recipe({
 
       height: '1em',
       minWidth: '1em',
+      maxWidth: '100%',
       fontSize: '1.33em',
       lineHeight: '1em',
       verticalAlign: 'middle',
@@ -271,6 +319,9 @@ export const EmoticonImg = style([
   DefaultReset,
   {
     height: '1em',
+    // As wide as its picture is for this height, but not wider than ten others.
+    maxWidth: 'min(100%, 10em)',
+    objectFit: 'contain',
     cursor: 'default',
   },
 ]);
@@ -288,10 +339,4 @@ export const NotificationTextMatch = style({
   backgroundColor: 'rgba(250, 166, 26, 0.24)',
   borderBottom: '1px solid rgba(250, 166, 26, 0.5)',
   borderRadius: '2px',
-  selectors: {
-    '[data-mx-spoiler][aria-pressed=true] &': {
-      backgroundColor: 'transparent',
-      borderColor: 'transparent',
-    },
-  },
 });

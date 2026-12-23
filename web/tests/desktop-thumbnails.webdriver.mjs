@@ -13,7 +13,7 @@ import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { device, png } from './support/homeserver.mjs';
 import { desktopPlatform } from './support/desktopPlatform.mjs';
-import { prefetchSettings } from './support/prefetchSettings.mjs';
+import { desktopSettings } from './support/desktopSettings.mjs';
 import { sealedPicture } from './support/sealedPicture.mjs';
 import { elementId, eventually, webdriver } from './support/webdriver.mjs';
 
@@ -141,9 +141,9 @@ try {
   }
   session = await platform.start(wd, app);
   await signIn();
-  const settings = prefetchSettings({ js, clickText });
-  await settings.open();
-  await settings.set(true);
+  const settings = desktopSettings({ js });
+  await settings.open('Storage');
+  await settings.set('prefetch', true);
   await settings.close();
 
   const picture = png(900, 'noise');

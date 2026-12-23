@@ -1,14 +1,19 @@
 import { useCallback, useEffect, useSyncExternalStore } from 'react';
 import { useSignIn } from '../../backend/hooks';
-import { useSetting } from '../state/hooks/settings';
-import { settingsAtom } from '../state/settings';
+import { useSetting } from '../state/preferences';
 import { useMediaClient } from './useMediaClient';
 import { useTheme } from './useTheme';
 import type { MediaClient } from '../utils/media/mediaClient';
 import { findAvatarImage } from '../utils/media/avatarImages';
 import { loadAvatarMedia } from '../utils/media/loadAvatarMedia';
 import { extractVividHue, NAME_HUE_SAMPLE_SIZE, nameColor } from '../utils/nameHue';
-import { getNameHue, setNameHue, subscribeNameHue, touchNameHue } from '../utils/nameHueStore';
+import {
+  NameHue,
+  getNameHue,
+  setNameHue,
+  subscribeNameHue,
+  touchNameHue,
+} from '../utils/nameHueStore';
 import { createHueQueue } from '../utils/pictureHueQueue';
 import { onSignInsChanged } from '../state/signIns';
 
@@ -103,22 +108,15 @@ onSignInsChanged(({ ended }) =>
 const NO_SUBSCRIPTION = () => () => undefined;
 
 /**
- * The color of a name drawn from the profile picture `mxc`, when the
- * setting is on and the picture has a usable hue; `undefined` otherwise,
- * for the name to keep the color it has. A picture not read yet is read
- * after paint, and its hue remembered for the sign-in. A name is colored
- * through `useNameColor`, never with this alone.
+ * The hue of the profile picture `mxc`: `null` for one without a usable
+ * color, `undefined` until it is known. A picture not read yet is read after
+ * paint, and its hue remembered for the sign-in.
  */
-export const usePictureNameColor = (
-  mxc: string | undefined,
-  enabled = true
-): string | undefined => {
-  const [on] = useSetting(settingsAtom, 'pictureNameColors');
+export const usePictureHue = (mxc: string | undefined, enabled = true): NameHue | undefined => {
   // Hues are kept per sign-in: none is read or shown before it is known.
   const signIn = useSignIn();
   const mx = useMediaClient();
-  const { kind } = useTheme();
-  const active = on && enabled && signIn !== undefined && !!mxc?.startsWith('mxc://');
+  const active = enabled && signIn !== undefined && !!mxc?.startsWith('mxc://');
   const subscribe = useCallback(
     (listener: () => void) => subscribeNameHue(signIn as string, mxc as string, listener),
     [signIn, mxc]
@@ -137,5 +135,21 @@ export const usePictureNameColor = (
       }
     } else queue.request({ key, signIn: signIn as string, mxc: mxc as string, mx });
   }, [active, known, signIn, mxc, mx]);
+  return hue;
+};
+
+/**
+ * The color of a name drawn from the profile picture `mxc`, when the
+ * setting is on and the picture has a usable hue; `undefined` otherwise,
+ * for the name to keep the color it has. A name is colored through
+ * `useNameColor`, never with this alone.
+ */
+export const usePictureNameColor = (
+  mxc: string | undefined,
+  enabled = true
+): string | undefined => {
+  const [on] = useSetting('pictureNameColors');
+  const { kind } = useTheme();
+  const hue = usePictureHue(mxc, on && enabled);
   return typeof hue === 'number' ? nameColor(hue, kind) : undefined;
 };

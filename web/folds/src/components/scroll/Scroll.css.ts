@@ -139,8 +139,11 @@ export const Scroll = recipe({
       Horizontal: {
         overflowX: "scroll",
       },
+      // Room for the bar is always kept, and the bar is there only when there is
+      // something to scroll: some systems draw an empty one of their own.
       Vertical: {
-        overflowY: "scroll",
+        overflowY: "auto",
+        scrollbarGutter: "stable",
       },
       Both: {
         overflow: "scroll",

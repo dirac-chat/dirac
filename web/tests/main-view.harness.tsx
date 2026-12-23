@@ -29,12 +29,13 @@ import { createRouter } from '../src/app/pages/Router';
 import { queryClient } from '../src/app/state/queryClient';
 import { installTouchFocusGuard } from '../src/app/utils/touchFocusGuard';
 import { exposeMockBackend } from './support/mockBackend';
-import { World, WorldControl, WorldStart, controlOf } from './support/world';
+import { CallControl, CallWorld, callControlOf } from './support/callWorld';
+import { World, WorldControl, controlOf } from './support/world';
 
 declare global {
   interface Window {
     world: WorldControl;
-    worldStart?: WorldStart;
+    calls: CallControl;
   }
 }
 
@@ -46,6 +47,15 @@ const config: ClientConfig = {
 const world = new World(window.worldStart);
 exposeMockBackend(world.backend);
 window.world = controlOf(world);
+// `?calls` gives the homeserver a call server and the world a voice room;
+// `?calls=none` the room alone, and with `?calls=unreachable` nobody can say.
+window.calls = callControlOf(
+  new CallWorld(world, new URLSearchParams(window.location.search).get('calls'))
+);
+// What a suite changes before the app starts, on every load of the page.
+window.worldAtStart?.forEach(([method, ...given]) => {
+  (window.world[method] as (...all: unknown[]) => unknown)(...given);
+});
 
 function MainView() {
   const screenSize = useScreenSize();

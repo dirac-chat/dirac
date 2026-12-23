@@ -1778,6 +1778,78 @@ fn turning_message_content_off_takes_the_text_out_of_what_shows() {
 }
 
 #[test]
+fn an_account_that_stays_quiet_shows_nothing_and_what_it_showed_goes() {
+    let recorder = Arc::new(Recorder::default());
+    tauri::async_runtime::block_on(async {
+        let notifier = desktop(&recorder).await;
+        announce(&notifier, &notification("!a", "$1")).await;
+        notifier.show_event(ANA, "!a", "$1").await.unwrap();
+        // Another account's choice closes only what that one may have left.
+        let closed = |accounts: &[&str]| -> Vec<Close> {
+            let account = |one: &&str| Close::Account {
+                account: (*one).into(),
+            };
+            accounts.iter().map(account).collect()
+        };
+        notifier.set_quiet(vec![BO.into()]).await;
+        assert_eq!(*recorder.closed.lock().unwrap(), closed(&[BO]));
+        notifier.set_quiet(vec![ANA.into(), BO.into()]).await;
+        assert_eq!(*recorder.closed.lock().unwrap(), closed(&[BO, ANA]));
+        announce(&notifier, &notification("!a", "$2")).await;
+        assert!(notifier.show_event(ANA, "!a", "$2").await.is_err());
+        // Said again it closes nothing more.
+        notifier.set_quiet(vec![ANA.into(), BO.into()]).await;
+        assert_eq!(recorder.closed.lock().unwrap().len(), 2);
+        notifier.set_quiet(Vec::new()).await;
+        announce(&notifier, &notification("!a", "$3")).await;
+        notifier.show_event(ANA, "!a", "$3").await.unwrap();
+        assert_eq!(recorder.shown.lock().unwrap().len(), 2);
+    });
+}
+
+#[test]
+fn a_quiet_account_s_event_is_skipped_where_the_notifier_decides() {
+    let mut state = state_with(vec![room("!a", "Alpha", 1)]);
+    let event = notification("!a", "$1");
+    let decided = |state: &State| decide(state, ANA, &event, false, 1);
+    assert!(matches!(decided(&state), Decision::Show(_)));
+    state.quiet.insert(ANA.into());
+    assert_eq!(decided(&state), Decision::Skip);
+}
+
+#[test]
+fn the_accounts_that_stay_quiet_are_kept_for_the_next_run() {
+    let dir = temp_dir("quiet-accounts");
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join(SETTINGS_FILE);
+    let new = || {
+        Notifier::new(
+            Arc::new(Recorder::default()),
+            Trigger::Native,
+            Some(dir.clone()),
+        )
+    };
+    let quiet = |notifier: &Notifier| notifier.state.lock().unwrap().quiet.clone();
+    // What an earlier version kept names none: every account notifies.
+    std::fs::write(&file, br#"{"enabled":true,"sound":false,"content":true}"#).unwrap();
+    let notifier = new();
+    assert!(quiet(&notifier).is_empty());
+    tauri::async_runtime::block_on(notifier.set_quiet(vec![ANA.into()]));
+    let next = new();
+    assert_eq!(quiet(&next), HashSet::from([ANA.to_owned()]));
+    // The switches beside it stay as they were.
+    assert_eq!(next.settings(), notifier.settings());
+    tauri::async_runtime::block_on(next.set_settings(Settings {
+        sound: true,
+        ..next.settings()
+    }));
+    assert_eq!(quiet(&new()), HashSet::from([ANA.to_owned()]));
+    std::fs::write(&file, b"{not json").unwrap();
+    assert!(quiet(&new()).is_empty());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn switches_that_cannot_be_read_show_no_message_content() {
     let dir = temp_dir("unreadable-switches");
     let file = dir.join(SETTINGS_FILE);

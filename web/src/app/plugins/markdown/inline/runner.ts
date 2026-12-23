@@ -1,62 +1,52 @@
-import { MatchResult, replaceMatch } from '../internal';
+import { MatchResult } from '../internal';
 import { InlineMDParser, InlineMDRule } from './type';
 
-/**
- * Runs a single markdown rule on the provided text.
- *
- * @param text - The text to parse.
- * @param rule - The markdown rule to run.
- * @param parse - A function that run the parser on remaining parts.
- * @returns The text with the markdown rule applied or `undefined` if no match is found.
- */
-export const runInlineRule = (
-  text: string,
-  rule: InlineMDRule,
-  parse: InlineMDParser
-): string | undefined => {
-  const matchResult = rule.match(text);
-  if (matchResult) {
-    const content = rule.html(parse, matchResult);
-    return replaceMatch(text, matchResult, content, (txt) => [parse(txt)]).join('');
-  }
-  return undefined;
-};
+/** The next match of a rule, and where in the whole text it starts. */
+type Found = { match: MatchResult | null; at: number };
 
 /**
- * Runs multiple rules at the same time to better handle nested rules.
- * Rules will be run in the order they appear.
+ * Runs rules on the provided text, one match after the other: at any place
+ * the rule that matches first from there, and of those that match at the same
+ * place the one listed first.
  *
  * @param text - The text to parse.
  * @param rules - The markdown rules to run.
- * @param parse - A function that run the parser on remaining parts.
- * @returns The text with the markdown rules applied or `undefined` if no match is found.
+ * @param parse - A function that runs the parser on what a match holds.
+ * @param between - What becomes of the text before, between and after the matches.
+ * @returns The text with the markdown rules applied.
  */
 export const runInlineRules = (
   text: string,
   rules: InlineMDRule[],
-  parse: InlineMDParser
-): string | undefined => {
-  const matchResults = rules.map((rule) => rule.match(text));
-
-  let targetRule: InlineMDRule | undefined;
-  let targetResult: MatchResult | undefined;
-
-  for (let i = 0; i < matchResults.length; i += 1) {
-    const currentResult = matchResults[i];
-    if (currentResult && typeof currentResult.index === 'number') {
-      if (
-        !targetResult ||
-        (typeof targetResult?.index === 'number' && currentResult.index < targetResult.index)
-      ) {
-        targetResult = currentResult;
-        targetRule = rules[i];
+  parse: InlineMDParser,
+  between: (txt: string) => string = (txt) => txt
+): string => {
+  const parts: string[] = [];
+  let done = 0;
+  // Looked for again only once it is passed: a long text is read about once
+  // per rule, however many matches it has.
+  const found = new Map<InlineMDRule, Found>();
+  for (;;) {
+    let first: InlineMDRule | undefined;
+    for (let index = 0; index < rules.length; index += 1) {
+      const rule = rules[index];
+      let next = found.get(rule);
+      if (!next || (next.match && next.at < done)) {
+        const match = rule.match(text.slice(done));
+        next = { match, at: done + (match?.index ?? 0) };
+        found.set(rule, next);
       }
+      const best = first && found.get(first);
+      if (next.match && (!best || next.at < best.at)) first = rule;
     }
+    const { match, at = 0 } = (first && found.get(first)) ?? {};
+    if (!first || !match) break;
+    if (at > done) parts.push(between(text.slice(done, at)));
+    parts.push(first.html(parse, match));
+    done = at + match[0].length;
+    // Marks right behind an address are part of it only as long as it is not taken.
+    if (match[0].includes('://')) found.clear();
   }
-
-  if (targetRule && targetResult) {
-    const content = targetRule.html(parse, targetResult);
-    return replaceMatch(text, targetResult, content, (txt) => [parse(txt)]).join('');
-  }
-  return undefined;
+  if (done < text.length) parts.push(between(text.slice(done)));
+  return parts.join('');
 };

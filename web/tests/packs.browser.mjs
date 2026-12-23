@@ -6,6 +6,12 @@
 import assert from 'node:assert/strict';
 import { chromium, firefox, webkit } from 'playwright-core';
 import { device, eventually, png } from './support/homeserver.mjs';
+import {
+  closeSettings,
+  openRoomSettings,
+  openSettings,
+  settingRow,
+} from './support/openSettings.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
@@ -74,62 +80,64 @@ const run = async () => {
     .getByText('Studio', { exact: true })
     .click(PATIENCE);
   await page.getByTestId('room-title').getByText('Studio', { exact: true }).waitFor(PATIENCE);
-  await page.getByRole('button', { name: 'More options' }).click();
-  await page.getByRole('button', { name: 'Room Settings', exact: true }).click();
-  await page.getByRole('button', { name: 'Emojis & Stickers', exact: true }).click();
-  await page.getByText('Cats', { exact: true }).waitFor(PATIENCE);
+  const settings = await openRoomSettings(page, 'Emojis & Stickers', PATIENCE);
+  const pack = (name) => settings.getByRole('heading', { name, exact: true });
+  await pack('Cats').waitFor(PATIENCE);
 
   // A new pack is made there, and reaches the homeserver.
-  await page.locator('input[name="nameInput"]').fill('Dogs');
-  await page.getByRole('button', { name: 'Create', exact: true }).click();
-  await page.getByText('Dogs', { exact: true }).waitFor(PATIENCE);
+  // Its own page opens, with the way back to the list.
+  const create = async (name) => {
+    await settings.getByRole('textbox', { name: 'Name of the new pack' }).fill(name);
+    await settings.getByRole('button', { name: 'Create', exact: true }).click();
+    await settings.getByRole('textbox', { name: 'Name of the pack' }).waitFor(PATIENCE);
+  };
+  const toList = async () => {
+    await settings.getByRole('button', { name: 'Back to Emojis & Stickers' }).click();
+    await pack('Cats').waitFor(PATIENCE);
+  };
+  await create('Dogs');
+  await toList();
+  await pack('Dogs').waitFor(PATIENCE);
   await eventually(async () => (await packsOf()).some((pack) => pack.name === 'Dogs'));
 
   // A pack named `sync` has the state key `sync`. It is read from the
   // homeserver before it is edited or deleted, and that read is no classic
   // sync: both work.
-  const packButton = (name, button) =>
-    page
-      .getByText(name, { exact: true })
-      .locator(`xpath=ancestor::*[.//button[normalize-space()="${button}"]][1]`)
-      .getByRole('button', { name: button, exact: true });
-  await page.locator('input[name="nameInput"]').fill('sync');
-  await page.getByRole('button', { name: 'Create', exact: true }).click();
-  await page.getByText('sync', { exact: true }).waitFor(PATIENCE);
+  await create('sync');
   await eventually(async () =>
     (await packsOf()).some((pack) => pack.key === 'sync' && pack.name === 'sync')
   );
-  await packButton('sync', 'View').click();
-  await page.getByText('Images Usage', { exact: true }).waitFor(PATIENCE);
-  await page.getByRole('button', { name: 'Edit', exact: true }).click();
-  await page.locator('input[name="nameInput"]').fill('Synced');
-  await page.getByRole('button', { name: 'Save', exact: true }).click();
-  await page.getByRole('button', { name: 'Apply Changes', exact: true }).click();
+  await toList();
+  await settings.getByRole('button', { name: 'Edit sync', exact: true }).click(PATIENCE);
+  await settings.getByRole('textbox', { name: 'Name of the pack' }).fill('Synced');
+  await settings.getByRole('button', { name: 'Save', exact: true }).click();
   await eventually(
     async () => (await packsOf()).some((pack) => pack.key === 'sync' && pack.name === 'Synced'),
     PATIENCE
   );
-  await page.getByRole('button', { name: 'Emojis & Stickers', exact: true }).last().click();
-  await page.getByText('Synced', { exact: true }).waitFor(PATIENCE);
-  await packButton('Synced', 'Delete…').click();
-  await page.getByRole('button', { name: 'Delete packs', exact: true }).click();
+  await settings.getByRole('button', { name: 'Delete the pack…' }).click(PATIENCE);
+  await page
+    .getByTestId('settings-question')
+    .getByRole('button', { name: 'Delete the pack' })
+    .click();
   await eventually(
     async () => (await packsOf()).some((pack) => pack.key === 'sync' && pack.name === undefined),
     PATIENCE
   );
-  await page.getByText('Synced', { exact: true }).waitFor({ state: 'detached', ...PATIENCE });
+  await toList();
+  await pack('Synced').waitFor({ state: 'detached', ...PATIENCE });
 
   // A pack opens with its pictures, each under its shortcode.
-  await page
-    .getByText('Cats', { exact: true })
-    .locator('xpath=ancestor::*[.//button[normalize-space()="View"]][1]')
-    .getByRole('button', { name: 'View', exact: true })
-    .click();
-  await page.getByText('Images Usage', { exact: true }).waitFor(PATIENCE);
-  await page.locator('img[alt="cat"]').first().waitFor(PATIENCE);
-  await page.getByText('cat', { exact: true }).first().waitFor(PATIENCE);
-  await page.keyboard.press('Escape');
-  await page.keyboard.press('Escape');
+  await settings.getByRole('button', { name: 'Edit Cats', exact: true }).click(PATIENCE);
+  await settings.getByText(':cat:', { exact: true }).waitFor(PATIENCE);
+  await eventually(
+    () =>
+      settings
+        .locator('img')
+        .evaluateAll((images) => images.some((image) => image.naturalWidth > 0)),
+    PATIENCE
+  );
+  await closeSettings(page, PATIENCE);
 
   // What the pack holds is offered in the room's composer.
   await page.locator('[data-editable-name="RoomInput"]').click();
@@ -141,16 +149,14 @@ const run = async () => {
 
   // The app's settings have the personal pack, and the packs of rooms can be
   // enabled everywhere: the choice lands in the account's data.
-  await page.getByTestId('account-tab').click();
-  await page.getByRole('button', { name: 'Emojis & Stickers', exact: true }).click();
-  await page.getByText('Personal Pack', { exact: true }).waitFor(PATIENCE);
-  await page.getByText('Favorite Packs', { exact: true }).waitFor(PATIENCE);
-  await page.getByRole('button', { name: 'Select', exact: true }).click();
-  await page.getByText('Room Packs', { exact: true }).waitFor(PATIENCE);
-  await page.getByText('Studio', { exact: true }).last().waitFor(PATIENCE);
-  await page.getByRole('button', { name: 'Select All', exact: true }).click();
-  await page.getByText('Save', { exact: true }).click();
-  await page.getByRole('button', { name: 'Apply Changes', exact: true }).click();
+  await openSettings(page, 'Emojis & Stickers');
+  await settingRow(page, 'ownPack').waitFor(PATIENCE);
+  for (const name of ['Cats', 'Dogs']) {
+    // eslint-disable-next-line no-await-in-loop
+    await settingRow(page, 'packs')
+      .getByRole('switch', { name: `Use ${name} everywhere` })
+      .click(PATIENCE);
+  }
   await eventually(async () => {
     const enabled = await me.getAccountData('im.ponies.emote_rooms').catch(() => undefined);
     const keys = Object.keys(enabled?.rooms?.[studio] ?? {});

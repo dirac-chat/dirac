@@ -398,8 +398,10 @@ await mainViewSuite((define) => {
     await list.toggle.click();
     await list.text('With a search index, older mentions show at once.').waitFor();
     await list.button('Search index').click();
-    await view.over.getByText('Search Index').first().waitFor();
+    const settings = view.page.getByRole('heading', { name: 'Media & Search' });
+    await settings.waitFor();
     await view.page.keyboard.press('Escape');
+    await settings.waitFor({ state: 'detached' });
     await list.lists('$note-255');
     await list.button('Search further back').click();
     await list.text('Back to the start of the room').waitFor();

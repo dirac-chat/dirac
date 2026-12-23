@@ -13,6 +13,10 @@ use crate::{
     },
     envelope::{Down, Up},
     qr::{LinkDeviceParams, LoginQrParams, QrCheckCodeParams, QrLogin},
+    settings::{
+        AccountSettings, OfferSettingsParams, OfferedSetting, SetSettingsParams, SettingChange,
+        SettingsOf, SettingsOffered,
+    },
     verification::{QrCode, ScanVerificationParams},
 };
 
@@ -213,6 +217,80 @@ impl fmt::Debug for QrCheckCodeParams {
     }
 }
 
+// Settings: what the user chose is theirs, and a keyword is in the name of
+// its entry, so names go as well.
+
+impl fmt::Debug for SettingChange {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SettingChange")
+            .field("change", &HIDDEN)
+            .finish()
+    }
+}
+
+impl fmt::Debug for SetSettingsParams {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SetSettingsParams")
+            .field("changes", &self.changes.len())
+            .finish()
+    }
+}
+
+impl fmt::Debug for OfferedSetting {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OfferedSetting")
+            .field("offered", &HIDDEN)
+            .finish()
+    }
+}
+
+impl fmt::Debug for OfferSettingsParams {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OfferSettingsParams")
+            .field("part", &self.part)
+            .field("values", &self.values.len())
+            .field("later", &self.later)
+            .finish()
+    }
+}
+
+impl fmt::Debug for SettingsOffered {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SettingsOffered")
+            .field("outcome", &self.outcome)
+            .field("differs", &self.differs.len())
+            .finish()
+    }
+}
+
+impl fmt::Debug for SettingsOf {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SettingsOf")
+            .field("values", &self.values.len())
+            .field("kept", &self.kept)
+            .field("state", &self.state)
+            .field("differs", &self.differs.len())
+            .field("careful", &self.careful)
+            .field("locked", &self.locked)
+            .field("waiting", &self.waiting)
+            .field("problem", &self.problem)
+            .field("note", &self.note)
+            .finish()
+    }
+}
+
+impl fmt::Debug for AccountSettings {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AccountSettings")
+            .field("you", &self.you)
+            .field("you_private", &self.you_private)
+            .field("account", &self.account)
+            .field("account_private", &self.account_private)
+            .field("keywords", &HIDDEN)
+            .finish()
+    }
+}
+
 impl fmt::Debug for Up {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -390,6 +468,44 @@ mod tests {
                 }
             ),
             format!("{:?}", RecoverParams { key: secret.into() }),
+            // A keyword, in the name of its entry and as a value.
+            format!(
+                "{:?}",
+                SetSettingsParams {
+                    changes: vec![SettingChange {
+                        key: format!("keyword:{secret}"),
+                        value: json!(secret),
+                        age: 0,
+                    }],
+                }
+                .changes
+            ),
+            format!(
+                "{:?}",
+                OfferSettingsParams {
+                    part: crate::settings::SettingsPart::AccountPrivate,
+                    values: vec![OfferedSetting {
+                        key: format!("keyword:{secret}"),
+                        value: json!(secret),
+                        chosen: true,
+                        age: None,
+                    }],
+                    later: false,
+                }
+                .values
+            ),
+            format!(
+                "{:?}",
+                AccountSettings {
+                    keywords: vec![secret.into()],
+                    account_private: SettingsOf {
+                        values: [("keywordMatch".to_owned(), json!(secret))].into(),
+                        differs: vec![format!("keyword:{secret}")],
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                }
+            ),
             format!(
                 "{:?}",
                 EnableRecoveryParams {

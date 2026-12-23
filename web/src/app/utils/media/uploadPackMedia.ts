@@ -27,7 +27,6 @@ export class PackUploadSession {
       controller: AbortController;
       maxBytes: number;
       authentication: boolean;
-      existingMxc?: string;
       onProgress?: (percent: number) => void;
     }
   ): Promise<PackImage> {
@@ -65,7 +64,7 @@ export class PackUploadSession {
         if (url) await loadCachedMedia('pack', buildMediaCacheKey({ url }), async () => file);
         return contentUri;
       };
-      const url = options.existingMxc ?? (await uploadFile(media.file));
+      const url = await uploadFile(media.file);
       const info = { ...media.info };
       if (media.thumbnail && media.thumbnail.file.size <= maxBytes) {
         try {

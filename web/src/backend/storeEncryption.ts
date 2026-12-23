@@ -35,7 +35,7 @@ export const storeEncryptionText = (
       if (encryption.conversionFailed) return `Not encrypted yet. ${encryption.reason}.`;
       return `Not encrypted: Dirac has no keychain or keyring that keeps the key on this computer (${encryption.reason}). It encrypts the data on a later start once one does, such as GNOME Keyring or KWallet with a login keyring.`;
     case 'notYet':
-      return 'Not encrypted on this system yet: Dirac keeps the data on this computer as earlier versions did. A later version encrypts it.';
+      return 'Not encrypted on this system yet.';
     default:
       return undefined;
   }

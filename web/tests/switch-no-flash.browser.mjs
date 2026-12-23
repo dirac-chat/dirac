@@ -56,7 +56,7 @@ async function sample(page, label, action, expected = {}) {
             .find((line) => /^(?:[\d.,]+[kKmM]? )?Members$/.test(line));
           const title =
             roomTitle()?.textContent?.trim() ||
-            document.querySelector('[data-testid="space-lobby"] h2')?.textContent?.trim();
+            document.querySelector('[data-testid="browse-rooms"] h2')?.textContent?.trim();
           const held = seen('[data-testid="timeline-handoff"]:not(:empty)');
           const placeholder = seen('[data-timeline-loading]') && !held;
           const timelineText =
@@ -84,9 +84,11 @@ async function sample(page, label, action, expected = {}) {
             roomList: seen('[data-room-id], [data-testid="space-room-list"]'),
             call: seen('[aria-label="Join Call"]'),
             notificationsLoading: seen('[data-testid="notifications-loading"]'),
-            invitesSorting: seen('[data-testid="invites-sorting"]'),
-            newChatForm: seen('input[name="userIdInput"]'),
-            settings: document.body.innerText.includes(legacyBuild ? 'Permissions' : 'Room Access'),
+            invitesWaiting: seen('[data-testid="inbox-invites"] [data-waiting]'),
+            newChatForm: seen('[data-testid="new-chat"]'),
+            settings: legacyBuild
+              ? document.body.innerText.includes('Permissions')
+              : !!document.querySelector('[data-testid="settings"]'),
             sameComposer: oldComposer?.isConnected,
             sameMembers: oldMembers?.isConnected,
             sameHeader: oldHeader?.isConnected,
@@ -541,11 +543,11 @@ try {
       .getByTestId('home-room-list')
       .getByRole('link', { name: 'Notifications', exact: true });
     await sample(page, 'direct chat to notifications', () => notifications.click(), inHome);
-    await page.getByText('Notification Messages', { exact: true }).waitFor(wait);
+    await page.getByRole('heading', { name: 'Notifications', exact: true }).waitFor(wait);
     const invites = page.getByTestId('home-room-list').getByRole('link', { name: /^Invites/ });
     await sample(page, 'notifications to invites', () => invites.click(), {
       ...inHome,
-      invitesSorting: false,
+      invitesWaiting: false,
     });
     await page.getByText('Switch Invite', { exact: true }).waitFor(wait);
     await sample(page, 'invites to direct chat', () => chatRow.click(), inHome);
@@ -580,7 +582,9 @@ try {
   await more.click();
   const settings = page.getByRole('button', { name: 'Room Settings', exact: true });
   await sample(page, 'room to settings', () => settings.click(), { noMembers: false });
-  await page.getByText(legacy ? 'Permissions' : 'Room Access', { exact: true }).waitFor(wait);
+  await (legacy ? page.getByText('Permissions', { exact: true }) : page.getByTestId('settings'))
+    .first()
+    .waitFor(wait);
   await sample(page, 'settings to room', () => page.keyboard.press('Escape'), { noMembers: false });
   await composer.waitFor(wait);
 
@@ -588,7 +592,7 @@ try {
   const s2Tab = page.locator(`[data-id="${s2}"]`).first();
   const homeTab = legacy ? page.getByRole('button').first() : page.getByTestId('home-tab');
   await s1Tab.waitFor(wait);
-  // The preference also controls the member list on a space's lobby.
+  // The preference also controls the member list on a space's page.
   await toggleMembers(true);
   await sample(page, 'Home to space', () => s1Tab.click(), { noMembers: false });
   if (!legacy) await members.getByText('2 Members', { exact: true }).waitFor(wait);

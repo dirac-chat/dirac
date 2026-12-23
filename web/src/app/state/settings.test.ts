@@ -18,8 +18,11 @@ globals.window = { navigator: { userAgent: 'node' } };
 
 const loadSettings = async (stored?: Record<string, unknown>): Promise<Settings> => {
   const mod = await import('./settings');
+  const { settings } = await import('./preferences/store');
   store.clear();
   if (stored) store.set('settings', JSON.stringify(stored));
+  // As at a start: nothing is left of what this page showed before.
+  settings.device.forget();
   return mod.getSettings();
 };
 
@@ -103,6 +106,12 @@ test('avatar optimization defaults on and keeps an independent opt-out', async (
 
 test('drops the retired display choices from stored settings and never writes them back', async () => {
   const mod = await import('./settings');
+  const retired = [
+    'twitterEmoji',
+    'roundAvatars',
+    'followingConversationAvatarStack',
+    'legacyUsernameColor',
+  ];
   const stored = {
     twitterEmoji: false,
     roundAvatars: true,
@@ -112,13 +121,13 @@ test('drops the retired display choices from stored settings and never writes th
     messageSpacing: '200',
   };
   const settings = await loadSettings(stored);
-  mod.RETIRED_SETTINGS.forEach((key) => assert.equal(key in settings, false, key));
+  retired.forEach((key) => assert.equal(key in settings, false, key));
   // The other choices are kept as they were.
   assert.equal(settings.hour24Clock, true);
   assert.equal(settings.messageSpacing, '200');
   mod.setSettings(settings);
   const written = JSON.parse(store.get('settings') ?? '{}') as Record<string, unknown>;
-  mod.RETIRED_SETTINGS.forEach((key) => assert.equal(key in written, false, key));
+  retired.forEach((key) => assert.equal(key in written, false, key));
   assert.equal(written.hour24Clock, true);
 });
 

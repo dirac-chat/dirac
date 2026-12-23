@@ -1,15 +1,17 @@
 // Escape in a dialog's text field, on a desktop, against a real homeserver:
-// it closes the dialog (Invite, Report, Join with Address, Add Account, Room
-// and Space Settings while their name is edited, Jump to Time) and the emoji
-// board, also while that loads, as it does with the focus anywhere else in them; a field's open
-// suggestion list closes first and the dialog with the next Escape. Escape
-// there never reads the room behind (the room's own reads are held, so that
-// only Escape could read it). It needs what the `app` suite needs; see the
-// README.
+// it closes the dialog (Invite, Report, Join with Address, Add Account, Jump
+// to Time), the settings of a room and of a space, and the emoji board, also
+// while that loads, as it does with the focus anywhere else in them; a
+// field to invite someone is emptied first, and the box closed with the next
+// Escape. Escape there never reads the room behind (the room's own reads are
+// held, so that only Escape could read it). It needs what the `app` suite
+// needs; see the README.
 import assert from 'node:assert/strict';
 import { launchBackendBrowser } from './support/backendBrowser.mjs';
 import { device, goOnUnverified } from './support/homeserver.mjs';
+import { openPage, openSettings, settingRow, settingsOf } from './support/openSettings.mjs';
 import { installReadControls } from './support/readControls.mjs';
+import { inviteField } from './support/invitePeople.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
@@ -89,8 +91,8 @@ try {
     (await controls('reads')).filter(
       (read) => read.roomId === roomId && read.method === 'room.markRead'
     ).length;
-  // What `overlayOpen` (utils/dom.ts) counts: anything in the portal but a
-  // tooltip.
+  // What `overlayOpen` (utils/dom.ts) counts: the settings, and anything in
+  // the portal but a tooltip.
   const overlays = () =>
     page.evaluate(
       () =>
@@ -98,7 +100,9 @@ try {
           (child) =>
             !child.matches('[role="tooltip"]') &&
             !(child.children.length === 1 && child.firstElementChild?.matches('[role="tooltip"]'))
-        ).length + document.querySelectorAll('[data-vaul-drawer][data-state="open"]').length
+        ).length +
+        document.querySelectorAll('[data-vaul-drawer][data-state="open"], [data-testid="settings"]')
+          .length
     );
   const header = page.locator('header').filter({ has: page.getByTestId('room-title') });
   const openRoom = async () => {
@@ -112,19 +116,14 @@ try {
     await header.getByRole('button', { name: 'More options' }).click();
     await page.getByText(item, { exact: true }).last().click();
   };
-  const edit = () =>
-    page
-      .locator('#portalContainer')
-      .getByRole('button', { name: 'Edit', exact: true })
-      .first()
-      .click();
+  const settings = settingsOf(page);
 
   const cases = {
     Invite: async () => fromMenu('Invite'),
     'Jump to Time': async () => fromMenu('Jump to Time'),
     'Room Settings': async () => {
       await fromMenu('Room Settings');
-      await edit();
+      await openPage(page, 'Overview', PATIENCE);
     },
     Report: async () => {
       await page.getByText('Something to report').first().click({ button: 'right' });
@@ -142,7 +141,7 @@ try {
         .first()
         .click({ button: 'right' });
       await page.getByText('Space Settings', { exact: true }).last().click();
-      await edit();
+      await openPage(page, 'Overview', PATIENCE);
     },
     'emoji board': async () => {
       await page.getByRole('button', { name: /emoji/i }).last().click();
@@ -197,7 +196,12 @@ try {
     await eventually(async () => (await overlays()) > 0, `${name} opens`);
     const field = page
       .locator(
-        '#portalContainer input:visible:not([type="checkbox"]):not([type="radio"]), #portalContainer textarea:visible'
+        ['#portalContainer', '[data-testid="settings"]']
+          .flatMap((where) => [
+            `${where} input:visible:not([type="checkbox"]):not([type="radio"])`,
+            `${where} textarea:visible`,
+          ])
+          .join(', ')
       )
       .first();
     // eslint-disable-next-line no-await-in-loop
@@ -214,7 +218,12 @@ try {
     // eslint-disable-next-line no-await-in-loop
     await page.keyboard.press('Escape');
     // eslint-disable-next-line no-await-in-loop
-    await eventually(async () => (await overlays()) === 0, `${name} closes on Escape`);
+    await eventually(async () => (await overlays()) === 0, `${name} closes on Escape`).catch(
+      async (error) => {
+        await page.screenshot({ path: `tmp/dialog-escape-${name.replace(/ /g, '-')}.png` });
+        throw error;
+      }
+    );
     // eslint-disable-next-line no-await-in-loop
     await pause(SETTLE);
     // eslint-disable-next-line no-await-in-loop
@@ -324,76 +333,65 @@ try {
   await eventually(async () => (await overlays()) === 0, 'Report closes from outside the field');
   results['typed Report reason'] = 'kept through composition and plain Escapes';
 
-  // A field's open suggestions close first; the typed text stays.
+  // Inviting: the first Escape empties the field, the next closes the box. One
+  // in a written reason goes back to the field, with the reason kept.
   await openRoom();
   await fromMenu('Invite');
-  const userId = page.locator('input[name="userIdInput"]');
-  await userId.waitFor(PATIENCE);
-  await userId.pressSequentially(contact.userId.slice(1, 8), { delay: 50 });
-  const localpart = contact.userId.slice(1, contact.userId.indexOf(':'));
-  const suggestion = page
-    .locator('#portalContainer')
-    .getByRole('button', { name: new RegExp(localpart) });
-  await suggestion.first().waitFor(PATIENCE);
-  await page.keyboard.press('Escape');
-  await suggestion.first().waitFor({ state: 'detached', ...PATIENCE });
-  await pause(SETTLE);
-  assert.ok((await overlays()) > 0, 'the first Escape closed the suggestions only');
+  const people = inviteField(page);
+  await people.waitFor(PATIENCE);
+  await people.pressSequentially(contact.userId.slice(1, 8), { delay: 50 });
+  await page.getByRole('option', { name: new RegExp(contact.userId) }).waitFor(PATIENCE);
+  await page.keyboard.press('Enter');
+  const why = page.getByPlaceholder('Reason (optional)');
+  await why.fill('For the hatch');
   await page.keyboard.press('Escape');
   await pause(SETTLE);
-  assert.equal(await userId.inputValue(), contact.userId.slice(1, 8), 'the typed ID was kept');
-  await leaveField();
+  assert.equal(await why.inputValue(), 'For the hatch', 'the reason was kept');
+  await people.pressSequentially('someone', { delay: 50 });
   await page.keyboard.press('Escape');
-  await eventually(async () => (await overlays()) === 0, 'Invite closes from outside the field');
-  results['Invite suggestions'] = 'suggestions closed, typed text kept';
+  await pause(SETTLE);
+  assert.equal(await people.inputValue(), '', 'the first Escape emptied the field');
+  assert.ok((await overlays()) > 0, 'and no more');
+  await page.keyboard.press('Escape');
+  await eventually(async () => (await overlays()) === 0, 'Invite closes with the next');
+  results['Invite field'] = 'emptied first, closed with the next Escape';
 
   // The editors with unsaved text: Escape with part of the text selected
   // keeps Settings and the text.
+  const stateEditor = page.getByTestId('json-dialog');
   const editors = {
     'room topic': {
       open: async () => {
         await openRoom();
         await fromMenu('Room Settings');
-        await edit();
+        await openPage(page, 'Overview', PATIENCE);
       },
-      field: 'textarea[name="topicTextArea"]',
+      field: settings.getByRole('textbox', { name: 'Topic of the room', exact: true }),
     },
     'display name': {
-      open: async () => {
-        await page
-          .getByTestId('client-rail')
-          .getByRole('button', { name: 'Settings' })
-          .last()
-          .click();
-        await page
-          .locator('#portalContainer')
-          .getByText('Account', { exact: true })
-          .first()
-          .click();
-      },
-      field: 'input[name="displayNameInput"]',
+      open: async () => openSettings(page, 'Account', PATIENCE),
+      field: settingRow(page, 'displayName').getByRole('textbox'),
     },
     'room state editor': {
       open: async () => {
         await openRoom();
+        await openSettings(page, 'About', PATIENCE);
+        const developer = settingRow(page, 'developer').getByRole('switch');
+        if ((await developer.getAttribute('aria-checked')) !== 'true') await developer.click();
+        await page.keyboard.press('Escape');
+        await settings.waitFor({ state: 'detached', ...PATIENCE });
         await fromMenu('Room Settings');
-        const settings = page.locator('#portalContainer');
-        await settings.getByText('Developer Tools', { exact: true }).first().click();
-        const enable = settings.getByRole('switch', { name: 'Enable Developer Tools' });
-        await enable.waitFor(PATIENCE);
-        if ((await enable.getAttribute('aria-checked')) !== 'true') await enable.click();
-        await settings.getByRole('button', { name: 'Expand', exact: true }).first().click();
-        await settings.getByText('m.room.name', { exact: true }).first().click();
-        await settings.locator('#m\\.room\\.name').getByRole('button', { name: 'Default' }).click();
-        await settings.getByRole('button', { name: 'Edit', exact: true }).click();
+        await openPage(page, 'Advanced', PATIENCE);
+        await settings.getByRole('button', { name: 'Show the state events' }).click(PATIENCE);
+        await settings.getByRole('button', { name: 'm.room.name', exact: true }).click(PATIENCE);
       },
-      field: 'textarea[name="contentTextArea"]',
+      field: stateEditor.getByRole('textbox', { name: 'Content' }),
     },
   };
   for (const [name, editor] of Object.entries(editors)) {
     // eslint-disable-next-line no-await-in-loop
     await editor.open();
-    const field = page.locator(editor.field);
+    const { field } = editor;
     // eslint-disable-next-line no-await-in-loop
     await field.waitFor(PATIENCE);
     // eslint-disable-next-line no-await-in-loop
@@ -420,10 +418,7 @@ try {
       // A save the editor refuses (the text is not JSON any more) leaves the
       // text unsaved: the focus back in it, Escape still keeps it.
       // eslint-disable-next-line no-await-in-loop
-      await page
-        .locator('#portalContainer')
-        .getByRole('button', { name: 'Save', exact: true })
-        .click();
+      await stateEditor.getByRole('button', { name: 'Save', exact: true }).click();
       // eslint-disable-next-line no-await-in-loop
       await pause(SETTLE);
       // eslint-disable-next-line no-await-in-loop
@@ -441,10 +436,7 @@ try {
       // A save that is accepted: the text is saved, and Escape in the field
       // closes Settings.
       // eslint-disable-next-line no-await-in-loop
-      await page
-        .locator('#portalContainer')
-        .getByRole('button', { name: 'Save', exact: true })
-        .click();
+      await settingRow(page, 'displayName').getByRole('button', { name: 'Save' }).click();
       // eslint-disable-next-line no-await-in-loop
       await eventually(
         async () =>
@@ -471,6 +463,15 @@ try {
     await leaveField();
     // eslint-disable-next-line no-await-in-loop
     await page.keyboard.press('Escape');
+    if (name === 'room state editor') {
+      // The editor alone; the settings under it close with the next one.
+      // eslint-disable-next-line no-await-in-loop
+      await stateEditor.waitFor({ state: 'detached', ...PATIENCE });
+      // eslint-disable-next-line no-await-in-loop
+      assert.equal(await settings.count(), 1, `${name}: Escape closed the settings with it`);
+      // eslint-disable-next-line no-await-in-loop
+      await page.keyboard.press('Escape');
+    }
     // eslint-disable-next-line no-await-in-loop
     await eventually(
       async () => (await overlays()) === 0,

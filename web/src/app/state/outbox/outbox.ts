@@ -22,6 +22,9 @@ type JotaiStore = ReturnType<typeof createStore>;
  * - `failed`: preparing or handing over a file failed; terminal until the
  *   user retries, which picks up at the first event the backend does not
  *   have yet.
+ * - `withdrawn`: the user took back what the backend does not have yet while
+ *   its draft held something newer. It is not sent and holds nothing up; it
+ *   waits until the user puts it back in the message box or deletes it.
  *
  * An entry holds its room's place in the send order from the moment it is
  * submitted: a text message sent while an entry of its room is on the card
@@ -33,7 +36,7 @@ type JotaiStore = ReturnType<typeof createStore>;
  * written down on this device (see `journal.ts`) and taken up again at the
  * next start.
  */
-export type OutboxEntryStatus = 'preparing' | 'failed';
+export type OutboxEntryStatus = 'preparing' | 'failed' | 'withdrawn';
 
 /** Whether a restart finds the entry: being written, written, or not. */
 export type OutboxJournalState = 'pending' | 'written' | 'unwritten';
@@ -229,6 +232,18 @@ export const createTextOutboxEntry = (
 export const cancelOutboxEntry = (store: JotaiStore, entry: OutboxEntry): void => {
   store.set(outboxAtom, { type: 'REMOVE', id: entry.id });
 };
+
+/** Withdraws the entry as `cancelOutboxEntry` does, and keeps what it says for the user. */
+export const withdrawOutboxEntry = (store: JotaiStore, entry: OutboxEntry): void => {
+  store.set(outboxAtom, {
+    type: 'PATCH',
+    id: entry.id,
+    patch: { status: 'withdrawn', error: undefined, failure: undefined, retryAt: undefined },
+  });
+};
+
+/** Whether the entry is still to be sent, and what comes after it waits. */
+export const isToBeSent = (entry: OutboxEntry): boolean => entry.status !== 'withdrawn';
 
 /** Prepares a failed entry again, from the first event the backend lacks. */
 export const resumeOutboxEntry = (store: JotaiStore, entry: MediaOutboxEntry): void => {

@@ -1,5 +1,5 @@
 import { hostFileUrl } from '../../backend/hostFile';
-import { jsonMistake } from './jsonMistake';
+import { pageCovered } from './pageCover';
 import { isMacWebKit, isWebKit } from './user-agent';
 
 // Events, focus and what lies over the page
@@ -29,13 +29,16 @@ const isTooltip = (element: Element): boolean =>
     element.firstElementChild?.getAttribute('role') === 'tooltip');
 
 /** Whether a dialog, a menu or a sheet is open: an Escape is theirs then. */
-export const overlayOpen = (): boolean => {
+export const dialogOpen = (): boolean => {
   const overlays = Array.from(document.getElementById('portalContainer')?.children ?? []);
   return (
     overlays.some((overlay) => !isTooltip(overlay)) ||
     document.querySelector('[data-vaul-drawer][data-state="open"]') !== null
   );
 };
+
+/** Whether something open over the client's page takes an Escape: a dialog, or the settings. */
+export const overlayOpen = (): boolean => pageCovered() || dialogOpen();
 
 // Scrolling, in layout offsets: the list and its child must have the same
 // offset parent.
@@ -429,16 +432,6 @@ export const tryDecodeURIComponent = (encodedURIComponent: string): string => {
     // A `%` that begins no character: it is meant as it stands.
   }
   return text;
-};
-
-/**
- * Where the mistake is that `JSON.parse` found: in `text` if it is given, or
- * else where the browser's message says, which many do not.
- */
-export const syntaxErrorPosition = (error: SyntaxError, text?: string): number | undefined => {
-  if (text !== undefined) return jsonMistake(text);
-  const [, position] = /\bposition (\d+)/.exec(error.message) ?? [];
-  return position === undefined ? undefined : Number(position);
 };
 
 /** Whether the browser's present permission to notify is this one. */

@@ -50,7 +50,7 @@ type Result<M extends CommandName> = Commands[M]['result'];
 export type CommandHandler<M extends CommandName> = (
   params: Params<M>,
   account: string | undefined,
-  requestId: number,
+  requestId: number
 ) => Result<M> | Promise<Result<M>>;
 
 /** A command the page ran, as the backend received it. */
@@ -81,7 +81,7 @@ export const deferred = <T,>(): Deferred<T> => {
 export const backendError = (
   code: BackendErrorData['code'],
   message: string,
-  matrix?: BackendErrorData['matrix'],
+  matrix?: BackendErrorData['matrix']
 ): BackendError => new BackendError({ code, message, matrix });
 
 const toErrorData = (error: unknown): BackendErrorData => {
@@ -125,7 +125,7 @@ abstract class Fixture {
     if (this.holdSnapshots) return;
     this.backend.deliver(
       { t: 'snap', sub: sub.id, seq: sub.seq, data: this.snapshotData() },
-      sub.client,
+      sub.client
     );
     // eslint-disable-next-line no-param-reassign
     sub.seq += 1;
@@ -141,9 +141,14 @@ abstract class Fixture {
     Array.from(this.subs).forEach((sub) => {
       this.backend.deliver(
         { t: 'snap', sub: sub.id, seq: sub.seq + 1, data: this.snapshotData() },
-        sub.client,
+        sub.client
       );
     });
+  }
+
+  /** Leaves the stream open without a snapshot until `resume`. */
+  wait() {
+    this.holdSnapshots = true;
   }
 
   resume() {
@@ -162,9 +167,7 @@ abstract class Fixture {
 
   /** Ends every open subscription with an error, as a backend that gave up. */
   end(error: BackendErrorData) {
-    this.subs.forEach((sub) =>
-      this.backend.deliver({ t: 'end', sub: sub.id, error }, sub.client),
-    );
+    this.subs.forEach((sub) => this.backend.deliver({ t: 'end', sub: sub.id, error }, sub.client));
     this.subs.clear();
   }
 }
@@ -273,10 +276,10 @@ type AnyFixture = Fixture;
 export type FixtureOf<S extends StreamName> = S extends ValueStream
   ? ValueFixture<S>
   : S extends KeyedStream
-    ? KeyedFixture<S>
-    : S extends ListStream
-      ? ListFixture<S>
-      : never;
+  ? KeyedFixture<S>
+  : S extends ListStream
+  ? ListFixture<S>
+  : never;
 
 const shapeOf = (fixture: AnyFixture): 'value' | 'keyed' | 'list' => {
   if (fixture instanceof ValueFixture) return 'value';
@@ -377,7 +380,7 @@ export class MockBackend {
       'accounts',
       {},
       undefined,
-      undefined,
+      undefined
     ) as KeyedStore<AccountSummary>;
     this.replica.retain(accounts);
     this.app = {
@@ -434,11 +437,11 @@ export class MockBackend {
     stream: StreamName,
     params: unknown,
     account: string | null | undefined,
-    fixture: F,
+    fixture: F
   ): F {
     this.fixtures.set(
       this.key(stream, params, this.accountOf(account)),
-      this.checked(stream, fixture),
+      this.checked(stream, fixture)
     );
     return fixture;
   }
@@ -456,7 +459,7 @@ export class MockBackend {
     stream: S,
     params: Streams[S]['params'],
     value: Streams[S]['snapshot'],
-    account?: string | null,
+    account?: string | null
   ): ValueFixture<S> {
     return this.add(stream, params, account, new ValueFixture<S>(this, value));
   }
@@ -465,7 +468,7 @@ export class MockBackend {
     stream: S,
     params: Streams[S]['params'],
     items: ReadonlyArray<ItemOf<S>>,
-    account?: string | null,
+    account?: string | null
   ): KeyedFixture<S> {
     const meta = STREAMS[stream] as { key: string };
     return this.add(stream, params, account, new KeyedFixture<S>(this, meta.key, items));
@@ -475,7 +478,7 @@ export class MockBackend {
     stream: S,
     params: Streams[S]['params'],
     items: ReadonlyArray<ItemOf<S>>,
-    account?: string | null,
+    account?: string | null
   ): ListFixture<S> {
     return this.add(stream, params, account, new ListFixture<S>(this, items));
   }
@@ -489,11 +492,11 @@ export class MockBackend {
     factory: (
       params: Streams[S]['params'],
       account: string | undefined,
-      backend: MockBackend,
-    ) => FixtureOf<S> | undefined,
+      backend: MockBackend
+    ) => FixtureOf<S> | undefined
   ): this {
     this.factories.set(stream, (params, account) =>
-      factory(params as Streams[S]['params'], account, this),
+      factory(params as Streams[S]['params'], account, this)
     );
     return this;
   }
@@ -508,7 +511,7 @@ export class MockBackend {
   fixture<S extends StreamName>(
     stream: S,
     params: Streams[S]['params'],
-    account?: string | null,
+    account?: string | null
   ): FixtureOf<S> | undefined {
     return this.lookup(stream, params, account) as FixtureOf<S> | undefined;
   }
@@ -522,7 +525,7 @@ export class MockBackend {
   private lookup(
     stream: StreamName,
     params: unknown,
-    account: string | null | undefined,
+    account: string | null | undefined
   ): AnyFixture | undefined {
     const resolved = this.accountOf(account);
     const key = this.key(stream, params, resolved);
@@ -588,7 +591,7 @@ export class MockBackend {
               sub: up.id,
               error: { code: 'bad_request', message: `No fixture for the ${up.stream} stream` },
             },
-            client,
+            client
           );
           break;
         }
@@ -616,7 +619,7 @@ export class MockBackend {
     method: string,
     params: unknown,
     account: string | undefined,
-    client: Transport,
+    client: Transport
   ) {
     this.calls.push({ method, params, account });
     const handler = this.handlers.get(method);
@@ -629,7 +632,7 @@ export class MockBackend {
           ok: false,
           error: { code: 'bad_request', message: `No fixture for the ${method} command` },
         },
-        client,
+        client
       );
       return;
     }
@@ -637,7 +640,7 @@ export class MockBackend {
       .then(() => handler(params as never, account, id))
       .then(
         (result) => this.deliver({ t: 'res', id, ok: true, result }, client),
-        (error) => this.deliver({ t: 'res', id, ok: false, error: toErrorData(error) }, client),
+        (error) => this.deliver({ t: 'res', id, ok: false, error: toErrorData(error) }, client)
       );
   }
 }
@@ -648,7 +651,7 @@ export class MockBackend {
  */
 export const fixtureMediaClient = (
   userId: string,
-  picture = '/tests/fixtures/pack-media/small.png',
+  picture = '/tests/fixtures/pack-media/small.png'
 ): MediaClient => ({
   getHomeserverUrl: () => 'https://matrix.example.org',
   getUserId: () => userId,

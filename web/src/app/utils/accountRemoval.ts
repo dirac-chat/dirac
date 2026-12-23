@@ -22,6 +22,8 @@ import { forgetEncUrlPreview } from '../state/encUrlPreview';
 import { forgetNotificationDeliveries } from '../notifications/delivery';
 import { forgetHistoryShares } from '../state/historyShare';
 import { forgetNameHues } from './nameHueStore';
+import { settings } from '../state/preferences';
+import { forgetUnreadable } from '../state/preferences/oldStore';
 import { takeAccountStorage } from '../state/accountStorage';
 import { dropAccountQueries } from '../state/accountQueries';
 import { forgetMovedTexts } from '../state/room/movedTexts';
@@ -63,6 +65,8 @@ const forgetPageData = (retired: Retired, accountGone: boolean) => {
   forgetAccountMessages(account);
   // Its answer about link previews in encrypted rooms.
   forgetEncUrlPreview(account);
+  // Settings that could not be read, which may hold its keywords.
+  forgetUnreadable();
   // Which events it was told about.
   forgetNotificationDeliveries(account);
   // What came of its invites' history keys.
@@ -151,6 +155,8 @@ export const sweepRetired = (backend: SweepBackend): Promise<void> => {
     const now = state.listedUsers.length === 0 && (await backend.client.request('app.state', {}));
     if (now && now.listedUsers.length === 0) {
       window.localStorage.clear();
+      // The page forgets them too, and never writes them back.
+      settings.emptied();
       // Which sign-ins ended stays known to every tab, so none writes back
       // what it kept of one.
       keepEndedSignIns();
@@ -176,9 +182,13 @@ export const watchRetired = (
       .map((summary) => `${summary.account}\n${summary.signIn ?? ''}`)
       .sort()
       .join('\n\n');
+  // In every tab, not only the one that empties the storage.
+  const tellSettings = () => settings.someoneIsIn(backend.accounts.all().length > 0);
   let listed = new Set(key().split('\n\n'));
+  tellSettings();
   sweepRetired(backend);
   backend.accounts.subscribe(() => {
+    tellSettings();
     const now = new Set(key().split('\n\n'));
     const left = [...listed].some((one) => !now.has(one));
     listed = now;

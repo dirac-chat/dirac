@@ -42,6 +42,7 @@ export const REPEAT: { [M in keyof Commands]: Rule<M> } = {
   'accounts.setLabel': 'repeat',
   'accounts.setActive': 'repeat',
   'push.setToken': 'repeat',
+  'storage.use': 'read',
   'prefetch.state': 'read',
   // Replaces the settings, and cleaning to a smaller size again changes nothing.
   'prefetch.setSettings': 'repeat',
@@ -137,6 +138,11 @@ export const REPEAT: { [M in keyof Commands]: Rule<M> } = {
   'search.reset': 'repeat',
   'search.setIndexing': 'repeat',
   'room.checkMembership': 'repeat',
+  // A change keeps its age: told twice, the later one says the same.
+  'settings.set': 'repeat',
+  // What the account has by then settles a second offer.
+  'settings.offer': 'repeat',
+  'settings.choose': 'repeat',
   'account.setData': 'repeat',
   'account.arrange': 'repeat',
   'account.listData': 'read',

@@ -154,45 +154,6 @@ export const withoutUnchecked = (
     return !source || !unchecked.has(sourceKey(source));
   });
 
-/** A run of neighboring rows of one room, as the inbox shows it. */
-export type GroupOfRows = { roomId: string; eventIds: string[] };
-
-/**
- * A key for each group that stays with it while the list changes around it:
- * a group keeps the key of the group its rows were in before (`previous`, by
- * `${roomId} ${eventId}`), whatever came, went or moved above it or inside
- * it. A new group is keyed by its room, or by its room and first row when
- * another group of the room holds that key. Returns the keys and the map to
- * pass as `previous` next time.
- */
-export const groupKeys = (
-  groups: GroupOfRows[],
-  previous: ReadonlyMap<string, string>
-): { keys: string[]; byRow: Map<string, string> } => {
-  const used = new Set<string>();
-  const keys: (string | undefined)[] = groups.map((group) => {
-    const inherited = group.eventIds
-      .map((eventId) => previous.get(`${group.roomId} ${eventId}`))
-      .find((key) => key !== undefined && !used.has(key));
-    if (inherited !== undefined) used.add(inherited);
-    return inherited;
-  });
-  groups.forEach((group, index) => {
-    if (keys[index] !== undefined) return;
-    let key = used.has(group.roomId) ? `${group.roomId} ${group.eventIds[0] ?? ''}` : group.roomId;
-    for (let n = 1; used.has(key); n += 1) key = `${group.roomId} ${group.eventIds[0] ?? ''} ${n}`;
-    used.add(key);
-    keys[index] = key;
-  });
-  const byRow = new Map<string, string>();
-  groups.forEach((group, index) =>
-    group.eventIds.forEach((eventId) =>
-      byRow.set(`${group.roomId} ${eventId}`, keys[index] as string)
-    )
-  );
-  return { keys: keys as string[], byRow };
-};
-
 /** Who sent the event a notification is about. */
 const senderOf = (notification: ListedNotification): string | undefined => {
   const event = notification.event as { sender?: unknown } | null;

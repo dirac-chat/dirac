@@ -258,6 +258,41 @@ await mainViewSuite((check) => {
       }
     );
 
+    // A click goes to what is under the pointer at that moment, which can be
+    // between a change of the page and the frame that would put it right. The
+    // answer that nothing is older is shown at once, the messages that came
+    // with it in the next frame.
+    check(
+      `what joins above the message being read never moves it, not even before a frame${on}`,
+      { screen },
+      async (view) => {
+        await view.row('Trail Notes').waitFor();
+        await view.world('hold', 'timeline.paginate');
+        await view.world('lateLoaded');
+        await view.page.evaluate((hash) => {
+          window.location.hash = hash;
+        }, `/home/${TRAIL}/$note-40`);
+        await view.sees(view.message('Trail note 40'), 'the linked message');
+        await view.settled('Trail note');
+        await view.timeline.evaluate((timeline) => {
+          const row = timeline.querySelector('[data-message-id="$note-40"]');
+          const top = () => Math.round(row.getBoundingClientRect().top);
+          window.stood = [top()];
+          new MutationObserver(() => {
+            if (window.stood.at(-1) !== top()) window.stood.push(top());
+          }).observe(timeline, { childList: true, subtree: true });
+        });
+        await view.world('release', 'timeline.paginate');
+        const placeholders = view.timeline.locator('[data-older-placeholders]');
+        await placeholders.waitFor({ state: 'detached' });
+        await view.world('bringLoaded', TRAIL);
+        await view.message('Trail note 60').waitFor({ state: 'attached' });
+        await view.settled('Trail note');
+        const stood = await view.page.evaluate(() => window.stood);
+        assert.deepEqual(stood, [stood[0]], 'where the message stood after each change');
+      }
+    );
+
     check(
       `what is read stays in its place as messages come and go below${on}`,
       { screen },

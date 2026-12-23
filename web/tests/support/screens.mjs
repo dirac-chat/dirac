@@ -70,7 +70,7 @@ const fromHeader = (name, item) => async (app) => {
   else await fromRoomMenu(item)(app);
 };
 
-/** Every page of a settings dialog, one after the other. */
+/** The pages of the settings given, one after the other. */
 const settingsPages = (...names) =>
   Object.fromEntries(
     names.map((name, index) => [
@@ -82,16 +82,16 @@ const settingsPages = (...names) =>
       },
     ])
   );
-/** The members are a page of these settings only on a phone. */
-const PLACE_SETTINGS = {
-  ...settingsPages('General', 'Permissions', 'Emojis & Stickers', 'Developer Tools'),
-  members: async (app) => {
-    if (app.wide) return false;
-    await app.back();
-    await app.press('Members');
-    return true;
-  },
-};
+const PLACE_PAGES = [
+  'Overview',
+  'Access',
+  'Members',
+  'Permissions',
+  'Emojis & Stickers',
+  'Advanced',
+];
+const ROOM_SETTINGS = settingsPages('Notifications', 'Media & Search', ...PLACE_PAGES);
+const SPACE_SETTINGS = settingsPages(...PLACE_PAGES);
 const settingsPage = (name) => async (app) => {
   await app.press('Settings');
   await app.press(name);
@@ -108,7 +108,7 @@ export const SCREENS = [
       'add a room': then(press('Add a room')),
       'add a space': then(press('Add')),
       'room menu': then((app) => app.pressRight(/^Nest locations/, 'link')),
-      'space menu': then((app) => app.pressRight('Field Notes')),
+      'space menu': then((app) => app.pressRight(/^Field Notes/)),
       'rooms collapsed': then(press('Rooms')),
       'rail collapsed': press('Collapse Wren'),
     },
@@ -166,7 +166,7 @@ export const SCREENS = [
   { name: 'room-invite', path: GENERAL, open: fromRoomMenu('Invite') },
   { name: 'room-jump-to-time', path: GENERAL, open: fromRoomMenu('Jump to Time') },
   { name: 'room-leave', path: GENERAL, open: fromRoomMenu('Leave Room') },
-  { name: 'room-pinned', path: GENERAL, open: fromHeader('Pinned messages', /^Pinned Messages/) },
+  { name: 'room-pinned', path: GENERAL, open: fromHeader(/^Pinned messages/, /^Pinned Messages/) },
   { name: 'room-mentions', path: GENERAL, open: fromHeader('Recent mentions', 'Recent Mentions') },
   {
     name: 'room-search',
@@ -327,8 +327,14 @@ export const SCREENS = [
     sweep: true,
     states: {
       'space menu': (app) => app.press(app.wide ? 'Space options' : 'More options'),
-      'add a room': then(press('Add Room')),
-      'add a space': then(press('Add Space')),
+      add: then(press(/^Add to /)),
+      arrange: then(async (app) => {
+        if (app.wide) await app.press('Arrange');
+        else {
+          await app.press('More options');
+          await app.press('Arrange rooms', 'menuitem');
+        }
+      }),
     },
   },
   { name: 'lobby-not-joined', path: OTHER_LOBBY },
@@ -338,8 +344,8 @@ export const SCREENS = [
     name: 'lobby-existing-room',
     path: LOBBY,
     open: async (app) => {
-      await app.press('Add Room');
-      await app.press('Existing Room');
+      await app.press(/^Add to /);
+      await app.press('Existing room', 'menuitem');
     },
   },
 
@@ -350,12 +356,11 @@ export const SCREENS = [
     name: 'explore-server',
     path: '/explore/example.net/',
     sweep: true,
-    states: { 'page limit': press('Page Limit: 24') },
   },
   { name: 'explore-loading', path: '/explore/example.net/', with: ['exploreLoading'] },
   { name: 'explore-fails', path: '/explore/example.net/', with: ['exploreFails'], open: giveUp },
   { name: 'explore-empty', path: '/explore/example.net/', with: ['exploreEmpty'] },
-  { name: 'explore-add-server', path: '/explore/', open: press('Add Server') },
+  { name: 'explore-add-server', path: '/explore/', open: press('Add server') },
 
   // Notifications, invites and search.
   { name: 'notifications', path: '/home/notifications/', sweep: true },
@@ -371,7 +376,6 @@ export const SCREENS = [
     name: 'invites',
     path: '/home/invites/',
     sweep: true,
-    states: { spam: press('Spam') },
   },
   { name: 'invites-empty', path: '/home/invites/', with: ['noInvites'] },
   { name: 'search', path: '/home/search/' },
@@ -391,8 +395,8 @@ export const SCREENS = [
     path: '/home/create/',
     sweep: true,
     states: {
-      public: press('css=button:has-text("Anyone with the address can join.")'),
-      advanced: press('Advanced Options'),
+      public: press('Public', 'radio'),
+      advanced: press('Advanced'),
     },
   },
   { name: 'new-room-dialog', path: HOME, open: fromAddRoom('Create Room') },
@@ -416,49 +420,53 @@ export const SCREENS = [
     open: press('Settings'),
     sweep: true,
     states: settingsPages(
-      'General',
-      'Messages',
-      'Media & Uploads',
       'Account',
-      'Search',
       'Notifications',
+      'Privacy',
+      'Devices & Encryption',
       'Emojis & Stickers',
-      'Devices',
-      'Developer Tools',
+      'Appearance',
+      'Messages',
+      'Media',
+      'Storage',
       'About'
     ),
   },
   {
-    name: 'settings-theme-menu',
+    name: 'settings-time-zone-menu',
     path: HOME,
     widths: [390, 1440],
     open: async (app) => {
-      await app.press('Settings');
-      if (!app.wide) await app.press('General');
-      await app.press(/^Dark Theme:? Dark$/);
+      await settingsPage('Appearance')(app);
+      await app.press(/^Time zone: /);
     },
   },
   {
     name: 'devices-loading',
     path: HOME,
     with: ['devicesLoading'],
-    open: settingsPage('Devices'),
+    open: settingsPage('Devices & Encryption'),
   },
-  { name: 'devices-fail', path: HOME, with: ['devicesFail'], open: settingsPage('Devices') },
+  {
+    name: 'devices-fail',
+    path: HOME,
+    with: ['devicesFail'],
+    open: settingsPage('Devices & Encryption'),
+  },
   {
     name: 'device-details',
     path: HOME,
     open: async (app) => {
-      await settingsPage('Devices')(app);
-      await app.press('Details');
+      await settingsPage('Devices & Encryption')(app);
+      await app.press(/^Name and details of /);
     },
   },
   {
     name: 'device-verify',
     path: HOME,
     open: async (app) => {
-      await settingsPage('Devices')(app);
-      await app.press('Verify');
+      await settingsPage('Devices & Encryption')(app);
+      await app.press(/^Verify /);
     },
   },
   {
@@ -466,14 +474,14 @@ export const SCREENS = [
     path: HOME,
     open: async (app) => {
       await app.press('Settings');
-      await app.press('Logout');
+      await app.press(/^Log out/);
     },
   },
   {
     name: 'room-settings',
     path: GENERAL,
     open: fromRoomMenu('Room Settings'),
-    states: PLACE_SETTINGS,
+    states: ROOM_SETTINGS,
   },
   {
     name: 'space-settings',
@@ -482,7 +490,7 @@ export const SCREENS = [
       await app.press('Space options');
       await app.press('Space Settings');
     },
-    states: PLACE_SETTINGS,
+    states: SPACE_SETTINGS,
   },
 
   // Verification.

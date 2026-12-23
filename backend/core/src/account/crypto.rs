@@ -1068,7 +1068,11 @@ impl Active {
             );
             error
         };
-        if had_recovery.await.map_err(failed)? {
+        let had_recovery = had_recovery.await.map_err(failed)?;
+        // The new identity signed this device: what the old one encrypted
+        // can go up again.
+        self.settings_after_reset().await;
+        if had_recovery {
             let staged = self
                 .client
                 .encryption()
