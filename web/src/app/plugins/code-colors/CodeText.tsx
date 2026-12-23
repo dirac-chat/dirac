@@ -44,9 +44,12 @@ const CLASS_NAMES: Record<Kind, string> = {
   [Kind.Heading]: 'token heading',
 };
 
-/** How much is colored while a block is drawn for the first time. */
+/**
+ * How much is colored at once in any case, when a text is drawn for the first
+ * time and when a jump leads to it: more than a screen of code has.
+ */
 const FIRST_LENGTH = 6000;
-/** How long coloring may hold up a frame that a jump has led to. */
+/** How long coloring more than that may hold up the frame. */
 const FRAME_MS = 6;
 /** How many blocks are colored ahead of what is seen, on each side. */
 const AHEAD = 5;
@@ -345,13 +348,16 @@ export function CodeText({
       const view = blocksInView(element);
       if (!view) return;
       const until = performance.now() + FRAME_MS;
+      let length = 0;
       const plain = [];
       for (let at = view[0]; at <= view[1]; at += 1) {
         if (missing(at, 1) && !holdsSelection(element.children[at])) plain.push(at);
       }
       plain.every((at) => {
-        if (colored.within(blocks[at].parts[0].to)) color(at, 1);
-        return performance.now() < until;
+        const [{ from, to }] = blocks[at].parts;
+        if (colored.within(to)) color(at, 1);
+        length += to - from;
+        return length < FIRST_LENGTH || performance.now() < until;
       });
       goOn();
     };
