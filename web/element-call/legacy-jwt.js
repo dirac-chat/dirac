@@ -1,6 +1,12 @@
 // Dirac's own script in Element Call's frame, loaded before Element Call's
 // module starts (web/element-call/inject.mjs puts it in the copied
-// index.html). It lets the frame get media from a participant whose call
+// index.html). It has two parts.
+//
+// The first keeps the page to its place: Element Call runs in the frame the
+// app makes for a call and nowhere else. Opened as a page of its own it
+// loads no further and gives way to the app. This part stays for good.
+//
+// The second lets the frame get media from a participant whose call
 // service (JWT service) only answers `/sfu/get`, the endpoint of older
 // services, as Element Call 0.26 (Dirac 1.9.3) did: 0.29 asks such a service
 // at `/get_token` only.
@@ -31,16 +37,27 @@
 // answer and shows the participant without media, as it would have. Nothing
 // is kept or logged.
 //
-// It can be removed in one commit once no such services are left: this
-// file, inject.mjs and frame-html.mjs, their lines in vite.config.js, the
-// frame check in scripts/check-web-dist.mjs, and the tests that load it
-// (legacy-jwt.test.mjs, web/tests/call-legacy.browser.mjs with
-// support/legacyJwt.mjs, support/legacyFrame.mjs with its steps in the
-// desktop and Android suites, and the frame cases of
-// scripts/check-web-dist.test.mjs).
+// The second part can be removed in one commit once no such services are
+// left: `diracLegacyJwt` below and the tests of it (its cases in
+// legacy-jwt.test.mjs, web/tests/call-legacy.browser.mjs with
+// support/legacyJwt.mjs, and support/legacyFrame.mjs with its steps in the
+// desktop and Android suites). The file itself, inject.mjs, frame-html.mjs
+// and the frame check in scripts/check-web-dist.mjs stay for the first part.
+(function diracCallFrame() {
+  'use strict';
+
+  // The element of the frame this page is in, when the page around it is of
+  // the same origin, as the app is; null anywhere else.
+  if (window.frameElement) return;
+  // Nothing after this script is read, Element Call's module with it.
+  window.stop();
+  window.location.replace('/');
+})();
+
 (function diracLegacyJwt() {
   'use strict';
 
+  if (!window.frameElement) return;
   var nativeFetch = window.fetch;
   if (typeof nativeFetch !== 'function') return;
   var query = new URLSearchParams(window.location.search);
