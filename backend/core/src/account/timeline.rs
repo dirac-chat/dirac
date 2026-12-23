@@ -2907,6 +2907,35 @@ impl Active {
         }
     }
 
+    /// The relation (a reply, a thread) of a message still in the room's
+    /// send queue: as remembered here, or else as the queue has it. Only so
+    /// many messages are remembered, and one that failed can wait for long.
+    async fn queued_relation(
+        &self,
+        room: &matrix_sdk::Room,
+        txn_id: &matrix_sdk::ruma::TransactionId,
+    ) -> Result<Option<Value>> {
+        if let Some(sent) = self.timelines.sent_content(txn_id.as_str()) {
+            return Ok(sent.get("m.relates_to").cloned());
+        }
+        let queued = (self.client.state_store())
+            .load_send_queue_requests(room.room_id())
+            .await
+            .map_err(|e| BackendError::internal(format!("reading the send queue: {e}")))?;
+        Ok(queued
+            .into_iter()
+            .find(|request| request.transaction_id == *txn_id)
+            .and_then(|request| match request.kind {
+                QueuedRequestKind::Event {
+                    content,
+                    extra_content,
+                    ..
+                } => (content.raw().0.get_field("m.relates_to").ok().flatten())
+                    .or_else(|| extra_content?.get("m.relates_to").cloned()),
+                _ => None,
+            }))
+    }
+
     pub(super) async fn send(&self, params: SendParams) -> Result<Sent> {
         self.queue_event(params).await.map(|(sent, _)| sent)
     }
@@ -3301,10 +3330,7 @@ impl Active {
             let _queueing = self.queue_gate.queueing().await?;
             cancel.check()?;
             let mut content = params.content.clone();
-            if let Some(relation) = self
-                .timelines
-                .sent_content(txn_id.as_str())
-                .and_then(|sent| sent.get("m.relates_to").cloned())
+            if let Some(relation) = self.queued_relation(timeline.room(), txn_id).await?
                 && let Some(object) = content.as_object_mut()
             {
                 object.insert("m.relates_to".to_owned(), relation);
@@ -4893,6 +4919,9 @@ pub(super) fn known_copy(raw: &Value, known: Value) -> Option<TimelineEvent> {
 fn pagination_dropped(error: &matrix_sdk_ui::timeline::Error) -> bool {
     crate::error::timeline_sdk_error(error).is_some_and(crate::error::dropped_sdk)
 }
+
+#[cfg(all(test, not(target_family = "wasm")))]
+mod sends;
 
 #[cfg(test)]
 mod tests {
