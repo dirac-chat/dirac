@@ -385,7 +385,10 @@ const twoAtOnce = async (me) => {
   // Closed while another device's settings took the place of these: at the
   // next start no frame shows those, and the user is asked.
   await pair[1 - asked].context.close();
-  const mine = own[1 - asked];
+  // Something the user chose here: one that only follows is not asked.
+  await change(page, { enterForNewline: true });
+  await keeps(me, { enterForNewline: true }, 'a choice made here goes up');
+  const mine = { ...own[1 - asked], enterForNewline: true };
   const theirs = {
     theme: { v: own[asked].theme, t: 0 },
     messageLayout: { v: 'compact', t: 0 },
