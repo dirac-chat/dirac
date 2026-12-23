@@ -310,8 +310,8 @@ await mainViewSuite((check) => {
     // With the first room the page changes to the lists.
     await view.world('addRoom', { roomId: '!first:example.org', name: 'First Steps' });
     await eventually(() => order(view), ['first']);
-    assert.equal(await welcome(view).count(), 0);
-    assert.equal(await page.getByText('No rooms yet', { exact: true }).count(), 0);
+    await welcome(view).waitFor({ state: 'detached' });
+    await page.getByText('No rooms yet', { exact: true }).waitFor({ state: 'detached' });
   });
 
   check(
