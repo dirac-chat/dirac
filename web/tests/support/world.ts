@@ -1020,11 +1020,12 @@ export class World {
       if (!found?.eventId) throw backendError('not_found', 'No event then');
       return { eventId: found.eventId };
     });
+    this.on('room.setPinned', ({ roomId, eventId, pinned }) => {
+      const others = this.room(roomId).details.pinnedEventIds.filter((id) => id !== eventId);
+      this.change(roomId, {}, { pinnedEventIds: pinned ? [...others, eventId] : others });
+      return null;
+    });
     this.on('room.setState', ({ roomId, type, content }) => {
-      if (type === 'm.room.pinned_events') {
-        const { pinned } = content as { pinned: string[] };
-        this.change(roomId, {}, { pinnedEventIds: pinned });
-      }
       if (type === 'm.room.power_levels') {
         const { users = {} } = content as { users?: Record<string, number> };
         const { members } = this.room(roomId);
