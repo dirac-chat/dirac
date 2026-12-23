@@ -66,10 +66,10 @@ const asksFor = async (view, words, which) => {
 const giveUp = (view) => view.button('Exit authentication').click();
 
 /** Goes through a step that the homeserver has a page of its own for. */
-const throughItsPage = async (view, stage) => {
+const throughItsPage = async (view, stage, button = 'Open the Page') => {
   const [page] = await Promise.all([
     view.context.waitForEvent('page'),
-    view.button('Open the Page').click(),
+    view.button(button).click(),
   ]);
   await page.waitForLoadState();
   assert.match(page.url(), new RegExp(`/auth/${stage}/fallback/web`));

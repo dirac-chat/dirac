@@ -465,7 +465,7 @@ function AddAccountDialog({ view, backend, shown: stillShown }: DialogProps) {
       <AuthFlowProvider value={flow}>
         <AuthServerProvider value={server}>
           <ServerPendingProvider value={edited}>
-            <KeptFieldsScope key={`${generation}:${view}`}>
+            <KeptFieldsScope key={view}>
               <ServerInfoLoader key={generation} lookup={lookup}>
                 {ssoToken && (
                   <TokenLogin

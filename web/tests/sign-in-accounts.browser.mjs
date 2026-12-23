@@ -204,6 +204,32 @@ await signInSuite((check) => {
     }
   );
 
+  check(
+    'another homeserver picked while its window is open keeps what was typed',
+    { at: adding, start: withRobin },
+    async (view) => {
+      await view.username.fill('wren');
+      await view.password.fill(PASSWORD);
+      const popup = await signOnWindow(view);
+      await view.server.fill('other.example');
+      await view.server.press('Enter');
+      await eventually(
+        async () =>
+          dialog(view)
+            .getByRole('button', { name: /Lantern/ })
+            .count(),
+        0
+      );
+      await view.button('Login').waitFor();
+      assert.equal(await view.username.inputValue(), 'wren');
+      assert.equal(await view.password.inputValue(), PASSWORD);
+      // That sign-on is over: it says so, and signs nobody in.
+      if (!popup.isClosed()) await pick(popup, 'Wren').catch(() => undefined);
+      await view.page.waitForTimeout(200);
+      assert.deepEqual(await signedIn(view), [ROBIN]);
+    }
+  );
+
   check('a sign-on that cannot start says why', { at: adding, start: withRobin }, async (view) => {
     const { page } = view;
     const start = dialog(view).getByRole('button', { name: 'Continue with Lantern' });
