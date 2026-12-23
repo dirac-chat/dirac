@@ -6,6 +6,7 @@ import './rarerLanguages';
 import { isPlain } from './languages';
 import { findLanguage, startOf } from './registry';
 import { Kind, NEWLINE, Scanner } from './scanner';
+import { surelyIn } from './surely';
 
 /** A part that is drawn at once, short enough to take no time that one feels. */
 export type Part = { from: number; to: number };
@@ -136,12 +137,12 @@ let keptLength = 0;
 export const colorCode = (code: string, language?: string): ColoredCode => {
   // The name comes with the message: no more of it than a name has.
   const name = (language ?? '').slice(0, 40).toLowerCase();
-  if (code.length > KEPT_AT_MOST) return new ColoredCode(code, name);
+  if (code.length > KEPT_AT_MOST) return new ColoredCode(code, name || surelyIn(code));
   const key = `${name}\n${code}`;
   let colored = kept.get(key);
   if (colored) kept.delete(key);
   else {
-    colored = new ColoredCode(code, name);
+    colored = new ColoredCode(code, name || surelyIn(code));
     keptLength += key.length;
   }
   kept.set(key, colored);
