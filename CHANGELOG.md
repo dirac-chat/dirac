@@ -4,6 +4,12 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+### Writing messages
+
+- In a browser, a tab that is already open goes on when another tab loads a new version of Dirac. The whole page went blank for a moment and what you typed just then was lost.
+
+## [v2.0.0-alpha.19] - 2026-12-23
+
 ### Recent mentions and pinned messages
 
 - Recent mentions and pinned messages open beside the room, where the members and the search results are, instead of over the messages. The list stays while you go from one message to the next, and the one you opened is marked. The buttons above the room open and close it, and open search results come back as they were.
@@ -57,7 +63,6 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - In Safari, the message box takes the cursor back after you pick an emoji. Now and then it did not.
 - In every browser, picking an emoji or choosing Reply puts the cursor into the message box. Rarely it did not, and you had to click the box before you could write.
 - In a browser, what you are writing in the open room is still there after you load the page again or close it. Only what waited in other rooms was.
-- In a browser, a tab that is already open goes on when another tab loads a new version of Dirac. The whole page went blank for a moment and what you typed just then was lost.
 
 ### Rooms and search
 
@@ -83,6 +88,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 - The order and folders of your spaces, and the rooms you pin in your lists, are no longer lost when your homeserver refuses requests or cannot be reached and you close Dirac. What you move or pin there shows at once, and it is added to what you changed on another device meanwhile instead of replacing it.
 - When Dirac starts, your spaces stand in your own order from the first moment. They could show in another order for a blink.
+- A room marked as unread that you read while your homeserver was slow or away stays read when you start Dirac again. Its dot could come back for a moment, or for as long as there was no connection.
 
 ### Everything else
 
