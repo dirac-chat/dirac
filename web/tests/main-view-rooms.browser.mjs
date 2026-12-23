@@ -496,6 +496,49 @@ await mainViewSuite((check) => {
     await lists(view, HOME, 'back at home');
   });
 
+  // Whether a space may be moved is known only after the first of them show.
+  check('the spaces first on the screen of a lobby can be dragged', {}, async (view) => {
+    const { page } = view;
+    const child = (roomId, order) => ({
+      roomId,
+      via: ['example.org'],
+      order,
+      suggested: false,
+      ts: 0,
+    });
+    const idOf = (name) => `!${name.toLowerCase().replace(' ', '')}:example.org`;
+    for (const hall of ['Hall 1', 'Hall 2']) {
+      await view.world('addRoom', { roomId: idOf(hall), name: hall, isSpace: true });
+      await view.world('addRoom', { roomId: idOf(`${hall}a`), name: `Bench ${hall}a` });
+    }
+    await view.world('setSpaces', [
+      {
+        roomId: '!guild:example.org',
+        children: ['Hall 1', 'Hall 2'].map((hall) => child(idOf(hall), hall)),
+      },
+      ...['Hall 1', 'Hall 2'].map((hall) => ({
+        roomId: idOf(hall),
+        children: [child(idOf(`${hall}a`), 'a')],
+      })),
+    ]);
+    await page
+      .getByRole('button', { name: /^Makers Guild/ })
+      .first()
+      .click();
+    await view.link('Lobby').click();
+    const lobby = page.getByTestId('space-lobby');
+    const bench = lobby.getByText('Bench Hall 1a', { exact: true });
+    await bench.waitFor();
+    const { x, y, width, height } = await lobby.getByText('Hall 2', { exact: true }).boundingBox();
+    await page.mouse.move(x + width / 2, y + height / 2);
+    await page.mouse.down();
+    await page.mouse.move(x + width / 2, y + height / 2 + 12, { steps: 4 });
+    // While a space is dragged, the rooms of all are folded away.
+    await bench.waitFor({ state: 'detached' });
+    await page.mouse.up();
+    await bench.waitFor();
+  });
+
   check('a space dragged in a long lobby and let go comes back', {}, async (view) => {
     const { page } = view;
     const via = ['example.org'];

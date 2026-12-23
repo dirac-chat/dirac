@@ -305,7 +305,7 @@ export const RoomItemCard = as<'div', RoomItemCardProps>(
     const room = getRoom(roomId) ? joinedRoom : undefined;
     const targetRef = useRef<HTMLDivElement>(null);
     const targetHandleRef = useRef<HTMLDivElement>(null);
-    useDraggableItem(item, targetRef, onDragging, targetHandleRef);
+    useDraggableItem(item, canReorder, targetRef, onDragging, targetHandleRef);
 
     const joined = room?.membership === 'joined';
 
