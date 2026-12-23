@@ -47,6 +47,15 @@ test('an open outcome goes once a later look took the note away, and never befor
   assert.equal(shownStep({ ...at, wasNoted: true }).t, 'ask');
 });
 
+test('it waits for an answer only as long as one can come', () => {
+  const own = { t: 'notKnown', look: 'underWay' } as const;
+  const at = { own, sending: false, wasNoted: true, justOver: false };
+  assert.deepEqual(shownStep({ ...at, noted: 'underWay' }), own);
+  assert.deepEqual(shownStep({ ...at, noted: 'notKnown' }), { t: 'notKnown' });
+  const open = { t: 'notKnown', look: 'open' } as const;
+  assert.deepEqual(shownStep({ ...at, own: open, noted: 'notKnown' }), open);
+});
+
 test('all but a confirmed deletion is told before the account is removed here', () => {
   assert.equal(unresolvedDeletion(undefined), false);
   assert.equal(unresolvedDeletion('confirmed'), false);

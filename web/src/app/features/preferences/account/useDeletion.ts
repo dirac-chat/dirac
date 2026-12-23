@@ -25,8 +25,14 @@ export const useDeletion = () => {
     if (noted !== 'underWay') setJustOver(false);
   }, [noted]);
 
-  const send = (erase: boolean) =>
-    sending.run(async () => {
+  const look = () =>
+    looking.run(async () => {
+      const found = await command('account.deletionCheck', {}).catch(() => 'unreachable' as const);
+      setOwn(stepOfLook(found));
+    });
+  const send = async (erase: boolean) => {
+    let lost = false;
+    await sending.run(async () => {
       setOwn(undefined);
       setWasNoted(false);
       setJustOver(true);
@@ -35,19 +41,20 @@ export const useDeletion = () => {
         // Given up at the homeserver's question: nothing was asked for.
         if (answer) setOwn(stepOfAnswer(answer));
       } catch (error) {
-        if (!nothingSent(error)) setOwn({ t: 'notKnown' });
-        else {
+        if (!nothingSent(error)) {
+          lost = true;
+          setOwn({ t: 'notKnown' });
+        } else {
           // Another window's: what is noted says so.
           setJustOver(false);
           throw error;
         }
       }
     });
-  const look = () =>
-    looking.run(async () => {
-      const found = await command('account.deletionCheck', {}).catch(() => 'unreachable' as const);
-      setOwn(stepOfLook(found));
-    });
+    // This window stopped waiting, but the homeserver may still be at it:
+    // then it must not be asked a second time.
+    if (lost) await look();
+  };
   const finish = () =>
     looking.run(async () => setOwn(stepOfAnswer(await command('account.finishDeletion', {}))));
   const askAgain = () => {

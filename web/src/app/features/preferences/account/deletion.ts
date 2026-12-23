@@ -102,6 +102,10 @@ export const shownStep = ({
   if (sending) return { t: 'ask' };
   // A later look found the account at work and took the note away.
   const settled = wasNoted && noted === undefined;
+  // The answer that was still waited for at the last look got lost since.
+  if (own?.t === 'notKnown' && own.look === 'underWay' && noted === 'notKnown') {
+    return stepOfNote(noted);
+  }
   if (own && !(settled && own.t === 'notKnown')) return own;
   return stepOfNote(justOver && noted === 'underWay' ? undefined : noted);
 };
