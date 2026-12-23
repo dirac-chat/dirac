@@ -1,14 +1,22 @@
-import { useCallback } from 'react';
+import { useCallback, useInsertionEffect, useRef } from 'react';
 import { NavigateOptions, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 
 export const useRoomThreadNavigation = () => {
   const navigate = useNavigate();
-  const location = useLocation();
+  const { pathname } = useLocation();
   const [searchParams] = useSearchParams();
+
+  // The callbacks read the address when they are called and stay the same
+  // while it changes: every message of the timeline is given them, and would
+  // be drawn again when the settings open, which are part of the address.
+  const address = useRef({ pathname, searchParams });
+  useInsertionEffect(() => {
+    address.current = { pathname, searchParams };
+  }, [pathname, searchParams]);
 
   const replaceThread = useCallback(
     (threadRootId?: string, opts?: NavigateOptions) => {
-      const next = new URLSearchParams(searchParams);
+      const next = new URLSearchParams(address.current.searchParams);
       if (threadRootId) {
         next.set('thread', threadRootId);
       } else {
@@ -18,13 +26,13 @@ export const useRoomThreadNavigation = () => {
       const search = next.toString();
       navigate(
         {
-          pathname: location.pathname,
+          pathname: address.current.pathname,
           search: search ? `?${search}` : '',
         },
         opts
       );
     },
-    [navigate, location.pathname, searchParams]
+    [navigate]
   );
 
   // A thread opens at its newest replies: a message the address named in
@@ -32,17 +40,17 @@ export const useRoomThreadNavigation = () => {
   // dropped. Event IDs start with `$`; room IDs and aliases never do.
   const openThread = useCallback(
     (threadRootId: string, opts?: NavigateOptions) => {
-      const next = new URLSearchParams(searchParams);
+      const next = new URLSearchParams(address.current.searchParams);
       next.set('thread', threadRootId);
       navigate(
         {
-          pathname: location.pathname.replace(/\/(?:%24|\$)[^/]*\/?$/, '/'),
+          pathname: address.current.pathname.replace(/\/(?:%24|\$)[^/]*\/?$/, '/'),
           search: `?${next.toString()}`,
         },
         opts
       );
     },
-    [navigate, location.pathname, searchParams]
+    [navigate]
   );
 
   const clearThread = useCallback(

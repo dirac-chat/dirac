@@ -14,13 +14,15 @@ const countWork = () => {
   // Elements stay reachable only while they are in the page.
   const watched = new Set();
   window.watchedElements = () => Array.from(watched, (one) => one.deref()).filter(Boolean);
-  for (const Observer of [window.IntersectionObserver, window.ResizeObserver]) {
+  [window.IntersectionObserver, window.ResizeObserver].forEach((Observer) => {
     const { observe } = Observer.prototype;
-    Observer.prototype.observe = function counted(element, ...rest) {
-      watched.add(new WeakRef(element));
-      return observe.call(this, element, ...rest);
-    };
-  }
+    Object.assign(Observer.prototype, {
+      observe(element, ...rest) {
+        watched.add(new WeakRef(element));
+        return observe.call(this, element, ...rest);
+      },
+    });
+  });
   const { requestAnimationFrame, setTimeout } = window;
   window.requestAnimationFrame = (run) => {
     work.frames += 1;
@@ -79,6 +81,8 @@ const rooms = async () => {
   await go(page, 1);
   const before = await settledStreams(page);
   const nodes = await page.evaluate(() => document.querySelectorAll('*').length);
+  // One room after the other, as somebody goes through them.
+  // eslint-disable-next-line no-await-in-loop
   for (let room = 10; room < 40; room += 1) await go(page, room);
   await go(page, 1);
   const after = await settledStreams(page);
@@ -155,8 +159,41 @@ const memberList = async () => {
   console.log('ok a change in the member list draws only the rows it is about');
 };
 
+const behind = async () => {
+  if (!isChromium(browser)) {
+    console.log('SKIP how often the messages under the settings are drawn, which Chromium counts');
+    return;
+  }
+  const page = await openRoom(1);
+  const press = () =>
+    page
+      .getByRole('button', { name: /^Settings/ })
+      .first()
+      .click();
+  const settings = page.getByTestId('settings');
+  // The first time also loads them.
+  await press();
+  await settings.locator('input').first().waitFor();
+  await page.keyboard.press('Escape');
+  await settings.waitFor({ state: 'detached' });
+  await page.waitForTimeout(1000);
+
+  const over = await runsDuring(page, async () => {
+    await press();
+    await settings.locator('input').first().waitFor();
+    await page.waitForTimeout(300);
+    await page.keyboard.press('Escape');
+    await settings.waitFor({ state: 'detached' });
+    await page.waitForTimeout(300);
+  });
+  assert.ok(over('SettingsLayer') > 0, 'the settings opened and closed');
+  assert.equal(over('TimelineRowInner'), 0, 'no message is drawn again for it');
+  await page.close();
+  console.log('ok the settings open and close over the messages without drawing them again');
+};
+
 try {
-  await Promise.all([people(), rooms(), quiet(), memberList()]);
+  await Promise.all([people(), rooms(), quiet(), memberList(), behind()]);
   assert.deepEqual(errors, []);
 } finally {
   await browser.close();
