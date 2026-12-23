@@ -243,7 +243,7 @@ With `DIRAC_SERVER_BIN` and `DIRAC_SERVER_WEB` as for the `server` suite, both c
 | reply-keys | `node tests/reply-keys.browser.mjs` | 8096 (and a free port, for its gate) | `BACKEND_TEST_URL` | `BACKEND_TEST_BROWSER`, `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS` (an account that never used encryption) |
 | reply-lines | `node tests/reply-lines.browser.mjs` | 8096 | `BACKEND_TEST_URL` | `BACKEND_TEST_BROWSER`, `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS` |
 | room | `node tests/room.browser.mjs` | 8096 | `BACKEND_TEST_URL` | `BACKEND_TEST_BROWSER`, `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS`, `ROOM_TEST_SCREENSHOT` |
-| room-display-name | `node tests/room-display-name.browser.mjs` | 8083 | `MENTIONS_TEST_URL` | |
+| room-display-name | `node tests/room-display-name.browser.mjs` | 8083 | `MENTIONS_TEST_URL` | `MENTIONS_TEST_BROWSER` |
 | room-general | `node tests/room-general.browser.mjs` | 8082 | `ROOM_OPTIONS_TEST_URL` | `ROOM_OPTIONS_TEST_BROWSER` |
 | room-menus | `node tests/room-menus.browser.mjs` | 8082 | `ROOM_OPTIONS_TEST_URL` | `ROOM_OPTIONS_TEST_BROWSER` |
 | room-permissions | `node tests/room-permissions.browser.mjs` | 8082 | `ROOM_OPTIONS_TEST_URL` | `ROOM_OPTIONS_TEST_BROWSER` |

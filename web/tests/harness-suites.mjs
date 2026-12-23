@@ -91,6 +91,7 @@ const SUITES = {
   'recent-mentions': { prefix: 'MENTIONS', html: ['tests/recent-mentions.html'] },
   'indexed-mentions': { prefix: 'MENTIONS', html: ['tests/recent-mentions.html'] },
   'mentions-blocking': { prefix: 'MENTIONS', html: ['tests/recent-mentions.html'] },
+  'room-display-name': { prefix: 'MENTIONS', html: ['tests/recent-mentions.html'] },
   'card-parts': { prefix: 'CARD_PARTS', html: ['tests/card-parts.html'] },
   'page-parts': { prefix: 'PAGE_PARTS', html: ['tests/page-parts.html'] },
   'top-banner': { prefix: 'TOP_BANNER', html: ['tests/top-banner.html'] },
