@@ -38,7 +38,7 @@ use super::{
 };
 use crate::error::{IntoBackendError, Result};
 
-const PINS: &str = "m.room.pinned_events";
+pub(super) const PINS: &str = "m.room.pinned_events";
 
 /// How long a change that was taken waits to show in a list that changed
 /// otherwise.

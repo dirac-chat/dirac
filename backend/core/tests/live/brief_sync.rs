@@ -414,13 +414,21 @@ async fn what_is_kept_over_a_close_waits_for_the_app_through_a_brief_sync() {
     })
     .await;
     let rooms = ui.subscribe::<p::Rooms>(Some(&reader), Empty {}).await;
-    ui.wait(rooms, "the new message alone unread", |r| {
+    let new_alone = |r: &Replica| {
         let unread = &r.keyed.get(&room_id)?["unread"];
         (unread["messages"] == 1 && unread["markedUnread"] == false).then_some(())
-    })
-    .await;
+    };
+    ui.wait(rooms, "the new message alone unread", new_alone)
+        .await;
     ui.pump_for(std::time::Duration::from_secs(3)).await;
     assert_eq!(writes.taken(), ["mark", "pin", "read"], "once is enough");
+    // Also with the pin back, an event of the user's own after the message.
+    let shown = ui.replica(rooms);
+    assert!(
+        new_alone(shown).is_some(),
+        "{}",
+        shown.keyed[&room_id]["unread"]
+    );
     drop(ui);
     backend.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);

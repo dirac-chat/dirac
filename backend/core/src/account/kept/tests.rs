@@ -636,6 +636,27 @@ async fn a_brief_sync_leaves_what_is_kept_to_the_open_app() {
         lab.unread() == Some(1)
     })
     .await;
+    // The pin comes back as an event of the user's own after that message,
+    // which nobody has seen.
+    let pins = json!({
+        "type": "m.room.pinned_events", "state_key": "", "event_id": "$pins", "sender": ME,
+        "origin_server_ts": 3_000, "content": { "pinned": ["$two"] },
+    });
+    let news = json!({ "rooms": { ROOM: {
+        "timeline": [pins], "limited": false, "num_live": 1,
+    } } });
+    *lab.server.news.lock().unwrap() = Some(news);
+    let (cache, _handles) = crate::util::room_event_cache(&lab.room()).await.unwrap();
+    let id: OwnedEventId = "$pins".try_into().unwrap();
+    while cache.find_event(&id).await.unwrap().is_none() {
+        sleep(Duration::from_millis(10)).await;
+    }
+    let until = Instant::now() + Duration::from_millis(500);
+    while Instant::now() < until {
+        assert_ne!(lab.unread(), Some(0), "the pin read the new message");
+        sleep(Duration::from_millis(10)).await;
+    }
+    drop((cache, _handles));
     let lab = lab.restart().await;
     sleep(Duration::from_millis(500)).await;
     assert_eq!(lab.server.taken("").len(), 3, "once is enough");

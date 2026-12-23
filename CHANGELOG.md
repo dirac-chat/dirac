@@ -89,6 +89,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 ### Messages and pictures
 
 - Notifications no longer give away what a message hides as a spoiler: the hidden part reads "Spoiler".
+- Pinning a message no longer marks newer messages in the room as read. A pin that Dirac had to send again at its next start could hide that something new had come.
 
 ## [v2.0.0-alpha.18] - 2026-12-23
 

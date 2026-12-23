@@ -107,9 +107,9 @@ use super::{
     matching::{Matcher, Me},
     placement::{Links, Lives, Placer},
     unread::{
-        self, Counted, Counts, Edit, EditMemo, Revision, RoomKind, Rules, Tallied, Tally, Unknown,
-        is_join, is_message, is_notice, is_replacement, latest_revision, level_of, peek, pushed,
-        redaction_target, sdk_counts, specials_shown, thread_root, with_unknown,
+        self, Counted, Counts, Edit, EditMemo, Peek, Revision, RoomKind, Rules, Tallied, Tally,
+        Unknown, is_join, is_message, is_notice, is_replacement, latest_revision, level_of, peek,
+        pushed, redaction_target, sdk_counts, specials_shown, thread_root, with_unknown,
     },
     walks::{self, page_config},
 };
@@ -1218,6 +1218,14 @@ impl Walk {
     }
 }
 
+/// Whether the event is one of the account's own that says the user read what
+/// came before it. A change of the pinned messages does not: Dirac makes one
+/// by itself at its start that it could not make before it was closed
+/// (`kept`), and nobody has seen what came meanwhile.
+fn tells_read(peek: &Peek, me: &str) -> bool {
+    peek.sender == me && peek.kind != super::pins::PINS
+}
+
 /// Goes over the events held, newest first, placing each against the
 /// receipts held: an event is read when a receipt in its scope is at it or
 /// after it.
@@ -1288,7 +1296,7 @@ async fn walk(
                 }
             }
             let peek = peeked?;
-            if peek.sender == me {
+            if tells_read(&peek, me) {
                 if walk.own_newest.is_none() {
                     walk.own_newest = id.map(ToOwned::to_owned);
                 }
@@ -1957,7 +1965,7 @@ impl Book {
                         threads.insert(root.clone());
                     }
                 }
-                if peeked.sender == me {
+                if tells_read(&peeked, me) {
                     if is_join(&peeked) {
                         all = true;
                     } else if let Some(root) = &root {
