@@ -76,9 +76,12 @@ export const canRemake = (unavailable: IndexUnavailable | undefined): boolean =>
 export function ResetIndex({
   /** Its rooms stay chosen, and their messages are fetched again. */
   keepPicks,
+  /** It cannot be read, and neither can the rooms chosen in it. */
+  unread,
   onClose,
 }: {
   keepPicks: boolean;
+  unread?: boolean;
   onClose: () => void;
 }) {
   const command = useCommand();
@@ -93,7 +96,7 @@ export function ResetIndex({
       }}
       onClose={onClose}
     >
-      {keepPicks
+      {keepPicks && !unread
         ? 'Dirac makes it again, and fetches the messages of the rooms you chose once more.'
         : 'Only messages that arrive from then on are found, until you choose rooms again.'}
     </Question>

@@ -292,6 +292,22 @@ check('Overview: a refusal is said, and what was typed stays', async (view) => {
   await done();
 });
 
+check('Overview: a field shows the name someone else gives, and Escape leaves', async (view) => {
+  const { page, settings, done } = await open(view, { at: at(ASTRO, 'overview') });
+  const name = settings.getByRole('textbox', { name: 'Name of the room' });
+  const save = settings.getByRole('button', { name: 'Save' });
+  await name.fill('Mine');
+  await name.press('Enter');
+  await save.waitFor({ state: 'detached' });
+  await inWorld(page, `world.rooms.set(value, 'm.room.name', { name: 'Theirs' })`, ASTRO);
+  await eventually(() => name.inputValue(), 'Theirs');
+  assert.equal(await save.count(), 0);
+  await name.click();
+  await page.keyboard.press('Escape');
+  await settings.waitFor({ state: 'detached' });
+  await done();
+});
+
 check('Overview: another picture, and none', async (view) => {
   const { page, settings, done } = await open(view, { at: at(ASTRO, 'overview') });
   await inWorld(
