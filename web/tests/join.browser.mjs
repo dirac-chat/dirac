@@ -221,7 +221,11 @@ const run = async (page) => {
   await page.waitForURL(/#\/explore\//, PATIENCE);
   const explore = page.getByTestId('explore-rooms');
   const listedRoom = (roomId) => explore.locator(`[data-row="${roomId}"]`);
-  await explore.locator('[data-count]').getByText(/room/).waitFor(PATIENCE);
+  // An empty directory has no number.
+  await explore
+    .getByText(/^[\d,]+ (room|space)|^No public rooms$/)
+    .first()
+    .waitFor(PATIENCE);
   assert.equal(featuredRoutes.length, 0, 'the suggestions are not asked about');
   const search = page.locator('input[name="searchInput"]');
   await search.fill(marker);
