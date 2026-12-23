@@ -8,6 +8,12 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 - A pinned room dragged to another place stays there when you let go. Before, it could vanish from the list, and its new place was not saved, until you moved the mouse again. Let go outside the list, it returns to where it was. A space dragged a long way in a lobby no longer keeps all rooms folded after you let go.
 
+### Dialogs
+
+- A dialog now takes the keyboard as soon as it opens: you can type in its field right away, for example a reason after you choose Delete. Before, what you typed went to the message box behind it, and Enter sent it to the room. When the dialog closes, you go on writing where you were.
+- In a dialog that deletes, leaves, signs out or does something else that cannot be undone, no answer is preselected, so a key pressed by habit does nothing.
+- Escape closes every dialog. In a field you have typed in, the first Escape leaves the field and keeps your text; the next one closes the dialog.
+
 ## [v2.0.0-alpha.16] - 2026-12-22
 
 ### Security

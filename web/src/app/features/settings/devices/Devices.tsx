@@ -515,11 +515,6 @@ function SignOutBar({ deviceIds, held, onDone, onCancel, onActionError }: SignOu
         desktopContent
         scope="devices-password"
         requestClose={giveUp}
-        focusTrapOptions={{
-          onDeactivate: giveUp,
-          clickOutsideDeactivates: true,
-          escapeDeactivates: stopPropagation,
-        }}
       >
         <Dialog variant="Surface" data-testid="devices-password">
           <Header

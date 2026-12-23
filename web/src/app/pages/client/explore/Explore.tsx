@@ -1,6 +1,5 @@
 import React, { FormEventHandler, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { FocusTrap } from 'focus-trap-react';
 import {
   Avatar,
   Box,
@@ -18,6 +17,7 @@ import {
   Scroll,
 } from 'folds';
 import { OverlayCenter } from '../../../components/OverlayCenter';
+import { DialogTrap } from '../../../components/DialogTrap';
 import {
   NavCategory,
   NavCategoryHeader,
@@ -36,7 +36,6 @@ import { useAccount } from '../../../../backend/hooks';
 import { useNavToActivePathMapper } from '../../../hooks/useNavToActivePathMapper';
 import { FindRoomBar } from '../../../components/find-room-bar/FindRoomBar';
 import { PageNav, PageNavContent, PageNavHeader } from '../../../components/page';
-import { stopPropagation } from '../../../utils/keyboard';
 import { FullScreenView } from '../../../components/FullScreenView';
 import { ScreenSize, useScreenSizeContext } from '../../../hooks/useScreenSize';
 import { navigateAfterModalHistory } from '../../../hooks/useModalHistoryClose';
@@ -106,14 +105,7 @@ export function AddServer() {
       ) : (
         <Overlay open={dialog} backdrop={<OverlayBackdrop />}>
           <OverlayCenter>
-            <FocusTrap
-              focusTrapOptions={{
-                initialFocus: false,
-                clickOutsideDeactivates: true,
-                onDeactivate: () => setDialog(false),
-                escapeDeactivates: stopPropagation,
-              }}
-            >
+            <DialogTrap requestClose={() => setDialog(false)}>
               <Dialog variant="Surface">
                 <Header
                   style={{
@@ -132,7 +124,7 @@ export function AddServer() {
                 </Header>
                 {content}
               </Dialog>
-            </FocusTrap>
+            </DialogTrap>
           </OverlayCenter>
         </Overlay>
       )}

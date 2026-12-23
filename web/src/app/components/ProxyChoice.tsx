@@ -1,8 +1,8 @@
 import React, { ReactNode } from 'react';
-import { FocusTrap } from 'focus-trap-react';
 import { Box, Button, Dialog, Header, Overlay, OverlayBackdrop, Text, config } from 'folds';
 import { OverlayCenter } from './OverlayCenter';
-import { stopPropagation } from '../utils/keyboard';
+import { DialogTrap } from './DialogTrap';
+import { DIALOG_START } from '../utils/dialogFocus';
 
 type ProxyChoiceProps = {
   title: string;
@@ -29,14 +29,7 @@ export function ProxyChoice({
   return (
     <Overlay open backdrop={<OverlayBackdrop />}>
       <OverlayCenter>
-        <FocusTrap
-          focusTrapOptions={{
-            initialFocus: false,
-            onDeactivate: onCancel,
-            clickOutsideDeactivates: true,
-            escapeDeactivates: stopPropagation,
-          }}
-        >
+        <DialogTrap requestClose={onCancel}>
           <Dialog variant="Surface" data-testid="sso-proxy-choice">
             <Header
               style={{ padding: `0 ${config.space.S200} 0 ${config.space.S400}` }}
@@ -49,7 +42,7 @@ export function ProxyChoice({
             </Header>
             <Box style={{ padding: config.space.S400, paddingTop: 0 }} direction="Column" gap="400">
               {children}
-              <Button variant="Primary" onClick={onInApp}>
+              <Button {...DIALOG_START} variant="Primary" onClick={onInApp}>
                 <Text size="B400">{inAppLabel}</Text>
               </Button>
               <Button variant="Secondary" fill="Soft" onClick={onBrowser}>
@@ -60,7 +53,7 @@ export function ProxyChoice({
               </Button>
             </Box>
           </Dialog>
-        </FocusTrap>
+        </DialogTrap>
       </OverlayCenter>
     </Overlay>
   );

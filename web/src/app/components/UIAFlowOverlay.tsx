@@ -12,7 +12,8 @@ import {
   Chip,
   IconButton,
 } from 'folds';
-import { FocusTrap } from 'focus-trap-react';
+import { DialogTrap } from './DialogTrap';
+import { stopPropagation } from '../utils/keyboard';
 import { FullScreenView } from './FullScreenView';
 import { ScreenSize, useScreenSizeContext } from '../hooks/useScreenSize';
 import { mobileOrTablet } from '../utils/user-agent';
@@ -87,9 +88,19 @@ export function UIAFlowOverlay({
   }
   return (
     <Overlay open backdrop={<OverlayBackdrop />}>
-      <FocusTrap focusTrapOptions={{ initialFocus: false, escapeDeactivates: false }}>
+      <DialogTrap
+        requestClose={onCancel}
+        focusTrapOptions={{
+          onDeactivate: undefined,
+          clickOutsideDeactivates: false,
+          escapeDeactivates: (evt) => {
+            if (stopPropagation(evt)) onCancel();
+            return false;
+          },
+        }}
+      >
         {content}
-      </FocusTrap>
+      </DialogTrap>
     </Overlay>
   );
 }

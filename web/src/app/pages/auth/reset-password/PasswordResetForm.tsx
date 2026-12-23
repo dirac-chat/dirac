@@ -31,6 +31,7 @@ import {
 import { BackendError } from '../../../../backend/client';
 import { useAuthFlow } from '../authFlow';
 import { useKeptFields } from '../keptFields';
+import { DIALOG_START } from '../../../utils/dialogFocus';
 
 export function ResetPasswordComplete({ email }: { email?: string }) {
   const server = useAuthServer();
@@ -54,7 +55,7 @@ export function ResetPasswordComplete({ email }: { email?: string }) {
       <Dialog>
         <Box style={{ padding: config.space.S400 }} direction="Column" gap="400">
           <Text>Password has been reset successfully. Please login with your new password.</Text>
-          <Button variant="Primary" onClick={handleClick}>
+          <Button {...DIALOG_START} variant="Primary" onClick={handleClick}>
             <Text size="B400" as="span">
               Login
             </Text>

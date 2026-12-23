@@ -22,7 +22,7 @@ import { GetJoinedRoom, HierarchyItem, HierarchyRoom } from '../../hooks/useSpac
 import { millify } from '../../plugins/millify';
 import { UseStateProvider } from '../../components/UseStateProvider';
 import { RoomTopicViewer } from '../../components/room-topic-viewer';
-import { onEnterOrSpace, stopPropagation } from '../../utils/keyboard';
+import { onEnterOrSpace } from '../../utils/keyboard';
 import * as css from './RoomItem.css';
 import * as styleCss from './style.css';
 import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
@@ -246,12 +246,6 @@ function RoomProfile({
                     desktopContent
                     scope="room-topic"
                     requestClose={() => setView(false)}
-                    focusTrapOptions={{
-                      initialFocus: false,
-                      clickOutsideDeactivates: true,
-                      onDeactivate: () => setView(false),
-                      escapeDeactivates: stopPropagation,
-                    }}
                   >
                     <RoomTopicViewer
                       name={name}

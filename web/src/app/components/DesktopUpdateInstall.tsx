@@ -1,7 +1,7 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { FocusTrap } from 'focus-trap-react';
+import React, { useEffect, useState } from 'react';
 import { Box, config, Dialog, Overlay, OverlayBackdrop, Spinner, Text } from 'folds';
 import { OverlayCenter } from './OverlayCenter';
+import { DialogTrap } from './DialogTrap';
 import { followUpdateInstall } from '../utils/desktop';
 
 /**
@@ -10,7 +10,6 @@ import { followUpdateInstall } from '../utils/desktop';
  */
 export function DesktopUpdateInstall() {
   const [installing, setInstalling] = useState(false);
-  const dialogRef = useRef<HTMLDivElement>(null);
 
   useEffect(
     () =>
@@ -27,15 +26,13 @@ export function DesktopUpdateInstall() {
   return (
     <Overlay open backdrop={<OverlayBackdrop />}>
       <OverlayCenter>
-        <FocusTrap
+        <DialogTrap
           focusTrapOptions={{
-            initialFocus: () => dialogRef.current ?? false,
-            fallbackFocus: () => dialogRef.current ?? document.body,
             clickOutsideDeactivates: false,
             escapeDeactivates: false,
           }}
         >
-          <Dialog ref={dialogRef} tabIndex={-1} role="alertdialog" aria-busy="true">
+          <Dialog role="alertdialog" aria-busy="true">
             <Box
               direction="Column"
               alignItems="Center"
@@ -46,7 +43,7 @@ export function DesktopUpdateInstall() {
               <Text>Installing update…</Text>
             </Box>
           </Dialog>
-        </FocusTrap>
+        </DialogTrap>
       </OverlayCenter>
     </Overlay>
   );

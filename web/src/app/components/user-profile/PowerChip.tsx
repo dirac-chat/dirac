@@ -60,11 +60,8 @@ function SelfDemoteAlert({ power, onCancel, onChange }: SelfDemoteAlertProps) {
       scope="self-demotion"
       requestClose={onCancel}
       focusTrapOptions={{
-        initialFocus: false,
-        onDeactivate: onCancel,
         clickOutsideDeactivates: drawerAwareClickOutsideDeactivates,
         allowOutsideClick: drawerAwareAllowOutsideClick,
-        escapeDeactivates: stopPropagation,
       }}
     >
       <Dialog variant="Surface">
@@ -111,11 +108,8 @@ function SharedPowerAlert({ power, onCancel, onChange }: SharedPowerAlertProps) 
       scope="shared-power"
       requestClose={onCancel}
       focusTrapOptions={{
-        initialFocus: false,
-        onDeactivate: onCancel,
         clickOutsideDeactivates: drawerAwareClickOutsideDeactivates,
         allowOutsideClick: drawerAwareAllowOutsideClick,
-        escapeDeactivates: stopPropagation,
       }}
     >
       <Dialog variant="Surface">

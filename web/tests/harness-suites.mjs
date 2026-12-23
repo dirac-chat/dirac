@@ -37,6 +37,7 @@ const SUITES = {
   'main-view-messages': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'main-view-rooms': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'main-view-header': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
+  'main-view-dialogs': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'main-view-members': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'mobile-surfaces': { prefix: 'MOBILE_SURFACES', html: ['tests/mobile-surfaces.html'] },
   'search-settings': { prefix: 'SEARCH_SETTINGS', html: ['tests/search-settings.html'] },

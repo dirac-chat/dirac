@@ -1,5 +1,4 @@
-import React, { useEffect, useId, useRef, useState } from 'react';
-import { FocusTrap } from 'focus-trap-react';
+import React, { useEffect, useId, useState } from 'react';
 import {
   Box,
   Button,
@@ -16,9 +15,10 @@ import {
   config,
 } from 'folds';
 import { OverlayCenter } from '../OverlayCenter';
+import { DialogTrap } from '../DialogTrap';
 import { copyToClipboard } from '../../utils/dom';
-import { stopPropagation } from '../../utils/keyboard';
 import { formatErrorDetails, getErrorMessage } from './errorReport';
+import { DIALOG_START } from '../../utils/dialogFocus';
 
 const reloadApp = () => window.location.reload();
 
@@ -181,13 +181,11 @@ export function DialogErrorFallback({
   onClose,
   stoppedFeature = false,
 }: DialogErrorFallbackProps) {
-  const dialogRef = useRef<HTMLDivElement>(null);
-  const primaryRef = useRef<HTMLButtonElement>(null);
   const titleId = useId();
   const [copied, copy] = useCopyDetails(label, error);
   const closeButton = (
     <Button
-      ref={stoppedFeature ? undefined : primaryRef}
+      {...(stoppedFeature ? {} : DIALOG_START)}
       variant={stoppedFeature ? 'Secondary' : 'Primary'}
       fill={stoppedFeature ? 'Soft' : 'Solid'}
       onClick={onClose}
@@ -197,7 +195,7 @@ export function DialogErrorFallback({
   );
   const reloadButton = (
     <Button
-      ref={stoppedFeature ? primaryRef : undefined}
+      {...(stoppedFeature ? DIALOG_START : {})}
       variant={stoppedFeature ? 'Primary' : 'Secondary'}
       fill={stoppedFeature ? 'Solid' : 'Soft'}
       onClick={reloadApp}
@@ -208,25 +206,8 @@ export function DialogErrorFallback({
   return (
     <Overlay open backdrop={<OverlayBackdrop />}>
       <OverlayCenter>
-        <FocusTrap
-          focusTrapOptions={{
-            // The crashed dialog's DOM is gone, so focus would sit on <body>.
-            initialFocus: () => primaryRef.current ?? dialogRef.current ?? false,
-            returnFocusOnDeactivate: false,
-            clickOutsideDeactivates: true,
-            onDeactivate: onClose,
-            escapeDeactivates: stopPropagation,
-            fallbackFocus: () => dialogRef.current as HTMLDivElement,
-          }}
-        >
-          <Dialog
-            ref={dialogRef}
-            tabIndex={-1}
-            variant="Surface"
-            role="alertdialog"
-            aria-modal
-            aria-labelledby={titleId}
-          >
+        <DialogTrap requestClose={onClose}>
+          <Dialog variant="Surface" role="alertdialog" aria-modal aria-labelledby={titleId}>
             <Header
               style={{
                 padding: `0 ${config.space.S200} 0 ${config.space.S400}`,
@@ -262,7 +243,7 @@ export function DialogErrorFallback({
               </Box>
             </Box>
           </Dialog>
-        </FocusTrap>
+        </DialogTrap>
       </OverlayCenter>
     </Overlay>
   );

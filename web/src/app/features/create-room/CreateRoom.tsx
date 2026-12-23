@@ -291,6 +291,7 @@ export function CreateRoomForm({
           required
           before={<Icon size="100" src={getCreateRoomAccessToIcon(access, type)} />}
           name="nameInput"
+          aria-label="Name"
           autoFocus
           size="500"
           variant="SurfaceVariant"

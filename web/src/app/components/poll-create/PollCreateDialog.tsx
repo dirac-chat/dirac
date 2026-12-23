@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { isKeyHotkey } from 'is-hotkey';
 import {
   Box,
   Text,
@@ -16,7 +17,6 @@ import {
   config,
   color,
 } from 'folds';
-import { FocusTrap } from 'focus-trap-react';
 import {
   draggable,
   dropTargetForElements,
@@ -27,12 +27,12 @@ import { attachClosestEdge } from '@atlaskit/pragmatic-drag-and-drop-hitbox/clos
 import { extractClosestEdge } from '@atlaskit/pragmatic-drag-and-drop-hitbox/closest-edge/extract-closest-edge';
 import type { Edge } from '@atlaskit/pragmatic-drag-and-drop-hitbox/types';
 import { OverlayCenter } from '../OverlayCenter';
+import { DialogTrap } from '../DialogTrap';
 import { SettingsHeaderClose } from '../SettingsHeaderClose';
 import { Page, PageHeader } from '../page/Page';
 import { useModalHistoryClose } from '../../hooks/useModalHistoryClose';
 import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
 import { FullScreenView } from '../FullScreenView';
-import { stopPropagation } from '../../utils/keyboard';
 import { useConnected } from '../../state/hooks/connectionState';
 import { useCommand } from '../../../backend/hooks';
 import { Focus, JsonValue } from '../../../backend/protocol.gen';
@@ -254,7 +254,6 @@ export function PollCreateDialog({
   const [sending, setSending] = useState(false);
   const [refusal, setRefusal] = useState<string>();
   const connected = useConnected();
-  const modalRef = useRef<HTMLDivElement>(null);
 
   useModalHistoryClose('poll-create', onClose);
 
@@ -386,6 +385,11 @@ export function PollCreateDialog({
               autoFocus
               autoComplete="off"
               onChange={(e: React.ChangeEvent<HTMLInputElement>) => setQuestion(e.target.value)}
+              onKeyDown={(e: React.KeyboardEvent) => {
+                if (!isKeyHotkey('enter', e)) return;
+                e.preventDefault();
+                handleSubmit();
+              }}
             />
           </Box>
 
@@ -541,28 +545,11 @@ export function PollCreateDialog({
   return (
     <Overlay open backdrop={<OverlayBackdrop />}>
       <OverlayCenter>
-        <FocusTrap
-          focusTrapOptions={{
-            initialFocus: false,
-            clickOutsideDeactivates: true,
-            onDeactivate: onClose,
-            escapeDeactivates: stopPropagation,
-            // Every control but the header close disables while sending; keep
-            // focus-trap from throwing if the dialog ever has no tabbable node.
-            fallbackFocus: () => modalRef.current as HTMLDivElement,
-          }}
-        >
-          <Modal
-            ref={modalRef}
-            tabIndex={-1}
-            variant="Surface"
-            size="400"
-            flexHeight
-            style={{ maxHeight: '90vh' }}
-          >
+        <DialogTrap requestClose={onClose}>
+          <Modal variant="Surface" size="400" flexHeight style={{ maxHeight: '90vh' }}>
             {content}
           </Modal>
-        </FocusTrap>
+        </DialogTrap>
       </OverlayCenter>
     </Overlay>
   );

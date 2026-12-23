@@ -1,0 +1,383 @@
+// Every dialog that the whole app opens on the mock backend, worked with the
+// keyboard: where the focus is when it opens, that no key typed over it
+// reaches the room behind, that Escape closes it, and that the focus is back
+// where it was.
+import assert from 'node:assert/strict';
+import { eventually, mainViewSuite } from './support/mainView.mjs';
+
+const BRAM = '@bram:example.org';
+const HARBOR = '!harbor:example.org';
+const at = `/home/${HARBOR}`;
+const PIER = 'See you at the pier';
+const TIDES = 'High tide is at noon';
+const DRAFT = 'Half a sentence';
+
+/** The dialog itself has the focus: a key pressed by habit does nothing. */
+const ITSELF = 'the dialog';
+const NARROW = { viewport: { width: 700, height: 800 } };
+
+/** What has the focus, as a person would name it. */
+const focused = (view) =>
+  view.page.evaluate(() => {
+    const element = document.activeElement;
+    if (!element || element === document.body) return 'nothing';
+    if (element.getAttribute('data-editable-name') === 'RoomInput') return 'the message box';
+    if (element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement) {
+      const named = element.getAttribute('aria-label') ?? element.labels?.[0]?.innerText;
+      return `field: ${(named || element.placeholder || element.name).replace(/\s+/g, ' ').trim()}`;
+    }
+    if (element instanceof HTMLButtonElement) {
+      return `button: ${element.getAttribute('aria-label') ?? element.innerText.trim()}`;
+    }
+    return element.hasAttribute('data-dialog-frame') ? 'the dialog' : 'something else';
+  });
+
+/** Every command the app ran but those it runs by itself as time goes by. */
+const asked = (view) =>
+  view.page.evaluate(() =>
+    window.mockBackend
+      .calls()
+      .map(({ method }) => method)
+      .filter((method) => /send|redact|leave|setState|setData|invite|remove|logout/i.test(method))
+  );
+
+/**
+ * Opens a dialog over the room and checks how it takes keys. `start` is what
+ * has the focus then; `back`, what has it once Escape closed the dialog;
+ * `search` says that its field only searches: one Escape closes it, text or no.
+ */
+const worked = async (
+  view,
+  name,
+  { open, shows, start, back = 'the message box', search = false }
+) => {
+  const { page, over } = view;
+  const says = (what) => `${name}: ${what}`;
+  if (back === 'the message box') {
+    await view.composer.click();
+    await page.keyboard.press('Control+a');
+    await page.keyboard.type(DRAFT);
+  }
+  await open();
+  const title = over.getByText(shows, { exact: true }).first();
+  await title.waitFor();
+  await eventually(() => focused(view), start, says('it takes the focus'));
+  const before = await asked(view);
+
+  await page.keyboard.type('xyz');
+  if (start.startsWith('field')) {
+    const field = page.locator(':focus');
+    assert.equal(await field.inputValue(), 'xyz', says('typed into its field'));
+    if (!search) {
+      // One Escape never throws away what was typed: it only leaves the field.
+      await page.keyboard.press('Escape');
+      await eventually(() => focused(view), ITSELF, says('Escape leaves the field'));
+    }
+  } else if (start === ITSELF) {
+    // Keys pressed by habit.
+    await page.keyboard.press('Enter');
+    await page.keyboard.press('Space');
+    await page.waitForTimeout(100);
+    assert.ok(await title.isVisible(), says('it is still there'));
+  }
+  assert.deepEqual(await asked(view), before, says('nothing was asked for'));
+
+  await page.keyboard.press('Escape');
+  await title.waitFor({ state: 'detached' });
+  await eventually(() => focused(view), back, says('the focus is back'));
+  if (back === 'the message box') {
+    assert.equal(await view.composer.innerText(), DRAFT, says('the draft is as it was'));
+    await page.keyboard.type('!');
+    await eventually(() => view.composer.innerText(), `${DRAFT}!`, says('writing goes on'));
+  }
+};
+
+/** Runs `worked` on each of the dialogs, one after another. */
+const eachOf = (view, dialogs) =>
+  Object.entries(dialogs).reduce(
+    (done, [name, dialog]) => done.then(() => worked(view, name, dialog)),
+    Promise.resolve()
+  );
+
+/** Presses an item of the menu in the room's header. */
+const fromHeader = (view, item) => async () => {
+  await view.button('More options').first().click();
+  await view.choose(item);
+};
+
+await mainViewSuite((check) => {
+  check(
+    "a message's dialogs take the keys",
+    { at, settings: { developerTools: true } },
+    async (view) => {
+      await view.world('patch', HARBOR, '$pier', { receipts: [{ userId: BRAM, ts: 0 }] });
+      await view.message(PIER).waitFor();
+      await eachOf(view, {
+        Delete: {
+          open: () => view.act(PIER, 'Delete'),
+          shows: 'Delete Message',
+          start: 'field: Reason (optional)',
+        },
+        Report: {
+          open: () => view.act(TIDES, 'Report'),
+          shows: 'Report Message',
+          start: 'field: Reason',
+        },
+        'Read Receipts': {
+          open: () => view.act(PIER, 'Read Receipts'),
+          shows: 'Seen by',
+          start: ITSELF,
+        },
+        'View Reactions': {
+          open: () => view.act(TIDES, 'View Reactions'),
+          shows: 'Reacted with :thumbsup:',
+          start: ITSELF,
+        },
+        'View Source': {
+          open: () => view.act(TIDES, 'View Source'),
+          shows: 'Source Code',
+          start: ITSELF,
+        },
+        'who has read': {
+          open: () =>
+            view
+              .button('Show users following the conversation')
+              .focus()
+              .then(() => view.page.keyboard.press('Enter')),
+          shows: 'Seen by',
+          start: ITSELF,
+          back: 'button: Show users following the conversation',
+        },
+      });
+    }
+  );
+
+  check('text typed at once after Delete stays in its dialog', { at }, async (view) => {
+    const { page, over } = view;
+    await view.composer.click();
+    await view.act(TIDES, 'Delete');
+    await page.keyboard.type('Wrong day');
+    const reason = over.getByRole('textbox', { name: 'Reason (optional)' });
+    // The first key can come before the dialog is there; none is sent.
+    await eventually(async () => 'Wrong day'.endsWith(await reason.inputValue()), true);
+    await reason.fill('Wrong day');
+    // Enter gives the main answer.
+    await page.keyboard.press('Enter');
+    await view.sees(view.message('This message has been deleted. Wrong day'));
+    assert.deepEqual(await view.asked('timeline.send'), []);
+    await eventually(() => focused(view), 'the message box');
+  });
+
+  check("the header's dialogs take the keys", { at }, async (view) => {
+    await view.message(PIER).waitFor();
+    await eachOf(view, {
+      Invite: {
+        open: fromHeader(view, 'Invite'),
+        shows: 'Reason (Optional)',
+        start: 'field: @username:server',
+      },
+      'Jump to Time': {
+        open: fromHeader(view, 'Jump to Time'),
+        shows: 'Jump to Time',
+        start: 'button: Open Timeline',
+      },
+      'Leave Room': {
+        open: fromHeader(view, 'Leave Room'),
+        shows: 'Are you sure you want to leave this room?',
+        start: ITSELF,
+      },
+      'Room Settings': {
+        open: fromHeader(view, 'Room Settings'),
+        shows: 'Room Encryption',
+        start: ITSELF,
+      },
+      topic: {
+        open: () => view.button('Repairs before the summer season').click(),
+        shows: 'Repairs before the summer season',
+        start: ITSELF,
+        back: 'button: Repairs before the summer season',
+      },
+      poll: {
+        open: () => view.button('Poll').click(),
+        shows: 'Create poll',
+        start: 'field: Ask a question…',
+      },
+      'Find a room': {
+        open: () => view.page.keyboard.press('Control+k'),
+        shows: 'Harbor Plans',
+        start: 'field: Search in Room, DM, and Space names',
+        search: true,
+      },
+    });
+  });
+
+  check("a dialog over a person's profile leads back to it", { at }, async (view) => {
+    const { page, over } = view;
+    await view.message(PIER).waitFor();
+    await view.composer.click();
+    await page.keyboard.type(DRAFT);
+    await view.button('Ada Quill').last().click();
+    await worked(view, 'Report User', {
+      open: async () => {
+        await over.getByRole('button', { name: 'User options' }).click();
+        await view.choose('Report User');
+      },
+      shows: 'Report User',
+      start: 'field: Reason',
+      back: 'button: User options',
+    });
+    await page.keyboard.press('Escape');
+    await over.getByRole('button', { name: 'User options' }).waitFor({ state: 'detached' });
+    assert.equal(await view.composer.innerText(), DRAFT);
+  });
+
+  check('dialogs in Settings lead back to Settings', { at }, async (view) => {
+    const { page, over } = view;
+    await view.message(PIER).waitFor();
+    await view.composer.click();
+    await view.button('Settings').click();
+    await over.getByText('Logout', { exact: true }).waitFor();
+    await eventually(() => focused(view), ITSELF);
+    await worked(view, 'Logout', {
+      open: () => view.choose('Logout'),
+      shows: 'You’re about to log out. Are you sure?',
+      start: ITSELF,
+      back: 'button: Logout',
+    });
+    await page.keyboard.press('Escape');
+    await over.getByText('Logout', { exact: true }).waitFor({ state: 'detached' });
+  });
+
+  check('dialogs that change a room for good are never answered by habit', { at }, async (view) => {
+    const { over } = view;
+    await view.message(PIER).waitFor();
+    await fromHeader(view, 'Room Settings')();
+    await worked(view, 'Enable Encryption', {
+      open: () => view.choose('Enable'),
+      shows: 'Enable Encryption',
+      start: ITSELF,
+      back: 'button: Enable',
+    });
+    await worked(view, 'Room Upgrade', {
+      open: () => view.choose('Upgrade'),
+      shows: 'This action is irreversible!',
+      start: ITSELF,
+      back: 'button: Upgrade',
+    });
+    await over.getByText('Room Encryption', { exact: true }).waitFor();
+  });
+
+  check('dialogs to join, make and add rooms start at their field', { at }, async (view) => {
+    const { page } = view;
+    await view.message(PIER).waitFor();
+    await worked(view, 'Join with Address', {
+      open: async () => {
+        await view.button('Add a room').click();
+        await view.choose('Join with Address');
+      },
+      shows: 'Join with Address',
+      start: 'field: #community:server',
+    });
+    await page
+      .getByRole('button', { name: /^Makers Guild/ })
+      .first()
+      .click();
+    await view.link('Lobby').click();
+    const lobby = page.getByTestId('space-lobby');
+    const add = (item) => async () => {
+      await lobby.getByRole('button', { name: 'Add Room', exact: true }).first().click();
+      await view.choose(item);
+    };
+    await worked(view, 'New Chat Room', {
+      open: add('Chat Room'),
+      shows: 'New Chat Room',
+      start: 'field: Name',
+      back: 'button: Add Room',
+    });
+    await worked(view, 'Add Existing', {
+      open: add('Existing Room'),
+      shows: 'Add Existing',
+      start: 'field: Search',
+      back: 'button: Add Room',
+    });
+    await worked(view, 'New Space', {
+      open: async () => {
+        await lobby.getByRole('button', { name: 'Add Space', exact: true }).click();
+        await view.choose('New Space');
+      },
+      shows: 'New Space',
+      start: 'field: Name',
+      back: 'button: Add Space',
+    });
+  });
+
+  check('the dialog to add a server starts at its field', { at: '/explore/' }, async (view) => {
+    await view.button('Add Server').first().waitFor();
+    await worked(view, 'Add Server', {
+      open: () => view.button('Add Server').first().click(),
+      shows: 'Server Name',
+      start: 'field: serverInput',
+      back: 'button: Add Server',
+    });
+  });
+
+  check('a dialog that opens by itself gives no answer', { at }, async (view) => {
+    const { page, over } = view;
+    await view.message(PIER).waitFor();
+    await view.composer.click();
+    await page.keyboard.type('Dear a');
+    await view.world('change', HARBOR, { encrypted: true });
+    await over.getByText('Show link previews here?').waitFor();
+    await eventually(() => focused(view), ITSELF);
+    await page.keyboard.type('ll ');
+    await page.keyboard.press('Enter');
+    await over.getByText('Show link previews here?').waitFor();
+    assert.equal(await view.composer.innerText(), 'Dear a');
+    assert.deepEqual(await view.asked('timeline.send'), []);
+    await page.keyboard.press('Escape');
+    await over.getByText('Show link previews here?').waitFor({ state: 'detached' });
+    await eventually(() => focused(view), 'the message box');
+  });
+
+  check('in a narrow window the same dialogs do the same', { at, screen: NARROW }, async (view) => {
+    const { page } = view;
+    const sheet = page.getByRole('dialog');
+    await view.message(PIER).waitFor();
+    await view.composer.click();
+    await page.keyboard.type(DRAFT);
+    await view.message(TIDES).click({ button: 'right' });
+    await sheet.getByRole('button', { name: 'Delete', exact: true }).click();
+    await sheet.getByText('Delete Message').waitFor();
+    await eventually(() => focused(view), 'field: Reason (optional)');
+    await page.keyboard.type('xyz');
+    assert.equal(await page.locator(':focus').inputValue(), 'xyz');
+    assert.equal(await view.composer.innerText(), DRAFT);
+    await page.keyboard.press('Escape');
+    await sheet.waitFor({ state: 'detached' });
+    await eventually(() => focused(view), 'the message box');
+    await view.button('More options').first().click();
+    await sheet.getByRole('button', { name: 'Leave Room', exact: true }).click();
+    await sheet.getByText('Are you sure you want to leave this room?').waitFor();
+    await eventually(() => focused(view), ITSELF);
+    await page.keyboard.type('xyz');
+    await page.keyboard.press('Enter');
+    assert.deepEqual(await view.asked('room.leave'), []);
+    assert.equal(await view.composer.innerText(), DRAFT);
+  });
+
+  check('on touch no dialog raises the keyboard', { at, phone: true }, async (view) => {
+    const { page } = view;
+    const sheet = page.getByRole('dialog');
+    await view.message(PIER).waitFor();
+    const more = view.button('More options');
+    await more.tap();
+    await sheet.getByRole('button', { name: 'Invite', exact: true }).tap();
+    await sheet.getByPlaceholder('@username:server').waitFor();
+    await page.waitForTimeout(300);
+    assert.doesNotMatch(await focused(view), /^field|message box/);
+    await page.goBack();
+    await sheet.waitFor({ state: 'detached' });
+    await page.waitForTimeout(300);
+    assert.notEqual(await focused(view), 'the message box');
+  });
+});

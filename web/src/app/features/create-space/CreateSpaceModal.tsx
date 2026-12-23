@@ -7,7 +7,6 @@ import {
   useCreateSpaceModalState,
 } from '../../state/hooks/createSpaceModal';
 import { CreateSpaceModalState } from '../../state/createSpaceModal';
-import { stopPropagation } from '../../utils/keyboard';
 
 type CreateSpaceModalProps = {
   state: CreateSpaceModalState;
@@ -23,12 +22,6 @@ function CreateSpaceModal({ state }: CreateSpaceModalProps) {
       modalFlexHeight
       scope="create-space"
       requestClose={closeDialog}
-      focusTrapOptions={{
-        initialFocus: false,
-        clickOutsideDeactivates: true,
-        onDeactivate: closeDialog,
-        escapeDeactivates: stopPropagation,
-      }}
     >
       <Box grow="Yes" direction="Column">
         <Header

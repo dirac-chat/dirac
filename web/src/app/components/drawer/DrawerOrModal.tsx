@@ -1,13 +1,13 @@
-import React, { ComponentProps, ReactNode, useRef } from 'react';
-import { FocusTrap } from 'focus-trap-react';
+import React, { ComponentProps, ReactElement, ReactNode } from 'react';
 import { Dialog, Modal, Overlay, OverlayBackdrop } from 'folds';
 import { OverlayCenter } from '../OverlayCenter';
+import { DialogTrap, DialogTrapOptions } from '../DialogTrap';
 
 import { Drawer } from './Drawer';
 import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
 import { mobileOrTablet } from '../../utils/user-agent';
-import { stopPropagation } from '../../utils/keyboard';
 import { FullScreenView } from '../FullScreenView';
+import { stopPropagation } from '../../utils/keyboard';
 import { DialogErrorBoundary } from '../error-boundary';
 
 type DrawerOrModalProps = {
@@ -22,8 +22,10 @@ type DrawerOrModalProps = {
   dialog?: boolean;
   /** Longer workflows use a full-screen mobile page; contextual dialogs use a drawer. */
   mobilePresentation?: 'drawer' | 'fullscreen';
-  /** Preserve specialized desktop focus behavior, e.g. verification flows. */
-  focusTrapOptions?: ComponentProps<typeof FocusTrap>['focusTrapOptions'];
+  /** For a dialog that may not close at any time. */
+  focusTrapOptions?: DialogTrapOptions;
+  /** See `DialogTrap`. */
+  startAtFrame?: boolean;
   label?: string;
   modalSize?: ComponentProps<typeof Modal>['size'];
   modalVariant?: ComponentProps<typeof Modal>['variant'];
@@ -47,6 +49,7 @@ function DrawerOrModalContent({
   dialog = false,
   mobilePresentation = 'drawer',
   focusTrapOptions,
+  startAtFrame,
   label,
   modalSize = '300',
   modalVariant = 'Surface',
@@ -55,17 +58,18 @@ function DrawerOrModalContent({
   drawerMaxWidth,
 }: DrawerOrModalProps) {
   const screenSize = useScreenSizeContext();
-  const frameRef = useRef<HTMLDivElement>(null);
   const useDrawer = forceDrawer || screenSize === ScreenSize.Mobile || mobileOrTablet();
 
   if (useDrawer) {
+    const escapeOption = focusTrapOptions?.escapeDeactivates;
     if (mobilePresentation === 'fullscreen') {
       return open ? (
         <FullScreenView
           label={label}
           scope={scope}
           requestClose={requestClose}
-          focusTrapOptions={focusTrapOptions}
+          startAtFrame={startAtFrame}
+          escapeCloses={escapeOption ?? stopPropagation}
         >
           {children}
         </FullScreenView>
@@ -78,6 +82,7 @@ function DrawerOrModalContent({
         scope={scope}
         label={label}
         maxWidth={drawerMaxWidth}
+        startAtFrame={startAtFrame}
       >
         {children}
       </Drawer>
@@ -87,17 +92,9 @@ function DrawerOrModalContent({
   let desktopView = children;
   if (!desktopContent) {
     desktopView = dialog ? (
-      <Dialog ref={frameRef} tabIndex={-1} variant={modalVariant}>
-        {children}
-      </Dialog>
+      <Dialog variant={modalVariant}>{children}</Dialog>
     ) : (
-      <Modal
-        ref={frameRef}
-        tabIndex={-1}
-        variant={modalVariant}
-        size={modalSize}
-        flexHeight={modalFlexHeight}
-      >
+      <Modal variant={modalVariant} size={modalSize} flexHeight={modalFlexHeight}>
         {children}
       </Modal>
     );
@@ -106,21 +103,13 @@ function DrawerOrModalContent({
   return (
     <Overlay open={open} backdrop={<OverlayBackdrop />}>
       <OverlayCenter>
-        <FocusTrap
-          focusTrapOptions={{
-            initialFocus: false,
-            returnFocusOnDeactivate: false,
-            onDeactivate: requestClose,
-            clickOutsideDeactivates: true,
-            escapeDeactivates: stopPropagation,
-            // focus-trap throws on activate when the content has no tabbable node
-            // (e.g. a read-only list), so let the frame itself hold focus.
-            fallbackFocus: desktopContent ? undefined : () => frameRef.current as HTMLDivElement,
-            ...focusTrapOptions,
-          }}
+        <DialogTrap
+          requestClose={requestClose}
+          startAtFrame={startAtFrame}
+          focusTrapOptions={focusTrapOptions}
         >
-          {desktopView}
-        </FocusTrap>
+          {desktopView as ReactElement}
+        </DialogTrap>
       </OverlayCenter>
     </Overlay>
   );

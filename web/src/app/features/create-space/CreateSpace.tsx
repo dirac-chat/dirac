@@ -176,6 +176,7 @@ export function CreateSpaceForm({ defaultAccess, spaceId: space, onCreate }: Cre
           required
           before={<Icon size="100" src={getCreateSpaceAccessToIcon(access)} />}
           name="nameInput"
+          aria-label="Name"
           autoFocus
           size="500"
           variant="SurfaceVariant"

@@ -1,4 +1,5 @@
-import React, { useMemo, useState } from 'react';
+import React, { KeyboardEventHandler, useMemo, useState } from 'react';
+import { isKeyHotkey } from 'is-hotkey';
 import {
   Box,
   Dialog,
@@ -15,7 +16,6 @@ import {
   toRem,
 } from 'folds';
 import { DrawerOrModal } from '../../../components/drawer/DrawerOrModal';
-import { stopPropagation } from '../../../utils/keyboard';
 import { getRoomIconSrc } from '../../../utils/room';
 import { useAccount, useStreamItems } from '../../../../backend/hooks';
 
@@ -79,18 +79,15 @@ export function IndexRoomPicker({ pick, onPick, requestClose }: IndexRoomPickerP
       .sort((a, b) => a.name.localeCompare(b.name));
   }, [rooms, query]);
 
+  /** Enter picks the first room that matches what was typed. */
+  const handleKeyDown: KeyboardEventHandler<HTMLInputElement> = (evt) => {
+    if (!isKeyHotkey('enter', evt)) return;
+    evt.preventDefault();
+    if (query.trim() && matches.length > 0 && !picking) onPick(matches[0].roomId);
+  };
+
   return (
-    <DrawerOrModal
-      open
-      desktopContent
-      scope="index-room-picker"
-      requestClose={requestClose}
-      focusTrapOptions={{
-        onDeactivate: requestClose,
-        clickOutsideDeactivates: true,
-        escapeDeactivates: stopPropagation,
-      }}
-    >
+    <DrawerOrModal open desktopContent scope="index-room-picker" requestClose={requestClose}>
       <Dialog variant="Surface" data-testid="index-room-picker">
         <Header
           style={{ padding: `0 ${config.space.S200} 0 ${config.space.S400}` }}
@@ -114,6 +111,7 @@ export function IndexRoomPicker({ pick, onPick, requestClose }: IndexRoomPickerP
               placeholder={PLACEHOLDER}
               value={query}
               onChange={(evt) => setQuery(evt.currentTarget.value)}
+              onKeyDown={handleKeyDown}
               autoFocus
             />
           </Box>

@@ -7,7 +7,6 @@ import {
   useCreateRoomModalState,
 } from '../../state/hooks/createRoomModal';
 import { CreateRoomModalState } from '../../state/createRoomModal';
-import { stopPropagation } from '../../utils/keyboard';
 import { CreateRoomType } from '../../components/create-room/types';
 
 type CreateRoomModalProps = {
@@ -24,12 +23,6 @@ function CreateRoomModal({ state }: CreateRoomModalProps) {
       modalFlexHeight
       scope="create-room"
       requestClose={closeDialog}
-      focusTrapOptions={{
-        initialFocus: false,
-        clickOutsideDeactivates: true,
-        onDeactivate: closeDialog,
-        escapeDeactivates: stopPropagation,
-      }}
     >
       <Box grow="Yes" direction="Column">
         <Header

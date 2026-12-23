@@ -21,7 +21,7 @@ import { getMxIdLocalPart } from '../../utils/matrix';
 import { nameInitials } from '../../utils/common';
 import { millify } from '../../plugins/millify';
 import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
-import { onEnterOrSpace, stopPropagation } from '../../utils/keyboard';
+import { onEnterOrSpace } from '../../utils/keyboard';
 import { RoomType } from '../../../types/matrix/room';
 import { useJoinedRoomId } from '../../hooks/useJoinedRoomId';
 import { useElementSizeObserver } from '../../hooks/useElementSizeObserver';
@@ -30,6 +30,7 @@ import { BackendError } from '../../../backend/client';
 import { RoomIdResult } from '../../../backend/protocol.gen';
 import { useRoomSummary } from '../../hooks/useRooms';
 import { useMediaUrl } from '../../hooks/useMediaClient';
+import { DIALOG_START } from '../../utils/dialogFocus';
 
 type GridColumnCount = '1' | '2' | '3';
 const getGridColumnCount = (gridWidth: number): GridColumnCount => {
@@ -103,12 +104,6 @@ function ErrorDialog({
         desktopContent
         scope="room-card-error"
         requestClose={closeError}
-        focusTrapOptions={{
-          initialFocus: false,
-          clickOutsideDeactivates: true,
-          onDeactivate: closeError,
-          escapeDeactivates: stopPropagation,
-        }}
       >
         <Dialog variant="Surface">
           <Box style={{ padding: config.space.S400 }} direction="Column" gap="400">
@@ -118,7 +113,13 @@ function ErrorDialog({
                 {message}
               </Text>
             </Box>
-            <Button size="400" variant="Secondary" fill="Soft" onClick={closeError}>
+            <Button
+              {...DIALOG_START}
+              size="400"
+              variant="Secondary"
+              fill="Soft"
+              onClick={closeError}
+            >
               <Text size="B400">Cancel</Text>
             </Button>
           </Box>
@@ -218,12 +219,6 @@ export const RoomCard = as<'div', RoomCardProps>(
             desktopContent
             scope="room-topic"
             requestClose={closeTopic}
-            focusTrapOptions={{
-              initialFocus: false,
-              clickOutsideDeactivates: true,
-              onDeactivate: closeTopic,
-              escapeDeactivates: stopPropagation,
-            }}
           >
             {renderTopicViewer(roomName, roomTopic, closeTopic)}
           </DrawerOrModal>

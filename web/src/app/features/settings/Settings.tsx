@@ -1,4 +1,4 @@
-import React, { useMemo, useRef } from 'react';
+import React, { useMemo } from 'react';
 import {
   Avatar,
   Box,
@@ -30,7 +30,6 @@ import { EmojisStickers } from './emojis-stickers/EmojisStickers';
 import { MediaUploads } from './media-uploads';
 import { useAccount, useStreamItem } from '../../../backend/hooks';
 import { UseStateProvider } from '../../components/UseStateProvider';
-import { stopPropagation } from '../../utils/keyboard';
 import { LogoutDialog } from '../../components/LogoutDialog';
 import { appAnswers } from '../../host/ways';
 import { useSettingsNavigation } from '../../hooks/useSettingsNavigation';
@@ -123,7 +122,6 @@ export function Settings({ initialPage, requestClose }: SettingsProps) {
   const screenSize = useScreenSizeContext();
   // The app's own settings, in its window and in its browser tabs alike.
   const desktopApp = appAnswers();
-  const logoutDialogRef = useRef<HTMLDivElement>(null);
   const menuItems = useSettingsMenuItems(desktopApp);
   const { activePage, pageOpen, setPageOpen, selectPage, handlePageRequestClose } =
     useSettingsNavigation<SettingsPages>({
@@ -207,15 +205,8 @@ export function Settings({ initialPage, requestClose }: SettingsProps) {
                         desktopContent
                         scope="logout"
                         requestClose={() => setLogout(false)}
-                        focusTrapOptions={{
-                          onDeactivate: () => setLogout(false),
-                          clickOutsideDeactivates: true,
-                          escapeDeactivates: stopPropagation,
-                          // Both buttons are disabled while logging out.
-                          fallbackFocus: () => logoutDialogRef.current as HTMLDivElement,
-                        }}
                       >
-                        <LogoutDialog ref={logoutDialogRef} handleClose={() => setLogout(false)} />
+                        <LogoutDialog handleClose={() => setLogout(false)} />
                       </DrawerOrModal>
                     )}
                   </>

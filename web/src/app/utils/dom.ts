@@ -14,6 +14,10 @@ export const editableActiveElement = (): boolean =>
     document.activeElement.getAttribute('role') === 'input' ||
     document.activeElement.getAttribute('role') === 'textarea');
 
+/** Whether a sheet or a full-screen view is open: outside `#portalContainer`. */
+export const sheetOpen = (): boolean =>
+  !!document.querySelector('[data-vaul-drawer][data-state="open"], [data-mobile-fullscreen]');
+
 /**
  * Whether something is open above the page that an Escape closes: a dialog,
  * a menu or the image viewer (in `#portalContainer`; a tooltip does not

@@ -3,6 +3,7 @@ import { Drawer as Vaul } from 'vaul';
 import { color, toRem } from 'folds';
 
 import * as css from './Drawer.css';
+import { useSheetFocus } from '../../hooks/useSheetFocus';
 import { useModalHistoryClose } from '../../hooks/useModalHistoryClose';
 import { useAndroidSafeAreaBackground } from '../../hooks/useAndroidSafeAreaBackground';
 
@@ -24,6 +25,8 @@ type DrawerProps = {
    */
   label?: string;
   maxWidth?: number;
+  /** See `DialogTrap`. */
+  startAtFrame?: boolean;
 };
 
 /**
@@ -44,7 +47,9 @@ export function Drawer({
   scope = 'drawer',
   label = 'Menu',
   maxWidth,
+  startAtFrame,
 }: DrawerProps) {
+  const focus = useSheetFocus(startAtFrame);
   const close = useCallback(() => {
     requestClose?.();
   }, [requestClose]);
@@ -74,11 +79,7 @@ export function Drawer({
   // bubbles here, and presses on non-editable areas still drag the sheet.
   const handleBodyPointerDown = useCallback((evt: React.PointerEvent) => {
     const target = evt.target as HTMLElement | null;
-    if (
-      target?.closest(
-        'input, textarea, select, [contenteditable="true"], [role="textbox"]'
-      )
-    ) {
+    if (target?.closest('input, textarea, select, [contenteditable="true"], [role="textbox"]')) {
       evt.stopPropagation();
     }
   }, []);
@@ -117,6 +118,8 @@ export function Drawer({
           className={css.DrawerContent}
           style={maxWidth ? { maxWidth: toRem(maxWidth), marginInline: 'auto' } : undefined}
           aria-describedby={undefined}
+          onOpenAutoFocus={focus.onOpenAutoFocus}
+          onCloseAutoFocus={focus.onCloseAutoFocus}
           // Radix dismisses a drawer on any pointer-down outside its content.
           // Child drawers (e.g. the emoji board opened from the edit drawer)
           // portal to <body> as siblings, so interacting with one counts as
@@ -129,7 +132,15 @@ export function Drawer({
           {/* preventCycle: with no snap points a handle tap is a no-op rather
               than triggering vaul's snap-cycle path. */}
           <Vaul.Handle preventCycle className={css.DrawerHandle} />
-          <Vaul.Title style={{ position: 'absolute', width: 1, height: 1, overflow: 'hidden', clip: 'rect(0 0 0 0)' }}>
+          <Vaul.Title
+            style={{
+              position: 'absolute',
+              width: 1,
+              height: 1,
+              overflow: 'hidden',
+              clip: 'rect(0 0 0 0)',
+            }}
+          >
             {label}
           </Vaul.Title>
           <div className={css.DrawerBody} onPointerDown={handleBodyPointerDown}>

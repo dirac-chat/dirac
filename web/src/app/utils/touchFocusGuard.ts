@@ -49,13 +49,16 @@ export const holdFocus = (holder: HTMLElement) => {
 /**
  * Makes `element.focus()` do nothing while an open view should hold the
  * focus. Applied to the composer's editable, so that Slate's own focus calls
- * are covered too. Returns the undo.
+ * are covered too. `focused` runs after each call that moved the focus there.
+ * Returns the undo.
  */
-export const guardElementFocus = (element: HTMLElement): (() => void) => {
+export const guardElementFocus = (element: HTMLElement, focused?: () => void): (() => void) => {
   const own = Object.prototype.hasOwnProperty.call(element, 'focus') ? element.focus : undefined;
   const guarded = function focus(this: HTMLElement, options?: FocusOptions) {
     if (focusHolderFor(element)) return;
+    const had = document.activeElement === element;
     HTMLElement.prototype.focus.call(this, options);
+    if (!had && document.activeElement === element) focused?.();
   };
   // eslint-disable-next-line no-param-reassign
   element.focus = guarded;
