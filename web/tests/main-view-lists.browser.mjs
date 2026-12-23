@@ -52,6 +52,57 @@ const manyPals = {
   ],
 };
 
+/** Dyes in Crafts in the Guild, and Looms in all three. */
+const deep = {
+  at: inSpace(GUILD),
+  world: [
+    ['addRooms', roomsNamed(['Dyes'], { isSpace: true })],
+    ['addRooms', roomsNamed(['Indigo'])],
+    [
+      'setSpaces',
+      [
+        spaceOf(GUILD, [LOOMS, CRAFTS]),
+        spaceOf(CRAFTS, [KILNS, LOOMS, idOf('Dyes')]),
+        spaceOf(idOf('Dyes'), [idOf('Indigo'), LOOMS]),
+      ],
+    ],
+  ],
+};
+
+/** A room made for calls, and one with a call beside its messages. */
+const calls = {
+  at: inSpace(GUILD),
+  world: [
+    [
+      'addRooms',
+      [
+        {
+          roomId: '!stage:example.org',
+          name: 'Stage',
+          roomType: 'org.matrix.msc3417.call',
+          call: { participants: ['@ada:example.org', '@dov:example.org'] },
+        },
+        {
+          roomId: '!talk:example.org',
+          name: 'Talk',
+          call: { participants: ['@ada:example.org'] },
+        },
+      ],
+    ],
+    ['setSpaces', [spaceOf(GUILD, [LOOMS, '!stage:example.org', '!talk:example.org'])]],
+  ],
+};
+
+const thousands = [
+  [
+    'addRooms',
+    Array.from({ length: 2000 }, (_, index) => {
+      const name = `Quay ${String(index).padStart(4, '0')}`;
+      return { roomId: idOf(name), name };
+    }),
+  ],
+];
+
 const WING = '!wing:example.net';
 const FLOOR = '!floor:example.net';
 
@@ -290,6 +341,179 @@ await mainViewSuite((check) => {
       const lists = (await seen('list')).filter((list) => list.includes('Lunch'));
       assert.equal(lists.length, 1, lists.join('\n---\n'));
       assert.match(lists[0], /PINNED\s+Lunch/);
+    }
+  );
+
+  check('a space three deep, and a room in several of them', deep, async (view) => {
+    const { page } = view;
+    const [LOBBY, SEARCH] = ['Lobby', 'Message Search'];
+    const looms = page.getByTestId('space-room-list').getByRole('link', { name: 'Looms' });
+    await eventually(
+      () => view.listed(),
+      [LOBBY, SEARCH, 'ROOMS', 'Looms', 'CRAFTS', 'Kilns', 'Looms', 'DYES', 'Indigo', 'Looms']
+    );
+    // Read in one place, it is the open one in all three.
+    await looms.nth(1).click();
+    await view.title.filter({ hasText: 'Looms' }).waitFor();
+    assert.equal(await page.locator('[aria-current="page"]').count(), 3);
+    await view.link('Lobby').click();
+    // A closed section keeps what is unread, and the space counts it once.
+    await view.button('Dyes').click();
+    await view.button('Crafts').click();
+    await eventually(() => view.listed(), [LOBBY, SEARCH, 'ROOMS', 'Looms', 'CRAFTS', 'DYES']);
+    await view.world('unread', LOOMS, { messages: 2 });
+    await eventually(
+      () => view.listed(),
+      [LOBBY, SEARCH, 'ROOMS', 'Looms 2', 'CRAFTS', 'Looms 2', 'DYES', 'Looms 2']
+    );
+    await eventually(
+      () => tileOf(view, 'Makers Guild').getAttribute('aria-description'),
+      '2 unread'
+    );
+    // Closed sections, and the space, are as they were after a reload.
+    await page.reload();
+    await view.row('Looms').first().waitFor();
+    assert.deepEqual(await view.listed(), [LOBBY, SEARCH, 'ROOMS', 'Looms', 'CRAFTS', 'DYES']);
+    // The space in the middle is left: what is below it goes with it.
+    await view.button('Crafts').click();
+    await view.button('Dyes').click();
+    await view.row('Indigo').waitFor();
+    await view.world('leaveSpace', CRAFTS);
+    await eventually(() => view.listed(), [LOBBY, SEARCH, 'ROOMS', 'Looms']);
+    await tileOf(view, 'Dyes').waitFor();
+  });
+
+  check('counts come, go and are muted while one looks', {}, async (view) => {
+    const { page } = view;
+    const HARBOR = '!harbor:example.org';
+    const garden = '!garden:example.org';
+    const rooms = async () => {
+      const listed = await view.listed();
+      return listed.slice(listed.indexOf('ROOMS') + 1);
+    };
+    const others = ['Attic', 'Garden Club 2', 'Harbor Plans', 'Ledger 4', 'Notices', 'Trail Notes'];
+    await eventually(rooms, others);
+    const home = () => tileOf(view, 'Robin Vale: Home').getAttribute('aria-description');
+    assert.equal(await home(), '6 unread, 1 of them for you');
+    await view.world('unread', HARBOR, { messages: 120, mentions: 2 });
+    await eventually(rooms, others.with(2, 'Harbor Plans 120'));
+    await eventually(home, '126 unread, 3 of them for you');
+    // Muted on another device: it goes below the rest, and the backend counts
+    // it no more.
+    await view.world('setAccountData', 'm.push_rules', mutedRules([HARBOR]));
+    await view.world('unread', HARBOR, { messages: 120, notifications: 0, muted: true });
+    const rest = ['Attic', 'Garden Club 2', 'Ledger 4', 'Notices', 'Trail Notes'];
+    await eventually(rooms, [...rest, 'MUTED', 'Harbor Plans']);
+    await eventually(home, '6 unread, 1 of them for you');
+    await view.world('setAccountData', 'm.push_rules', mutedRules([]));
+    // Set to ignore its messages, it counts in its own row only.
+    await view.world('unread', HARBOR, { messages: 120, local: true });
+    await eventually(rooms, others.with(2, 'Harbor Plans 120'));
+    await eventually(home, '6 unread, 1 of them for you');
+    await view.world('unread', HARBOR, {});
+    await view.world('unread', garden, {});
+    await eventually(rooms, others.with(1, 'Garden Club'));
+    await eventually(home, '4 unread, 1 of them for you');
+    // Under the pointer a row shows its button instead of the count.
+    await view.row('Ledger').hover();
+    await eventually(rooms, others.with(1, 'Garden Club').with(3, 'Ledger'));
+    await page.mouse.move(800, 400);
+    await eventually(rooms, others.with(1, 'Garden Club'));
+  });
+
+  check('a call shows in its row, and takes nothing with it', calls, async (view) => {
+    const { page } = view;
+    const looms = page.getByTestId('space-room-list').getByRole('link');
+    await eventually(
+      () => view.listed(),
+      ['Lobby', 'Message Search', 'ROOMS', 'Looms', 'Stage 2 Live', 'Talk 1 Live']
+    );
+    const before = await looms.first().boundingBox();
+    await view.world('setCall', '!talk:example.org');
+    const five = ['a', 'b', 'c', 'd', 'e'].map((one) => `@${one}:example.org`);
+    await view.world('setCall', LOOMS, ...five);
+    await eventually(
+      () => view.listed(),
+      ['Lobby', 'Message Search', 'ROOMS', 'Looms 5 Live', 'Stage 2 Live', 'Talk']
+    );
+    assert.deepEqual(await looms.first().boundingBox(), before);
+  });
+
+  check('what a menu cannot do it says', {}, async (view) => {
+    const { page, over } = view;
+    const menu = async (entry) => {
+      await view.row('Garden Club').click({ button: 'right' });
+      await view.choose(entry);
+    };
+    const toast = page.locator('[role="alert"], [role="status"]');
+    await view.world('refuse', 'room.markRead', 'Not now');
+    await menu('Mark as Read');
+    await toast.filter({ hasText: /read/i }).first().waitFor();
+    // The room keeps its count: nothing was read.
+    await view.sees(view.row('Garden Club').filter({ hasText: '2' }), 'the count');
+    await view.world('allow', 'room.markRead');
+    await page.getByRole('button', { name: 'Retry' }).first().click();
+    await eventually(async () => (await view.asked('room.markRead')).length, 2);
+    await view.world('refuse', 'room.leave', 'You cannot leave');
+    await menu('Leave Room');
+    const leave = over.getByRole('button', { name: 'Leave', exact: true });
+    await leave.click();
+    await over.getByText('You cannot leave').waitFor();
+    assert.equal(await view.row('Garden Club').count(), 1, 'the room');
+    await view.world('allow', 'room.leave');
+    await leave.click();
+    await view.row('Garden Club').waitFor({ state: 'detached' });
+  });
+
+  check('two thousand rooms, and one', { world: thousands }, async (view) => {
+    const { page } = view;
+    const rows = listOf(view).getByRole('link');
+    await view.row('Quay 0000').waitFor();
+    const inReach = async () => {
+      const count = await rows.count();
+      assert.ok(count < 80, `${count} rows are drawn`);
+    };
+    await inReach();
+    const { x, y } = await listOf(view).boundingBox();
+    await page.mouse.move(x + 100, y + 300);
+    // To the end, and every room on the way there is one, in its order.
+    const met = new Set();
+    for (let step = 0; step < 150; step += 1) {
+      for (const name of await rows.allInnerTexts()) met.add(name.trim());
+      if (met.has('Trail Notes')) break;
+      await page.mouse.wheel(0, 800);
+      await page.waitForTimeout(30);
+    }
+    await page.mouse.wheel(0, 2000);
+    await eventually(() => view.inSight(view.row('Trail Notes')), true);
+    const quays = [...met].filter((name) => name.startsWith('Quay'));
+    assert.equal(quays.length, 2000);
+    assert.deepEqual(quays, [...quays].sort());
+    await inReach();
+    // One comes unread far above: what is looked at stays.
+    const standing = await view.row('Trail Notes').boundingBox();
+    await view.world('unread', idOf('Quay 0003'), { messages: 1 });
+    await page.waitForTimeout(150);
+    assert.deepEqual(await view.row('Trail Notes').boundingBox(), standing);
+    await view.world('keepOnly', '!attic:example.org');
+    await eventually(async () => (await view.listed()).slice(3), ['PEOPLE', 'ROOMS', 'Attic']);
+  });
+
+  check(
+    'on a phone a space is a page with its rooms',
+    { world: threeAccounts, phone: true },
+    async (view) => {
+      const { page } = view;
+      await tileOf(view, 'Makers Guild').tap();
+      await view.row('Looms').first().waitFor();
+      await view.row('Looms').first().tap();
+      await view.title.filter({ hasText: 'Looms' }).waitFor();
+      await page.goBack();
+      await eventually(() => view.inSight(view.row('Kilns')), true);
+      await tileOf(view, 'Robin at Work: Home').tap();
+      await eventually(() => view.inSight(view.row('Lunch')), true);
+      await view.row('Lunch').tap();
+      await view.title.filter({ hasText: 'Lunch' }).waitFor();
     }
   );
 

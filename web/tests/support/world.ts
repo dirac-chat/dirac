@@ -1260,6 +1260,17 @@ export class World {
     this.listOf(this.ownerOf(roomId)).remove(roomId);
   }
 
+  /** The account is in this room only, all others gone at once. */
+  keepOnly(roomId: string) {
+    this.roomList.reset(this.roomList.all().filter((summary) => summary.roomId === roomId));
+  }
+
+  /** These people are in the room's call; without any, it is over. */
+  setCall(roomId: string, ...participants: string[]) {
+    const call = { participants, devices: participants.length, mine: false, members: [] };
+    this.change(roomId, { call: participants.length > 0 ? call : undefined });
+  }
+
   /** Signs another account in on this device, below those there are. */
   addAccount({ account, displayName, rooms = [], spaces = [] }: OtherAccount) {
     const accounts = this.backend.fixture('accounts', {}, null);
@@ -1467,6 +1478,8 @@ export type WorldControl = Pick<
   | 'interruptLists'
   | 'resumeLists'
   | 'leaveSpace'
+  | 'keepOnly'
+  | 'setCall'
   | 'holdPlaces'
   | 'releasePlaces'
   | 'resendLists'
@@ -1508,6 +1521,8 @@ export const controlOf = (world: World): WorldControl => ({
   interruptLists: world.interruptLists.bind(world),
   resumeLists: world.resumeLists.bind(world),
   leaveSpace: world.leaveSpace.bind(world),
+  keepOnly: world.keepOnly.bind(world),
+  setCall: world.setCall.bind(world),
   holdPlaces: world.holdPlaces.bind(world),
   releasePlaces: world.releasePlaces.bind(world),
   resendLists: world.resendLists.bind(world),
