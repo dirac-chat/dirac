@@ -11,6 +11,7 @@ import AppIconSVG from '../../../../public/res/svg/dirac-icon.svg';
 import NotificationSound from '../../../../public/sound/notification.ogg';
 import InviteSound from '../../../../public/sound/invite.ogg';
 import { notificationPermission, setFavicon } from '../../utils/dom';
+import { pageCovered } from '../../utils/pageCover';
 import {
   setShellNotificationPicture,
   setUnreadBadge,
@@ -511,6 +512,8 @@ function MessageNotifications({ shown, slot }: { shown: boolean; slot: string })
         if (
           now.shown &&
           document.hasFocus() &&
+          // Under the settings the page is not in front of the user.
+          !pageCovered() &&
           (now.selectedRoomId === roomId || now.notificationsSelected)
         ) {
           return true;

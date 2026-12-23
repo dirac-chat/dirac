@@ -127,6 +127,20 @@ await mainViewSuite((define) => {
     );
   });
 
+  check('the room under the settings is told', {}, async (view) => {
+    const { page } = view;
+    await view.openRoom('Harbor Plans');
+    await view.sees(view.message('High tide is at noon'));
+    await view.button('Settings').click();
+    await view.button('Log out').first().waitFor();
+    await shell(page, 'tell', TIDES);
+    await eventually(() => noticed(page), ['Harbor Plans: Ada Quill: High tide is at noon']);
+    await press(page, 'Harbor Plans');
+    await view.button('Log out').first().waitFor({ state: 'detached' });
+    await view.sees(view.message('High tide is at noon'));
+    assert.equal(address(page), '/home/#harbor:example.org/$tides');
+  });
+
   check('one that is read or deleted goes', {}, async (view) => {
     const { page } = view;
     await away(view);
