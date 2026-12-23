@@ -384,6 +384,9 @@ await mainViewSuite((check) => {
     const { page } = view;
     await view.openRoom('Harbor Plans');
     await page.getByText('No threads yet').waitFor();
+    // Read as it was opened: a read that comes after the replies leaves them
+    // unread, and counted.
+    await eventually(async () => (await view.asked('timeline.markRead')).length, 1, 'read');
     await view.world(
       'push',
       HARBOR,
