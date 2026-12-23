@@ -166,6 +166,10 @@ await signInSuite((check) => {
       ['robin', ROBIN, 'robin@example.org'].map((user) => [user, 'example.org'])
     );
     // One of another homeserver goes there, not to the one that is picked.
+    const at = view.page.getByText(/^Signs in at/);
+    assert.equal(await at.count(), 0);
+    await view.username.fill('@robin:other.example');
+    await eventually(() => at.innerText(), 'Signs in at other.example');
     await view.logIn('@robin:other.example', 'horse');
     await eventually(
       async () => (await view.asked('auth.loginPassword')).at(-1).server,
@@ -174,6 +178,8 @@ await signInSuite((check) => {
     await view.logIn('@robin:nowhere.example', 'horse');
     await eventually(() => view.alerts(), ['Failed to find your Matrix ID server.']);
     assert.equal((await view.asked('auth.loginPassword')).length, 4);
+    await view.username.fill('@robin:example.org');
+    await at.waitFor({ state: 'detached' });
     await view.logIn('@robin:example.org');
     await view.inside();
   });
@@ -340,6 +346,8 @@ await signInSuite((check) => {
       await view.server.click();
       await over.getByRole('button', { name: 'other.example', exact: true }).click();
       await eventually(() => view.at(), '/login/other.example');
+      await view.username.fill('@robin:elsewhere.example');
+      assert.equal(await view.page.getByText(/^Signs in at/).count(), 0);
       await view.logIn('@robin:elsewhere.example', PASSWORD);
       await eventually(
         () => view.alerts(),

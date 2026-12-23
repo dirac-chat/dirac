@@ -30,7 +30,7 @@ import {
 import { getMxIdServer, isUserId } from '../../../utils/matrix';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
 import { useAuthServer, useServerPending } from '../../../hooks/useAuthServer';
-import { useClientConfig } from '../../../hooks/useClientConfig';
+import { clientAllowedServer, useClientConfig } from '../../../hooks/useClientConfig';
 import { useDeviceDisplayName } from '../../../hooks/useDeviceDisplayName';
 import { useServerInfo } from '../../../hooks/useServerInfo';
 import { useAppBackend } from '../../../components/BackendLoader';
@@ -178,6 +178,18 @@ export function PasswordLoginForm({ defaultUsername, defaultEmail }: PasswordLog
   // What was typed stays when another homeserver is picked.
   const keepFields = useKeptFields();
 
+  // A full Matrix ID may name another server than the one picked above;
+  // the login then goes to that server. The backend tells user names,
+  // Matrix IDs and email addresses apart itself.
+  const otherServerOf = (username: string): string | undefined => {
+    const named = isUserId(username) ? getMxIdServer(username) : undefined;
+    return named !== server && named !== new URL(info.baseUrl).host ? named : undefined;
+  };
+  const [typed, setTyped] = useState(defaultUsername ?? defaultEmail ?? '');
+  const otherServer = otherServerOf(typed.trim());
+  const signsInAt =
+    otherServer && clientAllowedServer(clientConfig, otherServer) ? otherServer : undefined;
+
   const handleSubmit: FormEventHandler<HTMLFormElement> = (evt) => {
     evt.preventDefault();
     if (submittingRef.current || loginPending || serverPending || otherUnderWay) return;
@@ -197,13 +209,6 @@ export function PasswordLoginForm({ defaultUsername, defaultEmail }: PasswordLog
       return;
     }
 
-    // A full Matrix ID may name another server than the one picked above;
-    // the login then goes to that server. The backend tells user names,
-    // Matrix IDs and email addresses apart itself.
-    const mxIdServer = isUserId(username) ? getMxIdServer(username) : undefined;
-    const pickedServer = new URL(info.baseUrl).host;
-    const otherServer =
-      mxIdServer && mxIdServer !== server && mxIdServer !== pickedServer ? mxIdServer : undefined;
     letGoOfFocus();
     submittingRef.current = true;
     startLogin({
@@ -211,7 +216,7 @@ export function PasswordLoginForm({ defaultUsername, defaultEmail }: PasswordLog
       user: username,
       password,
       deviceName: displayName,
-      otherServer,
+      otherServer: otherServerOf(username),
     }).then(
       () => undefined,
       () => {
@@ -239,8 +244,15 @@ export function PasswordLoginForm({ defaultUsername, defaultEmail }: PasswordLog
           disabled={loginPending}
           required
           outlined
+          onChange={(evt) => setTyped(evt.currentTarget.value)}
+          aria-describedby={signsInAt && 'auth-usernameServer'}
           after={<UsernameHint server={server} />}
         />
+        {signsInAt && (
+          <Text id="auth-usernameServer" size="T200" priority="300" aria-live="polite">
+            {`Signs in at ${signsInAt}`}
+          </Text>
+        )}
         {loginState.status === AsyncStatus.Error && (
           <>
             {loginState.error.errcode === LoginError.ServerNotAllowed && (

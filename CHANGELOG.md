@@ -12,6 +12,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - When single sign-on cannot start, Dirac says why. The button did nothing.
 - When a homeserver cannot be found or reached on the sign-in page, Try Again asks it again.
 - When a homeserver limits registration for a while, or does not say how to register, Try Again asks it again.
+- When you type a full Matrix ID of another homeserver to sign in, the page says at which homeserver it signs in.
 - A homeserver typed with a slash at its end is shown without it. When you add an account, you can pause after typing `https://`: the address was changed under your hands.
 - When you leave the page of a sign-in that is still on its way, by Back or by choosing another homeserver, Dirac opens your account once it is signed in. The sign-in page stayed as if nothing had come of it. When you send another sign-in or a registration instead, only that one opens, and the one before is signed out again.
 - When you add an account and choose another homeserver while the window of a single sign-on is open, what you typed stays. It was lost.
