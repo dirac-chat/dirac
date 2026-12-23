@@ -107,7 +107,8 @@ export const sameNames = (page) =>
 
 /**
  * `aria-selected` says something of a tab, an option or a cell only: on
- * anything else the choice is drawn and not said, unless what is in it says so.
+ * anything else the choice is drawn and not said, unless that or what is in it
+ * says so with `aria-current`.
  */
 export const unsaidChoices = (page) =>
   page.evaluate(() =>
@@ -118,7 +119,9 @@ export const unsaidChoices = (page) =>
           !/^(tab|option|gridcell|row|treeitem|columnheader|rowheader)$/.test(
             element.getAttribute('role') ?? ''
           ) &&
-          !element.querySelector('[aria-current]:not([aria-current="false"])')
+          ![element, ...element.querySelectorAll('*')].some((one) =>
+            one.matches('[aria-current]:not([aria-current="false"])')
+          )
       )
       .map(window.controlsOf.html)
   );

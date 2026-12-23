@@ -8,6 +8,7 @@ import type {
   SpaceNode,
 } from '../../src/backend/protocol.gen';
 import { AccountDataEvent } from '../../src/types/matrix/accountData';
+import { arrangedContent, arrangedType } from './arrange';
 import { member, noUnread, roomDetails, roomSummary } from './fixtures';
 import { KeyedFixture, MockBackend, ValueFixture, backendError } from './mockBackend';
 import ada from '../fixtures/portraits/ada.svg';
@@ -680,6 +681,12 @@ export class SpaceWorld {
     backend.handle('account.setData', ({ type, content }) => {
       if (this.failing[type]) throw backendError('network', this.failing[type]);
       this.write(type, content);
+      return null;
+    });
+    backend.handle('account.arrange', (asked) => {
+      const type = arrangedType(asked);
+      if (this.failing[type]) throw backendError('network', this.failing[type]);
+      this.write(type, arrangedContent(this.data.get(type), asked));
       return null;
     });
   }

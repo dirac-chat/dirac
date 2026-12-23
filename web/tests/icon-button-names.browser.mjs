@@ -460,7 +460,7 @@ const app = [
   },
   {
     url: 'main-view.html#/!guild:example.org/!looms:example.org',
-    controls: { link: ['Lobby', 'Message Search'] },
+    controls: { link: ['Browse Rooms', 'Message Search'] },
     states: [
       ['link', /Loom/, 'aria-current', 'page'],
       ['button', 'Makers Guild', 'aria-current', 'true'],
@@ -613,7 +613,7 @@ const app = [
   { url: VOICE_PAGE, press: ['Chat'], names: ['Close chat', 'Send'] },
   { url: 'client-pages.html?banner#/home/!lounge:example.org', names: ['Start Call'] },
   { url: 'login-switch.html?view=picker', names: ['Username help', 'Choose homeserver', 'Login'] },
-  { url: 'qr-sign-in.html', names: ['Link'] },
+  { url: 'qr-sign-in.html', names: ['Link a device'] },
   { url: 'crypto-dialogs.html?view=delete', names: ['Close'] },
   { url: 'crypto-dialogs.html?view=sign-in', names: ['Reset', 'Continue for now'] },
 ];

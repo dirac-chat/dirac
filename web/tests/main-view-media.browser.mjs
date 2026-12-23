@@ -357,6 +357,8 @@ await mainViewSuite((check) => {
     await view.page.keyboard.press('Escape');
     await over.getByText('Low tide at six.').waitFor({ state: 'detached' });
     await open('lost').click();
+    // The browser may tell only of a pointer that moves.
+    await view.page.mouse.move(5, 5);
     await open('lost').hover();
     await over.getByText('Failed to load file!').waitFor();
     server.has('lost', Buffer.from('Found again.'), 'text/plain');

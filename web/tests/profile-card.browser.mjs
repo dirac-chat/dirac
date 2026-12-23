@@ -27,7 +27,8 @@ const fields = { capabilities: { 'm.profile_fields': { enabled: true } } };
 
 const card = (view) => view.page.getByTestId('user-profile');
 const inCard = (view, name) => card(view).getByRole('button', { name, exact: true });
-const face = (view, name) => view.timeline.getByRole('button', { name, exact: true }).first();
+const face = (view, name) =>
+  view.timeline.getByRole('button', { name: `Profile of ${name}`, exact: true }).first();
 /** The row of someone in the member list, which stands right of everything else. */
 const row = async (view, name) => {
   await view.page.getByText(/^\d+ Members$/).waitFor();
