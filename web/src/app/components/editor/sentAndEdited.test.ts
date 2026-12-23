@@ -79,6 +79,24 @@ test('a long text full of marks is sent, and edits back as it was', () => {
   assert.equal(edited(html).split('\n').length, 1500);
 });
 
+test('signs in formatted words from another app, or from the toolbar, stay the signs they are', () => {
+  const html =
+    '<strong>snake_case_</strong> <i>2*3*4</i> <span data-mx-spoiler>a ~~b~~</span> ' +
+    '<code>a\\*b_c_</code><blockquote><u>_x_</u><br/></blockquote>';
+  const editor = htmlToEditorInput(html, true);
+  assert.equal(
+    trimCustomHtml(
+      toMatrixCustomHTML(editor, {
+        allowTextFormatting: true,
+        allowBlockMarkdown: true,
+        allowInlineMarkdown: true,
+      })
+    ),
+    html.replace('</code>', '</code><br/>')
+  );
+  assert.equal(toPlainText(editor, true).split('\n')[0], 'snake_case_ 2*3*4 a ~~b~~ a\\*b_c_');
+});
+
 test('a spoiler from another app keeps its reason when it is edited', () => {
   const again = (html: string) =>
     trimCustomHtml(
