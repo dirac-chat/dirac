@@ -1,9 +1,11 @@
+use std::sync::atomic::AtomicU64;
+
 use serde_json::json;
 
 use super::*;
 
 const T0: u64 = 1_800_000_000_000;
-/// When these devices' version was built: no clock is before it (`doc::now`).
+/// When these devices' version was built.
 const BUILT: u64 = T0 - 90 * DAY;
 
 fn change(key: &str, value: Value) -> SettingChange {
@@ -42,6 +44,8 @@ struct Phone {
     keeper: Keeper,
     /// How far its clock is off, in milliseconds.
     off: i64,
+    /// Of a clock from before the version was built (`doc::time`).
+    first: AtomicU64,
 }
 
 impl Phone {
@@ -50,14 +54,17 @@ impl Phone {
     }
 
     fn with(record: Record, off: i64) -> Self {
+        let first = AtomicU64::new(u64::MAX);
+        let now = doc::time(T0.saturating_add_signed(off), BUILT, &first);
         Self {
-            keeper: Keeper::new(record, T0.saturating_add_signed(off).max(BUILT), || 0),
+            keeper: Keeper::new(record, now, || 0),
             off,
+            first,
         }
     }
 
     fn clock(&self, now: u64) -> u64 {
-        now.saturating_add_signed(self.off).max(BUILT)
+        doc::time(now.saturating_add_signed(self.off), BUILT, &self.first)
     }
 
     /// The process ends and starts again.
@@ -66,7 +73,7 @@ impl Phone {
         let record = serde_json::from_str(&kept).unwrap();
         Self {
             keeper: Keeper::new(record, self.clock(now), || 0),
-            off: self.off,
+            ..self
         }
     }
 
@@ -730,7 +737,11 @@ fn an_account_that_writes_later_does_so_within_hours_and_across_a_restart() {
         .offer(SettingsPart::Account, &mine, true, T0)
         .unwrap();
     assert_eq!(keeper.due(T0), Some((T0 + 5 * HOUR + 7, Kind::Account)));
-    let mut device = Phone { keeper, off: 0 }.restart(T0 + HOUR);
+    let mut device = Phone {
+        keeper,
+        ..Phone::new()
+    }
+    .restart(T0 + HOUR);
     device.sync(&server, T0 + HOUR);
     assert_eq!(device.due(T0 + HOUR), Some(4 * HOUR + 7));
 }

@@ -8,7 +8,11 @@
 //! What arrives was written by another version of Dirac, by a homeserver or
 //! by anyone who once had an access token: each entry is judged by itself.
 
-use std::{cmp::Ordering, collections::BTreeMap};
+use std::{
+    cmp,
+    collections::BTreeMap,
+    sync::atomic::{AtomicU64, Ordering},
+};
 
 use dirac_protocol::settings::{KEYWORD, SettingKey, SettingsLock, SettingsPart, part_of};
 use serde::{Deserialize, Serialize};
@@ -33,6 +37,8 @@ const REMOVED_KEPT: usize = 200;
 /// How far ahead of this device's clock an entry may be. One written with a
 /// time nothing can beat could never be changed again.
 const AHEAD_MS: u64 = 366 * 24 * 60 * 60 * 1000;
+/// How long a clock from before this was built goes on from that day.
+const WRONG_FOR: u64 = 30 * 24 * 60 * 60 * 1000;
 
 /// The account data events the settings are kept in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -122,7 +128,7 @@ impl Entry {
                 canonical(&Value::Object(self.rest.clone()))
                     .cmp(&canonical(&Value::Object(other.rest.clone())))
             })
-            == Ordering::Greater
+            == cmp::Ordering::Greater
     }
 }
 
@@ -201,7 +207,19 @@ fn built() -> u64 {
 /// The time by this device's clock, which is never before the day this was
 /// built: some devices start in 1970.
 pub(super) fn now() -> u64 {
-    crate::util::now_ms().max(built())
+    static FIRST: AtomicU64 = AtomicU64::new(u64::MAX);
+    time(crate::util::now_ms(), built(), &FIRST)
+}
+
+/// `clock`, or for one from before `built` that day with what passed since
+/// the `first` such reading: what is due in two seconds has to become due.
+pub(super) fn time(clock: u64, built: u64, first: &AtomicU64) -> u64 {
+    if clock >= built {
+        return clock;
+    }
+    let first = first.fetch_min(clock, Ordering::Relaxed).min(clock);
+    // Set from one wrong time to another it does not get years ahead.
+    built + (clock - first) % WRONG_FOR
 }
 
 /// Whether nothing written until now can have this time.

@@ -211,6 +211,14 @@ fn a_time_nothing_can_have_yet_is_void_and_a_change_still_wins() {
 fn the_clock_is_never_before_the_day_this_was_built() {
     assert!(built() > 1_766_000_000_000 && built() <= crate::util::now_ms());
     assert!(now() >= built());
+
+    // It goes on all the same, also when it is set back once more.
+    let first = AtomicU64::new(u64::MAX);
+    let readings = [5000, 7000, 100, 2100, NOW + 5].map(|clock| time(clock, NOW, &first));
+    assert_eq!(readings, [NOW, NOW + 2000, NOW, NOW + 2000, NOW + 5]);
+    // Set from one wrong time to another, it is not years ahead.
+    let later = time(NOW - 1, NOW, &first);
+    assert!((NOW..NOW + WRONG_FOR).contains(&later));
 }
 
 #[test]
