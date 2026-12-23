@@ -196,6 +196,9 @@ export class AccountDataMirror<TLocal> {
   /** Local is being written from the account: that is no change of the user's. */
   private adopting = false;
 
+  /** The picture as this tab last had it, to tell what a change changed. */
+  private shown: TLocal;
+
   /** The unsent change, where the storage is full. */
   private unsentHere: Unsent<TLocal> | undefined;
 
@@ -237,10 +240,11 @@ export class AccountDataMirror<TLocal> {
     this.onReadyChange = options.onReadyChange;
     this.syncEnabled = options.syncEnabled;
     this.serverTruthReady = source.ready();
+    this.shown = config.local.read();
     // The UI is live on what the device stored before the first sync, so the
     // user can be hiding things before this gate opens. Remember what they
     // started from.
-    if (!this.serverTruthReady) this.preGateBaseline = config.local.read();
+    if (!this.serverTruthReady) this.preGateBaseline = this.shown;
     // Optimistic: with the switch on, the device is assumed to be a device
     // that has been syncing all along until the reconcile says otherwise. The
     // alternative (starting at `pending-join`) would flash the startup prompt
@@ -397,22 +401,35 @@ export class AccountDataMirror<TLocal> {
 
   private handleLocalChange = () => {
     if (!this.syncEnabled || this.adopting) return;
+    const { shown } = this;
+    const now = this.config.local.read();
+    this.shown = now;
+    const unsent = this.unsent();
+    // This tab may show less than the record has: it is behind another tab,
+    // or started without the picture. Only what was changed now is new.
+    const local = unsent ? this.config.merge(shown, now, unsent.local) : now;
     if (!this.serverTruthReady) {
       // What the account has now is not known yet, so nothing is pushed. A
       // device that has not joined does not record the change either: the
       // startup table (and possibly the join prompt) still has to decide which
       // side wins.
-      if (this.isJoined()) this.record(this.unsent()?.base ?? this.preGateBaseline);
-      else this.localDirty = true;
+      if (this.isJoined()) {
+        this.adopt(local);
+        this.record(unsent ? unsent.base : this.preGateBaseline);
+      } else {
+        this.localDirty = true;
+      }
       return;
     }
     if (this.currentStatus !== 'synced') return;
-    this.record(this.config.readRemote(this.source, this.isJoined()));
+    this.adopt(local);
+    this.record(unsent ? unsent.base : this.config.readRemote(this.source, this.isJoined()));
     this.push();
   };
 
   private startLocalSubscription(): void {
     if (this.unsubscribeLocal) return;
+    this.shown = this.config.local.read();
     this.unsubscribeLocal = this.config.local.subscribe(this.handleLocalChange);
   }
 
@@ -487,13 +504,15 @@ export class AccountDataMirror<TLocal> {
   }
 
   private adopt(remote: TLocal): void {
-    if (this.config.equals(this.config.local.read(), remote)) return;
-    this.adopting = true;
-    try {
-      this.config.local.write(remote);
-    } finally {
-      this.adopting = false;
+    if (!this.config.equals(this.config.local.read(), remote)) {
+      this.adopting = true;
+      try {
+        this.config.local.write(remote);
+      } finally {
+        this.adopting = false;
+      }
     }
+    this.shown = this.config.local.read();
   }
 
   private push(): void {

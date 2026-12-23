@@ -40,8 +40,9 @@ export const accountStorageKeys = (account: string): string[] =>
     .map((prefix) => `${prefix}${account}`)
     .concat(
       [HIDDEN_MEDIA_SYNC_FEATURE, ROOM_NOTIFICATION_SYNC_FEATURE].flatMap((feature) => [
-        syncJoinedKey(feature, account),
+        // The marker last: without it nothing is written for the account.
         syncWaitingKey(feature, account),
+        syncJoinedKey(feature, account),
       ])
     );
 

@@ -880,6 +880,51 @@ test('two tabs: a change made in the other one while a push is under way stays r
   assert.equal(storage.get(WAITING_KEY), theirs);
 });
 
+test('two tabs: a change made in one that is behind is added to what waits', async () => {
+  const { client, local } = await setup({
+    local: ['a'],
+    remote: ['a'],
+    joined: true,
+    stored: [[WAITING_KEY, JSON.stringify({ base: ['a'], local: ['a', 'theirs'] })]],
+    reachable: false,
+  });
+  // The start showed what waits; then this tab falls behind another one.
+  assert.deepEqual(local.read(), ['a', 'theirs']);
+  await settle();
+  storage.set(WAITING_KEY, JSON.stringify({ base: ['a'], local: ['a', 'theirs', 'more'] }));
+  client.failSetAccountData = false;
+  local.edit(['theirs', 'mine']);
+  await settle();
+
+  assert.deepEqual(local.read(), ['theirs', 'more', 'mine']);
+  assert.deepEqual(client.setAccountDataCalls, [
+    { type: REMOTE_TYPE, content: { ids: ['theirs', 'more', 'mine'] } },
+  ]);
+});
+
+[true, false].forEach((edits) => {
+  test(`an unsent change outlives the picture it was made to${
+    edits ? ', also with a change before the gate' : ''
+  }`, async () => {
+    // The picture's own key is gone at the next start; the record is not.
+    const { client, local, waiting } = await setup({
+      local: [],
+      remote: ['a', 'b', 'theirs'],
+      joined: true,
+      ready: false,
+      stored: [[WAITING_KEY, JSON.stringify({ base: ['a', 'b'], local: ['b', 'mine'] })]],
+    });
+    if (edits) local.edit(['later']);
+    client.firstSync();
+    await settle();
+
+    const all = ['b', 'theirs', 'mine', ...(edits ? ['later'] : [])];
+    assert.deepEqual(local.read(), all);
+    assert.deepEqual(client.setAccountDataCalls, [{ type: REMOTE_TYPE, content: { ids: all } }]);
+    assert.equal(waiting(), false);
+  });
+});
+
 test('a storage that takes nothing keeps an unsent change for this run', async (t) => {
   const { mirror, client, local } = await setup({ local: ['a'], remote: ['a'], joined: true });
   const { localStorage } = globals as { localStorage: { setItem: unknown } };
