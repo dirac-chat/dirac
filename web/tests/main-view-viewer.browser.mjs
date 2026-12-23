@@ -154,4 +154,36 @@ await mainViewSuite((check) => {
     await shows('three');
     assert.equal(await failure.count(), 0);
   });
+
+  check(
+    'where media waits to be asked for, the strip asks for nothing',
+    { at, settings: { mediaAutoLoad: 'never' } },
+    async (view) => {
+      const { page, over, timeline } = view;
+      const server = await mediaServer(page);
+      await view.message(TIDES).waitFor();
+      const names = ['one', 'two', 'three'];
+      names.forEach((name) => server.has(name, picture(600, 400)));
+      const info = { w: 600, h: 400, size: 1000 };
+      await say(view, ...names.map((name) => message(name, pictureContent(name, info))));
+      await timeline.getByRole('button', { name: 'View', exact: true }).nth(1).click();
+      await timeline.getByTitle('two.png').click();
+      const large = over.locator('img').first();
+      await large.waitFor();
+      const tile = (name) => over.getByRole('button', { name: `${name}.png`, exact: true });
+      await tile('two').locator('img').waitFor();
+      await page.waitForTimeout(300);
+      const others = () => server.asked.filter((one) => !one.startsWith('two'));
+      assert.deepEqual(others(), []);
+      assert.equal(await tile('one').innerText(), 'one.png', 'the others by their name');
+      // One that is chosen there is asked for, and then has its tile too.
+      await tile('three').click();
+      await tile('three').locator('img').waitFor();
+      assert.equal(others().includes('three'), true);
+      assert.equal(
+        others().some((one) => one.startsWith('one')),
+        false
+      );
+    }
+  );
 });
