@@ -188,6 +188,8 @@ class World {
     backend.keyed('typingRooms', {}, []);
     backend.value('typing', { roomId }, []);
     backend.keyed('presence', { roomId }, []);
+    // Of the people whose pictures show, once they have for a moment.
+    backend.keyed('presence', { users: [me] }, []);
     backend.value('ownPresence', {}, { presence: 'online', disabled: false, untold: false });
     backend.onStream('members', (params, _account, b) =>
       b.keyed('members', params, [member({ userId: me, displayName: 'Me' })])
