@@ -96,6 +96,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Words typed into a message search and not sent yet are still there after the window was made narrow or a tablet was turned, and when you come back from another room. The filters chosen with them are kept too.
 - In the search bar of a room, the Enter that takes a word an input method offers, as for Japanese or Chinese, no longer sends the search, and the arrow keys and Escape stay with the offered words.
 - Enter on the same words in the search bar of a room searches again and adds what was written since. It did nothing.
+- A message search that your homeserver refuses says that it got no answer, and offers to try again. It also said that nothing matched, which nobody knew.
 - In Safari, in the Mac app and on an iPad, a room, pin or space can be dragged again right after one was let go outside its list. That next drag did nothing.
 - In a space's lobby, the first spaces and rooms on the screen can always be dragged to another place. They often stayed where they were, in Safari almost always.
 - On a slow device, what you open from a menu stays open. It could close again at once, as if nothing had happened.

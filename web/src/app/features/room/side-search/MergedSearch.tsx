@@ -253,19 +253,31 @@ export function FiltersButton({ count, onClick }: { count: number; onClick: () =
 /**
  * The line under a search's title: "Searching…" until rows show, then their
  * count; a spinner after the count while more is fetched, in a slot of its
- * own so the count never moves.
+ * own so the count never moves. With nothing found and a search that failed
+ * it says no more than is known.
  */
 function SearchStatus({
   rows,
   more,
   finalEmpty,
+  failed,
+  nobodyAnswered,
   fetching,
 }: {
   rows: number;
   more: boolean;
   finalEmpty: boolean;
+  failed: boolean;
+  nobodyAnswered: boolean;
   fetching: boolean;
 }) {
+  if (failed) {
+    return (
+      <Text size="T200" priority="300" data-testid="search-result-count">
+        {nobodyAnswered ? 'No answer' : 'No results so far'}
+      </Text>
+    );
+  }
   if (rows === 0 && !finalEmpty) {
     return (
       <Box alignItems="Center" gap="100">
@@ -930,8 +942,14 @@ export function MergedSearch({
   // are read again. Asked, but nothing in the scope could be searched (its
   // encrypted rooms not indexed here): nothing found either.
   const shownEmpty = shown.settled && shown.size === 0;
+  // A search that only failed so far did not find that there is nothing.
+  const unheard = stale
+    ? []
+    : on.flatMap((isOn, side) => (isOn ? [!shown.side(side).answered] : []));
   const saysNothing =
-    !stale && nothingSearched ? decided && !nothingAsked : shownEmpty && !shown.more;
+    !stale && nothingSearched
+      ? decided && !nothingAsked
+      : shownEmpty && !shown.more && !unheard.includes(true);
   const saysStillFilling = shownEmpty && shown.filling;
   // The searches' requests, beside the list: a new query not answered yet,
   // and a search whose latest request failed (its rows stay).
@@ -984,6 +1002,8 @@ export function MergedSearch({
                   // A new query running over the one before that found
                   // nothing: "Searching…", not that one's "No results".
                   finalEmpty={saysNothing && !stale}
+                  failed={shownEmpty && someMissing && unheard.includes(true)}
+                  nobodyAnswered={!unheard.includes(false)}
                   fetching={searching}
                 />
               )}

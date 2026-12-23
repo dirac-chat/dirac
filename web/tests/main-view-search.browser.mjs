@@ -547,6 +547,37 @@ await mainViewSuite((check) => {
     );
   });
 
+  check('a refused search does not say that nothing was found', { at }, async (view) => {
+    const { page } = view;
+    const nothing = page.getByText(/^Nothing matched|^No results$/);
+    const missing = page.getByText('Some results may be missing.');
+    await view.hear('Trail note 260');
+    await view.world('refuseSearch', 'note 7');
+    await search(view, 'note 7');
+    await count(view, 'Searching…');
+    await missing.waitFor();
+    await count(view, 'No answer');
+    assert.equal(await nothing.count(), 0);
+    await view.saidOnce('No answer');
+    // Asked again it searches, and finds what there is.
+    await view.world('allowSearch', 'note 7');
+    await view.world('holdSearch', 'note 7');
+    await view.button('Retry').click();
+    await count(view, 'Searching…');
+    assert.equal(await nothing.count(), 0);
+    await view.world('answerSearch', 'note 7');
+    await count(view, '11 results');
+    await missing.waitFor({ state: 'detached' });
+
+    // This device has none, and the homeserver does not say.
+    await view.world('refuse', 'raw.request');
+    await encrypt(view, GARDEN);
+    await search(view, 'no such', 'All of Home');
+    await missing.waitFor();
+    await count(view, 'No results so far');
+    assert.equal(await nothing.count(), 0);
+  });
+
   check('someone ignored has no results', { at }, async (view) => {
     await search(view, 'note 7');
     await count(view, '11 results');
