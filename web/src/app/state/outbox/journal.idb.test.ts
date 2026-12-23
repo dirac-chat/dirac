@@ -178,6 +178,20 @@ test('a file is written once, apart from its record, and deleted with it', async
   });
 });
 
+// A private window of WebKit keeps no files, and stops the whole database when
+// one is refused after another change of the same transaction.
+test('the files are written before anything else', async () => {
+  writes.length = 0;
+  const account = newAccount();
+  const tab = await openTab();
+  await withFiles(tab, account, 'first', ['one', 'two']);
+  assert.deepEqual(
+    writes.map(({ store }) => store),
+    ['files', 'files', 'submissions']
+  );
+  await tab.purgeJournal(account);
+});
+
 test('a file left without its record is deleted', async () => {
   const account = newAccount();
   const tab = await openTab();

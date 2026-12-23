@@ -140,12 +140,15 @@ export const webviewJournal: JournalStore = {
               if (request.result) contents.set(fileId(key), request.result as Blob);
             };
           });
+          // The files before anything else is written: WebKit, where it keeps
+          // no files (a private window), ends the transaction properly only
+          // then. After another change it stops the whole database instead.
+          if (changes.keepFiles) added.forEach(({ key, blob }) => files.add(blob, key));
           changes.remove?.forEach((key) => records.delete(key));
           changes.removeFiles?.forEach((key) => files.delete(key));
           changes.put?.forEach((record) => records.put(record));
           changes.retire?.forEach((at, signIn) => retired.put({ at }, signIn));
           changes.forget?.forEach((signIn) => retired.delete(signIn));
-          if (changes.keepFiles) added.forEach(({ key, blob }) => files.add(blob, key));
         } catch (error) {
           thrown = error;
           transaction.abort();

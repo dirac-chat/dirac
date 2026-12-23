@@ -67,6 +67,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 ### Writing messages
 
 - What you type right after you click the message field is no longer lost while the room is still loading. Now and then the field took no letters until you clicked it again, or a selection or a moved cursor in it jumped back, mostly in Firefox, in Safari and in the iPad and iPhone app.
+- In a private window of Safari, files are sent, and so is every message written after one. Before, a file there held back itself and all that followed.
 
 ## [v2.0.0-alpha.18] - 2026-12-23
 

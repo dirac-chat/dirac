@@ -354,6 +354,37 @@ await mainViewSuite((check) => {
     assert.equal((await view.asked('timeline.edit')).length, 1);
   });
 
+  // In a private window WebKit keeps no files on the device, where what is to
+  // be sent waits: it is sent from the page then.
+  check('a file is sent, and what is written after it', { at }, async (view) => {
+    const { page } = view;
+    const send = async (name) => {
+      const chooser = page.waitForEvent('filechooser');
+      await view.button('Attach').click();
+      await (
+        await chooser
+      ).setFiles({ name, mimeType: 'text/plain', buffer: Buffer.from('oak and elm') });
+      await page.getByText(name).first().waitFor();
+      await view.composer.click();
+      await page.keyboard.press('Enter');
+    };
+    await send('beams.txt');
+    await eventually(
+      async () => (await view.asked('timeline.sendAttachment')).map(({ filename }) => filename),
+      ['beams.txt']
+    );
+    await page.keyboard.type('That is all we have');
+    await page.keyboard.press('Enter');
+    await view.message('That is all we have').waitFor();
+    assert.equal((await sent(view)).content.body, 'That is all we have');
+    await send('planks.txt');
+    await eventually(
+      async () => (await view.asked('timeline.sendAttachment')).map(({ filename }) => filename),
+      ['beams.txt', 'planks.txt']
+    );
+    await view.timeline.getByText('planks.txt').first().waitFor();
+  });
+
   check('an edit that is refused keeps its text to try again', { at }, async (view) => {
     const { page } = view;
     await view.press(PIER, 'Edit message');
