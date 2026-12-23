@@ -16,7 +16,7 @@ import {
 import classNames from 'classnames';
 import { EncryptedAttachmentInfo } from 'browser-encrypt-attachment';
 import { BlurhashCanvas } from './BlurhashCanvas';
-import { useCachedMediaSrc } from '../../../hooks/useCachedMediaSrc';
+import { useCachedMediaSrc, useReducedMotion } from '../../../hooks/useCachedMediaSrc';
 import {
   IImageInfo,
   IThumbnailContent,
@@ -339,13 +339,15 @@ export const ImageContent = as<'div', ImageContentProps>(
         (!!info?.[MATRIX_IMAGE_ANIMATED_PROPERTY_NAME] || isAnimatedImageSource(body, mimeType)),
       [body, info, mimeType]
     );
+    const reducedMotion = useReducedMotion();
     const originalImageIsSmallEnoughToAnimate = useMemo(() => {
-      if (!originalImageIsAnimated) return false;
+      // Someone who asked for less motion sees it still, and moving in the viewer.
+      if (!originalImageIsAnimated || reducedMotion) return false;
       if (typeof info?.size !== 'number' || info.size > ANIMATED_IMAGE_INLINE_SIZE_LIMIT)
         return false;
       if (typeof info.w !== 'number' || typeof info.h !== 'number') return true;
       return info.w * info.h <= ANIMATED_IMAGE_INLINE_PIXEL_LIMIT;
-    }, [info?.h, info?.size, info?.w, originalImageIsAnimated]);
+    }, [info?.h, info?.size, info?.w, originalImageIsAnimated, reducedMotion]);
     // A thumbnail the homeserver could not make (Synapse makes none of a HEIC
     // picture, for one) gives way to the picture itself.
     const [generatedThumbnailFailed, setGeneratedThumbnailFailed] = useState(false);
