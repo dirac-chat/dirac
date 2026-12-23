@@ -230,10 +230,8 @@ export function DownloadFile({ body, mimeType, url, info, encInfo }: DownloadFil
   const startDownload = useMediaDownload();
 
   const handleDownload = () => {
-    const mediaUrl = mxcUrlToHttp(shownUrls, url, useAuthentication);
-    if (!mediaUrl) return;
     startDownload({
-      src: mediaUrl,
+      src: mxcUrlToHttp(shownUrls, url, useAuthentication),
       encInfo,
       mimeType,
       body,

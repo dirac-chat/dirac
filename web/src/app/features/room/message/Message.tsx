@@ -282,6 +282,7 @@ export const MessageSourceCodeItem = as<'button', ItemProps>(
 export const MessageCopyLinkItem = as<'button', ItemProps>(
   ({ roomId, item, onClose, ...props }, ref) => {
     const command = useCommand();
+    const pushNotice = usePushNotice();
 
     const handleCopy = () => {
       const { eventId } = item;
@@ -291,7 +292,9 @@ export const MessageCopyLinkItem = as<'button', ItemProps>(
       const link = command('room.via', { roomId })
         .catch(() => [] as string[])
         .then((via) => getMatrixToRoomEvent(roomId, eventId, via, threadRoot));
-      copyToClipboardWhenReady(link);
+      copyToClipboardWhenReady(link).then((copied) => {
+        if (!copied) pushNotice('Could not copy the link to the message.', 'error');
+      });
     };
 
     return (
@@ -440,11 +443,14 @@ export function MessageHideUserMediaItem({ item, onClose }: MessageItemProps) {
 }
 
 export function MessageCopyTextItem({ item, onClose }: MessageItemProps) {
+  const pushNotice = usePushNotice();
   const text = getMessageTextForCopy(item);
   if (!text) return null;
 
   const handleCopy = () => {
-    copyToClipboard(text);
+    copyToClipboard(text).then((copied) => {
+      if (!copied) pushNotice('Could not copy the text of the message.', 'error');
+    });
     onClose?.();
   };
 
@@ -501,10 +507,8 @@ export function MessageDownloadImageItem({ item, onClose }: MessageItemProps) {
 
   const handleDownload = () => {
     onClose?.();
-    const mediaUrl = media.mxcUrlToHttp(imageAttachment.url);
-    if (!mediaUrl) return;
     startDownload({
-      src: mediaUrl,
+      src: media.mxcUrlToHttp(imageAttachment.url),
       encInfo: imageAttachment.encInfo,
       mimeType: imageAttachment.mimeType,
       filename: imageAttachment.filename,

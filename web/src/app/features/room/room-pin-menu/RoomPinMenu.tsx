@@ -35,6 +35,9 @@ import {
 } from '../../../../backend/hooks';
 import { EventItem, Focus } from '../../../../backend/protocol.gen';
 import { useRoomNavigate } from '../../../hooks/useRoomNavigate';
+import { usePushNotice } from '../../../hooks/useNotice';
+import { failureText } from '../../../utils/failureText';
+import { wasCancelled } from '../../../utils/quietRetry';
 import { useIgnoredUsers } from '../../../hooks/useIgnoredUsers';
 import {
   RoomEventSummaryCard,
@@ -49,10 +52,15 @@ type PinnedMessageActionProps = {
 };
 function PinnedMessageAction({ onUnpin }: PinnedMessageActionProps) {
   const [unpinState, unpin] = useAsyncCallback(onUnpin);
+  const pushNotice = usePushNotice();
 
   const handleUnpinClick: MouseEventHandler<HTMLButtonElement> = (evt) => {
     evt.stopPropagation();
-    unpin().catch(() => undefined);
+    unpin().catch((error) => {
+      if (!wasCancelled(error)) {
+        pushNotice(failureText('The message was not unpinned', error), 'error');
+      }
+    });
   };
 
   return (
