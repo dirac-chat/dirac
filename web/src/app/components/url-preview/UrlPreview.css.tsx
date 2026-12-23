@@ -27,6 +27,16 @@ export const UrlPreviewCollapsedBar = style([
   },
 ]);
 
+// What a page calls its site, before the address on one line. A long name is
+// cut so that the site in the address is still within the card.
+export const UrlPreviewSiteName = style({
+  display: 'inline-block',
+  maxWidth: `calc(100% - ${toRem(150)})`,
+  overflow: 'hidden',
+  textOverflow: 'ellipsis',
+  verticalAlign: 'bottom',
+});
+
 // Small, subtle collapse (×) button anchored to the top-right corner of a
 // preview card. Deliberately understated — a faint icon with no resting
 // background — so it doesn't compete with the card content. The card content

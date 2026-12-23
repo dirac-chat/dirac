@@ -59,6 +59,7 @@ import {
   useIntersectionObserver,
 } from '../../hooks/useIntersectionObserver';
 import * as css from './UrlPreviewCard.css';
+import { trimTrailingSlash } from '../../utils/common';
 import { tryDecodeURIComponent } from '../../utils/dom';
 import { onEnterOrSpace } from '../../utils/keyboard';
 import { downloadMedia, mxcUrlToHttp, tokenForSameOrigin } from '../../utils/matrix';
@@ -75,6 +76,7 @@ import {
   PreviewVideo,
   previewVideoDocument,
 } from './previewVideoDocument';
+import { shownUrl, youTubeVideoId } from './shownUrl';
 import {
   fxTwitterApiUrl,
   getPreviewUrl,
@@ -89,6 +91,19 @@ import {
 // Open Graph and other metadata returned by the homeserver for a URL.
 
 const linkStyles = { color: color.Success.Main };
+
+/** What a page calls its site, for the line that its address follows. */
+function SiteName({ prev, unnamed }: { prev: UrlPreviewResponse; unnamed?: string }) {
+  const given = prev['og:site_name'];
+  const name = (typeof given === 'string' && given) || unnamed;
+  if (!name) return null;
+  return (
+    <>
+      <span className={urlPreviewCss.UrlPreviewSiteName}>{name}</span>
+      {' | '}
+    </>
+  );
+}
 
 /** The words that unfold a long text, as a button for the keyboard and a screen reader too. */
 const unfolds = (expanded: boolean, toggle: () => void) => ({
@@ -675,12 +690,13 @@ function YouTubeFacade({
 }
 
 function normalizeUrlLike(value: string): string {
-  return tryDecodeURIComponent(value)
-    .trim()
-    .toLowerCase()
-    .replace(/^https?:\/\//, '')
-    .replace(/^www\./, '')
-    .replace(/\/+$/, '');
+  return trimTrailingSlash(
+    tryDecodeURIComponent(value)
+      .trim()
+      .toLowerCase()
+      .replace(/^https?:\/\//, '')
+      .replace(/^www\./, '')
+  );
 }
 
 function hasUsefulTitle(title: string | undefined, url: string): boolean {
@@ -1494,7 +1510,8 @@ function TwitterEmbed({
           size="T200"
           priority="300"
         >
-          {prev['og:site_name'] || 'X'} | {tryDecodeURIComponent(url)}
+          <SiteName prev={prev} unnamed="X" />
+          {shownUrl(url)}
         </Text>
         <Box alignItems="Start" gap="200" style={{ marginTop: config.space.S100 }}>
           {mediaGated && fullImgUrl && <MediaAutoLoadGate onReveal={onRevealMedia} />}
@@ -1826,7 +1843,8 @@ function TwitterEmbed({
         size="T200"
         priority="300"
       >
-        {prev['og:site_name'] || 'X'} | {tryDecodeURIComponent(url)}
+        <SiteName prev={prev} unnamed="X" />
+        {shownUrl(url)}
       </Text>
       {authorNode ||
         (usefulTitle && (
@@ -2111,7 +2129,7 @@ export const UrlPreviewCard = as<
     (prev: UrlPreviewResponse): { src: string; alt: string } | null => {
       const ogImage = typeof prev['og:image'] === 'string' ? prev['og:image'].trim() : '';
       const defaultTitle = getPreviewText(prev, ['og:title', 'twitter:title', 'title']);
-      const previewTitle = defaultTitle || tryDecodeURIComponent(url);
+      const previewTitle = defaultTitle || shownUrl(url);
 
       if (isTwitterUrl(url) && profile?.avatarUrl) {
         return {
@@ -2189,7 +2207,7 @@ export const UrlPreviewCard = as<
 
   const openPreviewImage = useCallback(
     (src: string, downloadUrls?: string[], altOverride?: string) => {
-      const alt = altOverride ?? galleryImageInfo?.alt ?? tryDecodeURIComponent(url);
+      const alt = altOverride ?? galleryImageInfo?.alt ?? shownUrl(url);
       if (gallery) {
         gallery.openImage(url, src, alt, false, downloadUrls);
         return;
@@ -2263,11 +2281,8 @@ export const UrlPreviewCard = as<
     // made only when its play button is pressed, on every page alike: the
     // desktop window, the web app and the browser tabs of the desktop app
     // and of a Dirac server.
-    const ytMatch = url.match(
-      /(?:youtube\.com\/watch\?v=|youtu\.be\/|youtube\.com\/shorts\/)([\w-]+)/
-    );
-    if (ytMatch) {
-      const videoId = ytMatch[1];
+    const videoId = youTubeVideoId(url);
+    if (videoId) {
       const startSeconds = getYouTubeStartSeconds(url);
       return {
         withoutContainer: false,
@@ -2283,7 +2298,7 @@ export const UrlPreviewCard = as<
               size="T200"
               priority="300"
             >
-              YouTube | {previewTitle || tryDecodeURIComponent(url)}
+              YouTube | {previewTitle || shownUrl(url)}
             </Text>
             {previewTitle && (
               <Text truncate priority="400">
@@ -2330,7 +2345,7 @@ export const UrlPreviewCard = as<
                 size="T200"
                 priority="300"
               >
-                {tryDecodeURIComponent(url)}
+                {shownUrl(url)}
               </Text>
               <MediaAutoLoadGate onReveal={revealMedia} />
             </UrlPreviewContent>
@@ -2366,8 +2381,8 @@ export const UrlPreviewCard = as<
               useAuthentication={useAuthentication}
               accessToken={mx.getAccessToken()}
               src={fullImgOnlyUrl || imgUrl || undefined}
-              alt={previewTitle || tryDecodeURIComponent(url)}
-              title={previewTitle || tryDecodeURIComponent(url)}
+              alt={previewTitle || shownUrl(url)}
+              title={previewTitle || shownUrl(url)}
               onResolvedClick={openPreviewImage}
               className={mediaCss.Image}
               style={{
@@ -2419,8 +2434,8 @@ export const UrlPreviewCard = as<
               size="T200"
               priority="300"
             >
-              {typeof prev['og:site_name'] === 'string' && `${prev['og:site_name']} | `}
-              {tryDecodeURIComponent(url)}
+              <SiteName prev={prev} />
+              {shownUrl(url)}
             </Text>
             {usefulTitle && (
               <Text truncate priority="400">
@@ -2497,7 +2512,7 @@ export const UrlPreviewCard = as<
               size="T200"
               priority="300"
             >
-              {tryDecodeURIComponent(url)}
+              {shownUrl(url)}
             </Text>
           </Box>
           <IconButton
@@ -2900,7 +2915,7 @@ export const UrlPreviewHolder = as<'div', UrlPreviewHolderProps>(
         .filter((previewUrl) => resolversRef.current.has(previewUrl))
         .map((previewUrl) => ({
           id: previewUrl,
-          alt: tryDecodeURIComponent(previewUrl),
+          alt: shownUrl(previewUrl),
           resolveThumbnail: async () => {
             const resolver = resolversRef.current.get(previewUrl);
             if (!resolver) return null;

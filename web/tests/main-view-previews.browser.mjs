@@ -123,6 +123,44 @@ await mainViewSuite((check) => {
     await page.waitForTimeout(50);
   });
 
+  check('a preview shows the site it leads to', { at }, async (view) => {
+    await opened(view);
+    const links = {
+      plain: address('page'),
+      longer: `https://www.bay.example%2Ftides%3F${'a'.repeat(150)}@site.example/page`,
+      named: 'https://site.example/?youtube.com/watch?v=abcdefghijk',
+      turned: 'https://site.example/%E2%80%AEtides',
+    };
+    for (const [name, url] of Object.entries(links)) {
+      await view.world('preview', url, { ...PAGE, 'og:site_name': 'Tides '.repeat(60).trim() });
+      await say(view, link(name, url));
+    }
+    for (const name of Object.keys(links)) {
+      const row = rowOf(view, name);
+      await row.getByText('The harbor', { exact: true }).waitFor();
+      const line = row.getByTestId('url-previews').getByRole('link').first();
+      const text = await line.innerText();
+      assert.match(text, /^Tides [\w ]+\s\| https:\/\/site\.example\//, name);
+      assert.doesNotMatch(text, /bay\.example|YouTube|\u202e/, name);
+      assert.equal(await row.getByRole('button', { name: /^Play/ }).count(), 0);
+      // The site itself is within what the card shows of the line.
+      const inSight = await line.evaluate((one) => {
+        const range = document.createRange();
+        const walker = document.createTreeWalker(one, NodeFilter.SHOW_TEXT);
+        while (walker.nextNode()) {
+          const { nodeValue } = walker.currentNode;
+          const at = nodeValue.indexOf('site.example');
+          if (at < 0) continue;
+          range.setStart(walker.currentNode, at);
+          range.setEnd(walker.currentNode, at + 'site.example'.length);
+          return range.getBoundingClientRect().right <= one.getBoundingClientRect().right;
+        }
+        return false;
+      });
+      assert.ok(inSight, name);
+    }
+  });
+
   check('what is read stays in place while previews come and go', { at }, async (view) => {
     const { page } = view;
     await opened(view);
