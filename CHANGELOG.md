@@ -47,6 +47,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Block All in the spam invites also blocks senders with a space in their user ID.
 - Commands that take server names, such as `/kick` and `/ban`, also take `localhost` and IP addresses.
 - A message search in one room suggests the people, sites and reactions of that room, no longer those of the whole space.
+- In rooms whose permissions do not spell out the level of ordinary members, they are called Member and stand in one group. Each stood alone as "Team 0". Levels a room leaves at their usual value can now be chosen on the permissions page and in a profile.
 
 ### Everything else
 

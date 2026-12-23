@@ -94,7 +94,6 @@ await withRoomOptions(async (harness) => {
     remove: (name) => names.row(name).getByRole('button').first(),
   };
 
-  // A level can be picked only once the event names it, as this one does.
   const usual = { users: { [ME]: 100 }, users_default: 0, state_default: 50 };
   const opened = async (options = {}) => {
     await mount({ levels: usual, ...options });
@@ -103,6 +102,16 @@ await withRoomOptions(async (harness) => {
     await settled();
     await forget();
   };
+
+  await check('Levels the event leaves out have their usual names and can be picked', async () => {
+    await opened({ levels: { users: { [ME]: 100 } } });
+    assert.match(await level('Default Power').innerText(), /^Member$/);
+    assert.match(await level('Kick').innerText(), /^Moderator\s+& Above$/);
+    await setLevel('Invite', 'Moderator', 50);
+    await setLevel('Kick', 'Member', 0);
+    await reset();
+    await applied();
+  });
 
   await check('One changed level is written into the event as the room has it', async () => {
     const stored = {

@@ -1,4 +1,4 @@
-import { IPowerLevels } from './usePowerLevels';
+import { IPowerLevels, readPowerLevel } from './usePowerLevels';
 import { MemberPowerTag } from '../../types/matrix/room';
 
 export type PowerLevelTags = Record<number, MemberPowerTag>;
@@ -17,6 +17,7 @@ export const getPowers = (tags: PowerLevelTags): number[] => {
   return sortPowers(powers.filter((power) => power !== undefined));
 };
 
+/** Every level that applies in the room, also those its power levels leave out. */
 export const getUsedPowers = (powerLevels: IPowerLevels): Set<number> => {
   const powers: Set<number> = new Set();
 
@@ -35,6 +36,19 @@ export const getUsedPowers = (powerLevels: IPowerLevels): Set<number> => {
   };
 
   findAndAddPower(powerLevels);
+  [
+    readPowerLevel.user(powerLevels, undefined),
+    readPowerLevel.event(powerLevels, undefined),
+    readPowerLevel.state(powerLevels, undefined),
+    ...(['invite', 'redact', 'kick', 'ban'] as const).map((action) =>
+      readPowerLevel.action(powerLevels, action)
+    ),
+    readPowerLevel.notification(powerLevels, 'room'),
+  ]
+    // The room's event may hold a level as text.
+    .map(Number)
+    .filter(Number.isFinite)
+    .forEach((power) => powers.add(power));
 
   return powers;
 };
