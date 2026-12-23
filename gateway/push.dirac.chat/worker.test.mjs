@@ -422,6 +422,27 @@ test('limits each pushkey across addresses and sends nothing in a refused reques
   assert(!PUSHKEY_LIMITER.keys.includes(device.pushkey));
 });
 
+test('counts every message a request holds for a device, and refuses nothing for good', async () => {
+  const { worker, messages } = setup();
+  const PUSHKEY_LIMITER = fakeLimiter(5);
+  const accounts = (count) => Array.from({ length: count }, (_, n) => ({ ...device, data: { tag: `tag-${n}` } }));
+  const push = (count, more = {}) => worker.fetch(
+    from('192.0.2.1', { ...notification, devices: accounts(count) }), { ...env, PUSHKEY_LIMITER, ...more },
+  );
+  assert.equal((await push(3)).status, 200);
+  assert.equal(PUSHKEY_LIMITER.keys.length, 3);
+  // Over the share: nothing goes out, and the homeserver tries again.
+  assert.equal((await push(3)).status, 429);
+  assert.equal(messages.length, 3);
+  assert.equal((await push(3, { PUSHKEY_LIMITER: fakeLimiter(5) })).status, 200);
+  assert.equal(messages.length, 6);
+  // Of a wake, as many as the device has a share of.
+  messages.length = 0;
+  const wake = from('192.0.2.1', { wake: 'verification', devices: accounts(4) });
+  assert.equal((await worker.fetch(wake, { ...env, WAKE_PUSHKEY_LIMITER: fakeLimiter(2) })).status, 200);
+  assert.equal(messages.length, 2);
+});
+
 test('limits wakes far lower, per caller and per device, and takes nothing from messages', async () => {
   const { worker, messages } = setup();
   const limited = {

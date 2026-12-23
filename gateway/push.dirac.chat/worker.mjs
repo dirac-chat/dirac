@@ -159,14 +159,13 @@ export function createWorker({
       // takes nothing from the device's messages.
       if (wake && !await allowed(env.WAKE_ADDRESS_LIMITER, address)) return tooMany();
       const limiter = wake ? env.WAKE_PUSHKEY_LIMITER : env.PUSHKEY_LIMITER;
-      const pushkeys = [...new Set(messages.map(({ token }) => token))];
-      const keys = await Promise.all(pushkeys.map(pushkeyKey));
+      // Each message counts: a request may name one device several times.
+      const keys = await Promise.all(messages.map(({ token }) => pushkeyKey(token)));
       const verdicts = await Promise.all(keys.map((key) => allowed(limiter, key)));
       if (wake) {
         // Nobody retries a wake: a device that had its share is left out, and
         // whoever used that up keeps the account's others from nothing.
-        const left = new Set(pushkeys.filter((_, index) => verdicts[index]));
-        messages = messages.filter(({ token }) => left.has(token));
+        messages = messages.filter((_, index) => verdicts[index]);
         if (!messages.length) return tooMany();
       } else if (verdicts.includes(false)) return tooMany();
 
