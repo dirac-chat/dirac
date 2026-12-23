@@ -55,6 +55,45 @@ dependencies {
 }
 `;
 
+/** The component's files, by SHA-256, for the version both lock files pin. */
+export const verifierFiles = {
+  version: '0.2.0',
+  aar: 'aa021794230fbc2f0be355999e2cf67398dd563de066a2e17001ffbd0b69101b',
+  pom: '78dcb69a1a20e91e72017de9a67104bba1874a7ecc8e6dcdfb2fe1a85de6b362',
+};
+
+/**
+ * Gradle's verification-metadata.xml: it takes the component only as the files
+ * above, and everything else as without it.
+ */
+export function verifierMetadata(lock = readFileSync(join(repoRoot, 'src-tauri/Cargo.lock'), 'utf8')) {
+  const { version, aar, pom } = verifierFiles;
+  const locked = lockedVersion(lock, verifierCrate);
+  if (version !== locked) {
+    throw new Error(`verifierFiles in scripts/prepare-android.mjs is for ${verifierCrate} ${version}; Cargo.lock has ${locked}: take the SHA-256 of that version's files`);
+  }
+  const name = 'rustls-platform-verifier';
+  const files = Object.entries({ aar, pom }).map(([type, sha256]) => `         <artifact name="${name}-${version}.${type}">
+            <sha256 value="${sha256}" origin="scripts/prepare-android.mjs"/>
+         </artifact>`).join('\n');
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<verification-metadata xmlns="https://schema.gradle.org/dependency-verification" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="https://schema.gradle.org/dependency-verification https://schema.gradle.org/dependency-verification/dependency-verification-1.3.xsd">
+   <configuration>
+      <verify-metadata>true</verify-metadata>
+      <verify-signatures>false</verify-signatures>
+      <trusted-artifacts>
+         <trust group="^(?!org[.]rustls$).*$" regex="true"/>
+      </trusted-artifacts>
+   </configuration>
+   <components>
+      <component group="org.rustls" name="${name}" version="${version}">
+${files}
+      </component>
+   </components>
+</verification-metadata>
+`;
+}
+
 // R8 cannot see that Rust calls the component over JNI (the crate's README,
 // "Proguard"); the release build reads every .pro file in app/.
 const verifierRules = `# rustls-platform-verifier's Kotlin component, called from Rust over JNI only
@@ -113,6 +152,8 @@ ${revocation}
       if (!gradle.includes('org.rustls:rustls-platform-verifier')) {
         writeFileSync(appGradle, `${gradle.trimEnd()}\n${verifierGradle}`);
       }
+      mkdirSync(join(genDir, 'gradle'), { recursive: true });
+      writeFileSync(join(genDir, 'gradle/verification-metadata.xml'), verifierMetadata());
       writeFileSync(join(genDir, 'app/proguard-rustls.pro'), verifierRules);
       if (!manifest.includes('android:networkSecurityConfig=')) {
         if (!manifest.includes('<application')) throw new Error('Android application element missing');
