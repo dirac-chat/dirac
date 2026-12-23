@@ -8,7 +8,7 @@
 export const LINE_DISTANCE = 12;
 
 /** How high a button with words is. */
-const BUTTON = 32;
+export const BUTTON = 32;
 
 /** How high the heading of a group is above its line, with buttons in it or not. */
 export const GROUP_HEADING = LINE_DISTANCE + BUTTON + LINE_DISTANCE;

@@ -104,12 +104,12 @@ export const RoomRow = memo(({ room, address, via, joining, join, done }: RoomRo
       {members !== undefined && <Members count={members} />}
       <span className={css.Action}>
         {joined && (
-          <>
+          <span className={css.Joined}>
             <Icon src={Icons.Check} size="100" />
             <Text as="span" size="T200">
               Joined
             </Text>
-          </>
+          </span>
         )}
         {!joined && closed && (
           <Text as="span" size="T200" className={css.Quiet}>

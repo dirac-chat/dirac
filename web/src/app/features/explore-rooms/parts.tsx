@@ -30,7 +30,7 @@ export function Act({
       className={css.Act}
       type={submit ? 'submit' : 'button'}
       size="300"
-      radii="300"
+      radii="400"
       variant={variant}
       fill={fill}
       before={busy ? <Spinner size="100" variant={variant} fill={fill} /> : icon}
@@ -58,7 +58,7 @@ export function Failed({
 }) {
   return (
     <div className={css.Notice}>
-      <Icon src={Icons.Info} size="100" />
+      <Icon src={Icons.Warning} size="100" />
       <Text as="span" size="T300" className={css.NoticeWords} role="alert">
         {children}
       </Text>

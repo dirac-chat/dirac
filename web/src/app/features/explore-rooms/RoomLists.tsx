@@ -42,7 +42,7 @@ function Tools({
             aria-pressed={one === kind}
             onClick={() => one !== kind && onKind(one)}
           >
-            <Text as="span" size="T300">
+            <Text as="span" size="T300" className={css.KindName}>
               {words}
             </Text>
           </button>

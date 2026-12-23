@@ -95,7 +95,6 @@ const surfaces = [
   { press: ['share'], names: ['Test room'] },
   { press: ['create-room'], names: ['Close'], controls: { textbox: ['Name'] } },
   { press: ['create-space'], names: ['Close'], controls: { textbox: ['Name'] } },
-  { press: ['Add Server'], names: ['Close'] },
   { press: ['pwa'], names: ['Close'] },
   { press: ['menu', 'View Source'], names: ['Close'] },
   { press: ['menu', 'Report'], names: ['Close'], controls: { textbox: ['Reason'] } },

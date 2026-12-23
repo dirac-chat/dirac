@@ -1,6 +1,7 @@
 import { globalStyle, style } from '@vanilla-extract/css';
 import { color, config, toRem } from 'folds';
 import { diracColor } from '../../../colors.css';
+import { BUTTON, GROUP_HEADING, LINE, LINE_DISTANCE } from '../../styles/listMeasure';
 
 /*
  * The page is laid out by its own width, not by the kind of device: beside
@@ -19,6 +20,9 @@ const chosen = 'color-mix(in srgb, currentColor 15%, transparent)';
 const focusRing = `2px solid ${color.Other.FocusRing}`;
 const narrowGutter = config.space.S400;
 const wideGutter = toRem(40);
+/** What is left of a gutter beside the place the scrollbar always has. */
+const beforeScrollbar = (gutter: string) => `calc(${gutter} - ${config.space.S400})`;
+const faceSize = 44;
 /** What a tab has beside its words: its highlight reaches beyond them. */
 const tabSide = toRem(12);
 
@@ -35,7 +39,7 @@ export const Frame = style({
 export const Head = style({
   gap: config.space.S200,
   '@container': { [roomy]: { paddingLeft: wideGutter } },
-  selectors: { '&[data-phone=true]': { paddingLeft: config.space.S200 } },
+  selectors: { '&[data-phone=true]': { paddingLeft: config.space.S100, paddingRight: toRem(12) } },
 });
 export const Title = style({ flex: '1 1 0', minWidth: 0 });
 export const Account = style({
@@ -66,7 +70,9 @@ export const Tabs = style({
   display: 'flex',
   alignItems: 'stretch',
   flexShrink: 0,
-  height: toRem(47),
+  boxSizing: 'border-box',
+  // Always: a server's name typed in it moves nothing below.
+  height: toRem(GROUP_HEADING + LINE),
   boxShadow: `inset 0 -1px ${hairline}`,
   paddingRight: config.space.S200,
 });
@@ -136,7 +142,11 @@ export const Tab = style({
     '&:focus-visible': { outline: focusRing, outlineOffset: toRem(-3), opacity: 1 },
   },
 });
+/** The icons beside small words. */
+const smallIcon = { width: toRem(16), height: toRem(16) };
+globalStyle(`${Tab} svg`, smallIcon);
 export const TabName = style({
+  fontWeight: config.fontWeight.W500,
   maxWidth: toRem(236),
   overflow: 'hidden',
   textOverflow: 'ellipsis',
@@ -192,13 +202,19 @@ export const Add = style({
     '&:focus-visible': { outline: focusRing, outlineOffset: toRem(-3), opacity: 1 },
   },
 });
-export const AddWords = style({ '@container': { [compact]: { display: 'none' } } });
+globalStyle(`${Add} svg`, smallIcon);
+export const AddWords = style({
+  fontWeight: config.fontWeight.W500,
+  '@container': { [compact]: { display: 'none' } },
+});
 export const AddForm = style({
   display: 'flex',
   alignItems: 'center',
   gap: config.space.S200,
   flexShrink: 0,
   marginLeft: 'auto',
+  // The line is the last pixel of the row.
+  marginBottom: toRem(LINE),
   paddingLeft: config.space.S200,
   '@container': {
     [compact]: { flex: '1 1 0', minWidth: 0, padding: `0 ${config.space.S200}` },
@@ -226,7 +242,7 @@ export const NameField = style([
   FieldBox,
   {
     width: toRem(193),
-    height: toRem(36),
+    height: toRem(BUTTON),
     '@container': { [compact]: { width: 'auto', flex: '1 1 0' } },
   },
 ]);
@@ -251,11 +267,11 @@ export const Input = style({
 export const Body = style({ position: 'relative', flex: '1 1 0', minHeight: 0 });
 export const Column = style({
   maxWidth: toRem(900),
-  padding: `${toRem(17)} ${narrowGutter} ${toRem(64)}`,
+  padding: `${toRem(17)} ${beforeScrollbar(narrowGutter)} ${toRem(64)} ${narrowGutter}`,
   boxSizing: 'content-box',
   outline: 'none',
   '@container': {
-    [roomy]: { paddingLeft: wideGutter, paddingRight: wideGutter },
+    [roomy]: { paddingLeft: wideGutter, paddingRight: beforeScrollbar(wideGutter) },
   },
 });
 
@@ -264,10 +280,11 @@ export const Find = style([
   {
     gap: toRem(4),
     height: toRem(44),
-    paddingLeft: toRem(14),
+    paddingLeft: toRem(12),
     paddingRight: toRem(6),
   },
 ]);
+globalStyle(`${Find} ${Input}`, { paddingLeft: toRem(6) });
 export const FindEnd = style({
   display: 'flex',
   alignItems: 'center',
@@ -280,7 +297,7 @@ export const Tools = style({
   alignItems: 'center',
   justifyContent: 'space-between',
   gap: config.space.S300,
-  padding: `${toRem(13)} 0 ${toRem(10)}`,
+  padding: `${toRem(13)} 0 ${toRem(LINE_DISTANCE)}`,
   borderBottom: `1px solid ${hairline}`,
 });
 export const Kinds = style({
@@ -303,15 +320,16 @@ export const KindOne = style({
   },
   '@media': { [coarse]: { padding: `${toRem(8)} ${toRem(12)}` } },
 });
+export const KindName = style({ fontWeight: config.fontWeight.W500 });
 export const Number = style({ opacity: config.opacity.P300, textAlign: 'right' });
 
 export const Notice = style({
   display: 'flex',
   alignItems: 'center',
   gap: toRem(12),
-  margin: `${toRem(14)} 0`,
+  margin: `${toRem(LINE_DISTANCE)} 0`,
   padding: `${toRem(10)} ${toRem(14)}`,
-  borderRadius: config.radii.R400,
+  borderRadius: toRem(10),
   backgroundColor: color.SurfaceVariant.Container,
 });
 export const NoticeWords = style({ flex: '1 1 0', minWidth: 0, overflowWrap: 'anywhere' });
@@ -333,10 +351,11 @@ export const Row = style({
   alignItems: 'center',
   gap: toRem(12),
   margin: `0 calc(-1 * ${beyond})`,
-  padding: `${toRem(10)} ${beyond}`,
+  // The line below is part of the row.
+  padding: `${toRem(LINE_DISTANCE)} ${beyond} ${toRem(LINE_DISTANCE + LINE)}`,
   borderRadius: config.radii.R400,
   contentVisibility: 'auto',
-  containIntrinsicSize: `auto ${toRem(43)}`,
+  containIntrinsicSize: `auto ${toRem(faceSize)}`,
   selectors: {
     '&::before': {
       content: '',
@@ -353,8 +372,8 @@ export const Row = style({
 });
 export const Face = style({
   flexShrink: 0,
-  width: toRem(44),
-  height: toRem(44),
+  width: toRem(faceSize),
+  height: toRem(faceSize),
   borderRadius: '25%',
 });
 export const Lamp = style([
@@ -402,6 +421,7 @@ export const RowOpen = style([
 ]);
 export const Tag = style({
   flexShrink: 0,
+  display: 'inline-flex',
   padding: `${toRem(1)} ${toRem(6)}`,
   borderRadius: toRem(5),
   backgroundColor: color.SurfaceVariant.Container,
@@ -416,6 +436,7 @@ export const Count = style({
   whiteSpace: 'nowrap',
   '@container': { [compact]: { display: 'none' } },
 });
+globalStyle(`${Count} svg`, smallIcon);
 // Numbers and buttons stand under each other from row to row.
 export const Action = style({
   position: 'relative',
@@ -437,6 +458,9 @@ export const Act = style({
     },
   },
 });
+/** Says that the account is in the room. */
+export const Joined = style({ display: 'inline-flex', alignItems: 'center', gap: toRem(6) });
+globalStyle(`${Joined} svg`, smallIcon);
 export const Quiet = style({ opacity: config.opacity.P300 });
 
 export const End = style({
@@ -449,13 +473,13 @@ export const Waiting = style({
   display: 'flex',
   alignItems: 'center',
   gap: toRem(12),
-  height: toRem(60),
+  padding: `${toRem(LINE_DISTANCE)} 0`,
   borderBottom: `1px solid ${hairline}`,
 });
 const WaitingShape = style({ backgroundColor: color.SurfaceVariant.Container });
 export const WaitingFace = style([
   WaitingShape,
-  { width: toRem(40), height: toRem(40), borderRadius: '25%', flexShrink: 0 },
+  { width: toRem(faceSize), height: toRem(faceSize), borderRadius: '25%', flexShrink: 0 },
 ]);
 export const WaitingLines = style({ flex: '1 1 0', display: 'grid', gap: toRem(8) });
 export const WaitingLine = style([WaitingShape, { borderRadius: toRem(4) }]);

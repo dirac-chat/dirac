@@ -171,6 +171,9 @@ export class ExploreWorld {
     backend.onStream('presence', () => new KeyedFixture<'presence'>(backend, 'userId', []));
     backend.onStream('accountData', () => new ValueFixture<'accountData'>(backend, null));
     backend.onStream('threads', () => new KeyedFixture<'threads'>(backend, 'rootId', []));
+    backend.onStream('members', () => new KeyedFixture<'members'>(backend, 'userId', []));
+    backend.handle('call.transports', () => ({ transports: [], livekit: false }));
+    backend.handle('room.warm', () => null);
     backend.handle('raw.request', (request) => this.request(request));
     backend.handle('room.join', async ({ idOrAlias }) => {
       const problem = this.failing[idOrAlias];

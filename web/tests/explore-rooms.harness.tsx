@@ -29,6 +29,7 @@ import {
 import { Page, PageHeader, PageRoot } from '../src/app/components/page';
 import { Sidebar } from '../src/app/components/sidebar';
 import { ExploreRooms } from '../src/app/features/explore-rooms';
+import { CallRetryContextProvider } from '../src/app/hooks/useCallEmbed';
 import { ClientConfigProvider } from '../src/app/hooks/useClientConfig';
 import { ScreenSizeProvider, useScreenSize } from '../src/app/hooks/useScreenSize';
 import { ClientInitStorageAtom } from '../src/app/pages/client/ClientInitStorageAtom';
@@ -101,12 +102,17 @@ const router = createHashRouter(
   )
 );
 
+// The rows of the Home list can start calls; none is started here.
+const calls = { start: () => undefined, retry: () => undefined } as never;
+
 function Harness() {
   useBindAtoms();
   const screen = useScreenSize();
   return (
     <ScreenSizeProvider value={screen}>
-      <RouterProvider router={router} />
+      <CallRetryContextProvider value={calls}>
+        <RouterProvider router={router} />
+      </CallRetryContextProvider>
     </ScreenSizeProvider>
   );
 }

@@ -149,7 +149,7 @@ function ExplorePage({ place, own, asked }: { place: Place; own: string; asked: 
           ) : (
             <Icon src={Icons.Explore} size="200" />
           )}
-          <Text as="h1" size="H3" truncate className={css.Title}>
+          <Text as="h1" size={phone ? 'H4' : 'H3'} truncate className={css.Title}>
             {EXPLORE_ROOMS}
           </Text>
           <PageAccount phone={phone} />

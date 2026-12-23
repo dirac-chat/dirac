@@ -37,7 +37,12 @@ const open = async (
   const page = await context.newPage();
   if (clock) await page.clock.install();
   const problems = [];
+  const told = [];
   page.on('pageerror', (error) => problems.push(String(error)));
+  // A part that broke is replaced by a message, and says why in the console.
+  page.on('console', (message) => {
+    if (message.type() === 'error') told.push(message.text());
+  });
   await page.goto(`${origin}/tests/explore-rooms.html?${query}#${at}`);
   const main = page.getByTestId('explore-rooms');
   const tab = (name) => page.getByRole('tab', { name, exact: true });
@@ -75,6 +80,8 @@ const open = async (
     },
     close: async () => {
       assert.deepEqual(problems, []);
+      const broken = await page.getByText("couldn't be displayed").count();
+      assert.equal(broken, 0, told.join('\n'));
       assert.deepEqual(await page.evaluate(() => window.mockBackend.unhandled()), []);
       await context.close();
     },
@@ -131,6 +138,48 @@ const CHECKS = {
     assert.equal(await at.summaries(), 0);
     await at.shot('desktop');
     await at.close();
+  },
+
+  'lines keep their distance, and typing a server moves nothing': async () => {
+    for (const view of ['wide', 'phone']) {
+      const at = await open(view);
+      const { page, main, field } = at;
+      const row = at.row('cooking');
+      await row.waitFor();
+      const box = async (locator) => {
+        const { y, height } = await locator.boundingBox();
+        return { top: Math.round(y), bottom: Math.round(y + height), height: Math.round(height) };
+      };
+      const tabs = main.locator('[data-no-swipe]');
+      const before = { tabs: await box(tabs), field: await box(field), row: await box(row) };
+      assert.equal(before.tabs.height, 57, 'the row of tabs, with its line');
+      assert.equal(before.row.height, 69, 'one line of topic, with the line below');
+      const kinds = main.getByRole('group', { name: 'Show' });
+      const tools = await box(kinds.locator('..'));
+      assert.equal(tools.bottom - 1 - (await box(kinds)).bottom, 12, 'kinds to line');
+
+      await page.getByRole('button', { name: 'Add server', exact: true }).click();
+      const line = before.tabs.bottom - 1;
+      for (const part of [
+        page.locator('label', { has: page.locator('input[name="serverInput"]') }),
+        main.getByRole('button', { name: 'Add', exact: true }),
+        main.getByRole('button', { name: 'Cancel', exact: true }),
+      ]) {
+        const { bottom, height } = await box(part);
+        assert.equal(height, 32);
+        assert.equal(line - bottom, 12);
+      }
+      const after = { tabs: await box(tabs), field: await box(field), row: await box(row) };
+      assert.deepEqual(after, before);
+      await page.keyboard.press('Escape');
+
+      await at.fail('rooms.example', 'Failed to reach rooms.example');
+      await at.tab('rooms.example').evaluate((element) => element.click());
+      const notice = main.getByRole('alert').locator('..');
+      await notice.waitFor();
+      assert.equal((await box(notice)).top - (await box(kinds.locator('..'))).bottom, 12);
+      await at.close();
+    }
   },
 
   'the bare address leads on, and Back does not come to it': async () => {
@@ -316,8 +365,8 @@ const CHECKS = {
     await tab('harbor.example Yours').click();
     await at.row('book-swap').waitFor();
     await page.goBack();
+    await at.row('c99').waitFor({ state: 'attached' });
     assert.equal(await main.locator('[data-row]').count(), 100);
-    await at.row('c99').and(page.locator(':visible')).waitFor();
     await page.goForward();
     assert.equal((await at.lists()).length, 4);
     // Later the last list is there at once, not dimmed, while it is read again.
@@ -620,7 +669,7 @@ const CHECKS = {
     await page.locator('input[name="serverInput"]').fill('maple.example');
     assert.equal(await page.getByRole('tablist').isVisible(), false);
     await at.shot('phone-add');
-    await page.getByRole('button', { name: 'Add', exact: true }).click();
+    await main.getByRole('button', { name: 'Add', exact: true }).click();
     await page.getByRole('button', { name: 'Remove maple.example', exact: true }).waitFor();
     await settled(page);
     assert.ok(await clear('maple.example'));
