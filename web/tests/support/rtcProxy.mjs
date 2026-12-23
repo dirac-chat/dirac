@@ -4,6 +4,7 @@
 // the test accounts away. Everything else is passed on.
 
 import http from 'node:http';
+import net from 'node:net';
 
 /**
  * Starts the proxy on `port` and resolves once it listens, to `close` and
@@ -12,7 +13,10 @@ import http from 'node:http';
  * on, so that `refuseTokens(n)` can turn down the next `n` token requests as
  * a flaky JWT service does, and `jwtRequests` lists the POSTs it passed on,
  * in order, as `{ path, device }` (the device the body names, as
- * `device_id` or `member.claimed_device_id`). `holdSync(true)` keeps new
+ * `device_id` or `member.claimed_device_id`). With `sfuPath` too, the call's
+ * media server is under that path of the proxy, as one shares an address
+ * with other services (`/livekit/sfu`): the token answers name it there, and
+ * `sfuRequests` lists the paths asked of it. `holdSync(true)` keeps new
  * sync requests open without forwarding them. The Android suite observes
  * their cancellation via `heldSyncCount()` and restart via `syncCount()`;
  * `heldSyncTimes()` says when a held request last came and last ended, and
@@ -23,7 +27,7 @@ import http from 'node:http';
  * request it passed on but the syncs, as `{ at, method, path, status, took }`,
  * the last two once it was answered.
  */
-export const startRtcProxy = ({ homeserver, focus, port, frontJwt = false }) =>
+export const startRtcProxy = ({ homeserver, focus, port, frontJwt = false, sfuPath = '' }) =>
   new Promise((resolve, reject) => {
     const upstream = new URL(homeserver);
     const jwt = focus ? new URL(focus) : undefined;
@@ -36,6 +40,23 @@ export const startRtcProxy = ({ homeserver, focus, port, frontJwt = false }) =>
     ];
     let refusals = 0;
     const jwtRequests = [];
+    const sfuRequests = [];
+    /** @type {URL | undefined} */
+    let sfu;
+    /** A token answer, with the media server it names under `sfuPath`. */
+    const underPath = (body) => {
+      let answered;
+      try {
+        answered = JSON.parse(body.toString('utf8'));
+      } catch {
+        return body;
+      }
+      if (typeof answered.url !== 'string') return body;
+      sfu = new URL(answered.url);
+      return Buffer.from(
+        JSON.stringify({ ...answered, url: `ws://127.0.0.1:${boundPort}${sfuPath}` })
+      );
+    };
     let holdSync = false;
     const heldSync = new Set();
     let syncRequests = 0;
@@ -115,8 +136,20 @@ export const startRtcProxy = ({ homeserver, focus, port, frontJwt = false }) =>
           },
           (reply) => {
             // The service answers for cross-origin requests itself.
-            response.writeHead(reply.statusCode ?? 502, reply.headers);
-            reply.pipe(response);
+            if (!sfuPath) {
+              response.writeHead(reply.statusCode ?? 502, reply.headers);
+              reply.pipe(response);
+              return;
+            }
+            const answered = [];
+            reply.on('data', (chunk) => answered.push(chunk));
+            reply.on('end', () => {
+              const named = underPath(Buffer.concat(answered));
+              const headers = { ...reply.headers, 'content-length': String(named.length) };
+              delete headers['transfer-encoding'];
+              response.writeHead(reply.statusCode ?? 502, headers);
+              response.end(named);
+            });
           }
         );
         forJwt.on('error', () => {
@@ -124,6 +157,28 @@ export const startRtcProxy = ({ homeserver, focus, port, frontJwt = false }) =>
           response.end();
         });
         forJwt.end(body);
+        return;
+      }
+      if (sfu && path.startsWith(`${sfuPath}/`)) {
+        sfuRequests.push(path.split('?')[0]);
+        const forSfu = http.request(
+          {
+            host: sfu.hostname,
+            port: sfu.port,
+            method: request.method,
+            path: path.slice(sfuPath.length),
+            headers: { ...request.headers, host: sfu.host },
+          },
+          (reply) => {
+            response.writeHead(reply.statusCode ?? 502, reply.headers);
+            reply.pipe(response);
+          }
+        );
+        forSfu.on('error', () => {
+          response.writeHead(502, cors);
+          response.end();
+        });
+        request.pipe(forSfu);
         return;
       }
       if (focus && path.startsWith('/_matrix/client/unstable/org.matrix.msc4143/rtc/transports')) {
@@ -205,12 +260,38 @@ export const startRtcProxy = ({ homeserver, focus, port, frontJwt = false }) =>
       });
       request.pipe(forward);
     });
+    // The media server's signaling, a WebSocket.
+    const signaling = new Set();
+    server.on('upgrade', (request, socket, head) => {
+      const path = request.url ?? '/';
+      if (!sfu || !path.startsWith(`${sfuPath}/`)) {
+        socket.destroy();
+        return;
+      }
+      sfuRequests.push(path.split('?')[0]);
+      const forSfu = net.connect(Number(sfu.port), sfu.hostname, () => {
+        const headers = { ...request.headers, host: sfu?.host };
+        const lines = Object.entries(headers).map(([name, value]) => `${name}: ${value}`);
+        forSfu.write(`GET ${path.slice(sfuPath.length)} HTTP/1.1\r\n${lines.join('\r\n')}\r\n\r\n`);
+        forSfu.write(head);
+        socket.pipe(forSfu).pipe(socket);
+      });
+      signaling.add(socket);
+      socket.on('close', () => {
+        signaling.delete(socket);
+        forSfu.destroy();
+      });
+      socket.on('error', () => forSfu.destroy());
+      forSfu.on('error', () => socket.destroy());
+      forSfu.on('close', () => socket.destroy());
+    });
     server.on('error', reject);
     // Closing ends the connections still open too: an app keeps a sync
     // request open, and the suite would never exit.
     const close = () => {
       server.close();
       server.closeAllConnections();
+      signaling.forEach((socket) => socket.destroy());
     };
     const refuseTokens = (count) => {
       refusals = count;
@@ -234,6 +315,7 @@ export const startRtcProxy = ({ homeserver, focus, port, frontJwt = false }) =>
         refuseTokens,
         refusalsLeft,
         jwtRequests,
+        sfuRequests,
         limitMembers,
         delayMembers: (ms) => {
           membersDelay = ms;
