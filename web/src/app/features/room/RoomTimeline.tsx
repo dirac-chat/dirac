@@ -144,6 +144,7 @@ import {
   readMarkerIndex,
   rowForEvent,
   sentContent,
+  withRows,
 } from './timelineRows';
 import { OwnReads, onlyOwnSince } from './ownReads';
 import { PollView } from './message/PollView';
@@ -1324,6 +1325,11 @@ export function RoomTimeline({
       clearTimeout(timer);
     };
   }, [openedFor, params, hasRows]);
+  // The message being edited stays mounted wherever the window is: what was
+  // typed would be gone.
+  const heldIds = useMemo(() => (editId ? [editId] : []), [editId]);
+  const heldIdsRef = useRef(heldIds);
+  heldIdsRef.current = heldIds;
   const allRowsRef = useRef(allRows);
   allRowsRef.current = allRows;
   const rangeRef = useRef<ItemRange>({ start: 0, end: 0 });
@@ -1334,14 +1340,11 @@ export function RoomTimeline({
     let next: ItemRange;
     if (live && following) {
       const back = followBack?.params === params ? followBack.rows : 0;
-      next = { start: Math.max(0, count - latestRows - back), end: count };
-      // The message being edited stays mounted while the view follows.
-      const edited = editId
-        ? allRows.findIndex(
-            (row) => row.item.id === editId || !!row.images?.some((image) => image.id === editId)
-          )
-        : -1;
-      if (edited >= 0 && edited < next.start) next = { start: edited, end: count };
+      next = withRows(
+        { start: Math.max(0, count - latestRows - back), end: count },
+        allRows,
+        heldIds
+      );
     } else if (!own) {
       next = { start: live ? Math.max(0, count - latestRows) : 0, end: count };
     } else {
@@ -1354,7 +1357,7 @@ export function RoomTimeline({
       next = { start: Math.min(start, end), end };
     }
     return next;
-  }, [allRows, rowWindow, followBack, params, live, following, editId, latestRows]);
+  }, [allRows, rowWindow, followBack, params, live, following, heldIds, latestRows]);
   rangeRef.current = range;
   const rows = useMemo(
     () =>
@@ -1380,11 +1383,12 @@ export function RoomTimeline({
         );
         return;
       }
+      const held = withRows({ start, end }, all, heldIdsRef.current);
       const wanted: RowWindow = {
         params,
-        first: all[start].item.id,
-        last: all[end - 1].item.id,
-        toEnd: end === all.length,
+        first: all[held.start].item.id,
+        last: all[held.end - 1].item.id,
+        toEnd: held.end === all.length,
       };
       // The same window again changes nothing.
       setRowWindow((current) =>

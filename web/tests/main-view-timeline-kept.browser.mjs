@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { eventually, mainViewSuite } from './support/mainView.mjs';
 import { message, picture, pictureContent, say } from './support/mediaFiles.mjs';
-import { drawnAnew, HARBOR, markDrawn } from './support/timeline.mjs';
+import { drawnAnew, HARBOR, markDrawn, ME, restingRows, TRAIL } from './support/timeline.mjs';
 
 const pictures = { one: picture(300, 200), two: picture(300, 200), three: picture(300, 200) };
 const shot = (name) => message(name, pictureContent(name, { w: 300, h: 200 }));
@@ -57,5 +57,35 @@ await mainViewSuite((check) => {
     await view.button('Save').waitFor({ state: 'detached' });
     await view.page.waitForTimeout(200);
     assert.equal(await search.evaluate((field) => field === document.activeElement), true);
+  });
+
+  /** Scrolls up over more messages than the page holds at a time. */
+  const scrollFar = async (view) => {
+    await eventually(async () => {
+      await view.wheel(-1500);
+      return view.inSight(view.message('Trail note 40'));
+    }, true);
+    await restingRows(view);
+  };
+
+  check('an edit goes on wherever one scrolls meanwhile', {}, async (view) => {
+    await view.world('push', TRAIL, { id: '$mine', sender: ME, text: 'My own note' });
+    await view.openRoom('Trail Notes');
+    await view.act('My own note', 'Edit Message');
+    await view.button('Save').waitFor();
+    await view.page.keyboard.type(' with more');
+    await scrollFar(view);
+    // The keys still go to it.
+    await view.page.keyboard.type(' to say');
+    const editor = view.timeline.getByRole('textbox');
+    await eventually(() => editor.innerText(), 'My own note with more to say');
+    await scrollFar(view);
+    await view.button('Jump to Latest').click();
+    await view.sees(editor);
+    assert.equal(await editor.innerText(), 'My own note with more to say');
+    await view.button('Save').click();
+    await view.timeline.getByText('My own note with more to say').waitFor();
+    await view.sees(view.timeline.getByText('My own note with more to say'));
+    assert.match(await view.composer.innerText(), /^\W*Send a message\.\.\.$/, 'nothing there');
   });
 });

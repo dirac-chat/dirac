@@ -441,6 +441,23 @@ export const rowForEvent = (
   return row && { row, exact: false };
 };
 
+/** The span of rows from `start` up to `end`, grown to hold the rows of these items too. */
+export const withRows = (
+  { start, end }: { start: number; end: number },
+  rows: ReadonlyArray<TimelineRow>,
+  itemIds: ReadonlyArray<string>
+): { start: number; end: number } =>
+  itemIds.reduce(
+    (span, id) => {
+      const index = rows.findIndex(({ item, images }) =>
+        (images ?? [item]).some((shown) => shown.id === id)
+      );
+      if (index < 0) return span;
+      return { start: Math.min(span.start, index), end: Math.max(span.end, index + 1) };
+    },
+    { start, end }
+  );
+
 /** Whether the first item says that the room's history starts here. */
 export const reachedStart = (items: ReadonlyArray<TimelineItem>): boolean => {
   const first = items[0];
@@ -510,7 +527,7 @@ export const groupImages = (
       roles.set(head.item.id, 'head');
       members.forEach((row) => roles.set(row.item.id, 'member'));
       const images = group.map((row) => row.item);
-      const gapAfter = members[members.length - 1].gapAfter;
+      const { gapAfter } = members[members.length - 1];
       grouped.push(gapAfter ? { ...head, images, gapAfter } : { ...head, images });
     }
     group = [];
