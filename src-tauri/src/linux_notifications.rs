@@ -171,6 +171,22 @@ pub(crate) fn body_text(body: &str, markup: bool) -> String {
         .replace('>', "&gt;")
 }
 
+/// The name of the app's icon among the system's, as the packages install it:
+/// by the program's name, whose case counts.
+fn icon(config: &tauri::Config) -> &str {
+    config
+        .main_binary_name
+        .as_deref()
+        .unwrap_or(env!("CARGO_PKG_NAME"))
+}
+
+/// The hint that says whose a notification is: the app's desktop entry, by
+/// which a desktop finds the app's name, icon and notification settings.
+fn whose(app: &AppHandle) -> (&'static str, zbus::Variant<'static>) {
+    let entry = app.package_info().name.clone();
+    ("desktop-entry", zbus::Variant::from(entry))
+}
+
 /// Notification IDs belong to one unique connection on one session bus.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 struct Daemon {
@@ -479,7 +495,7 @@ impl LinuxNotifications {
     /// over the shared session bus connection.
     pub async fn show_notice(&self, title: &str, body: &str) -> Result<bool, String> {
         let bus = self.bus().await?;
-        let hints: HashMap<&str, zbus::Variant> = HashMap::new();
+        let hints = HashMap::from([whose(&self.app)]);
         let actions: [&str; 0] = [];
         self.call(
             &bus,
@@ -487,7 +503,7 @@ impl LinuxNotifications {
             &(
                 self.app.package_info().name.as_str(),
                 0u32,
-                self.app.package_info().crate_name,
+                icon(self.app.config()),
                 title,
                 body_text(body, bus.markup).as_str(),
                 &actions[..],
@@ -551,7 +567,7 @@ impl LinuxNotifications {
         let app = &self.app;
         let bus = self.bus().await?;
         let replaces = self.live.lock().unwrap().replaces(&key).unwrap_or(0);
-        let mut hints: HashMap<&str, zbus::Variant> = HashMap::new();
+        let mut hints = HashMap::from([whose(app)]);
         // The page plays Dirac's own sound when the user wants one.
         hints.insert("suppress-sound", zbus::Variant::Bool(true));
         if let Some(picture) = &said.picture {
@@ -570,7 +586,7 @@ impl LinuxNotifications {
                 &(
                     app.package_info().name.as_str(),
                     replaces,
-                    app.package_info().crate_name,
+                    icon(app.config()),
                     said.title.as_str(),
                     body_text(&said.body, bus.markup).as_str(),
                     &actions[..],
@@ -753,6 +769,20 @@ mod tests {
             account: account.to_owned(),
             room_id: room.to_owned(),
         }
+    }
+
+    /// The packages install the icon under the program's name (Tauri's
+    /// `list_icon_files`), and icons are found by their exact name.
+    #[test]
+    fn the_icon_is_named_as_the_packages_install_it() {
+        let config = |text: &str| serde_json::from_str::<serde_json::Value>(text).unwrap();
+        let mut release = config(include_str!("../tauri.conf.json"));
+        let installed = release["mainBinaryName"].as_str().unwrap().to_owned();
+        let read = |config: &serde_json::Value| serde_json::from_value(config.clone()).unwrap();
+        assert_eq!(icon(&read(&release)), installed);
+        let test = config(include_str!("../tauri.desktop-test.conf.json"));
+        release["mainBinaryName"] = test["mainBinaryName"].clone();
+        assert_eq!(icon(&read(&release)), "dirac-dev");
     }
 
     /// The server of the test below, which the bus starts.
