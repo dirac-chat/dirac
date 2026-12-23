@@ -1,9 +1,10 @@
-import React, { Suspense, useEffect, useLayoutEffect, useRef } from 'react';
+import React, { RefObject, Suspense, useEffect, useLayoutEffect, useRef } from 'react';
 import { PanelErrorBoundary } from '../../components/error-boundary';
 import { LazyPartBoundary, lazyPart } from '../../components/lazy-part';
 import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
 import { setOverlayBackHandler } from '../../pages/client/androidBack';
 import { dialogOpen } from '../../utils/dom';
+import { stopPropagation } from '../../utils/keyboard';
 import { coverPage } from '../../utils/pageCover';
 import { FOCUS_HOLDER_ATTRIBUTE } from '../../utils/touchFocusGuard';
 import type { SettingsAddress } from './address';
@@ -18,8 +19,11 @@ const RoomPlace = lazyPart<{ address: SettingsAddress }>(() =>
   import('./room/RoomPlace').then((module) => module.RoomPlace)
 );
 
-/** Escape leaves the settings, unless a dialog or a menu open over them takes it. */
-const useEscape = (leave: () => void) => {
+/**
+ * Escape leaves the settings, unless a dialog or a menu open over them takes
+ * it. In a field with text not kept yet it only leaves the field.
+ */
+const useEscape = (root: RefObject<HTMLElement | null>, leave: () => void) => {
   useEffect(() => {
     let taken = false;
     // Before anything handles the key: a dialog that it closes is still there.
@@ -27,8 +31,11 @@ const useEscape = (leave: () => void) => {
       if (evt.key === 'Escape') taken = dialogOpen();
     };
     const last = (evt: KeyboardEvent) => {
-      if (evt.key !== 'Escape' || taken || evt.defaultPrevented || evt.isComposing) return;
-      leave();
+      if (evt.key !== 'Escape' || taken || evt.defaultPrevented) return;
+      // Some browsers send the one that ends a composition with its key code.
+      if (evt.isComposing || evt.keyCode === 229) return;
+      if (stopPropagation(evt)) leave();
+      else root.current?.focus({ preventScroll: true });
     };
     window.addEventListener('keydown', first, true);
     window.addEventListener('keydown', last);
@@ -36,14 +43,14 @@ const useEscape = (leave: () => void) => {
       window.removeEventListener('keydown', first, true);
       window.removeEventListener('keydown', last);
     };
-  }, [leave]);
+  }, [root, leave]);
 };
 
 function OpenSettings({ address }: { address: SettingsAddress }) {
   const phone = useScreenSizeContext() === ScreenSize.Mobile;
   const { close, stepBack } = useSettingsPlace();
   const root = useRef<HTMLDivElement>(null);
-  useEscape(close);
+  useEscape(root, close);
 
   useLayoutEffect(coverPage, []);
   // The focus goes into the settings and comes back to where it was.

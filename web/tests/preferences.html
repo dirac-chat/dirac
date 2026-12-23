@@ -6,6 +6,7 @@
     <script>
       // `?host=desktop` or `?host=server`: a page those serve, marked as they
       // mark it, with the desktop app's own commands answered here.
+      // `?host=window`: that app's own window, with the same commands.
       // `?host=android`: a page of that app, with its notifier's commands.
       (() => {
         const host = new URLSearchParams(window.location.search).get('host');
@@ -40,11 +41,13 @@
           };
           return;
         }
-        const mark = document.createElement('meta');
-        mark.name = 'dirac-host';
-        mark.content = host;
-        document.head.append(mark);
-        if (host !== 'desktop') return;
+        if (host !== 'window') {
+          const mark = document.createElement('meta');
+          mark.name = 'dirac-host';
+          mark.content = host;
+          document.head.append(mark);
+        }
+        if (host === 'server') return;
 
         const app = {
           settings: {
@@ -62,6 +65,11 @@
           /** A command named here fails with these words. */
           failing: {},
           listeners: new Set(),
+          /** What the system says of the app's notifications. */
+          notifications: 'granted',
+          updates: { label: 'Check for Updates', enabled: true },
+          /** Whose developer tools are open. */
+          tools: null,
           tell(event, payload) {
             const data = JSON.stringify({ event, payload });
             this.listeners.forEach((source) => source.onmessage?.({ data }));
@@ -89,14 +97,54 @@
           browser_tabs_open: () => 'browser',
           browser_tabs_use_https: () => app.changeTabs({ https: 'on' }),
           browser_tabs_set_enabled: ({ enabled }) => app.changeTabs({ enabled }),
-          updates_item: () => ({ label: 'Check for Updates', enabled: true }),
+          updates_item: () => app.updates,
+          notification_permission: () => app.notifications,
+          'plugin:app|version': () => '9.8.7',
+          'plugin:dirac-host-tauri|show_developer_tools': ({ account }) => {
+            app.tools = account;
+            return null;
+          },
+          'plugin:dirac-host-tauri|copy_access_token': () => null,
         };
         window.desktopApp = app;
+
+        if (host === 'window') {
+          const callbacks = new Map();
+          window.__TAURI_INTERNALS__ = {
+            metadata: { currentWindow: { label: 'main' }, currentWebview: { label: 'main' } },
+            transformCallback: (hear) => {
+              callbacks.set(callbacks.size + 1, hear);
+              return callbacks.size;
+            },
+            unregisterCallback: (id) => callbacks.set(id, undefined),
+            convertFileSrc: (path) => path,
+            invoke: async (name, args) => {
+              if (name === 'plugin:event|listen') {
+                app.listeners.add({
+                  onmessage: ({ data }) => {
+                    const { event, payload } = JSON.parse(data);
+                    if (event === args.event) callbacks.get(args.handler)?.({ event, payload });
+                  },
+                });
+                return args.handler;
+              }
+              if (name.startsWith('plugin:event|')) return null;
+              app.calls.push({ name, args });
+              if (app.failing[name]) throw app.failing[name];
+              if (!commands[name]) throw `no command ${name}`;
+              return commands[name](args ?? {});
+            },
+          };
+          window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener: () => undefined };
+          return;
+        }
 
         const fetched = window.fetch.bind(window);
         window.fetch = async (input, init) => {
           const { pathname } = new URL(input?.url ?? input, window.location.href);
-          const name = pathname.startsWith('/_dirac/app/') && pathname.slice('/_dirac/app/'.length);
+          const name =
+            pathname.startsWith('/_dirac/app/') &&
+            decodeURIComponent(pathname.slice('/_dirac/app/'.length));
           if (!name) return fetched(input, init);
           const args = JSON.parse(init?.body ?? '{}');
           app.calls.push({ name, args });

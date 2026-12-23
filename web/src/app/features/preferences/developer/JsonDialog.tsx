@@ -1,12 +1,14 @@
-import React, { FormEventHandler, useMemo, useState } from 'react';
+import React, { FormEventHandler, KeyboardEvent, useMemo, useRef, useState } from 'react';
 import { Box, Icons, Text, TextArea, config, toRem } from 'folds';
 import type { JsonValue } from '../../../../backend/protocol.gen';
 import { useTimeoutToggle } from '../../../hooks/useTimeoutToggle';
 import { copyToClipboard } from '../../../utils/dom';
+import { jsonMistake } from '../../../utils/jsonMistake';
 import { RecoveryDialog } from '../../recovery/RecoveryDialogs';
 import { Act, TextField } from '../controls';
 import { EditableProvider } from '../editable';
 import { Problem, useAct } from '../useAct';
+import { CodeKey, codeEdit } from './codeKeys';
 
 export type Named = { type: string; stateKey?: string };
 
@@ -18,6 +20,22 @@ const parsed = (text: string): { content?: JsonValue; problem?: string } => {
   } catch (error) {
     return { problem: error instanceof Error ? error.message : String(error) };
   }
+};
+
+/** Changes the text as typing does, so that undoing knows it. */
+const editField = (field: HTMLTextAreaElement, key: CodeKey) => {
+  const { from, to, put, select } = codeEdit(
+    field.value,
+    field.selectionStart,
+    field.selectionEnd,
+    key
+  );
+  if (put !== field.value.slice(from, to)) {
+    field.setSelectionRange(from, to);
+    if (put) document.execCommand('insertText', false, put);
+    else document.execCommand('delete');
+  }
+  field.setSelectionRange(...select);
 };
 
 /**
@@ -53,6 +71,7 @@ export function JsonDialog({
   const [copied, setCopied] = useTimeoutToggle();
   const saving = useAct();
   const [told, setTold] = useState(false);
+  const code = useRef<HTMLTextAreaElement>(null);
   const risk = riskOf?.(name.type.trim());
   const text = typed ?? now;
   const { content: next, problem } = parsed(text);
@@ -60,7 +79,13 @@ export function JsonDialog({
   const submit: FormEventHandler = async (evt) => {
     evt.preventDefault();
     setAsked(true);
-    if (!onSave || nameless || next === undefined) return;
+    if (!onSave || nameless) return;
+    if (next === undefined) {
+      code.current?.focus();
+      const place = jsonMistake(text);
+      if (place !== undefined) code.current?.setSelectionRange(place, place);
+      return;
+    }
     if (risk && !told) {
       setTold(true);
       return;
@@ -68,6 +93,15 @@ export function JsonDialog({
     if (await saving.run(() => onSave({ ...name, type: name.type.trim(), content: next }))) {
       onClose();
     }
+  };
+  const editable = !!onSave && !saving.busy;
+  const onKeyDown = (evt: KeyboardEvent<HTMLTextAreaElement>) => {
+    const { key, shiftKey, ctrlKey, altKey, metaKey } = evt;
+    if (!editable || evt.nativeEvent.isComposing || ctrlKey || altKey || metaKey) return;
+    if (key !== 'Tab' && (key !== 'Enter' || shiftKey)) return;
+    evt.preventDefault();
+    const step = shiftKey ? 'outdent' : 'indent';
+    editField(evt.currentTarget, key === 'Enter' ? 'newline' : step);
   };
   return (
     <RecoveryDialog title={title} onClose={onClose} testId="json-dialog" icon={Icons.Terminal}>
@@ -95,16 +129,18 @@ export function JsonDialog({
           </Text>
         )}
         <TextArea
+          ref={code}
           aria-label="Content"
           aria-invalid={(asked && !!problem) || undefined}
           variant="SurfaceVariant"
           radii="400"
           rows={14}
-          readOnly={!onSave || saving.busy}
+          readOnly={!editable}
           spellCheck={false}
           autoCapitalize="off"
           value={text}
           onChange={(evt: React.ChangeEvent<HTMLTextAreaElement>) => setTyped(evt.target.value)}
+          onKeyDown={onKeyDown}
           style={{
             fontFamily: 'monospace',
             fontSize: toRem(13),

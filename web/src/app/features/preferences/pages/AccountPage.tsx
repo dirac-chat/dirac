@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Icon, IconButton, Icons } from 'folds';
 import type { AccountSummary } from '../../../../backend/protocol.gen';
 import { useAccount, useCommand, useSignIn } from '../../../../backend/hooks';
@@ -72,6 +72,10 @@ function ProfileSection({ who }: { who: AccountSummary }) {
   const allowed = useAllowed();
   const mayPicture = allowed?.['m.set_avatar_url']?.enabled !== false;
   const mayName = allowed?.['m.set_displayname']?.enabled !== false;
+  // Another app may have changed them. What shows stays if nobody answers.
+  useEffect(() => {
+    command('profile.refresh', {}).catch(() => undefined);
+  }, [command]);
   return (
     <Section title="Profile">
       <EditableProvider value={mayPicture}>

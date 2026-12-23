@@ -1,8 +1,9 @@
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { PrefetchSettings, PrefetchState } from '../../../backend/protocol.gen';
 import { useBackend } from '../../../backend/hooks';
 import { useHostCapability } from '../../components/BackendLoader';
 import { useKeptRead } from '../../hooks/useKeptRead';
+import { usePageVisible } from '../../hooks/usePageVisible';
 
 export type Prefetch = {
   /** Whether this kind of app fetches pictures ahead at all. */
@@ -18,8 +19,14 @@ export type Prefetch = {
 
 const reason = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
-/** Fetching pictures ahead, as the app on this device does it for all accounts. */
-export const usePrefetch = (): Prefetch => {
+/** How often the app is asked again while what it keeps is watched. */
+const WATCH_MS = 10_000;
+
+/**
+ * Fetching pictures ahead, as the app on this device does it for all accounts.
+ * `watch` follows what arrives and what another window changes.
+ */
+export const usePrefetch = ({ watch = false } = {}): Prefetch => {
   const offered = useHostCapability('mediaPrefetch');
   const backend = useBackend();
   // The view the pictures read too (`usePrefetchMakesThumbnails`).
@@ -29,6 +36,15 @@ export const usePrefetch = (): Prefetch => {
     read: useCallback(() => backend.request('prefetch.state', {}), [backend]),
     enabled: offered,
   });
+  const visible = usePageVisible();
+  const look = useRef(refetch);
+  look.current = refetch;
+  const watching = watch && offered && visible;
+  useEffect(() => {
+    if (!watching) return undefined;
+    const again = window.setInterval(() => look.current().catch(() => undefined), WATCH_MS);
+    return () => window.clearInterval(again);
+  }, [watching]);
   // A choice shows at once, and until the app answers with it.
   const [chosen, setChosen] = useState<PrefetchSettings>();
   const [failed, setFailed] = useState<string>();

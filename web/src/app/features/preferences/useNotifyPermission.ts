@@ -6,6 +6,7 @@ import {
   openAndroidNotificationSettings,
   requestAndroidNotificationPermission,
 } from '../../utils/androidNotifications';
+import { shellNotificationPermission } from '../../utils/desktop';
 
 /**
  * Whether the system lets Dirac notify.
@@ -40,6 +41,10 @@ export const useNotifyPermission = () => {
 
   const look = useCallback(async () => {
     if (who === 'page') setPermission(ofPage());
+    // An unanswered question of the system's is no refusal: it asks by itself.
+    if (who === 'app') {
+      setPermission((await shellNotificationPermission()) === 'denied' ? 'denied' : 'granted');
+    }
     if (who !== 'android') return;
     const state = await androidNotificationState();
     setPermission(ofAndroid(state));

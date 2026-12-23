@@ -3,7 +3,8 @@
 // shows (`#/home/!room:example.org?settings=appearance`), and the page's own
 // query who and where: `accounts=1` for one account instead of three,
 // `app=android` for that app's look, `host=desktop`, `host=server` or
-// `host=android` for a page those serve (`preferences.html`).
+// `host=android` for a page those serve, `host=window` for the desktop app's
+// own window (`preferences.html`).
 import '@fontsource/inter/variable.css';
 import 'folds/dist/style.css';
 import '../src/index.css';
@@ -42,6 +43,7 @@ import {
   useSettingsPlace,
 } from '../src/app/features/preferences/useSettingsPlace';
 import { MessageKeysProvider } from '../src/app/features/recovery/MessageKeysProvider';
+import { notifierSettingsKeptAtom } from '../src/app/state/notifierSettingsKept';
 import { settingsAtom } from '../src/app/state/settings';
 import { pageCovered } from '../src/app/utils/pageCover';
 import { ClientInitStorageAtom } from '../src/app/pages/client/ClientInitStorageAtom';
@@ -182,6 +184,8 @@ declare global {
       /** Today's settings, as this device keeps them. */
       settings: () => ReturnType<typeof store.get<import('../src/app/state/settings').Settings>>;
       covered: () => boolean;
+      /** Whether Android kept the choices for its notifications. */
+      notifierKept: (kept: boolean) => void;
       prefetch: () => PrefetchState;
       /** What was asked of the homeserver's media. */
       mediaAsked: string[];
@@ -193,6 +197,7 @@ declare global {
 window.preferences = {
   settings: () => store.get(settingsAtom),
   covered: pageCovered,
+  notifierKept: (kept) => store.set(notifierSettingsKeptAtom, kept),
   prefetch: () => prefetch,
   mediaAsked,
   world,

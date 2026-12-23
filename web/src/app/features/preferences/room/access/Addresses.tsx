@@ -240,7 +240,7 @@ function AddAddress({ onAdd }: { onAdd: (alias: string) => Promise<unknown> }) {
                 adding.clear();
               }}
               onKeyDown={(evt) => {
-                if (evt.key !== 'Escape' || evt.nativeEvent.isComposing) return;
+                if (evt.key !== 'Escape' || typed || evt.nativeEvent.isComposing) return;
                 evt.stopPropagation();
                 close();
               }}

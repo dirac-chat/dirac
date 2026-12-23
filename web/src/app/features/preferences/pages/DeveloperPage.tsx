@@ -1,8 +1,9 @@
-import React from 'react';
+import React, { useEffect } from 'react';
+import { copyAccessToken, showDeveloperTools } from '../../../../backend/accessTokenClipboard';
 import { useAccount, useCommand, useStreamItems } from '../../../../backend/hooks';
-import { useMediaClient } from '../../../hooks/useMediaClient';
+import type { AccountSummary } from '../../../../backend/protocol.gen';
+import { appAnswers, backendRuns } from '../../../host/ways';
 import { useTimeoutToggle } from '../../../hooks/useTimeoutToggle';
-import { copyText } from '../../../utils/dom';
 import type { PageProps } from '../SettingsPlace';
 import { AsWithLists } from '../As';
 import { Act } from '../controls';
@@ -14,15 +15,24 @@ import { useSetting } from '../store';
 import { Problem, useAct } from '../useAct';
 import { useSettingsPlace, useSettingsAddress } from '../useSettingsPlace';
 
-function AccessToken() {
-  const media = useMediaClient();
+const tellTools = (account: string | null) =>
+  // An app that was not told refuses to copy, and says so then.
+  showDeveloperTools(account).catch(() => undefined);
+
+function AccessToken({ who }: { who: AccountSummary }) {
   const [copied, setCopied] = useTimeoutToggle();
   const copying = useAct();
-  const token = media.getAccessToken();
+  // The apps copy only the token of the account whose tools are open.
+  useEffect(() => {
+    tellTools(who.account);
+    return () => {
+      tellTools(null);
+    };
+  }, [who.account]);
   // A Dirac server keeps it to itself.
-  if (!token) return null;
+  if (backendRuns() === 'server' && !appAnswers()) return null;
   const copy = async () => {
-    if (!(await copyText(token))) throw new Error('It could not be copied.');
+    await copyAccessToken(who.account, who.slot);
     setCopied();
   };
   return (
@@ -90,7 +100,7 @@ export function DeveloperPage({ who, accounts }: PageProps) {
             )
           }
         >
-          <AccessToken />
+          <AccessToken who={who} />
         </Section>
         <AccountData />
       </AsWithLists>

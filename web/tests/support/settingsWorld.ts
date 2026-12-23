@@ -12,6 +12,7 @@ import type {
   Device,
   IndexedRoom,
   JsonValue,
+  OwnPresence,
   RoomPrefetch,
   Session,
   UiaError,
@@ -52,6 +53,8 @@ export const ACCOUNTS = [
   account(MIKA, 'Mika Arai', mika, 0),
   account(OWL, 'nightowl', owl, 2),
 ];
+
+const PRESENT: OwnPresence = { presence: 'online', disabled: false, untold: false };
 
 const session = (summary: AccountSummary, fields: Partial<Session> = {}): Session => ({
   userId: summary.account,
@@ -243,6 +246,7 @@ export class SettingsWorld {
       );
       backend.value('verification', {}, null, id);
       backend.value('devices.link', {}, null, id);
+      backend.value('ownPresence', {}, PRESENT, id);
       backend.value('recentEmoji', {}, { reaction: [], message: [] }, id);
       backend.value('push', {}, { pusher: 'set', lastPushAt: Date.UTC(2026, 11, 23, 2, 14) }, id);
     });
@@ -349,6 +353,11 @@ export class SettingsWorld {
     if (fixture) fixture.set({ ...fixture.get(), devices: change(fixture.get().devices) });
   }
 
+  /** What an account's homeserver makes of its presence. */
+  presence(fields: Partial<OwnPresence>, id = MIKA) {
+    this.backend.fixture('ownPresence', {}, id)?.set({ ...PRESENT, ...fields });
+  }
+
   /** Changes how an account shows. */
   profile(fields: Partial<AccountSummary>, id = MIKA) {
     const fixture = this.backend.fixture('accounts', {}, null);
@@ -413,6 +422,7 @@ export class SettingsWorld {
         this.profile({ displayName }, id);
         return null;
       })
+      .handle('profile.refresh', () => null)
       .handle('profile.setAvatar', ({ url }, id = MIKA) => {
         this.profile({ avatarUrl: url }, id);
         return null;

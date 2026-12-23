@@ -744,6 +744,59 @@ check('a browser that has not allowed notifications is asked from here', async (
   await done();
 });
 
+check(
+  'the desktop app says when the system keeps its notifications back',
+  async (view) => {
+    const { page, settings, done } = await open(view, {
+      at: 'settings=notifications',
+      query: 'host=window',
+    });
+    const refused = settings.getByText('Notifications do not show');
+    await settings.getByRole('switch', { name: 'Show what messages say' }).waitFor();
+    assert.equal(await refused.count(), 0);
+    // Turned off in the system meanwhile: seen on coming back.
+    const say = (/** @type {string} */ answer) =>
+      page.evaluate((next) => {
+        window.desktopApp.notifications = next;
+        window.dispatchEvent(new Event('focus'));
+      }, answer);
+    await say('denied');
+    await refused.waitFor();
+    await settings.getByText('Turn them on in Windows Settings', { exact: false }).waitFor();
+    // One the system has not asked yet is not refused.
+    await say('prompt');
+    await refused.waitFor({ state: 'detached' });
+    await done();
+  },
+  ['wide']
+);
+
+const androidPhone = {
+  query: 'host=android',
+  userAgent:
+    'Mozilla/5.0 (Linux; Android 16; Pixel 10) AppleWebKit/537.36 Chrome/146.0.0.0 Mobile Safari/537.36',
+};
+check(
+  'Android’s kinds that are turned off are named, and a choice it did not keep is said',
+  async (view) => {
+    const { page, settings, row, done } = await open(view, {
+      at: 'settings=notifications',
+      ...androidPhone,
+    });
+    await row('notifyTest').waitFor();
+    assert.equal(await settings.getByText('Some notifications are turned off').count(), 0);
+    await page.evaluate(() => {
+      window.androidApp.state.blocked = ['messages_rooms', 'invitations', 'background'];
+      window.dispatchEvent(new Event('focus'));
+      window.preferences.notifierKept(false);
+    });
+    await settings.getByText("In Android's settings: Rooms, Invitations.").waitFor();
+    await row('notifyContent').getByText('This device did not save your choice').waitFor();
+    await done();
+  },
+  ['phone', 'tablet']
+);
+
 check('keywords are added, removed and matched as chosen', async (view) => {
   const at = await open(view, { at: 'settings=notifications' });
   const { page, row, kept, done } = at;
@@ -802,11 +855,6 @@ check('email follows the homeserver', async (view) => {
   await done();
 });
 
-const androidPhone = {
-  query: 'host=android',
-  userAgent:
-    'Mozilla/5.0 (Linux; Android 16; Pixel 10) AppleWebKit/537.36 Chrome/146.0.0.0 Mobile Safari/537.36',
-};
 check(
   'the Android app says what stands in the way of notifications',
   async (view) => {
@@ -833,7 +881,7 @@ check(
     await phone({ permission: 'denied' });
     await settings.getByRole('button', { name: 'Open settings' }).click();
     await eventually(() => called('plugin:notifier|open_settings'), 1);
-    await phone({ permission: 'granted', blocked: ['messages'] });
+    await phone({ permission: 'granted', blocked: ['messages_rooms'] });
     await settings.getByText('Some notifications are turned off').waitFor();
     await done();
   },
@@ -845,6 +893,30 @@ settingChecks('Privacy', 'settings=privacy', '', [
   ['seen again', flip('activity'), { hideActivity: false }],
   ['who is online', flip('presence'), { showPresence: false }],
 ]);
+
+check('what the homeserver makes of one’s own presence is said', async (view) => {
+  const { page, row, done } = await open(view, { at: 'settings=privacy' });
+  await row('presence').getByText('Others still see when you are online.').waitFor();
+  await inWorld(page, `world.presence({ untold: true })`);
+  await row('presence').getByText('Others may see you as offline.', { exact: false }).waitFor();
+  await inWorld(page, `world.presence({ disabled: true, untold: true })`);
+  await row('presence').getByText('it tells nobody who is online', { exact: false }).waitFor();
+  await done();
+});
+
+check('a Dirac server says whom it asks for links to X', async (view) => {
+  const { page, row, done } = await open(view, { at: 'settings=privacy', query: 'host=server' });
+  const note = row('encryptedPreviews').getByText('your Dirac server asks FxTwitter', {
+    exact: false,
+  });
+  await note.waitFor();
+  await row('encryptedPreviews').getByText('Your homeserver then learns the links.').waitFor();
+  await page.evaluate(() => {
+    window.location.hash = window.location.hash.replace('settings=privacy', 'settings=messages');
+  });
+  await row('previews').getByText('your Dirac server asks FxTwitter', { exact: false }).waitFor();
+  await done();
+});
 
 check('previews in encrypted rooms are the account’s own answer', async (view) => {
   const { page, row, settings, heading, done } = await open(view, { at: 'settings=privacy' });
@@ -1261,10 +1333,28 @@ check('Account: the name is changed, and a refusal is said', async (view) => {
   await field.press('Enter');
   await row('displayName').getByText('The name is too long').waitFor();
   assert.equal(await field.inputValue(), 'Another');
-  await field.press('Escape');
+  await row('displayName')
+    .getByRole('button', { name: /undo what you typed/ })
+    .click();
   assert.equal(await field.inputValue(), 'Mika A.');
+  // What another app changed meanwhile was asked for once.
+  assert.equal((await asked(page, 'profile.refresh')).length, 1);
   await row('email').getByText('mika@harbor.example').waitFor();
   await row('matrixId').getByText(MIKA).waitFor();
+  await done();
+});
+
+check('Escape leaves typed text alone, and leaves once it is saved', async (view) => {
+  const { page, row, settings, done } = await open(view, { at: 'settings=account' });
+  const field = row('displayName').getByRole('textbox', { name: 'Display name' });
+  await field.fill('Half a name');
+  await field.press('Escape');
+  assert.equal(await field.inputValue(), 'Half a name');
+  assert.equal(await settings.count(), 1);
+  await field.press('Enter');
+  await row('displayName').getByRole('button', { name: 'Save' }).waitFor({ state: 'detached' });
+  await field.press('Escape');
+  await settings.waitFor({ state: 'detached' });
   await done();
 });
 
@@ -1908,6 +1998,25 @@ check('Storage: a change of fetching goes onto what the app has then', async (vi
   await done();
 });
 
+check(
+  'Storage: what is fetched meanwhile shows by itself',
+  async (view) => {
+    const { page, settings, done } = await open(view, {
+      at: 'settings=storage',
+      query: 'host=server',
+    });
+    await settings.getByRole('switch', { name: 'Large public rooms too' }).waitFor();
+    const asks = (await asked(page, 'prefetch.state')).length;
+    await page.evaluate(() => {
+      window.preferences.prefetch().paused = { t: 'battery' };
+    });
+    await settings.getByText('Waiting for the battery to charge.').waitFor({ timeout: 15_000 });
+    assert.equal((await asked(page, 'prefetch.state')).length, asks + 1);
+    await done();
+  },
+  ['wide']
+);
+
 check('Appearance: a date pattern set elsewhere shows as one of its own', async (view) => {
   const { page, settings, row, done } = await open(view, { at: 'settings=appearance' });
   await row('dates')
@@ -1945,6 +2054,61 @@ check('About: the developer tools come and go with their switch', async (view) =
   await done();
 });
 
+check('About: the version installed, its updates, and the pages it leads to', async (view) => {
+  const at = await open(view, { at: 'settings=about', query: 'host=desktop' });
+  const { page, settings, row, done } = at;
+  await settings.getByText(/^Version 9\.8\.7(, [0-9a-f]{7})?$/).waitFor();
+  await row('updates').getByRole('button', { name: 'Check for Updates' }).click();
+  await eventually(
+    () => page.evaluate(() => window.desktopApp.calls.map((call) => call.name).at(-1)),
+    'updates_choose'
+  );
+  await page.evaluate(() =>
+    window.desktopApp.tell('updates-changed', {
+      label: 'Open Example Store',
+      enabled: true,
+      byStore: 'Example Store',
+    })
+  );
+  await row('updates').getByText('They come from the Example Store.').waitFor();
+  // The app opens a page of the web outside, and asks first.
+  const opened = [];
+  await page.exposeFunction('noteOpened', (url) => opened.push(url));
+  await page.evaluate(() => {
+    window.open = (url) => {
+      window.noteOpened(String(url));
+      return null;
+    };
+  });
+  await settings.getByRole('button', { name: 'Privacy policy' }).click();
+  await settings.getByRole('button', { name: 'Terms of use' }).click();
+  await eventually(
+    () => opened,
+    ['https://dirac.chat/privacy.html', 'https://app.dirac.chat/terms.html']
+  );
+  await done();
+});
+
+check(
+  'About: an app that its system updates offers nothing to update',
+  async (view) => {
+    const { page, settings, row, done } = await open(view, { query: 'host=desktop' });
+    await page.evaluate((to) => {
+      window.desktopApp.updates = null;
+      window.location.hash = to;
+    }, `${ROOM}?settings=about`);
+    await settings.getByRole('switch', { name: 'Developer tools' }).waitFor();
+    await eventually(
+      () =>
+        page.evaluate(() => window.desktopApp.calls.some((call) => call.name === 'updates_item')),
+      true
+    );
+    assert.equal(await row('updates').count(), 0);
+    await done();
+  },
+  ['wide']
+);
+
 const DEVELOPER = { settings: { developerTools: true } };
 
 check('Developer tools: account data is read, changed and added', async (view) => {
@@ -1959,9 +2123,24 @@ check('Developer tools: account data is read, changed and added', async (view) =
   const json = page.getByTestId('json-dialog');
   const content = json.getByRole('textbox', { name: 'Content' });
   assert.deepEqual(Object.keys(JSON.parse(await content.inputValue())), ['rooms']);
-  await content.fill('{ "rooms": ');
+  // The keys of a field for code.
+  await content.fill('');
+  await content.press('{');
+  await content.press('Enter');
+  assert.equal(await content.inputValue(), '{\n  ');
+  await content.press('Tab');
+  await content.pressSequentially('"rooms": [');
+  await content.press('Enter');
+  await content.press('Shift+Tab');
+  assert.equal(await content.inputValue(), '{\n    "rooms": [\n    ');
+  await content.press('Control+z');
+  assert.equal(await content.inputValue(), '{\n    "rooms": [\n      ');
+  await content.fill('{ "rooms": , "mine": 1 }');
   await json.getByRole('button', { name: 'Save' }).click();
   await json.getByRole('alert').waitFor();
+  // Where it went wrong.
+  assert.equal(await content.evaluate((field) => field.selectionStart), 11);
+  assert.equal(await content.evaluate((field) => field === document.activeElement), true);
   assert.deepEqual(await asked(page, 'account.setData'), []);
   await content.fill('{ "rooms": {}, "mine": 1 }');
   await json.getByRole('button', { name: 'Save' }).click();
@@ -2010,7 +2189,27 @@ check('Developer tools: the token and the diagnostics are copied', async (view) 
     },
   });
   const { page, row, done } = at;
-  await row('token').getByRole('button', { name: 'Copy the access token' }).click();
+  // Where the page keeps what its worker loads pictures with.
+  const copy = row('token').getByRole('button', { name: 'Copy the access token' });
+  await copy.click();
+  await row('token').getByText('The active session is unavailable.').waitFor();
+  await page.evaluate(
+    () =>
+      new Promise((resolve) => {
+        const opening = indexedDB.open('dirac-sw');
+        opening.onupgradeneeded = () => opening.result.createObjectStore('media_sessions');
+        opening.onsuccess = () => {
+          const kept = opening.result.transaction('media_sessions', 'readwrite');
+          kept.objectStore('media_sessions').put({ accessToken: 'token-of-the-tests' }, 'slot-0');
+          kept.oncomplete = () => {
+            opening.result.close();
+            resolve(undefined);
+          };
+        };
+      })
+  );
+  await copy.click();
+  await row('token').getByText('Copied').waitFor();
   await row('diagnostics').getByRole('button', { name: 'Copy the diagnostics' }).click();
   await eventually(() => page.evaluate(() => window.copied.length), 2);
   const [token, report] = await page.evaluate(() => window.copied);
@@ -2019,6 +2218,52 @@ check('Developer tools: the token and the diagnostics are copied', async (view) 
   assert.equal((await asked(page, 'session.syncStalls')).length, 3);
   await done();
 });
+
+check('Developer tools: the app copies the token of the account that shows', async (view) => {
+  const at = await open(view, {
+    at: 'settings=developer',
+    query: 'host=desktop',
+    stored: DEVELOPER,
+  });
+  const { page, row, settings, done } = at;
+  const tools = () => page.evaluate(() => window.desktopApp.tools);
+  await eventually(tools, MIKA);
+  const copy = row('token').getByRole('button', { name: 'Copy the access token' });
+  await copy.click();
+  await row('token').getByText('Copied').waitFor();
+  await page.evaluate(() => {
+    window.desktopApp.failing['plugin:dirac-host-tauri|copy_access_token'] = 'No keyring';
+  });
+  await copy.click();
+  await row('token').getByText('No keyring').waitFor();
+  assert.deepEqual(
+    await page.evaluate(() =>
+      window.desktopApp.calls
+        .filter((call) => call.name.endsWith('copy_access_token'))
+        .map((call) => call.args)
+    ),
+    [{ account: MIKA }, { account: MIKA }]
+  );
+  await page.keyboard.press('Escape');
+  await settings.waitFor({ state: 'detached' });
+  await eventually(tools, null);
+  await done();
+});
+
+check(
+  'Developer tools: a Dirac server keeps the token to itself',
+  async (view) => {
+    const { row, done } = await open(view, {
+      at: 'settings=developer',
+      query: 'host=server',
+      stored: DEVELOPER,
+    });
+    await row('diagnostics').waitFor();
+    assert.equal(await row('token').count(), 0);
+    await done();
+  },
+  ['wide']
+);
 
 check(
   'a window that passes a phone\u2019s width keeps the page and what is written on it',

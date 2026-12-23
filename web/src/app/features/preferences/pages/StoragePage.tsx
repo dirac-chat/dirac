@@ -219,7 +219,7 @@ function IndexSection({ who, accounts, used }: PageProps & { used: Used }) {
 
 /** What Dirac keeps on this device, or on the server it runs on. */
 export function StoragePage({ who, accounts }: PageProps) {
-  const prefetch = usePrefetch();
+  const prefetch = usePrefetch({ watch: true });
   const used = useStorageUse(prefetch, backendRuns() === 'page');
   const onServer = usePlatform() === 'server';
   return (

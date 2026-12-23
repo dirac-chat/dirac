@@ -4,7 +4,8 @@ import {
   parseEncUrlPreview,
   subscribeEncUrlPreview,
 } from '../../../state/encUrlPreview';
-import { isMacOS } from '../../../utils/user-agent';
+import { fxTwitterAskerNote } from '../../../components/url-preview/twitterUrl';
+import { commandShortcuts } from '../../../utils/modKey';
 import type { PageProps } from '../SettingsPlace';
 import { Segments } from '../controls';
 import { useFollow } from '../links';
@@ -29,7 +30,7 @@ export function MessagesPage({ who, accounts }: PageProps) {
   const follow = useFollow();
   const several = accounts.length > 1;
   const inEncrypted = encrypted ? 'On' : 'Off';
-  const send = isMacOS() ? 'Command' : 'Ctrl';
+  const send = commandShortcuts() ? 'Command' : 'Ctrl';
 
   return (
     <>
@@ -55,7 +56,12 @@ export function MessagesPage({ who, accounts }: PageProps) {
       </Section>
 
       <Section title="Links">
-        <Toggle s="previews" value={previews} onChange={setPreviews} />
+        <Toggle
+          s="previews"
+          value={previews}
+          onChange={setPreviews}
+          note={fxTwitterAskerNote() ?? undefined}
+        />
         {previews && (
           <LinkRow
             title="In encrypted rooms"

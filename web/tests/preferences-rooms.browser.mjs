@@ -181,6 +181,8 @@ check('Overview: a refusal is said, and what was typed stays', async (view) => {
   await settings.getByRole('alert').getByText('You do not have permission').waitFor();
   assert.equal(await name.inputValue(), 'Mine');
   await name.press('Escape');
+  assert.equal(await name.inputValue(), 'Mine');
+  await settings.getByRole('button', { name: 'Name of the room: undo what you typed' }).click();
   await eventually(() => name.inputValue(), 'Astrophotography');
   assert.equal(await settings.count(), 1);
   await done();

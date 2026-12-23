@@ -1,9 +1,12 @@
 import React from 'react';
 import { Icon, Icons } from 'folds';
+import { useAtomValue } from 'jotai';
 import { useSendTest } from '../useSendTest';
-import { backendRuns } from '../../../host/ways';
+import { notifier } from '../../../host/ways';
 import { useBlockedMentionsKnown } from '../../../hooks/useBlockedMentions';
+import { NOT_KEPT_WORDS, notifierSettingsKeptAtom } from '../../../state/notifierSettingsKept';
 import { setQuietAccount, useQuietAccounts } from '../../../state/quietAccounts';
+import { isMacOS } from '../../../utils/user-agent';
 import { nameOf } from '../../../pages/client/sidebar/AccountRail';
 import type { PageProps } from '../SettingsPlace';
 import { GridLine, LevelGrid } from '../LevelGrid';
@@ -21,25 +24,41 @@ import { KeywordSettings } from './KeywordSettings';
 import { OwnRooms } from './OwnRooms';
 import { PushState } from './PushState';
 
+/** Android's names for the kinds of notifications it lets the user turn off, by their channels. */
+const ANDROID_KINDS: Record<string, string> = {
+  messages_direct: 'Direct messages',
+  messages_mentions: 'Mentions and keywords',
+  messages_rooms: 'Rooms',
+  messages_silent: 'Silent messages',
+  invitations: 'Invitations',
+  sign_ins: 'New sign-ins',
+  calls: 'Calls',
+};
+
 const refusal = (permission: NotifyPermission): string | undefined => {
   if (permission === 'missing') return 'This browser has no notifications.';
   if (permission !== 'denied') return undefined;
-  return backendRuns() === 'app'
-    ? "They are turned off for Dirac in your system's settings."
-    : "They are turned off for Dirac in your browser's settings.";
+  const who = notifier();
+  if (who === 'page') return "They are turned off for Dirac in your browser's settings.";
+  if (who === 'android') return "They are turned off for Dirac in Android's settings.";
+  return isMacOS()
+    ? 'Allow them in System Settings, under Notifications.'
+    : 'Turn them on in Windows Settings, under System, then Notifications.';
 };
 
 /** What stands in the way of notifications outside of Dirac, with the way past it. */
 function Allowed() {
   const { permission, blocked, ask, openSystem } = useNotifyPermission();
   const asking = useAct();
-  if (permission === 'granted' && blocked.length === 0) return null;
+  const off = blocked.flatMap((channel) => ANDROID_KINDS[channel] ?? []);
+  if (permission === 'granted' && off.length === 0) return null;
   let title = 'Notifications do not show';
-  const note = refusal(permission);
+  let note = refusal(permission);
   if (permission === 'ask') {
     title = 'Notifications wait for your permission';
   } else if (permission === 'granted') {
     title = 'Some notifications are turned off';
+    note = `In Android's settings: ${off.join(', ')}.`;
   }
   return (
     <Row
@@ -97,13 +116,21 @@ function HereSection({ who, accounts }: PageProps) {
   const [on, setOn] = useSetting('notifyHere');
   const [content, setContent] = useSetting('notifyContent');
   const [sound, setSound] = useSetting('notifySound');
+  const kept = useAtomValue(notifierSettingsKeptAtom);
   const several = accounts.length > 1;
   const android = usePlatform() === 'android';
   return (
     <Section title="On this device" mark={<Mark kind="device" words="Not synced" />}>
       <Toggle s="notifyHere" value={on} onChange={setOn} />
       {on && <Allowed />}
-      {on && <Toggle s="notifyContent" value={content} onChange={setContent} />}
+      {on && (
+        <Toggle
+          s="notifyContent"
+          value={content}
+          onChange={setContent}
+          under={!kept && <Problem>{NOT_KEPT_WORDS}</Problem>}
+        />
+      )}
       {/* Android's sound is a notification's own; elsewhere it plays without one too. */}
       {(on || !android) && <Toggle s="notifySound" value={sound} onChange={setSound} />}
       {several && on && <QuietAccounts accounts={accounts} />}

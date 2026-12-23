@@ -2,6 +2,8 @@ import React, { FormEventHandler, useMemo, useState } from 'react';
 import { Icons, Input } from 'folds';
 import { useAtomValue } from 'jotai';
 import type { AccountSummary } from '../../../../backend/protocol.gen';
+import { fxTwitterAskerNote } from '../../../components/url-preview/twitterUrl';
+import { useOwnPresence } from '../../../hooks/useUserPresence';
 import { useEncUrlPreview } from '../../../state/hooks/encUrlPreview';
 import { HIDDEN_ROOM_MEDIA_PREFIX } from '../../../state/hiddenMedia';
 import { useHiddenMediaAtom } from '../../../state/hooks/hiddenMedia';
@@ -23,16 +25,27 @@ import { useRoomsOf } from './OwnRooms';
 import * as controls from '../controls.css';
 import * as css from '../rows.css';
 
+/** What the homeserver makes of the account's own presence, where that is not as wished. */
+const usePresenceNote = (): string | undefined => {
+  const own = useOwnPresence();
+  if (own?.disabled) return 'Your homeserver has this turned off: it tells nobody who is online.';
+  if (own?.untold) {
+    return 'Your homeserver is not taking your own status right now. Others may see you as offline.';
+  }
+  return undefined;
+};
+
 function ActivitySections({ who }: { who: AccountSummary }) {
   const [activity, setActivity] = useSetting('shareActivity', who.account);
   const [presence, setPresence] = useSetting('showPresence', who.account);
+  const presenceNote = usePresenceNote();
   return (
     <>
       <Section title="What others see" mark={<Mark kind="sealed" />}>
         <Toggle s="activity" value={activity} onChange={setActivity} />
       </Section>
       <Section title="What you see">
-        <Toggle s="presence" value={presence} onChange={setPresence} />
+        <Toggle s="presence" note={presenceNote} value={presence} onChange={setPresence} />
       </Section>
     </>
   );
@@ -43,7 +56,14 @@ function PreviewSection() {
   const [{ show }, choose] = useEncUrlPreview();
   return (
     <Section title="Links in encrypted rooms" mark={<Mark kind="sealed" />}>
-      <Toggle s="encryptedPreviews" value={show} onChange={choose} />
+      <Toggle
+        s="encryptedPreviews"
+        value={show}
+        onChange={choose}
+        note={['Your homeserver then learns the links.', fxTwitterAskerNote()]
+          .filter(Boolean)
+          .join(' ')}
+      />
       <LinkRow
         title="Previews in other rooms"
         onClick={() => follow({ page: 'messages', at: 'previews' }, 'encryptedPreviews')}
