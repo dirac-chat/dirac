@@ -570,6 +570,22 @@ await mainViewSuite((check) => {
     await eventually(async () => (await askedServer(view)).at(-1).order_by, 'rank');
   });
 
+  check('a click in the field shows its menu again after Escape', { at }, async (view) => {
+    const menu = view.over.getByText('Search in', { exact: true });
+    await field(view).click();
+    await menu.waitFor();
+    await view.page.keyboard.type('note');
+    await view.page.keyboard.press('Escape');
+    await menu.waitFor({ state: 'detached' });
+    await field(view).click();
+    await menu.waitFor();
+    assert.equal(await field(view).inputValue(), 'note');
+    // A click beside it closes it, and leaves the words.
+    await view.message('Trail note 260').click();
+    await menu.waitFor({ state: 'detached' });
+    assert.equal(await field(view).inputValue(), 'note');
+  });
+
   check('nothing found is said, with a way on', { at }, async (view) => {
     await search(view, 'no such words');
     await view.page.getByText('Nothing matched "no such words"').waitFor();

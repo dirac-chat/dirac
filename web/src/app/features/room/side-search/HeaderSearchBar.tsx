@@ -523,6 +523,10 @@ export function HeaderSearchBar({ room, direct, autoFocus, onDone }: HeaderSearc
           value={text}
           onChange={(event) => setText(event.target.value)}
           onFocus={showFilters}
+          // Escape closed them, and left the focus here.
+          onClick={() => {
+            if (!anchor) showFilters();
+          }}
           onKeyDown={onKeyDown}
           style={{
             minWidth: 0,
