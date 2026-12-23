@@ -12,10 +12,11 @@ const web = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 
 /** The names in a folder that an import could take for each other. */
 const alike = (names) => {
-  const byImport = Map.groupBy(
-    new Set(names.map((name) => name.replace(/\.(m?[jt]sx?)$/, ''))),
-    (name) => name.toLowerCase()
-  );
+  const byImport = new Map();
+  new Set(names.map((name) => name.replace(/\.(m?[jt]sx?)$/, ''))).forEach((name) => {
+    const key = name.toLowerCase();
+    byImport.set(key, [...(byImport.get(key) ?? []), name]);
+  });
   return [...byImport.values()].filter((group) => group.length > 1);
 };
 
