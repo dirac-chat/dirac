@@ -112,12 +112,14 @@ export const clearSsoHistory = (): void => {
   writeSso(SSO_COMPLETED);
 };
 
-/** Only the auth document a completed SSO attempt left needs revalidation. */
+/**
+ * Only the auth document a completed SSO attempt left needs revalidation. One
+ * that is not completed is still awaited: Forward leads to the provider again.
+ */
 export const revalidateRestoredSso = (event: PageTransitionEvent): void => {
   const attempt = currentState()[SSO_ATTEMPT];
   if (!attempt) return;
   if (event.persisted && attempt === completedSso()?.attempt) window.location.reload();
-  else if (attempt === readSso(SSO_DEPARTURE)) writeSso(SSO_DEPARTURE);
 };
 
 /** The first app document may come back through the browser's history. */

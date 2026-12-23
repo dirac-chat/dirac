@@ -114,6 +114,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 ### Signing in
 
 - When you add an account by single sign-on, you can take as long as you need on the sign-in page. After ten minutes the sign-in was refused.
+- When you go back from a single sign-on page and then forward to it again, you can still finish the sign-in there. It was refused.
 
 ## [v2.0.0-alpha.18] - 2026-12-23
 

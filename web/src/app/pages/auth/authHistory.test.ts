@@ -6,6 +6,7 @@ import {
   leaveAuthHistory,
   noteSsoDeparture,
   revalidateRestoredSso,
+  ssoDeparture,
   takeSsoReturnPath,
 } from './authHistory';
 
@@ -61,9 +62,19 @@ test('a persisted signed-in page does not reload', (t) => {
   assert.equal(window.reloaded(), 0);
 });
 
-test('password login works after Back cancels SSO and leaves a provider forward entry', (t) => {
+test('Back from the provider leaves the sign-on awaited: Forward leads to it again', (t) => {
+  tab(t);
+  noteSsoDeparture('left');
+  revalidateRestoredSso(restored);
+  assert.equal(ssoDeparture(), 'left');
+  // Signed in some other way: it is over.
+  finishSsoDeparture();
+  assert.equal(ssoDeparture(), undefined);
+});
+
+test('password login works after Back from SSO and leaves a provider forward entry', (t) => {
   const window = tab(t);
-  noteSsoDeparture('canceled');
+  noteSsoDeparture('left');
   window.history.length += 1;
   revalidateRestoredSso(restored);
   finishSsoDeparture();

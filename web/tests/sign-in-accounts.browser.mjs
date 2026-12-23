@@ -225,6 +225,25 @@ await signInSuite((check) => {
   );
 
   check(
+    'a sign-on that is left by Back can be begun again, or gone on with',
+    { start: { servers } },
+    async (view) => {
+      const { page } = view;
+      const start = view.button('Continue with Lantern');
+      const provider = page.getByRole('heading', { name: 'Provider' });
+      await start.click();
+      await provider.waitFor();
+      await page.goBack();
+      await start.waitFor();
+      await page.goForward();
+      await provider.waitFor();
+      await pick(page, 'Robin');
+      await view.inside();
+      assert.deepEqual(await signedIn(view), [ROBIN]);
+    }
+  );
+
+  check(
     'what a sign-on is refused for is said, and it can be begun again',
     { start: { servers } },
     async (view) => {
