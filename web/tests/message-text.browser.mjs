@@ -379,6 +379,35 @@ const NARROW = {
   ),
 };
 
+const COLUMNS = Array.from({ length: 14 }, (_, column) => `Harbor${column}`);
+const WIDE =
+  `<table><tr>${COLUMNS.map((name) => `<th>${name}</th>`).join('')}</tr>` +
+  `<tr>${COLUMNS.map(() => '<td>high tide</td>').join('')}</tr></table>`;
+NARROW['a wide table'] = html(WIDE);
+NARROW['a long word in a table'] = html(`<table><tr><td>${LONG}</td><td>b</td></tr></table>`);
+
+await check('a wide table scrolls in its message, its words whole', async () => {
+  await open(414);
+  const [row] = await show(html(WIDE));
+  const heights = await row
+    .getByRole('columnheader')
+    .evaluateAll((all) => all.map((cell) => cell.getClientRects()[0].height));
+  assert.equal(heights.length, COLUMNS.length);
+  const line = await rows
+    .first()
+    .getByText('the first')
+    .evaluate((e) => parseFloat(getComputedStyle(e).lineHeight));
+  assert.ok(Math.max(...heights) < line * 2, `one line each: ${heights} of ${line}`);
+  const end = row.getByRole('columnheader', { name: COLUMNS.at(-1), exact: true });
+  const right = async () => {
+    const { x, width } = await end.boundingBox();
+    return x + width;
+  };
+  assert.ok((await right()) > 414, 'reaches out of sight');
+  await end.scrollIntoViewIfNeeded();
+  assert.ok((await right()) <= 414, 'and can be scrolled to');
+});
+
 for (const width of [320, 414, 768]) {
   // eslint-disable-next-line no-await-in-loop
   await open(width);

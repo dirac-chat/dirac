@@ -489,6 +489,16 @@ export const getHtmlParser = (
           );
         }
 
+        if (name === 'table') {
+          return (
+            <div className={css.TableScroll}>
+              <table {...props} className={css.Table}>
+                {domToReact(children, opts)}
+              </table>
+            </div>
+          );
+        }
+
         if (name === 'code') {
           return (
             <Text as="code" size="T300" className={css.Code} {...props}>

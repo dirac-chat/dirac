@@ -1,4 +1,4 @@
-import { style } from '@vanilla-extract/css';
+import { globalStyle, style } from '@vanilla-extract/css';
 import { recipe } from '@vanilla-extract/recipes';
 import { color, config, DefaultReset, toRem } from 'folds';
 import { diracColor } from '../../colors.css';
@@ -133,6 +133,19 @@ export const List = style([
     paddingLeft: config.space.S600,
   },
 ]);
+
+/** A table is as wide as its words need, and scrolls in its message when that is too wide. */
+export const TableScroll = style([MarginSpaced, { maxWidth: '100%', overflowX: 'auto' }]);
+export const Table = style({ borderCollapse: 'collapse' });
+globalStyle(`${Table} :is(td, th)`, {
+  padding: `${config.space.S100} ${config.space.S200}`,
+  border: `${config.borderWidth.B300} solid ${color.SurfaceVariant.ContainerLine}`,
+  // Only a word that is longer than a cell may be is broken.
+  wordBreak: 'normal',
+  overflowWrap: 'break-word',
+  maxWidth: toRem(320),
+  textAlign: 'start',
+});
 
 /** The widest a picture within the text of a message is, in pixels. */
 export const IMG_MAX_WIDTH = 296;
