@@ -2,7 +2,7 @@ import React from 'react';
 import { Text } from 'folds';
 import type { RoomSummary } from '../../../backend/protocol.gen';
 import { RoomAvatar, RoomIcon } from '../../components/room-avatar';
-import { UnreadBadge } from '../../components/unread-badge';
+import { UnreadBadge, unreadWords } from '../../components/unread-badge';
 import { useSetting, useTimeZone } from '../../state/preferences';
 import { roomAvatarMxc, roomUnread } from '../../state/rooms';
 import { nameInitials } from '../../utils/common';
@@ -74,7 +74,11 @@ export function RoomLine({
           {room.recencyTs !== undefined && <When ts={room.recencyTs} />}
           {unread && (
             <span className={css.LineBadge}>
-              <UnreadBadge highlight={unread.highlight > 0} count={unread.total} />
+              <UnreadBadge
+                highlight={unread.highlight > 0}
+                count={unread.total}
+                label={unreadWords(unread)}
+              />
             </span>
           )}
         </span>

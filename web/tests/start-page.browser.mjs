@@ -87,6 +87,10 @@ await mainViewSuite((check) => {
         ],
       ]
     );
+    // A screen reader is told what the numbers count.
+    await start(view)
+      .getByRole('button', { name: /^Garden Club .*[0-9]+ (unread message|mention)/ })
+      .waitFor();
     // All of it is known already: nothing is fetched and no timeline opened.
     const calls = await view.page.evaluate(() =>
       window.mockBackend.calls().map((call) => JSON.stringify(call))
