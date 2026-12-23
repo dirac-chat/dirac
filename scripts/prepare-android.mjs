@@ -79,7 +79,9 @@ const launcherColors = `<?xml version="1.0" encoding="utf-8"?>
 `;
 
 // Shared by Windows local development and the Bash/CI entry points.
-export function prepareAndroid(genDir = join(repoRoot, 'src-tauri/gen/android'), mode = 'all', devUrl = process.env.DIRAC_DEV_URL ?? defaultDevUrl) {
+// `forTests`: the release build is for the test rig (see
+// scripts/prepare-android-debug-push.mjs), whose homeserver is on this machine.
+export function prepareAndroid(genDir = join(repoRoot, 'src-tauri/gen/android'), mode = 'all', devUrl = process.env.DIRAC_DEV_URL ?? defaultDevUrl, forTests = process.env.DIRAC_WEBVIEW_INSPECTION === '1') {
   const manifestPath = mode === 'share' ? genDir : join(genDir, 'app/src/main/AndroidManifest.xml');
   if (!['all', 'manifest', 'icons', 'activity', 'share'].includes(mode)) {
     throw new Error(`Unknown preparation mode: ${mode}`);
@@ -89,25 +91,31 @@ export function prepareAndroid(genDir = join(repoRoot, 'src-tauri/gen/android'),
     let manifest = readFileSync(manifestPath, 'utf8');
     if (mode === 'all' || mode === 'manifest') {
       const xmlDir = join(genDir, 'app/src/main/res/xml');
-      mkdirSync(xmlDir, { recursive: true });
+      const debugXmlDir = join(genDir, 'app/src/debug/res/xml');
+      for (const dir of [xmlDir, debugXmlDir]) mkdirSync(dir, { recursive: true });
       // This file takes the place of the one in the certificate verifier's
       // component, whose list of revocation hosts it therefore carries.
       const revocation = revocationHosts()
         .map((host) => `    <domain includeSubdomains="true">${host}</domain>`)
         .join('\n');
-      writeFileSync(join(xmlDir, 'network_security_config.xml'), `<?xml version="1.0" encoding="utf-8"?>
-<network-security-config>
-  <domain-config cleartextTrafficPermitted="true">
+      // The dev server, through `adb reverse`: a debug build loads the client
+      // from it. A debug build's own file takes the place of the release's.
+      const thisDevice = `  <domain-config cleartextTrafficPermitted="true">
     <domain includeSubdomains="false">localhost</domain>
     <domain includeSubdomains="false">127.0.0.1</domain>
   </domain-config>
-  <!-- Certificate revocation lists published over http, which the backend's
+`;
+      const securityConfig = (local) => `<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+${local ? thisDevice : ''}  <!-- Certificate revocation lists published over http, which the backend's
        certificate verifier fetches (scripts/android-revocation-hosts.txt). -->
   <domain-config cleartextTrafficPermitted="true">
 ${revocation}
   </domain-config>
 </network-security-config>
-`);
+`;
+      writeFileSync(join(xmlDir, 'network_security_config.xml'), securityConfig(forTests));
+      writeFileSync(join(debugXmlDir, 'network_security_config.xml'), securityConfig(true));
       const appGradle = join(genDir, 'app/build.gradle.kts');
       const gradle = readFileSync(appGradle, 'utf8');
       if (!gradle.includes('org.rustls:rustls-platform-verifier')) {

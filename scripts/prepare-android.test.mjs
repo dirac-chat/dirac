@@ -116,8 +116,16 @@ for (const identity of ['chat.dirac', 'chat.dirac.dev']) {
       assert.match(handler, new RegExp(`fn Java_chat_dirac_capture_CaptureGate_${method}<`));
     }
     const security = readFileSync(join(f.main, 'res/xml/network_security_config.xml'), 'utf8');
-    assert.match(security, />localhost<\/domain>/);
-    assert.match(security, />127\.0\.0\.1<\/domain>/);
+    // Plain http to this device is for a debug build's dev server, and for
+    // the test rig's homeserver in the release build made for it.
+    const debugSecurity = readFileSync(join(f.root, 'app/src/debug/res/xml/network_security_config.xml'), 'utf8');
+    const local = /^    <domain includeSubdomains="false">localhost<\/domain>\n    <domain includeSubdomains="false">127\.0\.0\.1<\/domain>$/m;
+    assert.doesNotMatch(security, /localhost|127\.0\.0\.1/);
+    assert.match(debugSecurity, local);
+    prepareAndroid(f.root, 'all', undefined, true);
+    assert.equal(readFileSync(join(f.main, 'res/xml/network_security_config.xml'), 'utf8'), debugSecurity);
+    prepareAndroid(f.root);
+    assert.equal(readFileSync(join(f.main, 'res/xml/network_security_config.xml'), 'utf8'), security);
     assert.ok(!security.includes('base-config'));
     // The certificate verifier's revocation hosts, whose own config this one replaces.
     const hosts = revocationHosts();

@@ -91,7 +91,7 @@ The scripts `prepare-android-manifest.sh` and `prepare-android-icons.sh` are thi
 
 | Patch | Why |
 | --- | --- |
-| `network_security_config.xml` permitting cleartext for `localhost` and `127.0.0.1`, and for the certificate revocation hosts of the verifier's component | A debug build loads the dev server over local HTTP (through `adb reverse`). The revocation lists are fetched over HTTP by design; the list is the component's own (`scripts/android-revocation-hosts.txt`, tied to its version). All other cleartext from the WebView stays blocked. A release build needs no exception for the app itself: it answers `http://tauri.localhost` itself |
+| `network_security_config.xml` permitting cleartext for the certificate revocation hosts of the verifier's component, and in debug builds and those for the test rig (`DIRAC_WEBVIEW_INSPECTION`) for `localhost` and `127.0.0.1` | A debug build loads the dev server over local HTTP (through `adb reverse`), and the test rig's homeserver is reached the same way. The revocation lists are fetched over HTTP by design; the list is the component's own (`scripts/android-revocation-hosts.txt`, tied to its version). All other cleartext from the WebView stays blocked. A release build needs no exception for the app itself: it answers `http://tauri.localhost` itself |
 | `ACCESS_NETWORK_STATE` permission | Needed by the connectivity plugin; the app manifest is the only reliable place for it |
 | `android:windowSoftInputMode="adjustResize"` on `MainActivity` | Keyboard resize, see below |
 | Intent filters for `SEND` and `SEND_MULTIPLE` with `*/*` on `MainActivity` | Sharing into Dirac from other apps |
