@@ -49,7 +49,8 @@ pub(crate) const NOT_AFTER: &str = "chat.dirac.not_after";
 /// How long a key waits for a device to come into the call, not counting the
 /// time in which someone may be in it who is not listed.
 const KEY_WAIT_MS: u64 = 60_000;
-/// The most keys that wait for the widget: the oldest is given up first.
+/// The most keys that wait for the widget: the oldest of whoever has the most
+/// waiting is given up first.
 const KEYS_WAITING: usize = 64;
 /// The waits between two attempts to send a key whose send failed. The second
 /// ends once a member list that was refused may be asked for again
@@ -132,6 +133,12 @@ struct Outgoing {
 struct Early {
     deadline: u64,
     message: Value,
+}
+
+impl Early {
+    fn sender(&self) -> &str {
+        text(&self.message, "/data/sender").unwrap_or_default()
+    }
 }
 
 /// The bridge of one call.
@@ -338,7 +345,7 @@ impl Bridge {
                             message,
                         });
                         while self.early.len() > KEYS_WAITING {
-                            self.early.pop_front();
+                            self.give_up_early();
                         }
                         Vec::new()
                     }
@@ -346,6 +353,20 @@ impl Bridge {
                 }
             }
             _ => vec![Out::Widget(message.to_string())],
+        }
+    }
+
+    /// Gives up the oldest waiting key of the user who has the most waiting:
+    /// however many one sends, the others' keep waiting.
+    fn give_up_early(&mut self) {
+        let mut counts: HashMap<&str, usize> = HashMap::new();
+        for key in &self.early {
+            *counts.entry(key.sender()).or_default() += 1;
+        }
+        let most = counts.values().copied().max();
+        let at = (self.early.iter()).position(|key| counts.get(key.sender()).copied() == most);
+        if let Some(at) = at {
+            self.early.remove(at);
         }
     }
 
@@ -1256,6 +1277,28 @@ mod tests {
         let mut other = key_from(BOB, BOB_DEVICE);
         other["data"]["content"]["room_id"] = json!("!other:example.org");
         assert!(bridge.driver_said(other, Some(&bob_in), t).is_empty());
+    }
+
+    /// However many keys one user sends before coming into the call, a key of
+    /// another user waits on.
+    #[test]
+    fn many_keys_of_one_user_leave_room_for_the_others() {
+        let t = now();
+        let mut bridge = Bridge::new(WIDGET, ROOM);
+        let empty = roster(vec![], &[]);
+        bridge.driver_said(key_from(BOB, BOB_DEVICE), Some(&empty), t);
+        for n in 0..2 * KEYS_WAITING {
+            let device = format!("DEVICE{n}");
+            bridge.driver_said(key_from("@carol:example.org", &device), Some(&empty), t);
+        }
+        assert_eq!(bridge.early.len(), KEYS_WAITING);
+        let given = widget(&bridge.step(Some(&bob_in(t)), t + 1_000));
+        let keys = given.iter().filter(|out| out["action"] == "send_to_device");
+        assert_eq!(keys.count(), 1, "Bob's key reaches the widget");
+        // The newest of the one who sent many are those kept.
+        let newest = format!("DEVICE{}", 2 * KEYS_WAITING - 1);
+        let last = &bridge.early.back().unwrap().message;
+        assert_eq!(last["data"]["sender_device"], newest);
     }
 
     /// The widget's answers to notifications are no one's to read.
