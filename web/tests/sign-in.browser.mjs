@@ -373,6 +373,23 @@ await signInSuite((check) => {
   );
 
   check(
+    'one whose account still starts as its page is left opens it too',
+    { start: { servers } },
+    async (view) => {
+      await view.play('hold', 'started');
+      await view.logIn();
+      await view.page.waitForTimeout(200);
+      assert.deepEqual((await view.asked('auth.loginPassword')).length, 1);
+      await view.server.fill('both.example');
+      await view.server.press('Enter');
+      await view.button('Continue with Lantern').waitFor();
+      await view.play('release', 'started');
+      await view.inside();
+      assert.equal(await view.at(), '/home/');
+    }
+  );
+
+  check(
     'Back and Forward go through the pages, and out of the app once signed in',
     { start: { servers } },
     async (view) => {

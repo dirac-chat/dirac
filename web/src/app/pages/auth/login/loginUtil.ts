@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { BackendError } from '../../../../backend/client';
 import { LoggedIn, LoginQrParams, ServerInfo, SsoAction } from '../../../../backend/protocol.gen';
@@ -16,6 +16,7 @@ import { inAppUnavailable, ssoInApp } from '../../../utils/desktop';
 import { tellAlreadySignedIn } from '../../../utils/alreadySignedIn';
 import { finishSsoDeparture, leaveAuthHistory } from '../authHistory';
 import { useAuthFlow } from '../authFlow';
+import { LeftLogin, tellLeftLogin } from '../leftLogin';
 import { CanceledSignIn, isCanceled, isClaimed, runOnSlot } from '../addAccountAttempt';
 import type { MadeSession } from '../addAccountAttempt';
 import { pathWithoutAddAccount } from '../addAccountPath';
@@ -422,6 +423,14 @@ export const useLoginComplete = (
   const sessionLeft = done?.sessionLeft ?? false;
   const [switchFailure, setSwitchFailure] = useState<string>();
   const { openAccount } = useAuthFlow();
+  /** The account this waits for: whoever shows it goes, it is opened. */
+  const waitsFor = useRef<LeftLogin | undefined>(undefined);
+  useEffect(
+    () => () => {
+      if (waitsFor.current) tellLeftLogin(waitsFor.current);
+    },
+    []
+  );
 
   useEffect(() => {
     setSwitchFailure(undefined);
@@ -431,8 +440,10 @@ export const useLoginComplete = (
       return undefined;
     }
     let alive = true;
+    waitsFor.current = { account, switched, sessionLeft };
     const open = () => {
       if (!alive) return;
+      waitsFor.current = undefined;
       backend.lastActive = account;
       // Add Account, asked for while nobody was signed in, is not opened
       // over the first account's page.
@@ -453,6 +464,7 @@ export const useLoginComplete = (
         },
         (error: unknown) => {
           if (!alive) return;
+          waitsFor.current = undefined;
           const why = error instanceof Error ? error.message : String(error);
           setSwitchFailure(
             `${account} is already signed in on this device, but Dirac could not switch to it: ${why}`
@@ -467,6 +479,7 @@ export const useLoginComplete = (
         },
         (error: unknown) => {
           if (!alive) return;
+          waitsFor.current = undefined;
           setSwitchFailure(error instanceof Error ? error.message : String(error));
         }
       );

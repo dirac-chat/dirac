@@ -273,9 +273,15 @@ export class SignInWorld {
     }
     if (resume) throw backendError('conflict', 'That is another account.');
     const summary = this.summaryOf(userId, blank.slot);
-    this.accounts.remove(blank.account);
-    this.accounts.upsert(summary);
-    this.keep();
+    const started = () => {
+      this.accounts.remove(blank.account);
+      this.accounts.upsert(summary);
+      this.keep();
+    };
+    // The list may name it only a while after the sign-in was answered.
+    const waits = this.held.get('started');
+    if (waits) waits.promise.then(started);
+    else started();
     return { account: userId, deviceId: summary.deviceId!, switched: false, sessionLeft: false };
   }
 
