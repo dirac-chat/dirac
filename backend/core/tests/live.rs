@@ -56,6 +56,14 @@ mod request_counts;
 #[path = "live/quiet_sends.rs"]
 mod quiet_sends;
 
+// Whether a message can be read when a request before it fails.
+#[path = "live/key_ahead.rs"]
+mod key_ahead;
+
+// Whether every message is counted.
+#[path = "live/counted.rs"]
+mod counted;
+
 #[path = "live/restarts.rs"]
 mod restarts;
 // What the homeserver did not take before Dirac was closed.
