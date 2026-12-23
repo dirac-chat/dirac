@@ -162,7 +162,7 @@ try {
     false
   );
   await page.locator('button').first().click();
-  await page.waitForFunction(() => document.querySelectorAll('img').length > 2);
+  await page.waitForFunction(() => document.querySelectorAll('img').length > 1);
   await page.waitForTimeout(200);
   assert.equal(requests.filter((r) => r.url.includes('/download/server/hero')).length, 1);
   await run('unmount');

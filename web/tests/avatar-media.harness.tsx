@@ -12,6 +12,7 @@ import { ScreenSizeProvider, getScreenSize } from '../src/app/hooks/useScreenSiz
 import { UserAvatar } from '../src/app/components/user-avatar';
 import { Who } from '../src/app/features/person-card/Who';
 import { AvatarUpload, AvatarOptimizationSwitch } from '../src/app/components/avatar/AvatarUpload';
+import { LightTheme, ThemeContextProvider } from '../src/app/hooks/useTheme';
 import { useSetting } from '../src/app/state/hooks/settings';
 import { settingsAtom } from '../src/app/state/settings';
 import { useFilePicker } from '../src/app/hooks/useFilePicker';
@@ -94,7 +95,7 @@ const providers = (child: React.ReactNode) => (
           <ScreenSizeProvider value={getScreenSize(window.innerWidth)}>
             <MediaClientProvider value={mx}>
               <MediaConfigProvider value={{ 'm.upload.size': 50_000_000 }}>
-                {child}
+                <ThemeContextProvider value={LightTheme}>{child}</ThemeContextProvider>
               </MediaConfigProvider>
             </MediaClientProvider>
           </ScreenSizeProvider>
