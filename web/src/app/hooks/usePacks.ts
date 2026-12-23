@@ -16,6 +16,8 @@ import {
   ImageUsage,
   PackAddress,
   PackContent,
+  favoriteRooms,
+  isFavorite,
 } from '../plugins/custom-emoji';
 import { roomToParentsAtom } from '../state/room/roomToParents';
 import { allParents } from '../state/rooms';
@@ -58,9 +60,8 @@ const useRoomsWhere = (
 /** The rooms whose packs the user enabled everywhere. */
 const useEnabledRoomIds = (emoteRooms: EmoteRoomsContent | undefined): readonly string[] =>
   useMemo(() => {
-    const enabled = emoteRooms?.rooms;
-    if (!enabled || typeof enabled !== 'object') return NO_ROOMS;
-    return Object.keys(enabled);
+    const enabled = Object.keys(favoriteRooms(emoteRooms));
+    return enabled.length > 0 ? enabled : NO_ROOMS;
   }, [emoteRooms]);
 
 /**
@@ -118,11 +119,7 @@ export const useRelevantPacks = (usage: ImageUsage, roomId?: string): ImagePack[
       });
     };
 
-    globalRoomIds.forEach((id) => {
-      const enabled = emoteRooms?.rooms?.[id];
-      if (!enabled || typeof enabled !== 'object') return;
-      packsOf(id, (stateKey) => !!enabled[stateKey]);
-    });
+    globalRoomIds.forEach((id) => packsOf(id, (stateKey) => isFavorite(emoteRooms, id, stateKey)));
     localRoomIds.forEach((id) => packsOf(id));
 
     return packs.filter((pack) => pack.getImages(usage).length > 0);
@@ -182,13 +179,11 @@ export const useGlobalPacks = (): ImagePack[] => {
 
   return useMemo(
     () =>
-      roomIds.flatMap((roomId, index) => {
-        const enabled = emoteRooms?.rooms?.[roomId];
-        if (!enabled || typeof enabled !== 'object') return [];
-        return (states[index] ?? []).flatMap((event) =>
-          enabled[event.stateKey] ? packOfState(roomId, event) ?? [] : []
-        );
-      }),
+      roomIds.flatMap((roomId, index) =>
+        (states[index] ?? []).flatMap((event) =>
+          isFavorite(emoteRooms, roomId, event.stateKey) ? packOfState(roomId, event) ?? [] : []
+        )
+      ),
     [roomIds, states, emoteRooms]
   );
 };

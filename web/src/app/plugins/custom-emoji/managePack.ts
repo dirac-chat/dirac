@@ -2,6 +2,7 @@ import { StateEvent } from '../../../types/matrix/room';
 import { AccountDataEvent } from '../../../types/matrix/accountData';
 import { isPackDeleted, packContentEqual } from '../../utils/media/mergePackChanges';
 import type { PackAddress } from './PackAddress';
+import { favoriteRooms, favoritesOf, objectOf, setOwnField } from './packContent';
 import type { EmoteRoomsContent, PackContent } from './types';
 
 /**
@@ -93,19 +94,13 @@ export async function updateFavoritePacks(
     mx,
     AccountDataEvent.PoniesEmoteRooms
   );
-  const content = structuredClone((current ?? {}) as EmoteRoomsContent);
-  const rooms = content.rooms ?? {};
+  const content = structuredClone((objectOf(current) ?? {}) as EmoteRoomsContent);
+  const rooms = favoriteRooms(content);
   added.forEach(({ roomId, stateKey }) => {
-    const keys = { ...rooms[roomId], [stateKey]: {} };
-    Object.defineProperty(rooms, roomId, {
-      value: keys,
-      enumerable: true,
-      configurable: true,
-      writable: true,
-    });
+    setOwnField(rooms, roomId, { ...favoritesOf({ rooms }, roomId), [stateKey]: {} });
   });
   removed.forEach(({ roomId, stateKey }) => {
-    if (Object.prototype.hasOwnProperty.call(rooms, roomId)) delete rooms[roomId][stateKey];
+    delete favoritesOf({ rooms }, roomId)[stateKey];
   });
   await mx.setAccountData(AccountDataEvent.PoniesEmoteRooms, { ...content, rooms });
 }

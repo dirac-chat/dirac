@@ -72,6 +72,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Recent Mentions scans until a mention is found or you stop it, and goes on from where it was. It goes by the name you use in each room.
 - Messages deleted while Dirac was offline are found also in very busy rooms, and old encrypted messages can be found by the search sooner.
 - Pinning messages from two places at once no longer undoes one of the pins.
+- An emoji or sticker pack with an entry Dirac cannot read shows its other emoji and stickers, and no longer breaks the emoji board, the emoji suggestions and the pack settings.
 - On Android, notifications are no longer held back or left out because your homeserver is busy or one room cannot be read.
 - An invite from someone who left the last room you shared moves out of "Known", and a room you were removed from while your homeserver was refusing requests is noticed soon after.
 - Escape closes the emoji picker also while it loads.

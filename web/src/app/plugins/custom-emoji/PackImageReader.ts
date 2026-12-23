@@ -1,9 +1,12 @@
+import { objectOf, packImageInfo } from './packContent';
 import { ImageUsage, PackImage } from './types';
 
 export class PackImageReader {
   public readonly shortcode: string;
 
   public readonly url: string;
+
+  public readonly info: PackImage['info'];
 
   private readonly image: Omit<PackImage, 'url'>;
 
@@ -12,12 +15,15 @@ export class PackImageReader {
     this.url = url;
 
     this.image = image;
+    this.info = packImageInfo(image.info);
   }
 
-  static fromPackImage(shortcode: string, image: PackImage): PackImageReader | undefined {
-    const { url } = image;
+  /** Reads an entry of a pack; `undefined` for one that is no image. */
+  static fromPackImage(shortcode: string, entry: unknown): PackImageReader | undefined {
+    const image = objectOf(entry);
+    const url = image?.url;
 
-    if (typeof url !== 'string') return undefined;
+    if (!image || typeof url !== 'string') return undefined;
 
     return new PackImageReader(shortcode, url, image);
   }
@@ -25,10 +31,6 @@ export class PackImageReader {
   get body(): string | undefined {
     const { body } = this.image;
     return typeof body === 'string' ? body : undefined;
-  }
-
-  get info(): PackImage['info'] {
-    return this.image.info as PackImage['info'];
   }
 
   get usage(): ImageUsage[] | undefined {

@@ -1,3 +1,4 @@
+import { objectOf, ownField, setOwnField } from '../../plugins/custom-emoji/packContent';
 import { PackContent } from '../../plugins/custom-emoji/types';
 
 const equal = (a: unknown, b: unknown): boolean => {
@@ -6,7 +7,7 @@ const equal = (a: unknown, b: unknown): boolean => {
   const left = a as Record<string, unknown>;
   const right = b as Record<string, unknown>;
   const keys = new Set([...Object.keys(left), ...Object.keys(right)]);
-  return Array.from(keys).every((key) => equal(left[key], right[key]));
+  return Array.from(keys).every((key) => equal(ownField(left, key), ownField(right, key)));
 };
 
 export const packContentEqual = equal;
@@ -32,25 +33,30 @@ export const mergePackChanges = (
   ) => {
     const result = { ...latest };
     new Set([...Object.keys(before), ...Object.keys(after)]).forEach((key) => {
-      if (equal(before[key], after[key])) return;
-      if (!equal(before[key], latest[key]) && !equal(after[key], latest[key])) {
+      const [was, wanted, is] = [before, after, latest].map((content) => ownField(content, key));
+      if (equal(was, wanted)) return;
+      if (!equal(was, is) && !equal(wanted, is)) {
         throw new Error(
           `“${key}” changed while you were editing. Reopen the pack to review the latest version before applying.`
         );
       }
-      if (after[key] === undefined) delete result[key];
-      else result[key] = after[key];
+      if (wanted === undefined) delete result[key];
+      else setOwnField(result, key, wanted);
     });
     return result;
   };
   return {
     ...current,
     images: merge(
-      base.images ?? {},
-      draft.images ?? {},
-      current.images ?? {}
+      objectOf(base.images) ?? {},
+      objectOf(draft.images) ?? {},
+      objectOf(current.images) ?? {}
     ) as PackContent['images'],
-    pack: merge(base.pack ?? {}, draft.pack ?? {}, current.pack ?? {}) as PackContent['pack'],
+    pack: merge(
+      objectOf(base.pack) ?? {},
+      objectOf(draft.pack) ?? {},
+      objectOf(current.pack) ?? {}
+    ) as PackContent['pack'],
   };
 };
 
